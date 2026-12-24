@@ -561,6 +561,12 @@ async function loadRuntimeInfo() {
   ]);
   if (stillCurrent(base, query, key)) runtimeInfo = { status, packs };
 }
+// An edit of a part with a YAML anchor also changes what uses that anchor.
+function sharedNotice(names = []) {
+  if (!names.length) return '';
+  const rest = names.length > 5 ? ` and ${names.length - 5} more` : '';
+  return ` These settings changed too, because the file shares them through a YAML anchor: ${names.slice(0, 5).join(', ')}${rest}.`;
+}
 // The save notice follows the restart comparison: required, already matching, or unknown.
 function savedNotice(runtime) {
   // A preview this page found running (started here or from a terminal) needs a restart to use the save.
@@ -638,7 +644,7 @@ async function save(payload, form) {
     if (!state.runtime && quickSession()?.ready) restartHint = true;
     await released();
     renderPreservingContext();
-    notice(view === 'quick' ? 'Saved.' : savedNotice(state.runtime));
+    notice((view === 'quick' ? 'Saved.' : savedNotice(state.runtime)) + sharedNotice(state.sharedChanges));
     return true;
   } catch (error) {
     rejected = rejectedSetting(form, error.message) ?? pendingFocus;
@@ -1101,7 +1107,7 @@ const DEDICATED = new Set([
 ]);
 const dedicated = (item) =>
   DEDICATED.has(item.key) &&
-  !(item.key === 'portals' && item.scope === 'project') &&
+  !(['portals', 'port'].includes(item.key) && item.scope === 'project') &&
   !(item.key === 'sourceMaps' && item.scope !== 'catalogue');
 const SITE_FIELDS = new Set([
   'source',
@@ -1246,7 +1252,7 @@ const needsStartingData = () => {
 const stagesNow = () =>
   (state.stages ?? []).map((item) => {
     if (item.id === 10 && item.status !== 'blocked' && !state.runtime && quickSession()?.ready)
-      return { ...item, status: restartHint || preview?.operation?.settingsChanged === true ? 'next' : 'done' };
+      return { ...item, status: restartHint || operationOutdated() ? 'next' : 'done' };
     if (item.id === 5 && item.status === 'done' && needsStartingData())
       return { ...item, status: quickSession()?.ready ? 'next' : 'optional' };
     return item;
@@ -1599,15 +1605,17 @@ let previewTimer = null,
   previewPolling = false,
   previewWrite = false,
   previewActionVersion = 0;
+const PREVIEW_DONE = { start: 'started', restart: 'restarted with your saved settings', stop: 'stopped' };
+function previewDoneText(operation) {
+  const owner = quickUi.otherOwner(operation, quickTarget());
+  const whose = owner ? ` of ${owner}` : '';
+  return `Preview${whose} ${PREVIEW_DONE[operation.action]}.`;
+}
 function handlePreviewTransition(before, now) {
   if (before !== 'running' || now === 'running') return null;
   if (now === 'done') {
     restartHint = false;
-    notice(
-      { start: 'Preview started.', restart: 'Preview restarted with your saved settings.', stop: 'Preview stopped.' }[
-        preview.operation.action
-      ] ?? 'Done.',
-    );
+    notice(previewDoneText(preview.operation));
   }
   if (liveRuntime()) return 'reload';
   dashboard = null;
@@ -1717,7 +1725,7 @@ function quickHtml() {
     apps: runtimeApps(),
     presets: runtimePresets(),
     presetStatus: runtimeFor(target).status,
-    restartHint: restartHint || preview?.operation?.settingsChanged === true,
+    restartHint: restartHint || operationOutdated(),
     previewError,
     checking: preview === null,
     dashboard: live,
@@ -1870,12 +1878,17 @@ async function quickSave(edits, saveForm) {
   finishQuickEdit(step);
 }
 function previewStep(action) {
-  if (action === 'stop' || action === 'restart') return 'stop';
-  return 'start';
+  return action === 'start' ? 'start' : 'stop';
+}
+// Settings saved since this page's project was started; the last operation can be of another project.
+function operationOutdated() {
+  const operation = preview?.operation;
+  return operation?.settingsChanged === true && (state.kind === 'project' || operation.site === quickTarget()?.id);
 }
 async function previewAction(action, pid) {
   const target = quickTarget();
-  if (!target || previewWrite || preview?.operation?.state === 'running') return;
+  if (!target || previewWrite) return;
+  if (preview?.operation?.state === 'running' && !(action === 'stop' && preview.operation.cancellable)) return;
   if (
     action === 'stop' &&
     liveRuntime() &&
@@ -1887,12 +1900,13 @@ async function previewAction(action, pid) {
   const previousOperation = preview?.operation ?? null;
   previewWrite = true;
   previewActionVersion++;
+  const site = target.project ? null : target.id;
   // The step shows the operation at once, before the runner answers.
   preview = {
     ...preview,
     operation: {
       action,
-      site: target?.project ? null : target?.id,
+      site,
       state: 'running',
       step: previewStep(action),
       at: new Date().toISOString(),
@@ -1904,17 +1918,15 @@ async function previewAction(action, pid) {
     const data = await request('/_setup/api/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Paqvilo-Setup-CSRF': state.csrf },
-      body: JSON.stringify({
-        action,
-        site: target?.project ? null : target?.id,
-        pid: pid ? Number(pid) : undefined,
-      }),
+      body: JSON.stringify({ action, site, pid: pid ? Number(pid) : undefined }),
     });
     preview = { ...preview, operation: data.operation };
     previewError = '';
   } catch (error) {
     preview = { ...preview, operation: previousOperation };
-    previewError = error.message;
+    // A start that goes on shows no error in its step.
+    if (previousOperation?.state === 'running') notice(error.message, true);
+    else previewError = error.message;
   } finally {
     previewWrite = false;
   }
@@ -1939,7 +1951,7 @@ function runHtml() {
       target: quickTarget(),
       session,
       operation,
-      restartHint: restartHint || preview?.operation?.settingsChanged === true,
+      restartHint: restartHint || operationOutdated(),
       previewError,
       checking: preview === null,
       presets: runtimePresets(),
@@ -2337,6 +2349,9 @@ function createFlow() {
       : '')
   );
 }
+// The local file of a project wins over its document, so a saved value may not be the value in effect.
+const localFileNote = (document) =>
+  document?.localFile ? `${fileName(document.localFile)} is in effect: its settings win over this file.` : '';
 // Where saves go: the shared or personal catalogue layer (the file is named in its tooltip); linked project files are listed under Configuration & rules.
 function layerControl(personal) {
   const file = state.layers[layer]?.file ?? '';
@@ -2347,8 +2362,9 @@ function layerControl(personal) {
       ? 'Personal overrides merge with shared settings; removing one reveals its shared value. Ignore paqvilo.config.local.yml in Git before using personal settings.'
       : '',
     state.kind === 'project'
-      ? 'A standalone project file has no personal layer: every guided form writes the project file.'
+      ? 'Every guided form writes the project file. Personal settings belong in its local file, which is edited outside this page.'
       : '',
+    localFileNote(state.layers[layer]),
     helpText('setup.project.layers'),
   ]
     .filter(Boolean)
@@ -2824,7 +2840,7 @@ function advancedBody() {
   const current = state.layers[yamlLayer] ? yamlLayer : layer,
     linked = Object.entries(state.layers).filter(([key]) => key.startsWith('project:'));
   const editorNote =
-    'Use the full document for inline mapping, observations with evidence, packs and other supported settings. Invalid changes stay here until corrected; guided forms preserve unrelated configuration. The editor shows the document verbatim, as saved: it is the only place on this page that shows secrets and connection settings entries (elsewhere they appear as names only). A secrets protectedValue is machine-bound DPAPI ciphertext, not a secret value; secret values never belong in configuration.';
+    'Use the full document for inline mapping, observed settings, packs and other supported settings. Invalid changes stay here until corrected; guided forms preserve unrelated configuration. The editor shows the document verbatim, as saved: it is the only place on this page that shows secrets and connection settings entries (elsewhere they appear as names only). A secrets protectedValue is machine-bound DPAPI ciphertext, not a secret value; secret values never belong in configuration.';
   return (
     `<form class="form-grid" data-form="yaml">${
       documents.length > 1
@@ -2837,7 +2853,7 @@ function advancedBody() {
             'The shared and personal catalogue layers and linked Mirage project files.',
           )
         : ''
-    }<div><label for="configuration-document">${esc(current)} configuration</label><p class="field-hint" id="configuration-document-help">${esc(editorNote)}</p><textarea name="yaml" id="configuration-document" class="ui-mono yaml" aria-describedby="configuration-document-help" spellcheck="false">${esc(state.layers[current]?.text || '{}\n')}</textarea></div>` +
+    }<div><label for="configuration-document">${esc(current)} configuration</label><p class="field-hint" id="configuration-document-help">${esc([localFileNote(state.layers[current]), editorNote].filter(Boolean).join(' '))}</p><textarea name="yaml" id="configuration-document" class="ui-mono yaml" aria-describedby="configuration-document-help" spellcheck="false">${esc(state.layers[current]?.text || '{}\n')}</textarea></div>` +
     '<div class="toolbar"><button type="submit" class="button primary">Validate & save document</button></div></form>' +
     (linked.length
       ? `<div class="title-row"><h3>Linked Mirage project files</h3>${note('Project-only keys of a target live in its sites.<id>.mirage.project file. Rows of the setting editor marked project:<target> save there.')}</div>${list(
@@ -2858,11 +2874,9 @@ function advancedBody() {
   );
 }
 function guidanceBody() {
-  // Arguments quoted by the server (status.commandArgs), as the restart command quotes them; the command prefix for
-  // the served folder from status.commands.
+  // The server writes each whole command (status.guide), so a file name of any spelling is safe to copy.
   const project = state.kind === 'project',
-    arg = esc(state.commandArgs?.file ?? ''),
-    at = state.commandArgs?.site ? ` ${esc(state.commandArgs.site)}` : '',
+    guide = state.guide ?? {},
     run = esc(state.commands.prefix);
   const steps = [
     // The server names the project's npm script only when the project defines it (lense/command-hint.mjs).
@@ -2872,27 +2886,21 @@ function guidanceBody() {
       (project ? '' : '<code>' + run + ' init --check</code> lists remaining scaffold tasks. ') +
         `<code>${run} mirage demo</code> copies the shipped example project.`,
     ],
-    [
-      'Inspect',
-      project ? `<code>${run} mirage inspect ${arg}</code>` : `<code>${run} lense doctor ${arg} --all</code>`,
-    ],
-    [
-      'Generate data (optional)',
-      `<code>${run} mirage data scaffold --profile smoke --state .paqvilo/smoke-state.json ${arg}${at}</code>`,
-    ],
+    ['Inspect', `<code>${esc(guide.inspect)}</code>`],
+    ['Generate data (optional)', `<code>${esc(guide.data)}</code>`],
     ...(project
       ? []
       : [
           [
             'Standalone project (optional)',
-            `<code>${run} mirage init ${arg}${at}</code>, then <code>${run} setup --project &lt;file&gt;</code>`,
+            `<code>${esc(guide.project)}</code>, then <code>${run} setup --project &lt;file&gt;</code>`,
           ],
         ]),
     [
       'Start a preview',
       project
-        ? `<code>${run} mirage serve ${arg}</code>`
-        : `<code>${run} mirage dev ${arg}${at}</code> locally, or <code>${run} lense dev ${arg}${at}</code> for an authorized environment`,
+        ? `<code>${esc(guide.preview)}</code>`
+        : `<code>${esc(guide.preview)}</code> locally, or <code>${esc(guide.live)}</code> for an authorized environment`,
     ],
   ];
   // One row per guide: several keys can name the same document.
@@ -3399,8 +3407,18 @@ function handleRuntimePartChange(target) {
 }
 // Address and variable are distinct drafts despite sharing the same input on screen.
 const otherServiceAddress = new WeakMap();
+// A folder pasted from "Copy as path" is saved without its quotes. On Windows only: elsewhere they can belong to a name.
+function handleCopiedPath(target) {
+  if (!target.matches('.pick-field input, .pick-field textarea, [name=sourceRoot]')) return;
+  if (!/^(?:[a-z]:|\\\\)/i.test(state.directory)) return;
+  const text = target.value.split('\n').map(quickUi.copiedPath).join('\n');
+  if (text === target.value) return;
+  target.value = text;
+  target.dispatchEvent(new Event('input', { bubbles: true }));
+}
 function handleContentChange(event) {
   const target = event.target;
+  handleCopiedPath(target);
   if (target.matches('[name=svc-kind]')) {
     const row = target.closest('[data-service]');
     const bus = target.value === 'service-bus';

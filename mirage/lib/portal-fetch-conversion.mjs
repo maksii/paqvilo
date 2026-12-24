@@ -28,6 +28,19 @@ function unknownOperator(node) {
   return null;
 }
 
+// The link types that Dataverse reads inside a filter. Another one fails the portal, also to a table that is not enabled for
+// the Web API (recorded live 2026-12-24, two runs: inner, exists, in, matchfirstrowusingcrossapply and outer; to an enabled
+// table this is not recorded).
+const FILTER_LINK_TYPES = new Set(['any', 'not any', 'all', 'not all']);
+const holdsJoinInFilter = (node) =>
+  (node.children ?? []).some(
+    (child) =>
+      (node.name === 'filter' &&
+        child.name === 'link-entity' &&
+        !FILTER_LINK_TYPES.has(child.attrs['link-type'] ?? 'inner')) ||
+      holdsJoinInFilter(child),
+  );
+
 const readFetch = (xml) => {
   try {
     return parseXmlDocument(xml, { root: 'fetch' });
@@ -62,6 +75,8 @@ export function assertPortalFetchConvertible(store, xml, metadata) {
   if (!fetch) return;
   const operator = unknownOperator(fetch);
   if (operator != null) throw portalConversionFault(`Unknown Condition Operator: ${operator}`);
+  if (holdsJoinInFilter(fetch))
+    throw portalConversionFault('A link-entity inside a filter needs any, not any, all or not all.');
   const fault = nativeFault(store, fetch, metadata);
   if (fault?.details?.unannotated) throw portalConversionFault(fault.message);
 }

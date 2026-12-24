@@ -35,6 +35,7 @@
     "bin/",
     "lense/",
     "mirage/*.mjs",
+    "mirage/*.d.mts",
     "mirage/lib/",
     "mirage/admin/",
     "mirage/testing/",
@@ -43,6 +44,7 @@
     "mirage/README.md",
     "mirage/docs/",
     "scripts/ensure-dependencies.mjs",
+    "schemas/",
     "paqvilo.config.yml",
     ".env.example",
     "AGENTS.md",
@@ -104,7 +106,7 @@
     "demo:evidence": "node scripts/demo.mjs --evidence",
     "lense": "node bin/paqvilo.mjs lense",
     "check:boundary": "node scripts/project-boundary.mjs",
-    "test:sdk": "node --test --test-timeout=600000 mirage/test-sdk/toolkit-client/gate.test.mjs mirage/test-sdk/python-dataverse/gate.test.mjs mirage/test-sdk/webapi-samples/gate.test.mjs mirage/test-sdk/serviceclient/gate.test.mjs && npm --prefix mirage/test-sdk/dynamics-web-api test && npm --prefix mirage/test-sdk/cert-auth test && npm --prefix mirage/test-sdk/tds test",
+    "test:sdk": "node --test --test-timeout=600000 mirage/test-sdk/toolkit-client/gate.test.mjs mirage/test-sdk/python-dataverse/gate.test.mjs mirage/test-sdk/webapi-samples/gate.test.mjs mirage/test-sdk/serviceclient/gate.test.mjs mirage/test-sdk/azure-clients/gate.test.mjs mirage/test-sdk/functions-worker/gate.test.mjs && npm --prefix mirage/test-sdk/dynamics-web-api test && npm --prefix mirage/test-sdk/cert-auth test && npm --prefix mirage/test-sdk/tds test",
     "lint": "eslint --config eslint.config.mjs . --max-warnings=0",
     "lint:fix": "eslint --config eslint.config.mjs . --fix --max-warnings=0",
     "format": "node scripts/format.mjs",
@@ -137,10 +139,22 @@
   },
   "license": "AGPL-3.0-only",
   "exports": {
-    "./mirage": "./mirage/api.mjs",
-    "./mirage/acceptance": "./mirage/acceptance-api.mjs",
-    "./mirage/testing": "./mirage/testing.mjs",
-    "./mirage/code-apps": "./mirage/lib/code-apps-sdk.js",
+    "./mirage": {
+      "types": "./mirage/api.d.mts",
+      "default": "./mirage/api.mjs"
+    },
+    "./mirage/acceptance": {
+      "types": "./mirage/acceptance-api.d.mts",
+      "default": "./mirage/acceptance-api.mjs"
+    },
+    "./mirage/testing": {
+      "types": "./mirage/testing.d.mts",
+      "default": "./mirage/testing.mjs"
+    },
+    "./mirage/code-apps": {
+      "types": "./mirage/lib/code-apps-sdk.d.ts",
+      "default": "./mirage/lib/code-apps-sdk.js"
+    },
     "./mirage/code-apps/vite": {
       "types": "./mirage/lib/code-apps-vite.d.ts",
       "default": "./mirage/lib/code-apps-vite.mjs"
@@ -149,10 +163,22 @@
       "types": "./mirage/lib/code-apps-client.d.ts",
       "default": "./mirage/lib/code-apps-client.js"
     },
-    "./mirage/packs": "./mirage/packs.mjs",
-    "./mirage/fixtures": "./mirage/fixtures.mjs",
-    "./lense": "./lense/api.mjs",
-    "./dataverse": "./lense/dataverse/index.mjs",
+    "./mirage/packs": {
+      "types": "./mirage/packs.d.mts",
+      "default": "./mirage/packs.mjs"
+    },
+    "./mirage/fixtures": {
+      "types": "./mirage/fixtures.d.mts",
+      "default": "./mirage/fixtures.mjs"
+    },
+    "./lense": {
+      "types": "./lense/api.d.mts",
+      "default": "./lense/api.mjs"
+    },
+    "./dataverse": {
+      "types": "./lense/dataverse/index.d.mts",
+      "default": "./lense/dataverse/index.mjs"
+    },
     "./package.json": "./package.json",
     "./lense/*": "./lense/*",
     "./mirage/*": "./mirage/*"

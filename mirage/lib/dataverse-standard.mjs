@@ -1,13 +1,16 @@
 // Runtime view of the Microsoft Learn standard table reference (lib/dataverse-standard-tables.json, built by
 // scripts/dataverse-standard-tables.mjs). The file holds facts only: names, types, option labels, ownership and
 // relationships. The Dataverse layer reads it under Solution metadata, and seed() adds insert-only, dataverseOnly
-// stand-in mappings for the standard tables. Nothing here writes into a Solution mapping.
+// stand-in mappings for the standard tables. Nothing here writes into a Solution mapping. dataverse-standard-sitemap.json
+// holds the site map table in the same layout, read from its own Learn page.
 import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
 import { builtInKey } from './dataverse-elastic.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 
 const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
+const SITE_MAP_FILE = new URL('./dataverse-standard-sitemap.json', import.meta.url);
 const SET_TYPE = { bit: 'boolean', picklist: 'picklist', state: 'state', status: 'status' };
 // Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical).
 const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
@@ -122,13 +125,15 @@ export const standardPartyLists = (logical) =>
 // writes.r12-note-attachment-removed-by-patch). An activity's _regardingobjectid_value brings no regardingobjecttypecode
 // (live cov10-writes/1797692952815 task reads), so this is a fact of the note table, not of a lookup's type column.
 // Selecting either appointment endpoint includes the all-day flag (cov14-window-select/1797787490008
-// appointments.scheduledstart, appointments.scheduledend and appointments.both).
+// appointments.scheduledstart, appointments.scheduledend and appointments.both). An email's description brings its safe copy
+// and whether it is unsafe (recorded 2026-12-22, two runs).
 const SELECTED_WITH = new Map([
-  ['annotation', new Map([['_objectid_value', 'objecttypecode']])],
-  ['appointment', new Map(WINDOW.map((name) => [name, 'isalldayevent']))],
+  ['annotation', new Map([['_objectid_value', ['objecttypecode']]])],
+  ['appointment', new Map(WINDOW.map((name) => [name, ['isalldayevent']]))],
+  ['email', new Map([['description', ['isunsafe', 'safedescription']]])],
 ]);
-/** The column a $select of this standard table's column also answers, or null. */
-export const selectedWith = (logical, name) => SELECTED_WITH.get(logical)?.get(name) ?? null;
+/** The columns a $select of this standard table's column also answers. */
+export const selectedWith = (logical, name) => SELECTED_WITH.get(logical)?.get(name) ?? [];
 
 // Lookups the platform answers without the referenced row's name: a note's or an attachment's regarding object (live
 // cov2-cross cross.std-annotation-row, cov2-odata-query r2.standard.annotationsByRegarding, cov9-writes/1797673579065
@@ -166,7 +171,11 @@ export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);
 
 /** The parsed standard file (commit, licence, source, tables, relationships, optionSets), read once and frozen. */
 function loadStandard() {
-  file ??= deepFreeze(JSON.parse(fs.readFileSync(FILE, 'utf8')));
+  if (file) return file;
+  const [standard, siteMap] = [FILE, SITE_MAP_FILE].map((url) => JSON.parse(fs.readFileSync(url, 'utf8')));
+  Object.assign(standard.tables, siteMap.tables);
+  Object.assign(standard.relationships, siteMap.relationships);
+  file = deepFreeze(standard);
   return file;
 }
 
@@ -412,13 +421,14 @@ export const managedPropertyName = (column) =>
 
 /**
  * What a new solution component gets in the columns its create omits: published, not hidden, customizable and deletable
- * (Web API reads of the unmanaged rows of 20 live tables, 2026-12-05). Empty for a table without these columns.
+ * (Web API reads of the unmanaged rows of 20 live tables, 2026-12-05). A new app is unpublished until it is published
+ * (recorded 2026-12-24, two runs). Empty for a table without these columns.
  */
 export function componentDefaults(logical, input = {}) {
   const defaults = {};
   for (const { name, type } of Object.values(standardTableDef(logical)?.attributes ?? {}))
     if (input[name] == null && (type === 'managedproperty' || name === 'componentstate'))
-      defaults[name] = type === 'managedproperty' ? name !== 'ishidden' : 0;
+      defaults[name] = type === 'managedproperty' ? name !== 'ishidden' : Number(logical === 'appmodule');
   return defaults;
 }
 
@@ -802,7 +812,7 @@ function standardNavsOf(store, name) {
   }
   const hit = byName.get(name);
   if (hit?.count === count) return hit.value;
-  const value = standardRelationshipsFor(name, (other) => Boolean(mappings[other]));
+  const value = standardRelationshipsFor(name, (other) => Boolean(untrackedMember(mappings, other)));
   byName.set(name, { count, value });
   return value;
 }
@@ -815,7 +825,7 @@ function standardNavsOf(store, name) {
 export function relationshipsOf(
   store,
   logical,
-  own = store.state.mappings?.[String(logical ?? '').toLowerCase()]?.relationships,
+  own = untrackedMember(store.state.mappings, String(logical ?? '').toLowerCase())?.relationships,
   dataverse = true,
 ) {
   const base = own ?? {};
@@ -860,7 +870,8 @@ export function install(api) {
 }
 
 export function reset(api) {
-  return api.store.transact(() => seed(api.store));
+  // A reseed runs all resets in its own transaction and reads no answer.
+  return api.store.transact(() => seed(api.store), { cloneResult: !api.store.inTransaction?.() });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

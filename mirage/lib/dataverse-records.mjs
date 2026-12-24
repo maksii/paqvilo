@@ -1,6 +1,8 @@
-import { ownsChange, runOwned } from './dataverse-transaction-context.mjs';
+import { columnsOfKey, displayLabel, duplicateKeyError, keyLabel, upsertRefusal } from './upsert-target.mjs';
+import { ownsChange, runAtomic, runOwned } from './dataverse-transaction-context.mjs';
 import { QUERY_FAULTS } from './dataverse-condition-checks.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { pluginExecutionLifetime, pluginInvocationDepth } from './plugin-execution-lifetime.mjs';
 import { globalMetadataVersion } from './metadata-version.mjs';
@@ -14,12 +16,13 @@ import {
   payloadEntitySet,
   payloadFault,
   propertyValue,
+  navigationValueMessage,
 } from './dataverse-payload-reader.mjs';
 // Record handlers for the simulated Dataverse Web API: collections, single rows,
 // properties, navigation, $ref and collection-bound actions. The Dataverse layer
 // authorizes each call here before the store runs under the bypass identity.
 import { DataError } from './data-error.mjs';
-import { assertAttachmentObject } from './platform-settings.mjs';
+import { assertAttachmentObject, platformValues } from './platform-settings.mjs';
 import {
   callerParties,
   createdParties,
@@ -33,24 +36,33 @@ import { isConnectorDataverseSpan } from './connector-definition.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import { executeBulkRecordsAsync } from './plugin-bulk.mjs';
 import { associationRequestBinding, navigationRole } from './plugin-association.mjs';
+import { leadsToOneTable, missingLookup, missingReference } from './reference-target.mjs';
 import { recordToSdkEntity, recordToSdkReadEntity } from './plugin-clr.mjs';
 import { objectTypeCode, relationshipSchemaName, unreadableField } from './dataverse-metadata.mjs';
 import { odataToSdkQuery } from './plugin-query.mjs';
 import { upsertSourceOperation } from './plugin-delegation.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { bulkTargetsCollection } from './plugin-single-multiple.mjs';
-import { isElastic, recordKey, samePartition } from './dataverse-elastic.mjs';
+import { isElastic, recordKey, samePartition, sessionToken } from './dataverse-elastic.mjs';
+import { elasticBulkSteps } from './elastic-bulk.mjs';
 import {
   cursorText,
   notInTarget,
   parseEntityReference,
   parseFetchXml,
+  reportBindSet,
   uncheckedLookup,
   withUpsertClassificationIndex,
   xmlCharacterProblem,
 } from './data.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
-import { DATAVERSE_SYSTEM_COLUMNS, parseXmlDocument, webApiPagingCookie } from './fetchxml-engine.mjs';
+import {
+  AMOUNTS,
+  DATAVERSE_SYSTEM_COLUMNS,
+  isValueless,
+  parseXmlDocument,
+  webApiPagingCookie,
+} from './fetchxml-engine.mjs';
 import { assertFetchTable, assertNativeColumn, assertNativeFetchXml, nativeFetchSchema } from './fetchxml-native.mjs';
 import { withRelationship } from './dataverse-predefined.mjs';
 import {
@@ -112,13 +124,15 @@ import {
   translateExpand,
   translateOrder,
 } from './dataverse-option-checks.mjs';
+import { assertCountableColumn } from './dataverse-aggregates.mjs';
 import { sqlToFetchXml } from './dataverse-sql-query.mjs';
 import { assertNativeFilter, nativeEdmOfColumn } from './dataverse-filter-checks.mjs';
-import { FORMATTED, LOOKUP_LOGICAL, NAVIGATION, createWebApiFormatter } from './webapi-format.mjs';
+import { FORMATTED, LOOKUP_LOGICAL, NAVIGATION, createWebApiFormatter, statedMoneyText } from './webapi-format.mjs';
 import { orderODataProperties } from './odata-property-order.mjs';
 import {
   baseCurrencyRow,
   DEPTH,
+  ownerColumns,
   ownershipOf,
   privilegeDeniedError,
   privilegeName,
@@ -145,6 +159,7 @@ import {
   fileColumnKind,
   imageParts,
   isFileCompanion,
+  isUploadToken,
   sameImage,
 } from './dataverse-files.mjs';
 import { checkWriteHeaders } from './dataverse-write-headers.mjs';
@@ -165,13 +180,18 @@ import {
 import { fixedScaleNumeric, isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { nodeValue, roundTripDouble } from './dataverse-json-reader.mjs';
 import {
+  denied,
   ADMIN_READ_COLUMNS,
+  isCoveredBySecurity,
   isSecuredField,
   isSystemAdministrator,
   maskedOperand,
   unknownPropertyError,
+  LOOKUP_KINDS,
+  writtenColumns,
 } from './dataverse-fls.mjs';
-import { createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
+import { changeKey, createChangeLog, encodeDeltaToken, nextRowVersion } from './dataverse-changes.mjs';
+import { keepUnpublished, unpublishedRow, unpublishedVersion } from './dataverse-unpublished.mjs';
 import {
   componentDefaults,
   disabledFile,
@@ -197,6 +217,7 @@ import {
   decodeTrackedToken,
   encodeSkipToken,
   encodeTrackedToken,
+  trackedRowMark,
   entityUrl,
   canonicalKey,
   keySyntaxError,
@@ -310,7 +331,7 @@ const ignoredSystem = (key, value) => {
   if (Object.hasOwn(SYSTEM_AUDIT, key)) return value === null;
   return SYSTEM_IGNORED.has(key) && !LOOKUP_SYSTEM.has(key);
 };
-// System lookups a plain (non-bind) property may not set: Dataverse answers 0x0. Their bind forms are accepted and ignored.
+// System lookups a plain (non-bind) property may not set (plainLookupError). Their bind forms are accepted and ignored.
 const LOOKUP_SYSTEM = new Set([...Object.keys(SYSTEM_AUDIT), ...Object.keys(SYSTEM_OWNER)]);
 // A lookup value a row carries as { id, logical_name } (not a bind string, not a scalar).
 const isLookupValue = (value) =>
@@ -320,8 +341,19 @@ const isLookupValue = (value) =>
   value.id != null &&
   value.logical_name != null;
 
+/** Ends a create after its PreValidation steps: the stored row answers it (info.keep). */
+class KeptRow extends Error {
+  constructor(row) {
+    super('The stored row answers the create.');
+    this.row = row;
+  }
+}
+
 // Records hooks (api.recordHooks.add(name, fn)). Several functions may share a name and run in the order added.
 // query and stream answer with the first result that is not undefined; project, source, beforeWrite and afterWrite run them all.
+// A beforeWrite hook of a single create may set info.keep to a stored row: that row answers the create, and nothing is written.
+// The PreValidation steps of the create still run, and a caller who may not create is refused (keepingRow).
+// checksLookup (mapping, column) answers true for a lookup whose missing row a beforeWrite hook of the same module refuses.
 // source (c, mapping, { single, id }) runs, awaited, before a Web API read answers from the store: a collection, $count or
 // navigation read (single false; c.url carries the query options) or a single record, property or $value read (single true,
 // id the addressed primary key, null for an alternate key). A hook may refresh the rows the read then answers from (the
@@ -361,15 +393,20 @@ const unknownProperty = (key, mapping) =>
     mapping,
     `Microsoft.Crm.CrmException: Invalid property '${key}' was found in entity 'Microsoft.Dynamics.CRM.${mapping.logicalName}'. ---> Microsoft.OData.ODataException: The property '${key}' does not exist on type 'Microsoft.Dynamics.CRM.${mapping.logicalName}'. Make sure to only use property names that are defined by the type.`,
   );
-// A raw audit GUID targets an entity reference. Other plain lookups retain the untyped-value refusal.
-function plainLookupError(key, logical, value) {
+// A plain value for a lookup or the owner (recorded 2026-12-22, two runs): an id under _<column>_value is a direct update of
+// a reference, a value under a navigation name is a malformed navigation, and the logical name of a lookup whose navigation
+// is named otherwise is no property. An object no navigation reads keeps the untyped-value refusal.
+function plainLookupError(key, mapping, value, navigation) {
   if (LOOKUP_VALUE.test(key) && typeof value === 'string' && GUID_TEXT.test(value))
     return invalid(
       'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
       '0x80060888',
     );
+  if (!LOOKUP_VALUE.test(key) && !navigation) return unknownProperty(key, mapping);
+  if (!LOOKUP_VALUE.test(key) && value !== null && typeof value !== 'object')
+    return payloadReaderError(mapping, `Microsoft.OData.ODataException: ${navigationValueMessage(key)}`);
   return new DataError(
-    `An error occurred while validating input parameters: Microsoft.Crm.CrmException: Invalid property '${key}' was found in entity 'Microsoft.Dynamics.CRM.${logical}'. ---> Microsoft.OData.ODataException: Does not support untyped value in non-open type.`,
+    `An error occurred while validating input parameters: Microsoft.Crm.CrmException: Invalid property '${key}' was found in entity 'Microsoft.Dynamics.CRM.${mapping.logicalName}'. ---> Microsoft.OData.ODataException: Does not support untyped value in non-open type.`,
     400,
     'InvalidRequest',
     { innerCode: '0x0' },
@@ -456,8 +493,14 @@ function keyAsDeclared(mapping, text, kindOf) {
 const ACTIVITY_VIEW = 'activitypointer';
 // A party's bind to the row it names (partyid_<table>@odata.bind).
 const PARTY_BIND = /^partyid_\w+@odata\.bind$/;
+// A system job that is gone is worded with its table in quotes (hosted, two captures).
 const notFoundRecord = (logical, id, innerCode = '0x80040217') =>
-  new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode });
+  new DataError(
+    `${logical === 'asyncoperation' ? "Entity 'asyncoperation'" : logical} With Id = ${id} Does Not Exist`,
+    404,
+    'NotFound',
+    { id, innerCode },
+  );
 // A request by an alternate key names the key, one by a named id the row (live open40 code.*, named.*).
 const missingByKey = (c, mapping, key) => {
   if (!key.alternate || !c.dataverseHttpReader || c.portal) return notFoundRecord(mapping.logicalName, key.text);
@@ -677,6 +720,9 @@ const ordersOwnOptions = (c) =>
     c.route.kind === 'collection' &&
     OTHER_QUERIES.some((name) => c.url.searchParams.has(name) && !(name === '$deltatoken' && startsTracking(c)))
   );
+// A read that answers as Dataverse is recorded to: over the Web API, the Organization service (sdkReferences) or the SDK of a
+// plug-in or flow (sdkRead, secureInternal). A portal request keeps its own rules.
+const answersRecorded = (c) => !c.portal && Boolean(c.dataverseHttpReader || c.sdkReferences || c.sdkRead);
 // The query options other than the UnMaskedData optional parameter (case-sensitive, as on every read).
 const withoutUnmasked = (params) => {
   const rest = new URLSearchParams(params);
@@ -819,16 +865,16 @@ const deltaLinkOf = (c, base, token) => linkOf(c, base, '$deltatoken', encodeDel
 
 // An alternate-key duplicate from the store answers the Web API's 412 Entity Key wording. fn may answer a promise (a store write on
 // the asynchronous pipeline, data.mjs createRecordAsync); its rejection is translated the same way.
-function translateKeyViolation(mapping, data, columnName, fn) {
+function translateKeyViolation(mapping, data, columnName, fn, labelOfKey) {
   try {
     const result = fn();
     return typeof result?.then === 'function'
       ? result.catch((error) => {
-          throw keyViolation(mapping, data, columnName, error);
+          throw keyViolation(mapping, data, columnName, error, labelOfKey);
         })
       : result;
   } catch (error) {
-    throw keyViolation(mapping, data, columnName, error);
+    throw keyViolation(mapping, data, columnName, error, labelOfKey);
   }
 }
 // The answer of CreateMultiple, UpdateMultiple and UpsertMultiple, whose rows are written in one statement: a value of an
@@ -838,21 +884,16 @@ const bulkKeyViolation = () =>
     ' Sql error: The operation attempted to insert a duplicate value for an attribute with a unique constraint. CRM ErrorCode: -2147012606 Sql ErrorCode: -2146232060 Sql Number: 2601',
     '0x80073002',
   );
-function keyViolation(mapping, data, columnName, error) {
+function keyViolation(mapping, data, columnName, error, labelOfKey) {
   if (error?.code !== 'DuplicateRecord' || !String(error.message).startsWith('A record that has the attribute values'))
     return error;
-  const attributesOf = (key) => key.attributes ?? key.keyAttributes ?? [];
   const keys = mapping.alternateKeys ?? [];
-  const key = keys.find((item) => attributesOf(item).every((name) => name in data)) ?? keys[0];
+  const key = keys.find((item) => columnsOfKey(item).every((name) => name in data)) ?? keys[0];
   if (!key) return error;
   if (columnName === null) return bulkKeyViolation();
-  const columns = attributesOf(key).map(columnName);
-  const keyName = key.name ?? attributesOf(key).join('_');
-  return new DataError(
-    `Entity Key ${keyName} violated. A record with the same value for ${columns.join(', ')} already exists. A duplicate record cannot be created. Select one or more unique values and try again.`,
-    412,
-    'DuplicateRecord',
-    { innerCode: '0x80060892', keyName, columns },
+  return duplicateKeyError(
+    labelOfKey?.(key) ?? key.name ?? columnsOfKey(key).join('_'),
+    columnsOfKey(key).map(columnName),
   );
 }
 
@@ -1104,8 +1145,14 @@ const trackingRefusal = (name) =>
 
 function collectFetchOperands(child, frame, named) {
   if (child.name !== 'condition' && child.name !== 'order') return;
-  for (const key of ['attribute', 'valueof'])
-    if (child.attrs[key]) named.push({ frame, entityname: child.attrs.entityname, attribute: child.attrs[key] });
+  const ordered = child.name === 'order';
+  const { attribute, valueof, entityname } = child.attrs;
+  if (attribute) named.push({ frame, entityname, attribute, ordered });
+  if (!valueof) return;
+  // valueof names a column of another link with the alias before it.
+  const dot = valueof.indexOf('.');
+  if (dot < 0) named.push({ frame, entityname, attribute: valueof, ordered });
+  else named.push({ frame, entityname: valueof.slice(0, dot), attribute: valueof.slice(dot + 1), ordered });
 }
 
 // The Web API reads each Targets item as crmbaseentity until it resolves its concrete type.
@@ -1652,14 +1699,70 @@ function pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct }) {
   const topBeyondPage = authoredTop > pageSize;
   return Boolean(related && !topBeyondPage && sameId(c.navigation.parent.id, cookie.parentId));
 }
+const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
 function resumeAfter(mark, cookie, joined) {
+  if (mark?.row)
+    return { id: mark.row.id, values: { versionnumber: mark.row.version, partitionid: mark.row.partition } };
+  // The place before every row of the next version.
   if (mark)
-    return mark.last
-      ? { id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', values: { versionnumber: String(mark.last) } }
-      : null;
+    return mark.last ? { id: EMPTY_ID, values: { versionnumber: String(mark.last + 1), partitionid: '' } } : null;
   return cookie?.lastId && (cookie.countOfRecords === undefined || joined)
     ? { id: cookie.lastId, values: { ...cookie.orderValues, [cookie.idColumn]: cookie.lastId } }
     : null;
+}
+
+// Organization writes retain the rule version once a business date has been populated, including
+// TimeZoneIndependent dates. Audit timestamps do not establish this history. Seeded rows without
+// history are unchanged by reads; a later write can establish it from a currently populated date.
+function timeZoneOnWrite(mapping, input, columns) {
+  if (
+    input.timezoneruleversionnumber != null ||
+    isElastic(mapping) ||
+    mapping.isVirtual ||
+    mapping.tableType === 'Virtual'
+  )
+    return {};
+  return columns.dates().some((name) => input[name] != null) ? { timezoneruleversionnumber: 4 } : {};
+}
+
+// Where a tracked page ends, for the next one to resume after. A version names its row alone unless rows share it (the
+// portal and imported data do not count by the organization's versions) or the row has none; then the row's key tells them
+// apart, on an elastic table with its partition.
+function trackedMark(rows, id, order) {
+  const lastOf = (column) => order?.find(({ name }) => name === column)?.last;
+  const version = lastOf('versionnumber');
+  const versionOf = ({ versionnumber: stored }) => Number(isExactNumeric(stored) ? stored.value : stored);
+  const own = version ? Number(version) : 0;
+  if (own && Number.isSafeInteger(own) && rows.filter((row) => versionOf(row) === own).length < 2) return String(own);
+  return trackedRowMark(version, id, lastOf('partitionid'));
+}
+
+// The request without its $select list, which formats every column of a row.
+function wholeRowContext(c) {
+  const url = new URL(c.url);
+  url.searchParams.delete('$select');
+  return { ...c, url };
+}
+
+// The changed row of an elastic table's delta: its columns with a value, without the owning user and team.
+function elasticChange(row) {
+  const left = (name) => row[name] == null || name === '_owninguser_value' || name === '_owningteam_value';
+  return Object.fromEntries(Object.entries(row).filter(([key]) => key.startsWith('@') || !left(key.split('@', 1)[0])));
+}
+
+// The changes a delta page delivers, from the place its cookie names: a row's own version, or how many entries the pages
+// before it covered, counted from the version the delta ends at (a deleted row has no version of its own).
+function deltaWindow(entries, { max, last }) {
+  const versionOf = (entry) => (entry.deleted ? null : entry.version);
+  const owned = (version) => entries.filter((entry) => versionOf(entry) === version).length === 1;
+  const start = last > max ? last - max : entries.findIndex((entry) => versionOf(entry) === last) + 1;
+  return {
+    start,
+    markOf: (index) => {
+      const version = versionOf(entries[index]);
+      return version != null && version <= max && owned(version) ? version : max + index + 1;
+    },
+  };
 }
 
 // The counts of a direct $apply page: of the rows grouped, at most PAGE_CAP of them.
@@ -1774,6 +1877,37 @@ function assertLinkOption(c) {
     });
 }
 
+// The columns a FetchXML answer holds under an alias of their own, its groups included.
+const renamedColumns = (info) => (info.columns ?? []).filter((column) => column.aliased && column.aggregate == null);
+function maskRenamed(fs, c, out, { key, entity, attribute }, view, recordId) {
+  if (out[key] == null) return;
+  const value = fs.maskValue(c.user, entity, attribute, out[key], view, recordId);
+  if (value === out[key]) return;
+  out[key] = value;
+  for (const name of Object.keys(out)) if (name.startsWith(`${key}@`)) delete out[name];
+}
+
+// The groups and aggregates of a read come from rows that hold a hidden value only where a field share reveals it (recorded
+// 2026-12-23, two runs), under aliases that may repeat the name of a hidden column: only the masking rules are left to apply,
+// to groups, amounts and counts alike, as text without a formatted value (recorded 2026-12-24, two runs). An amount that no
+// value went into stays 0: fetched, the row as the query answered it, knows those. zeroOf(column): whether a missing amount is
+// such a 0.
+function maskGroups(fs, c, row, info, { fetched, zeroOf }) {
+  const view = { unmask: c.unmasked === true, single: false };
+  const out = { ...row };
+  for (const column of info.columns ?? []) {
+    const { key, entity, attribute, aggregate } = column;
+    if (out[key] == null && zeroOf(column)) out[key] = 0;
+    else if (out[key] != null && !(aggregate && isValueless(fetched, key))) {
+      const mask = fs.resultMask?.(c.user, entity, attribute, view);
+      if (!mask) continue;
+      out[key] = mask(out[key]);
+      delete out[`${key}${FORMATTED}`];
+    }
+  }
+  return out;
+}
+
 // The lower-case foreign columns leave every row; the names each row held a value under.
 function dropForeignColumns(rows, foreign) {
   const dropped = new Map();
@@ -1814,6 +1948,16 @@ function storedQueryWithinTop(c) {
   return !(Number(params.get('$top')) > c.prefer?.maxPageSize); // NOSONAR: <= differs when $top is not a number or no page size is preferred (NaN, undefined)
 }
 
+// The ids a CreateMultiple write answers: the plug-in output parameter when the pipeline has one.
+function createdIds(result) {
+  const outputs = result.outputParameters?.values;
+  if (!outputs) return result.ids;
+  if (!Object.hasOwn(outputs, 'Ids')) return undefined;
+  if (outputs.Ids?.$type !== 'GuidArray' || !Array.isArray(outputs.Ids.values))
+    throw new DataError('CreateMultiple output Ids requires a typed Guid array.', 501, 'LocalPluginOutputUnsupported');
+  return outputs.Ids.values.map((value) => (typeof value === 'string' ? value : value.value));
+}
+
 // The document of a FetchXML query; malformed XML is an invalid request.
 function parsedFetchXml(xml) {
   try {
@@ -1842,11 +1986,33 @@ function missingDelete(c, mapping, key) {
   throw missingByKey(c, mapping, key);
 }
 // A stored query takes its fixed list of options before any is read (live cov-odata-query views.savedQuery.skip,
-// .apply); the UnMaskedData optional parameter is read as on any collection read (masking-rules.test.mjs).
+// .apply). UnMaskedData is not on it beside FetchXML (recorded 2026-12-24, two runs); beside a saved or user query it is not
+// recorded and stays allowed.
 function assertCollectionReadOptions(c, url, params) {
-  if (readsNatively(c)) assertBesideStoredQuery(withoutUnmasked(params), {});
+  const besideFetch = params.has('fetchXml') || params.has('fetchxml');
+  if (readsNatively(c)) assertBesideStoredQuery(besideFetch ? params : withoutUnmasked(params), {});
   checkQuery(url, { nativeSyntax: true, reading: true });
 }
+// The row that a target of an elastic bulk request names, in the partition it names; `text` is its key, null without one.
+function elasticTarget(c, target) {
+  const { mapping } = c;
+  const reference = target['@odata.id'] == null ? null : refOf(target['@odata.id']);
+  if (reference && reference.set !== mapping.entitySet) throw invalid('The target does not belong to the bound table.');
+  const text = reference?.id ?? target[mapping.idColumn];
+  const alternate = text == null ? null : parseKey(text)?.alternate;
+  return { text, item: { ...c, partitionId: alternate?.partitionid ?? target.partitionid ?? null } };
+}
+
+// Runs `write` for one target and keeps its answer or its refusal in the outcome.
+async function elasticOutcome(outcome, write) {
+  try {
+    outcome.value = await write();
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    outcome.error = error;
+  }
+}
+
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
 // and an undefined flag keeps tracking allowed.
 // fieldSecurity is a getter for api.fieldSecurity (dataverse-fls): the extension installs after the handlers exist. Absent or
@@ -1870,7 +2036,7 @@ export function createRecordHandlers({
   // step. Answers the refusal to raise later, or null; any other authorization failure throws at once.
   const privilegeRefusal = (c, entity, operation, mapping, row) => {
     try {
-      authorize(c, entity, operation, mapping, row);
+      principals.authorize({ user: c.user, entity, operation, row, mapping, privilegeOnly: true });
       return null;
     } catch (error) {
       if (error?.details?.innerCode !== '0x80040220') throw error;
@@ -1891,6 +2057,25 @@ export function createRecordHandlers({
     if (!refusal) return;
     if (!messageStepsRun(c, mapping, 'create')) throw refusal;
     createRefusals.set(data, refusal);
+  };
+  // The access check of a create: the caller's Create reaches a row of this owner (the named one, else the caller). It is part
+  // of the security checks, which the PreValidation steps precede (Learn: Event framework), so it reads the owner they leave.
+  // The privilege comes first, then the named owner has to read the table, then the row is within reach (recorded).
+  const authorizeCreatedRow = (c, mapping, data) => {
+    const owner = ownerOf(data);
+    const request = { user: c.user, entity: mapping.logicalName, operation: 'create', mapping };
+    if (owner && guidKey(owner.id) !== guidKey(c.user.systemuserid)) {
+      principals.authorize({ ...request, privilegeOnly: true });
+      assertOwnerReads(c, mapping, owner, true);
+    }
+    principals.authorize({ ...request, owner });
+  };
+  // With steps on the Create the owner is checked as they leave it: after PreValidation, and once more in the operation
+  // (settleOwner), after PreOperation (recorded).
+  const deferCreatedRow = (c, mapping, data) => {
+    const steps = messageStepsRun(c, mapping, 'create');
+    if (!steps) authorizeCreatedRow(c, mapping, data);
+    createOwnerChecks.set(data, steps ? (target) => authorizeCreatedRow(c, mapping, target) : null);
   };
   // A read refusal waits for the read's PreValidation and PreOperation steps when it has any.
   const deferReadRefusal = (c, mapping, operation, row) => {
@@ -1996,30 +2181,65 @@ export function createRecordHandlers({
         });
     }
   };
+  // A write answers with its own row, also with what a plain read does not show yet (dataverse-unpublished.mjs).
+  const asWritten = (c) => ({ ...c, unpublished: true });
   const filterOf = (c, mapping) =>
-    principals.readFilter({ user: c.user, entity: mapping.logicalName, mapping }) ?? null;
+    principals.readFilter({
+      user: c.user,
+      entity: mapping.logicalName,
+      mapping,
+      unpublished: c.unpublished,
+    }) ?? null;
   // Row filter for every table a query reads: root, $expand, navigation $filter/$orderby and link-entity. Those tables are
   // read-authorized up front (assertQueryMembers, fetchXmlPage), so an empty table still answers 403; this trims rows.
-  const rowsFilterOf = (c) => {
-    const filters = new Map();
-    return (name, row) => {
-      if (!filters.has(name)) filters.set(name, principals.readFilter({ user: c.user, entity: name }) ?? (() => true));
-      return filters.get(name)(row);
+  // The row a request reads by its id (`readId`) passes the filter of a single read.
+  const rowsFilterOf = (c, readId = null) => {
+    const filterFor = (single) => {
+      const filters = new Map();
+      return (name, row) => {
+        if (!filters.has(name))
+          filters.set(
+            name,
+            principals.readFilter({ user: c.user, entity: name, single, unpublished: c.unpublished }) ?? (() => true),
+          );
+        return filters.get(name)(row);
+      };
     };
+    const [listed, read] = [filterFor(false), filterFor(true)];
+    const isRead = (name, row) => readId != null && sameId(row[store.resolveMapping(name).idColumn], readId);
+    return (name, row) => (isRead(name, row) ? read : listed)(name, row);
   };
   // Column security for the same reads: the store evaluates every table's rows with the columns the caller cannot read nulled
   // (api.fieldSecurity.rowMask), so no filter, order, aggregate, join, lambda or $expand option observes a hidden value.
-  const rowsOptionsOf = (c) => {
+  // concealedColumn names the columns the caller gets masked: a query that orders by one, also when only a RetrieveMultiple step
+  // puts the order there, has no paging cookie, which would hold the stored values.
+  const columnSecurityOf = (c) => {
+    const fs = fieldSecurity();
+    const view = { unmask: c.unmasked === true, single: false };
+    return {
+      backendRowsMask: (name) => fs.rowMask(c.user, name),
+      concealedColumn: (logical, column) => Boolean(fs.resultMask?.(c.user, logical, column, view)),
+    };
+  };
+  const rowsOptionsOf = (c, readId = null) => {
     const fs = fieldSecurity?.();
     return {
-      backendRowsFilter: rowsFilterOf(c),
+      backendRowsFilter: rowsFilterOf(c, readId),
       ...(c.dataverseHttpReader && !c.portal ? { rowParts: (mapping) => imageParts(store, mapping) } : {}),
       bypassCustomPlugins: c.bypassCustomPlugins === true,
       bypassStepIds: c.bypassStepIds,
       ...(c.sdkQuery ? { sdkQuery: c.sdkQuery } : {}),
       sdkResponseToken: c.sdkResponseToken,
-      ...(fs?.rowMask ? { backendRowsMask: (name) => fs.rowMask(c.user, name) } : {}),
+      ...(fs?.rowMask ? columnSecurityOf(c) : {}),
+      ...(c.unpublished ? { backendRowsMask: unpublishedMask(c, fs) } : {}),
     };
+  };
+  // The rows with their changes that are not published, under the same column security.
+  const unpublishedMask = (c, fs) => (name) => {
+    const changed = unpublishedRow(store, store.resolveMapping(name)?.logicalName);
+    const mask = fs?.rowMask?.(c.user, name) ?? null;
+    if (!changed || !mask) return changed ?? mask;
+    return Object.assign((row) => mask(changed(row)), { hiddenColumn: mask.hiddenColumn });
   };
   // Web API reads add their request inputs to the Retrieve/RetrieveMultiple Target-less parameters (native recorder
   // parity corpus, reads): IncludeAnnotations (whether Prefer asks for annotations), and for collections the app-module
@@ -2048,7 +2268,10 @@ export function createRecordHandlers({
       ? { hidden: mapping.idColumn }
       : {};
   };
-  // Whether an answer also shows a column its rows are ordered by.
+  // Whether column security covers a column of a table, the base amount of a secured money column included.
+  const coveredColumn = (table, name) => isCoveredBySecurity((column) => readDefinition(table, column), name);
+  // Whether an answer also shows a column its rows are ordered by. secured: a secured one too, which the children of a
+  // collection read show to a caller who can read it (recorded 2026-12-23, two runs); no other read of it is recorded.
   const ORDER_COLUMNS = new Set([
     'string',
     'integer',
@@ -2061,12 +2284,13 @@ export function createRecordHandlers({
     'boolean',
     'file',
   ]);
-  function orderColumn(table, name) {
+  function orderColumn(table, name, secured = false) {
     // The owning user is kept as its own id, so an order by it reads as a column (live open5 by._owninguser_value).
     if (name === '_owninguser_value') return true;
     const field = readDefinition(table, name);
     const imageId = name.endsWith('id') && readDefinition(table, name.slice(0, -2))?.dataverseType === 'image';
-    return name !== 'versionnumber' && !isSecuredField(field) && (imageId || ORDER_COLUMNS.has(fieldKind(field)));
+    if (name === 'versionnumber' || (isSecuredField(field) && !secured)) return false;
+    return imageId || ORDER_COLUMNS.has(fieldKind(field));
   }
   const countAnswer = (c, count) => ({
     status: 200,
@@ -2083,7 +2307,7 @@ export function createRecordHandlers({
       nativeQuery: Boolean(c.dataverseHttpReader) && !c.portal,
       ...(c.dataverseHttpReader && !c.portal ? { childOrderColumn: orderColumn } : {}),
       ...extra,
-      ...rowsOptionsOf(c),
+      ...rowsOptionsOf(c, extra.id),
     });
   // Field metadata as this layer reads it: the system lookups are always declared, so a null lookup serializes as _x_value.
   const systemFields = (logical) => {
@@ -2106,13 +2330,15 @@ export function createRecordHandlers({
   // Collection projection is synchronous. Reuse derived definitions only while
   // shaping that page; the next request must observe source/metadata changes.
   let projectionFields = null;
+  let projectionMasks = null;
   const projectPage = (fn) => {
-    const previous = projectionFields;
+    const previous = [projectionFields, projectionMasks];
     projectionFields ??= new Map();
+    projectionMasks ??= new Map();
     try {
       return fn();
     } finally {
-      projectionFields = previous;
+      [projectionFields, projectionMasks] = previous;
     }
   };
   const declaredFields = (logical, includeNonOData = false) => {
@@ -2121,6 +2347,14 @@ export function createRecordHandlers({
     const fields = metadata?.recordFields?.(logical, { includeNonOData });
     projectionFields?.set(key, fields);
     return fields;
+  };
+  // The few declared columns a rule applies to: every row of a page needs them, so the wide table is searched once.
+  const declaredWhere = (logical, rule) => {
+    const key = `${logical}:${rule.name}`;
+    if (projectionFields?.has(key)) return projectionFields.get(key);
+    const found = Object.entries(declaredFields(logical, true) ?? {}).filter(([, field]) => rule(field));
+    projectionFields?.set(key, found);
+    return found;
   };
   const readFieldsOf = (logical) => {
     if (projectionFields?.has(logical)) return projectionFields.get(logical);
@@ -2140,8 +2374,8 @@ export function createRecordHandlers({
     projectionFields?.set(logical, fields);
     return fields;
   };
-  const readDefinition = (mapping, name) => {
-    const fields = metadata?.recordFields ? readFieldsOf(mapping.logicalName) : null;
+  const describedFieldsOf = (logical) => (metadata?.recordFields ? readFieldsOf(logical) : null);
+  const readDefinition = (mapping, name, fields = describedFieldsOf(mapping.logicalName)) => {
     const column = /^_(.+)_value$/.exec(name)?.[1] ?? name;
     // A platform table no metadata describes declares its own read columns (dataverse-implicit-relationships platformTable).
     if (fields) return Object.hasOwn(fields, column) ? fields[column] : mapping.platformFields?.[column];
@@ -2238,7 +2472,7 @@ export function createRecordHandlers({
           stored.some((row) => row.transactioncurrencyid != null),
         );
       else {
-        const rows = store.state.tables[mapping.logicalName] ?? [];
+        const rows = untrackedMember(store.state.tables, mapping.logicalName) ?? [];
         table.all = new Set(
           rows.filter((row) => row.transactioncurrencyid != null).map((row) => keyOfId(row[mapping.idColumn])),
         );
@@ -2248,10 +2482,10 @@ export function createRecordHandlers({
   }
   // A write that gives a money column a non-null value stores the base currency on the row, once the organization has one.
   // A row never given a money value has no currency lookup; setting a money value supplies one.
-  function currencyOnWrite(mapping, row) {
+  function currencyOnWrite(mapping, row, { isMoney }) {
     // An explicit currency lookup (a body bind resolved to the column) is kept, not replaced by the base currency.
     if (row?.transactioncurrencyid != null) return {};
-    const given = Object.keys(row ?? {}).some((key) => !key.includes('@') && row[key] != null && isMoney(mapping, key));
+    const given = Object.keys(row ?? {}).some((key) => !key.includes('@') && row[key] != null && isMoney(key));
     const base = given ? baseCurrency() : null;
     return base ? { transactioncurrencyid: base.transactioncurrencyid } : {};
   }
@@ -2292,26 +2526,18 @@ export function createRecordHandlers({
       for (const key of Object.keys(out)) {
         if (!key.endsWith('_base') || !isMoney(mapping, key) || out[key] == null) continue;
         if (Number(readDefinition(mapping, key)?.precisionSource) === 2)
-          out[`${key}${FORMATTED}`] = statedMoneyText(mapping, key, out[key], base);
+          out[`${key}${FORMATTED}`] = statedMoneyText(
+            out[key],
+            readDefinition(mapping, key),
+            base,
+            store.state.settings,
+          );
       }
     if (!own || sameId(own.transactioncurrencyid, base?.transactioncurrencyid)) return;
     for (const key of Object.keys(out)) {
       if (key.includes('@') || key.endsWith('_base') || !isMoney(mapping, key) || out[key] == null) continue;
-      out[`${key}${FORMATTED}`] = statedMoneyText(mapping, key, out[key], own);
+      out[`${key}${FORMATTED}`] = statedMoneyText(out[key], readDefinition(mapping, key), own, store.state.settings);
     }
-  }
-  function statedMoneyText(mapping, key, value, currency) {
-    const definition = readDefinition(mapping, key);
-    const precision =
-      definition?.precisionSource === 0
-        ? definition
-        : { ...definition, precision: currency.currencyprecision ?? definition?.precision };
-    const settings = {
-      ...store.state.settings,
-      currencySymbol: currency.currencysymbol ?? store.state.settings.currencySymbol,
-    };
-    const text = formattedValue(value, precision, settings);
-    return value.value?.startsWith?.('-') ? text.replace(/^([^\d-]*)-(.*)$/, '($1$2)') : text;
   }
 
   // Entity set names are case-sensitive; logical names do not route (Dataverse 404 0x8006088a).
@@ -2424,7 +2650,8 @@ export function createRecordHandlers({
   const isBindable = (mapping, nav) =>
     Boolean(navigationOf(mapping, nav)) ||
     (LOOKUP_SYSTEM.has(nav) && isMember(mapping, nav)) ||
-    nav === 'transactioncurrencyid' ||
+    // On the currency table itself this name is the key.
+    (nav === 'transactioncurrencyid' && nav !== mapping.idColumn) ||
     undeclaredLookup(mapping, nav);
   const undeclared = (set, nav) =>
     invalid(
@@ -2443,13 +2670,23 @@ export function createRecordHandlers({
     const lookup = fieldKind(store.fieldDefinition(mapping.logicalName, key, fieldsOf)) === 'lookup';
     const deepInsert = navigationOf(mapping, key) && body[key] && typeof body[key] === 'object';
     if (LOOKUP_SYSTEM.has(key) || LOOKUP_VALUE.test(key) || (lookup && !deepInsert))
-      throw plainLookupError(key, mapping.logicalName, body[key]);
+      throw plainLookupError(key, mapping, body[key], isBindable(mapping, key));
     // A file column holds the id of its file: content sent in its place is refused (live cov-writes writes.post-file-in-json).
-    if (typeof body[key] === 'string' && !GUID_TEXT.test(body[key]) && fileColumnKind(mapping, key) === 'file')
+    // The token of an upload that has not finished is no id either (recorded 2026-12-24, two runs).
+    if (
+      typeof body[key] === 'string' &&
+      (!GUID_TEXT.test(body[key]) || isUploadToken(store, body[key])) &&
+      fileColumnKind(mapping, key) === 'file'
+    )
       throw invalid(`The file attribute value sent ${body[key]} is not a valid Guid.`, '0x80060888');
     if ((!update && readOnlyCompanion(mapping, key)) || rollupCompanion(mapping, key)) delete body[key];
     else if (!isMember(mapping, key)) throw unknownProperty(key, mapping);
   }
+  // 0 simple, 1 calculated, 2 rollup, 3 formula.
+  const sourceTypeOf = (definition) => {
+    const sourceType = definition?.sourceType ?? definition?.columnMetadata?.sourceType;
+    return Number(sourceType?.Value ?? sourceType);
+  };
   // A column a read derives, the exchange rate of a table with money and the parts of a file or an image, is dropped from a
   // create (live cov-writes writes.post-readonly-money-base, post-readonly-file-image-parts).
   // The date and state a rollup column keeps beside its value are the recalculation's: a write of them is dropped (live
@@ -2457,9 +2694,7 @@ export function createRecordHandlers({
   const rollupCompanion = (mapping, key) => {
     const [, column] = /^(.+)_(?:date|state)$/.exec(key) ?? [];
     if (!column || isMember(mapping, key)) return false;
-    const definition = store.fieldDefinition(mapping.logicalName, column, fieldsOf);
-    const sourceType = definition?.sourceType ?? definition?.columnMetadata?.sourceType;
-    return Number(sourceType?.Value ?? sourceType) === 2;
+    return sourceTypeOf(store.fieldDefinition(mapping.logicalName, column, fieldsOf)) === 2;
   };
   const readOnlyCompanion = (mapping, key) =>
     !isMember(mapping, key) &&
@@ -2506,16 +2741,22 @@ export function createRecordHandlers({
     navigation(mapping, name) {
       const rel = navigationOf(mapping, name);
       if (rel) return { many: rel.many !== false, mapping: store.resolveMapping(rel.entity) };
-      return LOOKUP_SYSTEM.has(name) && isMember(mapping, name) ? { many: false, mapping: null } : undefined;
+      return isBindable(mapping, name) ? { many: false, mapping: null } : undefined;
     },
-    column: columnType,
+    // A lookup is a property under its navigation name and as _<column>_value, never under a logical name that differs.
+    column: (mapping, name) =>
+      !LOOKUP_VALUE.test(name) &&
+      fieldKind(store.fieldDefinition(mapping.logicalName, name, fieldsOf)) === 'lookup' &&
+      !isBindable(mapping, name)
+        ? undefined
+        : columnType(mapping, name),
     bindable: (mapping, name) => isBindable(mapping, name),
     lookup: (mapping, name) => fieldKind(store.fieldDefinition(mapping.logicalName, name, fieldsOf)) === 'lookup',
     /** Whether a relative link names an entity set and a key, as the service's URI parser reads it. */
     resolvesLink(link) {
       if (/^[a-z][a-z\d+.-]*:/i.test(link)) return undefined;
       const set = /^\/?([^(/?]+)\(.+\)$/.exec(link)?.[1];
-      return set !== undefined && Object.values(store.state.mappings).some((item) => item.entitySet === set);
+      return set !== undefined && entitySetOwner(store.state.mappings, set) !== undefined;
     },
   };
   const readerOf = (c) =>
@@ -2528,7 +2769,7 @@ export function createRecordHandlers({
   function assertOwnLink(link) {
     if (typeof link !== 'string' || /^https?:\/\//i.test(link)) return;
     const segment = /^[^(/?]*/.exec(link.replace(/^\//, ''))[0];
-    if (segment && !Object.values(store.state.mappings).some((item) => item.entitySet === segment))
+    if (segment && entitySetOwner(store.state.mappings, segment) === undefined)
       throw new DataError(`Resource not found for the segment '${segment}'.`, 404, 'UnknownEntity', {
         httpStatus: 404,
         innerCode: '0x80060888',
@@ -2872,7 +3113,8 @@ export function createRecordHandlers({
         throw new DataError('Aggregation is not supported while doing a $expand', 501, 'UnsupportedQueryFunction');
     }
     assertOwnStar(read.expand, mapping);
-    whileReading(() => assertExpandSize(c.bound, c.starCollections, c.dataverseExpandLimit));
+    const { QueryLinkEntityLimit: maxJoins } = platformValues(store.state);
+    whileReading(() => assertExpandSize(c.bound, c.starCollections, c.dataverseExpandLimit, maxJoins));
     if (apply?.grouped && order.length)
       throw invalid('An alias is required for an order clause for an aggregate Query.', '0x80041134');
     if (!apply?.grouped) assertOrderLinks(c, mapping, c.url.searchParams.get('$orderby'));
@@ -2887,6 +3129,23 @@ export function createRecordHandlers({
     const projected = markCollectionShape(c, select, apply);
     return { apply, model, keys, projected };
   }
+  /**
+   * The checks of the $filter, $orderby, $select, $expand and $top of a direct collection read, for a caller that reads the rows
+   * itself (connector-runtime.mjs). They read names and types only: the caller authorizes the read.
+   */
+  function checkCollectionOptionsInternal(logical, options) {
+    const url = new URL('http://localhost/');
+    for (const [name, value] of Object.entries(options)) url.searchParams.set(name, String(value));
+    const c = {
+      url,
+      user: systemUser(),
+      dataverseHttpReader: {},
+      route: { kind: 'collection' },
+      prefer: {},
+      headers: {},
+    };
+    readCollectionOptions(c, store.resolveMapping(logical));
+  }
   const assertSortable = (mapping, path) => {
     if (path.length === 1 && fieldKind(readDefinition(mapping, path[0])) === 'multichoice')
       throw invalid('GroupBy or OrderBy Query is not supported for MultiSelectPickList Attribute Type.', '0x80050224');
@@ -2899,7 +3158,7 @@ export function createRecordHandlers({
     assertExpandReadable(c, mapping, expand, aliases);
     const orderby = searchParams.has('$apply') ? null : searchParams.get('$orderby');
     assertOrderMembers(c, mapping, orderby);
-    if (security()) assertUnmaskedQuery(c, mapping, { filter: searchParams.get('$filter'), orderby, expand }, aliases);
+    if (security()) assertQueryOperands(c, mapping, { filter: searchParams.get('$filter'), orderby, expand }, aliases);
   }
   function assertOrderMembers(c, mapping, orderby) {
     const aliases = aliasesOf(c.url.searchParams);
@@ -2965,7 +3224,7 @@ export function createRecordHandlers({
     const items = readExpand();
     checkExpand(items);
     if (security())
-      assertUnmaskedQuery(c, mapping, { filter, orderby: params.get('$orderby'), expand: items }, aliases);
+      assertQueryOperands(c, mapping, { filter, orderby: params.get('$orderby'), expand: items }, aliases);
   }
 
   function shapeOrganizationLookup(c, mapping, formatted, single = false) {
@@ -3036,8 +3295,13 @@ export function createRecordHandlers({
     )
       delete formatted[CURRENCY];
   }
+  function shapeUnpublishedVersion(c, mapping, row, formatted) {
+    const pending = c.unpublished ? unpublishedVersion(store, mapping, row[mapping.idColumn]) : null;
+    if (pending && formatted['@odata.etag']) formatted['@odata.etag'] = `W/"${pending}"`;
+  }
   function formatRow(c, mapping, row, options) {
     const formatted = c.formatter.formatEntity(row, mapping, options);
+    shapeUnpublishedVersion(c, mapping, row, formatted);
     dropCurrencyColumns(c, mapping, formatted, options);
     shapeOwnerAnnotations(formatted, mapping.logicalName);
     // Keyed organization-owned reads retain their organization lookup under $select;
@@ -3055,13 +3319,16 @@ export function createRecordHandlers({
     const own = held ? rowCurrencyOf(c, mapping, row) : null;
     shapeMoney(mapping, formatted, { currencyWanted: held && (currencySelected(c) || named), named, own });
     selectedSystemValues(c, mapping, row, formatted);
-    selectedFileNames(c, mapping, options?.lead == null ? row : { [mapping.idColumn]: options.lead }, row, formatted);
+    nameSelectedFiles(c, mapping, c.url.searchParams.get('$select'), options?.page?.[0] ?? row, row, formatted);
     shapeMissingCurrency(c, mapping, formatted, held, options?.pageCurrency);
     if (options?.allColumns) fillColumns(c, mapping, formatted);
     // After fillColumns: the _base amounts copy the base currency's text, and stay in the base currency.
     restateMoney(mapping, formatted, own);
     const backReferences = options?.expand?.length
-      ? pageExpansions(c, mapping, row, formatted, options.expand, { collection: options.single !== true })
+      ? pageExpansions(c, mapping, row, formatted, options.expand, {
+          collection: options.single !== true,
+          leads: options.leads ?? leadingChildren([row], options.expand),
+        })
       : [];
     // An aggregate or group is a projection, not a stored entity with credential-presence flags.
     if (!options?.aggregated) shapeValueFlags(c, mapping, storedRowOf(c, mapping, formatted) ?? row, formatted);
@@ -3083,7 +3350,13 @@ export function createRecordHandlers({
   // Only entity rows and explicitly declared expanded relationships participate.
   // Run after row/column projection so metadata order cannot admit a hidden field.
   const propertyOrderOf = (c, mapping, form) =>
-    c.propertyOrder?.(mapping.logicalName, form) ?? metadata?.httpPropertyOrder?.(mapping.logicalName);
+    c.propertyOrder?.(mapping.logicalName, form) ?? metadataOrderOf(c, mapping.logicalName);
+  // The order derives from every column definition of the table: a request that reads many rows derives it once.
+  function metadataOrderOf(c, logical) {
+    const orders = (c.metadataOrders ??= new Map());
+    if (!orders.has(logical)) orders.set(logical, metadata?.httpPropertyOrder?.(logical));
+    return orders.get(logical);
+  }
   function orderHttpRow(c, mapping, formatted, expand = []) {
     if (!c.dataverseHttpReader) return formatted;
     const result = httpRow(c, mapping, orderODataProperties(formatted, propertyOrderOf(c, mapping)), readDefinition);
@@ -3206,7 +3479,10 @@ export function createRecordHandlers({
   function storedRowOf(c, mapping, projected) {
     const tables = (c.storedRows ??= new Map());
     if (!tables.has(mapping.logicalName))
-      tables.set(mapping.logicalName, rowsById(store.tableRows(mapping.logicalName), mapping.idColumn));
+      tables.set(
+        mapping.logicalName,
+        rowsById(store.tableRows(mapping.logicalName, { readOnly: true }), mapping.idColumn),
+      );
     const candidates = tables.get(mapping.logicalName).get(idKey(projected[mapping.idColumn])) ?? [];
     return candidates.find((row) => !isElastic(mapping) || samePartition(row.partitionid, c.partitionId));
   }
@@ -3219,19 +3495,40 @@ export function createRecordHandlers({
       : storedRowOf(c, store.resolveMapping('transactioncurrency'), { transactioncurrencyid: id });
   }
 
-  // A selected file column brings the name of the file, in a list when its first row holds one (live q17w media.select.4).
-  function selectedFileNames(c, mapping, first, projected, formatted) {
-    if (!c.dataverseHttpReader || c.portal) return;
-    for (const name of parseSelect(c.url.searchParams.get('$select')) ?? []) {
+  // The file columns of a $select that the row answers.
+  function selectedFiles(mapping, select, formatted) {
+    return (parseSelect(select) ?? []).filter((name) => {
       const definition = readDefinition(mapping, name);
-      if (formatted[name] === undefined || fieldKind(definition) !== 'file' || definition.dataverseType === 'image')
-        continue;
-      if (unreadableColumn(mapping.logicalName, name) || storedRowOf(c, mapping, first)?.[name] == null) continue;
-      // A file the caller may not read (null here) keeps its name to itself.
-      const held = formatted[name] == null ? null : storedRowOf(c, mapping, projected);
-      formatted[`${name}_name`] ??= held?.[`${name}_name`] ?? null;
-    }
+      return (
+        formatted[name] !== undefined &&
+        fieldKind(definition) === 'file' &&
+        definition.dataverseType !== 'image' &&
+        !unreadableColumn(mapping.logicalName, name)
+      );
+    });
   }
+  // A file the caller may not read (null here) keeps its name to itself.
+  function nameFile(c, mapping, name, projected, formatted) {
+    const held = formatted[name] == null ? null : storedRowOf(c, mapping, projected);
+    formatted[`${name}_name`] ??= held?.[`${name}_name`] ?? null;
+  }
+  // A selected file column brings the name of the file when the first row of the page holds a file: then every row has the
+  // name, null without a file. When it holds none, no row has it (live q17w media.select.4; recorded 2026-12-24, two runs).
+  // `first` is the first row as this caller reads it, so a file hidden from the caller counts as none.
+  function nameSelectedFiles(c, mapping, select, first, projected, formatted) {
+    if (!readsNatively(c)) return;
+    for (const name of selectedFiles(mapping, select, formatted))
+      if (first[name] != null) nameFile(c, mapping, name, projected, formatted);
+  }
+  // The first related row of the whole page for each expanded collection: the rows in their order, those without any
+  // skipped. It decides for the related rows of every row (recorded 2026-12-24, two runs).
+  const leadingChildren = (rows, expand) =>
+    new Map(
+      expand.map(({ navigation }) => [
+        navigation,
+        rows.find((row) => Array.isArray(row[navigation]) && row[navigation].length)?.[navigation][0],
+      ]),
+    );
   function selectedSystemValues(c, mapping, projected, formatted) {
     if (!metadata?.recordFields) return;
     const selected = parseSelect(c.url.searchParams.get('$select'));
@@ -3331,6 +3628,14 @@ export function createRecordHandlers({
   }
 
   function columnNamesOf(mapping) {
+    const key = `${mapping.logicalName}:names`;
+    const known = projectionFields?.get(key);
+    if (known) return known;
+    const found = readColumnNames(mapping);
+    projectionFields?.set(key, found);
+    return found;
+  }
+  function readColumnNames(mapping) {
     const names = [mapping.idColumn, ...(metadata?.recordFields ? [] : TABLE_COLUMNS)];
     const moneys = [];
     const dateColumns = [];
@@ -3497,7 +3802,7 @@ export function createRecordHandlers({
     const reference = heldReference(c, item, target, id);
     delete row[item.navigation];
     const name = referenceColumn(rel, item);
-    c.formatter.writeLookup(row, mapping, name, id, `_${name}_value`);
+    writeReference(c, row, mapping, name, id);
     return Object.assign(orderODataProperties(row, propertyOrderOf(c, mapping)), { [item.navigation]: reference });
   }
   // A joined query reads the version of a row with all its columns, and not beside named ones (live open22 parent.*).
@@ -3508,19 +3813,25 @@ export function createRecordHandlers({
   // The owner columns all read the stored owner, each under its own name.
   const referenceColumn = (rel, item) =>
     ['ownerid', 'owninguser', 'owningteam'].includes(item.navigation) ? item.navigation : rel.from;
+  // The value of a column that a relationship reads, beside its expansion: a lookup property with its annotations, or the
+  // plain property of a uniqueidentifier column (an instance's seriesid).
+  function writeReference(c, row, mapping, column, value) {
+    if (fieldKind(readDefinition(mapping, column)) === 'guid') row[column] = value;
+    else if (readsNatively(c)) c.formatter.writeLookup(row, mapping, column, value, `_${column}_value`);
+    else row[`_${column}_value`] = value;
+  }
   // An expanded lookup read as a reference: the lookup value beside the reference to its row.
   function shapeExpandedReference(c, mapping, rel, formatted, item, value, target) {
     if (readsNatively(c)) {
       const id = referencedId(c, mapping, formatted, rel, item, value);
-      const name = referenceColumn(rel, item);
-      c.formatter.writeLookup(formatted, mapping, name, id, `_${name}_value`);
+      writeReference(c, formatted, mapping, referenceColumn(rel, item), id);
       formatted[item.navigation] = readsRows(c.bound ?? [])
         ? heldReference(c, item, target, id)
         : referenceTo(c, item, target, id);
       return;
     }
     const id = value[target.idColumn];
-    formatted[`_${rel.from}_value`] = id;
+    writeReference(c, formatted, mapping, rel.from, id);
     formatted[item.navigation] = { '@odata.id': entityUrl(c.origin, c.version, target.entitySet, id) };
   }
   // The inverse collection of a lookup is empty on a keyed read. A collection read
@@ -3555,7 +3866,7 @@ export function createRecordHandlers({
   // An expanded collection holds at most PAGE_CAP rows; its nav@odata.nextLink pages on through the navigation (nested paging).
   // A collection query links every expanded collection (short or empty too); its child row carries the parent's lookup; a
   // child with no $select carries every column. A keyed read supplies the expanded lookup ETag.
-  function pageExpansion(c, mapping, row, formatted, spec, { collection, inverse }) {
+  function pageExpansion(c, mapping, row, formatted, spec, { collection, inverse, lead }) {
     const links = c.bound?.find((bound) => bound.navigation === spec.navigation)?.pairs;
     const item = links ? { ...spec, links } : spec;
     const rel = readNavigation(c, mapping, item.navigation);
@@ -3564,7 +3875,13 @@ export function createRecordHandlers({
     if (!rel || value == null) return;
     if (!Array.isArray(value)) return shapeExpandedLookup(c, mapping, rel, formatted, item, collection);
     if (settleUnpagedExpansion(c, formatted, item, value, collection)) return;
-    if (rel.many !== false) for (const child of value) shapeChild(c, mapping, row, rel, child, item, collection);
+    if (rel.many !== false) {
+      const target = store.resolveMapping(rel.entity);
+      for (const child of value) {
+        shapeChild(c, mapping, row, rel, child, item, collection);
+        nameSelectedFiles(c, target, item.select, lead ?? child, child, child);
+      }
+    }
     // The children of one row keep to the page size asked for it (live open8 place.one), not those of a row a lookup leads
     // to (live open34 nav.0.page).
     const paged = !collection && !c.throughLookup && c.dataverseHttpReader && !c.portal;
@@ -3613,7 +3930,7 @@ export function createRecordHandlers({
     ) {
       // A lookup to another table of a polymorphic column keeps its value beside the empty reference.
       const id = referencedId(c, mapping, formatted, rel, item, null);
-      if (id != null) c.formatter.writeLookup(formatted, mapping, rel.from, id, `_${rel.from}_value`);
+      if (id != null) writeReference(c, formatted, mapping, rel.from, id);
     }
   }
   // A short page of expanded rows: a collection read links to it, a keyed read to the next page of its expansions.
@@ -3666,7 +3983,7 @@ export function createRecordHandlers({
     };
     return parseOrderBy(item.orderby, { nativeSyntax: true })
       .map(({ path }) => path.join('/'))
-      .filter((name) => !name.includes('/') && !isSecuredField(readDefinition(target, lookupColumn(name))))
+      .filter((name) => !name.includes('/') && !coveredColumn(target, lookupColumn(name)))
       .map((name) => {
         const column = lookupColumn(name);
         const named = { name, first: text(from[column]), last: text(to[column]) };
@@ -3675,7 +3992,7 @@ export function createRecordHandlers({
         return orderCookieColumn(c, target, named);
       });
   }
-  function pageExpansions(c, mapping, row, formatted, expand, { collection = true } = {}) {
+  function pageExpansions(c, mapping, row, formatted, expand, { collection = true, leads } = {}) {
     const parallelPeer =
       !collection &&
       expand.length > 1 &&
@@ -3687,7 +4004,7 @@ export function createRecordHandlers({
     for (const item of expand) {
       const inverse = parallelPeer && parallelLookup(c, mapping, item);
       if (inverse) backReferences.push(inverse);
-      pageExpansion(c, mapping, row, formatted, item, { collection, inverse });
+      pageExpansion(c, mapping, row, formatted, item, { collection, inverse, lead: leads?.get(item.navigation) });
     }
     return backReferences;
   }
@@ -3732,8 +4049,9 @@ export function createRecordHandlers({
     };
   }
 
-  // A keyed self-referencing N:N expansion leaves nested collections empty, including the inverse role.
-  function shapePeerCollections(c, mapping, child, item) {
+  // A keyed self-referencing N:N expansion leaves nested collections empty, including the inverse role, and so does a keyed
+  // 1:N expansion (recorded 2026-12-23, two runs).
+  function emptyNestedCollections(c, mapping, child, item) {
     for (const spec of item.expand ?? []) {
       const nested = relationshipOf(c, mapping, spec.navigation);
       if (nested?.many) child[spec.navigation] = [];
@@ -3748,21 +4066,13 @@ export function createRecordHandlers({
       rel.to &&
       rel.from &&
       child[`_${rel.to}_value`] === undefined
-    ) {
-      if (c.dataverseHttpReader && !c.portal)
-        c.formatter.writeLookup(
-          child,
-          store.resolveMapping(rel.entity),
-          rel.to,
-          row[rel.from] ?? null,
-          `_${rel.to}_value`,
-        );
-      else child[`_${rel.to}_value`] = row[rel.from] ?? null;
-    }
-    if (!collection && rel.intersect && rel.entity === mapping.logicalName)
-      shapePeerCollections(c, mapping, child, item);
-    if (item.select) return;
+    )
+      writeReference(c, child, store.resolveMapping(rel.entity), rel.to, row[rel.from] ?? null);
     const target = store.resolveMapping(rel.entity);
+    if (!collection && rel.intersect && rel.entity === mapping.logicalName)
+      emptyNestedCollections(c, mapping, child, item);
+    else if (!collection && !rel.intersect && readsNatively(c)) emptyNestedCollections(c, target, child, item);
+    if (item.select) return;
     for (const name of columnNamesOf(target).names) if (!(name in child)) child[name] = null;
     const organizationId = organizationRecord(store)?.organizationid;
     if (
@@ -3797,46 +4107,52 @@ export function createRecordHandlers({
       if (UNDECLARED_STAMPS.has(column) && !Object.hasOwn(all, column)) delete formatted[key];
     }
   }
+  const invalidODataField = (field) =>
+    (field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) === false;
   function removeInvalidODataFields(mapping, formatted) {
-    const all = declaredFields(mapping.logicalName, true);
-    if (!all) return;
-    for (const [name, field] of Object.entries(all)) {
-      if ((field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) !== false)
-        continue;
+    for (const [name] of declaredWhere(mapping.logicalName, invalidODataField))
       for (const key of Object.keys(formatted)) if (key === name || key.startsWith(`${name}@`)) delete formatted[key];
-    }
   }
-  function projectExpandedRows(c, mapping, formatted, expand) {
+  function projectExpandedRows(c, mapping, formatted, expand, { single = false, masked = false } = {}) {
     for (const spec of expand) {
       const rel = readNavigation(c, mapping, spec.navigation);
       const value = formatted[spec.navigation];
       if (!rel || value == null || typeof value !== 'object') continue;
       const target = store.resolveMapping(rel.entity);
       for (const item of [].concat(value) /* NOSONAR: preserve concat spreadability semantics */)
-        if (item && typeof item === 'object') projectExpandedRow(c, target, rel, spec, item);
+        // UnMaskedData lifts no mask from the related rows of a set (recorded 2026-12-24, two runs).
+        if (item && typeof item === 'object')
+          projectExpandedRow(c, target, rel, spec, item, masked || (rel.many !== false && !single));
     }
   }
-  function projectExpandedRow(c, target, rel, spec, item) {
+  function projectExpandedRow(c, target, rel, spec, item, masked) {
     if (c.dataverseHttpReader && !rel.principal) shapeOwnerAnnotations(item, target.logicalName);
     // The related rows of a whole page come from one joined read, whose first row decides (live q17w media.expand.0).
     const leads = (c.relatedLeads ??= new Map());
     if (!leads.has(spec)) leads.set(spec, item[target.idColumn]);
-    projectRow(c, target, item, spec.expand ?? [], { whole: !spec.select, lead: leads.get(spec) });
+    projectRow(c, target, item, spec.expand ?? [], { whole: !spec.select, lead: leads.get(spec), masked });
   }
   function projectRow(
     c,
     mapping,
     formatted,
     expand = [],
-    { single = false, whole = false, lead = null, ordered = [], allColumns = false } = {},
+    { single = false, whole = false, lead = null, ordered = [], allColumns = false, masked = false } = {},
   ) {
     removeInvalidODataFields(mapping, formatted);
     removeSettingColumns(mapping, formatted);
     removeUndeclaredStamps(mapping, formatted);
     removeUnreadableFields(mapping, formatted, allColumns);
     nullAdminOnlyFields(c, mapping, formatted);
-    runHooks('project', c, mapping, formatted, { single, whole, lead, ordered });
-    projectExpandedRows(c, mapping, formatted, expand);
+    runHooks('project', c, mapping, formatted, {
+      single,
+      whole,
+      lead,
+      ordered,
+      masked,
+      maskNames: projectionMasks ?? undefined,
+    });
+    projectExpandedRows(c, mapping, formatted, expand, { single, masked });
   }
   // The administrator-only columns of a table (ADMIN_READ_COLUMNS), for this caller: none for a System Administrator.
   function adminOnlyColumns(c, logical) {
@@ -3868,9 +4184,7 @@ export function createRecordHandlers({
   // is<column>set column answers for (shapeValueFlags).
   function removeUnreadableFields(mapping, formatted, allColumns = false) {
     const all = declaredFields(mapping.logicalName, true);
-    if (!all) return;
-    for (const [name, field] of Object.entries(all)) {
-      if (!unreadableField(field)) continue;
+    for (const [name, field] of declaredWhere(mapping.logicalName, unreadableField)) {
       const held = name in formatted;
       for (const key of Object.keys(formatted)) {
         const base = key.split('@')[0];
@@ -3884,9 +4198,9 @@ export function createRecordHandlers({
   function shapeValueFlags(c, mapping, row, formatted) {
     const selected = parseSelect(c.url.searchParams.get('$select'));
     const all = declaredFields(mapping.logicalName, true) ?? {};
-    for (const [name, field] of Object.entries(all)) {
+    for (const [name] of declaredWhere(mapping.logicalName, unreadableField)) {
       const flag = `is${name}set`;
-      if (!unreadableField(field) || !all[flag] || (selected != null && !selected.includes(flag))) continue;
+      if (!all[flag] || (selected != null && !selected.includes(flag))) continue;
       formatted[flag] = row[name] != null && row[name] !== '';
     }
   }
@@ -3898,13 +4212,16 @@ export function createRecordHandlers({
   }
 
   // Resolves the addressed row by primary key or alternate key; row is null when absent.
-  // The message names a column as the organization labels it.
+  // The message names a key and a column as the organization labels them.
+  const columnLabel = (definition) => displayLabel(store, definition);
   const withKeyViolation = (mapping, data, fn) =>
-    translateKeyViolation(mapping, data, (name) => columnLabel(readDefinition(mapping, name)) ?? name, fn);
-  const columnLabel = (definition) =>
-    definition?.labels?.[store.state.settings?.languageCode ?? 1033] ??
-    definition?.label ??
-    Object.values(definition?.labels ?? {})[0];
+    translateKeyViolation(
+      mapping,
+      data,
+      (name) => columnLabel(readDefinition(mapping, name)) ?? name,
+      fn,
+      (key) => keyLabel(store, mapping, key),
+    );
   function lookupKey(c, mapping, text) {
     if (readsNatively(c) && repeatsKeyName(text)) throw keyNamesRepeated();
     const parsed = parseKey(text);
@@ -3988,15 +4305,17 @@ export function createRecordHandlers({
     }
     assertProperty(mapping, name, c);
   }
-  // The columns of a $select list, without the navigations it names.
+  // The columns of a $select list, without the navigations it names, and the columns they bring along. Every column of an
+  // elastic table brings the row's version (recorded 2026-12-22, two runs, a filtered list).
   function columnSelect(c, mapping, text) {
     if (text == null || !c.dataverseHttpReader || c.portal) return text;
     const names = parseSelect(text) ?? [];
     if (!names.length) return null;
     const columns = names.filter((name) => !readNavigation(c, mapping, name));
-    const brought = columns
-      .map((name) => selectedWith(mapping.logicalName, name))
-      .filter((name) => name && !columns.includes(name));
+    const brought = [
+      ...(isElastic(mapping) && columns.length ? ['versionnumber'] : []),
+      ...columns.flatMap((name) => selectedWith(mapping.logicalName, name)),
+    ].filter((name) => !columns.includes(name));
     if (brought.length) return [...columns, ...brought].join(',');
     return columns.length === names.length ? text : columns.join(',') || mapping.idColumn;
   }
@@ -4125,11 +4444,11 @@ export function createRecordHandlers({
     c.url.searchParams.has('$deltatoken') ||
     Boolean(decodeTrackedToken(c.url.searchParams.get('$skiptoken')));
 
-  // The changes after a $deltatoken's revision, up to `until`; the token is parsed by the change log and never inspected here.
-  async function deltaChanges(c, mapping, until) {
+  // The revision a $deltatoken names; the token is parsed by the change log and never inspected here.
+  function deltaRevision(c) {
     const token = changes.parse(c.url.searchParams.get('$deltatoken'));
     if (!token) throw invalid(`Unable to parse the data token: ${c.url.searchParams.get('$deltatoken')}`);
-    return { revision: token.revision, ...(await changes.since(mapping.logicalName, token.revision, until)) };
+    return token.revision;
   }
 
   // The link to the next page of a delta: the same $deltatoken, then a tracked cookie that bounds the changes at the first
@@ -4156,39 +4475,63 @@ export function createRecordHandlers({
 
   // Delta read: rows changed after the token's revision in version order, then one $deletedEntity entry per deleted row. A
   // page size smaller than the changes pages them: each page but the last links on, the last carries a fresh delta link at
-  // the first page's version (live cov6-operations 1797653526063 r6-delta-follow-paged, .next1 and .next2).
+  // the first page's version (live cov6-operations 1797653526063 r6-delta-follow-paged, .next1 and .next2). A page resumes
+  // at a place in the change log, which later writes leave alone. A row changed again since the first page is left to the
+  // new delta link, whose version it is past.
+  // Each partition's row of an elastic table is tracked on its own, so one id can be both changed and deleted in one answer,
+  // in the order it happened, and its rows answer every column that has a value whatever $select names, the owning user and
+  // team excepted (recorded 2026-12-22, two runs).
   async function deltaPage(c, mapping) {
     const mark = decodeTrackedToken(c.url.searchParams.get('$skiptoken'));
     // Minted before the read: a commit that lands during it shows up in the next delta, not lost between the two.
     const max = mark ? mark.max : Number.parseInt(changes.token(), 10);
-    const { revision, changed, deleted } = await deltaChanges(c, mapping, max);
+    const revision = deltaRevision(c);
+    const { entries, newer } = await changes.window(mapping.logicalName, revision, max);
+    const { start, markOf } = deltaWindow(entries, { max, last: mark?.last ?? 0 });
+    const due = entries.slice(start);
+    const changed = due.filter((entry) => !entry.deleted && !newer.has(changeKey(entry)));
+    const options = secured(c, { ids: [...new Set(changed.map(({ id }) => id))] });
+    const elastic = isElastic(mapping);
     const params = collectionParams(c, mapping);
-    if (!params.has('$orderby')) params.set('$orderby', 'versionnumber asc');
-    const options = secured(c, { ids: changed });
+    if (elastic) params.delete('$select');
     const rows = changed.length
       ? (await store.query(mapping.logicalName, params, c.identity, undefined, options)).value
       : [];
-    const entries = [
-      ...rows.map((row) => ({ row })),
-      ...deleted.map((id) => ({
-        entry: { '@odata.context': contextFor(c, `${mapping.entitySet}/$deletedEntity`), id, reason: 'deleted' },
-      })),
-    ];
+    const byKey = new Map(
+      rows.map((row) => [
+        changeKey({ id: row[mapping.idColumn], ...(elastic ? { partition: row.partitionid ?? null } : {}) }),
+        row,
+      ]),
+    );
+    const delivered = new Set(changed);
+    const served = due.flatMap((entry, at) => {
+      const { id, deleted } = entry;
+      const index = start + at;
+      if (!deleted) {
+        const row = delivered.has(entry) ? byKey.get(changeKey(entry)) : null;
+        return row ? [{ index, row }] : [];
+      }
+      const context = contextFor(c, `${mapping.entitySet}/$deletedEntity`);
+      return [{ index, entry: { '@odata.context': context, id, reason: 'deleted' } }];
+    });
     const pageSize = cappedPage(c.prefer) ?? PAGE_CAP;
     const pageNumber = mark?.pageNumber ?? 1;
-    const page = entries.slice((pageNumber - 1) * pageSize, pageNumber * pageSize);
+    const lastIndex = served[pageSize - 1]?.index ?? Infinity;
+    const page = served.filter(({ index }) => index <= lastIndex);
     // A delta page carries no metadata version (live cov2-operations delta-follow-with-annotations).
     const body = { '@odata.context': contextFor(c, `${suffixFor(c, mapping)}/$delta`) };
-    body.value = page.map(({ row, entry }) =>
-      row ? keepAnnotations(formatRow(c, mapping, row, { etag: true, expand: [] }), c.include) : entry,
-    );
-    const lastRow = page.findLast(({ row }) => row)?.row;
-    if (entries.length > pageNumber * pageSize)
+    const reader = elastic ? wholeRowContext(c) : c;
+    const changedRow = (row) => {
+      const formatted = formatRow(reader, mapping, row, { etag: true, expand: [], allColumns: elastic });
+      return keepAnnotations(elastic ? elasticChange(formatted) : formatted, c.include);
+    };
+    body.value = page.map(({ row, entry }) => (row ? changedRow(row) : entry));
+    if (served.length > page.length)
       body['@odata.nextLink'] = deltaNextLink(c, mapping, {
         pageNumber: pageNumber + 1,
         min: revision,
         max,
-        last: (lastRow && rowOf(c, mapping, lastRow[mapping.idColumn])?.versionnumber) ?? mark?.last ?? revision,
+        last: markOf(lastIndex),
       });
     else body['@odata.deltaLink'] = deltaLinkOf(c, collectionBase(c, mapping), changes.token(max));
     // A delta is tracked by its token, so only the page size is echoed (live open changes.empty.prefer).
@@ -4198,11 +4541,12 @@ export function createRecordHandlers({
 
   // Column-level security (api.fieldSecurity). A column the caller cannot read is nulled in the store's query context
   // (rowsOptionsOf), so every $filter, $orderby, $apply step, lambda and $expand option evaluates it as null: a right and a
-  // wrong guess answer alike. How native evaluates such a filter is undocumented; this is a guess.
-  // A readable secured column with a masking rule the read does not unmask (a collection read: UnMaskedData with
-  // CanReadUnmasked All Records unmasks) is never a filter, order or aggregate operand at any path depth:
-  // 0x80041155 CannotFilterOnMaskedAttribute. A hidden column (validForRead false, or an administrator-only column for another
-  // caller) answers its own refusal. One rule: api.fieldSecurity.maskedFor, with the unknown-property refusal for validForRead false.
+  // wrong guess answer alike. A readable one keeps its stored value there. Dataverse refuses a condition written on a column
+  // of a table in the query that has a masking rule, unless the caller holds CanReadUnmasked All Records: 0x80041155
+  // CannotFilterOnMaskedAttribute. Everything else, a condition through a relationship included, runs on the stored values,
+  // and its result is masked (recorded 2026-12-24, two runs; answersRecorded). Where no recording shows it, a column the read
+  // masks is no operand at all (api.fieldSecurity.maskedFor). A column no read returns to the caller (validForRead false, or
+  // an administrator-only column) answers its own refusal everywhere.
   const security = () => fieldSecurity?.();
   // The table and column a property path ends on, through its navigation segments (lambda paths come qualified from the root).
   const columnOf = (logical, segments) => {
@@ -4214,47 +4558,107 @@ export function createRecordHandlers({
     }
     return { logical: mapping.logicalName, column: String(segments.at(-1) ?? '').replace(/^_(.+)_value$/, '$1') };
   };
-  // The refusal a path's column answers for this caller, or null when it may be used: a validForRead false column answers the
-  // unknown-property refusal (as $filter always has), any other hidden or masked column answers 0x80041155 (api.fieldSecurity.maskedFor).
-  const operandRefusalOf = (c, logical, segments) => {
+  // The refusal of a path to a column no read returns to this caller, else what refused(column) says of its table and column.
+  function refusalOf(c, logical, segments, refused) {
     const target = columnOf(logical, segments);
     if (!target) return null;
     if (unreadableColumn(target.logical, target.column)) return unknownPropertyError(target.logical, target.column);
-    const view = { unmask: c.unmasked === true, single: false };
-    return security()?.maskedFor?.(c.user, target.logical, target.column, view) ? maskedOperand() : null;
+    const hidden = security()?.hiddenFrom?.(c.user, target.logical, target.column);
+    return hidden || refused(target) ? maskedOperand() : null;
+  }
+  // An operand that no recording covers: a column the read masks is refused.
+  const operandRefusalOf = (c, logical, segments, unmask = c.unmasked === true) =>
+    refusalOf(c, logical, segments, (target) =>
+      security()?.maskedFor?.(c.user, target.logical, target.column, { unmask, single: false }),
+    );
+  const refuseFirst = (paths, refusal) => {
+    const found = paths.map(refusal).find(Boolean);
+    if (found) throw found;
   };
-  // Only filtering is documented; an order on a masked column is refused the same way (it is the same oracle).
-  const assertUnmasked = (c, logical, paths) => {
-    const refusal = paths.map((path) => operandRefusalOf(c, logical, path)).find(Boolean);
-    if (refusal) throw refusal;
-  };
+  const assertOrders = (c, logical, paths) =>
+    refuseFirst(paths, (path) =>
+      answersRecorded(c) ? refusalOf(c, logical, path, () => false) : operandRefusalOf(c, logical, path),
+    );
+  // Conditions on the columns of one table; a path through a relationship is an operand no recording covers.
+  const assertConditions = (c, logical, paths) =>
+    refuseFirst(paths, (path) => {
+      if (!answersRecorded(c)) return operandRefusalOf(c, logical, path);
+      if (path.length > 1) return operandRefusalOf(c, logical, path, true);
+      return refusalOf(c, logical, path, (target) =>
+        security()?.refusesCondition?.(c.user, target.logical, target.column),
+      );
+    });
+  // The $filter of a query. A path through a lookup or any() is compared with the stored value, and a caller who reads the
+  // column masked is told so in a finding. all() is not recorded.
+  const testsAll = (node) =>
+    node !== null &&
+    typeof node === 'object' &&
+    ((node.type === 'lambda' && node.kind === 'all') || Object.values(node).some(testsAll));
+  function assertFilter(c, logical, tree) {
+    const paths = nativeExpressionPaths(tree);
+    if (!answersRecorded(c) || testsAll(tree)) return assertConditions(c, logical, paths);
+    const related = paths.filter((path) => path.length > 1);
+    assertConditions(
+      c,
+      logical,
+      paths.filter((path) => path.length === 1),
+    );
+    refuseFirst(related, (path) => refusalOf(c, logical, path, () => false));
+    for (const path of related) if (operandRefusalOf(c, logical, path, true)) reportTested(c, logical, path);
+  }
+  // Once per read and column: a read checks its options more than once.
+  function reportTested(c, logical, path) {
+    const target = columnOf(logical, path);
+    const key = `${target.logical}.${target.column}`;
+    c.testedColumns ??= new Set();
+    if (c.testedColumns.has(key)) return;
+    c.testedColumns.add(key);
+    security().reportTested?.(logical, target.logical, target.column);
+  }
   const orderPaths = (orderby) =>
     orderby ? splitTopLevel(orderby).map((item) => item.trim().split(/\s+/)[0].split('/')) : [];
   const aliasesOf = (params) => Object.fromEntries([...params].filter(([name]) => name.startsWith('@')));
   // A query's $filter and $orderby on mapping, then each $expand option on its target table, at every depth.
-  function assertUnmaskedQuery(c, mapping, { filter, orderby, expand = [] }, aliases) {
-    if (filter)
-      assertUnmasked(
-        c,
-        mapping.logicalName,
-        nativeExpressionPaths(
-          parseODataExpression(filter, {
-            dialect: 'dataverse',
-            aliases,
-            rejectNotOnQueryFunctions: true,
-            nativeSyntax: Boolean(c.dataverseHttpReader) && !c.portal,
-            boundTree: true,
-          }),
-        ),
-      );
-    assertUnmasked(c, mapping.logicalName, orderPaths(orderby));
+  function assertQueryOperands(c, mapping, { filter, orderby, expand = [] }, aliases, { root = true } = {}) {
+    if (filter) {
+      const tree = parseODataExpression(filter, {
+        dialect: 'dataverse',
+        aliases,
+        rejectNotOnQueryFunctions: true,
+        nativeSyntax: Boolean(c.dataverseHttpReader) && !c.portal,
+        boundTree: true,
+      });
+      if (root) assertFilter(c, mapping.logicalName, tree);
+      else assertConditions(c, mapping.logicalName, nativeExpressionPaths(tree));
+    }
+    assertOrders(c, mapping.logicalName, orderPaths(orderby));
     for (const item of expand) {
       const rel = readNavigation(c, mapping, item.navigation);
-      if (rel) assertUnmaskedQuery(c, store.resolveMapping(rel.entity), item, aliases);
+      if (rel) assertQueryOperands(c, store.resolveMapping(rel.entity), item, aliases, { root: false });
     }
   }
-  // $apply: a filter step on a masked path is refused; every groupby and aggregate path is resolved to its table and column
-  // and checked by assertAggregate (hidden 403, masked 400).
+  // The kind of a secured column whose hidden values are recorded through a link and a lookup (2026-12-24, two runs), else null.
+  // The base amount of a money column does not say that it is secured: it is not recorded there.
+  const linkedKindOf = (logical, column) => {
+    const definition = readDefinition(store.resolveMapping(logical), column);
+    const kind = fieldKind(definition);
+    return isSecuredField(definition) && ['integer', 'decimal', 'money', 'string'].includes(kind) ? kind : null;
+  };
+  // Whether a direct $apply answers a path through one lookup whose column is hidden from the caller.
+  function answersThroughLookup(c, mapping, target, method, params) {
+    if (!readsNatively(c) || !target) return false;
+    const recorded = linkedKindOf(target.logical, target.column) !== null;
+    if (method === 'groupby') return recorded || !params.get('$orderby');
+    return !params.get('$orderby') && (recorded || Boolean(readDefinition(mapping, target.column)));
+  }
+  // $apply: a filter step takes the rule of a condition; every groupby and aggregate path is resolved to its table and column
+  // and checked by assertAggregate. A direct read computes groups and aggregates on the stored values and masks the result
+  // (recorded 2026-12-22 and 2026-12-24, two runs each; applyOutputs), through one lookup too. It reads a hidden column as null
+  // in a group, its own or that of a lookup's table, and in every aggregate of its own columns (recorded 2026-12-23, two runs).
+  // An aggregate through a lookup reads the column of that name of the table itself; without one it is refused for every
+  // caller by the missing column, and an $orderby beside a group has its own refusal, whoever asks (recorded 2026-12-24, two
+  // runs, for the types of linkedKindOf). A hidden column of another type through a lookup, and an $orderby beside an
+  // aggregate through one, are not recorded and stay refused here.
   function assertApply(c, mapping, params, parsed) {
     if (!security()) return;
     const logical = mapping.logicalName;
@@ -4268,14 +4672,17 @@ export function createRecordHandlers({
       mapping,
       reads.flatMap(({ path, method }) => {
         const target = columnOf(logical, path);
-        return target ? [{ ...target, method }] : [];
+        const own = readsNatively(c) && path.length === 1;
+        const masksResult = readsNatively(c) && path.length <= 2;
+        const hiddenAsNull = own || (path.length === 2 && answersThroughLookup(c, mapping, target, method, params));
+        return target ? [{ ...target, method, masksResult, hiddenAsNull }] : [];
       }),
     );
-    for (const step of steps) if (step.kind === 'filter') assertUnmasked(c, logical, nativeExpressionPaths(step.ast));
+    for (const step of steps) if (step.kind === 'filter') assertConditions(c, logical, nativeExpressionPaths(step.ast));
   }
   // The entity and link-entity elements of a FetchXML document, each with the attributes it reads ({ column, method }: the
   // aggregate, "groupby" or none) and the attribute names its conditions (attribute and valueof) and orders compare
-  // (operands; a condition's entityname moves it to that alias's frame). all: the frame has <all-attributes/>. Read from the
+  // (a condition's entityname, and the alias in its valueof, move it to that alias's frame). all: the frame has <all-attributes/>. Read from the
   // same decoded document the engine runs (parseFetchXml), so character references and entities name the same column here.
   const fetchFlag = (value) => /^(?:true|1)$/i.test(String(value ?? '').trim());
   function visitFetchNode(node, frame, frames, named) {
@@ -4283,7 +4690,14 @@ export function createRecordHandlers({
   }
   function visitFetchChild(child, frame, frames, named) {
     if (child.name === 'entity' || child.name === 'link-entity') {
-      const next = { entity: child.attrs.name, alias: child.attrs.alias, attributes: [], operands: [], all: false };
+      const next = {
+        entity: child.attrs.name,
+        alias: child.attrs.alias,
+        attributes: [],
+        conditions: [],
+        orders: [],
+        all: false,
+      };
       frames.push(next);
       visitFetchNode(child, next, frames, named);
       return;
@@ -4308,11 +4722,11 @@ export function createRecordHandlers({
     const frames = [],
       named = [];
     visitFetchNode(fetch, null, frames, named);
-    for (const { frame, entityname, attribute } of named) {
+    for (const { frame, entityname, attribute, ordered } of named) {
       const owner = entityname
         ? (frames.find((item) => item.alias === entityname) ?? frames.find((item) => item.entity === entityname))
         : frame;
-      owner?.operands.push(attribute);
+      owner?.[ordered ? 'orders' : 'conditions'].push(attribute);
     }
     return {
       aggregate: fetchFlag(fetch.attrs.aggregate),
@@ -4325,47 +4739,125 @@ export function createRecordHandlers({
     Object.entries(readFieldsOf(logical))
       .filter(([, field]) => !unreadableField(field))
       .map(([name]) => name);
-  // A FetchXML document's column-security operand rule, for the Web API and SDK reads alike. Aggregates read raw columns: a
-  // hidden secured one is refused (403) and a masked one too (400 0x80041155), on the root or any link-entity, as $apply is.
-  // A condition or order on a masked column is refused, as $filter and $orderby are, and so is distinct="true" over one (it
-  // groups on the clear value, the same equality oracle as groupby). Hidden columns in conditions and orders read null.
+  // The amounts of a link-entity a direct read answers for a hidden column of that kind (linkedKindOf).
+  const answersLinked = (kind, method) => kind !== null && (kind !== 'string' || ['min', 'max'].includes(method));
+  // The kinds of a hidden column the Organization service and a plug-in are recorded to aggregate (2026-12-24, two runs).
+  const answersSdk = (logical, column) => ['integer', 'string'].includes(linkedKindOf(logical, column));
+  // A FetchXML document's column-security operand rule. A condition on a masked column of any table in the query is refused.
+  // Orders, groups, aggregates and distinct="true" run on the stored values, and the result is masked (maskGroups); hidden
+  // columns read null in them (recorded 2026-12-23 and 2026-12-24, two runs each). Of a hidden column of a link-entity that is
+  // every group and count, min, max, sum and avg of a number, and the refusal of min and max of a text; the others, and the
+  // sum and average of a masked text there, are not recorded and stay refused. So does every operand of a read that no
+  // recording covers (answersRecorded).
   function assertFetchOperands(c, xml) {
     if (!security()) return;
     const { aggregate, distinct, frames } = fetchFrames(xml);
-    for (const frame of frames) {
+    const recorded = answersRecorded(c);
+    for (const [index, frame] of frames.entries()) {
       const target = store.resolveMapping(frame.entity);
+      const { logicalName } = target;
+      const answersNull = ({ column, method }) =>
+        (readsNatively(c) || answersSdk(logicalName, column)) &&
+        (index === 0 ||
+          ['groupby', 'count', 'countcolumn'].includes(method) ||
+          answersLinked(linkedKindOf(logicalName, column), method));
+      const masksResult = ({ column, method }) =>
+        index === 0 || !['sum', 'avg'].includes(method) || linkedKindOf(logicalName, column) !== 'string';
       if (aggregate)
         security().assertAggregate(
           c,
           target,
-          frame.attributes.map((item) => ({ logical: target.logicalName, ...item })),
+          frame.attributes.map((item) => ({
+            logical: logicalName,
+            ...item,
+            masksResult: recorded && masksResult(item),
+            hiddenAsNull: recorded && answersNull(item),
+          })),
         );
-      else if (distinct)
-        assertUnmasked(
-          c,
-          target.logicalName,
-          (frame.all ? readableColumns(target.logicalName) : frame.attributes.map((item) => item.column)).map(
-            (name) => [name],
-          ),
-        );
-      assertUnmasked(
-        c,
-        target.logicalName,
-        frame.operands.map((name) => [name]),
-      );
+      else if (distinct) {
+        const names = frame.all ? readableColumns(logicalName) : frame.attributes.map((item) => item.column);
+        assertOrders(c, logicalName, asPaths(names));
+      }
+      assertConditions(c, logicalName, asPaths(frame.conditions));
+      assertOrders(c, logicalName, asPaths(frame.orders));
     }
+  }
+  const asPaths = (names) => names.map((name) => [name]);
+  // The aggregates of the root's own columns a direct read refuses for their type, whoever asks (recorded 2026-12-23, two
+  // runs): the largest or smallest text of a hidden column, which the check of the document leaves to column security
+  // (nativeFetchSchemaOf), and any count of a money column.
+  function assertFetchAggregateColumns(mapping, xml) {
+    const [{ attributes }] = fetchFrames(xml).frames;
+    for (const { column, method } of attributes) {
+      const definition = readDefinition(mapping, column);
+      if (!definition) continue;
+      if (['count', 'countcolumn'].includes(method)) {
+        if (fieldKind(definition) === 'money') assertCountableColumn(definition);
+      } else if (AMOUNTS.has(method))
+        assertAggregateColumns([{ path: [column], method }], mapping, { definition: readDefinition });
+    }
+  }
+  // A direct read refuses any count of a money column of a link-entity as well, also when the column is hidden from the caller
+  // (recorded 2026-12-23, two runs).
+  function assertLinkedCounts(c, xml) {
+    const { aggregate, frames } = fetchFrames(xml);
+    if (!aggregate || !readsNatively(c)) return;
+    for (const { entity, attributes } of frames.slice(1))
+      for (const { column, method } of attributes) {
+        const definition = readDefinition(store.resolveMapping(entity), column);
+        if (['count', 'countcolumn'].includes(method) && fieldKind(definition) === 'money')
+          assertCountableColumn(definition);
+      }
+  }
+  // The largest or smallest text of a link-entity is refused for its type, whoever asks (recorded 2026-12-24, two runs).
+  function assertLinkedExtremes(xml) {
+    for (const { entity, attributes } of fetchFrames(xml).frames.slice(1))
+      for (const { column, method } of attributes)
+        if (['min', 'max'].includes(method) && linkedKindOf(entity, column) === 'string')
+          assertAggregateColumns([{ path: [column], method }], store.resolveMapping(entity), {
+            definition: readDefinition,
+          });
+  }
+  // The Organization service and a plug-in refuse an amount of a secured text for its type as well (recorded 2026-12-24, two
+  // runs, for the largest text of the queried table).
+  function assertSecuredExtremes(xml) {
+    const { aggregate, frames } = fetchFrames(xml);
+    if (!aggregate) return;
+    for (const { column, method } of frames[0].attributes)
+      if (AMOUNTS.has(method) && linkedKindOf(frames[0].entity, column) === 'string')
+        assertAggregateColumns([{ path: [column], method }], store.resolveMapping(frames[0].entity), {
+          definition: readDefinition,
+        });
+    assertLinkedExtremes(xml);
+  }
+  // The $filter beside a direct read's FetchXML, and the $filter of an $expand beside it, narrow the rows as a $filter alone
+  // does, so they ask for the same permission.
+  function assertFiltersBesideFetch(c, mapping, { filter, links }) {
+    if (!security()) return;
+    if (filter?.trim())
+      assertConditions(
+        c,
+        mapping.logicalName,
+        nativeExpressionPaths(parseODataExpression(filter, { dialect: 'dataverse', nativeSyntax: true })),
+      );
+    for (const link of links)
+      for (const { entity, conditions } of fetchFrames(`<fetch>${link}</fetch>`).frames)
+        assertConditions(c, entity, asPaths(conditions));
   }
   /**
    * SDK reads (local organization service): the Web API column-security rules for a FetchXML text or OData params read
    * outside the handlers. Throws for a masked operand (400 0x80041155) or a hidden aggregate (403); returns the store
-   * options that null the columns the caller cannot read ({ backendRowsMask } or {}).
+   * options of the caller's column security (columnSecurityOf, or {}). sdk: a read of a plug-in or a flow,
+   * which answers as the Web API is recorded to; every other caller refuses each masked operand.
    */
-  function secureInternal(c, logical, { fetchXml = null, params = null, unmask = false } = {}) {
+  function secureInternal(c, logical, { fetchXml = null, params = null, unmask = false, sdk = false } = {}) {
     const fs = security();
     if (!fs) return {};
-    const context = { ...internalContext(c), unmasked: unmask === true };
-    if (fetchXml != null) assertFetchOperands(context, fetchXml);
-    else {
+    const context = { ...internalContext(c), unmasked: unmask === true, sdkRead: sdk };
+    if (fetchXml != null) {
+      assertFetchOperands(context, fetchXml);
+      if (sdk) assertSecuredExtremes(fetchXml);
+    } else {
       const p = new URLSearchParams(
         params instanceof URLSearchParams
           ? params
@@ -4374,7 +4866,7 @@ export function createRecordHandlers({
               .map(([key, value]) => [key, String(value)]),
       );
       const mapping = store.resolveMapping(logical);
-      assertUnmaskedQuery(
+      assertQueryOperands(
         context,
         mapping,
         { filter: p.get('$filter'), orderby: p.get('$orderby'), expand: parseExpand(p.get('$expand')) },
@@ -4382,26 +4874,31 @@ export function createRecordHandlers({
       );
       if (p.has('$apply')) assertApply(context, mapping, p);
     }
-    return context.user && fs.rowMask ? { backendRowsMask: (name) => fs.rowMask(context.user, name) } : {};
+    return context.user && fs.rowMask ? columnSecurityOf(context) : {};
   }
   // Formatted FetchXML row: hidden secured columns are nulled on the root and on each link-entity under its alias prefix.
   // An attribute given its own alias keeps that key, which the prefix does not reach, so it is nulled by key.
-  function maskFetched(c, mapping, row, info) {
+  function maskFetched(c, mapping, row, info, fetched = row) {
     const fs = security();
     if (!fs) return row;
+    // The SDK engine leaves out an amount without a value that the service answers as 0 for a whole number.
+    const zeroOf = ({ entity, attribute, aggregate }) =>
+      !readsNatively(c) && AMOUNTS.has(aggregate) && linkedKindOf(entity, attribute) === 'integer';
+    if (answersRecorded(c) && info.aggregate === true) return maskGroups(fs, c, row, info, { fetched, zeroOf });
     // A FetchXML result is a multiple-record read: masking rules apply unless UnMaskedData and CanReadUnmasked All Records.
     const view = { unmask: c.unmasked === true, single: false };
-    let out = fs.mask(c.user, mapping.logicalName, row, { view });
+    const resolved = projectionMasks ?? undefined;
+    let out = fs.mask(c.user, mapping.logicalName, row, { view, resolved });
     for (const [alias, logical] of Object.entries(info.aliases ?? {}))
-      out = fs.mask(c.user, logical, out, { prefix: `${alias}.`, view });
-    for (const column of info.columns ?? []) {
-      if (!column.aliased || column.aggregate != null || out[column.key] == null) continue;
-      const value = fs.maskValue(c.user, column.entity, column.attribute, out[column.key], view);
-      if (value === out[column.key]) continue;
-      out[column.key] = value;
-      for (const key of Object.keys(out)) if (key.startsWith(`${column.key}@`)) delete out[key];
-    }
+      out = fs.mask(c.user, logical, out, { prefix: `${alias}.`, view, resolved });
+    for (const column of renamedColumns(info)) maskRenamed(fs, c, out, column, view, fetchedRecordId(c, out, column));
     return out;
+  }
+  // The row a fetched column comes from, whose field shares a read honours under a column's own alias too.
+  function fetchedRecordId(c, row, { entity, alias }) {
+    if (!answersRecorded(c)) return undefined;
+    const { idColumn } = store.resolveMapping(entity);
+    return row[alias == null ? idColumn : `${alias}.${idColumn}`];
   }
 
   function orderCookieColumn(c, mapping, column) {
@@ -4552,6 +5049,16 @@ export function createRecordHandlers({
     const picked = new Set(rows.slice(0, pageSize).map((row) => row[mapping.idColumn]));
     return new Map(collections.map(({ navigation }) => [navigation, picked]));
   }
+  // The order values of a cookie without those of secured columns. No link carries them (collectionNextLink), and a cookie
+  // that a caller wrote with a guess of one would answer whether the stored value lies before or after it.
+  function withoutSecuredValues(mapping, cookie) {
+    if (!cookie?.orderValues) return cookie;
+    const secured = (name) => coveredColumn(mapping, name.toLowerCase());
+    const orderValues = Object.fromEntries(
+      Object.entries(cookie.orderValues).filter(([name]) => !secured(name) && !secured(name.replace(/name$/i, ''))),
+    );
+    return { ...cookie, orderValues };
+  }
   const joinsCollection = (c, mapping, items) =>
     items.some((item) => item.expand?.length && readNavigation(c, mapping, item.navigation)?.many !== false);
   function collectionNextLink(c, mapping, result, { rows, offset, pageSize, tracked, delta, nextBase }) {
@@ -4562,7 +5069,7 @@ export function createRecordHandlers({
         // r3-track-changes-standard-table: Contact).
         table: metadata?.schemaName?.(mapping.logicalName) ?? mapping.logicalName,
         max: Number.parseInt(delta, 10),
-        last: rowOf(c, mapping, rows.at(-1)[mapping.idColumn])?.versionnumber ?? 0,
+        last: trackedMark(store.tableRows(mapping.logicalName), rows.at(-1)[mapping.idColumn], result.paging.order),
       });
       return { '@odata.nextLink': nextLinkOf(c, collectionBase(c, mapping), encodeURIComponent(token)) };
     }
@@ -4587,7 +5094,7 @@ export function createRecordHandlers({
         // A secured column's values never travel in the cookie (they may be hidden or masked for the caller); such a
         // page resumes after the cursor row by id instead.
         orderColumns: (joined ? [] : (result.paging.order ?? []))
-          .filter((column) => !isSecuredField(readDefinition(mapping, column.name.replace(/^_(.+)_value$/, '$1'))))
+          .filter((column) => !coveredColumn(mapping, column.name.replace(/^_(.+)_value$/, '$1')))
           .map((column) => orderCookieColumn(c, mapping, column)),
       });
       const base = nextBase ?? collectionBase(c, mapping);
@@ -4626,7 +5133,9 @@ export function createRecordHandlers({
     if (emptySize && authoredTop > 0 && prefer.maxPageSizeNegative !== '-2147483648') params.delete('$top');
     // A tracked page without $orderby answers in row-version (creation/update) order.
     // The sort is internal: links and context are built from the caller's url, so the order is not echoed.
-    if (tracked && !params.has('$orderby')) params.set('$orderby', 'versionnumber asc');
+    // An elastic table holds one key in several partitions, so the partition orders the rows a version does not.
+    if (tracked && !params.has('$orderby'))
+      params.set('$orderby', isElastic(mapping) ? 'versionnumber asc,partitionid asc' : 'versionnumber asc');
     // The cookie's last order-column values and row id let the store resume after that tuple instead of re-counting the
     // offset (key-set paging), so a cursor row deleted or updated out of the filter since skips nothing.
     // Only this function's own cookies name the last row of the page in this order; an expansion's nested cookie
@@ -4640,15 +5149,16 @@ export function createRecordHandlers({
       assertCookieOrder(cookie, url.searchParams.get('$orderby'));
       assertCookieIdColumn(cookie, mapping);
     }
-    // A tracked cookie resumes after the last row's version; rows without one (seeded rows, version 0) cannot be told
-    // apart by it, so such a page keeps the offset.
-    const after = resumeAfter(mark, cookie, joined);
+    // A tracked cookie resumes after the last row's version, or after the row itself where the version does not single it
+    // out (trackedMark), so a write between two pages moves no other row out of the read.
+    const after = resumeAfter(mark, withoutSecuredValues(mapping, cookie), joined);
     const relatedTop = pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct });
     const paging = {
       params,
       offset,
       pageSize,
       after,
+      tracked,
       relatedTop,
       preferenceApplied: null,
       nextLink: () => null,
@@ -4661,6 +5171,7 @@ export function createRecordHandlers({
       // cov10-writes/1797692952815 and cov9-writes/1797673579065 email_activity_parties?$orderby=participationtypemask:
       // CC Recipient, Owner, Sender, To Recipient).
       ...(dataverseWebApi && c.navigation && !c.navigation.links ? { choiceLabels: true } : {}),
+      ordersHiddenChildren: dataverseWebApi && !c.navigation && !ids,
       includeOrderColumn:
         dataverseWebApi && url.searchParams.has('$orderby') ? (name) => orderColumn(mapping, name) : undefined,
       ...(ids ? { ids } : {}),
@@ -4703,6 +5214,7 @@ export function createRecordHandlers({
       currencyHeld(c, mapping, rows[0][mapping.idColumn]);
     // Intersect rows in a direct Web API collection do not advertise individual versions.
     const etag = !(dataverseWebApi && mapping.intersect && c.route.kind === 'collection');
+    const leads = leadingChildren(rows, expand);
     body.value = projectPage(() => {
       const page = rows.map((row) =>
         formatRow(c, mapping, row, {
@@ -4710,7 +5222,8 @@ export function createRecordHandlers({
           expand,
           allColumns: true,
           pageCurrency,
-          page: true,
+          page: rows,
+          leads,
           lead: rows[0]?.[mapping.idColumn],
         }),
       );
@@ -4787,17 +5300,29 @@ export function createRecordHandlers({
     for (const path of grouped?.properties ?? []) {
       const target = applyColumn(c, mapping, path);
       const name = path.length > 1 ? `${target.logicalName}_${path.at(-1)}` : path[0];
-      outputs.set(name, { name: path.at(-1), definition: readDefinition(target, path.at(-1)) });
+      outputs.set(name, {
+        name: path.at(-1),
+        definition: readDefinition(target, path.at(-1)),
+        mask: resultMask(c, target.logicalName, path.at(-1)),
+      });
     }
     for (const { alias, path, method } of grouped?.aggregates ?? []) {
       const name = path?.at(-1) ?? mapping.idColumn;
       const counted = method === '$count' || method === 'countdistinct';
+      const target = path ? applyColumn(c, mapping, path) : mapping;
+      // An aggregate through a lookup reads the column of that name of the table itself.
+      const source = readsNatively(c) ? mapping : target;
       outputs.set(alias, {
         name,
-        definition: counted ? { dataverseType: 'int' } : readDefinition(applyColumn(c, mapping, path), name),
+        definition: counted ? { dataverseType: 'int' } : readDefinition(target, name),
+        mask: path ? resultMask(c, source.logicalName, name) : null,
       });
     }
     return outputs;
+  }
+  // The mask of a group, an aggregate or a count over a column the caller reads masked, or null.
+  function resultMask(c, logical, column) {
+    return security()?.resultMask?.(c.user, logical, column, { unmask: c.unmasked === true, single: false }) ?? null;
   }
 
   // Whether a read below a row groups or aggregates what it leads to: a $select makes it a plain read (live open22 row.017).
@@ -4871,19 +5396,24 @@ export function createRecordHandlers({
     const managed = (propertyOrderOf(c, mapping) ?? []).filter((name) =>
       isManagedProperty(readDefinition(mapping, name)),
     );
-    // One group or aggregate column of a row, with its name and formatted value.
-    const writeOutput = (out, key, item) => {
+    // One group or aggregate column of a row, with its name and formatted value. An amount without a value has no mask.
+    const writeOutput = (out, key, item, valueless) => {
       const output = outputs.get(key);
       if (!output || item == null) return;
-      const text = formattedValue(item, output.definition, settings);
+      const mask = valueless ? null : output.mask;
+      const text = mask ? null : formattedValue(item, output.definition, settings);
       out[`${key}@OData.Community.Display.V1.AttributeName`] = output.name;
       if (text != null) out[`${key}${FORMATTED}`] = text;
+      if (mask) {
+        out[key] = mask(item);
+        return;
+      }
       out[key] =
         fieldKind(output.definition) === 'double' && !isExactNumeric(item) ? jsonNumber(item, output.definition) : item;
     };
     const query = nativeApplyQuery(params, projected);
-    let rows = (await store.query(mapping.logicalName, query, c.identity, undefined, secured(c, ids ? { ids } : {})))
-      .value;
+    const read = secured(c, ids ? { ids } : {});
+    let rows = (await projectPage(() => store.query(mapping.logicalName, query, c.identity, undefined, read))).value;
     const top = params.get('$top');
     const total = rows.length;
     if (top != null) rows = rows.slice(0, Number(top));
@@ -4895,10 +5425,11 @@ export function createRecordHandlers({
       if (projected) return out;
       // A grouped version is the row's etag as well (live open20 apply.159).
       if (groups.has('versionnumber') && row.versionnumber != null) out['@odata.etag'] = `W/"${row.versionnumber}"`;
-      // An aggregate of whole numbers without a value is 0 (live open21 empty.*).
-      for (const alias of integers) row[alias] ??= 0;
+      // An aggregate of whole numbers without a value is 0 (live open21 empty.*, open5 apply.none.group).
+      const zeros = new Set([...integers].filter((alias) => row[alias] == null));
+      for (const alias of zeros) row[alias] = 0;
       const ordered = Object.entries(row).sort(([x], [y]) => rankOf(x) - rankOf(y) || 0);
-      for (const [key, item] of ordered) writeOutput(out, key, item);
+      for (const [key, item] of ordered) writeOutput(out, key, item, zeros.has(key));
       for (const name of managed) if (!Object.hasOwn(out, name)) out[name] = null;
       return keepAnnotations(ids ? blankColumns(c, mapping, out) : out, c.include);
     });
@@ -4951,7 +5482,7 @@ export function createRecordHandlers({
     assertQueryMembers(c, mapping, params);
     assertApply(c, mapping, params);
     params.delete('tag');
-    const result = await store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
+    const result = await projectPage(() => store.query(mapping.logicalName, params, c.identity, undefined, secured(c)));
     const value = result.value.map((row) =>
       keepAnnotations(aggregateValues(mapping, row, formatRow(c, mapping, row, { etag: false })), c.include),
     );
@@ -5076,7 +5607,16 @@ export function createRecordHandlers({
     for (const [, linked] of xml.matchAll(/<link-entity\b[^>]*?\bname\s*=\s*["']([^"']+)["']/gi)) {
       authorize(c, linked, 'read', store.resolveMapping(linked));
     }
+    assertLinkedCounts(c, xml);
     assertFetchOperands(c, xml);
+    assertAggregateTypes(c, mapping, xml, native && document.attrs.aggregate === 'true');
+  }
+  // The aggregates refused for the type of their column, on a direct read and through the Organization service.
+  function assertAggregateTypes(c, mapping, xml, direct) {
+    if (direct) {
+      assertFetchAggregateColumns(mapping, xml);
+      assertLinkedExtremes(xml);
+    } else if (answersRecorded(c)) assertSecuredExtremes(xml);
   }
   // HTTP FetchXML includes requested totals even without returntotalrecordcount. An uncounted result reports -1.
   function addFetchCountAnnotations(c, body, xml, fetched, service, { odataCount = false } = {}) {
@@ -5189,12 +5729,14 @@ export function createRecordHandlers({
       if (/<fetch\b[^>]*?\stop\s*=/i.test(xml)) throw countBesideTop();
       xml = xml.replace(FETCH_OPEN, (whole, open, attributes) => `${open} returntotalrecordcount="true"${attributes}`);
     }
-    const links = fetchExpansions(c, mapping)
-      .filter(({ relationship }) => relationship.many === false && relationship.from)
-      .map(({ item, relationship }) => expandedLink(item, relationship));
+    const links = expandedLinks(c, mapping);
     const at = xml.lastIndexOf('</entity>');
     return links.length && at >= 0 ? xml.slice(0, at) + links.join('') + xml.slice(at) : xml;
   }
+  const expandedLinks = (c, mapping) =>
+    fetchExpansions(c, mapping)
+      .filter(({ relationship }) => relationship.many === false && relationship.from)
+      .map(({ item, relationship }) => expandedLink(item, relationship));
   // Without $select the link reads no column; its $filter filters the link (live cov3-fetchxml combo.expand-without-select,
   // combo.expand-nested-options). A filter that is no plain comparison joins nothing.
   function expandedLink(item, relationship) {
@@ -5242,6 +5784,11 @@ export function createRecordHandlers({
     // The page $skiptoken names is the query's own, its cookie checked with it (live cov3-fetchxml combo.skiptoken-real-cookie).
     if (besideFetch) xml = withSkipToken(xml, c.url.searchParams.get('$skiptoken'));
     validateFetchXmlRequest(c, mapping, xml);
+    if (webApi)
+      assertFiltersBesideFetch(c, mapping, {
+        filter: c.url.searchParams.get('$filter'),
+        links: besideFetch ? expandedLinks(c, mapping).filter(Boolean) : [],
+      });
     // A SQL query carries its page in the FetchXML written for it.
     const paged = webApi && preferPaged(c) && !c.url.searchParams.has('sql');
     const authored = xml;
@@ -5326,7 +5873,7 @@ export function createRecordHandlers({
     }
     const formatted = withoutNulls(
       keepAnnotations(
-        shapeManagedProperties(c, mapping, shapeMoney(mapping, maskFetched(c, mapping, read, info))),
+        shapeManagedProperties(c, mapping, shapeMoney(mapping, maskFetched(c, mapping, read, info, row))),
         c.include,
       ),
     );
@@ -5615,7 +6162,7 @@ export function createRecordHandlers({
     if (counted !== undefined) return counted;
     if (url.searchParams.has('$deltatoken')) {
       assertTableTracking(c, mapping, filterOf(c, mapping));
-      const { changed, deleted } = await deltaChanges(c, mapping);
+      const { changed, deleted } = await changes.since(mapping.logicalName, deltaRevision(c));
       return { status: 200, body: String(changed.length + deleted.length) };
     }
     assertCountFilter(url);
@@ -5763,6 +6310,8 @@ export function createRecordHandlers({
   ) {
     const id = guidKey(data[mapping.idColumn]);
     if (id) earlier.add(`${mapping.logicalName}:${id}`);
+    const nested = new Set();
+    linkedKeys.set(data, nested);
     for (const key of Object.keys(data)) {
       const rel = navigationOf(mapping, key);
       const value = data[key];
@@ -5772,23 +6321,101 @@ export function createRecordHandlers({
         throw invalid('Cannot create related entities. Create has to be called individually for each entity.');
       const target = store.resolveMapping(rel.entity);
       const children = [];
+      nested.add(key);
       for (const child of Array.isArray(value) ? value : [value]) {
         if (!child || typeof child !== 'object' || Array.isArray(child)) {
           children.push(child);
           continue;
         }
-        authorize(c, target.logicalName, 'create', target);
-        authorize(c, target.logicalName, 'append', target);
+        principals.authorize({
+          user: c.user,
+          entity: target.logicalName,
+          operation: 'create',
+          mapping: target,
+          privilegeOnly: true,
+        });
         authorize(c, mapping.logicalName, 'appendto', mapping);
+        authorize(c, target.logicalName, 'append', target);
         const input = bindsOf(c, target, createPayload(target, child), null, earlier);
+        authorizeCreatedRow(c, target, input);
         const childData = await deepPayload(c, target, input, earlier);
         derivedCreateColumns.set(childData, prepareCreateState(target, childData));
-        await beforeWrite(c, target, { operation: 'create', data: childData, existing: null, deep: true });
+        await beforeWrite(c, target, {
+          operation: 'create',
+          data: childData,
+          existing: null,
+          deep: true,
+          linkedKeys: linkedKeys.get(childData),
+        });
+        assertNestedLink(c, { mapping, navigation: key, rel, id: data[mapping.idColumn] }, childData[target.idColumn]);
         children.push(childData);
       }
       data[key] = Array.isArray(value) ? children : children[0];
     }
     return data;
+  }
+
+  // The keys of a create that link the row to one the same request creates or names in its path.
+  const linkedKeys = new WeakMap();
+  const canWriteLink = (c, child, column, childId) =>
+    !c.user || (security()?.canWrite(c.user, child, column, 'update', childId) ?? true);
+  // The link of a new related row is written after both rows, as an update of the child's lookup. Without that permission the
+  // link does not find its new row, whether the caller may create the lookup or not (recorded 2026-12-24, two runs).
+  function assertNestedLink(c, { mapping, navigation, rel, id }, relatedId) {
+    if (rel.intersect) return;
+    const target = store.resolveMapping(rel.entity);
+    const [child, column] = rel.many === false ? [mapping, rel.from] : [target, rel.to];
+    if (canWriteLink(c, child.logicalName, column)) return;
+    const role = rel.many === false ? 'Referencing' : 'Referenced';
+    throw notFoundRecordText(
+      `The ${target.logicalName} (Id = ${relatedId ?? store.ids.uuid()}) in the "${rel.schemaName ?? navigation}.${role}" relationship with the ${mapping.logicalName} (Id = ${id ?? store.ids.uuid()}) doesn't exist.`,
+    );
+  }
+
+  // The related rows inside an internal create (the portal Web API passes them on, the store writes them): each is a create
+  // of its own table and a link, as deepPayload checks them for the Dataverse Web API. Answers the keys that hold them.
+  function assertNestedCreates(c, mapping, data) {
+    const nested = new Set();
+    if (!c.user || !security()) return nested;
+    for (const [key, value] of Object.entries(data)) {
+      if (!value || typeof value !== 'object') continue;
+      const bind = key.endsWith(BIND);
+      const rel = navigationOf(mapping, bind ? key.slice(0, -BIND.length) : key);
+      if (!rel || (Object.hasOwn(value, 'id') && Object.hasOwn(value, 'logical_name'))) continue;
+      if (bind)
+        assertLinkWrites(c, { mapping, rel, relatedIds: [value].flat().map((link) => parseEntityReference(link)?.id) });
+      else {
+        nested.add(key);
+        assertNestedRows(c, { mapping, navigation: key, rel, id: data[mapping.idColumn] }, [value].flat());
+      }
+    }
+    return nested;
+  }
+  // The caller's column security on the columns of a write that the beforeWrite hook does not see.
+  function assertWrittenColumns(c, mapping, operation, data, { linkedKeys, recordId, lookupsOnly = false } = {}) {
+    if (!c.user || !security()) return;
+    const kindOf = (column) => fieldKind(readDefinition(mapping, column));
+    for (const column of writtenColumns(store, mapping, data, { create: operation === 'create', linkedKeys, kindOf })) {
+      if (lookupsOnly && !LOOKUP_KINDS.has(kindOf(column))) continue;
+      if (!security().canWrite(c.user, mapping.logicalName, column, operation, recordId))
+        throw denied(operation, c.user, column, mapping.logicalName);
+    }
+  }
+  // The columns a PreValidation or PreOperation step set in the Target are the caller's to write, as if the request had sent
+  // them (recorded 2026-12-24, two runs, for a lookup; another column is inferred). A portal write asks for the lookups only:
+  // neither is recorded there.
+  const authorizeStepColumns = (c) => (mapping, operation, data, previous) =>
+    assertWrittenColumns(c, mapping, operation, data, {
+      recordId: previous?.[mapping.idColumn],
+      lookupsOnly: Boolean(c.portal),
+    });
+  function assertNestedRows(c, parent, children) {
+    const target = store.resolveMapping(parent.rel.entity);
+    for (const child of children) {
+      if (!child || typeof child !== 'object') continue;
+      assertWrittenColumns(c, target, 'create', child, { linkedKeys: assertNestedCreates(c, target, child) });
+      assertNestedLink(c, parent, child[target.idColumn]);
+    }
   }
 
   // Resolve earlier payload IDs just before the nested create. A single-valued navigation runs before its container
@@ -5831,12 +6458,14 @@ export function createRecordHandlers({
       };
   }
 
-  function assertTeamOwnerReads(c, mapping, existing, row) {
-    principals.assertTeamReads?.({
-      team: row,
+  // The owner a write names has to read the table (recorded). A portal write is left out: none is recorded.
+  function assertOwnerReads(c, mapping, owner, create) {
+    if (c.portal) return;
+    principals.assertOwnerReads?.({
+      owner,
       mapping,
       caller: c.user,
-      create: !existing,
+      create,
       objectTypeCode: mapping.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(mapping.logicalName),
       displayName: metadata?.displayName?.(mapping.logicalName),
     });
@@ -5848,7 +6477,12 @@ export function createRecordHandlers({
       // cov2-writes writes.batch-collection-bind-content-id).
       if (c.dataverseHttpReader && !c.portal && /^\$\d+$/.test(String(item))) throw unrecognizedSegment(String(item));
       const one = { [key]: item };
-      bindOne(c, mapping, one, existing, key, earlier, pendingParent);
+      const bound = bindOne(c, mapping, one, existing, key, earlier, pendingParent);
+      assertLinkWrites(c, {
+        mapping,
+        rel: navigationOf(mapping, key.slice(0, -BIND.length)),
+        relatedIds: [bound?.id ?? (one[key] ? refOf(one[key]).id : undefined)],
+      });
       return one[key];
     });
     data[key] = refs;
@@ -5862,6 +6496,7 @@ export function createRecordHandlers({
       return;
     }
     if (uncheckedLookup(mapping.logicalName, rel?.from ?? nav, target.logicalName)) return;
+    if (hookList('checksLookup').some((hook) => hook(mapping, rel?.from ?? nav))) return;
     if (earlier?.has(`${target.logicalName}:${guidKey(ref.id)}`) && !isElastic(target)) {
       const keys = deferredBinds.get(data) ?? [];
       keys.push(key);
@@ -5879,23 +6514,45 @@ export function createRecordHandlers({
     // writes.r9-attachment-create-with-body.absent-parent: objecttypecode email names Entity 'email').
     const typed = target.logicalName === ACTIVITY_VIEW && store.state.mappings[String(data.objecttypecode ?? '')];
     if (typed && standardTableDef(typed.logicalName)?.isActivity) throw notFoundRecord(typed.logicalName, ref.id);
+    if (c.sdkReferences) throw missingLookup(mapping, rel?.from ?? nav, target, ref.id);
+    // A new row that names itself is refused by the table's schema name (recorded 2026-12-23, two runs, parentaccountid).
+    if (target.logicalName === mapping.logicalName && guidKey(ref.id) === guidKey(data[mapping.idColumn]))
+      throw notFoundRecordText(`Entity '${schemaNameOf(target)}' With Id = ${ref.id} Does Not Exist`);
     throw notFoundRecord(target.logicalName, ref.id);
   }
-  function authorizeOwnerBind(c, mapping, nav, existing) {
-    if (!isMember(mapping, nav)) throw undeclared(mapping.entitySet, nav);
-    authorize(c, mapping.logicalName, 'assign', mapping, existing ?? undefined);
+  const schemaNameOf = (mapping) =>
+    standardTableDef(mapping.logicalName)?.schemaName ?? mapping.schemaName ?? mapping.logicalName;
+  const isOwner = (existing, id) => guidKey(id) === guidKey(existing.ownerid?.id ?? existing.ownerid);
+  // The owner is no lookup that asks for Append or AppendTo (recorded). On an existing row a change of it asks for Assign,
+  // and for Read on the table of the new owner; the owner of a new row is checked with that row (authorizeCreatedRow).
+  function authorizeOwnerBind(c, mapping, existing, target, row) {
+    if (!existing || (row && isOwner(existing, row[target.idColumn]))) return;
+    authorize(c, mapping.logicalName, 'assign', mapping, existing);
+    if (row) assertOwnerReads(c, mapping, { id: row[target.idColumn], logical_name: target.logicalName }, false);
+  }
+  // A bind to null and one to a row that is not there have no row.
+  function authorizeBind(c, mapping, nav, existing, target, row) {
+    if (nav === 'ownerid') authorizeOwnerBind(c, mapping, existing, target, row);
+    else if (row) authorize(c, target.logicalName, 'appendto', target, row);
+  }
+  const OWNER_BIND = `ownerid${BIND}`;
+  const boundColumns = (data) => Object.keys(data).filter((key) => data[key] !== null);
+  // Append on the written table for the lookups a write binds, after AppendTo on each row they name (recorded order).
+  function authorizeAppend(c, mapping, columns) {
+    if (columns.some((key) => key.endsWith(BIND) && key !== OWNER_BIND))
+      authorize(c, mapping.logicalName, 'append', mapping);
   }
   // What a link names below its row: a member of the table, or a system segment.
   function assertLinkSegment(mapping, segment) {
     if (segment.startsWith('$') || segment.includes('.') || columnType(mapping, segment) !== undefined) return;
     if (!isMember(mapping, segment)) throw unrecognizedSegment(segment);
   }
-  // Authorizes each bind (appendto on the bound row, assign for ownerid) and normalises it to /set(key).
+  // Authorizes each bind (authorizeBind) and normalises it to /set(key).
   function bindOne(c, mapping, data, existing, key, earlier, pendingParent) {
     if (!key.endsWith(BIND)) return;
     const nav = key.slice(0, -BIND.length);
-    if (nav === 'ownerid') authorizeOwnerBind(c, mapping, nav, existing);
-    if (data[key] === null) return;
+    if (nav === 'ownerid' && !isMember(mapping, nav)) throw undeclared(mapping.entitySet, nav);
+    if (data[key] === null) return authorizeBind(c, mapping, nav, existing);
     // A create binds the rows of a collection navigation one by one; each is associated once the row exists.
     if (Array.isArray(data[key]) && !existing && navigationOf(mapping, nav)?.many) {
       bindEachRow(c, mapping, data, existing, key, earlier, pendingParent);
@@ -5903,9 +6560,11 @@ export function createRecordHandlers({
     }
     const ref = bindReference(c, data[key], (set) => mappingForSet(set, unrecognizedSegment), assertLinkSegment);
     const rel = navigationOf(mapping, nav);
-    // A lookup with one target reads the key on that target, whatever set of the service the link names.
+    // A lookup with one target reads the key on that target, whatever set of the service the link names (Web API and portal
+    // Web API, recorded live 2026-12-22: a create, an update and an update in a change set).
     const http = c.dataverseHttpReader && !c.portal;
-    if (http && rel?.many === false && rel.entity) ref.set = store.resolveMapping(rel.entity).entitySet;
+    if ((http || c.portal) && rel?.many === false && leadsToOneTable(rel))
+      ref.set = store.resolveMapping(rel.entity).entitySet;
     const target = mappingForSet(ref.set);
     ref.id = linkKeyColumns(target, ref.id, {
       native: http,
@@ -5917,19 +6576,33 @@ export function createRecordHandlers({
       activity?.row ??
       rowOf(c, target, ref.id, isElastic(target) ? data[`${rel?.from ?? nav}pid`] : null) ??
       pendingParent?.(target, ref.id, rel?.from ?? nav);
+    authorizeBind(c, mapping, nav, existing, activity?.mapping ?? target, row);
     if (!row) return bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier });
-    authorize(c, (activity?.mapping ?? target).logicalName, 'appendto', activity?.mapping ?? target, row);
-    // A team owns only rows of a table its roles let it read.
-    if (nav === 'ownerid' && target.logicalName === 'team' && c.dataverseHttpReader && !c.portal)
-      assertTeamOwnerReads(c, mapping, existing, row);
     data[key] = `/${ref.set}(${ref.id})`;
     // A mismatched navigation still goes through the store's lookup validation.
     if (!rel || (rel.many === false && rel.entity === target.logicalName))
       return { entity: target.logicalName, field: rel?.from ?? nav, id: guidKey(ref.id) };
   }
   function bindsOf(c, mapping, data, existing, earlier) {
-    for (const key of Object.keys(data)) bindOne(c, mapping, data, existing, key, earlier);
+    for (const key of Object.keys(data)) {
+      const link = data[key];
+      bindOne(c, mapping, data, existing, key, earlier);
+      if (key.endsWith(BIND) && typeof link === 'string') reportLinkSet(c, mapping, key.slice(0, -BIND.length), link);
+    }
     return data;
+  }
+  function reportLinkSet(c, mapping, nav, link) {
+    const rel = navigationOf(mapping, nav);
+    if (!(c.dataverseHttpReader || c.portal) || rel?.many !== false || !rel.entity) return;
+    const expected = store.resolveMapping(rel.entity);
+    if (link.startsWith(`/${expected.entitySet}(`)) return;
+    reportBindSet(
+      store,
+      mapping,
+      nav,
+      mappingForSet(bindReference(c, link, (set) => mappingForSet(set)).set),
+      expected,
+    );
   }
 
   // Owner of a write as { id, logical_name }: the ownerid bind on a create, or the ownerid the store coerced from a bind on an update.
@@ -5940,27 +6613,38 @@ export function createRecordHandlers({
     const ref = refOf(bind);
     return { id: ref.id, logical_name: mappingForSet(ref.set).logicalName };
   }
-  // Organization writes retain the rule version once a business date has been populated, including
-  // TimeZoneIndependent dates. Audit timestamps do not establish this history. Seeded rows without
-  // history are unchanged by reads; a later write can establish it from a currently populated date.
-  function timeZoneOnWrite(mapping, input) {
-    if (
-      input.timezoneruleversionnumber != null ||
-      isElastic(mapping) ||
-      mapping.isVirtual ||
-      mapping.tableType === 'Virtual'
-    )
-      return {};
-    if (metadata?.recordFields && !metadata.recordFields(mapping.logicalName)?.timezoneruleversionnumber) return {};
-    const fields = store.fieldDefinitions(mapping.logicalName, fieldsOf);
-    return Object.entries(fields).some(
-      ([name, definition]) =>
-        !['createdon', 'modifiedon', OVERRIDDEN].includes(name) &&
-        fieldKind(definition) === 'datetime' &&
-        input[name] != null,
-    )
-      ? { timezoneruleversionnumber: 4 }
-      : {};
+  // The columns a write's stamps depend on. A cascade or a bulk request writes thousands of rows of a few tables, so their
+  // definitions are read once per table; the next operation reads them again.
+  const stampColumns = () => {
+    const tables = new Map();
+    return (mapping) => {
+      const logical = mapping.logicalName;
+      if (!tables.has(logical)) tables.set(logical, stampColumnsOf(mapping));
+      return tables.get(logical);
+    };
+  };
+  function stampColumnsOf(mapping) {
+    const logical = mapping.logicalName;
+    const money = new Map();
+    let described, dates;
+    return {
+      isMoney: (name) => {
+        described ??= { fields: describedFieldsOf(logical) };
+        if (!money.has(name)) money.set(name, fieldKind(readDefinition(mapping, name, described.fields)) === 'money');
+        return money.get(name);
+      },
+      // The dates that establish a row's time zone rule; none where the table keeps no rule version.
+      dates: () => (dates ??= businessDates(logical)),
+    };
+  }
+  function businessDates(logical) {
+    if (metadata?.recordFields && !metadata.recordFields(logical)?.timezoneruleversionnumber) return [];
+    return Object.entries(store.fieldDefinitions(logical, fieldsOf))
+      .filter(
+        ([name, definition]) =>
+          !['createdon', 'modifiedon', OVERRIDDEN].includes(name) && fieldKind(definition) === 'datetime',
+      )
+      .map(([name]) => name);
   }
   // Audit and ownership columns are written by the store after coercion, whether or not the mapping declares them.
   // The store calls this per row it writes, so a deep-inserted child gets the columns of its own table.
@@ -5977,23 +6661,26 @@ export function createRecordHandlers({
           name: store.observed.portalApplicationUser,
         }
       : null;
-  const systemColumns = (c, create) => (mapping, input) => ({
-    ...(c.user
-      ? principals.systemColumns({
-          user: c.user,
-          caller: c.onBehalfOf ?? c.caller,
-          mapping,
-          owner: ownerOf(input),
-          create,
-        })
-      : {}),
-    ...(portalUser(c) ? { ...(create ? { createdby: portalUser(c) } : {}), modifiedby: portalUser(c) } : {}),
-    versionnumber: nextRowVersion(store),
-    ...currencyOnWrite(mapping, input),
-    ...timeZoneOnWrite(mapping, input),
-    ...organizationOnCreate(mapping, create),
-    ...(create ? componentDefaults(mapping.logicalName, input) : {}),
-  });
+  // columns: shared by the writes of one operation (stampColumns).
+  const systemColumns =
+    (c, create, columns = stampColumns()) =>
+    (mapping, input) => ({
+      ...(c.user
+        ? principals.systemColumns({
+            user: c.user,
+            caller: c.onBehalfOf ?? c.caller,
+            mapping,
+            owner: ownerOf(input),
+            create,
+          })
+        : {}),
+      ...(portalUser(c) ? { ...(create ? { createdby: portalUser(c) } : {}), modifiedby: portalUser(c) } : {}),
+      versionnumber: nextRowVersion(store),
+      ...currencyOnWrite(mapping, input, columns(mapping)),
+      ...timeZoneOnWrite(mapping, input, columns(mapping)),
+      ...organizationOnCreate(mapping, create),
+      ...(create ? componentDefaults(mapping.logicalName, input) : {}),
+    });
   // An organization-owned row records its organization when created (native PreOperation Create Target: organizationid).
   function organizationOnCreate(mapping, create) {
     const organizationId = organizationRecord(store)?.organizationid;
@@ -6005,30 +6692,50 @@ export function createRecordHandlers({
   // final row: platform values derived from it, such as a person's composed full name (dataverse-person-name.mjs) and
   // the exchange rate and base amounts (dataverse-currency.mjs).
   const mainOperation =
-    (c) =>
+    (c, ownerChecked = false) =>
     (mapping, operation, row, previous, target, request = {}) => {
+      if (operation === 'create') settleOwner(c, mapping, row, ownerChecked);
       stampPersonName(store, mapping, operation, row, target);
       runHooks('mainOperation', c, mapping, { operation, row, previous, target, ...request });
+      keepUnpublished(store, mapping, { operation, row, previous, target });
     };
+  // A step on the Create (of the row or of a nested one) may have named another owner: the final one is checked, and the
+  // owner columns follow it.
+  function settleOwner(c, mapping, row, ownerChecked) {
+    if (ownerChecked && messageStepsRun(c, mapping, 'create')) authorizeCreatedRow(c, mapping, row);
+    const owner = row.ownerid;
+    const kept = row.owninguser ?? row.owningteam;
+    if (owner?.id && kept && guidKey(kept.id) !== guidKey(owner.id)) Object.assign(row, ownerColumns(store, owner));
+  }
   const derivedCreateColumns = new WeakMap();
   // A create's privilege refusal, raised after its PreValidation stage (privilegeRefusal).
   const createRefusals = new WeakMap();
+  // The data of a single create -> the stored row that answers it (info.keep).
+  const keptRows = new WeakMap();
+  // The creates whose owner is checked, each with the check that waits for its PreValidation stage (deferCreatedRow) or null.
+  const createOwnerChecks = new WeakMap();
   // The place of a lone column among the parameters of the row's statement; a bulk message copies rows without parameters.
   const sqlParameter = (c, place) => (c.route?.kind === 'boundAction' ? 0 : place);
-  const createOptions = (c, extra = {}, data) =>
+  const createOptions = (c, extra = {}, data, columns) =>
     writeOptions({
       sqlParameter: sqlParameter(c, 12),
       ...extra,
-      mainOperation: mainOperation(c),
+      mainOperation: mainOperation(c, createOwnerChecks.has(data)),
+      authorizeStepColumns: authorizeStepColumns(c),
       pluginAcceptLanguage: c.headers?.get?.('accept-language') ?? c.headers?.['accept-language'] ?? '',
       derivedCreateColumns: derivedCreateColumns.get(data),
       derivedChildColumns: (child) => derivedCreateColumns.get(child),
       resolveChildBinds: (mapping, child, rel, parent, row) => resolveChildBinds(c, mapping, child, rel, parent, row),
-      afterPreValidation: phaseValidation(c, { ...extra, refusal: createRefusals.get(data) }),
+      afterPreValidation: phaseValidation(c, {
+        ...extra,
+        refusal: createRefusals.get(data),
+        ownerCheck: createOwnerChecks.get(data),
+        keptRow: keptRows.get(data),
+      }),
       sdkResponseToken: extra.sdkResponseToken ?? c.sdkResponseToken,
       sdkCreateId: extra.sdkCreateId ?? c.sdkCreateId,
       dataverseHttpReader: c.dataverseHttpReader,
-      systemColumns: systemColumns(c, true),
+      systemColumns: systemColumns(c, true, columns),
       bypassCustomPlugins: c.bypassCustomPlugins === true || extra.bypassCustomPlugins === true,
       bypassCustomAsync: c.bypassCustomAsync === true || extra.bypassCustomAsync === true,
       bypassStepIds: extra.bypassStepIds ?? c.bypassStepIds,
@@ -6036,14 +6743,15 @@ export function createRecordHandlers({
       deferCommittedEvent: extra.deferCommittedEvent === true,
     });
   // An object extra.systemColumns (an internal writer's kept stamps, e.g. CalculateRollupField's modifiedon) lands over the stamps.
-  const updateOptions = (c, extra = {}) => {
+  const updateOptions = (c, extra = {}, columns) => {
     const kept = extra.systemColumns && typeof extra.systemColumns === 'object' ? extra.systemColumns : null;
-    const stamps = systemColumns(c, false);
+    const stamps = systemColumns(c, false, columns);
     return writeOptions({
       sqlParameter: sqlParameter(c, 3),
       partitionId: c.partitionId,
       ...extra,
       mainOperation: mainOperation(c),
+      authorizeStepColumns: authorizeStepColumns(c),
       afterPreValidation: phaseValidation(c, extra),
       sdkResponseToken: extra.sdkResponseToken ?? c.sdkResponseToken,
       dataverseHttpReader: c.dataverseHttpReader,
@@ -6060,21 +6768,47 @@ export function createRecordHandlers({
     });
   };
 
-  async function createData(c, mapping, body) {
+  // The write of a create that a stored row answers (info.keep). With steps on the Create it runs through PreValidation, where
+  // a deferred refusal is raised too (phaseValidation), and ends there.
+  function keepingRow(c, mapping, data, write) {
+    if (!keptRows.has(data)) return write();
+    if (!messageStepsRun(c, mapping, 'create')) return keptRows.get(data);
+    const answer = (error) => {
+      if (error instanceof KeptRow) return error.row;
+      throw error;
+    };
+    try {
+      const written = write();
+      return typeof written?.then === 'function' ? written.catch(answer) : written;
+    } catch (error) {
+      return answer(error);
+    }
+  }
+  // businessRules: the object through which a single write raises the errors of its rules after stage 10 (business rules).
+  async function createData(c, mapping, body, { keeps = false, businessRules } = {}) {
     const data = createPayload(mapping, body, c.method === 'PATCH' && !c.embedded);
-    const logical = mapping.logicalName;
     deferCreateRefusal(c, mapping, data);
-    if (Object.keys(data).some((key) => key.endsWith(BIND))) authorize(c, logical, 'append', mapping);
     bindsOf(c, mapping, data, null);
+    authorizeAppend(c, mapping, Object.keys(data));
+    deferCreatedRow(c, mapping, data);
     await deepPayload(c, mapping, data);
     derivedCreateColumns.set(data, prepareCreateState(mapping, data));
-    await beforeWrite(c, mapping, { operation: 'create', data, existing: null });
+    const parent = c.linkedParent;
+    if (parent?.ownKey === false) linkedKeys.get(data).add(parent.key);
+    const info = { operation: 'create', data, existing: null, linkedKeys: linkedKeys.get(data), businessRules };
+    await beforeWrite(c, mapping, info);
+    if (parent) assertNestedLink(c, parent, data[mapping.idColumn]);
+    if (keeps && info.keep) keptRows.set(data, info.keep);
     return data;
   }
 
   function prepareCreateState(mapping, data) {
     applyStateStatus(mapping, data, null);
-    // A new row is active (statecode 0) with the default status of that state.
+    return defaultCreateState(mapping, data);
+  }
+
+  // A new row is active (statecode 0) with the default status of that state.
+  function defaultCreateState(mapping, data) {
     const derived = {};
     if (!('statecode' in data) && hasStateColumns(mapping)) data.statecode = derived.statecode = 0;
     if (!('statuscode' in data) && hasStateColumns(mapping)) {
@@ -6140,10 +6874,11 @@ export function createRecordHandlers({
     );
   }
 
-  async function updateData(c, mapping, body, existing) {
+  async function updateData(c, mapping, body, existing, businessRules) {
     const data = bindsOf(c, mapping, payload(mapping, body, true, c.embedded), existing);
+    authorizeAppend(c, mapping, boundColumns(data));
     delete data[mapping.idColumn];
-    await beforeWrite(c, mapping, { operation: 'update', data, existing });
+    await beforeWrite(c, mapping, { operation: 'update', data, existing, businessRules });
     // Transition handlers (e.g. canceling an async job) choose their own reason when the caller omitted it.
     applyStateStatus(mapping, data, existing);
     return data;
@@ -6181,6 +6916,9 @@ export function createRecordHandlers({
       columnSet: { allColumns: false, columns: [] },
     };
     const submitted = payload(mapping, structuredClone(body), Boolean(key.row), c.embedded);
+    // The write that follows leaves its file columns out as well (dataverse-files.mjs ignoreFileValue).
+    if (!c.portal)
+      for (const name of Object.keys(submitted)) if (fileColumnKind(mapping, name) === 'file') delete submitted[name];
     checkUpsertBinds(c, mapping, submitted, key.row);
     // A collection bind associates rows; it sets no column.
     const scalars = Object.fromEntries(
@@ -6191,6 +6929,7 @@ export function createRecordHandlers({
     // constructs an SDK Target. Invalid Double/choice inputs otherwise escape
     // as unsupported SDK values instead of the native payload validation fault.
     const validation = structuredClone(input);
+    const upsertReadSteps = store.pluginPipelineActive({ entity: mapping.logicalName, operation: 'retrievemultiple' });
     applyStateStatus(mapping, validation, key.row);
     store.coerceRecord(
       mapping,
@@ -6198,7 +6937,7 @@ export function createRecordHandlers({
       writeOptions({
         dataverseHttpReader: c.dataverseHttpReader,
         preValidationSourceOperation: 'upsert',
-        upsertReadSteps: store.pluginPipelineActive({ entity: mapping.logicalName, operation: 'retrievemultiple' }),
+        upsertReadSteps,
         sqlParameter: key.row ? 3 : 12,
       }),
     );
@@ -6207,9 +6946,12 @@ export function createRecordHandlers({
       submitted: true,
       target: true,
     });
+    // A read step may change the query, so its rows are filtered as any read's; without one the key finds the row.
+    const keyed = !upsertReadSteps && !key.alternate;
     target.id = key.alternate ? empty : key.id;
     if (key.alternate) target.keyAttributes = { ...key.alternate };
     return store.query(mapping.logicalName, params, c.identity, null, {
+      ...(keyed ? { ids: [key.id] } : {}),
       awaitIo: true,
       sdkQuery,
       bypassCustomPlugins: c.bypassCustomPlugins === true,
@@ -6231,6 +6973,36 @@ export function createRecordHandlers({
     });
   }
 
+  /** What an upsert of an elastic row writes, once the caller may and the column rules allow it. */
+  async function elasticUpsertWrite(c, mapping, key, body, { ifMatch, ifNoneMatch } = {}) {
+    const logical = mapping.logicalName;
+    const data = bindsOf(c, mapping, payload(mapping, body, false, c.embedded), key.row);
+    if (key.alternate) {
+      if (Object.hasOwn(data, 'partitionid') && !samePartition(data.partitionid, key.alternate.partitionid))
+        throw invalid('The partitionid value of an elastic table row cannot be changed.');
+      Object.assign(data, key.alternate);
+    } else data[mapping.idColumn] = key.id;
+    // The hooks see the create or the update this upsert is, so each column rule that governs those writes applies to it.
+    const operation = key.row ? 'update' : 'create';
+    if (key.row) authorize(c, logical, operation, mapping, key.row);
+    else authorizeCreatedRow(c, mapping, data);
+    authorizeAppend(c, mapping, Object.keys(data));
+    await beforeWrite(c, mapping, { operation, data, existing: key.row });
+    return {
+      operation,
+      id: key.id ?? data[mapping.idColumn],
+      data,
+      options: (key.row ? updateOptions : createOptions)(c, { ifMatch, ifNoneMatch, partitionId: c.partitionId }),
+    };
+  }
+
+  const missingForUpdate = (c, mapping, key) =>
+    key.alternate
+      ? missingByKey(c, mapping, key)
+      : new DataError(`Entity '${mapping.logicalName}' With Id = ${key.text} Does Not Exist`, 404, 'NotFound', {
+          innerCode: '0x80040217',
+        });
+
   // Upsert semantics per If-Match / If-None-Match; runs inside the caller's transaction and returns { created, id }.
 
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function upsertNow(
@@ -6251,44 +7023,38 @@ export function createRecordHandlers({
     // writes.r5-upsert-key-if-none-match.absent answered 404 and the key read nothing after).
     if (!key.row && key.alternate && ifNoneMatch === '*') throw missingByKey(c, mapping, key);
     // Native PATCH with If-Match on a missing row: 404 0x80040217, worded "Entity '<table>' With Id = <id> Does Not Exist".
-    if (!key.row && ifMatch != null) {
-      if (key.alternate) throw missingByKey(c, mapping, key);
-      throw new DataError(`Entity '${logical}' With Id = ${key.text} Does Not Exist`, 404, 'NotFound', {
-        innerCode: '0x80040217',
-      });
-    }
+    if (!key.row && ifMatch != null) throw missingForUpdate(c, mapping, key);
     if (isElastic(mapping) && ifMatch == null) {
-      const data = bindsOf(c, mapping, payload(mapping, body, false, c.embedded), key.row);
-      if (key.alternate) {
-        if (Object.hasOwn(data, 'partitionid') && !samePartition(data.partitionid, key.alternate.partitionid))
-          throw invalid('The partitionid value of an elastic table row cannot be changed.');
-        Object.assign(data, key.alternate);
-      } else data[mapping.idColumn] = key.id;
-      // The hooks see the create or the update this upsert is, so each column rule that governs those writes applies to it.
-      const operation = key.row ? 'update' : 'create';
-      authorize(c, logical, operation, mapping, key.row ?? undefined);
-      if (Object.keys(data).some((name) => name.endsWith(BIND))) authorize(c, logical, 'append', mapping);
-      await beforeWrite(c, mapping, { operation, data, existing: key.row });
-      const result = await store.elasticUpsertRecordAsync(
-        logical,
-        key.id ?? data[mapping.idColumn],
-        data,
-        c.identity,
-        (key.row ? updateOptions : createOptions)(c, { ifMatch, ifNoneMatch, partitionId: c.partitionId }),
-      );
+      const { operation, id, data, options } = await elasticUpsertWrite(c, mapping, key, body, {
+        ifMatch,
+        ifNoneMatch,
+      });
+      const result = await store.elasticUpsertRecordAsync(logical, id, data, c.identity, options);
       await afterWrite(c, mapping, { operation, id: result.row[mapping.idColumn] });
       return { created: result.created, id: result.row[mapping.idColumn] };
     }
     // An Update the caller has no privilege for is refused before any step, also the existence read (recorded native
     // privilegeSecond: PATCH answers 403 with no step).
     if (key.row) authorize(c, logical, 'update', mapping, key.row);
+    // An SDK Upsert that names a row by its key and by its Id.
+    const refusal =
+      key.alternate && c.sdkCreateId
+        ? upsertRefusal(store, mapping, {
+            id: c.sdkCreateId,
+            key: key.alternate,
+            keyRow: key.row,
+            definitionOf: (name) => readDefinition(mapping, name),
+          })
+        : null;
+    if (refusal) throw refusal;
+    const businessRules = {};
     if (ifMatch == null) {
       const read = upsertExistenceCheck(c, mapping, key, body);
       if (typeof read?.then === 'function') await read;
     }
     if (key.row) {
       // A value of the key that names the row is written as any other, with and without If-Match (live open36 patch.*).
-      const data = await updateData(c, mapping, body, key.row);
+      const data = await updateData(c, mapping, body, key.row, businessRules);
       await withKeyViolation(mapping, data, () =>
         store.updateRecordAsync(
           logical,
@@ -6298,6 +7064,7 @@ export function createRecordHandlers({
           updateOptions(c, {
             ifMatch,
             ifNoneMatch,
+            businessRules,
             ...(ifMatch == null ? { preValidationSourceOperation: 'upsert' } : {}),
           }),
         ),
@@ -6305,7 +7072,7 @@ export function createRecordHandlers({
       await afterWrite(c, mapping, { operation: 'update', id: key.row[mapping.idColumn] });
       return { created: false, id: key.row[mapping.idColumn] };
     }
-    const data = await createData(c, mapping, body);
+    const data = await createData(c, mapping, body, { businessRules });
     // An upsert create keeps the key values the body sets, even when they differ from the URL, and copies only the
     // missing ones from the URL.
     if (key.alternate)
@@ -6324,6 +7091,7 @@ export function createRecordHandlers({
           c,
           {
             ifNoneMatch,
+            businessRules,
             ...(ifMatch == null ? { preValidationSourceOperation: 'upsert' } : {}),
             ...(createId ? { sdkCreateId: createId } : {}),
           },
@@ -6335,6 +7103,11 @@ export function createRecordHandlers({
     return { created: true, id: row[mapping.idColumn] };
   }
 
+  // The check of the lookups that a PreValidation step adds to a Create of the Dataverse Web API, the one case recorded.
+  const stepLookupCheck = (c) =>
+    c.dataverseHttpReader && !c.portal
+      ? { authorizeStepLookups: (mapping, lookups) => authorizeLookups(c, mapping, lookups) }
+      : {};
   async function createEntity(c) {
     const { mapping } = c;
     let body = bodyOf(mapping.entitySet, c.body, c);
@@ -6347,16 +7120,19 @@ export function createRecordHandlers({
       }
     }
     const row = await runWrite(async () => {
-      const data = await createData(c, mapping, body);
-      const created = await withKeyViolation(mapping, data, () =>
-        store.createRecordAsync(
-          mapping.logicalName,
-          data,
-          c.identity,
-          createOptions(c, { ifNoneMatch: c.headers['if-none-match'] }, data),
+      const businessRules = {};
+      const data = await createData(c, mapping, body, { keeps: true, businessRules });
+      const created = await keepingRow(c, mapping, data, () =>
+        withKeyViolation(mapping, data, () =>
+          store.createRecordAsync(
+            mapping.logicalName,
+            data,
+            c.identity,
+            createOptions(c, { ifNoneMatch: c.headers['if-none-match'], businessRules, ...stepLookupCheck(c) }, data),
+          ),
         ),
       );
-      await afterWrite(c, mapping, { operation: 'create', id: created[mapping.idColumn] });
+      if (!keptRows.has(data)) await afterWrite(c, mapping, { operation: 'create', id: created[mapping.idColumn] });
       return created;
     });
     const id = row[mapping.idColumn];
@@ -6368,7 +7144,7 @@ export function createRecordHandlers({
       return { status: 204, headers: { 'OData-EntityId': url, Location: url } };
     }
     // The new row representation answers every column; the 201 carries no ETag (only Preference-Applied).
-    const represented = entityBody(c, mapping, id, entityParams(c, mapping), { allColumns: true });
+    const represented = entityBody(asWritten(c), mapping, id, entityParams(c, mapping), { allColumns: true });
     return { status: 201, headers: writtenHeader(c.prefer), body: represented };
   }
 
@@ -6385,21 +7161,38 @@ export function createRecordHandlers({
     };
     readPayload(related);
     if (rel.many === false || rel.intersect) {
-      // The new row is then linked as a $ref write links it.
-      const created = await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
-      const id = /\(([^)]+)\)$/.exec(created.headers['OData-EntityId'])[1]; // NOSONAR: the short entity URL createEntity wrote; a key may hold '(', so [^()] would differ
-      if (rel.many === false) await setLookupRef(c, { set: mapping.entitySet, id });
-      else await addCollectionRef(c, mapping, id);
+      // The new row is then linked as a $ref write links it, in one transaction: a refused link leaves no new row.
+      const link = async () => {
+        const created = await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
+        const id = /\(([^)]+)\)$/.exec(created.headers['OData-EntityId'])[1]; // NOSONAR: the short entity URL createEntity wrote; a key may hold '(', so [^()] would differ
+        if (rel.many === false) {
+          assertNestedLink(
+            c,
+            { mapping: c.mapping, navigation: c.route.segment, rel, id: parent.row[c.mapping.idColumn] },
+            id,
+          );
+          await setLookupRef(c, { set: mapping.entitySet, id });
+        } else await addCollectionRef(c, mapping, id);
+      };
+      await change(() => runAtomic({ store, changes }, link, { pluginVisible: false }));
       return relatedAnswer(c);
     }
     const back = Object.entries(store.relationshipsFor(mapping)).find(
       ([, item]) => item?.many === false && item.from === rel.to && item.entity === c.mapping.logicalName,
     );
     if (!back) throw unsupportedVerb(c);
-    related.body = {
-      ...related.body,
-      [`${back[0]}${BIND}`]: `/${c.mapping.entitySet}(${parent.row[c.mapping.idColumn]})`,
+    const id = parent.row[c.mapping.idColumn],
+      key = `${back[0]}${BIND}`;
+    // The parent of the path replaces one the body binds; the body's own bind still needs the create permission.
+    related.linkedParent = {
+      mapping: c.mapping,
+      navigation: c.route.segment,
+      rel,
+      id,
+      key,
+      ownKey: related.body?.[key] != null,
     };
+    related.body = { ...related.body, [key]: `/${c.mapping.entitySet}(${id})` };
     await createEntity({ ...related, prefer: { ...c.prefer, representation: false } });
     return relatedAnswer(c);
   }
@@ -6441,11 +7234,16 @@ export function createRecordHandlers({
         if (!PARTY_BIND.test(key) || typeof value !== 'string') continue;
         const reference = refOf(value);
         const target = partyTable(reference.set);
-        if (!target || reference.id.includes('=') || store.findByKey(target, reference.id)) continue;
-        const named = standardTableDef(target.logicalName)?.schemaName ?? target.schemaName ?? target.logicalName;
-        throw new DataError(`Entity '${named}' With Id = ${reference.id} Does Not Exist`, 404, 'NotFound', {
-          innerCode: '0x80040217',
-        });
+        if (!target || reference.id.includes('=') || store.findByKey(target, reference.id, { readOnly: true }))
+          continue;
+        throw new DataError(
+          `Entity '${schemaNameOf(target)}' With Id = ${reference.id} Does Not Exist`,
+          404,
+          'NotFound',
+          {
+            innerCode: '0x80040217',
+          },
+        );
       }
   }
   function partyReplacement(mapping, body) {
@@ -6513,8 +7311,10 @@ export function createRecordHandlers({
       outcome.created ||
       c.url.searchParams.get('$expand') ||
       (named && !named.split(',').some((name) => name.trim() === '*'))
-        ? entityBody(c, mapping, outcome.id, entityParams(c, mapping), { allColumns: true })
-        : withoutNullColumns(entityBody(c, mapping, outcome.id, entityParams(c, mapping), { allColumns: true }));
+        ? entityBody(asWritten(c), mapping, outcome.id, entityParams(c, mapping), { allColumns: true })
+        : withoutNullColumns(
+            entityBody(asWritten(c), mapping, outcome.id, entityParams(c, mapping), { allColumns: true }),
+          );
     return {
       status: outcome.created ? 201 : 200,
       headers: { ...etagOf(represented), ...writtenHeader(c.prefer) },
@@ -6549,9 +7349,9 @@ export function createRecordHandlers({
   function relatedRows(c, mapping, row, rel, segmentKey) {
     const target = store.resolveMapping(rel.entity);
     const wanted = segmentKey ? parseKey(segmentKey)?.id : null;
-    // Resolve both ends of a direct HTTP join under the same column masks as $expand.
+    // Resolve both ends of the join under the same column masks as $expand.
     // The parent came from the key lookup, outside queryContext's masked readRows.
-    const options = c.dataverseHttpReader && !c.portal ? rowsOptionsOf(c) : { backendRowsFilter: rowsFilterOf(c) };
+    const options = rowsOptionsOf(c);
     const parent = options.backendRowsMask?.(mapping.logicalName)?.(row) ?? row;
     const rows = store
       .queryContext(c.identity, { metadata: readFieldsOf, ...options })
@@ -6894,6 +7694,9 @@ export function createRecordHandlers({
     // The platform derives the rate itself.
     // The write itself still happens.
     if (segment === 'exchangerate') return {};
+    // The value of a formula column is not judged: a whole number for a decimal one answers 204 and is ignored (recorded
+    // 2026-12-24, two runs), where an ordinary decimal column refuses it. The write reports it (dataverse-formula.mjs).
+    if (sourceTypeOf(definition) === 3) return { [segment]: null };
     if (!LOOKUP_VALUE.test(segment)) return undefined;
     if (value !== null)
       throw invalid(
@@ -6978,7 +7781,8 @@ export function createRecordHandlers({
     runWrite(async () => {
       const { mapping } = c;
       const data = await updateData(c, mapping, change, key.row);
-      await store.updateRecordAsync(mapping.logicalName, key.row[mapping.idColumn], data, c.identity, updateOptions(c));
+      const options = updateOptions(c, c.fileChange ? { fileChange: c.fileChange } : {});
+      await store.updateRecordAsync(mapping.logicalName, key.row[mapping.idColumn], data, c.identity, options);
       await afterWrite(c, mapping, { operation: 'update', id: key.row[mapping.idColumn] });
     });
   // A PUT that asks for a representation answers the columns the row holds, under the property's own context.
@@ -6986,7 +7790,8 @@ export function createRecordHandlers({
     const { mapping } = c;
     if (!node || !c.prefer.representation || c.url.search) return { status: 204 };
     const id = key.row[mapping.idColumn];
-    const body = { ...withoutNullColumns(entityBody(c, mapping, id, entityParams(c, mapping), { allColumns: true })) };
+    const written = entityBody(asWritten(c), mapping, id, entityParams(c, mapping), { allColumns: true });
+    const body = { ...withoutNullColumns(written) };
     delete body['@odata.context'];
     return {
       status: 200,
@@ -7201,8 +8006,7 @@ export function createRecordHandlers({
       throw invalid(`The URI '${link}' is not valid because it is not based on '${serviceRoot(c)}/'.`, '0x80060888');
     if (keyed) return;
     const segment = /(?:^|\/)([^/()?#]+)$/.exec(link)?.[1];
-    if (segment && !Object.values(store.state.mappings).some((item) => item.entitySet === segment))
-      throw unrecognizedSegment(segment);
+    if (segment && entitySetOwner(store.state.mappings, segment) === undefined) throw unrecognizedSegment(segment);
   }
   function writeRef(c) {
     const rel = requiredNavigation(c, '$ref');
@@ -7368,80 +8172,100 @@ export function createRecordHandlers({
     return { status: 204 };
   }
 
-  // Elastic bulk requests commit each successful target independently and continue after failures.
-  // Error codes of individual targets remain native CRUD errors.
+  function elasticTargetKey(item, text) {
+    if (text == null) throw invalid(`The ${item.mapping.idColumn} property is required.`);
+    return lookupKey(item, item.mapping, String(text));
+  }
+
+  // What the steps of the single message take for one target of an elastic bulk request.
+  async function elasticBulkRow(c, target, deleted) {
+    const { mapping, route } = c;
+    const { item, text } = elasticTarget(c, target);
+    if (route.name === 'CreateMultiple') {
+      const data = await createData(item, mapping, target);
+      return { item, operation: 'create', data, options: createOptions(item, {}, data) };
+    }
+    const key = elasticTargetKey(item, text);
+    if (route.name === 'UpsertMultiple') return { item, ...(await elasticUpsertWrite(item, mapping, key, target)) };
+    if (route.name === 'UpdateMultiple') {
+      if (!key.row) throw missingForUpdate(item, mapping, key);
+      authorize(item, mapping.logicalName, 'update', mapping, key.row);
+      const data = await updateData(item, mapping, target, key.row);
+      const options = updateOptions(item, { ifMatch: '*' });
+      return { item, operation: 'update', id: key.row[mapping.idColumn], data, options };
+    }
+    const row = key.row && recordKey(mapping, key.row);
+    if (!row || deleted.has(row)) throw notFoundRecord(mapping.logicalName, key.text);
+    deleted.add(row);
+    authorize(item, mapping.logicalName, 'delete', mapping, key.row);
+    await beforeWrite(item, mapping, { operation: 'delete', existing: key.row });
+    return { item, operation: 'delete', id: key.row[mapping.idColumn], options: updateOptions(item) };
+  }
+
+  // The steps of an elastic bulk message run stage by stage for all rows, so its rows are written in one pass.
+  async function writeElasticBulk(c, targets, outcomes) {
+    const { mapping, route } = c;
+    const writes = [];
+    const deleted = new Set();
+    for (const [index, target] of targets.entries())
+      await elasticOutcome(outcomes[index], async () => {
+        writes.push({ ...(await elasticBulkRow(c, target, deleted)), outcome: outcomes[index] });
+      });
+    const written = await store.awaitRecordSteps(
+      elasticBulkSteps(store, mapping, route.name.toLowerCase(), writes, c.identity, createOptions(c)),
+    );
+    for (const [index, { result, error }] of written.entries()) {
+      const { item, operation, data, outcome } = writes[index];
+      await elasticOutcome(outcome, async () => {
+        if (error)
+          await withKeyViolation(mapping, data ?? {}, async () => {
+            throw error;
+          });
+        const upserted = route.name === 'UpsertMultiple';
+        const id = (upserted ? result.row : result)[mapping.idColumn];
+        await afterWrite(item, mapping, { operation, id });
+        return upserted ? { created: result.created, id } : id;
+      });
+    }
+  }
+
+  // A target that is refused for its data leaves the request, and the other rows are written. Its error stays the one of the
+  // single request. A step that fails ends the whole request, without a list of rows (recorded 2026-12-24, two runs).
   async function elasticBulk(c) {
     const { mapping, route } = c;
     const targets = targetsOf(c);
     refuseBulkTargets(mapping, route.name, targets);
-    const ids = [],
-      failures = [];
-    let firstError;
-    for (const [index, target] of targets.entries()) {
-      try {
-        const reference = target['@odata.id'] == null ? null : refOf(target['@odata.id']);
-        if (reference && reference.set !== mapping.entitySet)
-          throw invalid('The target does not belong to the bound table.');
-        const text = reference?.id ?? target[mapping.idColumn];
-        const alternate = text == null ? null : parseKey(text)?.alternate;
-        const item = { ...c, partitionId: alternate?.partitionid ?? target.partitionid ?? null };
-        await runWrite(async () => {
-          if (route.name === 'CreateMultiple') {
-            const data = await createData(item, mapping, target);
-            const row = await store.createRecordAsync(
-              mapping.logicalName,
-              data,
-              c.identity,
-              createOptions(item, {}, data),
-            );
-            ids.push(row[mapping.idColumn]);
-            await afterWrite(item, mapping, { operation: 'create', id: row[mapping.idColumn] });
-          } else {
-            if (text == null) throw invalid(`The ${mapping.idColumn} property is required.`);
-            const key = lookupKey(item, mapping, String(text));
-            if (route.name === 'DeleteMultiple') {
-              if (!key.row) throw notFoundRecord(mapping.logicalName, key.text);
-              authorize(item, mapping.logicalName, 'delete', mapping, key.row);
-              await beforeWrite(item, mapping, { operation: 'delete', existing: key.row });
-              await store.removeRecordAsync(
-                mapping.logicalName,
-                key.row[mapping.idColumn],
-                c.identity,
-                updateOptions(item),
-              );
-              await afterWrite(item, mapping, { operation: 'delete', id: key.row[mapping.idColumn] });
-            } else {
-              await upsertNow(item, mapping, key, target, {
-                ifMatch: route.name === 'UpdateMultiple' ? '*' : undefined,
-              });
-            }
-          }
-        });
-      } catch (error) {
-        if (!(error instanceof DataError)) throw error;
-        firstError ??= error;
-        failures.push({ RequestIndex: index, Id: target[mapping.idColumn] ?? null, StatusCode: error.status ?? 400 });
-      }
-    }
-    if (firstError)
-      throw new DataError(firstError.message, firstError.status, firstError.code, {
-        ...firstError.details,
-        bulkApiErrorDetails: failures,
+    const outcomes = targets.map(() => ({}));
+    await runWrite(() => writeElasticBulk(c, targets, outcomes));
+    const failed = outcomes.flatMap(({ error }, index) => (error ? [{ error, index }] : []));
+    if (failed.length) {
+      const [{ error: first }] = failed;
+      throw new DataError(first.message, first.status, first.code, {
+        ...first.details,
+        bulkApiErrorDetails: failed.map(({ error, index }) => ({
+          RequestIndex: index,
+          Id: targets[index][mapping.idColumn] ?? null,
+          StatusCode: error.status ?? 400,
+        })),
       });
+    }
+    const values = outcomes.map(({ value }) => value);
     return route.name === 'CreateMultiple'
       ? {
           status: 200,
-          body: { '@odata.context': contextFor(c, 'Microsoft.Dynamics.CRM.CreateMultipleResponse'), Ids: ids },
+          body: { '@odata.context': contextFor(c, 'Microsoft.Dynamics.CRM.CreateMultipleResponse'), Ids: values },
         }
-      : { status: 204 };
+      : { status: 204, upserted: values };
   }
 
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function boundAction(call) {
     const { route } = call;
     const mapping = route.key == null && BULK_WRITES.has(route.name) ? bulkTable(call) : call.mapping;
     const c = mapping === call.mapping ? call : { ...call, mapping };
-    if (route.key == null && route.name === 'DeleteMultiple' && !isElastic(mapping)) return deleteMultipleRefusal(c);
-    assertPluginMessageAdmission(store, route.name, c, mapping.logicalName);
+    const deletes = route.key == null && route.name === 'DeleteMultiple';
+    if (deletes && !isElastic(mapping)) return deleteMultipleRefusal(c);
+    // The steps of an elastic DeleteMultiple run with its rows (elastic-bulk.mjs).
+    if (!deletes) assertPluginMessageAdmission(store, route.name, c, mapping.logicalName);
     if (route.key != null && c.dataverseHttpReader && !c.portal)
       throw new DataError(
         `Resource not found for the segment '${decodeURIComponent(c.url.pathname.split('/').at(-1))}'`,
@@ -7472,17 +8296,20 @@ export function createRecordHandlers({
       });
       const creates = [],
         updates = [],
-        created = new Set();
+        created = new Set(),
+        rowIds = [];
       withUpsertClassificationIndex(store, mapping, targets, texts, () => {
         for (const [index, target] of targets.entries()) {
-          // Repeated rows follow the delegated operation: UpdateMultiple keeps the first write and CreateMultiple fails
-          // atomically. A new row takes the values of the key that names it; an existing row keeps its own.
+          // A row named twice: UpdateMultiple merges the entries of an existing one, and CreateMultiple fails for a new one
+          // (both recorded). A new row takes the values of the key that names it; an existing row keeps its own.
           // A target that names no key is a new row, whatever its columns hold (live open35 upsertBody).
           const key = texts[index] ? lookupKey(c, mapping, texts[index]) : { row: null, alternate: null };
           const values = { ...(key.row ? null : key.alternate), ...target };
           delete values['@odata.id'];
-          if (key.row) updates.push({ ...values, [mapping.idColumn]: key.row[mapping.idColumn] });
-          else {
+          if (key.row) {
+            rowIds[index] = key.row[mapping.idColumn];
+            updates.push({ ...values, [mapping.idColumn]: rowIds[index] });
+          } else {
             creates.push(values);
             created.add(index);
           }
@@ -7493,17 +8320,23 @@ export function createRecordHandlers({
       // UpdateMultiple, whose message input carries ConcurrencyBehavior; both in its transaction, request and correlation,
       // under it as ParentContext (recorded native bulk).
       const main = upsertMultipleOperation(c, mapping, targets, texts, (index) => created.has(index));
+      let newIds = [];
       await runWrite(async () => {
         const previousMain = store.pluginMainOperation;
         store.pluginMainOperation = main;
         try {
-          if (creates.length) await bulkWrite(c, false, creates, { delegated: true });
+          if (creates.length) newIds = createdIds(await bulkWrite(c, false, creates, { delegated: true })) ?? [];
           if (updates.length) await bulkWrite(c, true, updates, { concurrencyBehavior: 0, delegated: true });
         } finally {
           store.pluginMainOperation = previousMain;
         }
       });
-      return { status: 204 };
+      // The Web API answers 204; the SOAP service builds the message's UpsertResponse results from the outcomes.
+      let next = 0;
+      const upserted = targets.map((_, index) =>
+        created.has(index) ? { created: true, id: newIds[next++] } : { created: false, id: rowIds[index] },
+      );
+      return { status: 204, upserted };
     }
     throw noResource(c);
   }
@@ -7673,20 +8506,7 @@ export function createRecordHandlers({
     const raw = standardTargets(c);
     const result = await runWrite(() => bulkWrite(c, update, raw));
     if (update) return { status: 204 };
-    const outputs = result.outputParameters?.values;
-    let ids = result.ids;
-    if (outputs) {
-      ids = undefined;
-      if (Object.hasOwn(outputs, 'Ids')) {
-        if (outputs.Ids?.$type !== 'GuidArray' || !Array.isArray(outputs.Ids.values))
-          throw new DataError(
-            'CreateMultiple output Ids requires a typed Guid array.',
-            501,
-            'LocalPluginOutputUnsupported',
-          );
-        ids = outputs.Ids.values.map((value) => (typeof value === 'string' ? value : value.value));
-      }
-    }
+    const ids = createdIds(result);
     return {
       status: 200,
       body: {
@@ -7698,10 +8518,10 @@ export function createRecordHandlers({
 
   // One bulk record's PreOperation stamps: the audit and ownership columns, organizationid, the derived state and
   // whole-second dates, without the columns a write's Target never shows (versionnumber, empty on-behalf/team lookups).
-  function bulkStamp(c, mapping, data, update, now, created) {
+  function bulkStamp(c, mapping, data, { update, now, created, columns }) {
     return Object.fromEntries(
       Object.entries({
-        ...store.systemColumnsFor(systemColumns(c, !update), mapping, data),
+        ...store.systemColumnsFor(systemColumns(c, !update, columns), mapping, data),
         ...(update ? { modifiedon: now } : { createdon: now, modifiedon: now }),
         ...created,
       }).filter(([name, value]) => !notInTarget(name, value)),
@@ -7712,13 +8532,20 @@ export function createRecordHandlers({
   function touchInternal(c, logical, row) {
     const mapping = store.resolveMapping(logical);
     store.touchRow(row, row, store.systemColumnsFor(systemColumns(internalContext(c), false), mapping, {}));
-    changes.note?.(mapping.logicalName, row[mapping.idColumn]);
+    changes.note?.(mapping.logicalName, row);
+  }
+  // A system job's change of a stored row: it takes the next row version, while modifiedon and modifiedby stay. Call it in a
+  // store transaction.
+  function systemChangeInternal(logical, rows, index, values) {
+    store.mutateRow(logical, rows, index, { ...values, versionnumber: nextRowVersion(store) });
+    changes.note?.(logical, rows[index]);
   }
   // The PreOperation stamps of an SDK CreateMultiple/UpdateMultiple's records (native sdkSurface: as a Web API bulk
   // request's; an update's are its modification stamps only). targets: the request's SDK entities.
   function bulkStampsInternal(c, logical, targets, update) {
     const context = internalContext(c),
       mapping = store.resolveMapping(logical),
+      columns = stampColumns(),
       now = store.recordStamp();
     return targets.map((target) => {
       const data = store.normalizeRecord(mapping, sdkValueToRecord(target), context.identity, fieldsOf),
@@ -7728,7 +8555,7 @@ export function createRecordHandlers({
         const status = defaultStatus(mapping);
         if (status !== undefined) created.statuscode = status;
       }
-      const stamp = bulkStamp(context, mapping, { ...data, ...created }, update, now, created);
+      const stamp = bulkStamp(context, mapping, { ...data, ...created }, { update, now, created, columns });
       return update
         ? Object.fromEntries(
             ['modifiedon', 'modifiedby', 'modifiedonbehalfby']
@@ -7766,10 +8593,13 @@ export function createRecordHandlers({
       throw unsupportedEntityMethod(update ? 'UpdateMultiple' : 'CreateMultiple', mapping.logicalName);
     const targets = [],
       stamps = [],
-      derived = [];
+      derived = [],
+      sent = [];
+    const columns = stampColumns();
     // Whole seconds, as a single write stamps them (touchRow, createdon ??= in data.mjs).
     const now = store.recordStamp();
-    const seenIds = new Set();
+    const seenIds = new Set(),
+      derivedStatus = new Set();
     for (const target of raw) {
       const text = target[mapping.idColumn];
       if (update && text == null) {
@@ -7807,13 +8637,16 @@ export function createRecordHandlers({
               fieldKind(store.fieldDefinition(mapping.logicalName, name, fieldsOf)) === 'boolean')
           )
             input[name] = structuredClone(value);
+      if (update && Object.hasOwn(input, 'statuscode') && !Object.hasOwn(target, 'statuscode'))
+        derivedStatus.add(targets.length);
       // UpdateMultiple's Targets name the key (native bulk: the UpdateMultiple and bridged Update Targets at 10/20/40).
       targets.push({
         ...recordToSdkEntity(store, mapping.logicalName, update ? { ...input, [mapping.idColumn]: id } : input),
         id: id ?? '00000000-0000-0000-0000-000000000000',
       });
       derived.push(created);
-      stamps.push(bulkStamp(c, mapping, data, update, now, created));
+      stamps.push(bulkStamp(c, mapping, data, { update, now, created, columns }));
+      sent.push(new Set([...Object.keys(input), ...Object.keys(stamps.at(-1)), mapping.idColumn]));
     }
     return executeBulkRecordsAsync({
       store,
@@ -7826,22 +8659,34 @@ export function createRecordHandlers({
       bypassCustomAsync: c.bypassCustomAsync === true,
       bypassStepIds: c.bypassStepIds,
       systemParameters: c.systemParameters,
-      authorize: (operation, values, previous) => {
-        authorize(c, mapping.logicalName, operation, mapping, previous ?? values);
-        authorizeLookups(c, mapping, values);
+      authorize: (operation, values, previous, written) => {
+        // A new row without an owner is the caller's.
+        if (previous) authorize(c, mapping.logicalName, operation, mapping, previous);
+        else
+          principals.authorize({
+            user: c.user,
+            entity: mapping.logicalName,
+            operation,
+            mapping,
+            owner: ownerOf(values),
+          });
+        authorizeLookups(c, mapping, written);
       },
       write: async (_update, id, data, options) => {
+        const added = Object.entries(data).filter(([name]) => !sent[options.targetIndex].has(name));
+        const operation = update ? 'update' : 'create';
+        assertWrittenColumns(c, mapping, operation, Object.fromEntries(added), { recordId: id });
         if (!update) {
-          const columns = derived[options.targetIndex] ?? {};
-          for (const [name, value] of Object.entries(columns)) if (!Object.hasOwn(data, name)) data[name] = value;
-          derivedCreateColumns.set(data, columns);
+          const defaults = derived[options.targetIndex] ?? {};
+          for (const [name, value] of Object.entries(defaults)) if (!Object.hasOwn(data, name)) data[name] = value;
+          derivedCreateColumns.set(data, defaults);
         }
         const write = (fn) =>
           readsNatively(c) ? translateKeyViolation(mapping, data, null, fn) : withKeyViolation(mapping, data, fn);
         const row = await write(() =>
           update
-            ? store.updateRecordAsync(mapping.logicalName, id, data, c.identity, updateOptions(c, options))
-            : store.createRecordAsync(mapping.logicalName, data, c.identity, createOptions(c, options, data)),
+            ? store.updateRecordAsync(mapping.logicalName, id, data, c.identity, updateOptions(c, options, columns))
+            : store.createRecordAsync(mapping.logicalName, data, c.identity, createOptions(c, options, data, columns)),
         );
         options.postWriteEffects.push(() =>
           afterWrite(c, mapping, { operation: update ? 'update' : 'create', id: row[mapping.idColumn] }),
@@ -7850,6 +8695,8 @@ export function createRecordHandlers({
       },
       ...(concurrencyBehavior === undefined ? {} : { concurrencyBehavior }),
       delegated,
+      derivedStatus,
+      metadata: fieldsOf,
     });
   }
 
@@ -8053,15 +8900,19 @@ export function createRecordHandlers({
   // Platform validation after PreValidation observes the current Target, while
   // preserving the established earlier beforeWrite extension hook contract.
   function phaseValidation(c, extra) {
-    if (!hooks.list('afterPreValidation').length && !extra.afterPreValidation && !extra.refusal) return undefined;
+    const checks = extra.refusal || extra.ownerCheck || extra.keptRow;
+    if (!hooks.list('afterPreValidation').length && !extra.afterPreValidation && !checks) return undefined;
     return (entity, operation, target, previous) => {
       if (extra.refusal) throw extra.refusal;
+      extra.ownerCheck?.(target);
+      if (extra.keptRow) throw new KeptRow(extra.keptRow);
       extra.afterPreValidation?.(entity, operation, target, previous);
       return drive(
         writeHooks('afterPreValidation', c, store.resolveMapping(entity), {
           operation,
-          data: structuredClone(target),
-          existing: previous ? structuredClone(previous) : null,
+          data: cloneStateData(target),
+          existing: previous ? cloneStateData(previous) : null,
+          businessRules: extra.businessRules,
         }),
         { sync: true },
       );
@@ -8081,21 +8932,30 @@ export function createRecordHandlers({
     const keyed = typeof value.id === 'string' ? store.primaryKeySubset(target, [value.id]) : null;
     const row = keyed
       ? keyed[0]
-      : store.tableRows(target.logicalName).find((r) => guidKey(r[target.idColumn]) === guidKey(value.id));
+      : store
+          .tableRows(target.logicalName, { readOnly: true })
+          .find((r) => guidKey(r[target.idColumn]) === guidKey(value.id));
     authorize(c, target.logicalName, 'appendto', target, row);
   }
-  // append on the table and appendTo on each looked-up row of { id, logical_name } lookups (system lookups excluded).
+  // A new owner of an internal update, as a lookup or a bind (SOAP Assign), under the checks bindOne makes for a Web API one:
+  // Assign on the row, and the new owner reads the table.
+  function authorizeOwnerChange(c, mapping, data, existing) {
+    const owner = ownerOf(data);
+    if (!owner || isOwner(existing, owner.id)) return;
+    authorize(c, mapping.logicalName, 'assign', mapping, existing);
+    assertOwnerReads(c, mapping, owner, false);
+  }
+  // appendTo on each looked-up row, then append on the table, of { id, logical_name } lookups (system lookups excluded).
   function authorizeLookups(c, mapping, data) {
     const lookups = Object.entries(data).filter(
       ([column, value]) => !LOOKUP_SYSTEM.has(column) && isLookupValue(value),
     );
-    if (lookups.length) authorize(c, mapping.logicalName, 'append', mapping);
     for (const [, value] of lookups) authorizeBoundRow(c, value);
+    if (lookups.length) authorize(c, mapping.logicalName, 'append', mapping);
   }
   /**
-   * The lookup authorisation of a row written with lookup values rather than binds (a Restore Target override): the owner is
-   * bound as a create binds it (assign on the table, then appendTo on the owner row, as bindOne asks), the other lookups as
-   * authorizeLookups asks. Exposed on the records API for the messages that write such rows.
+   * The lookup authorisation of a Restore Target override: assign on the table and appendTo on the owner row for an owner,
+   * which a create does not ask, and for the other lookups what authorizeLookups asks. Exposed on the records API.
    */
   function authorizeLookupValues(c, mapping, data) {
     if (isLookupValue(data.ownerid)) {
@@ -8110,15 +8970,15 @@ export function createRecordHandlers({
     const mapping = store.resolveMapping(logical);
     if (existing) assertNoDeepUpdate(mapping, target);
     const data = existing ? payload(mapping, target, true) : target;
-    if (Object.keys(data).some((key) => key.endsWith(BIND) && data[key] !== null))
-      authorize(c, logical, 'append', mapping);
-    return bindsOf(c, mapping, data, existing);
+    bindsOf(c, mapping, data, existing);
+    authorizeAppend(c, mapping, boundColumns(data));
+    return data;
   }
   // The stored row a write addresses, as the hooks' `existing`; the store write itself checks the caller's identity.
-  const existingRow = (mapping, id, partitionId) => {
+  const existingRow = (mapping, id, partitionId, missing = (table, key) => notFoundRecord(table.logicalName, key)) => {
     const rows = store.tableRows(mapping.logicalName);
     const row = rows[store.rowIndex(mapping, rows, id, partitionId === undefined ? {} : { partitionId })];
-    if (!row) throw notFoundRecord(mapping.logicalName, id);
+    if (!row) throw missing(mapping, id);
     return cloneStateData(row);
   };
 
@@ -8150,35 +9010,42 @@ export function createRecordHandlers({
       () => drive(createSteps(context, logical, data, options), options),
     );
   }
+  // Whether an internal write asks for the privileges of its lookups: one the caller has not authorized, and one of a
+  // plug-in's service, whose user's roles decide. The table permissions of a portal write have decided its lookups.
+  const asksLookups = (c, authorized, authorizeOwner) =>
+    Boolean(c.user) && (!authorized || (authorizeOwner && !c.portal));
   function* createSteps(
     c,
     logical,
     data,
-    { authorized = false, writeOptions: extra = {}, sync = false, postWriteEffects },
+    { authorized = false, authorizeOwner = false, writeOptions: extra = {}, sync = false, postWriteEffects },
   ) {
     const mapping = store.resolveMapping(logical);
-    if (c.user && !authorized) {
-      deferCreateRefusal(c, mapping, data);
-      authorizeLookups(c, mapping, data);
-    }
-    const derived = {};
-    if (!('statecode' in data) && hasStateColumns(mapping)) data.statecode = derived.statecode = 0;
-    if (!('statuscode' in data) && hasStateColumns(mapping)) {
-      const status = defaultStatus(mapping);
-      if (status !== undefined) data.statuscode = derived.statuscode = status;
-    }
-    derivedCreateColumns.set(data, derived);
-    const hookInfo = { operation: 'create', data, existing: null, sync };
+    if (c.user && !authorized) deferCreateRefusal(c, mapping, data);
+    if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
+    if (c.user && (!authorized || authorizeOwner)) deferCreatedRow(c, mapping, data);
+    derivedCreateColumns.set(data, defaultCreateState(mapping, data));
+    const hookInfo = {
+      operation: 'create',
+      data,
+      existing: null,
+      sync,
+      linkedKeys: assertNestedCreates(c, mapping, data),
+      // The rows of a bulk message keep their errors before its steps.
+      businessRules: postWriteEffects ? undefined : {},
+    };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
+    if (hookInfo.keep) keptRows.set(data, hookInfo.keep);
     const write = sync ? store.createRecord : store.createRecordAsync;
-    const options = createOptions(actorOf(c), extra, data);
+    const options = createOptions(actorOf(c), { ...extra, businessRules: hookInfo.businessRules }, data);
     if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;
     const row = yield {
       name: 'store',
-      value: withKeyViolation(mapping, data, () =>
-        write.call(store, mapping.logicalName, data, c.identity ?? {}, options),
+      value: keepingRow(c, mapping, data, () =>
+        withKeyViolation(mapping, data, () => write.call(store, mapping.logicalName, data, c.identity ?? {}, options)),
       ),
     };
+    if (hookInfo.keep) return row;
     if (postWriteEffects)
       postWriteEffects.push((options) =>
         drive(writeHooks('afterWrite', c, mapping, { operation: 'create', id: row[mapping.idColumn], sync }), options),
@@ -8210,19 +9077,33 @@ export function createRecordHandlers({
     logical,
     id,
     data,
-    { authorized = false, writeOptions: extra = {}, partitionId, sync = false, postWriteEffects },
+    {
+      authorized = false,
+      authorizeOwner = false,
+      writeOptions: extra = {},
+      partitionId,
+      sync = false,
+      postWriteEffects,
+      stateRules = false,
+    },
   ) {
     const mapping = store.resolveMapping(logical);
     const existing = existingRow(mapping, id, partitionId);
-    if (c.user && !authorized) {
-      authorize(c, mapping.logicalName, 'update', mapping, existing);
-      authorizeLookups(c, mapping, data);
-    }
+    if (c.user && !authorized) authorize(c, mapping.logicalName, 'update', mapping, existing);
+    if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
+    if (c.user && (!authorized || authorizeOwner)) authorizeOwnerChange(c, mapping, data, existing);
     delete data[mapping.idColumn];
-    const hookInfo = { operation: 'update', data, existing, sync };
+    const businessRules = postWriteEffects ? undefined : {};
+    const hookInfo = { operation: 'update', data, existing, sync, businessRules };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
+    // An SDK UpdateMultiple checks a status reason against the stored state and derives a missing one, as the Web API does.
+    if (stateRules) applyStateStatus(mapping, data, existing);
     const write = sync ? store.updateRecord : store.updateRecordAsync;
-    const options = updateOptions(actorOf(c), { ...(partitionId === undefined ? {} : { partitionId }), ...extra });
+    const options = updateOptions(actorOf(c), {
+      ...(partitionId === undefined ? {} : { partitionId }),
+      ...extra,
+      businessRules,
+    });
     if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;
     const row = yield {
       name: 'store',
@@ -8239,6 +9120,46 @@ export function createRecordHandlers({
       );
     else yield* writeHooks('afterWrite', c, mapping, { operation: 'update', id: existing[mapping.idColumn], sync });
     return row;
+  }
+
+  /**
+   * The Upsert of an elastic row that a plug-in sends: the rules of createInternal for a new row and of updateInternal for
+   * an existing one, and the steps of Upsert. `id` is a primary key or a store key text. Answers { created, row }.
+   */
+  function elasticUpsertInternal(c, logical, id, data, options = {}) {
+    const context = internalContext(c);
+    const run = () => drive(elasticUpsertInternalSteps(context, logical, id, data, options), options);
+    return traced(context, 'upsert', logical, id, options, () => data, run);
+  }
+  function* elasticUpsertInternalSteps(
+    c,
+    logical,
+    id,
+    data,
+    { authorizeOwner = false, writeOptions: extra = {}, sync = false },
+  ) {
+    const mapping = store.resolveMapping(logical);
+    const partition = data.partitionid == null ? {} : { partitionId: data.partitionid };
+    const rows = store.tableRows(mapping.logicalName);
+    const existing = cloneStateData(rows[store.rowIndex(mapping, rows, id, partition)] ?? null);
+    if (asksLookups(c, true, authorizeOwner)) authorizeLookups(c, mapping, data);
+    if (c.user && authorizeOwner) {
+      if (existing) authorizeOwnerChange(c, mapping, data, existing);
+      else authorizeCreatedRow(c, mapping, data);
+    }
+    const operation = existing ? 'update' : 'create';
+    yield* writeHooks('beforeWrite', c, mapping, { operation, data, existing, sync });
+    const write = sync ? store.elasticUpsertRecord : store.elasticUpsertRecordAsync;
+    const given = { ...partition, ...extra };
+    const options = existing ? updateOptions(actorOf(c), given) : createOptions(actorOf(c), given, data);
+    const result = yield {
+      name: 'store',
+      value: withKeyViolation(mapping, data, () =>
+        write.call(store, mapping.logicalName, id, data, c.identity ?? {}, options),
+      ),
+    };
+    yield* writeHooks('afterWrite', c, mapping, { operation, id: result.row[mapping.idColumn], sync });
+    return result;
   }
 
   /** Deletes one row through the Web API delete rules: delete authorization, the hooks, updateOptions (cascaded rows). */
@@ -8308,6 +9229,15 @@ export function createRecordHandlers({
       () => drive(associationSteps(context, logical, id, navigation, [relatedIds].flat(), false, options), options),
     );
   }
+  // Every write of a one-to-many link needs the update permission on the child's lookup, from whichever side it comes
+  // (recorded 2026-12-24, two runs: $ref, Associate and Disassociate). The answer never depends on the stored link.
+  function assertLinkWrites(c, { mapping, rel, id, relatedIds }) {
+    if (!rel || rel.intersect) return;
+    const [child, column, ids] =
+      rel.many === false ? [mapping.logicalName, rel.from, [id]] : [rel.entity, rel.to, relatedIds];
+    for (const childId of ids)
+      if (!canWriteLink(c, child, column, childId)) throw denied('update', c.user, column, child);
+  }
   /* NOSONAR: single-pass routine, splitting it would change shared state */ function* associationSteps(
     c,
     logical,
@@ -8324,11 +9254,16 @@ export function createRecordHandlers({
       associationParameters: suppliedParameters,
       // The partition of the related elastic row: a plug-in's entity reference holds its id only.
       relatedPartitionId,
+      // With write, the relationship as its caller resolved it: { mapping, rel, id, relatedIds }.
+      link = null,
     },
   ) {
     let mapping = store.resolveMapping(logical);
     const operation = associate ? 'associate' : 'disassociate';
     const { partitionId, sdkResponseToken, portalRequest } = extra;
+    // An SDK request's related reference has the SDK's own refusal (reference-target.mjs).
+    const relatedRow = (table, relatedId) =>
+      existingRow(table, relatedId, relatedPartitionId, suppliedParameters ? missingReference : undefined);
     let existing = existingRow(mapping, id, partitionId ?? undefined);
     let rowId = existing[mapping.idColumn];
     let rel = null,
@@ -8342,13 +9277,14 @@ export function createRecordHandlers({
           'InvalidAssociation',
         );
       target = store.resolveMapping(rel.entity);
-      const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
+      const related = relatedIds.map((relatedId) => relatedRow(target, relatedId));
       if (c.user && !authorized) {
         authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
         for (const row of related)
           authorize(c, target.logicalName, rel.many === false ? 'appendto' : 'append', target, row);
       }
     }
+    assertLinkWrites(c, link ?? { mapping, rel, id: rowId, relatedIds });
     for (const relatedId of relatedIds)
       yield* writeHooks('beforeWrite', c, mapping, {
         operation,
@@ -8496,12 +9432,14 @@ export function createRecordHandlers({
         relatedIds = effective.related.values.map((reference) => reference.id);
         existing = existingRow(mapping, rowId, partitionId ?? undefined);
         target = store.resolveMapping(rel.entity);
-        const related = relatedIds.map((relatedId) => existingRow(target, relatedId, relatedPartitionId));
+        const related = relatedIds.map((relatedId) => relatedRow(target, relatedId));
         if (c.user && !authorized) {
           authorize(c, mapping.logicalName, rel.many === false ? 'append' : 'appendto', mapping, existing);
           for (const row of related)
             authorize(c, target.logicalName, rel.many === false ? 'appendto' : 'append', target, row);
         }
+        // A step may have named another relationship or other rows.
+        assertLinkWrites(c, { mapping, rel, id: rowId, relatedIds });
         for (const key of Object.keys(holder)) delete holder[key];
         Object.assign(holder, cloneStateData(existing));
         const change = sync ? store.changeAssociationRecord : store.changeAssociationRecordAsync;
@@ -8680,7 +9618,8 @@ export function createRecordHandlers({
     const context = internalContext(c),
       mapping = store.resolveMapping(logical),
       info = answer.columns ?? {};
-    answer.entities = answer.entities.map((row) => maskFetched(context, mapping, row, info));
+    const reader = { ...context, sdkRead: true };
+    answer.entities = answer.entities.map((row) => maskFetched(reader, mapping, row, info));
     return answer;
   }
 
@@ -8812,7 +9751,9 @@ export function createRecordHandlers({
     operandRefusal: (c, logical, column) => operandRefusalOf(c, logical, [column]),
     bulkStampsInternal,
     touchInternal,
+    systemChangeInternal,
     updateInternal,
+    elasticUpsertInternal,
     removeInternal,
     associateInternal,
     disassociateInternal,
@@ -8820,6 +9761,7 @@ export function createRecordHandlers({
     projectInternal,
     projectFetchedInternal,
     secureInternal,
+    checkCollectionOptionsInternal,
     // The columns a table declares as the Web API reads them (Solution schema plus system lookups): SDK reads from plug-ins
     // check their queried columns against these (local-organization-service.mjs).
     readFields: (logical) => readFieldsOf(logical),
@@ -8882,7 +9824,7 @@ export function createRecordHandlers({
         if (isElastic(mapping) && ctx.method !== 'GET' && ctx.method !== 'DELETE' && response?.status < 400)
           response.headers = {
             ...response.headers,
-            'x-ms-session-token': `mirage:${mapping.logicalName}:${store.state.rowVersion ?? 0}`,
+            'x-ms-session-token': sessionToken(store, mapping.logicalName),
           };
         return response;
       };

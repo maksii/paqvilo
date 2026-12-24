@@ -112,13 +112,14 @@ test('expanding an unmapped lookup into a table the Web API does not enable is a
   assert.equal(error(refused).message, "You don't have permission to read the x_writer table.");
 });
 
-test('$orderby reads a column through a single-valued navigation the list does not name', async (t) => {
+// @test-kind observation: the 200 is dec17-portal spare-more2 expand-non-navigation:orderby-path; the order is recorded 2026-12-23, two runs: with a column of the same name in both tables, the list sorts by its own
+test('$orderby through a single-valued navigation the list does not name sorts by the own column', async (t) => {
   const call = await start(t);
   const ordered = await call('/_api/x_cards?$select=x_name&$filter=x_rank lt 3&$orderby=x_board/x_name desc');
   assert.equal(ordered.status, 200, JSON.stringify(ordered.json));
   assert.deepEqual(
     ordered.json.value.map((row) => row.x_name),
-    ['Card one', 'Card two'],
+    ['Card two', 'Card one'],
   );
 });
 
@@ -190,6 +191,142 @@ test('the deprecated wildcard list refuses reads but not row writes', async (t) 
   assert.equal(call.rows('x_card').find((row) => row.x_cardid === G(1)).x_rank, 5);
 });
 
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs each: a list that is only * answers a read 403 90040122 after an unknown column (400 9004010A) and a missing row (404), refuses no write by its columns, and a star beside a column changes no answer of the list; invented schema and data, not a replay case
+test('a star beside a column is ignored and a star alone refuses reads after the unknown columns', async (t) => {
+  const row = `/_api/x_cards(${G(1)})`;
+  const fetched = (column) =>
+    '/_api/x_cards?fetchXml=' +
+    encodeURIComponent(`<fetch><entity name="x_card"><attribute name="${column}"/></entity></fetch>`);
+  const reads = [
+    '/_api/x_cards?$select=x_name',
+    '/_api/x_cards?$select=x_rank',
+    '/_api/x_cards?$select=x_missing',
+    '/_api/x_cards?$filter=x_rank eq 1&$select=x_name',
+    '/_api/x_cards',
+    '/_api/x_cards/$count',
+    row,
+    `${row}?$select=x_name`,
+    `${row}?$select=x_rank`,
+    `${row}/x_name`,
+    `/_api/x_cards(${G(99)})?$select=x_name`,
+    fetched('x_name'),
+    fetched('x_rank'),
+    '/_api/x_boards?$select=x_name&$expand=x_board_cards($select=x_name)',
+    '/_api/x_boards?$select=x_name&$expand=x_board_cards($select=x_rank)',
+  ];
+  const answers = async (fields) => {
+    const call = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': fields });
+    const result = [];
+    for (const read of reads) {
+      const answer = await call(read);
+      const body = JSON.stringify(answer.json).replaceAll(/127\.0\.0\.1:\d+/g, 'host');
+      result.push([read, answer.status, error(answer)?.code ?? body]);
+    }
+    return result;
+  };
+  const listed = await answers('x_name');
+  assert.ok(listed.some(([, status]) => status === 200) && listed.some(([, , code]) => code === '90040101'));
+  for (const fields of ['x_name,*', '*,x_name', 'x_name, *']) assert.deepEqual(await answers(fields), listed, fields);
+
+  const call = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': '*' });
+  const refused = { '/_api/x_cards?$select=x_missing': [400, '9004010A'], [reads[10]]: [404, '9004010D'] };
+  for (const read of reads.slice(0, 13)) {
+    const answer = await call(read);
+    assert.deepEqual([answer.status, error(answer)?.code], refused[read] ?? [403, '90040122'], read);
+  }
+  const put = await call(`${row}/x_name`, { method: 'PUT', body: { value: 'Renamed' } });
+  assert.equal(put.status, 204, JSON.stringify(put.json));
+  const bound = await call(row, { method: 'PATCH', body: { 'x_board@odata.bind': `/x_boards(${G(11)})` } });
+  assert.equal(bound.status, 204, JSON.stringify(bound.json));
+  const card = call.rows('x_card').find((item) => item.x_cardid === G(1));
+  assert.deepEqual([card.x_name, card.x_board?.id], ['Renamed', G(11)]);
+
+  // Only a table whose columns are all known can tell that one is missing.
+  const initial = state();
+  initial.mappings.x_card.schemaComplete = true;
+  const complete = await startPortalSite(t, {
+    settings: { ...SETTINGS, 'Webapi/x_card/fields': '*' },
+    initial,
+    name: 'star-unknown',
+  });
+  const unknown = await complete(row, { method: 'PATCH', body: { x_missing: 1 } });
+  assert.deepEqual([unknown.status, error(unknown)?.code, error(unknown)?.cdscode], [400, '9004010D', '0x80048d19']);
+  const property = await complete(`${row}/x_missing`, { method: 'PUT', body: { value: 1 } });
+  assert.deepEqual([property.status, error(property)?.code], [400, '9004010A']);
+});
+
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: with a list naming a lookup by its logical name alone, a read without $select names _<lookup>_value also when $filter, $orderby or the $filter of /$count reads another unlisted column; a FetchXML attribute naming a lookup is refused while the list names its _<lookup>_value alone; invented schema and data, not a replay case
+test('a read without $select checks the listed columns first, and FetchXML needs the logical name of a lookup', async (t) => {
+  const fetched = (attributes) =>
+    `/_api/x_cards?fetchXml=${encodeURIComponent(`<fetch><entity name="x_card">${attributes}</entity></fetch>`)}`;
+  const named = (answer) => [answer.status, /Attribute (.+) in table/.exec(error(answer)?.message ?? '')?.[1]];
+  const logical = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': 'x_name,x_board' });
+  for (const read of ['?$filter=x_rank eq 1', '?$orderby=x_rank', '/$count?$filter=x_rank eq 1'])
+    assert.deepEqual(named(await logical(`/_api/x_cards${read}`)), [403, '_x_board_value'], read);
+  assert.deepEqual(named(await logical('/_api/x_cards?$select=x_name&$filter=x_rank eq 1')), [403, 'x_rank']);
+  assert.equal((await logical(fetched('<attribute name="x_board"/>'))).status, 200);
+  const wire = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': 'x_name,_x_board_value' });
+  assert.deepEqual(named(await wire(fetched('<attribute name="x_board"/>'))), [403, 'x_board']);
+  assert.equal((await wire(fetched('<attribute name="x_name"/>'))).status, 200);
+});
+
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: in "*," and "*,*" the star names no column, so reads answer 403 90040101 (without $select "Attribute All Columns") and writes are refused with the same code, while "*" with spaces around it is the wildcard; a table read through $expand keeps the wildcard of its own list; invented schema and data, not a replay case
+test('a star is a wildcard as the whole value only, and in a table read through $expand', async (t) => {
+  const row = `/_api/x_cards(${G(1)})`;
+  for (const fields of ['*,', '*,*']) {
+    const call = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': fields });
+    const answers = [
+      await call('/_api/x_cards?$select=x_name'),
+      await call('/_api/x_cards'),
+      await call(row, { method: 'PATCH', body: { x_name: 'Renamed' } }),
+    ];
+    for (const answer of answers) assert.deepEqual([answer.status, error(answer)?.code], [403, '90040101'], fields);
+    assert.equal(error(answers[1]).message, 'Attribute All Columns in table x_card is not enabled for Web Api.');
+  }
+  const spaced = await start(t, { ...SETTINGS, 'Webapi/x_card/fields': ' * ' });
+  assert.equal(error(await spaced('/_api/x_cards?$select=x_name')).code, '90040122');
+  for (const select of ['($select=x_cardid)', '($select=x_rank)', '']) {
+    const read = await spaced(`/_api/x_boards(${G(12)})?$select=x_name&$expand=x_board_cards${select}`);
+    assert.equal(read.status, 200, select + JSON.stringify(read.json));
+    const [card] = read.json.x_board_cards;
+    assert.deepEqual([card.x_cardid, card.x_rank], [G(1), select === '($select=x_cardid)' ? undefined : 1], select);
+  }
+});
+
+// @test-kind observation: two hosted Power Pages sites, recorded 2026-12-23, two runs: without a table permission an unlisted column in $select (collection and row), $filter, $orderby, /$count, one property and FetchXML answer 403 90040120; only a column the table does not have (400 9004010A, in FetchXML 500) and then a missing row (404 9004010D) answer first; invented schema and data, not a replay case
+test('a missing table permission is reported before the column list and after an unknown column', async (t) => {
+  const row = `/_api/x_cards(${G(1)})`;
+  const fetched = (column) =>
+    '/_api/x_cards?fetchXml=' +
+    encodeURIComponent(`<fetch><entity name="x_card"><attribute name="${column}"/></entity></fetch>`);
+  const unlisted = [
+    '/_api/x_cards?$select=x_rank',
+    '/_api/x_cards?$select=x_name&$filter=x_rank eq 1',
+    '/_api/x_cards?$select=x_name&$orderby=x_rank',
+    '/_api/x_cards/$count?$filter=x_rank eq 1',
+    `${row}?$select=x_rank`,
+    `${row}/x_rank`,
+    fetched('x_rank'),
+  ];
+  for (const fields of ['x_name', 'x_name,*', '*']) {
+    const initial = state();
+    initial.permissions = initial.permissions.filter(({ entity }) => entity !== 'x_card');
+    const settings = { ...SETTINGS, 'Webapi/x_card/fields': fields };
+    const call = await startPortalSite(t, { settings, initial, name: `order-${fields.length}` });
+    const answered = async (route) => {
+      const answer = await call(route);
+      return [answer.status, error(answer)?.code];
+    };
+    for (const route of unlisted) assert.deepEqual(await answered(route), [403, '90040120'], `${fields} ${route}`);
+    assert.deepEqual(await answered('/_api/x_cards?$select=x_missing'), [400, '9004010A'], fields);
+    assert.deepEqual(await answered(fetched('x_missing')), [500, '9004010A'], fields);
+    const missing = `/_api/x_cards(${G(99)})`;
+    for (const query of ['', '?$select=x_cardid', '?$select=x_rank', '?$select=x_rank&$expand=x_board($select=x_name)'])
+      assert.deepEqual(await answered(missing + query), [404, '9004010D'], `${fields} ${query}`);
+    assert.deepEqual(await answered(`${missing}?$select=x_missing`), [400, '9004010A'], fields);
+  }
+});
+
 test('a money value without a currency needs no Append on the currency the platform stamps', async (t) => {
   const initial = state();
   initial.mappings.x_card.fields.x_price = { dataverseType: 'money' };
@@ -211,7 +348,8 @@ test('a money value without a currency needs no Append on the currency the platf
   assert.ok(row?.transactioncurrencyid, 'the platform stamped a currency');
 });
 
-test('observed by-name navigation listing refuses a polymorphic target navigation enabled only by its column', async (t) => {
+// @test-kind observation: dec17-portal by-name listing on the site that observes it; without the setting recorded 2026-12-22, two runs: a written property is compared with Webapi/<table>/fields by the name as sent, else 403 90040101
+test('a bind of a polymorphic target navigation needs its own name in the list, with and without the observed setting', async (t) => {
   const initial = () => {
     const value = state();
     value.mappings.x_card.fields.x_holder = { dataverseType: 'customer', targets: ['x_board'] };
@@ -234,9 +372,20 @@ test('observed by-name navigation listing refuses a polymorphic target navigatio
   const refused = await byName('/_api/x_cards', { method: 'POST', body });
   assert.equal(refused.status, 403, JSON.stringify(refused.json));
   assert.equal(error(refused).message, 'Attribute x_holder_x_board in table x_card is not enabled for Web Api.');
-  // By default the lookup column enables the navigation.
   const byColumn = await startPortalSite(t, { settings, initial: initial(), name: 'navigation-by-column' });
-  const created = await byColumn('/_api/x_cards', { method: 'POST', body });
+  const unlisted = await byColumn('/_api/x_cards', { method: 'POST', body });
+  assert.equal(unlisted.status, 403, JSON.stringify(unlisted.json));
+  assert.equal(error(unlisted).message, 'Attribute x_holder_x_board in table x_card is not enabled for Web Api.');
+  assert.equal(
+    byColumn.rows('x_card').some((row) => row.x_name === 'Held'),
+    false,
+  );
+  const listed = await startPortalSite(t, {
+    settings: { ...settings, 'Webapi/x_card/fields': 'x_name,x_holder_x_board' },
+    initial: initial(),
+    name: 'navigation-listed',
+  });
+  const created = await listed('/_api/x_cards', { method: 'POST', body });
   assert.equal(created.status, 204, JSON.stringify(created.json));
 });
 

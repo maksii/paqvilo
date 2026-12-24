@@ -1,9 +1,23 @@
+import { queryNames } from '../lib/admin-routes.mjs';
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { sourceBinding } from '../lib/source-state.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import path from 'node:path';
-import { createPortalSession } from './sessions.mjs';
-import { createPersonaSession } from './personas.mjs';
+import { cookieJar } from './cookie-jar.mjs';
+import { VISITOR_OPTIONS, createPortalSession } from './sessions.mjs';
+import { LAUNCH_NAMES, createPersonaSession } from './personas.mjs';
 import { eventLineParts } from './event-line.mjs';
+import { CONNECTION_LOST, runtimeFailure } from './transport-failure.mjs';
+import { TRACE_SETTING_NAMES } from '../lib/trace-settings.mjs';
+
+// A handle method that sends its options as the query of a route takes the names this route declares.
+const AUDIT_FILTERS = queryNames('/audit');
+const TRACE_FILTERS = queryNames('/trace');
+const TRACE_EXPORT_FILTERS = queryNames('/trace/export');
+const BUNDLE_FILTERS = queryNames('/activity/export');
+const DIAGNOSTIC_FILTERS = queryNames('/diagnostics');
+const LOG_FILTERS = queryNames('/logs');
+const RECORD_FILTERS = queryNames('/records/{table}');
 
 function requestError(status, value, label = 'Local runtime request') {
   const detail = value?.error?.message ?? value?.message ?? (typeof value?.error === 'string' ? value.error : '');
@@ -16,12 +30,15 @@ function requestError(status, value, label = 'Local runtime request') {
   });
 }
 
+// The token and sources of a runtime. One that does not know the flag answers its whole status, which has them too.
+const CONTROL_STATUS = '/status?summary=1';
+
 // The /_sim/api/status of the runtime at origin. Something that answers there without a Mirage status (another server
 // on the default port, a portal) is RuntimeNotMirage, naming what answered and how to select a runtime.
 async function mirageStatus(request, origin) {
   let status, answered;
   try {
-    status = await request('/status');
+    status = await request(CONTROL_STATUS);
   } catch (error) {
     // A runtime's own refusal carries its error envelope; anything else answered without one.
     if (typeof error.status !== 'number' || error.response?.error) throw error;
@@ -37,8 +54,12 @@ async function mirageStatus(request, origin) {
   );
 }
 
-// Socket failures after the runtime accepted the connection (undici and Node codes).
-const CONNECTION_LOST = new Set(['UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'ECONNRESET', 'EPIPE', 'ECONNABORTED']);
+// Why identifyMirage found no Mirage: no answer in time, no answer at all, or an answer of something else.
+function identityFailureCode({ state, detail }) {
+  if (state !== 'no-answer') return 'RuntimeNotMirage';
+  if (CONNECTION_LOST.has(detail)) return 'RuntimeConnectionLost';
+  return /TimeoutError|in time/.test(detail ?? '') ? 'RuntimeTimeout' : 'RuntimeUnreachable';
+}
 
 // An unknown trace or span answers null, like the in-process trace store.
 const unretained = (error) => {
@@ -46,15 +67,21 @@ const unretained = (error) => {
   throw error;
 };
 
-// Query strings for the audit routes: an array traceId is the comma list the route takes.
-const auditQueryOf = (filters = {}) =>
+// The filters of an object, or of the parsed query of an address.
+const filterEntries = (filters) => (filters instanceof URLSearchParams ? [...filters] : Object.entries(filters));
+// A caller names the aliases of an OData query itself (`@contact`).
+const withoutAliases = (query) => Object.fromEntries(filterEntries(query).filter(([name]) => !name.startsWith('@')));
+// Query strings for the audit, log and record routes: an array is the comma list; undefined and null are left out.
+const listQueryOf = (filters = {}) =>
   new URLSearchParams(
-    Object.entries(filters).map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
+    filterEntries(filters)
+      .filter(([, value]) => value !== undefined && value !== null)
+      .map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
   );
 // Query strings for the trace routes: a Date keeps its milliseconds (toISOString); undefined and null are left out.
 const traceQuery = (filters = {}) => {
   const query = new URLSearchParams();
-  for (const [key, value] of filters instanceof URLSearchParams ? filters : Object.entries(filters))
+  for (const [key, value] of filterEntries(filters))
     if (value !== undefined && value !== null)
       query.set(key, value instanceof Date ? value.toISOString() : String(value));
   return query.size ? `?${query}` : '';
@@ -147,7 +174,19 @@ export async function connectRuntime({
   project,
   fetchImpl = globalThis.fetch,
   timeoutMs = 30000,
+  ...unknown
 } = {}) {
+  assertKnownOptions('connectRuntime(options)', unknown, [
+    'origin',
+    'config',
+    'site',
+    'env',
+    'repo',
+    'sourceProfile',
+    'project',
+    'fetchImpl',
+    'timeoutMs',
+  ]);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)
     throw new Error('timeoutMs must be an integer from 0 to 2147483647 (0 disables the client timeout)');
   let cfg;
@@ -162,9 +201,11 @@ export async function connectRuntime({
     cfg = await loadConfig({ config, site, env, repo, 'source-profile': sourceProfile }, process.env, {
       checkSource: false,
     });
+    let port = cfg.mirageConfig.port;
     if (cfg.mirageConfig.project) {
-      const { loadProjectConfig } = await import('../lib/project-config.mjs');
+      const { loadProjectConfig, projectPort } = await import('../lib/project-config.mjs');
       const project = await loadProjectConfig(cfg.mirageConfig.project);
+      port = projectPort(project, port);
       cfg.sourceDir =
         project.portals.find((item) => samePath(item.sourceDir, cfg.sourceDir))?.sourceDir ??
         project.portals.find((item) => item.id === project.defaultPortal).sourceDir;
@@ -178,7 +219,7 @@ export async function connectRuntime({
     if (matching.length > 1) throw new Error('Multiple runtimes match this site; supply origin');
     origin = matching[0]?.url;
     if (!origin) {
-      const port = cfg.mirageConfig.port ?? DEFAULT_PORT;
+      port ??= DEFAULT_PORT;
       if (
         port === 0 ||
         binding ||
@@ -189,7 +230,11 @@ export async function connectRuntime({
     }
   }
   origin = runtimeOrigin(origin);
-  let cookie = '';
+  const cookies = cookieJar();
+  const cookieHeaders = (url) => {
+    const cookie = cookies.header(url);
+    return cookie ? { cookie } : {};
+  };
   const transportDiagnostics = [];
   const configuration = async (assign) => {
     try {
@@ -203,33 +248,13 @@ export async function connectRuntime({
       return assign();
     }
   };
-  // A fetch TypeError named for what happened instead of a bare "fetch failed": a connection the runtime accepted and
-  // then closed or reset (undici `terminated`, UND_ERR_SOCKET, ECONNRESET, EPIPE; any failure while reading a body) is
-  // RuntimeConnectionLost; no connection at all (refused, unresolvable, a bad port) is RuntimeUnreachable.
-  const lost = (cause) =>
-    cause?.message === 'terminated' || CONNECTION_LOST.has(cause?.code) || CONNECTION_LOST.has(cause?.cause?.code);
-  const unreachable = () =>
-    givenOrigin
-      ? `No Mirage runtime answers at ${origin}, the given origin; start the runtime there or give the origin of a running one.`
-      : `No Mirage runtime answers at ${origin}; start one or pass --origin.`;
-  const fetchFailure = (cause, { reading = false } = {}) =>
-    reading || lost(cause)
-      ? Object.assign(
-          new Error(`The Mirage runtime at ${origin} closed the connection before the response completed.`, { cause }),
-          { code: 'RuntimeConnectionLost' },
-        )
-      : Object.assign(new Error(unreachable(), { cause }), { code: 'RuntimeUnreachable' });
-  const reach = (url, init) =>
-    fetchImpl(url, init).catch((error) => {
-      if (init.signal?.aborted || !(error instanceof TypeError)) throw error;
-      throw fetchFailure(error);
-    });
-  // A response body, with a connection lost while reading it reported as RuntimeConnectionLost.
-  const bodyOf = (response, read, signal) =>
-    response[read]().catch((error) => {
-      if (signal?.aborted || !(error instanceof TypeError)) throw error;
-      throw fetchFailure(error, { reading: true });
-    });
+  // Transport failures are named for what happened instead of a bare "fetch failed" (transport-failure.mjs). `context`
+  // is the client deadline of the call, or the signal that stops it on purpose.
+  const named = (context) => (error) => {
+    throw runtimeFailure(error, { origin, givenOrigin, ...context });
+  };
+  const reach = (url, init, context) => fetchImpl(url, init).catch(named(context ?? { signals: [init.signal] }));
+  const bodyOf = (response, read, context) => response[read]().catch(named({ ...context, reading: true }));
   const decodeResponse = (response, text, captureReport) => {
     let value = null;
     try {
@@ -242,38 +267,62 @@ export async function connectRuntime({
       !(captureReport && response.status === 409 && value?.shellProfile && Array.isArray(value.failures))
     )
       throw requestError(response.status, value);
-    const returnedCookie = response.headers.get('set-cookie');
-    if (returnedCookie) cookie = returnedCookie.split(';', 1)[0];
     return value;
   };
-  const request = async (
+  // The administration token of the connected runtime, read once from its status. A runtime restarted at the same origin
+  // has another one: a write refused with 403 reads it again and is sent once more only when it changed.
+  let csrf = null;
+  const refreshToken = async () => {
+    const previous = csrf;
+    csrf = (await request(CONTROL_STATUS)).csrf ?? null;
+    return csrf !== previous;
+  };
+  const withToken = async (write) => {
+    if (csrf === null) await refreshToken();
+    try {
+      return await write(csrf);
+    } catch (error) {
+      if (error.status !== 403 || !(await refreshToken().catch(() => false))) throw error;
+      return write(csrf);
+    }
+  };
+  const request = (route, options = {}) =>
+    (options.method ?? 'GET') === 'GET' ? send(route, options) : withToken((token) => send(route, options, token));
+  const send = async (
     route,
-    { method = 'GET', body, headers = {}, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs } = {},
+    { method = 'GET', body, captureReport = false, timeoutMs: requestTimeoutMs = timeoutMs, received },
+    token,
   ) => {
     if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 0 || requestTimeoutMs > 2147483647)
       throw new Error('timeoutMs must be an integer from 0 to 2147483647 (0 disables the client timeout)');
-    // Status carries the current CSRF token without a full implementation-evidence walk. Explicit
-    // state() calls retain that fresh evidence contract independently of configuration writes.
-    if (method !== 'GET') headers['x-sim-csrf'] = (await request('/status')).csrf;
-    const signal = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const deadline = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const limit = { deadline, timeoutMs: requestTimeoutMs };
+    const url = `${origin}/_sim/api${route}`;
     try {
-      const response = await reach(`${origin}/_sim/api${route}`, {
-        method,
-        headers: {
-          ...(cookie ? { cookie } : {}),
-          ...headers,
-          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      const response = await reach(
+        url,
+        {
+          method,
+          headers: {
+            ...cookieHeaders(url),
+            ...(token ? { 'x-sim-csrf': token } : {}),
+            ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          redirect: 'error',
+          ...(deadline ? { signal: deadline } : {}),
         },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        redirect: 'error',
-        ...(signal ? { signal } : {}),
-      });
+        limit,
+      );
       if (response.status === 204) return null;
       // A body that is not JSON reads as null; a connection lost mid-body is RuntimeConnectionLost.
-      const text = await bodyOf(response, 'text', signal);
-      return decodeResponse(response, text, captureReport);
+      const text = await bodyOf(response, 'text', limit);
+      const value = decodeResponse(response, text, captureReport);
+      // `received` is the jar of one call: its answer's cookies, whatever other calls of this handle receive meanwhile.
+      for (const jar of [cookies, received]) jar?.accept(response, url);
+      return value;
     } catch (cause) {
-      if (captureReport && signal?.aborted)
+      if (captureReport && deadline?.aborted)
         throw Object.assign(
           new Error(
             `Shell capture client stopped waiting after ${requestTimeoutMs} ms. Increase captureShell(path, { timeoutMs }) or capture-shell --timeout <milliseconds> (0 disables the timeout). The server may still be working.`,
@@ -285,16 +334,31 @@ export async function connectRuntime({
     }
   };
   const status = await mirageStatus(request, origin);
+  csrf = status.csrf ?? null;
   if (cfg && !samePath(status.sourceDir, cfg.sourceDir))
     throw new Error('Runtime source does not match the catalogue site');
   const setPortalValue = (section, name, value) =>
     configuration(async () => {
       const existing = await request(`/${section}`);
-      return existing.some((item) => item.id === name)
-        ? request(`/${section}/${encodeURIComponent(name)}`, { method: 'PATCH', body: { value } })
+      // The portal reads these names in any letter case: a value the runtime lists in another case is the same one.
+      const item =
+        existing.find(({ id }) => id === name) ??
+        existing.find(({ id }) => id.toLowerCase() === String(name).toLowerCase());
+      return item
+        ? request(`/${section}/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: { value } })
         : request(`/${section}`, { method: 'POST', body: { name, value } });
     });
+  // A write through a browser context, whose cookie jar receives the session cookie.
+  const contextWrite = (context, route, data, label) =>
+    withToken(async (token) => {
+      const response = await context.request
+        .post(`${origin}/_sim/api${route}`, { headers: { 'x-sim-csrf': token }, data })
+        .catch(named());
+      if (!response.ok()) throw requestError(response.status(), await response.json().catch(() => null), label);
+      return response.json();
+    });
   const configurationRequest = (route, options) => configuration(() => request(route, options));
+  const changeOperations = (body) => configurationRequest('/operations', { method: 'PATCH', body });
   // /_sim/api/trace (sim-trace-routes.mjs): the read methods of the in-process simulator.trace, settings, status,
   // configure and clear, and subscribe over the runtime's /_sim/events trace channel.
   const traceTree = (traceId = requiredArgument('runtime.trace.tree(traceId)', 'a trace id')) =>
@@ -302,8 +366,14 @@ export async function connectRuntime({
   const traceSpan = (spanId = requiredArgument('runtime.trace.span(spanId)', 'a span id')) =>
     request(`/trace/span/${encodeURIComponent(spanId)}`).catch(unretained);
   const trace = Object.freeze({
-    query: (filters) => request(`/trace${traceQuery(filters)}`),
-    spans: (filters) => request(`/trace/spans${traceQuery(filters)}`),
+    async query(filters) {
+      assertKnownOptions('runtime.trace.query(filters)', filters, TRACE_FILTERS);
+      return request(`/trace${traceQuery(filters)}`);
+    },
+    async spans(filters) {
+      assertKnownOptions('runtime.trace.spans(filters)', filters, TRACE_FILTERS);
+      return request(`/trace/spans${traceQuery(filters)}`);
+    },
     tree: traceTree,
     span: traceSpan,
     // The retained spans from the trace root down to spanId (inclusive); [] when the span is not retained.
@@ -316,12 +386,17 @@ export async function connectRuntime({
       for (let record = byId.get(spanId); record; record = byId.get(record.parentSpanId)) chain.unshift(record);
       return chain;
     },
-    stats: (filters) => request(`/trace/stats${traceQuery(filters)}`),
+    async stats(filters) {
+      assertKnownOptions('runtime.trace.stats(filters)', filters, TRACE_FILTERS);
+      return request(`/trace/stats${traceQuery(filters)}`);
+    },
     // format json (the default) and otlp answer the parsed document; ndjson answers the { trace, spans } lines.
-    async export(filters = {}) {
+    async export(filters) {
+      assertKnownOptions('runtime.trace.export(filters)', filters, TRACE_EXPORT_FILTERS);
       const query = traceQuery(filters);
-      const response = await reach(`${origin}/_sim/api/trace/export${query}`, {
-        headers: cookie ? { cookie } : {},
+      const url = `${origin}/_sim/api/trace/export${query}`;
+      const response = await reach(url, {
+        headers: cookieHeaders(url),
         redirect: 'error',
       });
       const text = await bodyOf(response, 'text');
@@ -335,7 +410,10 @@ export async function connectRuntime({
     },
     settings: async () => (await request('/trace/settings')).settings,
     status: async () => (await request('/trace/settings')).status,
-    configure: async (partial) => (await request('/trace/settings', { method: 'PUT', body: partial })).settings,
+    async configure(partial) {
+      assertKnownOptions('runtime.trace.configure(partial)', partial, TRACE_SETTING_NAMES);
+      return (await request('/trace/settings', { method: 'PUT', body: partial })).settings;
+    },
     clear: () => request('/trace/clear', { method: 'POST', body: {} }),
     // Resolves with status() once the runtime wrote every queued persisted line and handed its SSE frames to the sockets.
     flush: () => request('/trace/flush', { method: 'POST', body: {} }),
@@ -343,7 +421,8 @@ export async function connectRuntime({
     // 'span-start', 'span-end' and 'trace-end' frames (only the `events` types and only trace `traceId` when given; the
     // runtime filters them). Returns unsubscribe(); unsubscribe.closed resolves when the stream ends (unsubscribe, signal
     // or runtime shutdown) and rejects only when the stream cannot be opened.
-    subscribe(listener, { signal, events, traceId } = {}) {
+    subscribe(listener, { signal, events, traceId, ...unknown } = {}) {
+      assertKnownOptions('runtime.trace.subscribe(listener, options)', unknown, ['signal', 'events', 'traceId']);
       if (typeof listener !== 'function')
         requiredArgument('runtime.trace.subscribe(listener, options)', 'a listener function');
       const controller = new AbortController();
@@ -360,8 +439,9 @@ export async function connectRuntime({
           const query = new URLSearchParams({ channels: 'trace' });
           if (events) query.set('events', [].concat(events).join(',')); // NOSONAR: preserve concat spreadability semantics
           if (traceId) query.set('traceId', traceId);
-          const response = await reach(`${origin}/_sim/events?${query}`, {
-            headers: { accept: 'text/event-stream', ...(cookie ? { cookie } : {}) },
+          const url = `${origin}/_sim/events?${query}`;
+          const response = await reach(url, {
+            headers: { accept: 'text/event-stream', ...cookieHeaders(url) },
             redirect: 'error',
             signal: controller.signal,
           });
@@ -392,21 +472,33 @@ export async function connectRuntime({
   return Object.freeze({
     origin,
     transportDiagnostics: () => structuredClone(transportDiagnostics),
-    createSession: (options = {}) => {
+    // The origin and fetchImpl of a visitor are those of this handle.
+    async createSession(options = {}) {
+      assertKnownOptions('runtime.createSession(options)', options, [...VISITOR_OPTIONS, ...LAUNCH_NAMES]);
       // Sessions accept 0 to 300000 ms; a connection outside that range leaves the session at its own default.
       const session = { ...(timeoutMs <= 300000 ? { timeoutMs } : {}), ...options, origin, fetchImpl };
       return options.personaKey || options.scenario ? createPersonaSession(session) : createPortalSession(session);
     },
-    personas: () => request('/personas'),
-    savePersonaCatalog: (catalog, { expectedDigest } = {}) =>
-      request('/persona-catalog', { method: 'PUT', body: { catalog, expectedDigest } }),
-    resetPersonaCatalog: ({ expectedDigest } = {}) =>
-      request('/persona-catalog', { method: 'DELETE', body: { expectedDigest } }),
+    // allGroups includes the groups that the runtime's startup profile hides from its pickers.
+    async personas({ allGroups = false, ...unknown } = {}) {
+      assertKnownOptions('runtime.personas(options)', unknown, ['allGroups']);
+      return request('/personas' + (allGroups ? '?personaGroups=all' : ''));
+    },
+    async savePersonaCatalog(catalog, { expectedDigest, ...unknown } = {}) {
+      assertKnownOptions('runtime.savePersonaCatalog(catalog, options)', unknown, ['expectedDigest']);
+      return request('/persona-catalog', { method: 'PUT', body: { catalog, expectedDigest } });
+    },
+    async resetPersonaCatalog({ expectedDigest, ...unknown } = {}) {
+      assertKnownOptions('runtime.resetPersonaCatalog(options)', unknown, ['expectedDigest']);
+      return request('/persona-catalog', { method: 'DELETE', body: { expectedDigest } });
+    },
     personaRuntimes: () => request('/persona-runtimes'),
     stopPersonaRuntime: (id = requiredArgument('runtime.stopPersonaRuntime(id)', 'a persona runtime id')) =>
       request('/persona-runtimes/' + encodeURIComponent(id), { method: 'DELETE' }),
-    launchPersona: (options = requiredArgument('runtime.launchPersona(options)', 'the persona launch options')) =>
-      request('/personas/launch', { method: 'POST', body: options }),
+    async launchPersona(options = requiredArgument('runtime.launchPersona(options)', 'the persona launch options')) {
+      assertKnownOptions('runtime.launchPersona(options)', options, LAUNCH_NAMES);
+      return request('/personas/launch', { method: 'POST', body: options });
+    },
     status: () => request('/status'),
     // Which Mirage answers at the origin (GET /.well-known/paqvilo, mirage/docs/runtime-identity.md): read each time,
     // so a restarted runtime shows its new instance.
@@ -415,31 +507,44 @@ export async function connectRuntime({
       const answer = await identifyMirage(origin, { timeout: timeoutMs || 30_000 });
       if (answer.state === 'mirage') return answer.identity;
       throw Object.assign(new Error(`No Mirage identity at ${origin}: ${answer.detail ?? answer.state}.`), {
-        code: answer.state === 'no-answer' ? 'RuntimeUnreachable' : 'RuntimeNotMirage',
+        code: identityFailureCode(answer),
       });
     },
-    state: ({ summary = false } = {}) => request(`/state${summary ? '?summary=1' : ''}`),
-    witness: ({ tables } = {}) =>
-      request(`/verification-witness?tables=${encodeURIComponent(Array.isArray(tables) ? tables.join(',') : '')}`),
+    async state({ summary = false, ...unknown } = {}) {
+      assertKnownOptions('runtime.state(options)', unknown, ['summary']);
+      return request(`/state${summary ? '?summary=1' : ''}`);
+    },
+    async witness({ tables, ...unknown } = {}) {
+      assertKnownOptions('runtime.witness(options)', unknown, ['tables']);
+      const names = Array.isArray(tables) ? tables.join(',') : '';
+      return request(`/verification-witness?tables=${encodeURIComponent(names)}`);
+    },
     // traceId may be one id, a comma list or an array (at most 200).
-    audit: (filters = {}) => request(`/audit?${auditQueryOf(filters)}`),
-    exportAudit: (filters = {}) => request(`/audit/export?${auditQueryOf(filters)}`),
+    async audit(filters) {
+      assertKnownOptions('runtime.audit(filters)', filters, AUDIT_FILTERS);
+      return request(`/audit?${listQueryOf(filters)}`);
+    },
+    async exportAudit(filters) {
+      assertKnownOptions('runtime.exportAudit(filters)', filters, AUDIT_FILTERS);
+      return request(`/audit/export?${listQueryOf(filters)}`);
+    },
     trace,
-    diagnostics: (filters = {}) => request(`/diagnostics${traceQuery(filters)}`),
+    async diagnostics(filters) {
+      assertKnownOptions('runtime.diagnostics(filters)', filters, DIAGNOSTIC_FILTERS);
+      return request(`/diagnostics${traceQuery(filters)}`);
+    },
     // The runtime log stream's retained lines (GET /_sim/api/logs): { items, latestSequence, oldestSequence, retained,
     // dropped, retain, more }; type may be a list.
-    logs: ({ since, limit, type, traceId } = {}) =>
-      request(`/logs${traceQuery({ since, limit, type: Array.isArray(type) ? type.join(',') : type, traceId })}`),
+    async logs(options = {}) {
+      assertKnownOptions('runtime.logs(options)', options, LOG_FILTERS);
+      return request(`/logs?${listQueryOf(options)}`);
+    },
     // The activity export bundle (GET /_sim/api/activity/export?format=bundle): its documents in order, each with `kind`
     // (bundle, activity | otlp, audit, log, finding, evidence, end). filters: any trace filter, traces (ndjson | otlp), limit.
     async exportBundle(filters = {}) {
-      const response = await reach(
-        `${origin}/_sim/api/activity/export${traceQuery({ ...filters, format: 'bundle' })}`,
-        {
-          headers: cookie ? { cookie } : {},
-          redirect: 'error',
-        },
-      );
+      assertKnownOptions('runtime.exportBundle(filters)', filters, BUNDLE_FILTERS);
+      const url = `${origin}/_sim/api/activity/export${traceQuery({ ...Object.fromEntries(filterEntries(filters)), format: 'bundle' })}`;
+      const response = await reach(url, { headers: cookieHeaders(url), redirect: 'error' });
       const text = await bodyOf(response, 'text');
       if (!response.ok) throw requestError(response.status, /^\s*\{/.test(text) ? JSON.parse(text) : null);
       return text
@@ -467,17 +572,17 @@ export async function connectRuntime({
       configurationRequest(`/experiments/${encodeURIComponent(id)}/apply`, { method: 'POST', body: {} }),
     deleteExperiment: (id = requiredArgument('runtime.deleteExperiment(id)', 'an experiment id')) =>
       request(`/experiments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    async signIn(context = null, { contactId, roles, configuredPersona = false } = {}) {
+    async signIn(context = null, { contactId, roles, configuredPersona = false, ...unknown } = {}) {
+      assertKnownOptions('runtime.signIn(context, options)', unknown, ['contactId', 'roles', 'configuredPersona']);
       // Without configuredPersona the contact is an argument: a missing one is refused before any request.
       if (!configuredPersona && (typeof contactId !== 'string' || !contactId.trim()))
         requiredArgument(
           'runtime.signIn(context, { contactId })',
           'a contactId, or configuredPersona: true; omit signIn to stay anonymous',
         );
-      const state = await request('/state?summary=1');
       if (configuredPersona) {
-        const identity = state.config?.identity;
-        contactId ??= identity?.contactId ?? identity?.id;
+        const identity = (await request('/session')).configuredIdentity;
+        contactId ??= identity?.contactId;
         if (roles === undefined && (identity?.roleSource ?? 'override') === 'override') roles = identity?.roles;
       }
       if (typeof contactId !== 'string' || !contactId.trim())
@@ -488,45 +593,48 @@ export async function connectRuntime({
           { code: 'MISSING_PERSONA_CONTACT' },
         );
       const body = { contactId, ...(roles !== undefined ? { roles } : {}) };
-      if (context) {
-        const response = await context.request.post(`${origin}/_sim/api/session/sign-in`, {
-          headers: { 'x-sim-csrf': state.csrf },
-          data: body,
-        });
-        if (!response.ok())
-          throw requestError(response.status(), await response.json().catch(() => null), 'Local sign-in');
-        return response.json();
-      }
-      await request('/session/sign-in', { method: 'POST', body });
-      return { cookie };
+      if (context) return contextWrite(context, '/session/sign-in', body, 'Local sign-in');
+      const received = cookieJar();
+      await request('/session/sign-in', { method: 'POST', body, received });
+      return { cookie: received.header(origin) };
     },
     async signOut(context = null) {
       if (!context) return request('/session/sign-out', { method: 'POST', body: {} });
-      const state = await request('/state?summary=1');
-      const response = await context.request.post(`${origin}/_sim/api/session/sign-out`, {
-        headers: { 'x-sim-csrf': state.csrf },
-        data: {},
-      });
-      if (!response.ok())
-        throw requestError(response.status(), await response.json().catch(() => null), 'Local sign-out');
-      return response.json();
+      return contextWrite(context, '/session/sign-out', {}, 'Local sign-out');
     },
-    records: (table = requiredArgument('runtime.records(table, query)', 'a table logical name'), query = {}) =>
-      request(`/records/${encodeURIComponent(table)}?${new URLSearchParams(query)}`),
+    async records(table = requiredArgument('runtime.records(table, query)', 'a table logical name'), query = {}) {
+      assertKnownOptions('runtime.records(table, query)', query && withoutAliases(query), RECORD_FILTERS);
+      return request(`/records/${encodeURIComponent(table)}?${listQueryOf(query)}`);
+    },
     setSnippet: (name = requiredArgument('runtime.setSnippet(name, value)', 'a content snippet name'), value) =>
       setPortalValue('portal-snippets', name, value),
+    operations: async () => (await request('/operations')).items,
+    setOperation: (
+      key = requiredArgument('runtime.setOperation(key, patch)', 'an operation key'),
+      patch = requiredArgument('runtime.setOperation(key, patch)', 'an override, or null to reset it'),
+    ) => changeOperations({ operations: { [key]: patch } }),
+    // A map of overrides by operation key; `uploadedAssemblies` chooses the mode of every uploaded-assembly step.
+    async setOperations(operations, { uploadedAssemblies, ...unknown } = {}) {
+      assertKnownOptions('runtime.setOperations(operations, options)', unknown, ['uploadedAssemblies']);
+      return changeOperations({ operations: operations ?? undefined, uploadedAssemblies });
+    },
+    plugins: () => request('/plugins'),
+    setPluginRules: (rules = requiredArgument('runtime.setPluginRules(rules)', 'a map of rule ID to true or false')) =>
+      request('/plugins', { method: 'PATCH', body: { rules } }),
     liveConnect: (cdpUrl = requiredArgument('runtime.liveConnect(cdpUrl)', 'a loopback browser debugging URL')) =>
       request('/live/connect', { method: 'POST', body: { cdpUrl } }),
     liveDisconnect: () => request('/live/disconnect', { method: 'POST', body: {} }),
-    captureShell: (
+    async captureShell(
       path = requiredArgument('runtime.captureShell(path, options)', 'a portal-relative path'),
-      options = {},
-    ) =>
-      request('/assets/capture-shell', {
+      { richText, timeoutMs: captureTimeoutMs = 0, ...unknown } = {},
+    ) {
+      assertKnownOptions('runtime.captureShell(path, options)', unknown, ['richText', 'timeoutMs']);
+      return request('/assets/capture-shell', {
         method: 'POST',
-        body: { path, ...(options.richText === false ? { richText: false } : {}) },
+        body: { path, ...(richText === false ? { richText: false } : {}) },
         captureReport: true,
-        timeoutMs: options.timeoutMs ?? 0,
-      }),
+        timeoutMs: captureTimeoutMs ?? 0,
+      });
+    },
   });
 }

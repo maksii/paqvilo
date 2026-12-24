@@ -1,3 +1,4 @@
+// @test-kind contract: the local findings, link budgets and platform settings of permission queries
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -103,7 +104,8 @@ test('render sweep exposes permission row counts and paths in each persona summa
   assert.equal(summary.persona, 'reader');
   assert.deepEqual(summary.permissionRowMultiplication, [diagnostic]);
 });
-test('native scoped reads deduplicate while unqualified raw reads retain multiplicity diagnostics', async () => {
+// @test-kind observation: recorded live 2026-10-16 (authored distinct="false") and 2026-12-22 (omitted and authored true): a scoped portal read returns each row once
+test('scoped reads return each row once in both pipelines, and an authored distinct="false" is reported', async () => {
   const data = state();
   // Separate column paths retain both grant alternatives rather than compiling a duplicate path.
   data.tables.child.forEach((row) => (row.secondorganizationid = 'org'));
@@ -122,32 +124,31 @@ test('native scoped reads deduplicate while unqualified raw reads retain multipl
     portalRequest: true,
     diagnostic: (entry) => diagnostics.push(entry),
   });
-  assert.equal(result.entities.length, 6);
+  assert.deepEqual(result.entities, native.entities);
   assert.equal(result.permissionQuery.permissionLinkCount, native.permissionQuery.permissionLinkCount);
-  assert.equal(diagnostics[0].code, 'PERMISSION_QUERY_ROW_MULTIPLICATION');
-  assert.equal(diagnostics[0].uniqueRootRows, 2);
-  assert.equal(diagnostics[0].returnedRows, 6);
-  const clean = s.fetchXml(query(true), visitor, { portalRequest: true });
-  assert.equal(clean.entities.length, 2);
-  assert.equal(
-    clean.permissionQuery.diagnostics.some((d) => d.code === 'PERMISSION_QUERY_ROW_MULTIPLICATION'),
-    false,
+  assert.deepEqual(
+    diagnostics.map((d) => d.code),
+    ['PERMISSION_QUERY_DISTINCT_FORCED'],
   );
-  const commented = s.fetchXml('<!-- distinct="false" -->' + query(true), visitor, { portalRequest: true });
-  assert.equal(
-    commented.permissionQuery.diagnostics.some((d) => d.code === 'PERMISSION_QUERY_ROW_MULTIPLICATION'),
-    false,
-  );
+  for (const xml of [
+    query(true),
+    '<!-- distinct="false" -->' + query(true),
+    query(true).replace(' distinct="true"', ''),
+  ]) {
+    const clean = s.fetchXml(xml, visitor, { portalRequest: true });
+    assert.equal(clean.entities.length, 2);
+    assert.deepEqual(clean.permissionQuery.diagnostics, []);
+  }
   const pageDiagnostics = [];
   const renderer = createPortalRenderer(
     { pages: [], templates: {}, settings: {}, snippets: {} },
     { fetchXml: (xml) => s.fetchXml(xml, visitor, { portalRequest: true }) },
   );
-  await renderer.renderString(`{% fetchxml rows %}${query(false)}{% endfetchxml %}`, {
+  await renderer.renderString(`{% fetchxml rows %}${query(false)}{% endfetchxml %}{{ rows.results.entities.size }}`, {
     __diagnostics: pageDiagnostics,
     request: { path: '/synthetic/' },
   });
-  assert.ok(pageDiagnostics.some((d) => d.code === 'PERMISSION_QUERY_ROW_MULTIPLICATION' && d.path === '/synthetic/'));
+  assert.ok(pageDiagnostics.some((d) => d.code === 'PERMISSION_QUERY_DISTINCT_FORCED' && d.path === '/synthetic/'));
 });
 test('expanded link failures identify generated links, grants and the configured budget', () => {
   const data = state();
@@ -168,7 +169,7 @@ test('expanded link failures identify generated links, grants and the configured
 test('catalogue platform defaults reach new stores and local overrides keep precedence', () => {
   const platform = { QueryLinkEntityLimit: 50, evidence: 'Invented support-approved setting' };
   mirageSettings({ platform }, 'sites.synthetic.mirage');
-  assert.throws(() => mirageSettings({ platform: { QueryLinkEntityLimit: 50 } }, 'defaults.mirage'), /evidence/);
+  assert.doesNotThrow(() => mirageSettings({ platform: { QueryLinkEntityLimit: 50 } }, 'defaults.mirage'));
   const resolved = resolveMirageConfig({ platform }, { configDir: process.cwd(), sourceRoot: process.cwd() });
   const data = state();
   data.simulator = { platformOverrides: { QueryLinkEntityLimit: 25 } };
@@ -206,7 +207,8 @@ test('catalogue platform settings apply to embedded contexts and bootstrap repor
   const status = await fetch(app.url + '/_sim/api/status').then((r) => r.json());
   assert.equal(status.platformSettings.find((row) => row.key === 'QueryLinkEntityLimit').origin, 'Catalogue');
 });
-test('HTTP scoped Web API FetchXML omission deduplicates roots and pages while explicit false keeps multiplicity', async (t) => {
+// @test-kind observation: recorded live 2026-10-16 (authored distinct="false") and 2026-12-22 (omitted): the portal Web API returns each row of a scoped read once
+test('HTTP scoped Web API FetchXML returns each root once across pages, also with an explicit distinct="false"', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-permission-query-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   for (const [file, body] of Object.entries({
@@ -281,5 +283,8 @@ test('HTTP scoped Web API FetchXML omission deduplicates roots and pages while e
     [...first.value, ...second.value].map((row) => row.itemid),
     ['one', 'two'],
   );
-  assert.equal((await fetchXml(xml.replace('<fetch>', '<fetch distinct="false">'))).value.length, 6);
+  assert.deepEqual(
+    (await fetchXml(xml.replace('<fetch>', '<fetch distinct="false">'))).value.map((row) => row.itemid),
+    ['one', 'two'],
+  );
 });

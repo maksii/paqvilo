@@ -5,9 +5,9 @@
 // ponytail: ClearWorkQueue is always synchronous (isDeletionGoingAsync false); no draft-3 schema validation of the input.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { argsOf, callerColumns, registerAddon } from './dataverse-addon-common.mjs';
+import { argsOf, callerColumns, recordNotFound, registerAddon } from './dataverse-addon-common.mjs';
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
-import { tablePrivilegeCheck } from './dataverse-message-context.mjs';
+import { idKey as key, tablePrivilegeCheck } from './dataverse-message-context.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 
@@ -15,9 +15,9 @@ const STATE_QUEUED = 0;
 const STATE_PROCESSING = 1;
 const STATE_PROCESSED = 2;
 const SLA = { NotSet: 0, In: 1, AtRisk: 2, Out: 3 };
-const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
+const DEFAULT_PRIORITY = 200; // recorded 2026-12-23, two runs; the lower number is served first
 const minutes = (count) => count * 60000;
 const ms = (value) => (value == null ? null : Date.parse(value));
 const iso = (at) => new Date(at).toISOString();
@@ -39,11 +39,11 @@ function slaOf(row, ttl, at) {
 }
 
 // The FetchXML a Dequeue request carries must select workqueueitem rows of this queue: a workqueueid eq condition on the bound id.
-function checkDequeueQuery(query, queueId) {
+function checkDequeueQuery(store, query, queueId) {
   let fetch;
   try {
     fetch = parseXmlDocument(query, { root: 'fetch' });
-    planFetch(fetch, { profile: 'webapi' });
+    planFetch(fetch, { profile: 'webapi', limits: store.querySettings().fetchLimits });
   } catch {
     throw invalid('Invalid FetchXML');
   }
@@ -70,7 +70,20 @@ function operations(api) {
     row.statecode === STATE_QUEUED &&
     (ms(row.delayuntil) == null || ms(row.delayuntil) <= at) &&
     (ms(row.expirydate) == null || ms(row.expirydate) > at);
-  const fifo = (a, b) => (a.priority ?? 1) - (b.priority ?? 1) || (ms(a.createdon) ?? 0) - (ms(b.createdon) ?? 0);
+  const fifo = (a, b) =>
+    (a.priority ?? DEFAULT_PRIORITY) - (b.priority ?? DEFAULT_PRIORITY) ||
+    (ms(a.createdon) ?? 0) - (ms(b.createdon) ?? 0);
+  // A row as the Web API answers it: a lookup is its _<name>_value column.
+  const answerRow = (row) => {
+    const columns = store.fieldDefinitions('workqueueitem');
+    return Object.fromEntries(
+      Object.entries(row).map(([name, value]) =>
+        ['lookup', 'owner', 'customer'].includes(columns[name]?.dataverseType)
+          ? [`_${name}_value`, value?.id ?? value ?? null]
+          : [name, value],
+      ),
+    );
+  };
   const flag = (value) => value === true || value === 'true';
   // The row-level check of the CRUD path (dataverse-records.mjs authorize) for one item; a refusal throws the 403.
   const authorizeItem = (c, operation, row) =>
@@ -121,6 +134,7 @@ function operations(api) {
       handle: async (c) => {
         authorizeQueue(c);
         need(c, 'workqueueitem', 'Create');
+        authorizeItem(c, 'create');
         const queue = c.target.row;
         // A queue that is inactive or paused (statuscode 2 Inactive, 3 Paused) takes no items.
         if ((queue.statecode ?? 0) !== 0 || queue.statuscode === 2 || queue.statuscode === 3)
@@ -157,7 +171,7 @@ function operations(api) {
           statuscode: 0,
           requeuecount: 0,
           retrycount: 0,
-          priority: Math.max(1, Math.trunc(Number(columns.priority ?? 1)) || 1),
+          priority: Math.max(1, Math.trunc(Number(columns.priority ?? DEFAULT_PRIORITY)) || 1),
           createdon: iso(at),
           expirydate: columns.expirydate ?? (ttl ? iso(at + minutes(ttl)) : null),
           slathresholddate: ttl && slaPercent ? iso(at + (minutes(ttl) * slaPercent) / 100) : null,
@@ -178,7 +192,7 @@ function operations(api) {
         });
         return {
           workQueueItemId: row.workqueueitemid,
-          ...(flag(argsOf(c).returnCreated) ? { workQueueItemRecord: { ...row } } : {}),
+          workQueueItemRecord: flag(argsOf(c).returnCreated) ? answerRow(row) : null,
         };
       },
     },
@@ -187,9 +201,10 @@ function operations(api) {
       kind: 'action',
       binding: 'entity',
       entity: 'workqueue',
+      absentTarget: recordNotFound,
       // Takes the next item of the queue, or of a FetchXML query that must name workqueueitem and this queue, and marks it
       // Processing. Order: priority ascending, then created first (FIFO). Delayed and expired items are skipped. An empty queue
-      // answers 204. Guesses: the empty-queue status and the returned keys.
+      // answers 204 (recorded 2026-12-23, two runs). Guess: the returned keys.
       signature: { params: [['request', 'Edm.String']], returns: 'mscrm.crmbaseentity' },
       handle: async (c) => {
         authorizeQueue(c);
@@ -208,7 +223,7 @@ function operations(api) {
         if (!request || typeof request !== 'object' || Array.isArray(request)) throw invalid('Invalid argument.');
         let candidates = null;
         if (request.query != null) {
-          checkDequeueQuery(String(request.query), queueId);
+          checkDequeueQuery(store, String(request.query), queueId);
           const mapping = store.resolveMapping('workqueueitem');
           const path = `/api/data/${c.version}/${mapping.entitySet}`;
           const url = new URL(`${c.origin}${path}`);
@@ -248,7 +263,7 @@ function operations(api) {
             processingstarttime: iso(stampMs(store, api.clock)),
             processinguser: user ? { id: user, logical_name: 'systemuser' } : null,
           });
-          selected = { ...pick };
+          selected = answerRow(pick);
         });
         return selected;
       },
@@ -258,6 +273,7 @@ function operations(api) {
       kind: 'action',
       binding: 'entity',
       entity: 'workqueue',
+      absentTarget: () => ({ isDeletionGoingAsync: false }),
       // Removes every item of the queue. ponytail: always synchronous, so isDeletionGoingAsync is false.
       signature: { params: [], response: [['isDeletionGoingAsync', 'Edm.Boolean']] },
       handle: async (c) => {
@@ -278,16 +294,20 @@ function operations(api) {
       kind: 'action',
       binding: 'entity',
       entity: 'workqueue',
+      absentTarget: () => undefined,
       // Recomputes the SLA status of the queue's items that are not Processed. The status boundaries are guesses.
       signature: { params: [] },
       handle: async (c) => {
+        authorizeQueue(c);
         need(c, 'workqueueitem', 'Write');
         const queueId = c.target.id;
         const ttl = Number(c.target.row.defaultitemtimetoliveinminutes) || 0;
         const at = api.clock();
         await write(() => {
-          for (const row of itemsOf(queueId))
-            if (row.statecode !== STATE_PROCESSED) row.slastatus = slaOf(row, ttl, at);
+          const open = itemsOf(queueId).filter((row) => row.statecode !== STATE_PROCESSED);
+          // Every item is checked before any is changed: one the caller may not write refuses the whole computation.
+          for (const row of open) authorizeItem(c, 'write', row);
+          for (const row of open) row.slastatus = slaOf(row, ttl, at);
         });
         return undefined;
       },
@@ -305,7 +325,19 @@ function operations(api) {
         const itemId = c.target.id;
         const entry = argsOf(c).item ?? {};
         await write(() => {
+          // The row as it is now: a write queued before this one may have removed it or changed its owner.
           const row = rowIn('workqueueitem', 'workqueueitemid', itemId);
+          if (!row)
+            throw new DataError(`workqueueitem With Id = ${itemId} Does Not Exist`, 404, 'NotFound', {
+              id: itemId,
+              innerCode: '0x80040217',
+            });
+          authorizeItem(c, 'write', row);
+          // An expando names no table (recorded 2026-12-23, two runs).
+          if (/^#?Microsoft\.Dynamics\.CRM\.expando$/i.test(entry['@odata.type'] ?? ''))
+            throw new DataError('LogicalName must be set before calling ToEntity()', 400, 'InvalidRequest', {
+              innerCode: '0x80040224',
+            });
           let history = [];
           try {
             const parsed = JSON.parse(row.executioncontext || '[]');

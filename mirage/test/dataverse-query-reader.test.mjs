@@ -122,7 +122,7 @@ test('observed HTTP choice cursors filter by label and sort the surviving rows b
   }
   assert.deepEqual(await pages('asc', 2), ['DG', 'AB', false]);
   assert.deepEqual(await pages('desc', 2), ['BG', 'AD', false]);
-  assert.throws(() => observedConfig({ dataverseChoiceCursor: 'label' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ dataverseChoiceCursor: 'label' }));
   store.setObserved(observedConfig({ dataverseChoiceCursor: 'label', evidence: 'Invented paging fixture' }));
   for (const selected of [true, false]) {
     assert.deepEqual(await pages('asc', 1, selected), ['D', 'G', true]);

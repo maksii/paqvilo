@@ -22,6 +22,9 @@ The endpoint only identifies the account. Mirage makes no network requests and a
 Use synthetic values because local organization state and full traces can contain entity data. Connections to the
 same account and case-insensitive table name in one organization share rows.
 
+The actions take no part in the Dataverse transaction of the flow run. A change is committed when the action ends, and it
+stays if the run fails afterwards.
+
 ## Record a portal event
 
 1. Run `CreateTable_V2` once with the account and `TableName` set to `Events`. The other actions use `tableName`
@@ -80,5 +83,8 @@ by partition and row key. Use up to 15 column-to-literal comparisons with `eq`, 
 parentheses, `and`, `or` and `not`. Invalid filters, unsupported query functions and results over 1,000 rows
 return 501. Narrow large queries with a filter. This provider excludes continuation tokens, batch operations,
 typed EDM annotations, authentication and hosted envelope fidelity.
+
+Processes can use the same tables, with continuation, batches and typed values, through the
+[Azure SDK endpoints](azure-sdk-endpoints.md).
 
 Run `node --test mirage/test/connector-azure-tables.test.mjs` from the repository root to exercise the HTTP-triggered flow.

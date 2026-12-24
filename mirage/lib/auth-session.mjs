@@ -14,6 +14,8 @@ export const AUTH_COOKIE = 'paqvilo-mirage-auth';
 export const authCookieName = (port) => (port ? `${AUTH_COOKIE}-${port}` : AUTH_COOKIE);
 
 const encode = (value) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+// How the payload of every contact session starts.
+const CONTACT_PAYLOAD = Buffer.from('{"c":"', 'utf8').toString('base64url');
 const decode = (value) => JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
 const validSessionId = (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 const hasPersistentExpiry = (persistent, expiresAt) => persistent === true && Number.isSafeInteger(expiresAt);
@@ -184,6 +186,12 @@ export function createAuthSessions({
         return null;
       }
     },
+    /** Whether the cookie is the start of a contact's session whose end is missing, so not a changed or expired one. */
+    isCutShort(header) {
+      const raw = chunkedCookieValue(parseCookies(header), cookieName()) ?? '';
+      const [payload, mac] = raw.split('.');
+      return payload.startsWith(CONTACT_PAYLOAD) && (mac ?? '').length < signature('').length;
+    },
     value: (session) => signed(withLifetime(session, false)),
     /** Set-Cookie for an issued session. Re-signing a validated session retains its private ID. */
     cookie(session, { allowSliding = true } = {}) {
@@ -249,7 +257,7 @@ const SIGN_OUT_PATH = /^\/account\/login\/logoff\/?$/i;
  * the external sign-in routes (POST ExternalLogin, the provider's response, the
  * ExternalLoginCallback, RedeemInvitation and LogOff) before these.
  */
-export function authRoute(pathname, method, { loginPath = '/signin' } = {}) {
+export function authRoute(pathname, method, { loginPath = '/SignIn' } = {}) {
   if (SIGN_OUT_PATH.test(pathname)) return { kind: 'sign-out' };
   // The site's configured LoginPath (Authentication/ApplicationCookie/LoginPath) is a
   // sign-in path as well; paths compare case-insensitively without a trailing "/".
@@ -305,6 +313,7 @@ function signInPersonaList(personaCatalog, ordered, rows, returnUrl) {
     return renderPersonaPicker(personaCatalog, {
       mode: 'signin',
       adminUrl: personaCatalog.administrationUrl,
+      groupSwitchUrl: personaCatalog.groupSwitchUrl,
       returnUrl,
     });
   if (ordered.length) return `<ul class="list-group">${rows}</ul>`;

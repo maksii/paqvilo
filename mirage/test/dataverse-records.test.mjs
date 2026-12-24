@@ -2163,8 +2163,9 @@ test('null creator navigation leaves the system stamp intact on create and updat
 });
 
 // @test-kind observation: the recorded native create with _ownerid_value answers 400 0x80060888 "CRM do not support direct update of
-// Entity Reference properties, Use Navigation properties instead."; the plain navigation forms are the local model
-test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing; its bind form is accepted and ignored', async () => {
+// Entity Reference properties, Use Navigation properties instead."; recorded 2026-12-22, two runs: a bare id under a navigation name
+// answers 400 0x80048d19 "A 'PrimitiveValue' node with non-null value was found ..."; the object form is the local model
+test('a plain lookup, owner or audit property answers 400 and writes nothing; its bind form is accepted and ignored', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'Plain' }, t.basic);
   const value = await failure(
@@ -2179,15 +2180,21 @@ test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing
     value.message,
     'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.',
   );
-  const refused = [
-    { name: 'x', ownerid: { id: t.admin.systemuserid, logical_name: 'systemuser' } },
-    { name: 'x', createdby: t.admin.systemuserid },
+  const untyped = [/Does not support untyped value in non-open type/, '0x0'];
+  const primitive = (name) => [
+    new RegExp(`A 'PrimitiveValue' node with non-null value was found when trying to read .* property '${name}'`),
+    '0x80048d19',
   ];
-  for (const body of refused) {
+  const refused = [
+    [{ name: 'x', ownerid: { id: t.admin.systemuserid, logical_name: 'systemuser' } }, ...untyped],
+    [{ name: 'x', ownerid: t.admin.systemuserid }, ...primitive('ownerid')],
+    [{ name: 'x', createdby: t.admin.systemuserid }, ...primitive('createdby')],
+  ];
+  for (const [body, message, innerCode] of refused) {
     const create400 = await failure(t.send('POST', `/api/data/${VERSION}/widgets`, { body, user: t.basic }));
     assert.equal(create400.status, 400);
-    assert.equal(create400.details.innerCode, '0x0');
-    assert.match(create400.message, /Does not support untyped value in non-open type/);
+    assert.equal(create400.details.innerCode, innerCode);
+    assert.match(create400.message, message);
   }
   const patch400 = await failure(
     t.send('PATCH', `/api/data/${VERSION}/widgets(${id})`, {
@@ -2196,7 +2203,7 @@ test('a plain lookup, owner or audit property answers 400 0x0 and writes nothing
     }),
   );
   assert.equal(patch400.status, 400);
-  assert.equal(patch400.details.innerCode, '0x0');
+  assert.equal(patch400.details.innerCode, '0x80048d19');
   const row = t.store.state.tables.widget.find((item) => item.widgetid === id);
   assert.equal(lowerId(row.createdby), t.basic.systemuserid.toLowerCase());
   assert.equal(lowerId(row.ownerid), t.basic.systemuserid.toLowerCase());
@@ -2305,7 +2312,7 @@ test('savedQuery and userQuery answer 501 when no query hook answers them, on co
   assert.equal(nav.status, 501);
 });
 
-// @test-kind observation: live 2026-12-17 (open10 repeat.link): two targets named by one @odata.id answer 0x80060890.
+// @test-kind observation: live 2026-12-22, four runs: the first of two names is written; live 2026-12-17 (open10 repeat.link): two targets named by one @odata.id answer 0x80060890.
 test('UpdateMultiple keeps the first target per key; UpsertMultiple refuses rows named by @odata.id', async () => {
   const t = await setup();
   const id = await create(t, 'widgets', { name: 'orig' });
@@ -2769,22 +2776,28 @@ async function securedSetup(options = {}) {
   return t;
 }
 
-// @test-kind security: A grouping or aggregate over a secured field must be refused before checking the order expression, even for an empty table.
+// @test-kind security: An aggregate of a secured field through a lookup must be refused before checking the order expression, even for an empty table. An order by the table's own secured field, by the alias of a count beside it, or by a secured field that a lookup groups by, is refused as such for every caller (Dataverse Web API, recorded 2026-12-23 and 2026-12-24, two runs each).
 test('HTTP $apply refuses secured operands before ordering their keys or aliases', async (t) => {
   const runtime = await securedSetup();
   ownedFixture(t).add(() => runtime.handlers.close());
-  for (const [set, key, order] of [
-    ['widgets', 'groupby((secret))', 'secret'],
-    ['widgets', 'groupby((secret),aggregate($count as records))', 'records'],
-    ['gadgets', 'groupby((widgetid/secret))', 'widgetid/secret'],
+  const denied = [403, '0x8004f508'];
+  const unnamed = [400, 'An alias is required for an order clause for an aggregate Query.'];
+  for (const [set, key, order, expected = denied] of [
+    ['widgets', 'groupby((secret))', 'secret', unnamed],
+    [
+      'widgets',
+      'groupby((secret),aggregate($count as records))',
+      'records',
+      [501, 'The query node SingleValueOpenPropertyAccess is not supported'],
+    ],
+    ['gadgets', 'groupby((widgetid/secret))', 'widgetid/secret', unnamed],
     ['gadgets', 'aggregate(widgetid/secret with max as latest)', 'latest'],
   ]) {
     const params = new URLSearchParams({ $apply: key, $orderby: order });
     const error = await failure(
       runtime.send('GET', `/api/data/${VERSION}/${set}?${params}`, { user: runtime.basic, dataverseHttpReader: true }),
     );
-    assert.equal(error.status, 403, key);
-    assert.equal(error.details.innerCode, '0x8004f508', key);
+    assert.deepEqual([error.status, error.status === 403 ? error.details.innerCode : error.message], expected, key);
   }
 });
 
@@ -3076,6 +3089,7 @@ test('expanded back-references preserve child masking and intersect semantics', 
 });
 
 // @test-kind security: An implicit expanded back-reference cannot reveal a secured child lookup that ordinary row projection denied.
+// The expansion over a lookup the caller cannot read finds no child (Dataverse Web API, recorded 2026-12-24, two runs).
 test('expanded parent back-references still pass through actual field-security projection', async () => {
   const runtime = await securedSetup();
   const parent = await securedRow(runtime, 'widgets', { name: 'Parent' });
@@ -3090,8 +3104,7 @@ test('expanded parent back-references still pass through actual field-security p
     { user: runtime.basic },
   );
   assert.equal(response.body.value.length, 1);
-  assert.equal(response.body.value[0].widget_gadgets.length, 1);
-  assert.equal(response.body.value[0].widget_gadgets[0]._widgetid_value, null);
+  assert.deepEqual(response.body.value[0].widget_gadgets, []);
 });
 
 // @test-kind observation: two native captures in fixtures/dataverse-native-record-shapes.json record the context column orders as derived facts and hashes; the FetchXML input is typed in this test, so it is not a replay case.
@@ -3206,7 +3219,7 @@ test('unqualified child references and expansions use SQL GUID order before limi
 });
 
 // @test-kind contract: the portal uses the Dataverse expression dialect with its own expansion grammar and ordering
-test('portal expansions preserve source order and reject Dataverse-only options', async () => {
+test('portal expansions are ordered by ID, or keep the source order with local responses, and reject Dataverse-only options', async () => {
   const t = await setup();
   const widget = await create(t, 'widgets', { name: 'Parent' });
   for (const key of ['2', '1'])
@@ -3220,10 +3233,10 @@ test('portal expansions preserve source order and reject Dataverse-only options'
       dialect: 'dataverse',
       portalRequest: true,
     });
-  assert.deepEqual(
-    query('widget_gadgets($select=name)').value[0].widget_gadgets.map((g) => g.name),
-    ['2', '1'],
-  );
+  const names = () => query('widget_gadgets($select=name)').value[0].widget_gadgets.map((g) => g.name);
+  assert.deepEqual(names(), ['1', '2']);
+  t.store.observed = { ...t.store.observed, webApiReadResponse: 'local' };
+  assert.deepEqual(names(), ['2', '1']);
   assert.throws(() => query('widget_gadgets($count=true)'), /Unsupported expand option/);
   assert.throws(() => query('widget_gadgets/$ref'), /Malformed expand/);
 });

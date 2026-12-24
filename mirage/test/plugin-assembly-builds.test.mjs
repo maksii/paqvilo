@@ -142,10 +142,86 @@ test('an absent builds folder or build file leaves the exported behaviour unchan
   const without = await metadata(null);
   for (const folder of [buildFolder, path.join(fixture.dir, 'no-such-folder')]) {
     const result = await metadata(folder);
-    assert.deepEqual(codes(result), codes(without));
+    assert.deepEqual(
+      codes(result).filter((code) => code !== 'PLUGIN_ASSEMBLY_BUILD_MISSING'),
+      codes(without),
+    );
     assert.equal(result.plugins.fingerprint, without.plugins.fingerprint);
     assert.match(stepOf(result).unsupported, /not defined in the exported assembly file/);
   }
+});
+
+// The exported registrations of two assemblies, one signed; only the first has a local build.
+async function twoAssemblies(t) {
+  const { fixture, buildFolder, metadata } = await sources(t, { builds: { [`${NAME}.dll`]: current() } });
+  const other = 'Invented.GadgetRules';
+  const folder = path.join(fixture.solution, 'PluginAssemblies', other);
+  const file = path.join(folder, `${other}.xml`);
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(
+    file,
+    `<PluginAssembly PluginAssemblyId="{${pluginId(40)}}" FullName="${other}, Version=2.1.0.0, Culture=neutral, PublicKeyToken=0123456789ABCDEF">` +
+      `<IsolationMode>2</IsolationMode><SourceType>0</SourceType><FileName>/PluginAssemblies/${other}/${other}.dll</FileName></PluginAssembly>`,
+  );
+  await fs.writeFile(path.join(folder, `${other}.dll`), current({ name: other, version: '2.1.0.0' }));
+  return { fixture, buildFolder, metadata, other, file };
+}
+
+test('a registered assembly without a local build is reported by name when builds are configured', async (t) => {
+  const { fixture, buildFolder, metadata, other } = await twoAssemblies(t);
+  const missing = (result) =>
+    result.plugins.diagnostics
+      .filter(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_MISSING')
+      .map(({ severity, assemblyId, file }) => ({ severity, assemblyId, file }));
+  const result = await metadata(buildFolder);
+  const file = path.join(buildFolder, `${other}.dll`);
+  assert.deepEqual(missing(result), [{ severity: 'warning', assemblyId: pluginId(40), file }]);
+  assert.match(
+    result.plugins.diagnostics.find(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_MISSING').message,
+    /assembly Invented\.GadgetRules has no local build/,
+  );
+  assert.ok(result.plugins.assemblies.find(({ id }) => id === pluginId(40)).content, 'the exported file still runs');
+  assert.deepEqual(missing(await metadata(null)), [], 'without the setting nothing is missing');
+  const app = await createSimulator({
+    sourceDir: fixture.portal,
+    solutionRoots: [fixture.solution],
+    pluginAssemblyBuilds: buildFolder,
+    watch: false,
+  });
+  ownedFixture(t).add(() => app.close());
+  const { diagnostics } = await (await fetch(app.url + '/_sim/api/diagnostics')).json();
+  assert.deepEqual(
+    diagnostics.filter(({ code }) => code === 'PLUGIN_ASSEMBLY_BUILD_MISSING').map((note) => note.file),
+    [file],
+  );
+  await fs.writeFile(file, current({ name: other, version: '2.1.0.0', publicKey: fakePublicKey }));
+  assert.deepEqual(missing(await metadata(buildFolder)), [], 'an unusable build is reported as invalid instead');
+});
+
+test('readSolutionPluginAssemblies lists the registered assemblies with their identity and Solution files', async (t) => {
+  const { fixture, other, file } = await twoAssemblies(t);
+  const { readSolutionPluginAssemblies } = await import('../api.mjs');
+  const expected = [
+    {
+      id: pluginId(40),
+      name: other,
+      version: '2.1.0.0',
+      publicKeyToken: '0123456789abcdef',
+      sourceFile: file,
+      binaryPath: `/PluginAssemblies/${other}/${other}.dll`,
+    },
+    {
+      id: pluginId(1),
+      name: NAME,
+      version: '1.0.0.0',
+      publicKeyToken: null,
+      sourceFile: path.join(fixture.solution, FOLDER, `${NAME}.xml`),
+      binaryPath: `/${FOLDER}/${NAME}.dll`,
+    },
+  ];
+  assert.deepEqual(await readSolutionPluginAssemblies([fixture.solution]), expected);
+  assert.deepEqual(await readSolutionPluginAssemblies(fixture.solution), expected);
+  assert.deepEqual(await readSolutionPluginAssemblies([]), []);
 });
 
 test('an explicit plug-in source cannot silently use a valid exported DLL for a missing or incompatible build', async (t) => {

@@ -17,7 +17,6 @@ A site records the header that it sends as an observation:
 ```yaml
 observed:
   strictTransportSecurity: max-age=31536000; includeSubDomains; preload
-  evidence: <where the header was observed>
 ```
 
 The value must follow RFC 6797: one `max-age`, plus `includeSubDomains` and `preload` if the site sends them. The value
@@ -63,7 +62,6 @@ observed:
   corsPages:
     - /identity-layout/
   siteVisibility: public
-  evidence: <where the cross-origin answer was observed>
 ```
 
 `corsPages` needs `siteVisibility: public` in the same observation, because a private site cannot be read across
@@ -105,6 +103,24 @@ site. A value that a header cannot carry (a line break, a control character or a
 such as `€`) is not sent, for any `HTTP/*` setting, and `PORTAL_HTTP_HEADER_INVALID` names the setting. An
 `HTTP/X-Frame-Options` value like that leaves the default header, `SAMEORIGIN`.
 
+## Web file caching
+
+Mirage caches web files as a hosted site does: `Cache-Control: public, max-age=3600` with `Expires` and an ETag. An
+ordinary browser can therefore keep showing the old file for up to an hour after you edit it. `webFileCaching:
+revalidate` sends `no-cache` instead. The browser then asks on every reload and still gets 304 for an unchanged file.
+
+A `Range` header on a web file is ignored, as recorded for signed-in visitors: the answer is 200 with the whole file, and
+no `Accept-Ranges` or `Content-Range`. The download of a file column through `/_api` does take a range.
+
+`webFileCaching` belongs to the `settings` section of the local state. It is not a `mirage` configuration key or a site
+setting. Set it in one of these ways:
+
+- In the **Workspace state** panel of `/_sim/`, choose **Export state JSON**, add `"webFileCaching": "revalidate"` to
+  `settings` in the file, then choose **Import state JSON**. Scripts use `GET /_sim/api/state/export` and
+  `POST /_sim/api/state/import`.
+- Give a [data preset](data-packs.md#presets) a `settings` section: `settings: { webFileCaching: 'revalidate' }`.
+  Applying the preset replaces the whole `settings` section, so name every state setting you need there.
+
 ## Edge controls
 
 The hosted edge applies these controls before a request reaches the site. They are not in the export:
@@ -133,7 +149,6 @@ observed:
         action: Block
         matchConditions:
           - { matchVariable: RequestUri, operator: StartsWith, values: [/private] }
-  evidence: <where the allow list and the rules were read>
 ```
 
 ### IP restrictions
@@ -161,8 +176,8 @@ Power Platform API's shape (`matchValue` for `values`): `name`, `priority`, `ena
 and `matchConditions` (`matchVariable`, `operator` `Contains`, `EndsWith`, `Equals`, `GeoMatch` or `StartsWith`,
 `negateCondition`, `selector`, `transforms`, `values`). `mode` is the policy mode, `Prevention` or `Detection`.
 
-Hosted enforcement of a custom rule was not observed (on the hosted site observed, the firewall never reached
-`Created`), so the evaluation is a local model of Azure Front Door's custom rules, reported as
+Hosted enforcement of a custom rule was not observed: the firewall of the hosted site reached `Created` once, and no rule
+was tested then. So the evaluation is a local model of Azure Front Door's custom rules, reported as
 `PORTAL_EDGE_FIREWALL_LOCAL_MODEL`: enabled rules run in priority order, the conditions of a rule must all match and any
 value of a condition matches; `Allow` admits the request without the later rules, `Block` answers 403 before the site,
 `Log` writes a `request` log line with `kind: edge` and goes on, and a rate-limit rule acts once one client address sent
@@ -190,7 +205,6 @@ client and the second blocks other requests, following the [Power Pages example]
 
 ```yaml
 observed:
-  evidence: invented proxy and client fixture
   firewall:
     mode: Prevention
     addressFacts:

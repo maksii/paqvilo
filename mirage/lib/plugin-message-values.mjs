@@ -1,9 +1,12 @@
 import { DataError } from './data-error.mjs';
+import { alternateKeyAttributes } from './alternate-key-values.mjs';
 import { recordToSdkEntity } from './plugin-clr.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { isExactNumeric } from './exact-numeric.mjs';
-import { pluginValueSource, rememberPluginValue } from './plugin-value-provenance.mjs';
+import { collectionName, pluginValueSource, rememberPluginValue } from './plugin-value-provenance.mjs';
+import { relativeLink } from './dataverse-function-references.mjs';
+import { missingKeyError, parseEntityReference } from './entity-reference.mjs';
 
 const names = [
   'Boolean',
@@ -88,8 +91,10 @@ function encodePluginCollection(spec, type, value, encode) {
 }
 
 function encodeEntityCollection(spec, value, encode) {
+  const entityName = collectionName(value);
   return {
     $type: 'EntityCollection',
+    ...(entityName ? { entityName } : {}),
     entities: value.map((row) => encode({ ...spec, type: 'Entity' }, row)),
     moreRecords: false,
     totalRecordCount: -1,
@@ -97,8 +102,52 @@ function encodeEntityCollection(spec, value, encode) {
   };
 }
 
-function encodePluginEntity(store, spec, type, value, encode) {
+const GUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+// The key segment of the first alternate key whose columns the value holds: (x_code='A',x_year=2026).
+function alternateKeySegment(mapping, value) {
+  const names = (mapping.alternateKeys ?? [])
+    .map(alternateKeyAttributes)
+    .find((columns) => columns.length && columns.every((name) => value[name] != null));
+  const literal = (item) => (typeof item === 'string' ? `'${item.replaceAll("'", "''")}'` : String(item));
+  return names?.map((name) => `${name}=${literal(value[name])}`).join(',');
+}
+
+/**
+ * The table and id an EntityReference value names. A Web API value has no `id`: it names its row by the key column of its
+ * table (`@odata.type` and `contactid`), by an alternate key or by its address (`@odata.id`).
+ */
+function referencedRow(store, spec, value) {
+  const address = value.id == null && typeof value['@odata.id'] === 'string' ? value['@odata.id'] : null;
+  const link = address && parseEntityReference(relativeLink(address));
+  const keyed = (mapping, key) => {
+    const row = store.findByKey(mapping, key);
+    if (!row) throw missingKeyError(mapping, {});
+    return { entity: mapping.logicalName, id: row[mapping.idColumn] };
+  };
+  if (link) {
+    const mapping = store.resolveMapping(link.set);
+    return GUID.test(link.id) ? { entity: mapping.logicalName, id: link.id } : keyed(mapping, link.id);
+  }
   const entity = logicalName(spec, value);
+  if (value.id != null || !entity || !store) return { entity, id: value.id };
+  const mapping = store.resolveMapping(entity);
+  const id = value[mapping.idColumn];
+  const key = id == null && !value.keyAttributes ? alternateKeySegment(mapping, value) : undefined;
+  if (key) return keyed(mapping, key);
+  // A typed object without its key (live cov6-operations 1797653526063 r6-merge-reference-refusals: 400 0x80060888).
+  if (id == null && value['@odata.type'] && !value.keyAttributes)
+    throw new DataError(
+      'EdmEntityObject passed has neither primary or alternate key values set.',
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80060888' },
+    );
+  return { entity, id };
+}
+
+function encodePluginEntity(store, spec, type, value, encode) {
+  const { entity, id } =
+    type === 'EntityReference' ? referencedRow(store, spec, value) : { entity: logicalName(spec, value) };
   if (!entity)
     throw new DataError(
       'A custom API entity value requires its declared logical table.',
@@ -109,7 +158,7 @@ function encodePluginEntity(store, spec, type, value, encode) {
     return {
       $type: 'EntityReference',
       logicalName: entity,
-      id: value.id,
+      id,
       name: value.name ?? null,
       ...(Object.hasOwn(value, 'rowVersion') ? { rowVersion: value.rowVersion } : {}),
       ...(value.keyAttributes
@@ -179,10 +228,11 @@ function decodePluginEntity(value, store) {
   const row = Object.fromEntries(
     Object.entries(value.attributes ?? {}).map(([name, item]) => [name, decodePluginValue(item, store)]),
   );
-  const primary = store?.resolveMapping(value.logicalName).idColumn;
+  // An entity without a table is free data.
+  const primary = value.logicalName ? store?.resolveMapping(value.logicalName).idColumn : null;
   return rememberPluginValue(
     {
-      '@odata.type': 'Microsoft.Dynamics.CRM.' + value.logicalName,
+      '@odata.type': 'Microsoft.Dynamics.CRM.' + (value.logicalName || 'expando'),
       ...row,
       ...(primary && value.id ? { [primary]: value.id } : {}),
     },

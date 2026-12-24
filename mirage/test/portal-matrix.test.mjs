@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { text } from 'node:stream/consumers';
 import { importPortal, COMPONENT_KINDS } from '../lib/importer.mjs';
 import {
   COMPONENT_TYPES,
@@ -654,9 +657,9 @@ test(
 );
 
 /** A catalogue site over the standard export whose startup preset (empty-local) has the given presetMode. */
-async function presetSite(t, presetMode) {
+async function presetSite(t, presetMode, files = standardExport) {
   const root = await tree(t, {
-    ...Object.fromEntries(Object.entries(standardExport).map(([name, content]) => [`portal/${name}`, content])),
+    ...Object.fromEntries(Object.entries(files).map(([name, content]) => [`portal/${name}`, content])),
     ...solutionTree(),
     'paqvilo.config.yml': [
       'sourceRoot: .',
@@ -685,6 +688,17 @@ test('scaffold all-roles signs in the coverage contact on a site with a bootstra
   );
   assert.equal(portal.scaffold.runs[1].identity.authenticated, true);
   assert.deepEqual(portal.scaffold.runs[1].identity.roles, ['Authenticated Users']);
+});
+
+// @test-kind contract: the probe reads a column that Webapi/<table>/fields lists, as the key answers 403 when it is not listed
+test('the Web API probe reads a table whose field list leaves out the primary key', async (t) => {
+  const settings = standardExport['sitesetting.yml'].replace('contactid,fullname', 'parentcustomerid, fullname');
+  assert.notEqual(settings, standardExport['sitesetting.yml']);
+  const { config, out } = await presetSite(t, 'bootstrap', { ...standardExport, 'sitesetting.yml': settings });
+  const matrix = await portalMatrix({ config, sites: ['site'], out, only: ['scaffold'], log: () => {} });
+  const { webApiProbe, webApiProbeCoverage } = matrix.portals[0].scaffold;
+  assert.equal(webApiProbe.results[0].status, 403);
+  assert.deepEqual([webApiProbeCoverage.results[0].status, webApiProbeCoverage.results[0].rows], [200, 1]);
 });
 
 // @test-kind contract: a scaffold persona that cannot sign in names the persona, the reason and how to choose another
@@ -859,4 +873,80 @@ test('resolved duplicate copies and resolved URL claims are explained, not repor
     ],
   });
   assert.deepEqual(problems, []);
+});
+
+// @test-kind contract: a --strict run that checked no page must not report success
+test('--strict fails when a sweep selected no page in any portal, and every run says so', async (t) => {
+  const { project, out } = await matrixProject(t);
+  const run = async (...args) => {
+    const child = spawn(
+      process.execPath,
+      [
+        path.join(import.meta.dirname, '..', 'portal-matrix.mjs'),
+        ...['--project', project, '--portal', 'std', '--only', 'sweep', '--out', out, ...args],
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    const stderr = text(child.stderr);
+    const [code] = await once(child, 'close');
+    return { code, stderr: await stderr };
+  };
+  const strict = await run('--path', '/nowhere/', '--strict');
+  assert.equal(strict.code, 2, strict.stderr);
+  assert.match(strict.stderr, /portal-matrix --strict selected no page in sweep: check --path, --limit/);
+  assert.match(await fs.readFile(path.join(out, 'matrix.md'), 'utf8'), /sweep: no page was selected/);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(out, 'matrix.json'), 'utf8')).stagesWithoutPages, ['sweep']);
+  const lenient = await run('--path', '/nowhere/');
+  assert.equal(lenient.code, 0, lenient.stderr);
+  assert.match(lenient.stderr, /portal-matrix selected no page in sweep/);
+  const found = await run('--path', '/work', '--strict');
+  assert.equal(found.code, 0, found.stderr);
+  assert.doesNotMatch(found.stderr, /selected no page/);
+});
+
+// @test-kind contract: an assignment to a portal that does not exist must be refused, not ignored
+test('a preset or an environment for an unknown portal is refused before any stage runs', async (t) => {
+  const { project, out } = await matrixProject(t);
+  const stages = [];
+  const matrix = (options) => portalMatrix({ out, only: ['import'], log: (line) => stages.push(line), ...options });
+  await assert.rejects(matrix({ project, presets: { stdd: 'empty-local' } }), {
+    message: `Portal 'stdd' is not configured in ${project}. Close matches: std. Available portals: std, enh.`,
+  });
+  await assert.rejects(matrix({ project, env: { std: 'test' } }), /--env selects the environment of a catalogue site/);
+  const site = await presetSite(t, 'bootstrap');
+  await assert.rejects(matrix({ config: site.config, sites: ['site'], presets: { sitee: 'empty-local' } }), {
+    message: "--preset names the unknown site 'sitee'. Close matches: site. Available sites: site.",
+  });
+  await assert.rejects(matrix({ config: site.config, sites: ['site'], env: { nosuch: 'local' } }), {
+    message: "--env names the unknown site 'nosuch'. Available sites: site.",
+  });
+  assert.deepEqual(stages, []);
+  // A preset of a portal that this run leaves out is not a mistake: one command line can serve every selection.
+  const other = await matrix({ project, portals: ['std'], presets: { enh: 'empty-local' } });
+  assert.deepEqual(other.problems, []);
+});
+
+// @test-kind contract: a JSON response that does not parse is a matrix problem, as an injected non-document is
+test('the matrix reports a JSON response that does not parse as a problem of the sweep', async (t) => {
+  const dir = await tree(t, {
+    'portal/website.yml': 'adx_websiteid: site\nadx_name: Feed',
+    'portal/web-pages/home/Home.webpage.yml':
+      'adx_webpageid: home\nadx_name: Home\nadx_isroot: true\nadx_partialurl: /\nadx_pagetemplateid: json',
+    'portal/page-templates/Json.pagetemplate.yml':
+      'adx_pagetemplateid: json\nadx_name: Json\nadx_usewebsiteheaderandfooter: false\nadx_webtemplateid: feed',
+    'portal/web-templates/Feed.webtemplate.yml':
+      'adx_webtemplateid: feed\nadx_name: Feed\nadx_mimetype: application/json',
+    'portal/web-templates/Feed.webtemplate.source.html': '{ "name": "a"b" }',
+    'project.yml': 'version: 2\nportals:\n  - id: feed\n    path: ./portal\n',
+  });
+  const matrix = await portalMatrix({
+    project: path.join(dir, 'project.yml'),
+    out: path.join(dir, 'out'),
+    only: ['sweep'],
+    log: () => {},
+  });
+  assert.deepEqual(
+    matrix.problems.map((item) => [item.stage, item.problem.replace(/: (Expected|Unexpected).*$/, '')]),
+    matrix.portals[0].sweep.runs.map((run) => ['sweep', `${run.persona}: / sends JSON that does not parse`]),
+  );
 });

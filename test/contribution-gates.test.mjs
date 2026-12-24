@@ -101,6 +101,23 @@ test('secondary edits skip runtime jobs but packaged documentation retains relea
   assert.equal(operations.package, true);
 });
 
+// @test-kind tooling: the declaration check of the Lense suite reads its files through package.json, which no import shows
+test('a change of a public type declaration selects the suite that compares it with its module', () => {
+  const { exports } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const declarations = Object.values(exports).flatMap((entry) => (entry.types ? [entry.types.slice(2)] : []));
+  assert.ok(declarations.length > 5);
+  for (const file of declarations) {
+    const scope = classifyCheckout([file]);
+    assert.equal(scope.lense, true, file);
+    if (file.startsWith('mirage/')) assert.deepEqual([scope.mirage, scope.sdk], [true, true], file);
+  }
+  assert.equal(
+    classifyCheckout(['mirage/lib/shared-types.d.mts']).lense,
+    true,
+    'a declaration that a public one imports',
+  );
+});
+
 test('description, title, base and source events validate the same complete PR diff with a stable required gate', (t) => {
   const { root, env: fixtureEnv, git, write } = fixture(t);
   write('README.md', '# Invented toolkit\n');
@@ -878,6 +895,15 @@ test('literal and package imports expand suites while isolated overlays remain L
   assert.deepEqual(suitesForScope(completeScope(['unclassified/file.mjs'], { root })), ['lense', 'mirage', 'examples']);
 });
 
+test('a package import selects its suite when the entry also names type declarations', (t) => {
+  const { root, write } = fixture(t);
+  const entry = { types: './lense/api.d.mts', default: './lense/api.mjs' };
+  write('package.json', JSON.stringify({ name: 'paqvilo', exports: { './lense': entry } }));
+  write('lense/api.mjs', 'export const value = 1;');
+  write('examples/project/test/api.test.mjs', "import { value } from 'paqvilo/lense';");
+  assert.deepEqual(suitesForScope(completeScope(['lense/api.mjs'], { root })), ['lense', 'examples']);
+});
+
 test('the shared browser bootstrap and its dependencies select every browser suite', () => {
   const suites = (file) => suitesForScope(classifyCheckout([file]));
   const all = ['lense', 'mirage', 'examples'];
@@ -1389,6 +1415,23 @@ test('pre-push rejects both unstaged and staged differences from pushed HEAD, in
     const result = run();
     assert.equal(result.status, 1);
     assert.match(result.stderr, /clean worktree and index/);
+  }
+});
+
+test('no dotnet restore or build of the CI commands and SDK gates leaves a shared build server behind', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const gates = fs
+    .globSync('mirage/test-sdk/*/gate.test.mjs', { cwd: root })
+    .filter((file) => /'dotnet'/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+  assert.ok(gates.length > 0);
+  for (const file of ['scripts/ci.mjs', 'scripts/sdk-preparation.mjs', ...gates]) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8');
+    const calls = [...source.matchAll(/'dotnet',\s*\[(?!'--(?:version|list-runtimes)')[^\]]*\]/g)].map(
+      ([call]) => call,
+    );
+    const builds = calls.filter((call) => !/'list'/.test(call));
+    assert.ok(builds.length > 0, file);
+    for (const call of builds) assert.match(call, /'--disable-build-servers'/, file);
   }
 });
 

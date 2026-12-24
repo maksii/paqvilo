@@ -1,6 +1,7 @@
 // @test-kind observation: Dataverse Web API v9.2 FetchXML date condition values in .NET's lenient forms, recorded 2026-12-19 (run cov7-fetchxml 1797658008649; step ids beside each test)
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readConditionDate } from '../lib/condition-dates.mjs';
 import { queryRulesApi, conditionPath, WIDGET } from './support/dataverse-query-rules.mjs';
 
 const ALL = { Prefer: 'odata.include-annotations="*"' };
@@ -104,4 +105,22 @@ test('FetchXmlToQueryExpression writes a lenient date as the DateTime it reads',
     assert.equal(answer.status, 200, answer.text);
     assert.deepEqual(answer.json.Query.Criteria.Conditions[0].Values, [{ Type: 'System.String', Value: written }]);
   }
+});
+
+// @test-kind security: the cost of reading an untrusted date value grows with its length, not with its square
+test('a long run of spaces in a date value is refused at once, and between the parts of a readable date is one space', async (t) => {
+  const { get } = await queryRulesApi(t, { configure });
+  const spaces = ' '.repeat(80);
+  assert.deepEqual(await names(get, 'stamp', 'on', `January${spaces}5, 2026`), ['w1']);
+  assert.deepEqual(await names(get, 'stamp', 'eq', `2026-01-05${spaces}10:00`), ['w1']);
+  const long = `a${' '.repeat(5000)}b`;
+  assert.deepEqual(refusal(await read(get, 'stamp', 'on-or-after', long)), [
+    400,
+    '0x80040239',
+    `The date-time format for ${long} is invalid, or value is outside the supported range.`,
+  ]);
+  // A read whose cost grows with the square of the run takes over ten seconds for each of these.
+  const started = performance.now();
+  for (const space of [' ', '\t', '\n']) assert.equal(readConditionDate(`a${space.repeat(120_000)}b`), null);
+  assert.ok(performance.now() - started < 5000);
 });

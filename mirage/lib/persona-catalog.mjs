@@ -1,3 +1,5 @@
+import { nameChoices, expectedKeys } from './close-matches.mjs';
+import { assertKnownOptions } from './known-options.mjs';
 import { validatePortalOverrides } from './portal-overrides.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { personaCatalogError, personaStartPath } from './persona-path.mjs';
@@ -31,7 +33,7 @@ export function validatePersonaCatalog(value, source = 'State') {
   const keys = (entry, allowed, at) => {
     if (!object(entry)) fail(`${at} must be an object`);
     for (const key of Object.keys(entry))
-      if (!allowed.includes(key)) fail(`${at}${at ? '.' : ''}${key} is an unknown field`);
+      if (!allowed.includes(key)) fail(`${at}${at ? '.' : ''}${key} is an unknown field${expectedKeys(allowed)}`);
   };
   const text = (entry, key, at, max, required = false) => {
     if (entry[key] === undefined && !required) return;
@@ -306,7 +308,10 @@ function validatePersonaScenario(
   order(scenario, at);
   groupReference(scenario, at);
   contextReference(scenario, at);
-  if (!personaKeys.has(scenario.persona)) fail(`${at}.persona "${scenario.persona}" is not a declared persona`);
+  if (!personaKeys.has(scenario.persona))
+    fail(
+      `${at}.persona "${scenario.persona}" is not a declared persona. ${nameChoices(scenario.persona, personaKeys, 'personas')}`,
+    );
   if (scenario.startPath !== undefined)
     personaStartPath(scenario.startPath, `${source}: personaCatalog.${at}.startPath`);
   if (scenario.preset !== undefined && (typeof scenario.preset !== 'string' || !scenario.preset.trim()))
@@ -351,7 +356,8 @@ function mergeGroupText(target, slice) {
 }
 
 /** Primary entries win as a whole. A dataset can explicitly refine group and subgroup display text. */
-export function mergePersonaCatalogs(primary, fallback, { groupMetadata = 'existing' } = {}) {
+export function mergePersonaCatalogs(primary, fallback, { groupMetadata = 'existing', ...unknown } = {}) {
+  assertKnownOptions('mergePersonaCatalogs(primary, fallback, options)', unknown, ['groupMetadata']);
   if (!['existing', 'slice'].includes(groupMetadata))
     throw personaCatalogError('groupMetadata must be existing or slice.');
   if (!primary) return fallback ? structuredClone(fallback) : undefined;

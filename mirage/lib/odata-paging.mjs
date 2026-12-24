@@ -161,7 +161,10 @@ export function prepareODataPage({
     path: url.pathname,
     params: [...params.entries()].filter(([key]) => !bound || bound.has(key)).sort((a, b) => a[0].localeCompare(b[0])),
   });
-  const context = digest(keyset ? { identity } : { identity, revision: String(revision) });
+  // The link belongs to the persona. The part of the portal that reads it (inactive-parent.mjs) may differ: a summary follows
+  // a link of the Web API. Each page asks the permissions again as its own request.
+  const persona = identity && { ...identity, requestPart: undefined };
+  const context = digest(keyset ? { identity: persona } : { identity: persona, revision: String(revision) });
   const { offset, after, relatedTop, size } = continuationOf(cursor, {
     query,
     context,

@@ -117,14 +117,10 @@ test('rich text notes render sanitized markup and save editor HTML without execu
       await page.locator('.addnote').first().click();
       const editor = page.locator('.modal-addnote [data-sim-note-editor][data-mounted="ready"]');
       await editor.waitFor();
-      await editor
-        .frameLocator('iframe.fullPageContentEditorFrame')
-        .frameLocator('iframe.cke_wysiwyg_frame')
-        .locator('body')
-        .evaluate((body) => {
-          body.innerHTML = '<p>Rich <strong>note</strong><img src="/missing.png" onerror="window.__xss=6"></p>';
-          body.dispatchEvent(new Event('input', { bubbles: true }));
-        });
+      await editor.locator('.ck-editor__editable').evaluate((body) => {
+        body.innerHTML = '<p>Rich <strong>note</strong><img src="/missing.png" onerror="window.__xss=6"></p>';
+        body.dispatchEvent(new Event('input', { bubbles: true }));
+      });
       await page.locator('.modal-addnote .modal-footer .primary').click();
       await page.locator('.note .text strong').waitFor();
       const stored = app.store

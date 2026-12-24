@@ -1,9 +1,13 @@
 // One registry of recognised data-pack exports. Each row says how an export is shaped
 // (kind), how its keys are normalised (key), how its value is validated (check, throws) and what happens
 // when two packs register the same key (collide). Unknown pack keys produce PACK_EXPORT_UNKNOWN.
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { validateEndpoints } from './extensions.mjs';
 import { choiceMessage } from './runtime-config.mjs';
+import { operationKey } from './operation-keys.mjs';
+import { operationMap } from './startup-profiles.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -96,6 +100,17 @@ export const PACK_EXPORTS = {
           (key, entry) => Boolean(canonicalGuid(key).trim()) && isMap(entry),
           'flowIdentities must map flow IDs or names to explicit trusted descriptors',
         )(value, packId);
+    },
+  }),
+  // The local mode of exported operations when neither the state, the startup profile nor the site names one.
+  operationDefaults: row({
+    key: operationKey,
+    check: (value, packId) => {
+      try {
+        operationMap(value, 'operationDefaults');
+      } catch (error) {
+        fail(packId, error.message);
+      }
     },
   }),
   pluginSteps: row({
@@ -264,10 +279,14 @@ const entriesOf = (spec, value) => (spec.entries ? spec.entries(value) : Object.
  */
 export function validatePackExports(
   pack = requiredArgument('validatePackExports(pack)', 'a pack module object'),
-  { strict = false } = {},
+  { strict = false, ...unknownOptions } = {},
 ) {
+  assertKnownOptions('validatePackExports(pack, options)', unknownOptions, ['strict']);
   const unknown = Object.keys(pack).filter((key) => !CORE.includes(key) && !Object.hasOwn(PACK_EXPORTS, key));
-  if (unknown.length && strict) throw new Error(`Data pack ${pack.id}: unknown exports ${unknown.join(', ')}`);
+  if (unknown.length && strict)
+    throw new Error(
+      `Data pack ${pack.id}: unknown exports ${unknown.join(', ')}${expectedKeys([...CORE, ...Object.keys(PACK_EXPORTS)])}`,
+    );
   const diagnostics = unknown.map((key) => ({
     code: 'PACK_EXPORT_UNKNOWN',
     severity: 'warning',

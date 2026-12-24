@@ -50,8 +50,10 @@ export const PLATFORM_RESOURCES = Object.freeze([
     id: 'bootstrap-style',
     phase: 'head',
     kinds: ALL,
-    native: "the Head/Bootstrap snippet, the site's bootstrap.min.css content style or /css/bootstrap.min.css",
-    local: 'the same choice (lib/liquid.mjs contentStylesheets); /css/bootstrap.min.css needs a capture',
+    native:
+      "the Head/Bootstrap snippet, the site's bootstrap.min.css content style or /css[/BootstrapV5]/bootstrap.min.css",
+    local:
+      'the same choice (lib/liquid.mjs contentStylesheets); Bootstrap 5.2.2 is included, /css/bootstrap.min.css needs a capture',
     provides: ['Bootstrap styles'],
   },
   {
@@ -192,7 +194,8 @@ export const PLATFORM_RESOURCES = Object.freeze([
     phase: 'after-footer',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/app[.BootstrapV5].bundle-<hash>.js',
-    local: 'the same path: platform-app-compat.js, entity-grid-compat.js, footer-spacing-compat.js',
+    local:
+      'the same path: platform-app-compat.js, entity-grid-compat.js, footer-overlap-check.js or footer-spacing-compat.js',
     provides: [
       'entity grid, subgrid, lookup and notes runtime',
       'heading announcer',
@@ -665,8 +668,12 @@ export function bootstrapVariant(settings = {}) {
 }
 
 const PLATFORM_BUNDLE_ROOT = '/resource/powerappsportal/';
-/** The platform's default Bootstrap stylesheet, linked when the site has no Head/Bootstrap snippet or bootstrap.min.css content style. */
-export const PLATFORM_BOOTSTRAP_STYLESHEET = '<link rel="stylesheet" href="/css/bootstrap.min.css">';
+/**
+ * The path of the platform's own Bootstrap stylesheet, linked when the site has no Head/Bootstrap snippet or active
+ * bootstrap.min.css content style. The Bootstrap 5 path is recorded (2026-12-24, two runs, the web file made inactive).
+ */
+export const platformBootstrapPath = (variant) =>
+  variant === 'BootstrapV5' ? '/css/BootstrapV5/bootstrap.min.css' : '/css/bootstrap.min.css';
 const both = (name) => ({ BootstrapV3: name, BootstrapV5: name });
 const PCF_REASON =
   "The hosted PCF bundle is not included locally. Mirage's standard-control adapter uses exported manifests and declared resources; React and platform-library dependencies require live verification.";
@@ -854,7 +861,13 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'after-footer',
       names: { BootstrapV3: 'dist/app.bundle-1e948af604.js', BootstrapV5: 'dist/app.BootstrapV5.bundle-4299f393fc.js' },
       family: /^dist\/app(?:\.BootstrapV5)?\.bundle-[0-9a-f]+\.js$/i,
-      local: ['platform-app-compat.js', 'entity-grid-compat.js', 'footer-spacing-compat.js', 'multiselect-compat.js'],
+      local: [
+        'platform-app-compat.js',
+        'entity-grid-compat.js',
+        'footer-overlap-check.js',
+        'footer-spacing-compat.js',
+        'multiselect-compat.js',
+      ],
     },
     {
       id: 'moment-locale',

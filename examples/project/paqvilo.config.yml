@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../schemas/catalogue.schema.json
 sourceRoot: .
 defaultSite: example
 sites:
@@ -22,25 +23,19 @@ sites:
       preset: example-demo
       presetMode: bootstrap
       observed:
+        # The PCF page tag of the export, mapped to the ExampleAccountFields manifest. The deployment helper refreshes the
+        # environment-specific GUID.
         codeComponents:
           b4700000-0000-4000-8000-85a64d82e04f: exa_ExamplePages.ExampleAccountFields
-        evidence: Exported PCF page tag mapped to the ExampleAccountFields manifest;
-          deployment helper refreshes the environment-specific GUID.
+        # Dataverse sdkmessages read on 2026-10-10; they match the PAC-exported SdkMessageId values.
         sdkMessages:
           9ebdbb1b-ea3e-db11-86a7-000a3a5473e8:
             name: Create
-            evidence: Dataverse sdkmessages read on 2026-10-10; matched the PAC-exported
-              SdkMessageId.
           20bebb1b-ea3e-db11-86a7-000a3a5473e8:
             name: Update
-            evidence: Dataverse sdkmessages read on 2026-10-10; matched the PAC-exported
-              SdkMessageId.
+        # The demo's C# sources, mapped to their PAC-exported plugin types on 2026-10-10.
         pluginSources:
           Paqvilo.Demo.Plugins.AccountRules:
             path: components/DataversePlugins/AccountRules.cs
-            evidence: Explicit demo C# source mapped to its PAC-exported plugin type on
-              2026-10-10.
           Paqvilo.Demo.Plugins.ContactRules:
             path: components/DataversePlugins/ContactRules.cs
-            evidence: Explicit demo C# source mapped to its PAC-exported plugin type on
-              2026-10-10.

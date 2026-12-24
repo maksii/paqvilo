@@ -187,7 +187,7 @@ test(
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const fixture = await profileFixture(t);
-    let app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+    let app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
     const call = async (route, body) => {
       const response = await fetch(
         `${app.url}/__sim/api${route}`,
@@ -220,7 +220,7 @@ test(
     await call('/environment/variables/sample_Url', { value: 'Manual' });
     assert.equal(variable(), 'Manual');
     await app.close();
-    app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+    app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
     assert.equal(app.portal.snippets.Greeting, 'Test');
     assert.equal(variable(), 'Manual');
     assert.equal((await call('/environment')).body.profileSelection.pinned, true);
@@ -253,7 +253,7 @@ test('site settings follow profile switches, local overrides and fresh Solution 
     path.join(fixture.sourceDir, 'web-templates/Main.webtemplate.source.html'),
     "<p>{{ settings['Api/Url'] }}</p>",
   );
-  const app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+  const app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
   const put = async (route, body) => {
     const response = await fetch(`${app.url}/__sim/api/environment/${route}`, {
       method: 'PUT',
@@ -324,7 +324,7 @@ test('reloading an environment profile rechecks the portal principal against the
   const app = ownedClose(
     t,
     await createSimulator({
-      ...fixture,
+      ...fixture.options,
       watch: false,
       dataverse: { organizationId },
       secrets: {
@@ -351,7 +351,7 @@ test('reloading an environment profile rechecks the portal principal against the
 
 test('a profile selected while a reload reads the sources stays in force after it', async (t) => {
   const fixture = await profileFixture(t);
-  const app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+  const app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
   const readFile = fs.readFile;
   let selected = null;
   // The Solution is read after the profile and the portal sources of this pass.
@@ -373,10 +373,14 @@ test('a profile selected while a reload reads the sources stays in force after i
 
 test('optional sections disable cleanly, project variables win case-insensitively, and bootstrap reports apply defaults', async (t) => {
   const fixture = await profileFixture(t);
-  const app = await createSimulator({ ...fixture, environmentVariables: { SAMPLE_URL: 'Project' }, watch: false });
+  const app = await createSimulator({
+    ...fixture.options,
+    environmentVariables: { SAMPLE_URL: 'Project' },
+    watch: false,
+  });
   fixture.onCleanup(() => app.close());
   assert.equal(app.state().data.environmentvariablevalue[0].value, 'Project');
-  await assert.rejects(createSimulator({ ...fixture, deploymentProfile: 'legacy', watch: false }), /not both/);
+  await assert.rejects(createSimulator({ ...fixture.options, deploymentProfile: 'legacy', watch: false }), /not both/);
   const report = await bootstrapReport(
     {
       sourceDir: fixture.sourceDir,
@@ -409,7 +413,7 @@ test(
       profile.environmentVariables = [profile.environmentVariables];
       profile.connectionReferences = [profile.connectionReferences];
     }
-    const app = await createSimulator({ ...fixture, watch: true });
+    const app = await createSimulator({ ...fixture.options, watch: true });
     fixture.onCleanup(() => app.close());
     const reloaded = await reloadEvents(app, fixture);
     const status = async () => await (await fetch(app.url + '/__sim/api/status')).json();
@@ -439,7 +443,7 @@ test(
 test('no-profile pin restores source values, removes owned seeds only and preserves manual snippet overrides', async (t) => {
   const fixture = await profileFixture(t);
   fixture.deploymentProfiles.required = [];
-  const app = await createSimulator({ ...fixture, watch: false });
+  const app = await createSimulator({ ...fixture.options, watch: false });
   fixture.onCleanup(() => app.close());
   const mutate = async (route, method, body) =>
     fetch(app.url + '/__sim/api' + route, {
@@ -471,7 +475,7 @@ test('no-profile pin restores source values, removes owned seeds only and preser
   // A saved non-null pin must not silently fall back if its mapping disappears.
   await fs.writeFile(fixture.stateFile, JSON.stringify({ simulator: { deploymentProfilePin: { profile: 'test' } } }));
   await assert.rejects(
-    createSimulator({ ...fixture, deploymentProfiles: stale, watch: false }),
+    createSimulator({ ...fixture.options, deploymentProfiles: stale, watch: false }),
     /configured deployment profile/,
   );
 });
@@ -481,7 +485,7 @@ test('a restored pin naming an unconfigured profile names the pin, the configure
   await fs.mkdir(path.dirname(fixture.stateFile), { recursive: true });
   await fs.writeFile(fixture.stateFile, JSON.stringify({ simulator: { deploymentProfilePin: { profile: 'gone' } } }));
   const configured = Object.keys(fixture.deploymentProfiles.profiles).join(', ');
-  await assert.rejects(createSimulator({ ...fixture, watch: false }), {
+  await assert.rejects(createSimulator({ ...fixture.options, watch: false }), {
     message: `Select a configured deployment profile: the locally pinned profile "gone" is not configured (configured: ${configured}). Remove simulator.deploymentProfilePin from ${path.resolve(fixture.stateFile)}, or restore the profile.`,
   });
   // A request naming an unknown profile (no state file involved) keeps the generic message.
@@ -498,7 +502,7 @@ const LATE_WRITE_WINDOW_MS = 200 + 250;
 
 test('shutdown drains an in-flight source reload before fixture removal and rejects later reloads', async (t) => {
   const fixture = await profileFixture(t);
-  const app = await createSimulator({ ...fixture, watch: true });
+  const app = await createSimulator({ ...fixture.options, watch: true });
   let release, entered;
   const blocked = new Promise((resolve) => {
     release = resolve;
@@ -582,7 +586,7 @@ test('unused PAC connection references are reported without dropping connected e
       ],
     }),
   );
-  const app = await createSimulator({ ...fixture, deploymentProfiles: config, watch: false });
+  const app = await createSimulator({ ...fixture.options, deploymentProfiles: config, watch: false });
   fixture.onCleanup(() => app.close());
   assert.equal(app.store.snapshot().tables.connectionreference.length, 1);
   assert.ok(app.state().diagnostics.some((d) => d.code === 'DEPLOYMENT_PROFILE_CONNECTION_UNSET'));
@@ -684,7 +688,7 @@ test('a profile environment variable without a definition is a diagnostic on bot
     simulation: { level: 'dry-run' },
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
   };
-  for (const options of [{ ...fixture, deploymentProfiles: fixture.deploymentProfiles }, standalone]) {
+  for (const options of [{ ...fixture.options, deploymentProfiles: fixture.deploymentProfiles }, standalone]) {
     const app = await createSimulator({ ...options, port: 0, watch: false });
     fixture.onCleanup(() => app.close());
     const selection = (await (await fetch(`${app.url}/_sim/api/environment`)).json()).profileSelection;
@@ -733,11 +737,12 @@ test('a standalone profile switch is refused with its own reason when profiles a
       });
       const body = await response.json();
       assert.equal(response.status, 501);
-      assert.equal(body.supported, false);
-      assert.equal(
-        body.reason,
-        `The standalone host does not switch deployment profiles while it runs: ${where} and restart.`,
-      );
+      assert.deepEqual(body, {
+        error: {
+          code: 'NotImplemented',
+          message: `The standalone host does not switch deployment profiles while it runs: ${where} and restart.`,
+        },
+      });
     } finally {
       await app.close();
     }
@@ -755,7 +760,7 @@ test('withDefinedVariables starts from the loaded entries each time', () => {
 
 test('environment edits rebase onto a background commit queued just after the admin snapshot', async (t) => {
   const fixture = await profileFixture(t);
-  const options = { ...fixture, watch: false, port: 0 };
+  const options = { ...fixture.options, watch: false, port: 0 };
   const app = ownedClose(t, await createSimulator(options));
   const call = (path, method, body) =>
     fetch(`${app.url}/_sim/api/environment/${path}`, {

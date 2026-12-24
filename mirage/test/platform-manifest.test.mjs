@@ -832,7 +832,7 @@ test('pages load the platform bundles in live order per Bootstrap build; bundle 
       resources,
       [
         `/_portal/${SITE}/Resources/ResourceManager`,
-        '/css/bootstrap.min.css',
+        variant === 'BootstrapV5' ? '/css/BootstrapV5/bootstrap.min.css' : '/css/bootstrap.min.css',
         ...expected.filter((bundle) => bundle.slot !== 'controls-style').map((bundle) => bundle.path),
       ],
       variant,

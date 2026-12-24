@@ -5,12 +5,24 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { companionEnvironment } from './companion-environment.mjs';
-import { companions, startupProfiles, launchEnvironment } from './startup-profiles.mjs';
+import {
+  companions,
+  startupProfiles,
+  launchEnvironment,
+  operationMap,
+  operationGroups,
+  expandOperationGroups,
+  inheritProfile,
+  mergeProviders,
+  PROVIDER_SETTINGS,
+} from './startup-profiles.mjs';
+import { unknownProfile, expectedKeys } from './close-matches.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
 import { platformConfig } from './platform-config.mjs';
+import { keepReplacing, withoutConfigEvidence } from './merge-settings.mjs';
 import { renderSettings } from './render-settings.mjs';
 import { traceSettings } from './trace-settings.mjs';
 import { personaContextSettings } from './persona-context-settings.mjs';
@@ -18,9 +30,13 @@ import { identityProviderSettings } from './identity-provider-settings.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
+import { localResourceSettings } from './local-resources.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
+import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
+import { projectBrowserSettings } from '../../lense/browser-settings.mjs';
 
 const PACK_ID = /^[a-z0-9][a-z0-9._-]*$/;
 const PRESET_ID = /^[\w.-]+$/;
@@ -61,6 +77,24 @@ function pluginSourceFolders(value, label, base, sourceRoot = base) {
   return Array.from(value, (folder, index) => pluginSourceFolder(folder, label + '[' + index + ']', base, sourceRoot));
 }
 
+/** A folder, a list of folders, or `{ folders, exclude, compare }` with the same folder forms. */
+function pluginSourceSettings(value, label, base, sourceRoot = base) {
+  if (!isPlainObject(value) || Object.hasOwn(value, 'sourceRoot'))
+    return pluginSourceFolders(value, label, base, sourceRoot);
+  if (Object.keys(value).some((key) => !['folders', 'exclude', 'compare'].includes(key)))
+    throw new Error(label + ' accepts only folders, exclude and compare, or only sourceRoot');
+  if (value.folders == null) throw new Error(label + '.folders must name at least one source folder');
+  if (value.compare !== undefined && !['time', 'content'].includes(value.compare))
+    throw new Error(label + '.compare must be time or content');
+  return {
+    folders: pluginSourceFolders(value.folders, label + '.folders', base, sourceRoot),
+    ...(value.exclude != null && {
+      exclude: pluginSourceFolders(value.exclude, label + '.exclude', base, sourceRoot),
+    }),
+    ...(value.compare && { compare: value.compare }),
+  };
+}
+
 function pluginPrefix(input, label, target) {
   text(input, label);
   const url = URL.parse(input);
@@ -80,8 +114,17 @@ function pluginPrefix(input, label, target) {
   return url.href;
 }
 
+// The origin of a runtime that does not listen yet: any loopback origin proves the rest of the prefix.
+const UNBOUND_ORIGIN = 'http://127.0.0.1:0';
+
+/** `${origin}/…` names the runtime's own origin. A configuration read before it listens keeps the text it checked. */
+function outboundDestination(input, label, origin) {
+  const url = pluginPrefix(destinationAtOrigin(input, origin ?? UNBOUND_ORIGIN), label, true);
+  return origin || destinationAtOrigin(input, UNBOUND_ORIGIN) === input ? url : input;
+}
+
 /** A rule replaces a complete origin and path prefix. The CLR host checks the resulting destination again. */
-export function pluginOutboundSettings(value, label = 'pluginOutbound') {
+export function pluginOutboundSettings(value, label = 'pluginOutbound', { origin } = {}) {
   if (value == null) return undefined;
   if (
     !isPlainObject(value) ||
@@ -98,10 +141,17 @@ export function pluginOutboundSettings(value, label = 'pluginOutbound') {
     const field = label + '.rewrites[' + index + ']';
     if (!isPlainObject(rule) || Object.keys(rule).some((key) => !['from', 'to'].includes(key)))
       throw new Error(field + ' accepts only from and to');
-    return { from: pluginPrefix(rule.from, field + '.from', false), to: pluginPrefix(rule.to, field + '.to', true) };
+    return {
+      from: pluginPrefix(rule.from, field + '.from', false),
+      to: outboundDestination(rule.to, field + '.to', origin),
+    };
   });
   return { allow: 'loopback', rewrites, ...(value.entraAuthority && { entraAuthority: value.entraAuthority }) };
 }
+
+/** The rewrites of a parsed policy, with Entra sent to the local Dataverse API at `origin` when the policy asks for it. */
+export const effectiveRewrites = ({ rewrites, entraAuthority }, origin) =>
+  entraAuthority && origin ? [...rewrites, { from: 'https://login.microsoftonline.com/', to: origin + '/' }] : rewrites;
 
 function choice(choices, message) {
   return (value, label) => {
@@ -116,7 +166,8 @@ const LOG_RETAIN_MAX = 50_000;
 export function logSettings(value, label = 'logs') {
   if (value == null) return { retain: LOG_RETAIN_DEFAULT };
   if (!isPlainObject(value)) throw new Error(`${label} must be an object`);
-  for (const key of Object.keys(value)) if (key !== 'retain') throw new Error(`Unknown ${label} key '${key}'`);
+  for (const key of Object.keys(value))
+    if (key !== 'retain') throw new Error(`Unknown ${label} key '${key}'${expectedKeys(['retain'])}`);
   const retain = value.retain ?? LOG_RETAIN_DEFAULT;
   if (!Number.isInteger(retain) || retain < 0 || retain > LOG_RETAIN_MAX)
     throw new Error(`${label}.retain must be an integer from 0 to ${LOG_RETAIN_MAX}`);
@@ -178,14 +229,22 @@ function lazy(key, module, shape = 'object') {
   };
 }
 
+// true, false or an object: its parser refuses anything else, so no shape is checked while that parser is missing.
+function azureEndpointsParse(value, label) {
+  if (value === undefined) return {};
+  return { azureEndpoints: (parsers.get('providers.azureEndpoints') ?? structuredClone)(value, label) };
+}
+
 // `providers` combines the storage router and the messaging/outbox contracts.
 function providersParse(value, label, base, diagnostics) {
   if (value == null) return value;
   if (!isPlainObject(value)) throw new Error(`${label} must be an object`);
   for (const member of Object.keys(value))
-    if (!['storage', 'routes', 'messaging', 'outbox'].includes(member))
-      throw new Error(`Unknown ${label} key '${member}'; expected storage, routes, messaging or outbox`);
-  const { storage, routes, messaging, outbox } = value;
+    if (!PROVIDER_SETTINGS.includes(member))
+      throw new Error(
+        `Unknown ${label} key '${member}'; expected storage, routes, messaging, outbox or azureEndpoints`,
+      );
+  const { storage, routes, messaging, outbox, azureEndpoints } = value;
   const stored =
     storage === undefined && routes === undefined
       ? {}
@@ -206,8 +265,15 @@ function providersParse(value, label, base, diagnostics) {
     ...(outbox !== undefined
       ? { outbox: lazy('providers.outbox', 'outbox.mjs')(outbox, `${label}.outbox`, base, diagnostics) }
       : {}),
+    ...azureEndpointsParse(azureEndpoints, `${label}.azureEndpoints`),
   };
 }
+
+/** The path of a `solutionRoots` entry: a path, or `{ sourceRoot: <path> }` with the same meaning; else the entry itself. */
+export const solutionRootPath = (entry) =>
+  isPlainObject(entry) && Object.keys(entry).length === 1 && Object.hasOwn(entry, 'sourceRoot')
+    ? entry.sourceRoot
+    : entry;
 
 /**
  * One row per setting.
@@ -234,19 +300,19 @@ export const MIRAGE_SETTINGS = Object.freeze({
   solutionRoots: {
     scopes: ['catalogue'],
     option: null,
-    doc: 'Solution folders, relative to the portal checkout root.',
+    doc: 'Unpacked Solution folders and Solution ZIPs, relative to the portal checkout root.',
     parse: (value, label) => {
       if (!Array.isArray(value)) throw new Error(`${label} must be an array of folders`);
-      value.forEach((root, index) => text(root, `${label}[${index}]`));
+      value.forEach((root, index) => text(solutionRootPath(root), `${label}[${index}]`));
       return value;
     },
-    resolve: (value, { sourceRoot }) => value.map((root) => path.resolve(sourceRoot, root)),
+    resolve: (value, { sourceRoot }) => value.map((root) => path.resolve(sourceRoot, solutionRootPath(root))),
     fallback: [],
   },
   solutionOrder: {
     scopes: ['catalogue', 'project'],
     option: 'solutionOrder',
-    doc: 'derived (Solution dependency order, default) or explicit (listed order).',
+    doc: 'derived (Solution dependency order, independent Solutions as listed; default) or explicit (listed order).',
     parse: choice(
       ['derived', 'explicit'],
       'must be derived (Solution dependency order, the default) or explicit (the listed solutionRoots order)',
@@ -266,7 +332,8 @@ export const MIRAGE_SETTINGS = Object.freeze({
         if (typeof entry === 'string') return text(entry, at);
         if (!isPlainObject(entry)) throw new Error(`${at} must be a mapping`);
         for (const key of Object.keys(entry))
-          if (!['id', 'module'].includes(key)) throw new Error(`Unknown setting ${at}.${key}`);
+          if (!['id', 'module'].includes(key))
+            throw new Error(`Unknown setting ${at}.${key}${expectedKeys(['id', 'module'])}`);
         text(entry.module, `${at}.module`);
         if (entry.id !== undefined && (typeof entry.id !== 'string' || !PACK_ID.test(entry.id)))
           throw new Error(`${at}.id must match ${PACK_ID}`);
@@ -295,7 +362,8 @@ export const MIRAGE_SETTINGS = Object.freeze({
         const at = `${label}[${index}]`;
         if (!isPlainObject(entry)) throw new Error(`${at} must be a mapping`);
         for (const key of Object.keys(entry))
-          if (!['connector', 'sha256'].includes(key)) throw new Error(`Unknown setting ${at}.${key}`);
+          if (!['connector', 'sha256'].includes(key))
+            throw new Error(`Unknown setting ${at}.${key}${expectedKeys(['connector', 'sha256'])}`);
         text(entry.connector, `${at}.connector`);
         if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(entry.sha256))
           throw new Error(`${at}.sha256 must be the 64 hex digit SHA-256 of the script.csx text`);
@@ -304,9 +372,9 @@ export const MIRAGE_SETTINGS = Object.freeze({
     },
   },
   port: {
-    scopes: ['catalogue'],
+    scopes: ['catalogue', 'project'],
     option: null,
-    doc: 'Local port (0 chooses a free port).',
+    doc: 'Local port (0 chooses a free port). A project with several portals uses consecutive ports from this one.',
     parse: (value, label) => {
       if (value != null && (!Number.isInteger(value) || value < 0 || value > 65535))
         throw new Error(`${label} must be an integer from 0 to 65535 (0 chooses a free port)`);
@@ -314,6 +382,42 @@ export const MIRAGE_SETTINGS = Object.freeze({
     },
     resolve: (value) => (Number.isInteger(value) ? value : null),
     fallback: null,
+  },
+  stateFile: {
+    scopes: ['project'],
+    option: null,
+    doc: 'State file of the project, relative to the project file. Give it a folder of its own under .paqvilo/, because file bytes, caches and keys lie beside it. With several portals DIR/FILE becomes DIR/<portal>/FILE. It wins over stateDirectory.',
+    parse(value, label, base) {
+      if (value == null) return null;
+      text(value, label);
+      return base ? path.resolve(base, value) : value;
+    },
+  },
+  browser: {
+    scopes: ['project'],
+    option: null,
+    doc: 'Browser settings of mirage dev for this project, over the browser settings of the catalogue: channel, headless, profile, profileDir, userDataDir, profileDirectory, cdpUrl, debugPort and bypassCSP. Folders are relative to the project file.',
+    parse: projectBrowserSettings,
+  },
+  // Read by the command that starts the runtime (launchChoices). They never decide whether a running one is reused,
+  // except the heap, which the start command compares itself.
+  startupTimeout: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: 'Longest start-up silence of mirage start and dev in milliseconds (1000 to 600000, default 120000).',
+    parse: startupTimeoutSetting,
+  },
+  preStart: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: 'Trusted commands (argument lists) that mirage start and dev run first; a failure stops the start.',
+    parse: preStartSetting,
+  },
+  nodeHeapMb: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: "Heap limit of the runtime's Node process in MB (256 to 1048576).",
+    parse: nodeHeapSetting,
   },
   companionServices: {
     scopes: ['project'],
@@ -328,6 +432,21 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: null,
     doc: 'Named startup profiles for a portal and its companion services.',
     parse: (value, label, base) => startupProfiles(value, label, base, pluginOutboundSettings),
+  },
+  operations: {
+    scopes: ['catalogue', 'project'],
+    option: 'operations',
+    identity: true,
+    contract: 'mirage/docs/operations.md',
+    doc: 'Default local modes and flow activation by operation key; a startup profile or an administration choice wins.',
+    parse: operationMap,
+  },
+  operationGroups: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    contract: 'mirage/docs/operations.md',
+    doc: 'Named sets of operations and pluginRules that startup profiles and companion services list in operationGroups.',
+    parse: operationGroups,
   },
   preset: {
     scopes: ['catalogue', 'project'],
@@ -376,41 +495,53 @@ export const MIRAGE_SETTINGS = Object.freeze({
     doc: 'Origins confined pages may frame.',
     parse: policyKey('externalFrameOrigins'),
   },
+  localResources: {
+    scopes: ['catalogue', 'project'],
+    option: 'localResources',
+    identity: true,
+    doc: 'Local files that pages load instead of external scripts, style sheets and frames, and quiet stand-ins.',
+    parse: (value, label, base) => (value == null ? undefined : localResourceSettings(value, label, base)),
+    resolve: (value, { configDir }) =>
+      value == null ? undefined : localResourceSettings(value, 'mirage.localResources', configDir),
+  },
   observed: {
     scopes: ['catalogue', 'portal', 'project'],
     option: 'observed',
-    doc: 'Observed platform behaviour with its evidence (validated by observedConfig).',
+    doc: 'Observed platform behaviour of the site (validated by observedConfig).',
     parse: (value, label) => {
       if (value != null && !isPlainObject(value))
-        throw new Error(`${label} must be an object such as { loginPath: /SignIn, evidence: <where it was observed> }`);
+        throw new Error(`${label} must be an object such as { loginPath: /SignIn }`);
       return value;
     },
     resolve: (value, { sourceRoot }) =>
       isPlainObject(value)
-        ? {
-            ...structuredClone(value),
-            ...(isPlainObject(value.pluginSources)
-              ? {
-                  pluginSources: Object.fromEntries(
-                    Object.entries(value.pluginSources).map(([name, source]) => [
-                      name,
-                      isPlainObject(source)
-                        ? {
-                            ...structuredClone(source),
-                            // In catalogue settings a relative root resolves against the catalogue's sourceRoot (the
-                            // portal checkout root, like `source`), not the catalogue folder; an absent root is
-                            // sourceRoot. A project file resolves a relative root against its own folder instead.
-                            root:
-                              typeof source.root === 'string' && source.root.trim()
-                                ? path.resolve(sourceRoot, source.root)
-                                : (source.root ?? sourceRoot),
-                          }
-                        : source,
-                    ]),
-                  ),
-                }
-              : {}),
-          }
+        ? keepReplacing(
+            {
+              ...structuredClone(value),
+              ...(isPlainObject(value.pluginSources)
+                ? {
+                    pluginSources: Object.fromEntries(
+                      Object.entries(value.pluginSources).map(([name, source]) => [
+                        name,
+                        isPlainObject(source)
+                          ? {
+                              ...structuredClone(source),
+                              // In catalogue settings a relative root resolves against the catalogue's sourceRoot (the
+                              // portal checkout root, like `source`), not the catalogue folder; an absent root is
+                              // sourceRoot. A project file resolves a relative root against its own folder instead.
+                              root:
+                                typeof source.root === 'string' && source.root.trim()
+                                  ? path.resolve(sourceRoot, source.root)
+                                  : (source.root ?? sourceRoot),
+                            }
+                          : source,
+                      ]),
+                    ),
+                  }
+                : {}),
+            },
+            value,
+          )
         : null,
     fallback: null,
   },
@@ -495,7 +626,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'platform',
     from: ['catalogue', 'portal', 'project'],
     identity: true,
-    doc: 'Platform settings with their evidence.',
+    doc: 'Platform settings of the organization.',
     parse: (value, label) => platformConfig(value, label),
   },
   pluginOutbound: {
@@ -525,10 +656,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
     scopes: ['catalogue', 'project'],
     option: 'pluginAssemblySources',
     identity: true,
-    doc: 'C# source folder or list of folders for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
-    parse: (value, label, base) => pluginSourceFolders(value, label, base),
+    doc: 'C# source folder, list of folders or { folders, exclude, compare } for stale build warnings. Use { sourceRoot: path } to follow a checkout.',
+    parse: (value, label, base) => pluginSourceSettings(value, label, base),
     resolve: (value, { configDir, sourceRoot }) =>
-      pluginSourceFolders(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
+      pluginSourceSettings(value, 'mirage.pluginAssemblySources', configDir, sourceRoot),
   },
   // Trusted project content, as dataPacks are: every top-level *.dll joins each uploaded-assembly CLR runtime as an
   // assembly the platform sandbox supplies (plugin-uploaded.mjs readSandboxAssemblies), read once per host start.
@@ -613,8 +744,9 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'providers',
     identity: true,
     pending: 'storage-provider.mjs, message-bus.mjs, outbox.mjs',
-    contract: 'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md',
-    doc: 'Storage routes, messaging providers and the outbox.',
+    contract:
+      'mirage/docs/storage-providers.md, mirage/docs/messaging-and-outbox.md, mirage/docs/azure-sdk-endpoints.md',
+    doc: 'Storage routes, messaging providers, the outbox and the Azure SDK endpoints.',
     parse: providersParse,
   },
   canvas: {
@@ -685,7 +817,7 @@ export function resolveCatalogueSettings(value, where) {
     else resolved = row.parse(value[key], `mirage.${key}`, where.configDir);
     if (resolved !== undefined) result[key] = resolved;
   }
-  return result;
+  return expandOperationGroups(result, 'mirage');
 }
 
 const lookup = (source, row, key) => source?.[row.resolved ?? key];
@@ -719,14 +851,46 @@ export function runtimeOptions({ project = null, portal = null, catalogue = null
   return applyStartupOptions(options, args, selectedProfile(args, catalogue));
 }
 
+/** `providers` with those of a startup profile over them. `label` names the profile's setting in a refusal. */
+const profileProviders = (providers, profile, label) =>
+  profile?.providers == null ? providers : providersParse(mergeProviders(providers, profile.providers), label);
+
+/** Refuses startup profiles whose `providers` are invalid together with those of the merged settings they stand in. */
+export function checkProfileProviders(settings, label) {
+  for (const name of Object.keys(settings?.profiles ?? {}))
+    profileProviders(
+      settings.providers,
+      inheritProfile(settings.profiles, name, `${label}.profiles`),
+      `${label}.profiles.${name}.providers`,
+    );
+}
+
+/** Runtime options with the `providers` of their startup profile applied. Options that have them already stay the same. */
+export function withProfileProviders(options) {
+  const { startupProfile, additionalPortals } = options;
+  if (Array.isArray(additionalPortals))
+    for (const [index, portal] of additionalPortals.entries())
+      profileProviders(
+        options.providers,
+        portal.startupProfile,
+        `additionalPortals[${index}].startupProfile.providers`,
+      );
+  if (startupProfile?.providers == null) return options;
+  return { ...options, providers: profileProviders(options.providers, startupProfile, 'startupProfile.providers') };
+}
+
+function applyProfile(options, profile) {
+  options.startupProfile = profile;
+  if (profile.providers != null)
+    options.providers = profileProviders(options.providers, profile, `mirage.profiles.${profile.name}.providers`);
+  if (profile.environmentVariables)
+    options.environmentVariables = { ...options.environmentVariables, ...profile.environmentVariables };
+  if (profile.deploymentProfile)
+    options.deploymentProfiles = { ...options.deploymentProfiles, default: profile.deploymentProfile };
+}
+
 function applyStartupOptions(options, args, profile) {
-  if (profile) {
-    options.startupProfile = profile;
-    if (profile.environmentVariables)
-      options.environmentVariables = { ...options.environmentVariables, ...profile.environmentVariables };
-    if (profile.deploymentProfile)
-      options.deploymentProfiles = { ...options.deploymentProfiles, default: profile.deploymentProfile };
-  }
+  if (profile) applyProfile(options, profile);
   const port = args['dataverse-port'];
   if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))
     throw new Error('--dataverse-port must be an integer from 0 to 65535.');
@@ -746,8 +910,7 @@ function applyStartupOptions(options, args, profile) {
 
 function selectedProfile(args, catalogue) {
   if (args.profile === undefined) return null;
-  if (!Object.hasOwn(catalogue?.profiles ?? {}, args.profile))
-    throw new Error('Unknown Mirage startup profile ' + JSON.stringify(args.profile) + '.');
+  if (!Object.hasOwn(catalogue?.profiles ?? {}, args.profile)) throw unknownProfile(args.profile, catalogue?.profiles);
   return catalogue.profiles[args.profile];
 }
 
@@ -820,22 +983,42 @@ export function runtimeIdentity(options = {}) {
   // Record false too. Earlier portal runtimes always held load and recorded no setting.
   if ((options.runtime?.kind ?? 'power-pages') === 'power-pages')
     identity.jqueryReadyBeforeLoad = options.localOverrides?.compat?.jqueryReadyBeforeLoad === true;
-  // Only the query behavior affects reuse. Keep the project's private evidence out of the session record.
-  if (options.observed?.dataverseExpandLimit === 'joined') identity.dataverseExpandLimit = 'joined';
+  // Only the query behavior affects reuse.
+  if (options.observed?.dataverseExpandLimit !== 'root') identity.dataverseExpandLimit = 'joined';
+  // An `evidence` text changes nothing, so it is no reason for a new process and stays out of the session record.
+  const applied = withoutConfigEvidence(options);
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS)) {
     if (!row.identity || !row.option) continue;
-    const value = stable(options[row.option] ?? null);
+    const value = stable(applied[row.option] ?? null);
     identity[key] =
       row.redact && value !== null
         ? `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`
         : value;
   }
   // A changed companion command or a different dataset must never reuse the previous profile's process.
-  if (options.startupProfile)
+  if (options.startupProfile) {
+    // The launch settings of a profile change how a runtime is started, not what it serves.
+    const { startupTimeout, preStart, nodeHeapMb, ...profile } = options.startupProfile; // NOSONAR: left out of the hash
     identity.startupProfile = createHash('sha256')
-      .update(JSON.stringify(stable(options.startupProfile)))
+      .update(JSON.stringify(stable(profile)))
       .digest('hex');
+  }
   return identity;
+}
+
+/**
+ * The launch settings of one site: the startup profile, else the project file, else the catalogue site. A command-line
+ * option replaces them where the command reads it.
+ */
+export function launchChoices(args = {}, { project = null, catalogue = null } = {}) {
+  const profiles = catalogue?.profiles ?? {};
+  const profile = Object.hasOwn(profiles, args.profile ?? '') ? profiles[args.profile] : null;
+  const choice = (key) => profile?.[key] ?? project?.[key] ?? catalogue?.[key] ?? null;
+  return {
+    startupTimeout: choice('startupTimeout'),
+    nodeHeapMb: choice('nodeHeapMb'),
+    preStart: choice('preStart') ?? [],
+  };
 }
 
 /** Where the startup preset comes from: the command line, the project file, the catalogue site, or none. */
@@ -863,6 +1046,25 @@ export function startupPresetChoice(args = {}, { project = null, catalogue = nul
         ? 'apply'
         : (project?.presetConfiguration ?? catalogue?.presetConfiguration ?? 'data-only'),
   };
+}
+
+/**
+ * A presetMode the configuration states and the selected startup profile replaces: with a profile the mode is bootstrap,
+ * so that switching profiles keeps the data. Only --preset-mode chooses another one.
+ */
+export function replacedPresetMode(args = {}, sources = {}) {
+  const stated = sources.project?.presetMode ?? sources.catalogue?.presetMode;
+  if (stated === undefined || stated === null || !selectedProfile(args, sources.catalogue)) return [];
+  const { preset, presetMode } = startupPresetChoice(args, sources);
+  if (args['preset-mode'] || !preset || stated === presetMode) return [];
+  return [
+    {
+      code: 'PRESET_MODE_REPLACED_BY_PROFILE',
+      severity: 'info',
+      setting: 'presetMode',
+      message: `presetMode: ${stated} has no effect with the startup profile ${args.profile}: a profile starts with ${presetMode} and keeps the data of an existing state. Pass --preset-mode ${stated} to start with it.`,
+    },
+  ];
 }
 
 /** The preset choice of a command that does not serve: the command line alone, no project or catalogue default. */

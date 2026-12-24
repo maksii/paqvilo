@@ -3,10 +3,18 @@
 // description (organization-host.mjs composeHostDescription) and asks it, so offline and live preflight share one
 // composition. The report names requirements by id and status only: secrets, connection ids and other configured values
 // are never printed.
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { simulationSettings } from './simulation-settings.mjs';
 import { globMatcher } from './capability-registry.mjs';
-import { requireRuntimeSources } from './required-argument.mjs';
+import { pluginBuildFindings, pluginReadinessRequirements } from './plugin-readiness.mjs';
+import { requireRuntimeSources, selectsConfiguration } from './required-argument.mjs';
+import { assertKnownOptions } from './known-options.mjs';
+import { assertPortalEntries, PREFLIGHT_OPTIONS } from './runtime-option-names.mjs';
+import { abortable, assertSignal, throwIfAborted } from './start-signal.mjs';
+import { configEvidenceFindings, configEvidenceFindingsOf } from './config-evidence.mjs';
+import { observedRedundancies } from './observed-settings.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
@@ -20,8 +28,9 @@ export function scenarioSettings(value, label = 'scenario') {
   if (value == null) return null;
   if (typeof value !== 'object' || Array.isArray(value))
     throw new Error(`${label} must be an object { id, requires: [...] }`);
+  const keys = ['id', 'requires', 'file', 'description'];
   for (const key of Object.keys(value))
-    if (!['id', 'requires', 'file', 'description'].includes(key)) throw new Error(`Unknown ${label} key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(keys)}`);
   if (typeof value.id !== 'string' || !value.id.trim()) throw new Error(`${label}.id must be non-empty text`);
   if (!Array.isArray(value.requires) || value.requires.some((item) => typeof item !== 'string' || !item.trim()))
     throw new Error(`${label}.requires must be an array of requirement ids or patterns`);
@@ -32,7 +41,8 @@ export function scenarioSettings(value, label = 'scenario') {
   };
 }
 
-function operationStatus(item) {
+/** The preflight status of one operation catalogue item. */
+export function operationStatus(item) {
   if (item.enabled === false || item.mode === 'disabled') return 'disabled';
   if (item.unsupported) return 'unsupported';
   if (item.mode === 'placeholder' || item.mode === 'mock') return 'placeholder';
@@ -60,14 +70,25 @@ function addGraphRequirements(graph, push) {
       message: row.dependent ? `Required by ${row.dependent}.` : (row.message ?? null),
       surface: row.surface,
       details: row.details,
+      root: row.root,
     });
 }
+
+const modeSource = (item) => {
+  const source = item.configurationSource;
+  if (!source) return 'runtime state';
+  return { profile: 'startup profile', site: 'operations setting', pack: 'data pack' }[source];
+};
 
 function placeholderMessage(item, status) {
   if (status !== 'placeholder') return null;
   const reason = item.reason ? ` ${item.reason}` : '';
   return `The ${item.kind} answers through its ${item.mode}; it does not run.${reason}`;
 }
+
+/** Why an operation does not run as exported, or null. */
+export const operationMessage = (item, status = operationStatus(item)) =>
+  item.unsupported ? String(item.unsupported) : placeholderMessage(item, status);
 
 function addOperationRequirements(operations, push) {
   for (const item of operations) {
@@ -87,16 +108,14 @@ function addOperationRequirements(operations, push) {
         mode: item.mode,
         // What set the mode when a project setting chose the default (uploadedAssemblies), or a /_sim/ choice over it.
         ...(item.defaultModeSource
-          ? { modeSource: item.configuration ? 'runtime state' : item.defaultModeSource }
+          ? { modeSource: item.configuration ? modeSource(item) : item.defaultModeSource }
           : {}),
       },
-      message: chooseLazily(
-        () => item.unsupported,
-        () => String(item.unsupported),
-        () => placeholderMessage(item, status),
-      ),
+      message: operationMessage(item, status),
       // Why an operation is a placeholder (for a classic workflow, the first XAML step outside the interpreted subset).
       ...(item.reason ? { reason: String(item.reason) } : {}),
+      // A cloud flow's required backend grants.
+      ...(item.details ? { details: item.details } : {}),
     });
   }
 }
@@ -118,6 +137,20 @@ function addProbeRequirements(localServices, providers, push) {
       resolution: provider.resolution ?? (provider.reachable ? { by: 'probe' } : null),
       message: provider.message ?? null,
       reason: provider.reason ?? null,
+    });
+}
+
+// A saved state that the loaded packs refuse stops the start, whatever the scope.
+function addStateRequirement(diagnostics, push) {
+  const refused = diagnostics.find((entry) => entry.code === 'STATE_RULE_UNLOADABLE');
+  if (refused)
+    push({
+      id: 'state:pack-rules',
+      kind: 'state',
+      source: refused.stateFile,
+      status: 'unsupported',
+      reason: refused.code,
+      message: refused.message,
     });
 }
 
@@ -205,8 +238,10 @@ function addScenarioItem(item, push) {
 /**
  * The preflight JSON (schemaVersion 1). Requirements come from the source graph (`graph.requirements()`), the operation
  * catalogue items, local-service probes and provider probes; scenario patterns that match none of those are checked
- * against the capability registry. A requirement blocks when it is not satisfied and either it is a required local
- * service, or it is in scope and a scenario or `strict` asks for blocking.
+ * against the capability registry. The registered plug-ins add what they need from this machine (plugin-readiness.mjs):
+ * the CLR toolchain and usable, current local builds. A requirement blocks when it is not satisfied and either it is a
+ * required local service or a Solution root that cannot be read (a host refuses to start with it), or it is in scope and
+ * a scenario or `strict` asks for blocking.
  */
 export function buildPreflightReport({
   runtime,
@@ -214,6 +249,8 @@ export function buildPreflightReport({
   registry,
   graph = null,
   operations = [],
+  plugins = null,
+  pluginAssemblyBuilds = null,
   packs = [],
   localServices = [],
   providers = [],
@@ -235,6 +272,7 @@ export function buildPreflightReport({
     message = null,
     surface = null,
     details = null,
+    root = null,
   }) =>
     rows.push({
       id,
@@ -246,10 +284,19 @@ export function buildPreflightReport({
       message,
       ...(surface ? { surface } : {}),
       ...(details ? { details } : {}),
+      ...(root ? { root } : {}),
     });
   addGraphRequirements(graph, push);
   addOperationRequirements(operations, push);
   addProbeRequirements(localServices, providers, push);
+  // A machine need shares the scope of the operations that have it.
+  const buildFindings = pluginBuildFindings(plugins, pluginAssemblyBuilds);
+  const dependents = new Map();
+  for (const { requiredBy, ...row } of pluginReadinessRequirements(operations, buildFindings)) {
+    push(row);
+    dependents.set(row.id, requiredBy);
+  }
+  addStateRequirement(diagnostics, push);
   // Scenario patterns that match no source requirement are answered by the source graph's components, then by the
   // capability registry, else reported missing.
   // An inventory record takes the level and reason its source-graph node carries: the graph raises what a host serves
@@ -274,9 +321,16 @@ export function buildPreflightReport({
     localServices.filter((service) => service.required === true).map((service) => `local-service:${service.id}`),
   );
   const requirements = rows.map((row) => {
-    const inScope = matchers ? matchers.some(({ match }) => match(row.id)) || scoped.has(row.surface) : true;
-    // An unreachable required local service blocks in every mode; a scenario or strict widens blocking to the rest.
-    const required = row.kind === 'local-service' && requiredServices.has(row.id);
+    const ids = [row.id, ...(dependents.get(row.id) ?? [])];
+    const inScope = matchers
+      ? matchers.some(({ match }) => ids.some((id) => match(id))) || scoped.has(row.surface)
+      : true;
+    // An unreachable required local service, a refused state file and a Solution `root` that supplied nothing block in
+    // every mode; a scenario or strict widens blocking to the rest.
+    const required =
+      row.kind === 'state' ||
+      (row.kind === 'local-service' && requiredServices.has(row.id)) ||
+      (row.kind === 'solution-source' && row.root !== undefined);
     return {
       ...row,
       inScope,
@@ -338,6 +392,7 @@ export function buildPreflightReport({
         message: `${module} requires ${requires}, which no registered capability provides.`,
       })),
       ...(graph?.diagnostics?.() ?? []),
+      ...buildFindings,
       ...operations.flatMap((item) =>
         (item.contract?.warnings ?? []).map((warning) => ({ ...warning, operationKey: item.key, flow: item.name })),
       ),
@@ -359,14 +414,117 @@ export function preflightExitCode(report) {
  * the createSimulator names (spread `runtimeOptions()` output): runtime, simulation, solutionRoots, solutionOrder, sourceDir,
  * dataModel, lcid, project, dataPacks, packs (module paths, loaded as createSimulator loads them), environmentVariables, deploymentProfiles, modelDriven, localServices,
  * providers, connections, secrets, canvas, dataverse, uploadedAssemblies, pluginAssemblyBuilds, pluginAssemblySources, pluginSandboxAssemblies, projectRoot, initial (its `mappings` join the boot mappings, as on the running host), preset (the startup
- * preset a fresh host applies); plus scenario, strict and env (where env:NAME references
- * resolve, default process.env); observed (validated as serve validates it; a refusal throws); loadedPacks takes already discovered packs instead. The one difference from GET /_sim/api/preflight: operation modes are the source defaults.
+ * preset a fresh host applies), stateFile with presetMode and startupProfile (the saved state is compared with the loaded packs, never written); plus scenario, strict and env (where env:NAME references
+ * resolve, default process.env); config and site, or projectFile, with an optional profile select a configuration as in
+ * createSimulator (configured-runtime.mjs); observed (validated as serve validates it; a refusal throws); loadedPacks takes already discovered packs instead. The one difference from GET /_sim/api/preflight: operation modes are the source defaults.
+ * An aborted `signal` rejects with an AbortError after the step that is running.
  */
 export async function preflight(options) {
-  return composePreflight(requireRuntimeSources('preflight(options)', options, { solutionRoots: true }));
+  const call = 'preflight(options)';
+  assertKnownOptions(call, options, PREFLIGHT_OPTIONS);
+  assertPortalEntries(call, options);
+  const signal = options?.signal;
+  assertSignal(call, signal);
+  return abortable(signal, () => runPreflight(call, options));
 }
 
-async function composePreflight({
+async function runPreflight(call, options) {
+  // `env` is the environment that references resolve in, not the catalogue environment of the same name.
+  const { env, ...selected } = options ?? {};
+  if (!selectsConfiguration(selected))
+    return composePreflight(requireRuntimeSources(call, options, { solutionRoots: true }));
+  const { expandConfiguredOptions } = await import('./configured-runtime.mjs');
+  // A missing Solution folder is a finding of the report, as for the command.
+  const configured = await expandConfiguredOptions(call, selected, { allowMissingSolutions: true });
+  return composePreflight({ lcid: configured.project?.lcid, ...configured, env });
+}
+
+/** The finding of a standalone runtime without Solution sources: it starts, with the standard tables only. */
+export const NO_SOLUTIONS = Object.freeze({
+  code: 'SOLUTION_SOURCES_NOT_CONFIGURED',
+  severity: 'warning',
+  message:
+    'No Solution sources are configured, so the runtime starts with the standard tables only. List Solution folders under solutions: in the project file (solutionRoots: for a catalogue site) or pass --solution-root DIR.',
+});
+
+/**
+ * Preflight of a standalone runtime. It starts without Solution sources, so their absence is a finding here;
+ * `preflight()` refuses options that select no source, because the caller may have left them out by mistake.
+ */
+export async function standalonePreflight(options) {
+  return composePreflight(options);
+}
+
+// How the saved state differs from the loaded packs (pack-state.mjs), with the presets and datasets a start would use.
+async function savedFindings({ stateFile, preset, presetMode, startupProfile, packs, portal, sources, presets }) {
+  const [{ savedStateFindings }, { profileDatasets }] = await Promise.all([
+    import('./pack-state.mjs'),
+    import('./startup-profiles.mjs'),
+  ]);
+  const metadata = sources.solutionData;
+  return savedStateFindings({
+    stateFile,
+    preset,
+    presetMode,
+    library: presets(),
+    mergesPresets: !portal,
+    datasets: profileDatasets(startupProfile?.datasets),
+    sources: { packs, portal, metadata },
+  });
+}
+
+/** The applications without a usable secret, after the credentials that the saved state keeps. */
+async function secretFindings(description, stateFile) {
+  if (!description.unsetSecrets().length || !stateFile || !existsSync(stateFile)) return description.unsetSecrets();
+  const { readStateFile } = await import('./state-storage.mjs');
+  return description.unsetSecrets((await readStateFile(stateFile, { sections: ['dataverse'] })).dataverse);
+}
+
+/** The preset a start applies to a fresh state: null for one that only the saved state has. An unknown preset is refused. */
+async function freshPreset(preset, { stateFile, library }) {
+  if (Object.hasOwn(library, preset)) return preset;
+  const state = await savedPresets(stateFile);
+  if (Object.hasOwn(state.presets ?? {}, preset)) return null;
+  const { presetChoices } = await import('./presets.mjs');
+  throw new Error(`Unknown preset '${preset}'. ${presetChoices(preset, { state, library })}`);
+}
+
+async function savedPresets(stateFile) {
+  if (!stateFile || !existsSync(stateFile)) return {};
+  const { StateStorage } = await import('./state-storage.mjs');
+  return new StateStorage(stateFile).load({ sections: ['presets'] });
+}
+
+/**
+ * Refuses the settings that preflight and a start with the same options refuse. Answers what it loaded for that: the
+ * `portal`, the Solution `sources`, the data `packs` and `presets()`, their preset library.
+ */
+export async function checkConfiguration(options) {
+  const { description, ...loaded } = await describeConfiguration(options);
+  await description.close();
+  return loaded;
+}
+
+/**
+ * The deployment profile pinned in the state a start restores: that profile applies instead of the default. A site of a
+ * shared organization keeps its own pin.
+ */
+async function savedProfilePin({ stateFile, simulation, initial, sourceDir }) {
+  let { simulator } = initial ?? {};
+  if (stateFile && simulationSettings(simulation)?.level !== 'dry-run' && existsSync(stateFile)) {
+    const { readStateFile } = await import('./state-storage.mjs');
+    ({ simulator } = await readStateFile(stateFile, { sections: ['simulator'] }));
+  }
+  const [{ portalDeploymentPin }, { portalSourceDir }] = await Promise.all([
+    import('./shared-organization.mjs'),
+    import('./source-dialect.mjs'),
+  ]);
+  const member = simulator?.deploymentProfilePins && sourceDir ? portalSourceDir(sourceDir) : null;
+  return portalDeploymentPin(member).read(simulator);
+}
+
+/** Loads the sources and composes the listener-free host of a configuration; the caller closes the description. */
+async function describeConfiguration({
   runtime,
   simulation,
   solutionRoots = [],
@@ -381,6 +539,7 @@ async function composePreflight({
   loadedPacks,
   environmentVariables = {},
   deploymentProfiles,
+  deploymentProfile: legacyProfile = null,
   modelDriven,
   localServices,
   providers,
@@ -390,33 +549,32 @@ async function composePreflight({
   dataverse,
   connectorScripts,
   uploadedAssemblies,
+  operations,
   pluginAssemblyBuilds = null,
   pluginAssemblySources = null,
   selectedPluginRoot = null,
-  pluginSandboxAssemblies = null,
   projectRoot = process.cwd(),
-  scenario = null,
-  strict = false,
   env = process.env,
   initial = null,
   preset = null,
   observed = null,
+  stateFile = null,
+  startupProfile = null,
+  signal,
 }) {
   // The observed settings are validated as the running host validates them (server.mjs), before any source read:
   // a combination serve refuses is a configuration error here too.
-  (await import('./project-config.mjs')).observedConfig(observed);
+  const observedSettings = (await import('./project-config.mjs')).observedConfig(observed);
   const [
     { loadOrganizationSources },
     catalogue,
-    { discoverPacks },
+    { discoverPacks, presetLibrary },
     { composeHostDescription, activeDeploymentProfile },
-    { readSandboxAssemblies },
   ] = await Promise.all([
     import('./solution-runtime-source.mjs'),
     import('./operation-catalogue.mjs'),
     import('./preset-registry.mjs'),
     import('./organization-host.mjs'),
-    import('./plugin-uploaded.mjs'),
   ]);
   const sources = await loadOrganizationSources({
     analysisLimits,
@@ -429,15 +587,35 @@ async function composePreflight({
     pluginAssemblySources,
     selectedPluginRoot,
   });
+  throwIfAborted(signal);
+  // The active profile's pages files are part of the import, as on the running host.
+  const activeProfile = await activeDeploymentProfile({
+    deploymentProfiles,
+    projectRoot,
+    sourceDir,
+    pin: Object.keys(deploymentProfiles?.profiles ?? {}).length
+      ? await savedProfilePin({ stateFile, simulation, initial, sourceDir })
+      : null,
+    pinStateFile: stateFile ? path.resolve(stateFile) : null,
+  });
+  if (activeProfile && legacyProfile) throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
+  const pagesFiles = activeProfile?.pagesFile;
   let portal = null;
   if (sourceDir) {
     const [{ importPortal }, { assertPortalSource }] = await Promise.all([
       import('./importer.mjs'),
       import('./source-dialect.mjs'),
     ]);
-    portal = assertPortalSource(await importPortal(sourceDir, { dataModel, lcid }));
+    portal = assertPortalSource(
+      await importPortal(sourceDir, {
+        dataModel,
+        lcid,
+        deploymentProfile: pagesFiles ? activeProfile.profile : legacyProfile,
+        ...(pagesFiles ? { deploymentProfileFile: pagesFiles } : {}),
+      }),
+    );
   }
-  const deploymentProfile = await activeDeploymentProfile({ deploymentProfiles, projectRoot, sourceDir });
+  throwIfAborted(signal);
   // packs: module paths, as createSimulator reads them (one loader); loadedPacks: already discovered packs (internal callers).
   const packs = loadedPacks ?? (await discoverPacks({ project, portal, explicit: dataPacks, packs: packModules }));
   const operationPortal = portal
@@ -446,17 +624,20 @@ async function composePreflight({
         await catalogue.importSolutionOperationSources(sources.scan.layers, portal.website),
       )
     : null;
+  // Listed once for the whole report, and only when something names a preset: a pack may do its work in presets().
+  let library;
+  const presets = () => (library ??= presetLibrary({ portal, metadata: sources.solutionData, packs }));
   const description = await composeHostDescription({
     sources,
     portal,
     operationPortal,
     packs,
-    deploymentProfile,
+    deploymentProfile: activeProfile,
     runtime,
     simulation: simulationSettings(simulation),
     projectRoot,
     env,
-    preset,
+    ...(preset ? { preset: await freshPreset(preset, { stateFile, library: presets() }), presets: presets() } : {}),
     config: {
       connections,
       secrets,
@@ -469,14 +650,70 @@ async function composePreflight({
       connectorScripts,
       modelDriven,
       uploadedAssemblies,
+      pluginAssemblyBuilds,
+      operations,
+      profileOperations: startupProfile?.operations,
     },
   });
+  return { description, sources, packs, portal, observedSettings, presets };
+}
+
+async function composePreflight(given) {
+  const { withProfileProviders } = await import('./config-keys.mjs');
+  const options = withProfileProviders(given);
+  const {
+    solutionRoots = [],
+    sourceDir = null,
+    projectRoot = process.cwd(),
+    scenario = null,
+    strict = false,
+    env = process.env,
+    preset = null,
+    presetMode,
+    startupProfile = null,
+    stateFile = null,
+    pluginSandboxAssemblies = null,
+    simulation,
+    configurationFindings = [],
+    signal,
+  } = options;
+  const { readSandboxAssemblies } = await import('./plugin-uploaded.mjs');
+  const { description, sources, packs, portal, observedSettings, presets } = await describeConfiguration(options);
   try {
+    throwIfAborted(signal);
     // The pluginSandboxAssemblies folder is read as the running host reads it at start (organization-host.mjs).
     const sandbox = pluginSandboxAssemblies
       ? readSandboxAssemblies(path.resolve(projectRoot, pluginSandboxAssemblies))
       : null;
-    return await description.preflight({ scenario, strict, env, diagnostics: sandbox?.diagnostics ?? [] });
+    const savedState = simulationSettings(simulation)?.level === 'dry-run' ? null : stateFile;
+    const saved =
+      savedState || preset
+        ? await savedFindings({
+            stateFile: savedState,
+            preset,
+            presetMode,
+            startupProfile,
+            packs,
+            portal,
+            sources,
+            presets,
+          })
+        : [];
+    return await description.preflight({
+      scenario,
+      strict,
+      env,
+      diagnostics: [
+        ...(sandbox?.diagnostics ?? []),
+        ...(sourceDir || solutionRoots.length ? [] : [NO_SOLUTIONS]),
+        ...saved,
+        ...(await secretFindings(description, savedState)),
+        ...configEvidenceFindings(options),
+        ...configEvidenceFindingsOf(options.project),
+        ...observedRedundancies(observedSettings),
+        ...configurationFindings,
+      ],
+    });
   } finally {
     await description.close();
   }

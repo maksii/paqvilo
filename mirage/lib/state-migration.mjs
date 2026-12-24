@@ -1,8 +1,10 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { compactBuiltinPresets } from './data.mjs';
+import { restoreConfiguredRules } from './permission-source.mjs';
 
 /** Keep separately captured assets; the current baseline wins only the same origin/path. */
 export function mergeAssetManifests(current, baseline) {
@@ -154,7 +156,8 @@ function mergePlugins(current, result, latest, legacy, report) {
 }
 
 function mergePermissions(current, result, latest, legacy, report) {
-  if (current.simulator?.permissionSource === 'exported') return;
+  if (current.simulator?.permissionSource === 'exported' && !current.configuredPermissions) return;
+  restoreConfiguredRules(result);
   result.permissions = mergeRules(
     result.permissions ?? [],
     latest.permissions ?? [],
@@ -237,8 +240,16 @@ export function migrateScenarioState(
     shellProfile,
     managedControls,
     presetLibrary,
+    ...unknown
   } = {},
 ) {
+  assertKnownOptions('migrateScenarioState(current, options)', unknown, [
+    'latest',
+    'legacy',
+    'shellProfile',
+    'managedControls',
+    'presetLibrary',
+  ]);
   const result = cloneStateData({
       ...current,
       presets: compactBuiltinPresets(current.presets ?? {}, presetLibrary),

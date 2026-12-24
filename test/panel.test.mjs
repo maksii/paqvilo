@@ -759,6 +759,12 @@ test('Mirage tweaks read personas lazily and write through the CSRF-protected ad
   assert.deepEqual(tweaks.personas, [
     { contactId: 'alex', name: 'Alex Local', roles: ['Member'], active: true, group: '__other' },
   ]);
+  await call('tweaks', { allPersonaGroups: true });
+  assert.deepEqual(
+    calls.filter(([, url]) => url.includes('/personas')).map(([, url]) => new URL(url).search),
+    ['', '?personaGroups=all'],
+    'the list of the startup profile, then the one of every group',
+  );
   assert.equal(tweaks.personas[0].accountId, undefined, 'unstructured legacy internals stay out of the picker payload');
   assert.deepEqual(
     tweaks.presets.map((preset) => preset.id),
@@ -979,6 +985,14 @@ test('preset history distinguishes missing metadata and a missing receipt from a
   assert.doesNotMatch(JSON.stringify(await call('tweaks')), /secret-field/);
   status.presets = {};
   assert.equal((await call('tweaks')).ok, false);
+});
+
+// @test-kind contract: a Mirage reset applies the startup preset again, and the picker names that
+test('the preset picker shows a preset that a reset applied', async () => {
+  const { b, call } = await setup({}, { origin: presetOrigin, mirage: true });
+  fakeMirage(b, { status: { ...presetStatus(), lastAppliedPreset: { id: 'orders', via: 'reset' } } });
+  const { presetContext } = await call('tweaks');
+  assert.deepEqual([presetContext.lastAppliedPreset.id, presetContext.lastAppliedPreset.via], ['orders', 'reset']);
 });
 
 // @test-kind contract: Mirage administration pages are neither decorated nor inspected
@@ -1233,6 +1247,19 @@ test('detailed inspection publishes progress while matching the DOM and clears i
     assert.equal(panel.stateFor(tab.page).inspection.phase, null);
   }
   tab.page.evaluate = evaluate;
+});
+
+// @test-kind contract: a page error keeps a bounded text and the place of its first call
+test('a page error with a very long message is bounded and keeps the place it was thrown', async () => {
+  const { tab, panel } = await setup();
+  const problems = () => panel.stateFor(tab.page).problems;
+  const thrown = (message, calls) => Object.assign(new Error(message), { stack: `Error: ${message}${calls}` });
+  const answer = `answer of https://other.example/service:1:2 ${'x'.repeat(100_000)}`;
+  tab.page.emit('pageerror', thrown(answer, '\n    at load (https://portal.example.com/pages/home.js:12:34)'));
+  assert.deepEqual([problems()[0].text.length, problems()[0].where], [2000, '/pages/home.js:12']);
+  // Without a call, the address the message names is still the place.
+  tab.page.emit('pageerror', thrown('Failed in https://portal.example.com/pages/late.js:7:1', ''));
+  assert.equal(problems()[1].where, '/pages/late.js:7');
 });
 
 // @test-kind security+contract: panels ignore foreign console errors and avoid scheduling foreign tab redraws

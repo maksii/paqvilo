@@ -13,6 +13,7 @@ import {
 import { offsetAt, wallToUtc } from './portal-query-time-zone.mjs';
 import { FISCAL_OPERATORS, fiscalCalendar, fiscalOperatorPredicate, fiscalPeriodOf } from './fiscal-calendar.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 
 export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
 
@@ -20,10 +21,11 @@ export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
  * The logical name of the table an entity set name routes to. Tables may share a set name (the metadata Web API accepts a
  * create that reuses one); the table registered last takes it, for every kind of request (live cov7-operations
  * 1797658618437 r7-table-entity-set-name.reuse.*: read by id, list, change tracking, create and delete all address the newer
- * table). undefined when no mapping has it.
+ * table). undefined when no mapping has it. The search hands no mapping out (state-tracking.mjs): a write transaction
+ * would otherwise copy and compare every table's mapping.
  */
 export function entitySetOwner(mappings, set) {
-  return Object.keys(mappings ?? {}).findLast((name) => mappings[name]?.entitySet === set);
+  return untrackedEntries(mappings ?? {}).findLast(([, mapping]) => mapping?.entitySet === set)?.[0];
 }
 
 /** The mapping of the table an entity set name routes to (entitySetOwner), or undefined. */
@@ -83,9 +85,11 @@ export function conditionGuid(value) {
 }
 
 const DIACRITICS = /[̀-ͯ]/g;
-/** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation. */
+/** English Dataverse databases use a case- and accent-insensitive (_CI_AI) collation; CASE_SENSITIVE folds nothing. */
+export const CASE_SENSITIVE = 'CS_AS';
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
+  if (collation === CASE_SENSITIVE) return text;
   if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
   // The collation expands the sharp s, so 'straße' equals 'strasse' (live cov2-cross collation-sharp-s).
   return text.toLowerCase().replaceAll('ß', 'ss');
@@ -175,6 +179,16 @@ export function fieldKind(definition) {
   const kind = TYPE_KINDS[raw] ?? null;
   if (kind === 'number' && Array.isArray(definition.options)) return 'choice';
   return kind;
+}
+/**
+ * Whether the Web API reads a column as the lookup property `_name_value`: a lookup, or a column without a type that a
+ * single-valued relationship reads. A uniqueidentifier column keeps its own name whatever relationship reads it (Learn,
+ * Web API appointment EntityType: seriesid and stageid are Edm.Guid properties, not lookup properties).
+ */
+export function isLookupProperty(mapping, name, definition) {
+  const kind = fieldKind(definition);
+  if (kind === 'lookup' || kind === 'guid') return kind === 'lookup';
+  return Object.values(mapping.relationships ?? {}).some((rel) => rel.many === false && rel.from === name);
 }
 /** The type of a managed property column, and the types of its members. */
 export const MANAGED_TYPE = 'Microsoft.Dynamics.CRM.BooleanManagedProperty';

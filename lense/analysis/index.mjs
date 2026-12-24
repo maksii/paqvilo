@@ -1,7 +1,8 @@
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { createHash } from 'node:crypto';
 import { collectAnalysisInputs, ANALYSIS_LIMITS } from './inventory.mjs';
 import { LIMIT_REASONS } from './limits.mjs';
-import { recordRules, analyzeRecords } from './record-rules.mjs';
+import { recordRules, analyzeRecords, analyzeWebApiFieldCase } from './record-rules.mjs';
 import { contentRules, analyzeContent } from './content-rules.mjs';
 import { outputCacheRules, analyzeOutputCache } from './output-cache-rules.mjs';
 import { analysisSources } from './sources.mjs';
@@ -9,7 +10,9 @@ import { dataverseRules, analyzeDataverse } from './dataverse-rules.mjs';
 import { appRules, analyzeApps } from './app-rules.mjs';
 import { flowRules, analyzeFlows } from './flow-rules.mjs';
 import { capabilityCoverage } from './capabilities.mjs';
+import { isServerLogic } from './web-file-kind.mjs';
 import { nativeRules, analyzeNative } from './native-rules.mjs';
+import { sortFindings } from '../findings.mjs';
 
 const sourceRule = {
   id: 'PAQ-SOURCE-001',
@@ -79,6 +82,32 @@ export function validateAnalysisPolicy(failOn) {
   return failOn;
 }
 
+/**
+ * The Liquid sources and scripts that a portal serves: those of a portal root or of an export with its website record,
+ * and the fields of portal records. Server logic code runs on the server.
+ */
+function portalContent({ units, records, inputs, roots }) {
+  const portals = new Set([
+    ...roots.filter((root) => root.kind === 'portal').map((root) => root.id),
+    ...records.filter((record) => record.kind === 'website').map((record) => record.rootId),
+  ]);
+  const rootOf = new Map(inputs.map((input) => [input.file, input.rootId]));
+  const folder = (file) => file.slice(0, file.lastIndexOf('/') + 1);
+  const serverCode = new Set();
+  for (const { file, text } of inputs) {
+    if (/\.serverlogic\.ya?ml$/i.test(file)) serverCode.add(folder(file));
+    else if (/(?:^|\/)powerpagecomponent\.xml$/i.test(file) && isServerLogic(text))
+      serverCode.add(`${folder(file)}filecontent/`);
+  }
+  return new Set(
+    units.filter(
+      (unit) =>
+        (unit.field || portals.has(rootOf.get(unit.file))) &&
+        !(unit.kind === 'js' && serverCode.has(folder(unit.file))),
+    ),
+  );
+}
+
 const lineIndexes = new WeakMap();
 function contentPosition(source, offset) {
   if (typeof offset !== 'number') return { line: 1, column: 1 };
@@ -123,8 +152,14 @@ function findingLocation(source, field, offset) {
  */
 export function analyzeProject(
   sourceDir,
-  { failOn = 'error', limits = ANALYSIS_LIMITS, limitSources = {}, sourceRoots } = {},
+  { failOn = 'error', limits = ANALYSIS_LIMITS, limitSources = {}, sourceRoots, ...unknown } = {},
 ) {
+  assertKnownOptions('analyzeProject(sourceDir, options)', unknown, [
+    'failOn',
+    'limits',
+    'limitSources',
+    'sourceRoots',
+  ]);
   if (sourceDir === undefined && sourceRoots === undefined)
     throw new TypeError('analyzeProject(sourceDir) requires a source directory (or options.sourceRoots).');
   validateAnalysisPolicy(failOn);
@@ -133,7 +168,8 @@ export function analyzeProject(
   const findings = [],
     seen = new Set();
   let truncated = false;
-  const emit = (ruleId, source, field, offset) => {
+  // `detail` adds what a rule's fixed message cannot say about this finding, such as the names it is about.
+  const emit = (ruleId, source, field, offset, detail) => {
     if (truncated) return;
     const rule = byId.get(ruleId);
     if (!rule) throw new Error(`Unknown analysis rule: ${ruleId}`);
@@ -153,7 +189,7 @@ export function analyzeProject(
       confidence: rule.confidence,
       domain: rule.domain,
       ...location,
-      message: rule.message,
+      message: detail ? `${rule.message} ${detail}` : rule.message,
       remediation: rule.remediation,
       references: rule.references,
     });
@@ -161,8 +197,9 @@ export function analyzeProject(
   for (const source of input.syntax) emit(sourceRule.id, source);
   for (const source of input.incomplete) emit(payloadRule.id, source);
   analyzeRecords(input.records, emit);
+  analyzeWebApiFieldCase(input.records, input.units, input.inputs, emit);
   analyzeOutputCache(input.records, input.units, input.inputs, emit);
-  input.skipped.push(...analyzeContent(input.units, emit));
+  input.skipped.push(...analyzeContent(input.units, emit, portalContent(input)));
   const adapters = [
     analyzeDataverse(input.inputs, emit),
     analyzeApps(input.inputs, emit),
@@ -179,13 +216,7 @@ export function analyzeProject(
       .reduce((sum, domain) => sum + (domain.recognized ?? 0), 0);
   if (!recognized && input.stats.files && input.complete)
     input.skipped.push({ file: '.', reason: 'no-recognized-platform-sources' });
-  findings.sort(
-    (a, b) =>
-      a.file.localeCompare(b.file, 'en') ||
-      a.line - b.line ||
-      a.column - b.column ||
-      a.ruleId.localeCompare(b.ruleId, 'en'),
-  );
+  const sorted = sortFindings(findings.toSorted((a, b) => a.ruleId.localeCompare(b.ruleId, 'en')));
   const counts = { error: 0, warning: 0, hint: 0 };
   for (const finding of findings) counts[finding.severity]++;
   const complete =
@@ -211,7 +242,7 @@ export function analyzeProject(
     scope:
       'Declared local Power Platform source roots and bounded in-memory Solution/Canvas packages; no project code, native tools or live services executed.',
     counts,
-    findings,
+    findings: sorted,
     capabilities: capabilityCoverage(domains),
     coverage: {
       ...input.stats,

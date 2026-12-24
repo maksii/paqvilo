@@ -11,7 +11,7 @@ import { idOf, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.m
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { privilegeName, uuidV5 } from './dataverse-security.mjs';
 import { valueRowOf } from './dataverse-org-messages.mjs';
-import { messageCollection } from './dataverse-message-context.mjs';
+import { idKey as key, messageCollection } from './dataverse-message-context.mjs';
 import { toFetchXml } from './dataverse-soap-query.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 import { assertNativeFetchXml, nativeFetchSchema, nativeNodeXml, SYSTEM_DATES } from './fetchxml-native.mjs';
@@ -460,7 +460,7 @@ export function parsedFetch(xml, api, { convert = false } = {}) {
   if (!xml.trim().startsWith('<')) throw invalidXml();
   const fetch = parseFetchDocument(xml, convert);
   if (convert && api?.store) assertConvertedFetch(fetch, api);
-  if (!convert) planFetch(fetch, { profile: 'webapi' });
+  if (!convert) planFetch(fetch, { profile: 'webapi', limits: api?.store?.querySettings().fetchLimits });
   else if (!fetch.children.find((c) => c.name === 'entity')?.attrs.name)
     throw invalid('Entity Name was not specified in FetchXml String.', '0x80041102');
   return fetch;
@@ -509,7 +509,7 @@ const contains = (value, text) =>
   String(value ?? '')
     .toLowerCase()
     .includes(String(text).toLowerCase());
-const sameId = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
+const sameId = (a, b) => a != null && b != null && key(a) === key(b);
 
 // Rows the caller may read: the table read privilege, then the Dataverse row read filter (depth and shares), with the
 // secured columns masked as a records read masks them. No privilege is documented for the searches.
@@ -518,7 +518,8 @@ function readRows(api, ctx, logical) {
   api.principals.authorize({ user: ctx.user, entity: logical, operation: 'read', mapping });
   const readable = api.principals.readFilter({ user: ctx.user, entity: logical, mapping });
   const rows = api.store.rows(logical, ctx.identity).filter((row) => !readable || readable(row));
-  return api.fieldSecurity?.maskAll ? api.fieldSecurity.maskAll(ctx.user, logical, rows) : rows;
+  const view = { unmask: false, single: false };
+  return api.fieldSecurity?.maskAll ? api.fieldSecurity.maskAll(ctx.user, logical, rows, { view }) : rows;
 }
 
 // A subject given as a GUID or as an object (or JSON text) with subjectid.
@@ -608,13 +609,16 @@ function fetchXmlToQueryExpression(api, ctx) {
   };
 }
 
+/** A FetchExpression's FetchXML as the QueryExpression JSON of a request. */
+export const fetchQueryJson = (api, xml) => queryJson(parsedFetch(xml, api, { convert: true }), columnKindOf(api));
+
 // The platform's own rendering of the query (dataverse-query-expression.mjs); a FetchExpression's text converts first.
 function queryExpressionToFetchXml(api, ctx) {
   const schema = nativeFetchSchema(api.store, (logical) => api.metadataFields?.(logical));
   const FetchXml = queryExpressionFetchXml(ctx.body?.Query, {
     schema,
     allColumns: (logical) => readableColumns(api, logical),
-    fetchQuery: (xml) => queryJson(parsedFetch(xml, api, { convert: true }), columnKindOf(api)),
+    fetchQuery: (xml) => fetchQueryJson(api, xml),
   });
   return {
     status: 200,
@@ -819,7 +823,6 @@ const CSDL = {
 // managed identity subjects and business process flows. The native signatures are in the registrations.
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
-const key = (value) => String(value ?? '').toLowerCase();
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 const DATAVERSE_NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // as dataverse-api.mjs
 const notFound = (logical, id) =>
@@ -1562,6 +1565,31 @@ function activePath(api, c) {
   return { status: 200, body: { '@odata.context': contextFor(c, 'processstages'), value } };
 }
 
+// SetProcess: starts the NewProcess for the Target at its first stage, or leaves its instance as it is; instances of other flows
+// stay (recorded 2026-12-23, two runs). The caller's rights were not recorded: it needs write on the record and create on the
+// instance table. Without a new process nothing changes; a flow that Mirage cannot start is refused.
+async function setProcess(api, c) {
+  const { Target, NewProcess, NewProcessInstance } = argsOf(c);
+  if (NewProcess == null && NewProcessInstance == null) return null;
+  const flow = NewProcess && bpfDefinitions(api.store, (row) => sameId(row.workflowid, idOf(NewProcess)))[0];
+  const instances = flow && instanceMapping(api.store, flow.uniquename);
+  const { logical, id } = refOf(api, Target);
+  if (instances && key(flow.primaryentity) === logical) {
+    authorizeRow(
+      api,
+      c,
+      logical,
+      'update',
+      mustRow(api.store, logical, api.store.resolveMapping(logical).idColumn, id),
+    );
+    need(api, c, instances.logicalName, 'Create');
+    if (await api.businessProcessFlows?.start(flow.workflowid, id)) return null;
+  }
+  throw new DataError('SetProcess is for internal use only and is not simulated.', 501, 'NotImplemented', {
+    innerCode: '0x80040216',
+  });
+}
+
 function install(api) {
   const op = (name, kind, binding, handle, csdl, entity, options = {}) =>
     api.registry.register({
@@ -1571,7 +1599,7 @@ function install(api) {
       ...(entity ? { entity } : {}),
       ...options,
       csdl,
-      handle: (ctx) => handle(api, ctx),
+      handle: handle.bind(null, api),
     });
   op('FetchXmlToQueryExpression', 'function', 'unbound', fetchXmlToQueryExpression, CSDL.FetchXmlToQueryExpression);
   op('QueryExpressionToFetchXml', 'action', 'unbound', queryExpressionToFetchXml, CSDL.QueryExpressionToFetchXml);
@@ -1615,7 +1643,7 @@ function install(api) {
   // Each is unbound and declared from its native signature (the registry builds the CSDL from it). Edm.Untyped stands in
   // for the QueryBase and the RollupType enum, which are not declared here.
   const declare = (name, kind, handle, signature) =>
-    api.registry.register({ name, kind, binding: 'unbound', signature, handle: (ctx) => handle(api, ctx) });
+    api.registry.register({ name, kind, binding: 'unbound', signature, handle: handle.bind(null, api) });
   declare('IncrementKnowledgeArticleViewCount', 'function', incrementViews, {
     params: [
       ['Source', 'mscrm.crmbaseentity'],
@@ -1673,7 +1701,7 @@ function install(api) {
           binding: 'collection',
           entity,
           signature,
-          handle: (c) => onExternalEvent(name)(api, c),
+          handle: onExternalEvent(name).bind(null, api),
         });
         virtualBindings.add(key);
       }
@@ -1760,16 +1788,9 @@ function install(api) {
     params: [['ProcessInstanceId', 'Edm.Guid']],
     returns: 'Collection(mscrm.processstage)',
   });
-  // SetProcess is internal-only (the public SetProcess message is retired): in $metadata, answers 501 by default.
   registerAddon(api, {
     name: 'SetProcess',
-    handle: (c) => {
-      const { NewProcess, NewProcessInstance } = argsOf(c);
-      if (NewProcess == null && NewProcessInstance == null) return null;
-      throw new DataError('SetProcess is for internal use only and is not simulated.', 501, 'NotImplemented', {
-        innerCode: '0x80040216',
-      });
-    },
+    handle: (c) => setProcess(api, c),
     kind: 'action',
     binding: 'unbound',
     signature: {

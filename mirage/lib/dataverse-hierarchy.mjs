@@ -13,9 +13,11 @@
 // lookup loops back to a visited record.
 // Not known: the native depth limit of a hierarchy walk and its error (the 100 default is a local bound), and the native
 // answer for a cyclic hierarchy (the local walk stops at the repeated record and reports HIERARCHY_CYCLE).
-// ponytail: each resolution rescans the table's rows and the relationship records; cache the parent index by store revision when a
-// hot query path needs it.
+// ponytail: each resolution rescans the table's rows and the relationship records, unless the caller passes `trees`: a Map that a
+// query asking for many rows of one table owns, which keeps both for its next row.
+import { DataError } from './data-error.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
+import { standardNavigation } from './dataverse-standard.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
@@ -103,6 +105,16 @@ function hierarchyChildren(parents) {
   return children;
 }
 
+// The parents and children of a table's rows, from `trees` when the query that owns it has read the table already.
+function treeOf(store, logical, idColumn, lookup, trees) {
+  const name = `${logical}.${lookup}`;
+  if (trees?.has(name)) return trees.get(name);
+  const parents = hierarchyParents(store, logical, idColumn, lookup);
+  const tree = { parents, children: hierarchyChildren(parents) };
+  trees?.set(name, tree);
+  return tree;
+}
+
 /** Validates the pack export 'hierarchies': { '<table>': '<lookup column>' }. Returns lowercase names; throws TypeError on a bad entry. */
 export function validateHierarchies(map) {
   if (map === undefined) return {};
@@ -131,19 +143,18 @@ export function resolveHierarchy(
   column,
   rootId,
   direction,
-  { maxDepth = DEFAULT_MAX_DEPTH, diagnostic = null } = {},
+  { maxDepth = DEFAULT_MAX_DEPTH, diagnostic = null, trees = null } = {},
 ) {
   if (!DIRECTIONS.includes(direction)) throw new TypeError(`Unknown hierarchy direction '${direction}'.`);
   if (!Number.isInteger(maxDepth) || maxDepth < 0) throw new TypeError('maxDepth must be a non-negative integer.');
   const logical = String(table).toLowerCase();
   const lookup = String(column).toLowerCase();
   const idColumn = store.state.mappings?.[logical]?.idColumn;
-  const parents = hierarchyParents(store, logical, idColumn, lookup);
+  const { parents, children } = treeOf(store, logical, idColumn, lookup, trees);
   const root = guidKey(rootId);
   if (!root || !parents.has(root)) return new Set();
 
   const down = direction.endsWith('under');
-  const children = down ? hierarchyChildren(parents) : new Map();
   const neighbours = (id) =>
     down ? (children.get(id) ?? []) : [parents.get(id)].filter((parent) => parent && parents.has(parent));
 
@@ -182,18 +193,93 @@ function hierarchyOf(api, state, table) {
   return flagged ? { column: String(flagged.ReferencingAttribute).toLowerCase() } : null;
 }
 
-function resolveFor(api, state, table, rootId, direction) {
+function resolveFor(api, state, table, rootId, direction, trees = null) {
   const logical = String(table ?? '').toLowerCase();
-  const hierarchy = hierarchyOf(api, state, logical);
+  if (trees && !trees.has(logical)) trees.set(logical, hierarchyOf(api, state, logical));
+  const hierarchy = trees ? trees.get(logical) : hierarchyOf(api, state, logical);
   if (!hierarchy || !api.store.state.mappings?.[logical]) return null;
   return resolveHierarchy(api.store, logical, hierarchy.column, rootId, direction, {
     diagnostic: (entry) => report(state, entry),
+    trees,
   });
+}
+
+// ---- Parent loops
+
+// The parent columns whose loop the platform names in Learn's web service error codes, with that code and text (recorded
+// 2026-12-23, two runs). ponytail: another hierarchical relationship (EntityLoopBeingCreated) is not refused until its answer is recorded.
+const PARENT_LOOPS = {
+  businessunit: {
+    column: 'parentbusinessunitid',
+    code: '0x80041d21',
+    message: 'Creating this parental association would create a loop in business hierarchy.',
+  },
+  account: {
+    column: 'parentaccountid',
+    code: '0x80040507',
+    message: 'Creating this parental association would create a loop in Accounts hierarchy.',
+  },
+  contact: {
+    column: 'parentcustomerid',
+    code: '0x8004050a',
+    message: 'Creating this parental association would create a loop in Contacts hierarchy.',
+  },
+  systemuser: {
+    column: 'parentsystemuserid',
+    code: '0x80041d25',
+    message:
+      "You cannot set the selected user as the manager for this user because the selected user is either already the manager or is in the user's immediate management hierarchy.  Either select another user to be the manager or do not update the record.",
+  },
+};
+const sameTable = (value, logical) => value?.logical_name == null || value.logical_name === logical;
+
+/** Refuses `parent` (a lookup or an id) as the new parent of row `id` when it is that row or stands below it. */
+export function assertNoParentLoop(store, logical, id, parent) {
+  const { column, code, message } = PARENT_LOOPS[logical];
+  const mapping = store.resolveMapping(logical),
+    rows = store.tableRows(logical),
+    seen = new Set();
+  // A loop that the data already holds above the new parent ends the walk.
+  for (let next = parent; next != null && sameTable(next, logical) && !seen.has(lookupKey(next));) {
+    if (lookupKey(next) === guidKey(id)) throw new DataError(message, 400, 'InvalidRequest', { innerCode: code });
+    seen.add(lookupKey(next));
+    next = rows[store.rowIndex(mapping, rows, lookupKey(next))]?.[column];
+  }
+}
+
+// Every update of a parent column passes here (PATCH, a $ref, an upsert, SOAP and plug-in writes), on the row it is about to
+// store. A row whose parent does not change is not checked, so a row of an existing loop can still be edited.
+function guardParentLoops(store, mapping, { operation, row, previous }) {
+  const logical = mapping.logicalName;
+  if (operation !== 'update' || !Object.hasOwn(PARENT_LOOPS, logical)) return;
+  const parent = row[PARENT_LOOPS[logical].column];
+  if (parent == null || lookupKey(parent) === lookupKey(previous?.[PARENT_LOOPS[logical].column])) return;
+  assertNoParentLoop(store, logical, row[mapping.idColumn], parent);
+}
+
+// An update that empties the parent of a business unit succeeds and the parent stays (recorded 2026-12-23, two runs).
+function keepUnitParent(mapping, { operation, data }) {
+  if (operation !== 'update' || mapping.logicalName !== 'businessunit' || !data) return;
+  for (const name of ['parentbusinessunitid', 'parentbusinessunitid@odata.bind'])
+    if (data[name] === null) delete data[name];
+}
+
+// An association sets the same column: on the related row from the parent's side (accounts(<id>)/account_parent_account/$ref),
+// and on its own row when a SOAP or SDK Associate names the lookup's side (EntityRole Referencing).
+function guardParentLinks(store, mapping, { operation, data, existing }) {
+  if (operation !== 'associate') return;
+  const rel = standardNavigation(store, mapping.logicalName, data.relationship, mapping.relationships);
+  if (!rel || rel.intersect) return;
+  const own = { id: existing[mapping.idColumn], logical_name: mapping.logicalName },
+    related = { id: data.id, logical_name: rel.entity };
+  const [child, parent, column] = rel.many === false ? [own, related, rel.from] : [related, own, rel.to];
+  if (PARENT_LOOPS[child.logical_name]?.column === column)
+    assertNoParentLoop(store, child.logical_name, child.id, parent);
 }
 
 /**
  * install(api, options): options.hierarchies (else the pack export, validateHierarchies); options.diagnostic (else api.diagnostic)
- * receives each diagnostic once. Exposes api.hierarchy = { isHierarchical(table), resolve(table, rootId, direction), diagnostics(), describe() }.
+ * receives each diagnostic once. Exposes api.hierarchy = { isHierarchical(table), resolve(table, rootId, direction, trees), diagnostics(), describe() }.
  */
 function install(api, options = {}) {
   const state = stateOf(api);
@@ -201,10 +287,13 @@ function install(api, options = {}) {
   state.reporter = onceReporter(options.diagnostic ?? api.diagnostic ?? null);
   api.hierarchy = {
     isHierarchical: (table) => hierarchyOf(api, state, table),
-    resolve: (table, rootId, direction) => resolveFor(api, state, table, rootId, direction),
+    resolve: (table, rootId, direction, trees) => resolveFor(api, state, table, rootId, direction, trees),
     diagnostics: () => [...state.reporter.diagnostics],
     describe: () => describe(api),
   };
+  api.recordHooks?.add('mainOperation', (c, mapping, write) => guardParentLoops(api.store, mapping, write));
+  api.recordHooks?.add('beforeWrite', (_c, mapping, write) => keepUnitParent(mapping, write));
+  api.recordHooks?.add('beforeWrite', (c, mapping, write) => guardParentLinks(api.store, mapping, write));
 }
 
 // Reseed: the once-per-key diagnostics start again (the metadata may have changed).

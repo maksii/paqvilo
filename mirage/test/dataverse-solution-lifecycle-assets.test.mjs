@@ -152,6 +152,8 @@ test('solution API retains app/form/view/workflow and opaque assets across resta
   assert.equal(source.store.state.mappings.new_assetrecord.alternateKeys[0].name, 'new_codekey');
   const edited = await source.request('PATCH', `/systemforms(${formId})`, { name: 'Edited form' });
   assert.equal(edited.status, 204, JSON.stringify(edited.json));
+  // The export has the published name (recorded 2026-12-24, two runs).
+  assert.equal((await source.request('POST', '/PublishAllXml', {})).status, 204);
   const restarted = await server(JSON.parse(JSON.stringify(source.store.state)));
   ownedFixture(t).add(() => restarted.close());
   const exported = await restarted.request('POST', '/ExportSolution', {

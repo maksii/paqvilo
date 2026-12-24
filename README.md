@@ -51,7 +51,7 @@ only, add `--browser chrome` to the last command). Then, in an empty folder:
 
 ```sh
 npm init -y
-npm install --save-dev paqvilo@^1.0.0
+npm install --save-dev paqvilo@1
 npx --no-install paqvilo mirage demo
 ```
 
@@ -67,14 +67,13 @@ With Docker only, run the same demo from the published image (amd64 and arm64) a
 `-slim` and `-msedge` variants and building the image yourself:
 
 ```sh
-docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
-  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo
+docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo
 ```
 
 ## Use your own site
 
 ```sh
-npx paqvilo@^1.0.0 init ./my-portals
+npx paqvilo@1 init ./my-portals
 cd my-portals
 npm run setup
 npm run configure

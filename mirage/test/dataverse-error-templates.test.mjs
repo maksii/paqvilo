@@ -176,7 +176,7 @@ test('pack templates require explicit data properties and explicit observed acti
     observedConfig({ dataverseErrorStacks: 'response-template', evidence: 'Invented fixture' }).dataverseErrorStacks,
     'response-template',
   );
-  assert.throws(() => observedConfig({ dataverseErrorStacks: 'response-template' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ dataverseErrorStacks: 'response-template' }));
 });
 
 test('Dataverse envelope appends only explicitly configured reader templates', () => {

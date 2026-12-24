@@ -14,13 +14,15 @@ not proof that the service behaves the same online.
 ```sh
 paqvilo mirage liquid-inventory --portal <export> --json
 paqvilo mirage render-sweep --site <site> --persona all --out .paqvilo/sweep
+paqvilo mirage render-sweep --site <site> --published-only --cases cases.yml --expectations expected.yml
 paqvilo mirage inspect --source <export> --json
 ```
 
 - `liquid-inventory` lists Liquid constructs and diagnostics in the export (static coverage). `--include-inactive`
   also scans inactive records; `--sources` adds a per-source list (`sourceList`) with each source's tag and output
-  counts.
-- `render-sweep` renders the local pages for each persona (local rendering coverage). With `--site`, only an HTTPS
+  counts. The text lists syntax errors, unknown tags and unsupported constructs first; `--summary` prints only the counts
+  and those errors ([findings](../../docs/cli.md#findings)).
+- `render-sweep` renders the local pages for each persona (local rendering coverage). It works on a [copy of the state](state-storage.md#copy-a-state) and may run beside the Mirage that holds it; a state that keeps changing for several seconds ends the sweep with `StateFileInUse`, which names that Mirage. With `--site`, only an HTTPS
   environment URL is passed to the runtime as the site's live origin; a loopback `http` environment URL is not.
 - `inspect` (or `--project`) reports `liquidSyntax`: syntax diagnostics for active templates, page HTML, JavaScript and
   CSS, snippets, basic form and list JavaScript and advanced form step JavaScript, including language variants.
@@ -30,6 +32,70 @@ paqvilo mirage inspect --source <export> --json
 None of these establishes live parity; compare with a reference as described in
 [reference parity evidence](parity-evidence.md).
 
+## Render sweep cases and baseline
+
+`render-sweep` requests every page as exported, and the first local record for a page that reads `?id=`. Three options
+narrow and extend that:
+
+- `--published-only` leaves out the pages that visitors cannot read because of their publishing state or an
+  unpublished website language, the rule the runtime applies. The Access Denied and Page Not Found pages stay. The
+  report lists the skipped pages (`skippedUnpublished`).
+- `--cases FILE` adds declared requests, in a run of their own (`persona: cases`) on its own copy of the state.
+- `--expectations FILE` is a baseline of known failures.
+
+Both files hold a JSON or YAML list.
+
+```yaml
+# cases.yml
+- route: /orders/detail/ # a path; put the query in `query`
+  query: { orderid: A-1, mode: review } # or "orderid=A-1&mode=review"
+  role: Reviewers # a web role, a list of web roles or a persona; default anonymous
+  expect: { status: 200, contains: Reviewing A-1 } # optional; `expect: 302` is a status
+```
+
+`role` takes a persona (`anonymous`, `authenticated`, `all-roles`, `configured`) or exported web role names, which a
+synthetic contact holds together with the Authenticated Users role; an unknown name stops the sweep. `expect` takes
+`status`, `contains` and `notContains` (text or a list). A case fails like a swept page does (Liquid error, 5xx,
+request error, local injection, JSON that does not parse) and when `expect` is not met; a 5xx status that the case
+expects is not a failure. An unmet expectation exits 1, also without `--strict`. The list of cases must not be empty.
+
+A response sent with a JSON type (`application/json`, `text/json` or a `+json` type) and a 2xx status must parse as
+JSON; otherwise it is an `invalid-json` failure, which `--strict` and a baseline fail on. The report names the pages
+with the parser's message (`invalidJsonResponses`).
+
+```yaml
+# expected.yml
+- route: /broken/
+  outcome: liquid-error # liquid-error, server-error, request-failed, injected, invalid-json, expectation, or a list
+  reason: the hosted page shows the same error
+- route: /orders/detail/
+  query: '' # only the request without a query; leave `query` out for every query
+  persona: anonymous # or a case's role; leave out for every persona that requests the page
+  outcome: liquid-error
+  message: divide by zero # optional: every Liquid error of the page must contain it
+- route: /reports/* # "*" stands for any characters of the path
+  outcome: invalid-json
+- message: 'Value cannot be null. Parameter name: key' # no route: this Liquid error on any page
+  outcome: liquid-error
+- unsupported: sitemap # an entry of the report's Liquid inventory `unsupported`
+```
+
+One entry can cover a failure that many pages share, such as an error of a header template: give a `route` with `*`,
+or leave `route` out and give the `message`. An entry without `route` names Liquid errors only. A request with several
+different errors needs an entry for each of them. Every
+[failed `fetchxml` query](dataverse-parity.md#when-a-liquid-query-runs) prints the same text; its `message` can name that
+text or the reason of the finding, for example `is not a valid date`.
+
+The list may be empty (`[]`): then every failure is unexpected, and a portal without failures passes. A file that holds
+only comments has no list and is refused.
+
+With `--expectations`, the sweep compares both ways and `--strict` changes nothing else: it exits 1 for a failure that
+no entry lists, and for a stale entry, one whose page no longer fails that way or is no longer requested. An entry that
+the run's `--path`, `--limit`, `--published-only` or `--persona` selection cannot request is listed as not checked.
+A shared entry is stale when no page it names fails that way; it is not checked in a run that leaves such a page out.
+The report holds `baseline.file`, `known`, `unexpected`, `stale` and `notChecked`; `--ci` adds one line for them.
+A program runs the same sweep with [`renderSweep`](../../docs/public-api.md#sweeping-every-page-from-a-program).
+
 ## Filters and HTML
 
 `strip_html` keeps the DotLiquid text-transform contract and is not a sanitizer. Use `escape` to show untrusted text,
@@ -37,34 +103,326 @@ or `html_safe_escape` to keep safe formatting in untrusted HTML: it parses again
 and URI-scheme allowlist, removes executable markup and unsafe styles, and may normalize malformed markup and void-tag
 spacing.
 
+**Numbers in a culture.** `format`, `decimals` and `max_decimals` take a culture name, such as
+`{{ 1234.5 | format: 'N2', 'de-DE' }}` (`1.234,50`). Separators, group sizes, patterns, symbols and default decimals are
+those of the .NET Framework, recorded in the Dataverse plug-in sandbox. A portal recording of 2026-12-22 covers `P` and
+`C` in de-DE and fr-FR. Without a culture, numbers use en-US, with the dollar sign, and `P` has no space: `50.00%`. An
+unknown name gives `Culture is not supported.` `format` follows `decimal.ToString`: the standard formats `C`, `E`, `F`,
+`G`, `N` and `P`, and custom formats with zero padding (`00000`), sections, `%`, scaling commas and literal text. `D`,
+`X` and `R` are not formats of a decimal and give `Format specifier was invalid.`; write `000` instead of `D3`.
+A precision has at most two digits: `N100` is a custom format, and `1.5` prints `N102`. `#` prints nothing for `0`, and
+`0,` divides by 1000 and rounds: `12500` prints `13`.
+`max_decimals` follows the published portal source, which removes zeros only when the text holds a `.`, the en-US
+separator: in de-DE `1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
+
+**Currency and percent**, recorded on 2026-12-22 and 2026-12-24:
+
+- `currency` needs a record **and** the name of a money column: `{{ row.x_money | currency: row, 'x_money' }}`. With less,
+  such as `currency`, `currency: row`, `currency: 'x_money'` or `currency: 'de-DE'`, it prints a `Liquid syntax error` that
+  names the missing parameter. Write `{{ 5 | format: 'C', 'de-DE' }}` for a culture.
+  - It formats the value before the `|` as Dataverse formats a value of the named column: English, a negative amount in
+    parentheses, with the symbol of the record's currency: `€1,234.50`, `($1,234.56)`, and `1,234.50` for a record without
+    a currency. The query need not select `transactioncurrencyid`.
+  - The column decides the decimals. With `PrecisionSource` 0 they are the precision of the column: `€1,235` for 0 and
+    `€1,234.5678` for 4. With 2 they are the precision of the record's currency: `¥1,235` for a currency without decimals.
+    An empty value prints as 0 with the same decimals: `€0.00`, `¥0`.
+  - `'x_money_base'` prints the symbol of the base currency, and its decimals where the column takes those of the
+    currency. A third argument changes nothing. Upper and lower case of the column name do not matter.
+  - It prints nothing for a missing record, and for a name that is no money column of the table. A text that is no number
+    prints `Liquid error: Input string was not in a correct format.`
+  - Not recorded: a column with `PrecisionSource` 1, the precision of the organization. Mirage prints it as in its own
+    formatted value: with the precision of the record's currency, or of the column in the base currency.
+- A list (`DisplayValue` and `FormattedValue` of the grid data) and the formatted value of `/_api` write the same texts:
+  `(£1,234.56)` for an amount in the currency of the row and `(₴49,382.40)` for its `_base` column in the base currency.
+  `{{ row.x_money }}` and the value of `/_api` stay plain numbers. This is one recording with two reads, for a column with
+  `PrecisionSource` 2, currencies of two decimals, an English site and `negativecurrencyformatcode` 0. Not recorded: another
+  code, `PrecisionSource` 0 or 1, another site language, and the downloads: CSV
+  takes the text of the list, Excel the number.
+- `base_currency` prints the symbol and the decimals of the organization's base currency in the English format,
+  `€1,234.50` or `(€1,234.50)`. It ignores its argument.
+- There is no `percent` filter: the number stays as it is. Write `{{ 0.5 | format: 'P0' }}`.
+
+`group_by` and `uniq` compare as .NET `object.Equals` does: `5` and `5.0` are different values, `5.0` and `5.00` are not.
+
+### The json filter
+
+Power Pages has no `json` filter. Liquid hands on the input of a filter it does not know, so `{{ x | json }}` prints what
+`{{ x }}` prints: a text without quotation marks or escapes, `[key, value]` for an entry, the members of a list without
+commas, and nothing for a missing value. This was recorded on 2026-11-08 and 2026-12-22, for literals,
+captures, numbers, booleans, lists, record columns and request text. No setting brings the quotation marks back.
+
+A template that builds JSON or JavaScript has to write the marks and the escapes itself:
+
+```liquid
+{% if row.x_name %}"{{ row.x_name | replace: '\\', '\\' | replace: '"', '\"' }}"{% else %}null{% endif %}
+```
+
+The first text of `replace` is a regular expression, so `'\\'` finds one backslash there. A line break needs an escape too.
+`paqvilo mirage liquid-inventory --portal <export>` lists the templates that use `json`, as an unknown filter, and a rendered page reports `liquid-unknown-filter`.
+
+### Text from the request and the user
+
+A hosted site changes the text of a template before it reads the template: it writes `| encode` into it, a filter that
+HTML-encodes a text. Mirage does the same. This was recorded on 2026-12-22 with 354 templates, each two or three times with
+equal results. The rule does not depend on `liquidRuntimeCompatibility`. With `Site/EnableDefaultHtmlEncoding` set to
+`false` nothing is written, and every text prints as it was sent.
+
+> **Warning.** Seven common forms print a visitor's text **without** encoding on the hosted site, markup included:
+>
+> - an output with a hyphen on the left: `{{- params.q }}`;
+> - an `assign` with a hyphen on the left, when no `assign` without one stands before it on the line:
+>   `{%- assign a = params.q -%}{{ a }}`;
+> - a member in brackets of a variable that holds a whole object: `{% assign r = params %}{{ r['q'] }}`;
+> - an `assign` with brackets directly behind `params` or `user`: `{% assign a = params['q'] %}{{ a }}`;
+> - an output with brackets directly behind `request` or `user`: `{{ request['params'].q }}`, `{{ user['fullname'] }}`;
+> - an object whose name is not in lower case: `{{ Params.q }}`, `{{ User.fullname }}`;
+> - a tag that holds `| escape` in the name of another filter or in a text: `{{ params.q | escape_once }}`,
+>   `{{ params.q | append: '| escape' }}`.
+>
+> Write `| escape` there: `{{- params.q | escape }}`, `{{ a | escape }}`, `{{ user['fullname'] | escape }}`. Or write a dot
+> behind the object: `{% assign a = params.q %}`. More such forms are under "Raw visitor text" below.
+
+`mirage inspect` [names these places](bootstrap-and-sources.md) with file and line, as far as it can be certain.
+
+**The rule** works on each **line** of the source text apart, in the page and in every included template. A page copy and a
+content snippet are templates of their own too. It was recorded again on 2026-12-24 with 105 more lines. What
+stands directly behind the name of the object decides:
+
+| Behind the name                                 | In an output `{{ … }}` | In an `assign` | In an output of `r`, a whole object |
+| ----------------------------------------------- | ---------------------- | -------------- | ----------------------------------- |
+| `params.q`, `request.params.q`, `user.fullname` | encoded                | encoded        | `r.q`, `r.params.q`: encoded        |
+| `request.params['q']`                           | encoded                | encoded        | `r.params['q']`: encoded            |
+| `params['q']`, `params["q"]`                    | encoded                | **as sent**    | `r['q']`: **as sent**               |
+| `params[k]`                                     | encoded                | **as sent**    | `r[k]`: **as sent**                 |
+| `user['fullname']`                              | **as sent**            | **as sent**    | `r['fullname']`: **as sent**        |
+| `request['params'].q`                           | **as sent**            | **as sent**    | `r['params'].q`: **as sent**        |
+
+The steps in full. A "member" has a dot behind the name of the object. The name of the object is in lower
+case: `Params.q` is no member, `params.Q` and `request.Params.q` are. A tag "uses `escape`" when its text holds `|`, spaces and
+a lower-case `escape`, anywhere: `| escape_once`, `| escapex` and a quoted `'| escape'` count. `| Escape`, `| h`, `| url_escape`
+and `'escape'` without a `|` do not.
+
+1. **The `assign` tags first.** For each of the three objects, only the **last** `assign` on the line that starts with a member
+   of it (`params.q`) gets the filter. `{% assign a = params['q'] %}` does not count: an `assign` of `params.w` before it is
+   still the last one. The name of the variable does not matter. It does not matter either whether that `assign` runs: one
+   in a `comment`, `literal` or `raw` block counts for its line.
+   - Without a filter in that `assign`, its value is encoded.
+   - With a filter, `| encode` goes before the first `|` that follows the **first** `assign` on the line, whatever that `|`
+     belongs to. If the line has one `assign`, that is its own first filter.
+   - The first `assign` is the first one written `{% assign`. What stands before it does not count, and a line with
+     `{%- assign` only gets nothing.
+   - If the last `assign` uses `escape`, nothing is written for that object on the line. The earlier ones stay as sent.
+2. **Then the outputs.** An output that starts with a member of `request`, `params` or `user`, or with `params[`, is encoded
+   before its first filter, a second time if step 1 has written there. An output that uses `escape` or starts with `{{-` is
+   left alone.
+3. **A variable that holds a whole object.** After `{% assign r = params %}`, every `{{ r.q }}` of the template is encoded, on
+   the lines above too. The `assign` has to be the first of its line, without a filter, and the only one there of that
+   object. `{{ r['q'] }}` and `{{ r['params'].q }}` are left alone. `request.params` is no whole object: after
+   `{% assign r = request.params %}`, `{{ r.q }}` prints the text as sent.
+4. Everything else takes the text as sent.
+5. **A `substitution` block goes through these steps twice.** `{% substitution %}{{ params.q }}{% endsubstitution %}` prints
+   `a&amp;amp;b`. Write `{{ params.q | escape }}` there: it is encoded once.
+
+A hyphen on the right changes nothing in the rule. But the site writes the filter behind it (`params.q - | encode %}`), so it is
+no longer at the end of the tag, and the white space after the tag stays.
+
+So a line break changes what a page prints. For `?q=a%26b`, whose text is `a&b`:
+
+| Template on one line                                                     | Printed                   |
+| ------------------------------------------------------------------------ | ------------------------- |
+| `{{ params.q }}`, `{{ params.q \| strip }}`, `{{ params.q \| escape }}`  | `a&amp;b`                 |
+| `{% assign a = params.q %}{{ a }}`                                       | `a&amp;b`                 |
+| `{% assign a = params.q \| strip %}{{ a }}`                              | `a&amp;b`                 |
+| `{% assign a = params.q %}{{ a \| escape }}`                             | `a&amp;amp;b`             |
+| `{% assign a = params.q %}{% assign b = params.q %}{{ a }} {{ b }}`      | `a&b a&amp;b`             |
+| `{% assign t = 'x' %}[m \| n] {% assign a = params.q \| strip %}{{ a }}` | `[m  \| encode \| n] a&b` |
+
+With a line break between the two `assign` tags, both values of the last two rows are encoded, and the plain text stays as it
+is. **Write each `assign` of a request or `user` value on a line of its own, as `{% assign`.** Minified templates need care: on one line, a
+`||` in a script can get the filter, and `a` stays as sent.
+
+**Recorded forms.** The middle column is for a line with one `assign` of that object. The right column is for a line on which a
+later `assign` starts with the same object.
+
+| Form                                                                                                   | One `assign`                                     | A later `assign` on the line                        |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------ | --------------------------------------------------- |
+| A. `{% assign d = request.params.q \| default: '' %}{{ d }}`                                           | recorded: encoded once                           | recorded: **as sent**                               |
+| B. `{% assign r = request.params.q \| replace: 'zz', '' %}{{ r }}`                                     | recorded: encoded once                           | recorded: **as sent**                               |
+| C. `{% assign s = request.params.q \| split: '\|' %}{{ s[0] }}`                                        | recorded: encoded once                           | recorded: **as sent**                               |
+| D. `{{ params.q \| url_decode }}`                                                                      | recorded: `%3Cb%3E&"` prints `<b>&amp;&quot;`    | recorded: the same                                  |
+| E. `{% assign u = user.fullname %}{% if u contains "O'B" %}`                                           | recorded: false for `O'Brien`; `O&#39;B` is true | from the rule: true                                 |
+| F. `{{ u \| json }}` after the same `assign`                                                           | recorded: `O&#39;Brien &lt;b&gt;`                | from the rule: **as stored**                        |
+| G. A piece of an assigned text as a parameter: `{% include 'part' v: p[0] %}`, with `replace` in there | recorded: encoded once                           | from the rule: **as sent**                          |
+| H. A loop over the pieces in a `capture`, with a second `split`                                        | recorded: encoded once                           | from the rule: **as sent**                          |
+| I. `{{ d }}` of form A in a `fetchxml` condition                                                       | recorded: encoded; `a&b` finds the stored `a&b`  | recorded: **as sent**; a quote answers an XML error |
+
+A text is encoded once, at its `assign`. After that, `split`, `include`, `cycle`, `capture` and loops hand it on as it
+is. Filters work on the encoded text: `size` counts `&quot;` as six characters, and `contains 'a&b'` is false where
+`contains 'a&amp;b'` is true. `json` [does nothing](#the-json-filter), so it follows the same rule.
+
+**A `raw` block is no exception.** `{% raw %}{{ user.fullname }}{% endraw %}` prints `{{ user.fullname  | encode }}` on the
+hosted site, and an `assign` in such a block counts for its line. In a template that runs in the browser, use a variable
+with another name.
+
+**Raw visitor text.** On the hosted site too, these forms print what the visitor sent:
+
+- a filter argument: `{{ 'A' | append: params.q }}`;
+- an `include` parameter: `{% include 'part' given: params.q %}`;
+- `{% cycle params.q %}`, a loop over `user.roles` or another list of `user`, and `{{ user.roles | join: ',' }}`;
+- every `assign` of `request`, `params` or `user` on a line except the last one of that object, and that one too on a line that
+  has only `{%- assign`;
+- `{% assign a = params['q'] %}{{ a }}`, also with a filter, and the same for `params[k]`, `request['params'].q` and
+  `user['fullname']`;
+- an object whose name is not in lower case, such as `{{ Params.q }}`, and `{{ r.q }}` after `{% assign r = Params %}`;
+- a tag with `| escape` that is not the filter `escape`, such as `{{ params.q | escape_once }}`;
+- `{{ request['params'].q }}` and `{{ user['fullname'] }}`;
+- an output that starts with `{{-`, and `{{ r['q'] }}` or a second `r` of the same whole object on a line;
+- an `assign` with a filter, if another `|` comes first after the first `assign` of the line;
+- `url_decode`, for a text that was percent-encoded twice, such as `?q=%253Cb%253E`: the page gets a real `<b>`.
+
+The site [refuses](#refused-page-addresses) a query value with markup such as `<b`, but quotes, `&` and a text that is
+percent-encoded twice arrive, and `user` text can hold anything. So a visitor can add markup to such a page. Add
+`escape` to the output, for example `{{ d | escape }}`. Do not add it to a text that is encoded already: it would be
+encoded twice.
+
+Inside `fetchxml` the same forms put raw text into the query. `a&b` or a quote then breaks it, and the page shows the XML
+error. **A visitor can also change the query.** Add `escape` there too, or write `{{ params.q }}` directly into the
+condition.
+
+A condition on a direct path reads the text as sent: `{% if params.q == 'a&b' %}` is true. After the `assign`, only
+`a == 'a&amp;b'` is true.
+
+**`escape_once`** hands its text on unchanged on the recorded site, so `{{ params.q | escape_once }}` prints what the visitor
+sent. Mirage does the same with `observed.liquidEscapeOnce: passthrough`. By default it encodes the text there.
+
+The hosted site prints the texts of a variable that holds `request.params` as sent. Mirage does so for a parameter that you read by
+name. Where the whole collection is printed, Mirage encodes it, as a safeguard of its own.
+
+**Addresses.** `request.url` holds `%22`, `%3C` and `%3E` decoded and keeps `%26` and `%27`. An output encodes the decoded
+characters; a filter argument gets them as they are. `request.query`, `request.path_and_query` and `request.path` stay
+percent-encoded as in the address. `{{ request.query | url_decode }}` decodes one level: `?q=%253Cb%253E` prints
+`?q=%3Cb%3E`.
+
+Items of `request.params` have no key and no value. Read a parameter by its name.
+
+`{{ request.params }}`, with or without `json`, differs on purpose. A hosted site prints its server variables too, the
+visitor's cookies among them. Mirage prints the query and form values only. No output of the whole collection, no loop and no count shows a cookie.
+A page can read a cookie by its name, `{{ request.params.theme }}`, but never one of Mirage's own. Do not print the whole
+collection on a page.
+
+**A variable with a name of one letter cannot name a template** (recorded 2026-12-24, two runs).
+`{% assign p = 'x_part' %}{% include p %}` prints `Liquid error: Length cannot be less than zero.` and a line
+`Parameter name: length`, although the template exists. Two letters and more work.
+
+**Error texts.** Some errors quote a value: `Template "…" not found.` of `include`, `… is an invalid culture identifier.` of
+`format`, `decimals` and `max_decimals`, and, for a text that the filter `liquid` runs, `Unknown operator …` and
+`Tag '…' was not properly terminated …`. An error in the syntax of such a text has no `Liquid error:` before it. The words are the recorded ones. The rest differs on purpose:
+
+- The hosted site prints the value as it is. A visitor's `<b>` becomes a real tag of the page there.
+- Mirage encodes the value in these texts, as a safeguard of its own.
+
+> **Warning.** Never pass a visitor's text to `include`, or to `format` as the culture. Never run it with `liquid`. Compare it with the names you allow, and
+> write the template name or the culture yourself.
+
+The other recorded errors do not quote the value: `Parameter count mismatch.` for `5 | minus` with a text (with
+[`liquidFilterErrors: observed`](#site-observations)), `Input string was not in a correct format.` for `5 | take` with a text.
+A date filter names a wrong date before a wrong number, `has_role` on anything but the user is an error, and
+`base64_decode` hands on a text that is no base64.
+
+**Quotes do not protect an end mark** (recorded 2026-12-24, two runs). A tag ends at its first `%}`, and an output at its first
+`}}` or `%}`, also inside a quoted text. `X[{{ "a }} b" }}]` prints `X[ b" }}]`. An output that ends at `%}` stops the page:
+status 200, and the whole page is `Variable '{{ "a %}' was not properly terminated with regexp: (?-mix:\}\})`.
+`{% assign x = "a }} b" %}` and `{{ "a {{ b" }}` work.
+
+### Refused page addresses
+
+A hosted site refuses some addresses before a page renders, signed in or not (recorded 2026-12-22, two runs). Mirage answers
+the same: status 500 with the site's own error page, titled "We're sorry, but something went wrong (500)".
+
+| Part of a page request | Refused                                                               | Accepted                           |
+| ---------------------- | --------------------------------------------------------------------- | ---------------------------------- |
+| Query value            | `<` before a letter, `!`, `/` or `?`, and `&#`, anywhere in the value | `<` before anything else, `&`, `>` |
+| Query parameter name   | nothing                                                               | everything                         |
+| Path                   | every `<`, `>` and `&`                                                | everything else                    |
+| Form post              | nothing by this rule; see [request validation](forms-lists-parity.md) | everything                         |
+
+A FetchXML paging cookie starts with `<cookie`, so a page address cannot carry it as it is. Send it in a form post.
+
+`%u003c` in a query value counts as `<`. A missing page answers a refused query with 500 instead of the 404 of the Page Not
+Found page. The recorded site has that page, as Microsoft's site templates do; a site without one was not recorded and keeps
+its 404. The query of a web file is not checked, but the path rule holds for it: a file `a&b.txt` cannot be opened. `HEAD`
+answers the status of `GET` without a body, for a missing page too.
+
+A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500.
+
+The path rule holds for the portal Web API too. It answers the same 500 page, not JSON, and changes nothing. `HEAD`
+sends the headers of the page, with its length, and no body.
+
+- A read (recorded 2026-12-22, two runs): `/_api/x_items/a%26b` and `/_api/x_items(x_code='a%26b')`. Read a row with such a
+  key by its ID or with `$filter`.
+- Every method with an HTML entity after the table name (recorded, two runs): `&lt;`, `&gt;` and `&amp;`, as
+  written or percent-encoded, on a table, a row or a column. The writes were signed in and had a valid token.
+
+Not recorded, so handled as before: a write without a token, an entity in the query string, and an entity before the table
+name in a write (a `HEAD` there answers 406, as for any name). A write with `<`, `>` or `&` that is not part of an entity was not recorded either; Mirage applies the same
+rule to it. The query and the body are not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. The local
+routes under `/_sim/` do not apply the rule.
+
+The page has the recorded title, heading, error ID and time. It does not have the hosted script block: that is the
+platform's telemetry script, with identifiers of the hosted site and request. Mirage has no telemetry service and no such
+identifiers, and does not copy the platform's script. So the page is shorter than the hosted one (about 1.1 kB, not 3282
+bytes) and sends nothing.
+
+#### HEAD, OPTIONS and refused reads of the Web API
+
+`HEAD` and `OPTIONS` of a table address answer 406 on every site, with no body, content type or `Allow`, and with
+`Cache-Control: no-cache, no-store, must-revalidate` (recorded, two runs). It is the same for a set, a row and a selected
+column, for a signed-in and an anonymous visitor, for a table that is enabled or not, and for a name that is no table.
+A [server logic](operations.md#calls-that-a-hosted-site-refuses) address answers them the same way (recorded, two runs).
+`$metadata`, `EntityDefinitions`, cloud flow, file and AI addresses under `/_api` were not recorded: they answer 406 unless
+[`observed.webApiReadResponse`](../../docs/configuration.md) is `local`.
+
+A `GET` that is refused answers JSON, whatever its `Accept` header (recorded, two runs):
+
+| Table                                       | Status and code                                             |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| Not enabled, by no setting or by `false`    | 404 `9004010C`, naming the logical name, not the entity set |
+| No table of that name                       | 400 `9004010A`                                              |
+| Enabled, the visitor has no read permission | 403 `90040120`                                              |
+
+With `Webapi/error/innererror` `true` each of them has an `innererror`; without the setting none has one (both recorded).
+
+The diagnostics list shows `PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
+[`observed.requestValidation: diagnostic`](../../docs/configuration.md) turns the rule off.
+
 ## Site observations
 
-Set these in the site's `observed` block together with `observed.evidence` naming where you observed the behaviour.
-Omitting a setting keeps the default.
+Set these in the site's [`observed`](../../docs/configuration.md#observed-platform-behaviour) block. Omitting a setting keeps the
+default.
 
-| Setting                         | Default      | Observed value and behaviour                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `liquidEscapeOnce`              | `dotliquid`  | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                                                                                             |
-| `liquidStripHtmlScriptText`     | `remove`     | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                                                                                                   |
-| `liquidDecimalStringMultiply`   | `dotliquid`  | `convert`: string inputs, including string site settings, are converted before multiplying by a decimal                                                                                                                                                                                                                                              |
-| `liquidTimesDispatch`           | `dotliquid`  | `observed`: captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand                                                                                                                                                                                        |
-| `liquidFilterErrors`            | `dotliquid`  | `observed`: captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type                                                                                                                                                                                                               |
-| `liquidFilterRegistration`      | `dotliquid`  | `observed`: captured filter registration and currency signature; unknown filters still pass through                                                                                                                                                                                                                                                  |
-| `liquidHtmlVoidSerialization`   | `dotliquid`  | `html`: parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                                                                                         |
-| `liquidHtmlSafeInput`           | `excluded`   | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                                                                                                   |
-| `liquidPathAndQueryFragment`    | `uri`        | `query`: captured fragment handling by `path_and_query`                                                                                                                                                                                                                                                                                              |
-| `liquidRelativeQueryResolution` | `preserve`   | `root`: relative `add_query`/`remove_query` paths resolve from the site root and drop their fragment                                                                                                                                                                                                                                                 |
-| `liquidRuntimeCompatibility`    | `dotliquid`  | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions, HTML-encoded request/params aliases; iterating `request.params` yields no key/value pairs (direct lookup works) |
-| `liquidObjectCompatibility`     | `dotliquid`  | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                                                                                                  |
-| `liquidServiceTags`             | `dotliquid`  | `observed`: captured errors or empty output for absent form, list, view and server-logic records and unavailable search, and the chart tag's markup (its data service: [charts](#charts)); no successful service execution                                                                                                                           |
-| `liquidMissingData`             | `diagnostic` | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                                                                                      |
-| `liquidEditableMetadata`        | `minimal`    | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`)                                                                       |
-| `redirect301`                   | `configured` | `temporary`: redirect records configured as 301 answer 302; canonical slash redirects and other codes are unchanged                                                                                                                                                                                                                                  |
-| `webTemplateResponseNewline`    | `none`       | `crlf`: no-header web template responses (including text and JSON) end with an appended CRLF                                                                                                                                                                                                                                                         |
-| `webFileMimeCharset`            | `utf8`       | `source`: web files keep the attachment MIME type without an added UTF-8 charset                                                                                                                                                                                                                                                                     |
-| `siteMarkerRedirect`            | `resolve`    | `null-reference`: marker-only redirect records answer 500 with the captured exception message (a URL or page target still wins); the body is a local diagnostic                                                                                                                                                                                      |
-| `pageErrorPresentation`         | `diagnostic` | `generic-error`: see [error pages](#error-pages)                                                                                                                                                                                                                                                                                                     |
-| `customErrors`                  | `enabled`    | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                                                                                                 |
+| Setting                         | Default          | Values and behaviour                                                                                                                                                                                                                                                                           |
+| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `liquidEscapeOnce`              | `dotliquid`      | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                                       |
+| `liquidStripHtmlScriptText`     | `remove`         | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                                             |
+| `liquidDecimalStringMultiply`   | `convert`        | String inputs, including string site settings, are converted before multiplying by a decimal; `dotliquid` keeps the public reference                                                                                                                                                           |
+| `liquidTimesDispatch`           | `observed`       | Captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand; `dotliquid` keeps the public reference                                                                                                      |
+| `liquidFilterErrors`            | `observed`       | Captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type. The page prints the short text of the site, and the finding names the filter and the reason                                                                        |
+| `liquidFilterRegistration`      | `observed`       | Captured filter registration: no `sort_natural`, and `slice` names its missing parameter; unknown filters still pass through                                                                                                                                                                   |
+| `liquidHtmlVoidSerialization`   | `html`           | Parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                                           |
+| `liquidHtmlSafeInput`           | `excluded`       | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                                             |
+| `liquidPathAndQueryFragment`    | `query`          | Captured fragment handling by `path_and_query`; `uri` keeps the fragment as the public reference does                                                                                                                                                                                          |
+| `liquidRelativeQueryResolution` | `root`           | Relative `add_query`/`remove_query` paths resolve from the site root and drop their fragment; `preserve` keeps the path text and the fragment                                                                                                                                                  |
+| `liquidRuntimeCompatibility`    | `dotliquid`      | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions                                                            |
+| `liquidObjectCompatibility`     | `dotliquid`      | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                                            |
+| `liquidServiceTags`             | `observed`       | Captured errors or empty output for absent form, list, view and server-logic records and unavailable search, and the chart tag's markup (its data service: [charts](#charts)); no successful service execution. `COMPONENT_NOT_EXPORTED` names the list, view or advanced form that is missing |
+| `liquidMissingData`             | `diagnostic`     | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                                |
+| `liquidEditableMetadata`        | `minimal`        | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`)                 |
+| `redirect301`                   | `temporary`      | Redirect records configured as 301 answer 302; canonical slash redirects and other codes are unchanged. `configured` answers the configured code                                                                                                                                               |
+| `webTemplateResponseNewline`    | `crlf`           | No-header web template responses (including text and JSON) end with an appended CRLF; `none` leaves it out                                                                                                                                                                                     |
+| `webFileMimeCharset`            | `source`         | Web files keep the attachment MIME type without an added UTF-8 charset; `utf8` adds it                                                                                                                                                                                                         |
+| `siteMarkerRedirect`            | `null-reference` | Redirect records that name only a site marker answer 500 (a URL or page target still wins). The finding `REDIRECT_SITE_MARKER_NULL_REFERENCE` names the redirect and the page of the marker: give the record that page or a URL. `resolve` follows the marker                                  |
+| `pageErrorPresentation`         | `generic-error`  | The error page of the site, see [error pages](#error-pages); `diagnostic` prints the reason on the page                                                                                                                                                                                        |
+| `customErrors`                  | `enabled`        | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                                           |
 
 ## Configuration records
 
@@ -96,6 +454,20 @@ Omitting a setting keeps the default.
 
 ## Pages and web links
 
+**The page title** (recorded 2026-12-24, two runs, a page with the website header and footer):
+
+- `<title>` holds the title HTML-encoded once more: `a & b` gives `a &amp; b`, and a stored `&amp;` gives `&amp;amp;`. A line
+  feed, a tab, a no-break space and every character from U+0370 up are numeric references, which a browser shows as usual.
+- Liquid in a title runs for `<title>` only: `Contoso {{ 1 | plus: 1 }}` gives `Contoso 2`. `page.title`, `page.adx_title` and
+  `sitemap.current.title` print the source.
+- The result is encoded as a whole, so a text of the visitor in a title never becomes markup. `{{ params.q }}` is encoded
+  [by its own rule](#text-from-the-request-and-the-user) first: `?q=a%26b` gives `a&amp;amp;b`, and the browser shows
+  `a&amp;b`. `{{ 'x' | append: params.q }}` has no second encoding.
+- `{{ page.title }}` prints the title as it is stored, markup included. Write `{{ page.title | escape }}`.
+- With an empty title, `<title>` is blank, `page.adx_title` is empty, and `page.title` and `sitemap.current.title` give the
+  name of the page. A page without the title column shows its name in `<title>` too.
+- With a [script nonce](content-security-policy.md), a `<script>` in a title gets the nonce, in the text of `<title>` as well.
+
 Liquid `page.id` uses the exported language-content identity when there is one; host navigation keeps the root page
 identity. Compare like authentication contexts: a synthetic signed-in persona gives the local authentication class,
 not equal contact IDs or business data.
@@ -104,6 +476,15 @@ An explicit published language in the URL wins over `ContextLanguageCode`, then 
 language, then the site default. Local requests that select a published language set the session language cookie.
 The selected page variant supplies its template, form/list bindings and publishing state. The default document shell
 uses its `adx_meta_description` or `mspp_meta_description` when an authored head snippet has no meta description.
+The snippets that Mirage writes into a document itself (`Head/Bottom`, `Head/Bootstrap`, `Tracking Code`,
+`Browser Title Suffix` and the `EntitySecurity/Record/*AccessDeniedMessage` texts of a refused form) are those of the
+selected language, as `{{ snippets }}` answers them. A page shows a snippet's record in its own language, else in the
+website's default language, else the one without a language, else any other; names that differ only in letter case are
+one snippet. The page resources report and the source links name the same record. This order is a local model.
+A shortcut without a title shows the title of its target page in the page's language.
+The sign-in and invitation redemption pages follow the same language order: the header, footer, snippets, title and
+page copy are those of the language, and a language without its own copy shows the default one. Mirage's own labels in
+the sign-in content stay English; no localized hosted sign-in page has been captured.
 Exported `robots.txt` and `sitemap.xml` web files follow ordinary web-file routing. Without an exported
 `robots.txt`, a site observed as private (`siteVisibility: private`) answers `/robots.txt` in any letter case and with
 any query as a hosted site answers it: 200 `text/plain`, `private, max-age=3600`, an inline disposition and the 26
@@ -113,8 +494,24 @@ answers first. `/sitemap.xml` without an exported file is Page Not Found (404) o
 
 `page.parent` passes the same access check as the page: under a draft parent a published child renders for an
 anonymous visitor with an empty `page.parent`, and an administrator who may preview unpublished content gets the
-parent, as on a hosted site. `page.breadcrumbs` leaves out an ancestor the visitor may not read, with the same check;
-that is inferred (only `page.parent` was observed) and fails closed.
+parent, as on a hosted site. `page.breadcrumbs` ends below the nearest ancestor that the visitor may not read: the pages
+above it are missing too, Home included. Under `/x/p1/p2/p3/p4/` with an unreadable `p2`, `p3` has an empty list and no
+parent, and `p4` has only `p3`. This was recorded on 2026-12-24 with a draft and with a Restrict Read rule on `p2`. A page
+under a restricted page opens only with a Grant Change rule; a Restrict Read rule of its own does not open it.
+`sitemap.current` and the other nodes of the site map end at the same page, `children` leaves an unreadable page out, and
+`is_sitemap_ancestor` is false for `p2` and the pages above it.
+
+`sitemap['/path/']` answers with the node that the visitor may read (recorded on 2026-12-24):
+
+| Path                                 | Node                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------ |
+| A page that the visitor may read     | The page. Below an unreadable page it has no `parent` and empty `breadcrumbs`  |
+| A page that the visitor may not read | The page of the site marker `Access Denied`: its `title`, its `url`, and so on |
+| No page                              | The page of the site marker `Page Not Found`                                   |
+
+So `{% if sitemap[path] %}` does not tell whether a page exists. Compare the `url` of the node with the path. Not recorded:
+a site without these two pages, a path with a query or a language code, and the path of a file. Mirage has no node there.
+Nor is the name that a lookup column such as `page.adx_parentpageid` gives an unreadable page: Mirage leaves it empty.
 
 Header and footer output caching follows `Header/OutputCache/Enabled` and `Footer/OutputCache/Enabled` (literally
 `true`; the site template ships `True`, an upgraded site without the settings renders every request). A hosted site
@@ -126,9 +523,12 @@ from its render. A changed template source or source revision replaces the copy 
 contact's web roles (the hosted timing after a role removal differed between observations, so it is not modelled). A
 cached copy is rendered again from the inputs of the request that filled it (page, URL, visitor, language and time):
 request values outside `{% substitution %}` stay those of that request and every substitution block reads the current
-request; data the template reads is read again. A cached copy whose template reads a request-dependent value outside
-`{% substitution %}` (the reads `paqvilo analyze` reports as `PP-CACHE-001`, `website.sign_in_url` and its returnUrl
-included) reports `OUTPUT_CACHE_REQUEST_VALUE` (warning) each time it is served, naming the reads.
+request; data the template reads is read again. A form tag in the copy follows the page that filled it (a Rewrite page
+renders none from its copy), and one inside `{% substitution %}` follows the page that is shown. A cached copy whose
+template reads a request-dependent value outside `{% substitution %}` (the reads `paqvilo analyze` reports as
+`PP-CACHE-001`, `website.sign_in_url` and its returnUrl included) reports `OUTPUT_CACHE_REQUEST_VALUE` (warning) each
+time it is served, naming the reads. Templates that include each other through a `{% substitution %}` block count for the
+same nesting limit as other includes (`Nesting too deep`).
 [Output caching](https://learn.microsoft.com/power-pages/configure/enable-header-footer-output-caching).
 
 A shortcut takes the first set target in the documented order: external URL, web page, survey, web file, event, forum.
@@ -176,7 +576,7 @@ local build as hosted sites serve it after `pac pages upload-code-site`:
   `private, max-age=3600` without one. An HTML file is `text/html; charset=utf-8` with `no-cache, no-store,
 must-revalidate`. A request that spells a path in another case gets the file with private caching and no ETag.
   `.js`, `.css`, `.json`, `.map`, `.txt` and HTML are gzip-compressed for a client that accepts it. Other types keep
-  the headers of ordinary web files. `webFileCaching: revalidate` switches the caching to `no-cache`, as for other web
+  the headers of ordinary web files. [`webFileCaching: revalidate`](http-headers.md#web-file-caching) switches the caching to `no-cache`, as for other web
   files.
 - `WebAssembly.instantiateStreaming` fails with a `TypeError` on the `application/octet-stream` type, as it does
   online.
@@ -210,14 +610,17 @@ renders its editing branch for an eligible persona. The no-key `{% editable set 
 administrator, as on a hosted site.
 
 `{% editable %}` wrappers follow a hosted site. The wrapper's class value is attribute-encoded
-(`xrm-editable-html&#32;xrm-attribute`), `tag:` names both nested elements, and a content snippet carries the lowercase
-`data-languagecontext` with the request language's name. A visitor with the editing right adds only `data-encoded` and
+(`xrm-editable-html&#32;xrm-attribute`), `tag:` names both nested elements, and a content snippet carries
+`data-languageContext` with the request language's name. A visitor with the editing right adds only `data-encoded` and
 `data-liquid` (from `escape:` and `liquid:`), and a missing snippet with a default also gets `data-default` and the
-language context, the attributes in ordinal order; `page.editable` and `snippets.editable` follow the same rights. The
-rights come from the export and fail closed: a content snippet needs **Manage Content Snippets** website access, a web
-page a Grant Change page access rule on the page or an ancestor; **Preview Unpublished Entities** alone edits nothing.
-The hosted site observed had an administrator holding both, so which right each object reads is inferred from the
-classic portal's permissions. An exported snippet named `editable` keeps its value in `snippets.editable`. No CMS
+language context, the attributes in ordinal order. `page.editable` follows the right on pages. `snippets.editable` is empty for
+everybody, neither true nor false: `{% if snippets.editable %}` and `{% if snippets.editable == false %}` both do not hold.
+An exported snippet named `editable` keeps its value there. The rights come from the export and fail closed: a content
+snippet needs **Manage Content Snippets** website access, a web page a Grant Change page access rule on the page or an ancestor; **Preview Unpublished Entities** alone edits nothing.
+This was recorded on 2026-12-24 for each right alone and for all of them together. The site's own
+Administrators role is recorded too: `page.editable` and `editable` of a web link set are true, and both are false for a
+visitor who is not signed in. Mirage reads the rights of that role from the export, not from its name. After a role change
+the hosted site keeps its answer to "may this visitor edit the snippet" for some minutes, while `user.roles` follows within a minute. Mirage changes both at once. No CMS
 service URLs, file browser links or editor scripts are written; `observed.liquidEditableMetadata: observed` still adds a
 site's captured current-page metadata. The legacy CMS services answer as hosted: `/_services/cms` and
 `/_services/portal/<website>/__templates/...` are Page Not Found, and `/_services/portal/<website>/elFinder/connector`
@@ -275,8 +678,9 @@ access permissions](https://learn.microsoft.com/en-us/power-pages/security/websi
   [Content access levels](https://learn.microsoft.com/en-us/power-pages/templates/dynamics-365-apps/manage-knowledge-articles-content-levels).
 - Each result has `entity`, `fragment`, `id`, `logical_name`, `number`, `score`, `title` and `url`. The URL comes from
   the site marker `<logicalname>_SearchResultPage` (`Case` for incident, `Knowledge Article` for knowledgearticle) with
-  `?id=`, and is empty without a marker. The fragment is the first matching value, cut at 200 characters, with each
-  matching word in `<em>` and escaped segment by segment.
+  `?id=`, and is empty without a marker. The fragment is up to 200 characters of the first matching value, with each
+  matching word in `<em>` and escaped segment by segment. It is the start of the value, or a part around the first match
+  when that match comes later; which part the hosted search shows then is not recorded.
 - Parameters read: `query`, `filter` (`+column:value` and `-column:value` only; others answer 501
   `PORTAL_SEARCH_FILTER_UNSUPPORTED`), `logical_names`, `page` and `page_size` (default 10, at most 1000). Every page of
   each indexed view is read, so `approximate_total_hits` counts the matching rows the visitor may read.
@@ -343,27 +747,31 @@ access permissions](https://learn.microsoft.com/en-us/power-pages/security/websi
 - The default local page supports readable record-type counts and filters with `Search/FacetedView` and
   `Search/RecordTypeFacetsEntities`. Modified date, product and rating facets remain unsupported. The Liquid
   `searchindex` results contain no facets.
-- With no indexed table, or Dataverse search off for the organization (`isexternalsearchindexenabled` false), search
-  returns no results and `PORTAL_SEARCH_UNAVAILABLE`; with `liquidServiceTags: observed` it renders the observed Liquid
-  error. An export that selects legacy search (`Search/EnableDataverseSearch` false) still searches local data when
+- With no indexed table, or Dataverse search off for the organization (`isexternalsearchindexenabled` or the platform setting
+  `IsExternalSearchIndexEnabled` false), search
+  returns no results and `PORTAL_SEARCH_UNAVAILABLE`; by default it renders the observed Liquid error
+  (`liquidServiceTags: observed`). An export that selects legacy search (`Search/EnableDataverseSearch` false) still searches local data when
   the organization's index is off, because the local scan needs no index; with live data or live pages it does not.
   When the export has no `/search/` page, the default local page keeps the selected language, query and record type
   while paging. See [local portal routes](operations.md#local-portal-routes).
 
 ## Charts
 
-`{% chart id: '<chart id>' viewid: '<view id>' %}` with `liquidServiceTags: observed` writes the platform's chart
-markup, a `div.crm-chart` naming the chart, the view, the language and the chart service. The platform chart script
+`{% chart id: '<chart id>' viewid: '<view id>' %}` writes the platform's chart
+markup (unless `liquidServiceTags` is `dotliquid`), a `div.crm-chart` naming the chart, the view, the language and the chart service. The platform chart script
 (on a page whose captured platform shell loads it) draws it from
 `GET /_services/visualizations/get-chart-builder?chartId=&viewId=`, which Mirage answers from the exported system
 chart (`Entities/<table>/Visualizations/`) and view (`mirage/lib/portal-chart-builder.mjs`), with the keys of the hosted
 answer:
 
 - `FetchXml` is the chart's aggregate fetch with the view's root filters added, written as the platform writes it (two
-  spaces, CRLF, ` />`); `OuterQuery.Query` is the chart's own fetch. A view's `link-entity` filters are not added.
+  spaces, CRLF, ` />`); `OuterQuery.Query` is the chart's own fetch. The linked tables of a view and its conditions on
+  them are not added, so such a chart can count rows outside the view; `PORTAL_CHART_VIEW_LINKS_SKIPPED` names the chart
+  and the view.
 - `DataJson` is `for(;;);` and the aggregate rows the visitor may read: `RowId`, `RowType` (the table's object type
-  code), each column alias with its text and `<alias>_Value` with its value; a measure's text has two decimals. `Data`
-  holds the same rows as platform entity records.
+  code), each column alias with its text and `<alias>_Value` with its value; a measure's text has two decimals. The text
+  of a group is the label of a choice or Yes/No column in the visitor's site language, or the name of a lookup's row; it
+  is the value itself when there is no label. `Data` holds the same rows as platform entity records.
 - `Query`, `ChartDefinition.Fetch` and `ChartDefinition.DataDescription` are the merged fetch as the platform's query
   object. Its mapped values are the captured ones and the `fetch.xsd` orders they belong to (aggregates `count`,
   `countcolumn`, `sum`, `avg`, `min`, `max`; filters `and`, `or`; condition `eq`); another operator is null and
@@ -377,9 +785,10 @@ answer:
 
 ## Error pages
 
-`pageErrorPresentation: generic-error` replaces the simulator diagnostic for every HTTP 500 server exception of a GET
-page request with the page a hosted site returned for each one: a rewrite layout or route handler
-failure, a page-query rejection (with `observed.requestValidation: aspnet-query`), a site-marker redirect's null
+Every HTTP 500 server exception of a GET page request answers the page that the recorded sites returned for each one
+(`pageErrorPresentation: generic-error`, the default). The page names no reason. Read it in the findings (`/_sim/`); the
+response header `x-sim-error-code` has the code of the finding. These exceptions are: a rewrite layout or route handler
+failure, a refused page address, a site-marker redirect's null
 reference, the legacy CMS file browser and a failed page render. The page has the generic title and a dialog with the
 heading, `Error ID # [<id>]` (a fresh local UUID) and the UTC time; no exception text is shown. Before the dialog a
 script hands the server log to the Power Pages DevTools extension (`updateDevToolRuntime`), also for anonymous
@@ -390,7 +799,9 @@ telemetry scripts and stylesheet are not produced. An exported `Portal Generic E
 the same dialog, after the same server log: Mirage chooses the localized snippet, honors its Text or HTML type and skips
 Liquid. The hosted site observed had no such snippet, so its place in the dialog is inferred; another hosted site showed
 the snippet with `Error ID: [<id>]`, date and portal ID lines, which the newer dialog replaces. Other methods, statuses
-and API responses retain their normal response; without the setting the simulator diagnostic names the exception. [Power
+and API responses retain their normal response; with `pageErrorPresentation: diagnostic` the page of
+the simulator names the exception. One page has the error page of the site also then: a page whose form reads a table over
+[the limit of joins](dataverse-parity.md#joins-that-permissions-add). [Power
 Pages error log](https://learn.microsoft.com/en-us/power-pages/admin/view-portal-error-log).
 
 ## Golden-liquid conformance

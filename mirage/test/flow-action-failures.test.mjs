@@ -1,3 +1,4 @@
+// @test-kind contract: one failure rule for the provider-backed actions of a flow, and what their failure branches read (mirage/docs/operations.md)
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,7 +33,8 @@ const withHandlers = (action) => ({
         statusCode: 502,
         body: {
           status: "@actions('Call')['status']",
-          code: "@actions('Call')['error']['code']",
+          code: "@actions('Call')?['code']",
+          error: "@actions('Call')?['error']?['code']",
           upstream: "@outputs('Call')['statusCode']",
         },
       },
@@ -40,8 +42,12 @@ const withHandlers = (action) => ({
   },
 });
 
+// A failed connector action has a code and no error, as recorded for the Dataverse connector (flow-connector-failures.test.mjs).
 test('a pack connector answer of 4xx or 5xx fails its action and runs the failure branch', async () => {
-  for (const statusCode of [404, 500]) {
+  for (const [statusCode, code] of [
+    [404, 'NotFound'],
+    [500, 'InternalServerError'],
+  ]) {
     const connectors = createConnectorRuntime({
       packs: [pack({ Op: async () => ({ statusCode, body: { error: { message: 'invented failure' } } }) })],
     });
@@ -52,7 +58,7 @@ test('a pack connector answer of 4xx or 5xx fails its action and runs the failur
       connectors,
       diagnostic: (d) => d.code === 'FLOW_ACTION' && trace.push([d.action, d.status, d.error?.code]),
     });
-    assert.deepEqual(answer, { status: 502, body: { status: 'Failed', code: 'ActionFailed', upstream: statusCode } });
+    assert.deepEqual(answer, { status: 502, body: { status: 'Failed', code, error: null, upstream: statusCode } });
     assert.deepEqual(
       trace.find((t) => t[0] === 'Call'),
       ['Call', 'Failed', 'ActionFailed'],
@@ -121,7 +127,10 @@ test('a retried 503 that never recovers fails the action with every attempt jour
     retry = whenScheduled(scheduler, 'connector-retry');
     await scheduler.advance(1000);
   }
-  assert.deepEqual(await pending, { status: 502, body: { status: 'Failed', code: 'ActionFailed', upstream: 503 } });
+  assert.deepEqual(await pending, {
+    status: 502,
+    body: { status: 'Failed', code: 'ServiceUnavailable', error: null, upstream: 503 },
+  });
   const [run] = runs.list();
   const entry = runs.get(run.id).journal.Call;
   assert.equal(entry.status, 'Failed');
@@ -131,6 +140,7 @@ test('a retried 503 that never recovers fails the action with every attempt jour
   );
 });
 
+// @test-kind observation: a child flow in a hosted Power Automate environment, recorded 2026-12-23, two runs: its Response of 500 fails the parent action with the code InternalServerError. The answer of the parent run is Mirage's own.
 test('a child flow Response of 500 fails the parent Workflow action', async () => {
   const definition = withHandlers({
     type: 'Workflow',
@@ -146,7 +156,10 @@ test('a child flow Response of 500 fails the parent Workflow action', async () =
       runChildFlow: async () => ({ statusCode: 500, headers: {}, body: { error: 'invented child failure' } }),
     },
   });
-  assert.deepEqual(answer, { status: 502, body: { status: 'Failed', code: 'ActionFailed', upstream: 500 } });
+  assert.deepEqual(answer, {
+    status: 502,
+    body: { status: 'Failed', code: 'InternalServerError', error: 'ActionFailed', upstream: 500 },
+  });
 });
 
 test('a row-triggered run whose pack action answers 500 completes Failed', async (t) => {

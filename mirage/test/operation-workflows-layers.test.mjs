@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { importOperationWorkflows } from '../lib/exported-operations.mjs';
 import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
+import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const FLOW = '77777777-7777-4777-8777-777777777781';
@@ -38,4 +39,24 @@ test('operation workflows are read from a lower-case Workflows folder in a direc
     assert.deepEqual(flow.definition, { properties: { definition: { actions: {} } } });
     assert.equal(flow.file, path.join(layer.dir, 'workflows', 'Invented-flow.json'));
   }
+});
+
+test('a cloud flow that only the customizations.xml of a Solution ZIP describes is read with its state', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'operation-layers-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const zip = path.join(root, 'solution.zip');
+  const entries = {
+    'solution.xml': files['Other/Solution.xml'],
+    'customizations.xml': `<ImportExportXml><Workflows><Workflow WorkflowId="{${FLOW}}" Name="Invented flow"><JsonFileName>/Workflows/Invented-flow.json</JsonFileName><Category>5</Category><StateCode>1</StateCode></Workflow></Workflows></ImportExportXml>`,
+    'Workflows/Invented-flow.json': files['workflows/Invented-flow.json'],
+  };
+  await fs.writeFile(
+    zip,
+    writeSolutionAssetEntries(Object.entries(entries).map(([name, text]) => ({ name, data: Buffer.from(text) }))),
+  );
+  const { layers } = await scanSolutionSources([zip]);
+  const flow = (await importOperationWorkflows(layers)).get(FLOW);
+  assert.deepEqual([flow?.name, flow?.active], ['Invented flow', true]);
+  assert.deepEqual(flow.definition, { properties: { definition: { actions: {} } } });
+  assert.equal(path.basename(flow.activation.sourceFile), 'customizations.xml');
 });

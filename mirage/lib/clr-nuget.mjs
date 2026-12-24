@@ -36,6 +36,8 @@ export function nugetPackageFiles(name, version, files, { env = process.env } = 
       {
         env: { ...buildEnvironment(env), NUGET_PACKAGES: packages },
         cwd,
+        // Its output is not used, and a pipe could be held by another process (child-output.mjs).
+        stdio: 'ignore',
         windowsHide: true,
         timeout: 600_000,
       },

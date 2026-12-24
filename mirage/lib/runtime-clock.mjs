@@ -1,5 +1,6 @@
 // One clock, id and scheduler source for an organization runtime. The defaults are wall time, random GUIDs and real
 // timers; tests and acceptance runs pass fixedClock, sequentialIds and a manual scheduler for reproducible state.
+import { assertKnownOptions } from './known-options.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { uuidV5 } from './dataverse-security.mjs';
@@ -85,7 +86,8 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
  * ponytail: "blocked" is judged from continuations the task queued and process-wide I/O activity, not from what the task
  * awaits; a task waiting on unrelated I/O that never completes keeps runDue() waiting. Explicit wait handles would be exact.
  */
-export function createScheduler({ clock = systemClock, manual = false, faults = null } = {}) {
+export function createScheduler({ clock = systemClock, manual = false, faults = null, ...unknown } = {}) {
+  assertKnownOptions('createScheduler(options)', unknown, ['clock', 'manual', 'faults']);
   const now = clockFunction(clock);
   const tasks = new Map(); // handle -> { task, name, due, delay, order, attempt, timer, immediate }
   const running = new Set(); // entries of started tasks, each with its settle promise (entry.tracked)
@@ -236,7 +238,8 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
     clock,
     // continuation: false marks a task the scheduling task never awaits (a durable wake-up such as the next committed-job
     // tick or a suspended flow run's wait timer), so it never makes that task count as blocked.
-    schedule(task, delayMs = 0, { name = null, continuation = true } = {}) {
+    schedule(task, delayMs = 0, { name = null, continuation = true, ...extra } = {}) {
+      assertKnownOptions('scheduler.schedule(task, delayMs, options)', extra, ['name', 'continuation']);
       if (typeof task !== 'function') throw new TypeError('A scheduled task must be a function.');
       if (closed) return null;
       const delay = Math.max(0, Number(delayMs) || 0),

@@ -437,6 +437,7 @@ test('exported column permission profiles restrict read/create/update by exact m
   assert.equal(webApiPolicy(portal, store, 'contact').project({ companyid: 'company' }).companyid, 'company');
 });
 
+// @test-kind security+observation: recorded live 2026-12-22, two runs: a column of a joined table that is not enabled answers 403 90040101 naming both; a join on a column no relationship uses was not recorded and is refused the same way
 test('FetchXML may traverse source-mapped internal intersections without publishing an intersect Web API', () => {
   const state = fixture();
   state.mappings.contact.relationships.tags = {
@@ -480,7 +481,9 @@ test('FetchXML may traverse source-mapped internal intersections without publish
         xml.replace('<link-entity name="account"', '<attribute name="accountid"/><link-entity name="account"'),
         'contact',
       ),
-    (error) => error.code === 'WebApiTableNotEnabled',
+    (error) =>
+      error.status === 403 &&
+      error.message === 'Attribute accountid in table contact_account is not enabled for Web Api.',
   );
   assert.throws(
     () =>
@@ -490,20 +493,20 @@ test('FetchXML may traverse source-mapped internal intersections without publish
         xml.replace('name="contact_account" from="contactid"', 'name="contact_account" from="secret"'),
         'contact',
       ),
-    (error) => error.code === 'WebApiTableNotEnabled',
+    (error) =>
+      error.status === 403 && error.message === 'Attribute secret in table contact_account is not enabled for Web Api.',
   );
-  assert.throws(
-    () =>
-      webApiFetchPolicy(
-        portal,
-        store,
-        xml.replace(
-          'name="contact_account" from="contactid" to="contactid"',
-          'name="contact_account" from="accountid" to="companyid"',
-        ),
-        'contact',
+  // Another pair of keys is an ordinary link, which needs no enabled table either while it uses no column.
+  assert.doesNotThrow(() =>
+    webApiFetchPolicy(
+      portal,
+      store,
+      xml.replace(
+        'name="contact_account" from="contactid" to="contactid"',
+        'name="contact_account" from="accountid" to="companyid"',
       ),
-    (error) => error.code === 'WebApiTableNotEnabled',
+      'contact',
+    ),
   );
 });
 
@@ -525,7 +528,14 @@ test('plain field lists expose only metadata-proven lookup aliases and empty pro
       $filter: '_companyid_value eq abcdefab-cdef-abcd-abcd-abcdefabcdef',
     }),
   );
-  policy.assertWrite({ 'company@odata.bind': '/accounts(company)' });
+  // A bind needs its navigation in the list under the name as sent; the column alone does not enable it (recorded
+  // 2026-12-22, two runs: with only x_region listed, x_Region@odata.bind answered 403 90040101).
+  assert.throws(
+    () => policy.assertWrite({ 'company@odata.bind': '/accounts(company)' }),
+    (error) => error.code === 'WebApiFieldNotEnabled' && error.status === 403,
+  );
+  const listed = { ...portal, settings: { ...portal.settings, 'Webapi/contact/fields': 'fullname,companyid,company' } };
+  webApiPolicy(listed, store, 'contact').assertWrite({ 'company@odata.bind': '/accounts(company)' });
   // The write allow-list is checked before unknown attributes reach Dataverse.
   assert.throws(
     () =>
@@ -569,7 +579,10 @@ test('plain field lists expose only metadata-proven lookup aliases and empty pro
   restricted.assert('fullname');
   restricted.assertWrite({ fullname: 'changed' });
   assert.throws(
-    () => restricted.assertWrite({ 'company@odata.bind': '/accounts(company)' }),
+    () =>
+      webApiPolicy({ ...portal, settings: listed.settings }, store, 'contact').assertWrite({
+        'company@odata.bind': '/accounts(company)',
+      }),
     (error) => error.code === 'WebApiColumnPermissionDenied',
   );
   assert.deepEqual(
@@ -648,7 +661,9 @@ test('FetchXML applies the lookup column grant to generated names supplied in pr
     adx_permissions: [746610000],
   };
   const portal = {
-    settings: { ...settings, 'Webapi/contact/fields': 'fullname,companyid,companyidname' },
+    // Only a table without a column list answers all-attributes: a site with the wildcard exemption.
+    settings: { ...settings, 'Webapi/contact/fields': '*' },
+    observed: { webApiWildcard: 'exempt' },
     webApiIdentity: { roleSource: 'memberships', roleIds: ['reader'] },
     records: [
       {
@@ -666,11 +681,27 @@ test('FetchXML applies the lookup column grant to generated names supplied in pr
   const project = webApiFetchPolicy(portal, store, xml, 'contact');
   assert.deepEqual(project(returned), { contactid: 'person', fullname: 'Sample contact' });
   const explicit = xml.replace('<all-attributes/>', '<attribute name="companyidname"/>');
-  assert.throws(() => webApiFetchPolicy(portal, store, explicit, 'contact'), { code: 'WebApiFieldNotEnabled' });
+  // A query that names the display column answers no value for it, before and after the grant.
+  const named = () => webApiFetchPolicy(portal, store, explicit, 'contact')(returned);
+  assert.equal(Object.hasOwn(named(), 'companyidname'), false);
+  // With a column list all-attributes is refused, and a listed display column stays without a value.
+  const listed = {
+    ...portal,
+    observed: undefined,
+    settings: { ...settings, 'Webapi/contact/fields': 'fullname,companyid,companyidname' },
+  };
+  assert.throws(() => webApiFetchPolicy(listed, store, xml, 'contact'), {
+    code: 'WebApiFieldNotEnabled',
+    details: { attribute: 'All Columns', table: 'contact' },
+  });
+  const beside = explicit.replace('<attribute', '<attribute name="fullname"/><attribute');
+  const answered = { contactid: 'person', fullname: 'Sample contact' };
+  assert.deepEqual(webApiFetchPolicy(listed, store, beside, 'contact')(returned), answered);
 
   lookupGrant.adx_permissions = [746610001];
   assert.deepEqual(webApiFetchPolicy(portal, store, xml, 'contact')(returned), returned);
-  assert.deepEqual(webApiFetchPolicy(portal, store, explicit, 'contact')(returned), returned);
+  assert.equal(Object.hasOwn(named(), 'companyidname'), false);
+  assert.deepEqual(webApiFetchPolicy(listed, store, beside, 'contact')(returned), answered);
 });
 
 test('FetchXML resolves forward-declared link aliases without skipping their column policy', () => {
@@ -794,6 +825,7 @@ test('HTTP optional profile default inherits table grants while explicit sensiti
   }
   response = await request('/_api/contacts?$select=fullname,secret');
   assert.equal(response.status, 403, 'an explicit $select of the column without Read stays refused');
+  app.portal.settings['Webapi/contact/fields'] = 'contactid,fullname,secret';
   response = await request('/_api/contacts?$select=contactid,fullname');
   assert.equal(response.status, 200);
   assert.equal((await response.json()).value[0].secret, undefined);
@@ -869,6 +901,8 @@ test('native lookup bindings do not publish target endpoints and enforce source 
     sourceDir: directory,
     initial,
     watch: false,
+    // The invented rows have names for IDs; a portal reads a GUID or a key only.
+    observed: { webApiReferenceErrors: 'dataverse' },
   });
   ownedFixture(t).add(() => app.close());
   const csrf = app.csrf;
@@ -882,7 +916,15 @@ test('native lookup bindings do not publish target endpoints and enforce source 
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   assert.equal((await call('/_api/accounts')).status, 404);
-  assert.equal((await call('/_api/accounts', 'HEAD')).status, 404);
+  // Recorded on a hosted site, two runs (paqvilo-developer online-behaviour-parity list-p-liquid): HEAD answers 406 with no
+  // body for a table that is not enabled, and the same for a name that is no table, so it reveals nothing.
+  for (const route of ['/_api/accounts', '/_api/x_nosuchthings']) {
+    const head = await call(route, 'HEAD');
+    assert.equal(head.status, 406, route);
+    assert.equal(head.headers.get('content-length'), '0', route);
+    assert.equal(head.headers.get('content-type'), null, route);
+    assert.equal(await head.text(), '', route);
+  }
   let response = await call('/_api/contacts', 'POST', {
     fullname: 'Native bound row',
     'company@odata.bind': '/accounts(company)',
@@ -958,7 +1000,7 @@ test('HTTP Web API field gates cover projection, selects, filters, expands, Fetc
   );
   await fs.writeFile(
     path.join(directory, 'sitesetting.yml'),
-    Object.entries(settings)
+    Object.entries({ ...settings, 'Webapi/contact/fields': 'contactid,fullname,company,companyid' })
       .map(([name, value]) => `- adx_name: ${name}\n  adx_value: '${value}'`)
       .join('\n'),
   );
@@ -1104,7 +1146,10 @@ test('observed explicit lookup wire fields separate OData admission from logical
   ])
     assert.throws(() => policy.assertQuery(new URLSearchParams(query)), denied);
   policy.assertQuery(new URLSearchParams({ $select: 'fullname', $expand: 'company($select=name)' }));
-  policy.assertWrite({ 'company@odata.bind': '/accounts(company)' }, 'update');
+  // The list holds companyid only: a bind needs the navigation name itself (recorded 2026-12-22, two runs).
+  assert.throws(() => policy.assertWrite({ 'company@odata.bind': '/accounts(company)' }, 'update'), denied);
+  const bindable = { ...portal, settings: { ...portal.settings, 'Webapi/contact/fields': 'fullname,company' } };
+  webApiPolicy(bindable, store, 'contact').assertWrite({ 'company@odata.bind': '/accounts(company)' }, 'update');
   webApiFetchPolicy(
     portal,
     store,
@@ -1305,8 +1350,8 @@ test('a user-configured mapping publishes a lookup alias only when Solution meta
   assert.equal(seededFields.includes('_x_parentid_value'), true);
 });
 
-// @test-kind contract: observed.fetchLinkBudgetError selects the link-budget error text for every portal Web API FetchXML
-// budget overflow, including an authored query whose own joins exceed the budget (mirage/docs/dataverse-parity.md)
+// @test-kind contract: observed.fetchLinkBudgetError selects the link-budget error text of the finding for an authored
+// query whose own joins exceed the budget; the answer is the generic 500 (mirage/docs/dataverse-parity.md)
 test('observed fetchLinkBudgetError governs an authored FetchXML query that exceeds the link budget on its own', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-link-budget-'));
   ownedFixture(t).remove(async () => {
@@ -1334,8 +1379,15 @@ test('observed fetchLinkBudgetError governs an authored FetchXML query that exce
     });
     try {
       const response = await fetch(app.url + '/_api/contacts?fetchXml=' + encodeURIComponent(xml));
-      assert.equal(response.status, 400);
-      return JSON.stringify(await response.json());
+      assert.equal(response.status, 500);
+      assert.deepEqual(await response.json(), {
+        error: {
+          code: '9004010A',
+          message: 'An unexpected error occurred while processing the request',
+        },
+      });
+      const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+      return diagnostics.find(({ code }) => code === 'PortalQueryAdmissionFailure').message;
     } finally {
       await app.close();
     }

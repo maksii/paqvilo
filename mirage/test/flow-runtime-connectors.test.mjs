@@ -99,12 +99,20 @@ test('an exported flow Http action reaches a rewritten loopback URL and failures
   const bare = await executeFlowDefinition({
     definition: {
       ...d,
-      actions: { ...d.actions, call: { type: 'Http', inputs: { method: 'GET', uri: 'https://other.example.test/' } } },
+      actions: {
+        ...d.actions,
+        call: { type: 'Http', inputs: { method: 'GET', uri: 'https://other.example.test/' } },
+        reply: {
+          ...d.actions.reply,
+          inputs: { body: { outputs: "@outputs('call')", error: "@actions('call')?['error']?['code']" } },
+        },
+      },
     },
     input: {},
     connectors,
   });
-  assert.deepEqual(bare.body, { status: 'Failed', code: null, body: null, error: 'ProviderUnavailable' });
+  // Without an answer it has an error and no outputs (recorded on hosted flows, 2026-12-23, two runs).
+  assert.deepEqual(bare.body, { outputs: null, error: 'ProviderUnavailable' });
 });
 
 test('inspectFlowDefinition reports the connection of every connector action', () => {

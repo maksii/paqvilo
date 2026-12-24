@@ -283,4 +283,26 @@ test('the authorization code flow signs in through the loopback redirect with PK
     !JSON.stringify(notes).includes('invented-access') && !JSON.stringify(notes).includes('invented-refresh'),
     'no token in diagnostics',
   );
+  // A refresh inside the transaction of a flow run stays when that run fails: the server took the old refresh token back.
+  const call = () =>
+    connectors.invoke({
+      connectorId: NAME,
+      operationId: 'GetPeople',
+      connection: connectors.resolve({ connectorId: NAME, connectionId: 'conn-oauth' }),
+      parameters: { id: '3' },
+    });
+  time += 61000;
+  await assert.rejects(
+    store.transact(async () => {
+      await call();
+      throw new Error('a later action failed');
+    }),
+    /a later action failed/,
+  );
+  await call();
+  assert.deepEqual(
+    issued.slice(1).map((body) => body.refresh_token),
+    ['invented-refresh-1', 'invented-refresh-2'],
+  );
+  assert.deepEqual(api.slice(2), ['Bearer invented-access-3', 'Bearer invented-access-3']);
 });

@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { auditQuery, auditText, idMatches } from './audit-log.mjs';
 import { currentRequest } from './request-context.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { keepLength } from './start-writes.mjs';
 import { mergeTraceSettings, traceSettings } from './trace-settings.mjs';
 
 const REDACTED = '[redacted]';
@@ -82,9 +83,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // whole keys.
 const SECRET_KEY =
   /password|passwd|secret|token|auth(?:orization|entication)|cookie|credential|apikey|signature|sharedaccesssignature|authvalue|connectionstring|saskey|sharedaccesskey|accountkey|instrumentationkey|popreceipt|function(?:s)?key|subscriptionkey|privatekey|^sas$|^sig$/i; // NOSONAR: regex kept: a rewrite would change matches or captures
-// `invitation` matches as a whole key and `invitationcode` anywhere in the key, through isSecretKey.
+// `invitation` matches as a whole key; `invitationcode` and `identityheader` anywhere in the key, through isSecretKey.
 const SECRET_KEY_EXACT = new Set(['invitation']);
-const SECRET_KEY_PART = ['invitationcode'];
+const SECRET_KEY_PART = ['invitationcode', 'identityheader'];
 const isSecretKey = (key) => {
   const lower = key.toLowerCase();
   return SECRET_KEY.test(key) || SECRET_KEY_EXACT.has(lower) || SECRET_KEY_PART.some((part) => lower.includes(part));
@@ -262,6 +263,12 @@ function capture(thunk, limit) {
   } catch (error) {
     return { value: { captureError: auditText(error?.message ?? error, 500) }, bytes: 0 };
   }
+}
+
+// A mode given at creation leaves a folder or file of an earlier version as it was. A file system without modes, or an
+// owner that is another account, still gets its traces.
+async function keepPrivate(file, mode) {
+  if (process.platform !== 'win32') await fs.chmod(file, mode).catch(() => {});
 }
 
 function flat(attributes) {
@@ -959,11 +966,15 @@ export function createTraceStore({
           complete: trace.running === 0,
         })}\n`;
         return (async () => {
+          const file = path.join(folder, `${at.slice(0, 10)}.ndjson`);
+          await keepLength(file, undefined, { ending: () => queue });
           if (!directories.has(folder)) {
-            await fs.mkdir(folder, { recursive: true });
+            await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+            await keepPrivate(folder, 0o700);
+            await keepPrivate(file, 0o600);
             directories.add(folder);
           }
-          await fs.appendFile(path.join(folder, `${at.slice(0, 10)}.ndjson`), line);
+          await fs.appendFile(file, line, { mode: 0o600 });
           persistence.written++;
         })();
       })
@@ -1385,6 +1396,10 @@ export function createTraceStore({
       remembered.delete(key);
       remembered.set(key, value);
       return { ...value };
+    },
+    /** Drops the span remembered for key: later work under it starts a trace of its own. */
+    forget(key) {
+      remembered.delete(key);
     },
     /**
      * Adds one link { traceId, spanId, relation } (relation 'triggered' by default) to the retained span spanId, running

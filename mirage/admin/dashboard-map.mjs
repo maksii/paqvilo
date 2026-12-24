@@ -1582,7 +1582,10 @@ export function timelineRange(startedAt, now = Date.now(), buckets = 24) {
   if (!Number.isFinite(from) || now < from) return null;
   return { from, to: now, bucketMs: Math.max(1000, Math.ceil((now - from) / (buckets - 1)) || 1000) };
 }
-/** Findings per bucket of `range` from the /diagnostics items (`time`, `count`; a grouped finding at its time). */
+/**
+ * Findings per bucket of `range` from the /diagnostics items (`time`, `count`; a grouped finding at its time). A repeated
+ * finding has a `lastTime` and is one finding, as in the tile's total: it counts once, when it was first seen.
+ */
 export function findingsTimeline(items, range) {
   if (!range) return null;
   const values = Array.from({ length: Math.floor((range.to - range.from) / range.bucketMs) + 1 }, () => 0);
@@ -1590,7 +1593,7 @@ export function findingsTimeline(items, range) {
     const at = Date.parse(item?.time ?? '');
     if (!Number.isFinite(at) || at > range.to) continue;
     // A finding recorded before the start (source loading) counts in the first bucket.
-    values[Math.max(0, Math.floor((at - range.from) / range.bucketMs))] += num(item.count) ?? 1;
+    values[Math.max(0, Math.floor((at - range.from) / range.bucketMs))] += item.lastTime ? 1 : (num(item.count) ?? 1);
   }
   return values;
 }
@@ -1929,11 +1932,16 @@ function heroChips(runtime, planned, health) {
     ? `${chip('Site', health.site, 'The portal site this runtime serves.')}${chip('Uptime', health.uptime, 'How long this runtime has been running since it started.')}`
     : '';
   if (health) return healthChips ? `<ul class="dm-chips">${healthChips}</ul>` : '';
+  const failed = runtime.failedReload;
+  const failedState = failed?.retrying ? 'failed, trying again' : 'failed';
+  const failedChip = failed
+    ? chip('Last reload', failedState, `The previous sources stay in force. ${failed.message}`)
+    : '';
   return (
     `<ul class="dm-chips">${chip('Record changes', recordChanges, 'What happens to records you add or change in the preview. Set in setup (Data step, or Simulation & state).')}` +
     `${planned ? '' : chip('Clock', clockValue, 'The time the preview uses for dates and scheduled work: real time follows this computer, fixed time stays at a set moment for repeatable tests.')}` +
     `${planned || runtime.revision == null ? '' : chip('Source version', runtime.revision, 'Starts at 1 and goes up each time the preview picks up changed export files without a restart.')}` +
-    `${chip('Deployment profile', runtime.deploymentProfile, 'The deployment settings applied, such as a test or production stage of your site.')}${runtime.reloading ? chip('Reload', 'in progress', 'The preview is reading changed export files.') : ''}</ul>`
+    `${chip('Deployment profile', runtime.deploymentProfile, 'The deployment settings applied, such as a test or production stage of your site.')}${runtime.reloading ? chip('Reload', 'in progress', 'The preview is reading changed export files.') : ''}${failedChip}</ul>`
   );
 }
 

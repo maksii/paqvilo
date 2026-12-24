@@ -11,12 +11,16 @@
 // `.azure.txt` note file name the sample lists and strips, "These APIs will perform multiple updates on the note
 // (Annotation) entity as files are uploaded in chunks", the 10 GB file limit, and that the token InitializeUpload answers
 // addresses the note (the sample links annotation(<token>) for download and delete).
-// Inferred (no published detail): the placeholder body (Mirage's cloud attachment shape { Name, Type, Size, Url }), the
-// MIME type taken from the file name's extension, 200 with the token as a JSON string, 204 for UploadBlock and delete,
-// Delete on the note for delete (the walk-through grants none, but the API "follows table permissions"), chunks placed by
-// offset in any order with the file committed once every chunk arrived, chunkSize absent meaning one unchunked request, and
-// FU00010 for a token that names no upload of this visitor and file. The bytes live on storage route
-// portalCloudAttachments under <container>/<annotationid>/<file name>.
+// Recorded on a site with its storage configured (2026-12-24, two runs a cell unless a comment says otherwise): there is no
+// upload session, the token is the note's id. UploadBlock takes the id of a finished upload and of a plain note too, and
+// turns it into the file note of x-ms-file-name. Mirage does so only for a visitor with the recorded permissions
+// (recordedVisitor); any other goes on with an upload of its own and gets FU00010 for the rest. Without chunkSize it is the platform's
+// 500 page. InitializeUpload leaves the note's body empty and marks it *WEB*; download and delete admit a note by that
+// mark and its .azure.txt name. The refusals of RECORDED_REFUSALS answer { ErrorCode, Message }.
+// Inferred (no published detail): the provider key, the MIME type taken from the file name's extension, 200 with the token
+// as a JSON string, chunks placed by offset in any order with the file committed once every chunk arrived. While chunks of
+// a file are staged the upload belongs to the visitor session and identity that sent them and to its name and size
+// (Mirage-own). The bytes live on storage route portalCloudAttachments under <container>/<annotationid>/<file name>.
 // Downloads follow the documented Site/FileManagement/DownloadViaSASUri (default true): download answers 302 to a read URL
 // that expires after DownloadSASUriExpiryTimeSpan (default 00:10:00). The Azure blob host is a local stand-in on the portal
 // origin, /_api/file/sas/<blob path>, with Azure's service SAS query names (se, sp, sr, rscd, rsct, sig) and Get Blob
@@ -35,16 +39,18 @@ import { GUID_PATTERN } from './dataverse-values.mjs';
 import { portalRecordWrites } from './form-service.mjs';
 import { readRawBody } from './http-body.mjs';
 import { platformErrorDocument } from './page-error-presentation.mjs';
+import { grantsOfEvery, parentGrant } from './permissions.mjs';
 import { siteSetting } from './redirects.mjs';
+import { releaseBody } from './storage-provider.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
-import { contentDisposition, siteHeaders } from './response-headers.mjs';
+import { BLOB_LINK_HEADER_REFUSED, blobLinkHeader, contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const MB = 1024 * 1024;
-// Learn: "Chunk size is greater than 100 mb" (FU00013), "More than 128-mb file without chunking" (FU00017),
+// Learn: "Chunk size is greater than 100 mb" (FU00013),
 // "Azure File size of up to 10 GB is supported", MaxFileSize default 1048576 KB.
 const MAX_CHUNK = 100 * MB;
-const MAX_UNCHUNKED = 128 * MB;
 const MAX_FILE = 10 * 1024 * MB;
 const DEFAULT_MAX_KB = 1048576;
 // Azure block blobs hold at most 50,000 committed blocks.
@@ -70,19 +76,24 @@ const FU = Object.freeze({
   // Hosted session F2 (fileapi runs a and b): the code is FU0009 (four digits, not Learn's FU00009) with this message.
   // Only the download route was captured; the other routes are assumed to answer the same.
   FU0009: [501, 'Azure webapi is not enabled for use'],
-  // dec17-portal r9-spare-azure-ab-1797673826655 enabled.a and enabled.b: the four-digit code of an unknown record or upload
-  // token while the storage account settings are missing (block, download and delete routes).
+  // The four-digit code of an unknown note or upload token on the block, download and delete routes: with the storage
+  // account settings missing (dec17-portal r9-spare-azure-ab-1797673826655 enabled.a and enabled.b) and with them set
+  // (2026-12-24, runs a and b).
   FU0002: [404, 'Record is not found'],
-  FU00010: [400, "Requested file isn't available for {0}"],
-  FU00012: [400, "File doesn't exist"],
+  // The same runs: the three routes for a note that belongs to no record, under a Parent permission.
+  FU0003: [403, "You don't have permissions to perform this operation"],
+  FU00010: [400, 'Requested file is not available for {0}'],
+  FU00012: [404, "File doesn't exist"],
   FU00013: [400, 'Chunk size is greater than 100mb'],
   FU00014: [400, 'File size not provided'],
   FU00015: [400, 'File extension is not supported'],
   FU00016: [400, 'File mimetype is not supported'],
-  FU00017: [400, 'File size is more than 128mb'],
   FU00018: [403, "Microsoft Entra application doesn't have permissions to perform this operation"],
+  FU00021: [400, 'File mime type or extension is not supported'],
   FU00022: [400, 'Azure configurations are incorrect'],
 });
+// The refusals recorded with their body, { ErrorCode, Message }, and the page cache headers.
+const RECORDED_REFUSALS = new Set(['FU0009', 'FU0002', 'FU0003', 'FU00010', 'FU00012', 'FU00021']);
 
 const fu = (code, argument) => {
   const [status, template] = FU[code];
@@ -92,6 +103,11 @@ const fu = (code, argument) => {
 const own = (code, message, status = 400) => new DataError(message, status, code, { fileApi: true, mirageOwn: true });
 
 const AZURE_SUFFIX = '.azure.txt';
+// The note text of a new upload. Download and delete serve a note only with this mark, whatever its name (2026-12-24, runs
+// d and g). Another KnowledgeManagement/NotesFilter value is not recorded.
+const WEB_MARK = '*WEB*';
+// The note's own type, whatever the file (2026-12-24, runs c and g).
+const NOTE_TYPE = 'application/octet-stream';
 const ACCOUNT = /^[a-z0-9]{3,24}$/;
 
 const ROUTES = [
@@ -221,8 +237,18 @@ async function unconfiguredRoute(route, req, res, url, deps) {
 // azure-file-initialize-disabled, demo runs a and b, and r9-spare-azure-ab-1797673826655 enabled.a and .b); the document
 // also the platform default policy with a fresh nonce.
 function disabledInitialize(req, res, deps) {
+  sendPlatformError(req, res, deps.portal);
+  return true;
+}
+
+/**
+ * The platform's error page (500), also for the services of native-services.mjs. Of a refused Delete or Deactivate and of
+ * an iCalendar address the status, the content type and the page are recorded (2026-12-24, two runs), and they agree with
+ * the recording above; the other headers are read there only.
+ */
+export function sendPlatformError(req, res, portal) {
   res.writeHead(500, {
-    ...siteHeaders(deps.portal ?? {}, { freshNonce: true }),
+    ...siteHeaders(portal ?? {}, { freshNonce: true }),
     ...correlationHeaders(500, { method: req.method }),
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-cache, no-store, must-revalidate',
@@ -230,7 +256,6 @@ function disabledInitialize(req, res, deps) {
     expires: '-1',
   });
   res.end(platformErrorDocument());
-  return true;
 }
 
 // The portal Web API's anti-forgery rule (webapi-handler.mjs assertAntiForgeryToken).
@@ -243,11 +268,9 @@ function respondError(cause, req, url, res, deps) {
   const headers = apiHeaders(deps.portal);
   if (cause?.code === 'PermissionDenied') {
     permissionDiagnostic(deps, url, cause);
-    cause = fu('FU00003');
+    cause = fu(cause.details?.unattached ? 'FU0003' : 'FU00003');
   } else if (cause?.name === 'ProviderError') cause = providerFailure(cause, deps);
-  // The disabled API answers { ErrorCode, Message } with the page cache headers (hosted session F2, fileapi runs a and b),
-  // as an unknown record does while the storage settings are missing (r9-spare-azure-ab-1797673826655 enabled.a and .b).
-  if (cause?.code === 'FU0009' || cause?.code === 'FU0002')
+  if (RECORDED_REFUSALS.has(cause?.code))
     return deps.json(
       res,
       cause.status,
@@ -334,12 +357,14 @@ async function sweep(deps) {
 }
 
 // Ends an upload once its chunk in flight settles: deleting the key discards its staged blocks (every provider's delete
-// drops uncommitted blocks). A failed discard is reported, never thrown.
+// drops uncommitted blocks). A key that holds the note's finished file is left alone: the file stays, and its staged
+// blocks go with the next upload or the delete. A failed discard is reported, never thrown.
 async function dropUpload(deps, id, session, storage = session.storage) {
   const uploads = uploadsOf(deps.store);
   if (uploads.get(id) === session) uploads.delete(id);
   session.ended = true;
   await session.writing;
+  if (!session.key || session.finished === session.key) return;
   try {
     await storage.delete(session.key);
   } catch (error) {
@@ -352,8 +377,8 @@ async function dropUpload(deps, id, session, storage = session.storage) {
   }
 }
 
-// x-ms-file-name: the base name as sent, or percent-encoded with x-ms-file-name-encoding uri-component (Mirage's
-// attach-file shim marker). A control character, a dot name or a name over 255 UTF-16 code units is refused.
+// x-ms-file-name: the base name as sent, or percent-encoded with x-ms-file-name-encoding uri-component (a
+// marker of Mirage). A control character, a dot name or a name over 255 UTF-16 code units is refused.
 function fileName(headers) {
   const raw = headers['x-ms-file-name'];
   if (raw == null || text(raw) === '') throw fu('FU00008');
@@ -393,6 +418,15 @@ function admitType(name, portal) {
   const type = mimeOfName(name) ?? 'application/octet-stream';
   if (!mimes.includes(type)) throw fu('FU00005');
   return type;
+}
+
+// UploadBlock answers one code for both (2026-12-24, runs c and g: a finished upload's token with an .exe name).
+function admitBlockType(name, portal) {
+  try {
+    return admitType(name, portal);
+  } catch (error) {
+    throw ['FU00004', 'FU00005'].includes(error?.code) ? fu('FU00021') : error;
+  }
 }
 
 // MaxFileSize is in KB (default 1048576, 1 GB); the platform supports files up to 10 GB.
@@ -454,6 +488,83 @@ function objectBinding(store, mapping, id) {
     : { objectid: { id, logical_name: mapping.logicalName } };
 }
 
+// A note's record: its lookup, or a bare id beside objecttypecode. null for a note that belongs to none.
+function noteRecord(note) {
+  const id = guid(note.objectid?.id ?? note.objectid);
+  const logical = note.objectid?.logical_name ?? note.objecttypecode?.value ?? note.objecttypecode;
+  return id ? { id, logical: text(logical).toLowerCase() } : null;
+}
+
+const SYSTEM_READ = Object.freeze({ admin: true });
+const unattached = () =>
+  new DataError('The note belongs to no record, so no Parent permission reaches it', 403, 'PermissionDenied', {
+    operation: 'read',
+    table: 'annotation',
+    unattached: true,
+  });
+
+// The permissions of the recorded visitor: a signed-in contact with every right on the notes in Parent scope, below a Global
+// permission on the record's table. What a visitor with fewer rights, another scope or no sign-in gets is not recorded.
+const NOTE_RIGHTS = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+const RECORD_RIGHTS = ['read', 'update', 'appendTo'];
+function recordedVisitor({ store, identity }, table = null) {
+  return grantsOfEvery(store, 'annotation', NOTE_RIGHTS, identity).some((grant) => {
+    const parent = grant.scope === 'parent' ? parentGrant(store, grant) : null;
+    if (!parent || (parent.scope ?? 'global') !== 'global' || (table && parent.entity !== table)) return false;
+    return grantsOfEvery(store, parent.entity, RECORD_RIGHTS, identity).includes(parent);
+  });
+}
+
+// The note that a token or a route key names, read as the visitor. The recorded visitor is told a note without a record
+// from one it may not read; any other visitor is not.
+async function fileNote(deps, key) {
+  const id = guid(key);
+  if (!id) throw fu('FU0002');
+  let note;
+  try {
+    note = await readRow(deps, 'annotation', id);
+  } catch (error) {
+    if (error?.code !== 'PermissionDenied') throw error;
+    if (!recordedVisitor(deps)) throw error;
+    const stored = await deps.store.get('annotation', id, SYSTEM_READ, { skipPluginRead: true });
+    throw stored && !noteRecord(stored) ? unattached() : error;
+  }
+  if (!note) throw fu('FU0002');
+  return { id, note };
+}
+
+// The grants a chunk needs, asked for every chunk whatever the token's history (InitializeUpload's, less Create): Read,
+// Append and Write on the note, Read and Append to on its record.
+async function writableNote(deps, token) {
+  const { note } = await fileNote(deps, token);
+  for (const operation of ['append', 'update'])
+    if (!allowed(deps.store, 'annotation', operation, note, deps.identity)) throw deny('annotation', operation);
+  const { id, logical } = noteRecord(note) ?? {};
+  if (!id) throw deny('annotation', 'append');
+  const record = await readRow(deps, logical, id);
+  if (!record || !allowed(deps.store, logical, 'appendTo', record, deps.identity)) throw deny(logical, 'appendTo');
+  return note;
+}
+
+// What a note's body holds: nothing (empty), or a placeholder and the key of the file it names. The object belongs to this
+// note, <container>/<annotationid>/<name>, so a crafted placeholder cannot name another file: its key is ''.
+async function noteFile(deps, note, id) {
+  let body, placeholder;
+  try {
+    body = await deps.attachmentBody('annotation', note);
+    placeholder = body ? JSON.parse(Buffer.from(body, 'base64').toString('utf8')) : null;
+  } catch {
+    placeholder = null;
+  }
+  const url = typeof placeholder?.Url === 'string' ? placeholder.Url : '';
+  return {
+    // A document whose body this visitor may not read is not an empty note.
+    empty: body !== undefined && !body && !note.isdocument,
+    placeholder,
+    key: url.split('/')[1] === id ? url : '',
+  };
+}
+
 const placeholderBody = (session) =>
   Buffer.from(
     JSON.stringify({ Name: session.name, Type: session.type, Size: session.size, Url: session.key }),
@@ -482,8 +593,8 @@ async function initializeUpload(route, req, res, deps) {
   // Admission uses the configured extensions and MIME allowlist in both modes. The recorded portal
   // stored and served the accepted file as a binary attachment independently of that admission check.
   const admittedType = admitType(name, deps.portal);
-  const hosted = deps.portal?.observed?.azureFileResponse === 'hosted';
-  const type = hosted ? 'application/octet-stream' : admittedType;
+  const hosted = observedValue(deps.portal?.observed, 'azureFileResponse') === 'hosted';
+  const type = hosted ? NOTE_TYPE : admittedType;
   assertMaxSize(size, deps.portal);
   const { mapping, id: recordId } = await regardingRecord(route, deps);
   const identity = deps.identity;
@@ -493,42 +604,20 @@ async function initializeUpload(route, req, res, deps) {
     objectid: { id: recordId, logical_name: mapping.logicalName },
     objecttypecode: mapping.logicalName,
     filename: `${name}${AZURE_SUFFIX}`,
-    mimetype: hosted ? type : 'text/plain',
+    mimetype: NOTE_TYPE,
+    notetext: WEB_MARK,
   };
   // The walk-through's note grants: Create and Append to add it, Write for the updates each chunk makes.
   for (const operation of ['create', 'append', 'update'])
     if (!allowed(deps.store, 'annotation', operation, candidate, identity)) throw deny('annotation', operation);
-  const uploads = uploadsOf(deps.store);
-  if (uploads.size >= MAX_UPLOADS)
-    throw own(
-      'FileUploadLimit',
-      `The local runtime has ${MAX_UPLOADS} unfinished Azure file uploads. Finish them or wait an hour for unused ones to expire.`,
-      409,
-    );
-  const owner = deps.owner({ start: true });
-  const session = {
-    owner,
-    name,
-    size,
-    type,
-    key: `${container}/${annotationId}/${keyName(name)}`,
-    storage,
-    chunkSize: null,
-    total: null,
-    blocks: new Set(),
-    writing: Promise.resolve(),
-    touched: now(deps),
-    ended: false,
-  };
+  assertUploadRoom(deps);
+  const session = newUpload(deps, storage);
+  Object.assign(session, { name, size, type, key: `${container}/${annotationId}/${keyName(name)}` });
   const { objectid: _objectid, ...columns } = candidate; // NOSONAR: binding is excluded from the rest object
   await write(deps, (writes) =>
-    writes.create(
-      'annotation',
-      { ...columns, documentbody: placeholderBody(session), ...objectBinding(deps.store, mapping, recordId) },
-      identity,
-    ),
+    writes.create('annotation', { ...columns, ...objectBinding(deps.store, mapping, recordId) }, identity),
   );
-  uploads.set(annotationId, session);
+  uploadsOf(deps.store).set(annotationId, session);
   if (hosted) {
     res.writeHead(200, { ...apiHeaders(deps.portal), 'content-type': 'text/html; charset=utf-8' });
     res.end(annotationId);
@@ -537,41 +626,100 @@ async function initializeUpload(route, req, res, deps) {
   return deps.json(res, 200, annotationId, apiHeaders(deps.portal));
 }
 
-function blockGeometry(url, session) {
-  const sizeParam = url.searchParams.get('fileSize');
-  if (sizeParam == null || text(sizeParam) === '') throw fu('FU00014');
-  if (integer(sizeParam) !== session.size) throw fu('FU00010', 'uploadblock');
-  const chunkParam = url.searchParams.get('chunkSize');
-  let chunkSize;
-  if (chunkParam == null || text(chunkParam) === '') {
-    if (session.size > MAX_UNCHUNKED) throw fu('FU00017');
-    chunkSize = session.size;
-  } else {
-    chunkSize = integer(chunkParam);
-    if (!chunkSize) throw own('FileBlockSizeInvalid', 'chunkSize must be a positive whole number of bytes.');
-    if (chunkSize > MAX_CHUNK) throw fu('FU00013');
-  }
-  if (session.chunkSize !== null && chunkSize !== session.chunkSize)
-    throw own('FileBlockSizeInconsistent', 'Every chunk of an upload uses the chunkSize of its first chunk.');
-  const total = Math.ceil(session.size / chunkSize);
+function assertUploadRoom(deps) {
+  if (uploadsOf(deps.store).size >= MAX_UPLOADS)
+    throw own(
+      'FileUploadLimit',
+      `The local runtime has ${MAX_UPLOADS} unfinished Azure file uploads. Finish them or wait an hour for unused ones to expire.`,
+      409,
+    );
+}
+
+// The chunks of one file until it is committed. finished is the key of the note's earlier file, which the new one replaces;
+// keepsNote says that the note holds content, so that it changes only with the last chunk.
+const newUpload = (deps, storage) => ({
+  owner: deps.owner({ start: true }),
+  name: null,
+  size: null,
+  type: null,
+  key: null,
+  finished: null,
+  keepsNote: false,
+  storage,
+  chunkSize: null,
+  total: null,
+  blocks: new Set(),
+  writing: Promise.resolve(),
+  touched: now(deps),
+  ended: false,
+});
+
+// The unfinished upload behind a token. It is bound to the visitor session and identity that started it (Mirage-own).
+function openUpload(deps, token) {
+  const session = uploadsOf(deps.store).get(token);
+  if (!session) return null;
+  const owner = deps.owner({ start: false });
+  if (!owner || session.owner !== owner) throw fu('FU00010', 'uploadblock');
+  return session;
+}
+
+function startUpload(deps, token, storage) {
+  assertUploadRoom(deps);
+  const session = newUpload(deps, storage);
+  uploadsOf(deps.store).set(token, session);
+  return session;
+}
+
+// The file that a request names: x-ms-file-name and fileSize, checked as InitializeUpload checks them. They need not be the
+// ones given there (2026-12-24, runs c and g; see assertSameUpload).
+function sentFile(req, url, deps) {
+  const name = fileName(req.headers);
+  const size = integer(url.searchParams.get('fileSize'));
+  if (size === null) throw fu('FU00014');
+  if (size === 0) throw fu('FU00001');
+  const admitted = admitBlockType(name, deps.portal);
+  assertMaxSize(size, deps.portal);
+  const type = observedValue(deps.portal?.observed, 'azureFileResponse') === 'hosted' ? NOTE_TYPE : admitted;
+  return { name, size, type };
+}
+
+function blockGeometry(url, size) {
+  const chunkSize = integer(url.searchParams.get('chunkSize'));
+  if (!chunkSize) throw own('FileBlockSizeInvalid', 'chunkSize must be a positive whole number of bytes.');
+  if (chunkSize > MAX_CHUNK) throw fu('FU00013');
+  const total = Math.ceil(size / chunkSize);
   if (total > MAX_BLOCKS)
     throw own('FileBlockCountExceeded', `An upload has at most ${MAX_BLOCKS} chunks; use a larger chunkSize.`);
   const offset = integer(url.searchParams.get('offset'));
-  if (offset === null || offset >= session.size || offset % chunkSize !== 0)
+  if (offset === null || offset >= size || offset % chunkSize !== 0)
     throw own('FileBlockOffsetInvalid', 'offset must start a chunk inside the file (a multiple of chunkSize).');
-  return { chunkSize, total, offset, index: offset / chunkSize, length: Math.min(chunkSize, session.size - offset) };
+  return { chunkSize, total, index: offset / chunkSize, length: Math.min(chunkSize, size - offset) };
+}
+
+// Once a chunk is staged, the others belong to the same file and have its chunk size. Before that, a chunk of the file that
+// InitializeUpload named goes on; one that starts another file, or anew on the note, is for the recorded visitor only.
+function assertSameUpload(deps, note, session, file, geometry) {
+  const same = file.name === session?.name && file.size === session?.size;
+  if (!same && (session?.blocks.size || !recordedVisitor(deps, noteRecord(note).logical)))
+    throw fu('FU00010', 'uploadblock');
+  if (session?.blocks.size && geometry.chunkSize !== session.chunkSize)
+    throw own('FileBlockSizeInconsistent', 'Every chunk of an upload uses the chunkSize of its first chunk.');
 }
 
 async function uploadBlock(req, res, url, deps) {
-  azureStorage(deps);
-  const uploads = uploadsOf(deps.store);
+  const { container, storage } = azureStorage(deps);
+  // Checked before the token: an unknown one answers the same (2026-12-24, runs c and g).
+  if (!text(url.searchParams.get('chunkSize'))) return sendPlatformError(req, res, deps.portal);
   const token = guid(url.searchParams.get('token'));
-  const session = token ? uploads.get(token) : undefined;
-  const owner = deps.owner({ start: false });
-  // The token binds the upload to the visitor session and identity that started it and to its file.
-  if (!session || session.ended || !owner || session.owner !== owner) throw fu('FU00010', 'uploadblock');
-  if (fileName(req.headers) !== session.name) throw fu('FU00010', 'uploadblock');
-  const geometry = blockGeometry(url, session);
+  if (!token) throw fu('FU0002');
+  const open = openUpload(deps, token);
+  // One answer, whether the note exists or not: the others are recorded for the recorded visitor only.
+  if (!open && !recordedVisitor(deps)) throw fu('FU00010', 'uploadblock');
+  const note = await writableNote(deps, token);
+  const file = sentFile(req, url, deps);
+  file.key = `${container}/${token}/${keyName(file.name)}`;
+  const geometry = blockGeometry(url, file.size);
+  assertSameUpload(deps, note, open, file, geometry);
   const block = await readRawBody(req, {
     maximum: geometry.length,
     tooLarge: () => own('FileBlockLengthInvalid', `This chunk must hold exactly ${geometry.length} bytes.`),
@@ -579,69 +727,108 @@ async function uploadBlock(req, res, url, deps) {
   if (!block.length) throw fu('FU00001');
   if (block.length !== geometry.length)
     throw own('FileBlockLengthInvalid', `This chunk must hold exactly ${geometry.length} bytes.`);
-  const step = session.writing.then(async () => {
-    // Recheck after the body and earlier chunks: the upload may have finished, expired or been deleted meanwhile.
-    if (session.ended || uploads.get(token) !== session) throw fu('FU00010', 'uploadblock');
-    if (session.chunkSize !== null && geometry.chunkSize !== session.chunkSize)
-      throw own('FileBlockSizeInconsistent', 'Every chunk of an upload uses the chunkSize of its first chunk.');
-    const note = await readRow(deps, 'annotation', token);
-    if (!note) throw fu('FU00002');
-    if (!allowed(deps.store, 'annotation', 'update', note, deps.identity)) throw deny('annotation', 'update');
-    session.chunkSize = geometry.chunkSize;
-    session.total = geometry.total;
-    session.touched = now(deps);
-    // Learn: the API updates the note as chunks upload; the placeholder names the file, its bytes stay in Azure.
-    await write(deps, (writes) =>
-      writes.update('annotation', token, { documentbody: placeholderBody(session) }, deps.identity),
-    );
-    // A repeated chunk replaces its staged block (Azure Put Block); the file is committed once, when every chunk arrived.
-    await session.storage.put(session.key, block, { blockId: String(geometry.index).padStart(6, '0') });
-    session.blocks.add(geometry.index);
-    if (session.blocks.size === session.total) {
-      const ids = Array.from({ length: session.total }, (_, index) => String(index).padStart(6, '0'));
-      await session.storage.commit(session.key, ids, { contentType: session.type });
-      session.ended = true;
-      if (uploads.get(token) === session) uploads.delete(token);
-    }
-  });
+  const session = openUpload(deps, token) ?? startUpload(deps, token, storage);
+  const step = session.writing.then(() => storeBlock(deps, token, session, { file, geometry, block }));
   session.writing = step.catch(() => {});
   try {
     await step;
   } catch (error) {
-    // A refused chunk leaves the upload usable; a failed write or provider operation ends it.
-    if (!(error?.details?.fileApi || error?.code === 'PermissionDenied')) await dropUpload(deps, token, session);
+    // A refused chunk leaves the upload usable, but starts none; a failed write or provider operation ends it.
+    const refused = error?.details?.fileApi || error?.code === 'PermissionDenied';
+    if (!refused || (session !== open && !session.blocks.size)) await dropUpload(deps, token, session);
     throw error;
   }
   res.writeHead(204, apiHeaders(deps.portal));
   res.end();
 }
 
-// The note of a download or delete: only notes (the sample addresses annotation(<id>)) written by this API.
-async function azureNote(route, deps, operation) {
-  if (route.table.toLowerCase() !== 'annotation') throw fu('FU00010', operation);
-  const id = guid(route.key);
-  if (!id) throw fu('FU00002');
-  const note = await readRow(deps, 'annotation', id);
-  if (!note) throw fu('FU00002');
-  const stored = String(note.filename ?? '').toLowerCase();
-  if (!stored.endsWith(AZURE_SUFFIX)) throw fu('FU00010', operation);
-  let placeholder;
+// One chunk, after the earlier ones of its upload.
+async function storeBlock(deps, token, session, { file, geometry, block }) {
+  // Asked again after the body and earlier chunks: the note, the grants or the upload may be gone meanwhile.
+  const note = await writableNote(deps, token);
+  if (session.ended || uploadsOf(deps.store).get(token) !== session) throw fu('FU00010', 'uploadblock');
+  assertSameUpload(deps, note, session, file, geometry);
+  if (!session.blocks.size) await beginFile(deps, token, session, { note, file, geometry });
+  session.touched = now(deps);
+  const complete = new Set([...session.blocks, geometry.index]).size === session.total;
+  // Learn: the API updates the note as chunks upload; the placeholder names the file, its bytes stay in Azure.
+  if (complete || !session.keepsNote)
+    await write(deps, (writes) =>
+      writes.update(
+        'annotation',
+        token,
+        {
+          filename: `${session.name}${AZURE_SUFFIX}`,
+          mimetype: NOTE_TYPE,
+          documentbody: placeholderBody(session),
+        },
+        deps.identity,
+      ),
+    );
+  // A repeated chunk replaces its staged block (Azure Put Block); the file is committed once, when every chunk arrived.
+  await session.storage.put(session.key, block, { blockId: blockId(geometry.index) });
+  session.blocks.add(geometry.index);
+  if (complete) await commitFile(deps, token, session);
+}
+
+const blockId = (index) => String(index).padStart(6, '0');
+
+// The first chunk decides the file, whatever InitializeUpload or an earlier upload named.
+async function beginFile(deps, token, session, { note, file, geometry }) {
+  const { empty, key } = await noteFile(deps, note, token);
+  session.finished = key && (await session.storage.head(key)) ? key : null;
+  // A plain note's own file or a finished one stays until the new file is complete (Mirage-own for several chunks).
+  session.keepsNote = !empty && (!key || session.finished !== null);
+  Object.assign(session, file, { chunkSize: geometry.chunkSize, total: geometry.total });
+}
+
+async function commitFile(deps, token, session) {
+  const ids = Array.from({ length: session.total }, (_, index) => blockId(index));
+  await session.storage.commit(session.key, ids, { contentType: session.type });
+  // The file of the earlier name: the note no longer names it.
+  if (session.finished && session.finished !== session.key)
+    await deleteFile(deps, session.storage, session.finished, 'The note has a new file, but its earlier one');
+  session.ended = true;
+  const uploads = uploadsOf(deps.store);
+  if (uploads.get(token) === session) uploads.delete(token);
+}
+
+async function deleteFile(deps, storage, key, what) {
   try {
-    const body = await deps.attachmentBody('annotation', note);
-    placeholder = body ? JSON.parse(Buffer.from(body, 'base64').toString('utf8')) : null;
-  } catch {
-    placeholder = null;
+    await storage.delete(key);
+  } catch (error) {
+    if (error?.code !== 'NotFound')
+      deps.recordDiagnostic?.({
+        code: 'FILE_API_BLOB_DELETE_FAILED',
+        severity: 'warning',
+        message: `${what} could not be removed: ${error.message}`,
+      });
   }
-  // The object belongs to this note: <container>/<annotationid>/<name>, so a crafted placeholder cannot name another file.
-  const key = typeof placeholder?.Url === 'string' ? placeholder.Url : '';
-  if (key.split('/')[1] !== id) throw fu('FU00010', operation);
+}
+
+// The note of a download or delete: a note of this API, by its name and its *WEB* mark, whose file is its own. A note
+// without a file yet has no key.
+async function azureNote(route, deps, operation) {
+  if (route.table.toLowerCase() !== 'annotation') throw fu('FU0002');
+  const { id, note } = await fileNote(deps, route.key);
+  if (!text(note.filename).toLowerCase().endsWith(AZURE_SUFFIX)) throw fu('FU00010', operation);
+  const { empty, placeholder, key } = await noteFile(deps, note, id);
+  const marked = text(note.notetext).startsWith(WEB_MARK);
+  if (key && !marked)
+    deps.recordDiagnostic?.({
+      code: 'FILE_API_NOTE_MARK_MISSING',
+      severity: 'warning',
+      note: id,
+      message: `The note ${id} has a file of the Azure file Web API, but its note text does not start with ${WEB_MARK}, so download and delete answer FU00010. An earlier version of Mirage uploaded notes without this mark: put ${WEB_MARK} at the start of the note text, or upload the file again to a new note.`,
+    });
+  if (!marked || (!key && !empty)) throw fu('FU00010', operation);
   return { id, note, placeholder, key };
 }
 
 async function download(route, res, deps) {
   const { storage } = azureStorage(deps);
-  const { id, placeholder, key } = await azureNote(route, deps, 'download');
-  if (uploadsOf(deps.store).has(id)) throw fu('FU00012');
+  const { placeholder, key } = await azureNote(route, deps, 'download');
+  if (!key) throw fu('FU00012');
   const name = String(placeholder.Name ?? '').trim() || 'download';
   const type = String(placeholder.Type ?? '');
   if (text(siteSetting(deps.portal, 'Site/FileManagement/DownloadViaSASUri')).toLowerCase() !== 'false') {
@@ -652,6 +839,7 @@ async function download(route, res, deps) {
     return;
   }
   const chunk = downloadChunkBytes(deps);
+  const disposition = contentDisposition('attachment', name);
   let object;
   try {
     object = await storage.get(key, { range: { start: 0, end: chunk - 1 } });
@@ -661,14 +849,24 @@ async function download(route, res, deps) {
     if (error?.code !== 'InvalidRange') throw error;
     object = await storage.get(key);
   }
-  res.writeHead(200, {
+  const headers = {
     ...apiHeaders(deps.portal),
     'content-type': type || object.contentType || 'application/octet-stream',
-    'content-disposition': contentDisposition('attachment', name),
+    'content-disposition': disposition,
     ...(Number.isSafeInteger(object.size) ? { 'content-length': String(object.size) } : {}),
-  });
-  // pipeline honours backpressure and, when the client goes away, stops reading and releases the provider stream.
-  await pipeline(chunkedBlob(storage, key, object, chunk), res);
+  };
+  await sendBlob(res, 200, headers, object, chunkedBlob(storage, key, object, chunk));
+}
+
+// pipeline honours backpressure and, when the client goes away, stops reading and releases the provider stream. A header
+// that Node refuses, or a client that left before the first read, leaves the object's body unread.
+async function sendBlob(res, status, headers, object, content = object.body) {
+  try {
+    res.writeHead(status, headers);
+    await pipeline(content, res);
+  } finally {
+    releaseBody(object.body);
+  }
 }
 
 // The blob in DownloadChunkSizeInKB reads; each later read must see the first one's ETag and size, so a blob replaced
@@ -678,7 +876,10 @@ async function* chunkedBlob(storage, key, first, chunk) {
   const size = first.size;
   for (let start = (first.range?.end ?? size - 1) + 1; start < size; start += chunk) {
     const next = await storage.get(key, { range: { start, end: Math.min(start + chunk, size) - 1 } });
-    if (next.etag !== first.etag || next.size !== size) throw new Error('The blob changed during the download.');
+    if (next.etag !== first.etag || next.size !== size) {
+      releaseBody(next.body);
+      throw new Error('The blob changed during the download.');
+    }
     yield* next.body;
   }
 }
@@ -770,9 +971,17 @@ const AUTHENTICATION_FAILED =
 const BLOB_MESSAGES = new Map([
   ['AuthenticationFailed', AUTHENTICATION_FAILED],
   ['BlobNotFound', 'The specified blob does not exist.'],
+  ['InvalidQueryParameterValue', 'Value for one of the query parameters specified in the request URI is invalid.'],
   ['InvalidRange', 'The range specified is invalid for the current size of the resource.'],
 ]);
 const BLOB_DETAILS = ['Signature did not match.', 'Signature not valid in the specified time frame.'];
+
+const REFUSED_PARAMETERS = new Map(
+  ['rscd', 'rsct'].map((name) => [
+    name,
+    `<QueryParameterName>${name}</QueryParameterName><Reason>${BLOB_LINK_HEADER_REFUSED}</Reason>`,
+  ]),
+);
 
 // Azure's error body: <Error><Code/><Message/></Error> with RequestId and Time lines, and the code in x-ms-error-code.
 // A HEAD answers the same status and headers without the body (the error code is in x-ms-error-code).
@@ -781,7 +990,9 @@ function blobError(res, cause, { head = false } = {}) {
   const code = BLOB_MESSAGES.has(cause.code) ? cause.code : 'InternalError';
   const message = BLOB_MESSAGES.get(code) ?? 'Server encountered an internal error. Please try again after some time.';
   const known = BLOB_DETAILS.find((text) => text === cause.details.detail);
-  const detail = known ? `<AuthenticationErrorDetail>${known}</AuthenticationErrorDetail>` : '';
+  const detail = known
+    ? `<AuthenticationErrorDetail>${known}</AuthenticationErrorDetail>`
+    : (REFUSED_PARAMETERS.get(cause.details.parameter) ?? '');
   const body = `<?xml version="1.0" encoding="utf-8"?><Error><Code>${code}</Code><Message>${message}\nRequestId:${requestId}\nTime:${new Date().toISOString()}</Message>${detail}</Error>`;
   res.writeHead(code === 'InternalError' ? 500 : cause.status, {
     'content-type': 'application/xml',
@@ -829,6 +1040,13 @@ function readUrlFields(blobPath, url, deps, container) {
   return fields;
 }
 
+// The type and name that the read URL gives, as Azure sends them.
+function readUrlHeader(fields, parameter) {
+  const sent = blobLinkHeader(fields[parameter]);
+  if (sent === null) throw blobFailure(400, 'InvalidQueryParameterValue', BLOB_LINK_HEADER_REFUSED, { parameter });
+  return sent;
+}
+
 // The blob (Get Blob, or its properties alone for a HEAD), with Azure's BlobNotFound and InvalidRange.
 async function blobObject(storage, blobPath, { head, range }) {
   try {
@@ -851,13 +1069,15 @@ async function blobObject(storage, blobPath, { head, range }) {
 async function blobRead(blobPath, req, res, url, deps, { head = false } = {}) {
   const { container, storage } = azureStorage(deps);
   const fields = readUrlFields(blobPath, url, deps, container);
+  const type = readUrlHeader(fields, 'rsct'),
+    disposition = readUrlHeader(fields, 'rscd');
   const range = head ? null : blobRange(req);
   const object = await blobObject(storage, blobPath, { head, range });
   const partial = Boolean(range && object.range);
   const length = partial ? object.range.end - object.range.start + 1 : object.size;
-  res.writeHead(partial ? 206 : 200, {
-    'content-type': fields.rsct || object.contentType || 'application/octet-stream',
-    'content-disposition': fields.rscd || 'attachment',
+  const headers = {
+    'content-type': type || object.contentType || 'application/octet-stream',
+    'content-disposition': disposition || 'attachment',
     'x-content-type-options': 'nosniff',
     'accept-ranges': 'bytes',
     'x-ms-blob-type': 'BlockBlob',
@@ -866,9 +1086,9 @@ async function blobRead(blobPath, req, res, url, deps, { head = false } = {}) {
     ...(object.lastModified ? { 'last-modified': new Date(object.lastModified).toUTCString() } : {}),
     ...(Number.isSafeInteger(length) ? { 'content-length': String(length) } : {}),
     ...(partial ? { 'content-range': `bytes ${object.range.start}-${object.range.end}/${object.size}` } : {}),
-  });
-  if (head) res.end();
-  else await pipeline(object.body, res);
+  };
+  if (head) res.writeHead(200, headers).end();
+  else await sendBlob(res, partial ? 206 : 200, headers, object);
 }
 
 async function remove(route, res, deps) {
@@ -878,16 +1098,8 @@ async function remove(route, res, deps) {
   await write(deps, (writes) => writes.remove('annotation', id, deps.identity));
   const session = uploadsOf(deps.store).get(id);
   if (session) await dropUpload(deps, id, session, storage);
-  try {
-    await storage.delete(key);
-  } catch (error) {
-    if (error?.code !== 'NotFound')
-      deps.recordDiagnostic?.({
-        code: 'FILE_API_BLOB_DELETE_FAILED',
-        severity: 'warning',
-        message: `The note was deleted, but its Azure file could not be removed: ${error.message}`,
-      });
-  }
+  // The note of an upload without any chunk has no file yet.
+  if (key) await deleteFile(deps, storage, key, 'The note was deleted, but its Azure file');
   res.writeHead(204, apiHeaders(deps.portal));
   res.end();
 }

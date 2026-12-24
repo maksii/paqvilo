@@ -2,14 +2,23 @@
 // Layout: objects/<sha256> (immutable bytes), index.json (key → entry), staging/<sha256(key)>/<sha256(blockId)>, tmp/.
 // Every path is derived from hex digests or generated ids and checked against the root before use.
 import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ProviderError, STORAGE_OPERATIONS, validateKey } from './storage-provider.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
+import { keepFolder, keepOriginal } from './start-writes.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const INDEX_VERSION = 1;
+// What compact() may remove: another storage's root can be below this one (blobs/<id>).
+const OBJECT_NAME = /^[0-9a-f]{64}$/;
+const TEMP_NAME = /^(?:put|index)-/;
+// putMany: objects received at a time, and objects or bytes per write of the index (a batch holds its bodies in memory).
+const RECEIVERS = 8;
+const INDEX_BATCH = 128;
+const INDEX_BATCH_BYTES = 32 * 1024 * 1024;
 
 /** createLocalDiskStorage({ root, id, clock, ids, maxBytes, sasBaseUrl, sasSecret }) → storage provider. */
 export function createLocalDiskStorage({
@@ -39,12 +48,15 @@ export function createLocalDiskStorage({
   let sequence = 0;
   let closed = false;
   const writingTemps = new Set();
-  // Writes in flight (put, commit, delete), settled or not: close waits for them.
+  // Writes in flight (put, commit, delete and their batches), settled or not: close waits for them.
   const running = new Set();
   let ready;
   const load = () =>
     (ready ??= (async () => {
-      for (const dir of ['objects', 'staging', 'tmp']) await fs.mkdir(within(dir), { recursive: true });
+      for (const dir of ['objects', 'staging', 'tmp']) {
+        keepFolder(within(dir));
+        await fs.mkdir(within(dir), { recursive: true });
+      }
       let text = null;
       try {
         text = await fs.readFile(within('index.json'), 'utf8');
@@ -86,18 +98,40 @@ export function createLocalDiskStorage({
       await handle.close();
     }
   };
-  const persist = async () => {
+  const persist = async (entries) => {
     const temp = within('tmp', `index-${ids()}.json`);
-    await durable(temp, JSON.stringify({ version: INDEX_VERSION, sequence, entries: Object.fromEntries(index) }));
-    await fs.rename(temp, within('index.json'));
+    try {
+      await durable(temp, JSON.stringify({ version: INDEX_VERSION, sequence, entries: Object.fromEntries(entries) }));
+      await keepOriginal(within('index.json'));
+      await waitOutSharingHold(within('index.json'), () => fs.rename(temp, within('index.json')));
+    } catch (error_) {
+      await fs.rm(temp, { force: true }).catch(() => {});
+      throw error_;
+    }
   };
-  const referenced = (digest) => {
-    for (const entry of index.values()) if (entry.sha256 === digest) return true;
-    return false;
-  };
+  // Removes the objects of these digests that no key has.
   // ponytail: reference check scans the index (O(keys)); keep a refcount map if key counts grow past ~100k.
-  const release = async (digest) => {
-    if (!referenced(digest)) await fs.rm(objectFile(digest), { force: true }).catch(() => {});
+  const release = async (digests) => {
+    const unused = new Set(digests);
+    if (unused.size) for (const entry of index.values()) unused.delete(entry.sha256);
+    for (const digest of unused)
+      await keepOriginal(objectFile(digest))
+        .then(() => fs.rm(objectFile(digest), { force: true }))
+        .catch(() => {});
+  };
+  // Applies key changes (null deletes the key) with one write of the index, inside exclusive(). Reads see them once they are
+  // on disk; when the write fails, every key is as it was. Then the replaced objects that no key has any more go.
+  const update = async (changes) => {
+    const next = new Map(index),
+      replaced = [];
+    for (const [key, entry] of changes) {
+      if (index.has(key)) replaced.push(index.get(key).sha256);
+      if (entry) next.set(key, entry);
+      else next.delete(key);
+    }
+    await persist(next);
+    index = next;
+    await release(replaced);
   };
 
   // Streams any body to a temp file, hashing as it goes; never holds more than one chunk.
@@ -155,40 +189,85 @@ export function createLocalDiskStorage({
     metadata: { ...entry.metadata },
   });
 
-  const storeObject = async (key, body, options = {}) => {
-    const { temp, size, digest } = await streamToTemp(body, options.signal);
-    return exclusive(async () => {
+  // Receives a buffer of putMany: one whose object exists already (a reset stores the same bodies again) is not written.
+  const receiveBuffer = async (body, signal) => {
+    const digest = createHash('sha256').update(body).digest('hex');
+    const known = await fs.stat(objectFile(digest)).catch(() => null);
+    if (!known?.isFile() || known.size !== body.length || body.length > maxBytes) return streamToTemp(body, signal);
+    return { temp: null, size: body.length, digest, body };
+  };
+  // A received body becomes the object of its digest. Inside exclusive().
+  const placeObject = async (received) => {
+    const target = objectFile(received.digest);
+    try {
+      await fs.access(target);
+      if (received.temp) await discard(received.temp);
+    } catch {
+      // The object of a buffer that was not written may have been released since.
+      received.temp ??= (await streamToTemp(received.body)).temp;
+      await keepOriginal(target);
+      await waitOutSharingHold(target, () => fs.rename(received.temp, target));
+      writingTemps.delete(received.temp);
+    }
+  };
+  // An open handle of an entry's object, which must be a regular file.
+  const openObject = async (entry) => {
+    const file = objectFile(entry.sha256);
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    let regular = false;
+    try {
+      regular = (await handle.stat()).isFile() && !(await fs.lstat(file)).isSymbolicLink();
+    } finally {
+      if (!regular) await handle.close();
+    }
+    if (!regular) throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
+    return handle;
+  };
+  const indexEntry = ({ size, digest, options }) => {
+    sequence += 1;
+    return {
+      sha256: digest,
+      size,
+      etag: `"${digest.slice(0, 16)}-${sequence}"`,
+      version: sequence,
+      contentType: options.contentType ?? 'application/octet-stream',
+      metadata: { ...options.metadata },
+      lastModified: new Date(clock()).toISOString(),
+    };
+  };
+  // Stores received bodies ({ key, options, temp, size, digest }) with one write of the index: all of them or none.
+  const storeReceived = (received, failure = null) =>
+    exclusive(async () => {
+      const entries = [];
       try {
-        const current = index.get(key);
-        checkConditions(current, options);
-        const target = objectFile(digest);
-        try {
-          await fs.access(target);
-          await discard(temp);
-        } catch {
-          await fs.rename(temp, target);
-          writingTemps.delete(temp);
+        if (failure) throw failure;
+        for (const { key, options } of received) checkConditions(index.get(key), options);
+        for (const item of received) {
+          await placeObject(item);
+          entries.push([item.key, indexEntry(item)]);
         }
-        sequence += 1;
-        const entry = {
-          sha256: digest,
-          size,
-          etag: `"${digest.slice(0, 16)}-${sequence}"`,
-          version: sequence,
-          contentType: options.contentType ?? 'application/octet-stream',
-          metadata: { ...options.metadata },
-          lastModified: new Date(clock()).toISOString(),
-        };
-        index.set(key, entry);
-        await persist();
-        if (current && current.sha256 !== digest) await release(current.sha256);
-        return publicEntry(key, entry);
+        const changes = new Map(entries);
+        if (changes.size) await update(changes);
+        // A key given twice keeps its last body.
+        if (changes.size < entries.length) await release(received.map(({ digest }) => digest));
+        return entries.map(([key, entry]) => publicEntry(key, entry));
+      } catch (error_) {
+        await release(received.map(({ digest }) => digest));
+        throw error_;
       } finally {
-        if (writingTemps.has(temp)) await discard(temp);
+        for (const { temp } of received) if (writingTemps.has(temp)) await discard(temp);
       }
     });
+  const storeObject = async (key, body, options = {}) => {
+    const received = await streamToTemp(body, options.signal);
+    const [entry] = await storeReceived([{ key, options, ...received }]);
+    return entry;
   };
 
+  const discardStaged = async (dir) => {
+    await keepOriginal(dir);
+    await fs.rm(dir, { recursive: true, force: true });
+  };
   const blockName = (blockId) => {
     if (typeof blockId !== 'string' || !blockId || blockId.length > 1024)
       throw error('InvalidKey', 'Block id must be a non-empty string up to 1024 characters.');
@@ -226,10 +305,52 @@ export function createLocalDiskStorage({
       const dir = stagingDir(key),
         name = blockName(options.blockId);
       const { temp, size } = await streamToTemp(body, options.signal);
-      await fs.mkdir(dir, { recursive: true });
-      await fs.rename(temp, within('staging', path.basename(dir), name));
-      writingTemps.delete(temp);
+      const target = within('staging', path.basename(dir), name);
+      try {
+        await keepOriginal(dir);
+        await fs.mkdir(dir, { recursive: true });
+        await waitOutSharingHold(target, () => fs.rename(temp, target));
+        writingTemps.delete(temp);
+      } finally {
+        if (writingTemps.has(temp)) await discard(temp);
+      }
       return { key, blockId: options.blockId, size };
+    },
+
+    // put() of many whole objects ({ key, body, options }, read from the iterable as they are stored): the index is written
+    // once per batch instead of once per object. A failure stores nothing of its batch and ends the call.
+    async putMany(objects) {
+      await open();
+      const source = objects[Symbol.iterator](),
+        stored = [];
+      let done = false;
+      while (!done) {
+        const received = [];
+        let taken = 0,
+          bytes = 0,
+          failure = null;
+        const receive = async () => {
+          while (!done && !failure && taken < INDEX_BATCH && bytes < INDEX_BATCH_BYTES) {
+            const place = taken++;
+            try {
+              const next = source.next();
+              if (next.done) done = true;
+              else {
+                const { key, body, options = {} } = next.value;
+                const item = { key: validateKey(key, id), options };
+                bytes += body?.length ?? 0;
+                const receiveBody = Buffer.isBuffer(body) ? receiveBuffer : streamToTemp;
+                received[place] = { ...item, ...(await receiveBody(body, options.signal)) };
+              }
+            } catch (error_) {
+              failure ??= error_;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: RECEIVERS }, receive));
+        stored.push(...(await storeReceived(received.filter(Boolean), failure)));
+      }
+      return stored;
     },
 
     async commit(key, blockIds, options = {}) {
@@ -250,7 +371,7 @@ export function createLocalDiskStorage({
         for (const file of files) yield* (await fs.open(file, constants.O_RDONLY)).createReadStream();
       }
       const result = await storeObject(key, blocks(), options);
-      await fs.rm(dir, { recursive: true, force: true });
+      await discardStaged(dir);
       return result;
     },
 
@@ -270,11 +391,14 @@ export function createLocalDiskStorage({
         if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || start >= entry.size)
           throw error('InvalidRange', 'Requested range is not satisfiable.');
       }
-      const file = objectFile(entry.sha256);
-      const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      if (!(await handle.stat()).isFile() || (await fs.lstat(file)).isSymbolicLink()) {
-        await handle.close();
-        throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
+      let handle;
+      try {
+        handle = await openObject(entry);
+      } catch (error_) {
+        // Another call deleted or replaced the object after the index was read: answer for the object as it is now.
+        if (error_.code === 'ENOENT' && index.get(key) !== entry)
+          return provider.get(key, { range, ifNoneMatch, signal });
+        throw error_;
       }
       const body = entry.size === 0 ? (async function* () {})() : handle.createReadStream({ start, end, signal });
       if (entry.size === 0) await handle.close();
@@ -284,6 +408,23 @@ export function createLocalDiskStorage({
         range: range ? { start, end } : null,
         contentLength: entry.size === 0 ? 0 : end - start + 1,
       };
+    },
+
+    // The whole object for a caller that cannot await (a plug-in handler's SDK call).
+    readSync(key) {
+      key = validateKey(key, id);
+      if (closed || !index) throw error('Unavailable', `Storage provider '${id}' is not open.`);
+      const entry = index.get(key);
+      if (!entry) throw error('NotFound', 'Storage object does not exist.');
+      const file = objectFile(entry.sha256),
+        handle = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        if (!fstatSync(handle).isFile() || lstatSync(file).isSymbolicLink())
+          throw error('Unavailable', 'Storage object is not a regular file.', 'PROVIDER_OBJECT_INVALID');
+        return readFileSync(handle);
+      } finally {
+        closeSync(handle);
+      }
     },
 
     async head(key) {
@@ -299,14 +440,31 @@ export function createLocalDiskStorage({
       return exclusive(async () => {
         const current = index.get(key);
         checkConditions(current, { ifMatch });
+        if (current) await update(new Map([[key, null]]));
         // Deleting a key also discards its uncommitted blocks, with or without a committed object (as the memory provider
         // does), so an abandoned or failed block upload leaves nothing under staging/.
-        await fs.rm(stagingDir(key), { recursive: true, force: true });
-        if (!current) return false;
-        index.delete(key);
-        await persist();
-        await release(current.sha256);
-        return true;
+        await discardStaged(stagingDir(key));
+        return Boolean(current);
+      });
+    },
+
+    // delete() of many keys ({ key, ifMatch }) with one write of the index. Answers the keys it deleted: a key without an
+    // object, or whose ETag does not match, is left out.
+    async deleteMany(items) {
+      const wanted = items.map(({ key, ifMatch }) => ({ key: validateKey(key, id), ifMatch }));
+      await open();
+      return exclusive(async () => {
+        const matches = ({ key, ifMatch }) =>
+          index.has(key) && (ifMatch === undefined || ifMatch === '*' || ifMatch === index.get(key).etag);
+        const keys = [...new Set(wanted.filter(matches).map(({ key }) => key))];
+        if (keys.length) await update(new Map(keys.map((key) => [key, null])));
+        // As for delete(): uncommitted blocks go with or without a committed object, unless its condition failed.
+        const discarded = new Set([
+          ...keys,
+          ...wanted.filter((item) => item.ifMatch === undefined).map(({ key }) => key),
+        ]);
+        for (const key of discarded) await discardStaged(stagingDir(key));
+        return keys;
       });
     },
 
@@ -380,7 +538,7 @@ export function createLocalDiskStorage({
         let removed = 0,
           bytes = 0;
         for (const name of await fs.readdir(within('objects'))) {
-          if (live.has(name)) continue;
+          if (live.has(name) || !OBJECT_NAME.test(name)) continue;
           const file = within('objects', name);
           try {
             const { size } = await fs.stat(file);
@@ -393,7 +551,7 @@ export function createLocalDiskStorage({
         }
         for (const name of await fs.readdir(within('tmp'))) {
           const file = within('tmp', name);
-          if (!writingTemps.has(file)) await fs.rm(file, { force: true }).catch(() => {});
+          if (TEMP_NAME.test(name) && !writingTemps.has(file)) await fs.rm(file, { force: true }).catch(() => {});
         }
         return { removed, bytes };
       });
@@ -417,7 +575,7 @@ export function createLocalDiskStorage({
     },
   };
   // Nothing writes under the root after close() has resolved: each write is tracked until it settles.
-  for (const name of ['put', 'commit', 'delete']) {
+  for (const name of ['put', 'putMany', 'commit', 'delete', 'deleteMany']) {
     const write = provider[name];
     provider[name] = (...args) => {
       const work = write.apply(provider, args);

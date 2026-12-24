@@ -9,6 +9,7 @@ import { contextUrl } from './dataverse-odata.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
+import { keepKeyFacts, keepTableLabel } from './dataverse-custom-columns.mjs';
 import { zipOf } from './dataverse-solutions.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
 import { relativeLink } from './dataverse-function-references.mjs';
@@ -297,6 +298,7 @@ async function importRows(api, rows) {
         mapping.dataverseMetadata ??= {};
         const labels = (mapping.dataverseMetadata.labels ??= {});
         labels[row.Property] = { ...labels[row.Property], [lcid]: text };
+        keepTableLabel(api.store.state, row.Name, row.Property, { [lcid]: text });
       } else if (row.ObjectType === 'field') {
         dv.locLabels ??= {};
         dv.locLabels[row.Name] = { ...dv.locLabels[row.Name], [lcid]: text };
@@ -519,7 +521,7 @@ function operations(api) {
           ['EntityLogicalName', 'Edm.String'],
         ],
       },
-      handle: (c) => deactivateKey(c),
+      handle: deactivateKey,
     },
     {
       name: 'ReactivateEntityKey',
@@ -530,9 +532,9 @@ function operations(api) {
           ['EntityLogicalName', 'Edm.String'],
         ],
       },
-      handle: (c) => reactivateKey(c),
+      handle: reactivateKey,
     },
-    // Publishing: Mirage applies every write at once, so these only check the declared shape (dataverse-metadata-tables.mjs).
+    // Publishing: the new apps and the changes of apps, views and forms; every other write applies at once (dataverse-metadata-tables.mjs).
     {
       name: 'PublishAllXml',
       kind: 'action',
@@ -852,12 +854,13 @@ function operations(api) {
   }
 
   async function deactivateKey(c) {
-    const { found } = keyFor(c);
+    const { mapping, found } = keyFor(c);
     if ((found.indexStatus ?? 'Active') !== 'Active')
       throw fail('Deactivate entity key is only supported for Active EntityKey.', 400, 'InvalidRequest', '0x8009050B');
     await writeState(api, () => {
       found.indexStatus = 'Failed';
       found.deactivated = true;
+      keepKeyFacts(api.store.state, mapping.logicalName, found);
     });
     return noContent();
   }

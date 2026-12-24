@@ -124,24 +124,43 @@ export function bearerCall(origin, token) {
 
 /** Sign an invented application in with client credentials and return `call(method, suffix, body)`. */
 export async function clientCredentialsCall(api, appId, secret) {
-  const token = await (
-    await fetch(`${api.origin}/${api.tenantId}/oauth2/v2.0/token`, {
-      method: 'POST',
-      body: new URLSearchParams({
-        grant_type: 'client_credentials',
-        client_id: appId,
-        client_secret: secret,
-        scope: `${api.origin}/.default`,
-      }),
-    })
-  ).json();
-  return (method, suffix, body) =>
+  const token = await clientCredentialsToken(api, appId, secret);
+  return (method, suffix, body, headers = {}) =>
     fetch(`${api.origin}/api/data/v9.2/${suffix}`, {
       method,
       headers: {
-        authorization: `Bearer ${token.access_token}`,
+        authorization: `Bearer ${token}`,
         ...(body ? { 'content-type': 'application/json' } : {}),
+        ...headers,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
+}
+
+/** `soap(action, envelope)`: an Organization service request of the same application; answers the response. */
+export async function clientCredentialsSoap(api, appId, secret) {
+  const token = await clientCredentialsToken(api, appId, secret);
+  return (action, body) =>
+    fetch(`${api.origin}/XRMServices/2011/Organization.svc/web`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'text/xml; charset=utf-8',
+        soapaction: `"http://schemas.microsoft.com/xrm/2011/Contracts/Services/IOrganizationService/${action}"`,
+      },
+      body,
+    });
+}
+
+export async function clientCredentialsToken(api, appId, secret) {
+  const response = await fetch(`${api.origin}/${api.tenantId}/oauth2/v2.0/token`, {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: appId,
+      client_secret: secret,
+      scope: `${api.origin}/.default`,
+    }),
+  });
+  return (await response.json()).access_token;
 }

@@ -1,9 +1,13 @@
 // A bounded client API for explicitly trusted, locally exported Solution scripts.
 // Scripts execute through ordinary same-origin script elements; no expressions are evaluated.
+import { clientDate, storedDate } from '../date-only-format.mjs';
 import { ANONYMOUS_STAFF_CONTEXT, staffFormatting } from './pcf-runtime.mjs';
 
 const loadedLibraries = new Map();
 export const normalizeClientLibrary = (value) => String(value ?? '').replace(/^\$webresource:/i, '');
+// Xrm.WebApi writes the columns a script gives to whatever version is stored, as the platform does; only an open form
+// refuses a row that somebody changed meanwhile. The header still keeps an update from creating a missing row.
+const ANY_VERSION = '*';
 const blockedNames = new Set(['__proto__', 'prototype', 'constructor']);
 const unsupported = (name) => {
   throw new Error(`Mirage client API does not support ${name}.`);
@@ -83,7 +87,7 @@ const collection = (items, matches = (item, key) => item.getName() === key, miss
 
 function clientFieldValue(field, name, value, source) {
   if (value == null) return null;
-  if (field.type === 'date') return new Date(value);
+  if (field.type === 'date') return clientDate(value, field);
   if (field.type === 'multiselect')
     return Array.isArray(value)
       ? [...value]
@@ -1119,7 +1123,7 @@ export function createFormClientRuntime(hostInput) {
     }
   };
   const assignedValue = (field, name, value) => {
-    if (field.type === 'date' && value instanceof Date) return value.toISOString();
+    if (field.type === 'date' && value instanceof Date) return storedDate(value, field);
     if (field.type === 'lookup' && Array.isArray(value))
       return value.length
         ? { id: String(value[0].id).replace(/[{}]/g, ''), entity: value[0].entityType, name: value[0].name }
@@ -1592,8 +1596,8 @@ export function createFormClientRuntime(hostInput) {
     }
   }
   // Recheck after each asynchronous boundary: a form or staff identity may have
-  // changed while a read was in flight. In particular, never send a follow-up
-  // PATCH/DELETE from a context revoked during its ETag preflight.
+  // changed while a read was in flight. In particular, never send a write from a
+  // context revoked while its table metadata loaded.
   const prepareTable = async (entity) => {
     await host.metadata(entity);
     assertLive();
@@ -1646,13 +1650,11 @@ export function createFormClientRuntime(hostInput) {
         }
         if (host.metadata) await prepareTable(entity);
         const values = writeData(data, host.tables[entity], host.tables);
-        const current = await request(entity, id);
-        await request(entity, id, { method: 'PATCH', data: values, etag: current.etag });
+        await request(entity, id, { method: 'PATCH', data: values, etag: ANY_VERSION });
         return { id, entityType: entity };
       },
       deleteRecord: async (entity, id) => {
-        const current = await request(entity, id);
-        await request(entity, id, { method: 'DELETE', etag: current.etag });
+        await request(entity, id, { method: 'DELETE', etag: ANY_VERSION });
         return { id, entityType: entity };
       },
     },

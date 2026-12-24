@@ -7,8 +7,10 @@ import { DataError } from './data-error.mjs';
 import { unsupportedTable } from './dataverse-operation-signatures.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
-import { guidKey } from './dataverse-values.mjs';
+import { fieldKind, guidKey } from './dataverse-values.mjs';
+import { parseNumericLiteral } from './exact-numeric.mjs';
 
+import { fileColumnKind } from './dataverse-files.mjs';
 import { denied } from './dataverse-fls.mjs';
 import { parseEntityReference } from './data.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
@@ -113,6 +115,14 @@ export function binRows(store, logical) {
     .map((entry) => cloneStateData(entry.row));
 }
 const retainedRows = (store, logical) => cloneStateData(store.state.dataverse?.retained?.[logical] ?? []);
+// An export reads the retained data source only, and an organization without a retention store has none (recorded
+// 2026-12-23, two runs, administrator and reader alike).
+function assertRetainedExport(store, fetch) {
+  if (!/^retained$/i.test(fetch.attrs.datasource ?? ''))
+    throw invalid('Only FetchXml with datasource retained, i.e retained data is allowed for export.', '0x80040265');
+  if (store.state.dataverse?.retained === undefined)
+    throw invalid('Insights store database is not provisioned for this organization.', '0x80040265');
+}
 const eligible = (mapping) =>
   !NEVER_RECYCLED.has(mapping.logicalName) &&
   !/^(?:elastic|virtual)$/i.test(mapping.tableType ?? '') &&
@@ -162,19 +172,36 @@ function cascadeSnapshotExists(store, target) {
   );
 }
 
+// The options a stored value names: a Yes/No value is option 1 or 0, a multiselect choice lists several.
+const choiceValues = (value) =>
+  typeof value === 'boolean'
+    ? [String(Number(value))]
+    : String(value)
+        .split(',')
+        .map((part) => part.trim());
+const isKnownTable = (store, name) => {
+  try {
+    return Boolean(store.resolveMapping(name));
+  } catch {
+    return false;
+  }
+};
 function validateRestoreField(store, mapping, row, column, definition) {
   const value = row[column]?.id ?? row[column];
   if (value == null) return;
   if (
     definition.options?.length &&
     definition.optionSetOpen !== true &&
-    !definition.options.some((option) => String(option.value ?? option.Value) === String(value))
+    !choiceValues(value).every((held) =>
+      definition.options.some((option) => String(option.value ?? option.Value) === held),
+    )
   )
     throw invalid(
       'Picklist value not valid, please add the invalid value back to the picklist before restoring record. See inner exception for details.',
       '0x80049949',
     );
-  const targets = definition.targets ?? definition.lookupTargets;
+  // A target table that is not part of this organization cannot be checked.
+  const targets = (definition.targets ?? definition.lookupTargets)?.filter((name) => isKnownTable(store, name));
   if (
     targets?.length &&
     !targets.some((name) => {
@@ -188,6 +215,16 @@ function validateRestoreField(store, mapping, row, column, definition) {
       `Entity with id '${value}' and logical name '${targets[0]}' does not exist. We cannot restore the reference '${column}' that must be restored as part of this Restore call.`,
       '0x80049959',
     );
+}
+
+// Every column of a table: the mapping's own and the ones a Solution source defines.
+const columnsOf = (api, mapping) => api.store.fieldDefinitions(mapping.logicalName, api.metadataFields);
+// The columns an import file can fill: also the platform's own writable ones, which a Solution export does not state.
+const PLATFORM_IMPORT_COLUMNS = ['ownerid', 'transactioncurrencyid', 'importsequencenumber', 'overriddencreatedon'];
+function importableColumns(api, mapping) {
+  const platform = api.store.platformFields?.(mapping.logicalName) ?? {};
+  const own = PLATFORM_IMPORT_COLUMNS.filter((name) => Object.hasOwn(platform, name));
+  return { ...Object.fromEntries(own.map((name) => [name, platform[name]])), ...columnsOf(api, mapping) };
 }
 
 // The Target columns pass the store's create reader: normalizeRecord resolves @odata.bind keys to lookups and refuses
@@ -224,7 +261,7 @@ function overrideRow(api, c, mapping, target) {
 }
 
 // The Target columns are written as a create. Each one needs that column's create permission (api.fieldSecurity, the check
-// a create runs), and the lookups bound in Target need the create's lookup authorisation (api.records).
+// a create runs), and the lookups bound in Target need Append and AppendTo, the owner Assign (api.records).
 function authorizeOverride(api, c, mapping, recordId, override) {
   const fls = api.fieldSecurity;
   for (const column of Object.keys(override))
@@ -253,7 +290,7 @@ function restoreEntry(api, c, entry, root, snapshot) {
       '0x80049929',
     );
   }
-  for (const [column, definition] of Object.entries(mapping.fields ?? {}))
+  for (const [column, definition] of Object.entries(columnsOf(api, mapping)))
     validateRestoreField(store, mapping, row, column, definition);
   store.insertRow(mapping.logicalName, rows, cloneStateData(row));
 }
@@ -290,6 +327,8 @@ function restore(api) {
     api.principals.authorize({ user: c.user, entity: logical, operation: 'create', row: root.row, mapping });
     const override = target.mapping.logicalName === REFERENCE ? {} : overrideRow(api, c, mapping, input.Target ?? {});
     authorizeOverride(api, c, mapping, root.row[mapping.idColumn], override);
+    // The row comes back with its own files: a value for a file column is left out, as in every write.
+    for (const name of Object.keys(override)) if (fileColumnKind(mapping, name) === 'file') delete override[name];
     const snapshot = { ...root.row, ...override };
     store.assertStateStatus(mapping, snapshot, { metadata: api.metadataFields });
     const id = snapshot[mapping.idColumn];
@@ -340,6 +379,7 @@ function emptyRecycleBin(api) {
 // Choice values of importfile.processingstatus and asyncoperation.operationtype.
 const STATUS = { parsingComplete: 3, transformationComplete: 8, importComplete: 11 };
 const OPERATION = { importFileParse: 3, import: 5 }; // assumed: TransformImport and ImportRecordsImport share 5
+const LOG_PHASE_TRANSFORM = 1;
 const LOG_PHASE_CREATE = 2; // importlog.logphasecode: 0 parse, 1 transform, 2 create, 3 update
 
 // CSV fields use the standard importfile delimiter choices, including doubled quotes and CR/LF/CRLF line endings.
@@ -484,12 +524,14 @@ function transformWork(api) {
       if (file.processingstatus !== STATUS.parsingComplete) throw invalid('The import file has not been parsed.'); // native wording and code not known
       try {
         const columns = mapOf(api.store, file),
-          target = api.store.resolveMapping(file.targetentityname);
-        if (columns?.some((column) => !Object.hasOwn(target.fields ?? {}, column.targetattributename)))
+          target = importableColumns(api, api.store.resolveMapping(file.targetentityname));
+        if (columns?.some((column) => !Object.hasOwn(target, column.targetattributename)))
           throw invalid('An import map target attribute does not exist.');
       } catch (error) {
         await api.change(() =>
-          api.store.transact(() => logFailure(api.store, file, 1, 0, error.message), { isolated: true }),
+          api.store.transact(() => logFailure(api.store, file, LOG_PHASE_TRANSFORM, 0, error.message), {
+            isolated: true,
+          }),
         );
         await setFile(api, file, { processingstatus: 6 });
         throw error;
@@ -542,11 +584,42 @@ function importFieldValue(store, file, column, cell) {
   return { field, value };
 }
 
-function importRowData(store, file, fields, cells) {
+// The text of a cell as the number a decimal, money or double column takes. Other text stays as it is and is refused.
+const NUMBER_TEXT = /^[+-]?(?=\.?\d)\d*(?:\.\d*)?$/;
+const cellNumber = (definition, value) =>
+  typeof value === 'string' &&
+  ['decimal', 'money', 'double'].includes(fieldKind(definition)) &&
+  NUMBER_TEXT.test(value.trim())
+    ? parseNumericLiteral(value.trim())
+    : value;
+
+// The row a cell of a lookup or owner column names by its id. A name needs a lookup or owner mapping of the import map.
+function cellReference(store, mapping, field, definition, value) {
+  const id = guidKey(value);
+  if (!id) throw invalid(`The column '${field}' takes the id of a row. '${value}' needs a mapping in the import map.`);
+  const related = Object.values(mapping.relationships ?? {}).filter((rel) => rel?.many === false && rel.from === field),
+    owners = field === 'ownerid' ? ['systemuser', 'team'] : [],
+    named = [definition?.targets, definition?.lookupTargets, related.map((rel) => rel.entity), owners],
+    targets = (named.find((names) => names?.length) ?? []).filter((name) => isKnownTable(store, name));
+  if (!targets.length) throw invalid(`The column '${field}' names no table of this organization.`);
+  const holds = (name) => {
+    const { logicalName, idColumn } = store.resolveMapping(name);
+    return (store.state.tables[logicalName] ?? []).some((row) => sameId(row[idColumn], id));
+  };
+  return { id, logical_name: targets.length > 1 ? (targets.find(holds) ?? targets[0]) : targets[0] };
+}
+
+function importRowData(store, file, { mapping, fields, definitions }, cells) {
   const data = {};
   for (const [index, column] of fields.entries()) {
     const mapped = importFieldValue(store, file, column, cells[index]);
-    if (mapped) data[mapped.field] = mapped.value;
+    if (!mapped) continue;
+    const { field, value } = mapped,
+      definition = definitions[field];
+    data[field] =
+      typeof value === 'string' && fieldKind(definition) === 'lookup'
+        ? cellReference(store, mapping, field, definition, value.trim())
+        : cellNumber(definition, value);
   }
   return data;
 }
@@ -574,6 +647,53 @@ function importedRowRequest(api, c, mapping, data) {
   });
 }
 
+// The column of the table each header of a file fills: the one the import map names, or without a map the one it is named
+// after. Null for a header without a column.
+function importedColumns(definitions, header, columns) {
+  const plain = (name) => String(name).trim().toLowerCase();
+  const named = new Map(Object.keys(definitions).map((name) => [name.toLowerCase(), { targetattributename: name }]));
+  return header.map(
+    (name) =>
+      (columns
+        ? columns.find((column) => plain(column.sourceattributename) === plain(name))
+        : named.get(plain(name))) ?? null,
+  );
+}
+
+// A header without a column is logged for the file's header line, and the values under it are left out. How Dataverse
+// reports one is not recorded.
+async function logUnknownHeaders(api, file, header, fields) {
+  const unknown = header.filter((_, index) => !fields[index]);
+  if (!unknown.length) return;
+  await api.change(() =>
+    api.store.transact(
+      () => {
+        for (const name of unknown)
+          logFailure(
+            api.store,
+            file,
+            LOG_PHASE_TRANSFORM,
+            1,
+            `The column '${String(name).trim()}' of the import file matches no column of ${file.targetentityname} that an import fills.`,
+          );
+      },
+      { isolated: true },
+    ),
+  );
+}
+
+// The lines of a file, the column of each value, and the number of the first line; an unknown header is logged.
+async function importedTable(api, file, mapping) {
+  const rows = csvOf(file),
+    first = rows[0] ?? [],
+    named = file.isfirstrowheader !== false,
+    definitions = importableColumns(api, mapping),
+    header = named ? first : first.map((_, index) => `Column${index + 1}`),
+    fields = importedColumns(definitions, header, mapOf(api.store, file));
+  await logUnknownHeaders(api, file, header, fields);
+  return { body: named ? rows.slice(1) : rows, firstLine: named ? 2 : 1, mapping, fields, definitions };
+}
+
 // ImportRecordsImport applies configured column, picklist, system lookup and owner mappings. Without an import map,
 // logical column names remain the fallback. A failed row is logged and subsequent rows continue.
 function importWork(api, c) {
@@ -586,36 +706,21 @@ function importWork(api, c) {
         fileFailed = 0;
       const logical = String(file.targetentityname ?? '');
       const mapping = store.resolveMapping(logical);
-      api.principals.authorize({ user: c.user, entity: logical, operation: 'create', mapping });
-      const rows = csvOf(file),
-        columns = mapOf(store, file);
-      const header =
-        file.isfirstrowheader === false ? (rows[0] ?? []).map((_, i) => `Column${i + 1}`) : (rows[0] ?? []);
-      const fields = header.map((name) =>
-        columns
-          ? (columns.find(
-              (column) => String(column.sourceattributename).toLowerCase() === String(name).trim().toLowerCase(),
-            ) ?? null)
-          : {
-              targetattributename:
-                Object.keys(mapping.fields ?? {}).find(
-                  (field) => field.toLowerCase() === String(name).trim().toLowerCase(),
-                ) ?? null,
-            },
-      );
-      const body = file.isfirstrowheader === false ? rows : rows.slice(1);
-      let line = file.isfirstrowheader === false ? 1 : 2;
-      for (const cells of body) {
+      // The file may name the owner of each row, whose create tests it (importedRowRequest).
+      api.principals.authorize({ user: c.user, entity: logical, operation: 'create', mapping, privilegeOnly: true });
+      const { body, firstLine, ...columns } = await importedTable(api, file, mapping);
+      let line = firstLine;
+      // Without a column for any value the rows would be empty records.
+      if (!columns.fields.some(Boolean)) fileFailed = body.length;
+      for (const cells of fileFailed ? [] : body) {
         try {
           // CSV values pass the import transformer first, then the same caller-authorized record pipeline as a
           // normal Dataverse create. Its transaction supplies system stamps, lookup/FLS checks and real-time hooks.
-          const data = importRowData(store, file, fields, cells);
+          const data = importRowData(store, file, columns, cells);
           const result = await importedRowRequest(api, c, mapping, data);
           if (result.status >= 400) throw invalid(result.body?.error?.message ?? 'The imported row was refused.');
-          created++;
           fileCreated++;
         } catch (error) {
-          failed++;
           fileFailed++;
           await api.change(() =>
             store.transact(
@@ -628,6 +733,8 @@ function importWork(api, c) {
         }
         line++;
       }
+      created += fileCreated;
+      failed += fileFailed;
       await setFile(api, file, {
         processingstatus: STATUS.importComplete,
         successcount: fileCreated,
@@ -856,11 +963,12 @@ function installImportMessages(api) {
             const rows = (api.store.state.tables.attributemap ??= []);
             for (let i = rows.length - 1; i >= 0; i--)
               if (sameId(rows[i].entitymapid, map.entitymapid)) api.store.removeRow('attributemap', rows, i);
-            for (const [name, definition] of Object.entries(source.fields ?? {}))
+            const targets = columnsOf(api, target);
+            for (const [name, definition] of Object.entries(columnsOf(api, source)))
               if (
                 name !== source.idColumn &&
                 name !== target.idColumn &&
-                target.fields?.[name]?.dataverseType === definition.dataverseType
+                targets[name]?.dataverseType === definition.dataverseType
               )
                 api.store.insertRow('attributemap', rows, {
                   attributemapid: randomUUID(),
@@ -1019,10 +1127,9 @@ function installRetentionMessages(api) {
         parsed = parseXmlDocument(String(input.FetchXml ?? ''), { root: 'fetch' });
       const logical = childNodes(parsed, 'entity')[0]?.attrs.name;
       if (!logical) throw invalid('FetchXml requires an entity.');
+      assertRetainedExport(api.store, parsed);
       authorize(api, c, logical, 'read');
-      const xml = String(input.FetchXml).replace(/<fetch\b[^>]*>/i, (opening) =>
-        opening.replace(/(?<!\s)\s+datasource\s*=\s*(?:"[^"]*"|'[^']*')/i, '').replace(/>$/, ' datasource="retained">'),
-      );
+      const xml = String(input.FetchXml);
       // Column security as on every FetchXML read: a masked operand answers 0x80041155 and the workbook carries what the caller
       // receives (hidden columns null through datasourceRows, masked columns masked).
       const secured = api.store.recordPipeline?.secureInternal?.(c, logical, { fetchXml: xml }) ?? {};
@@ -1043,11 +1150,23 @@ function installRetentionMessages(api) {
         api.store.transact(
           () => {
             api.store.state.tables.retaineddataexcel ??= [];
-            return api.store.insertRow('retaineddataexcel', api.store.state.tables.retaineddataexcel, {
+            api.store.insertRow('retaineddataexcel', api.store.state.tables.retaineddataexcel, {
               retaineddataexcelid: id,
               name: 'Retained data',
-              excelcontent: Buffer.from(workbook).toString('base64'),
             });
+            // excelcontent is a file column: the row holds the file's id. The file name is a guess.
+            return api.records.fileContentSyncInternal(
+              { ...c, authorized: true },
+              {
+                operation: 'upload',
+                entity: 'retaineddataexcel',
+                id,
+                column: 'excelcontent',
+                fileName: 'Retained data.xls',
+                contentType: 'application/vnd.ms-excel',
+                bytes: Buffer.from(workbook),
+              },
+            );
           },
           { isolated: true },
         ),

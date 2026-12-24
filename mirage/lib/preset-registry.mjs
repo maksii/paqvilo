@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -11,6 +12,7 @@ import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { configurationPresetReport, experimentId } from './experiment-presets.mjs';
 import { validatePackDataFiles } from './pack-data-files.mjs';
+import { flattenRows } from './flat-text.mjs';
 import { recordSources, finishRecordSources } from './record-sources.mjs';
 
 /**
@@ -29,6 +31,11 @@ export const LAZY_PRESET = Symbol.for('paqvilo-mirage.lazy-preset');
 // An explicit factory transfers a new private graph on each application.
 // Keep this separate from the public body-free descriptor.
 export const OWNED_PRESET = Symbol('paqvilo-mirage.owned-preset');
+// The body as the pack returns it, before the imported mappings and tables are layered in. `declaredOnly` runs no loader:
+// a lazy entry then answers the `plugins` and `version` declared beside its loader, and `generator`, the name of the loader.
+export const PRESET_BODY = Symbol('paqvilo-mirage.preset-body');
+// True on an entry whose body only its factory (`load` or `createOwned`) knows.
+export const GENERATED_PRESET = Symbol('paqvilo-mirage.generated-preset');
 const packIdPattern = /^[a-z0-9][a-z0-9._-]*$/;
 const presetIdPattern = /^[\w.-]+$/;
 const reserved = new Set(['__proto__', 'constructor', 'prototype']);
@@ -406,7 +413,9 @@ export async function discoverPacks({
   explicit = [],
   root = PACKS_ROOT,
   packs: suppliedPacks = [],
+  ...unknown
 } = {}) {
+  assertKnownOptions('discoverPacks(options)', unknown, ['project', 'portal', 'explicit', 'root', 'packs']);
   if (!Array.isArray(suppliedPacks)) throw new Error('packs must be an array');
   const entries = [...(await packModules({ project, explicit, root })), ...suppliedPacks.map((module) => ({ module }))];
   const loaded = new Map();
@@ -454,18 +463,46 @@ export function presetDescriptor(library, id) {
   };
 }
 
+// Every build answers a graph that nobody else holds. What a loader returned stays memoized instead.
+const buildsPrivately = ({ owned, generated, detached }) => owned || (detached && !generated);
+
+// A complete preset body is already held by its pack: its finished copy, as large as the data, is built again when needed.
+// What a loader returned is kept, since a second call may answer something else.
+function keptBody(build, { rebuilt }) {
+  let kept = null;
+  return () => {
+    let body = kept?.deref();
+    if (body === undefined) {
+      body = build();
+      const strong = body;
+      kept = rebuilt ? new WeakRef(body) : { deref: () => strong };
+    }
+    return body;
+  };
+}
+
+/** What a lazy entry declares beside its loader. */
+const declaredParts = (entry) =>
+  Object.fromEntries(
+    ['plugins', 'version'].filter((name) => entry[name] !== undefined).map((name) => [name, entry[name]]),
+  );
+
 /**
  * Define a memoized lazy preset. `entry` is either a complete preset body or
  * `{ name, description, load() }`, or an explicit `createOwned()` factory.
- * Legacy loads and public previews are memoized; owned applications create a
- * new transferred graph. `finish(body, { owned: true })` may adopt only that graph.
+ * Legacy loads and public previews are memoized (the copy of a complete body only while it is in use); owned
+ * applications create a new transferred graph. `finish(body, { owned: true })` may adopt only that graph. `detached` says
+ * that `finish` always answers a private copy, which an application then takes as it is. A lazy entry may declare `plugins`
+ * and `version` beside its loader: they are the preset's own, and a kept state is compared with them without loading the
+ * body.
  */
 export function defineLazyPreset(
   library = requiredArgument('defineLazyPreset(library, id, entry, options)', 'a preset library'),
   id,
   entry,
-  { pack, finish } = {},
+  { pack, finish, detached = false, ...unknown } = {},
 ) {
+  assertKnownOptions('defineLazyPreset(library, id, entry, options)', unknown, ['pack', 'finish', 'detached']);
   if (!presetIdPattern.test(id) || reserved.has(id))
     throw new Error(`Invalid preset id '${id}'${pack ? ' in data pack ' + pack : ''}`);
   if (!entry || typeof entry !== 'object')
@@ -473,14 +510,14 @@ export function defineLazyPreset(
   const legacyLoad = typeof entry.load === 'function';
   const factory = legacyLoad ? undefined : Object.getOwnPropertyDescriptor(entry, 'createOwned')?.value;
   const owned = typeof factory === 'function';
+  const generated = legacyLoad || owned;
   let load;
   if (legacyLoad) load = entry.load;
   else if (owned) load = factory;
   else load = () => entry;
-  let body;
-  let loaded = false;
-  const build = (context) => {
-    let value = owned ? load({ records: recordSources(), ...context }) : load();
+  const declared = generated ? declaredParts(entry) : {};
+  const loadBody = (context) => {
+    const value = owned ? load({ records: recordSources(), ...context }) : load();
     if (
       !value ||
       typeof value !== 'object' ||
@@ -488,6 +525,12 @@ export function defineLazyPreset(
       (owned && ![Object.prototype, null].includes(Object.getPrototypeOf(value)))
     )
       throw new Error(`Preset ${id}${pack ? ' in data pack ' + pack : ''} did not load an object`);
+    return Object.keys(declared).length ? { ...value, ...structuredClone(declared) } : value;
+  };
+  const build = (context) => {
+    let value = loadBody(context);
+    // Before any copy: the body of a generated preset is the largest graph of a start and of a reset.
+    flattenRows(value.tables);
     // A lazy descriptor's configuration link is also part of its hydrated preset.
     // Reject contradictory metadata rather than listing one scenario and applying another.
     if (entry.configurationPreset !== undefined) {
@@ -502,14 +545,13 @@ export function defineLazyPreset(
     }
     return finishRecordSources(finished);
   };
-  const get = () => {
-    if (!loaded) {
-      body = build();
-      loaded = true;
-    }
-    return body;
+  const get = keptBody(build, { rebuilt: !generated });
+  if (buildsPrivately({ owned, generated, detached })) get[OWNED_PRESET] = build;
+  get[GENERATED_PRESET] = generated;
+  get[PRESET_BODY] = ({ declaredOnly = false } = {}) => {
+    if (!declaredOnly) return loadBody();
+    return generated ? { ...declared, generator: owned ? 'createOwned' : 'load' } : loadBody();
   };
-  if (owned) get[OWNED_PRESET] = build;
   get[LAZY_PRESET] = Object.freeze({
     id,
     name: entry.name ?? id,
@@ -548,7 +590,8 @@ export function packPresetEntries(pack, { portal, metadata, options } = {}) {
  * remain lazy getters until first read; `presetDescriptor` lists them without
  * generating records.
  */
-export function presetLibrary({ portal, metadata, packs = [], options } = {}) {
+export function presetLibrary({ portal, metadata, packs = [], options, ...unknown } = {}) {
+  assertKnownOptions('presetLibrary(options)', unknown, ['portal', 'metadata', 'packs', 'options']);
   const library = genericPresets();
   for (const pack of packs) {
     if (!packMatches(pack, portal)) continue;
@@ -570,6 +613,11 @@ export function configurationPresetDiagnostics(
   packOrPacks = requiredArgument('configurationPresetDiagnostics(packOrPacks)', 'a pack or an array of packs'),
   options = {},
 ) {
+  assertKnownOptions('configurationPresetDiagnostics(packOrPacks, options)', options, [
+    'portal',
+    'metadata',
+    'options',
+  ]);
   const packs = Array.isArray(packOrPacks) ? packOrPacks : [packOrPacks];
   const report = configurationPresetReport(packs);
   const diagnostics = [...report.diagnostics],

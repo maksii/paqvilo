@@ -160,7 +160,7 @@
                   In a project folder (skip <code>npm init</code> when it already has a <code>package.json</code>):
                   <div class="cmd">
                     <pre role="group" aria-label="Install Paqvilo and check dependencies"><code>npm init -y
-npm install --save-dev paqvilo@^1.0.0
+npm install --save-dev paqvilo@1
 npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   </div>
                 </li>
@@ -383,7 +383,7 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
                 <pre
                   role="group"
                   aria-label="Generate the project and open setup"
-                ><code>npx paqvilo@^1.0.0 init ./paqvilo-project
+                ><code>npx paqvilo@1 init ./paqvilo-project
 cd paqvilo-project
 npm run setup
 npm run configure</code></pre>
@@ -1665,8 +1665,8 @@ export default {
               </ol>
               <p class="result">
                 <b>Result</b> The step rejects the write. Follow the <a href="#trace">trace</a> to the failed stage. A
-                Power Pages basic form displays the custom error only when <code>Site/EnableCustomPluginError</code> is
-                <code>true</code>.
+                Power Pages basic form shows the custom error to a signed-in contact, also when
+                <code>Site/EnableCustomPluginError</code> is absent or <code>false</code>.
               </p>
               <p class="note">
                 <b>Assembly selection</b> An exported assembly can run by default when no handler or mock is registered.

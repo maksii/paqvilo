@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { collectSyntheticEvidence, syntheticEvidencePath } from '../scripts/collect-evidence.mjs';
 import {
   validateReleaseFiles,
@@ -12,6 +14,8 @@ import {
   checkPackageMetadata,
   checkDocumentation,
 } from '../scripts/release-check.mjs';
+import { npmCliPath } from '../scripts/npm-cli.mjs';
+import { packedPackage } from '../scripts/npm-pack.mjs';
 import { packageDependencyEvidence } from '../scripts/package-dependency-evidence.mjs';
 
 test('release requires the lightweight Lense command-help dependency', () => {
@@ -203,6 +207,8 @@ test('release rejects evidence ledgers and test receipts among shipped guides', 
 test('release allowlist includes Mirage runtime and excludes tests, state, profiles and live evidence', () => {
   const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
   assert.equal(validateReleaseFiles(required), required.length);
+  for (const name of ['examples/project/portal/site.local.yml', 'examples/project/solution/Other/api.local.json'])
+    assert.throws(() => validateReleaseFiles([...required, { path: name }]), /Personal settings file in the release/);
   assert.equal(
     validateReleaseFiles([
       ...required,
@@ -358,6 +364,7 @@ test('release requires the public Code Apps integration and workbench assets', (
     'mirage/lib/code-apps-workbench.css',
     'lense/code-app-dev-servers.mjs',
     'lense/code-app-dev-wrapper.mjs',
+    'lense/child-groups-watchdog.mjs',
   ]) {
     assert.ok(REQUIRED_RELEASE_FILES.includes(path));
     assert.throws(() => validateReleaseFiles(required.filter((file) => file.path !== path)), /Required release file/);
@@ -366,6 +373,49 @@ test('release requires the public Code Apps integration and workbench assets', (
     () => validateReleaseFiles([...required, { path: 'mirage/lib/unreviewed.d.ts' }]),
     /Unexpected release file/,
   );
+});
+
+// @test-kind tooling: a package without the declarations of an entry point gives its imports the type any
+test('release requires the type declarations of every public entry point', () => {
+  const { exports: entries } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const declarations = Object.entries(entries)
+    .filter(([subpath]) => subpath !== './package.json' && !subpath.includes('*'))
+    .map(([subpath, entry]) => {
+      assert.equal(Object.keys(entry)[0], 'types', `${subpath} must name its declarations first`);
+      return entry.types.slice('./'.length);
+    });
+  assert.ok(declarations.length > 8);
+  const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
+  for (const path of declarations) {
+    assert.ok(fs.existsSync(new URL(`../${path}`, import.meta.url)), path);
+    assert.ok(REQUIRED_RELEASE_FILES.includes(path), `${path} must be packaged`);
+    assert.throws(() => validateReleaseFiles(required.filter((file) => file.path !== path)), /Required release file/);
+  }
+  for (const path of ['mirage/unreviewed.d.mts', 'lense/unreviewed.d.mts'])
+    assert.throws(() => validateReleaseFiles([...required, { path }]), /Unexpected release file/);
+});
+
+// @test-kind tooling: the allowlist is only as good as what npm really packs, and a declaration that imports a missing one is any
+test('the packed files hold every declaration of the entry points and what it imports', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const packed = spawnSync(process.execPath, [npmCliPath(), 'pack', '--dry-run', '--json', '--ignore-scripts'], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(packed.status, 0, packed.stderr);
+  const files = new Set(packedPackage(packed.stdout).files.map((file) => file.path));
+  const { exports: entries } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const declarations = new Set(
+    Object.values(entries).flatMap(({ types }) => (types && !types.includes('*') ? [types.slice('./'.length)] : [])),
+  );
+  assert.ok(declarations.size > 5);
+  for (const file of declarations) {
+    assert.ok(files.has(file), `${file} is not in the package`);
+    // A set visits what is added while it is walked: the imports of imports too.
+    for (const [, specifier] of fs.readFileSync(path.join(root, file), 'utf8').matchAll(/from '(\.[^']+)'/g))
+      declarations.add(path.posix.join(path.posix.dirname(file), specifier).replace(/(?<!\.d)\.(m?)[jt]s$/, '.d.$1ts'));
+  }
 });
 
 test('the package names its GitHub repository, which npm provenance requires', () => {

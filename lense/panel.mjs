@@ -95,12 +95,17 @@ function cleanUi(input) {
 
 const contextUi = new WeakMap();
 const MAX_PROBLEMS = 200;
+// A page error can carry a whole response body: its text, and the part of its stack searched for a place, are bounded.
+const MAX_ERROR_TEXT = 2000;
+const MAX_STACK_TEXT = 20_000;
 const MAX_ACTIVITY = 100;
 const MAX_DIFF_LINES = 3000;
 const MAX_DIFF_BYTES = 3 * 1024 * 1024;
 const MAX_API_BYTES = 32 * 1024;
 // Hang guard for one read of the local Mirage: it ends a request that never answers. It is not an expected answer time.
 const MIRAGE_READ_GUARD_MS = 60_000;
+// Every persona and scenario, also the ones a startup profile's personaGroups leave out of the lists.
+const ALL_PERSONAS = '/personas?personaGroups=all';
 // Hang guard for opening a launched scenario runtime's first document; matches the launch write's 120 s.
 const SCENARIO_NAVIGATION_GUARD_MS = 120_000;
 // Hang guard for removing the panel from one tab: it ends the wait on a tab whose debugger is paused, which never
@@ -334,14 +339,21 @@ function refreshedText(baselineChanged, how) {
     }[how] ?? 'Not reloaded'
   );
 }
-function recordPendingBeforeRefresh(page, pageHow, pageRels, pendingFor) {
-  if (pageHow === 'none') for (const rel of pageRels) pendingFor(page).add(rel);
-  else if (pageHow === 'reload') pendingFor(page).clear();
+/** The first script address with its position in an error's stack: of its calls, else of its message. */
+function errorLocation({ message, stack }) {
+  const text = String(stack ?? '');
+  const start = message ? text.indexOf(message) : -1;
+  const calls = start < 0 ? text : text.slice(start + message.length);
+  const address = /(https?:\/\/[^\s)]+?):(\d+):(\d+)/;
+  return address.exec(calls.slice(0, MAX_STACK_TEXT)) ?? address.exec(text.slice(0, MAX_ERROR_TEXT));
 }
-function recordPendingAfterRefresh(page, pageHow, pageRels, baselineChanged, pendingFor, pendingBaseline) {
-  if (pageHow === 'css') for (const rel of pageRels) pendingFor(page).delete(rel);
-  if (baselineChanged && pageHow !== 'reload') pendingBaseline.add(page);
-  else if (pageHow === 'reload') pendingBaseline.delete(page);
+/** Notes a refresh in what a shown document still waits for: `{ files, baseline }`. */
+function recordPendingRefresh(pending, pageHow, pageRels, baselineChanged) {
+  if (pageHow === 'none') for (const rel of pageRels) pending.files.add(rel);
+  else if (pageHow === 'css') for (const rel of pageRels) pending.files.delete(rel);
+  else if (pageHow === 'reload') pending.files.clear();
+  if (pageHow === 'reload') pending.baseline = false;
+  else if (baselineChanged) pending.baseline = true;
 }
 function validSelectionRequest(body) {
   return (
@@ -831,12 +843,21 @@ export function enablePanel(context, session, opts = {}) {
   const sourceInspector = createSourceInspector(cfg);
   session.sourceInspector = sourceInspector;
   const activity = [];
-  /** files changed since the tabs last loaded (only grows while live reload is off) */
+  /** what changed since the tabs last loaded: files (only grows while live reload is off) and the baseline */
   const pending = new WeakMap();
-  const pendingBaseline = new WeakSet();
   const pendingFor = (page) => {
-    if (!pending.has(page)) pending.set(page, new Set());
+    if (!pending.has(page)) pending.set(page, { files: new Set(), baseline: false });
     return pending.get(page);
+  };
+  /**
+   * Issues and pending changes of the document a tab still shows while its next one is not committed. What happens
+   * meanwhile is noted for both, and a navigation that opens no document (a download) brings the shown one's back.
+   * @type {WeakMap<object, {problems: Array<object>, pending: {files: Set<string>, baseline: boolean}}>}
+   */
+  const shownDocuments = new WeakMap();
+  const problemListsOf = (page) => {
+    if (!problems.has(page)) problems.set(page, []);
+    return [problems.get(page), shownDocuments.get(page)?.problems].filter(Boolean);
   };
   let changed = session.changedFiles ?? session.baseline.changedFiles();
   let lastChange = null;
@@ -1381,6 +1402,8 @@ export function enablePanel(context, session, opts = {}) {
       scenarioCount: Array.isArray(scenarios) ? scenarios.length : 0,
     };
   };
+  const failedReloadSummary = (failed) =>
+    failed ? { message: String(failed.message ?? ''), retrying: Boolean(failed.retrying) } : null;
   /** What every redraw carries: status and counts. The report itself is fetched by the Inspect tab. */
   const mirageSummary = (page) => {
     const runtime = runtimeByPage.get(page);
@@ -1435,6 +1458,7 @@ export function enablePanel(context, session, opts = {}) {
         sourceFingerprint: s.sourceFingerprint ?? null,
         reloading: Boolean(s.reloading),
         pendingReload: Boolean(s.pendingReload),
+        failedReload: failedReloadSummary(s.failedReload),
         diagnostics: s.diagnostics?.total ?? 0,
         identity: s.identity
           ? { name: s.identity.name ?? null, contactId: s.identity.contactId ?? null, roles: s.identity.roles ?? [] }
@@ -1764,8 +1788,8 @@ export function enablePanel(context, session, opts = {}) {
       ],
       problems: problems.get(page) ?? [],
       activity,
-      pending: [...pendingFor(page)],
-      pendingBaseline: !cfg.mirage && pendingBaseline.has(page),
+      pending: [...pendingFor(page).files],
+      pendingBaseline: !cfg.mirage && pendingFor(page).baseline,
       git: cfg.mirage ? null : gitState(),
       // Files the pages opened show in another version than the comparison baseline holds: the checkout is ahead of
       // the portal or behind it. With the places on this page, and the Git refs whose versions explain the pages.
@@ -1828,10 +1852,7 @@ export function enablePanel(context, session, opts = {}) {
   const scheduleAll = () => portalPages().forEach(schedule);
 
   // ---- what went wrong on a page
-  const problem = (page, entry) => {
-    if (disposed || page.isClosed() || !sameOrigin(page.url(), cfg.origin)) return;
-    const list = problems.get(page) ?? [];
-    problems.set(page, list);
+  const addProblem = (list, entry) => {
     const same = list.find(
       (p) =>
         p.type === entry.type &&
@@ -1845,6 +1866,10 @@ export function enablePanel(context, session, opts = {}) {
       same.count++;
       same.at = Date.now();
     } else if (list.length < MAX_PROBLEMS) list.push({ count: 1, at: Date.now(), ...entry });
+  };
+  const problem = (page, entry, lists = problemListsOf(page)) => {
+    if (disposed || page.isClosed() || !sameOrigin(page.url(), cfg.origin)) return;
+    for (const list of lists) addProblem(list, entry);
     schedule(page);
   };
   /** where in the sources an address + position of the page is */
@@ -1884,16 +1909,21 @@ export function enablePanel(context, session, opts = {}) {
     // A failed same-origin response becomes one Issues row whose detail is its JSON error message and inner message
     // (redacted). The row belongs to the document that received the response.
     const httpProblem = (entry) => {
-      const documentProblems = problems.get(page) ?? [];
-      problems.set(page, documentProblems);
+      const received = problemListsOf(page);
       return (body) => {
-        if (problems.get(page) !== documentProblems) return;
+        const current = problemListsOf(page);
+        const lists = received.filter((list) => current.includes(list));
+        if (!lists.length) return;
         const detail = [body?.error?.message, body?.error?.innererror?.message]
           .map((value) => (typeof value === 'object' ? value?.value : value))
           .filter((value) => typeof value === 'string')
           .map((value) => redactText(value, 2000).replace(/(\/[^\s?]+)\?[^\s]+/g, '$1?[redacted]')) // NOSONAR: redactText enforces a 2000-code-unit bound before this expression.
           .join(' · ');
-        problem(page, { type: 'http', status: entry.status, text: `${entry.method} ${entry.path}`, where: detail });
+        problem(
+          page,
+          { type: 'http', status: entry.status, text: `${entry.method} ${entry.path}`, where: detail },
+          lists,
+        );
       };
     };
     const errors = observeHttpErrors(context, page, { origin: cfg.origin, response: httpProblem });
@@ -1913,10 +1943,10 @@ export function enablePanel(context, session, opts = {}) {
     });
     listen('pageerror', (err) => {
       if (!sameOrigin(page.url(), cfg.origin)) return;
-      const at = /(https?:\/\/[^\s)]+?):(\d+):(\d+)/.exec(err.stack ?? '');
+      const at = errorLocation(err);
       problem(page, {
         type: 'error',
-        text: err.message || String(err),
+        text: (err.message || String(err)).slice(0, MAX_ERROR_TEXT),
         ...(at ? place(at[1], Number(at[2]), Number(at[3])) : place(page.url())),
       });
     });
@@ -1926,7 +1956,7 @@ export function enablePanel(context, session, opts = {}) {
       // the browser's own line about a failed request; the request itself is listed
       if (text.startsWith('Failed to load resource')) return;
       const loc = consoleLocation(msg, page.url());
-      problem(page, { type: 'console', text: text.slice(0, 2000), ...place(loc.url, loc.line, loc.column) });
+      problem(page, { type: 'console', text: text.slice(0, MAX_ERROR_TEXT), ...place(loc.url, loc.line, loc.column) });
     });
     listen('requestfailed', (req) => {
       const reason = req.failure()?.errorText ?? '';
@@ -1964,16 +1994,34 @@ export function enablePanel(context, session, opts = {}) {
   on(session, 'hit', (hit) => {
     if (!hit.page) return;
     if (hit.navigation) {
+      if (!hit.uncommitted) shownDocuments.delete(hit.page);
+      else if (!shownDocuments.has(hit.page))
+        shownDocuments.set(hit.page, { problems: problems.get(hit.page) ?? [], pending: pendingFor(hit.page) });
       problems.set(hit.page, []);
       // a page loaded now shows the current sources
-      pendingFor(hit.page).clear();
-      pendingBaseline.delete(hit.page);
+      pending.delete(hit.page);
       refreshRuntime(hit.page, typeof hit.url === 'string' ? hit.url : undefined).catch(() => {});
     }
     schedule(hit.page);
   });
+  on(session, 'navigation-committed', ({ page }) => shownDocuments.delete(page));
+  // A download, a 204 answer or a stopped navigation: the tab still shows its document.
+  on(session, 'navigation-cancelled', ({ page }) => {
+    const shown = shownDocuments.get(page);
+    if (!shown) return;
+    shownDocuments.delete(page);
+    problems.set(page, shown.problems);
+    pending.set(page, shown.pending);
+    refreshRuntime(page).catch(() => {});
+    schedule(page);
+  });
   on(session, 'fault', (err, url) => {
     log({ type: 'fault', text: `overlay could not apply: ${err.message.split('\n')[0]}`, files: [url] });
+    scheduleAll();
+  });
+  // Saved files that cannot be read yet: the pages keep the previous version.
+  on(session, 'unread', (err, files) => {
+    log({ type: 'fault', text: err.message.split('\n')[0], files: files.map((file) => session.rel(file)) });
     scheduleAll();
   });
   on(session, 'online-state', scheduleAll);
@@ -2001,9 +2049,9 @@ export function enablePanel(context, session, opts = {}) {
       const pageHow = result?.how ?? how;
       const pageRels = (result?.files ?? filesForPage(session, files, page.url())).map((file) => session.rel(file));
       pageChanges.set(page, { ...lastChange, how: pageHow, files: pageRels });
-      recordPendingBeforeRefresh(page, pageHow, pageRels, pendingFor);
+      for (const waiting of [pendingFor(page), shownDocuments.get(page)?.pending].filter(Boolean))
+        recordPendingRefresh(waiting, pageHow, pageRels, baselineChanged);
       refreshRuntime(page).catch(() => {});
-      recordPendingAfterRefresh(page, pageHow, pageRels, baselineChanged, pendingFor, pendingBaseline);
     }
     scheduleAll();
   });
@@ -2277,7 +2325,7 @@ export function enablePanel(context, session, opts = {}) {
     },
     clear: (body, page) => {
       if (body.what === 'activity') activity.length = 0;
-      else problems.set(page, []);
+      else for (const list of problemListsOf(page)) list.length = 0;
       return { ok: true };
     },
     diff: (body, page) => compare(page, body),
@@ -2417,9 +2465,11 @@ export function enablePanel(context, session, opts = {}) {
     },
     tweaks: async (body, page) => {
       if (!cfg.mirage) return { ok: false, error: 'Tweaks change the local Mirage runtime only.' };
+      // The panel's "Show all groups": without it a startup profile's personaGroups shorten the list.
+      const personasRoute = body?.allPersonaGroups === true ? ALL_PERSONAS : '/personas';
       const [status, personasResponse, session, preview] = await Promise.all([
         readMirageStatus(),
-        mirageGet('/personas', MIRAGE_READ_GUARD_MS),
+        mirageGet(personasRoute, MIRAGE_READ_GUARD_MS),
         readSession(page),
         readPreview(page),
       ]).catch(() => []);
@@ -2473,6 +2523,7 @@ export function enablePanel(context, session, opts = {}) {
         personaCatalog: {
           scope: personas?.scope,
           groups: report.groups,
+          ...(personas?.groupFilter?.hidden ? { groupFilter: personas.groupFilter } : {}),
           contexts: (personas?.contexts ?? []).map(({ id, label }) => ({ id, label })),
           transliterations: PERSONA_TRANSLITERATIONS,
         },
@@ -2556,7 +2607,7 @@ export function enablePanel(context, session, opts = {}) {
       if (!cfg.mirage) return { ok: false, error: 'Scenarios change the local Mirage runtime only.' };
       if (typeof body.id !== 'string' || !/^[\w.-]+$/.test(body.id)) return { ok: false, error: 'choose a scenario' };
       if (body.catalogue === true) {
-        const response = await mirageGet('/personas', MIRAGE_READ_GUARD_MS),
+        const response = await mirageGet(ALL_PERSONAS, MIRAGE_READ_GUARD_MS),
           report = response.ok() ? await response.json() : null;
         const selected = report?.scenarios?.find((item) => item.id === body.id);
         if (!selected) return { ok: false, error: 'Catalogue scenario not found.' };

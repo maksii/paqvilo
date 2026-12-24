@@ -12,7 +12,14 @@ function pluginRefusal(error) {
   return error.code === 'PluginValidation' || error.pluginFault === INVALID_PLUGIN;
 }
 
-const customPluginErrors = (portal) =>
+/**
+ * Whether the panel shows the plug-in's own text. On a page of a signed-in contact it does whatever
+ * Site/EnableCustomPluginError says (recorded 2026-12-24: absent on two sites, false and true on one; the generic text
+ * recorded 2026-11-15 without the setting no longer reproduces). A dialog and a visitor without a sign-in are not
+ * recorded: they show it only with the value true.
+ */
+const showsPluginText = (portal, error) =>
+  error.signedInPageForm === true ||
   String(siteSetting(portal ?? {}, 'Site/EnableCustomPluginError') ?? '')
     .trim()
     .toLowerCase() === 'true';
@@ -24,18 +31,20 @@ export function formWriteError(error, observed, kind = 'entityform', portal = nu
   if (kind !== 'entityform' || error?.nativeFormWriteFailure !== true || error.details?.validationErrors?.length)
     return null;
   const markup = observed?.formSubmissionErrorMarkup ? { markup: observed.formSubmissionErrorMarkup } : {};
-  // A plug-in's InvalidPluginExecutionException (observed natively, basic-form create and update): the generic text with
-  // an Error ID that is the response's x-ms-request-id, or the plug-in's message when Site/EnableCustomPluginError is true.
+  // A plug-in's InvalidPluginExecutionException (observed natively, basic-form create and update): the plug-in's message
+  // (showsPluginText), or the generic text with an Error ID that is the response's x-ms-request-id.
   // A Dataverse validation refusal of a column value (0x8004431a, a choice outside the column's options) shows the
   // Dataverse message as it is, whatever Site/EnableCustomPluginError says (hosted F2, both runs).
   if (error.code === 'PicklistValueOutOfRange' || String(error.details?.innerCode).toLowerCase() === '0x8004431a')
     return { type: 'error', ...markup, message: String(error.message) };
+  // A save that column security refuses shows the Dataverse message too (recorded, secured columns, two runs).
+  if (error.columnSecurity) return { type: 'error', ...markup, message: String(error.message) };
   if (pluginRefusal(error)) {
     const requestId = randomUUID();
     return {
       type: 'error',
       ...markup,
-      message: customPluginErrors(portal) ? String(error.message) : UNKNOWN_FAILURE(requestId),
+      message: showsPluginText(portal, error) ? String(error.message) : UNKNOWN_FAILURE(requestId),
       requestId,
     };
   }
@@ -54,17 +63,17 @@ const escapeHtml = (value) =>
   );
 
 /**
- * The basic form's error MessagePanel after a failed save. Bootstrap 5 sites render the
- * platform's close button and a danger paragraph with a warning icon; an observed
+ * The basic form's error MessagePanel after a failed save: the platform's close button and a danger paragraph with a
+ * warning icon, the same with Bootstrap 3 and 5 except for the button (recorded 2026-12-24); an observed
  * `formSubmissionErrorMarkup` keeps its recorded shape.
  */
-export function formErrorPanel(outcome, { v5 = false, closeButton = '' } = {}) {
+export function formErrorPanel(outcome, { closeButton = '' } = {}) {
   const message = escapeHtml(outcome?.message);
   // Request validation's panel carries the error classes the page's not-found panel uses (hosted F2 class list).
-  if (outcome?.panel === 'request-validation')
-    return `<div id="MessagePanel" class="message alert error alert alert-danger" role="alert">${v5 ? closeButton : ''}<span id="MessageLabel">${message}</span></div>`;
-  if (v5 && !outcome?.markup)
-    return `<div id="MessagePanel" class="message alert alert-danger" role="alert">${closeButton}<span id="MessageLabel" aria-live="polite" aria-atomic="true"><p class="text-danger"><span class="fa fa-exclamation-triangle" aria-hidden="true"></span> ${message}</p></span></div>`;
+  const className =
+    outcome?.panel === 'request-validation' ? 'message alert error alert alert-danger' : 'message alert alert-danger';
+  if (!outcome?.markup)
+    return `<div id="MessagePanel" class="${className}" role="alert">${closeButton}<span id="MessageLabel" aria-live="polite" aria-atomic="true"><p class="text-danger"><span class="fa fa-exclamation-triangle" aria-hidden="true"></span> ${message}</p></span></div>`;
   const markup = outcome?.markup === 'paragraph' ? `<p>${message}</p>` : message;
   return `<div id="MessagePanel" class="message alert alert-danger" role="alert"><span id="MessageLabel">${markup}</span></div>`;
 }

@@ -309,69 +309,63 @@ test('RetrieveFilteredForms refuses a missing User and an unknown user', async (
   );
 });
 
-test('CopySystemForm creates a form from the source and writes into a named destination', async () => {
+// @test-kind observation: the copies of a form, as recorded 2026-12-24, two runs with the same answers
+test('CopySystemForm creates a form from the source, with the id and name of Target', async () => {
   const t = await setup();
-  const target = { mapping: t.formsMapping, id: FORM_MAIN, row: t.store.state.tables.systemform[0] };
-  const created = await t.call('CopySystemForm', { kind: 'action', binding: 'entity', entity: 'systemform', target });
+  const forms = () => t.store.state.tables.systemform;
+  const target = { mapping: t.formsMapping, id: FORM_MAIN, row: forms()[0] };
+  const copy = (body) =>
+    t.call('CopySystemForm', { kind: 'action', binding: 'entity', entity: 'systemform', target, body });
+  const created = await copy();
   assert.equal(created.status, 200);
-  assert.equal(created.body.formxml, '<form main />');
-  assert.equal(t.store.state.tables.systemform.length, 3);
-  const copy = t.store.state.tables.systemform[2];
-  assert.notEqual(copy.formid, FORM_MAIN);
-  // The destination named in Target is overwritten and keeps its own id.
-  await t.call('CopySystemForm', {
-    kind: 'action',
-    binding: 'entity',
-    entity: 'systemform',
-    target,
-    body: { Target: { formid: FORM_QUICK } },
-  });
-  const dest = t.store.state.tables.systemform.find((f) => f.formid === FORM_QUICK);
-  assert.equal(dest.formxml, '<form main />');
-  assert.equal(t.store.state.tables.systemform.length, 3);
+  assert.deepEqual([created.body.name, created.body.formxml], ['Contoso main1', '<form main />']);
+  assert.equal(forms().length, 3);
+  assert.notEqual(forms()[2].formid, FORM_MAIN);
+
+  const named = await copy({ Target: { formid: UNKNOWN, name: 'Contoso copy' } });
+  assert.equal(named.status, 200);
+  assert.deepEqual(
+    [forms()[3].formid, forms()[3].name, forms()[3].formxml],
+    [UNKNOWN, 'Contoso copy', '<form main />'],
+  );
 });
 
 // @test-kind security: a caller without create privilege cannot copy a system form
-test('CopySystemForm refuses an unknown destination and a caller without create privilege', async () => {
+test('CopySystemForm refuses a caller without create privilege', async () => {
   const t = await setup();
   const target = { mapping: t.formsMapping, id: FORM_MAIN, row: t.store.state.tables.systemform[0] };
-  await assert.rejects(
-    t.call('CopySystemForm', {
-      kind: 'action',
-      binding: 'entity',
-      entity: 'systemform',
-      target,
-      body: { Target: { formid: UNKNOWN } },
-    }),
-    { status: 404 },
-  );
-  await assert.rejects(
-    t.call('CopySystemForm', { user: t.basic, kind: 'action', binding: 'entity', entity: 'systemform', target }),
-    { status: 403, code: 'PrivilegeDenied' },
-  );
+  for (const body of [undefined, { Target: { formid: UNKNOWN } }])
+    await assert.rejects(
+      t.call('CopySystemForm', {
+        ...{ user: t.basic, kind: 'action', binding: 'entity', entity: 'systemform', target, body },
+      }),
+      { status: 403, code: 'PrivilegeDenied' },
+    );
+  assert.equal(t.store.state.tables.systemform.length, 2);
 });
 
-// The copy carries the source's content columns only: the managed flag and the solution of the destination stay as they were.
-// @test-kind security: a copy onto a managed form must not overwrite its managed flag or solution, so only content columns are copied.
-test('CopySystemForm copies only the form content and keeps the destination managed flag and solution', async () => {
+// @test-kind security: a copy must not overwrite a form that exists (recorded 2026-12-24, two runs), and does not carry the managed flag or the solution of its source.
+test('CopySystemForm leaves an existing form as it is and copies only the form content', async () => {
   const t = await setup();
   const [source, destination] = t.store.state.tables.systemform;
-  Object.assign(source, { ismanaged: false, solutionid: 'SOURCE-SOLUTION' });
+  Object.assign(source, { ismanaged: true, solutionid: 'SOURCE-SOLUTION' });
   Object.assign(destination, { ismanaged: true, solutionid: 'DESTINATION-SOLUTION' });
+  const before = structuredClone(destination);
   const target = { mapping: t.formsMapping, id: FORM_MAIN, row: source };
-  const response = await t.call('CopySystemForm', {
-    kind: 'action',
-    binding: 'entity',
-    entity: 'systemform',
-    target,
-    body: { Target: { formid: FORM_QUICK } },
+  const copy = (body) =>
+    t.call('CopySystemForm', { kind: 'action', binding: 'entity', entity: 'systemform', target, body });
+  await assert.rejects(copy({ Target: { formid: FORM_QUICK } }), {
+    status: 412,
+    message: 'A record with matching key values already exists.',
   });
-  assert.equal(response.status, 200);
-  const copied = t.store.state.tables.systemform.find((f) => f.formid === FORM_QUICK);
-  assert.equal(copied.formxml, '<form main />');
-  assert.equal(copied.name, 'Contoso main');
-  assert.equal(copied.ismanaged, true);
-  assert.equal(copied.solutionid, 'DESTINATION-SOLUTION');
+  assert.equal(t.store.state.tables.systemform.length, 2);
+  assert.deepEqual(t.store.state.tables.systemform[1], before);
+
+  await copy();
+  const created = t.store.state.tables.systemform[2];
+  assert.equal(created.formxml, '<form main />');
+  assert.notEqual(created.ismanaged, true);
+  assert.notEqual(created.solutionid, 'SOURCE-SOLUTION');
 });
 
 test('RetrieveUnpublished and RetrieveUnpublishedMultiple return the current rows', async () => {

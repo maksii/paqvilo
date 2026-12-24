@@ -5,10 +5,12 @@ import { randomUUID } from 'node:crypto';
  * code file (lib/importer.mjs serverLogics). Execution requires an explicit trusted pack
  * registration (lib/exported-operations.mjs). Calls are never forwarded to a live site.
  *
- * Unregistered calls to /_api/serverlogics/<name> receive this fallback:
+ * With observed.serverLogicResponse `local`, unregistered calls to /_api/serverlogics/<name> receive this fallback. The
+ * default `hosted` mode answers in the envelope of a hosted site (server.mjs hostedServerLogicCall) and records the
+ * same diagnostic for a missing name:
  *
- * - 501 when the export has a server logic record with that name (case-insensitive), 404 when
- *   it has none;
+ * - 501 when the export has an active server logic record with that name (case-insensitive), 404 when
+ *   it has none or a deactivated one;
  * - the response envelope of server logic calls, camelCase as Microsoft's samples receive it
  *   ({ requestId, success, serverLogicName, data, error }), with success false, data null
  *   and error { code, message };
@@ -18,6 +20,9 @@ import { randomUUID } from 'node:crypto';
  * exercised with a mocked server logic response.
  */
 const SERVER_LOGIC_PATH = /^\/_api\/serverlogics\/([^/]+)\/?$/i;
+
+/** Whether server logic answers as a hosted site does: observed.serverLogicResponse is `hosted` unless it says `local`. */
+export const hostedServerLogicResponse = (observed) => observed?.serverLogicResponse !== 'local';
 
 /** The server logic name a request path calls, or null. */
 export function serverLogicName(pathname) {
@@ -39,7 +44,7 @@ export function serverLogicUnsupported(portal, name, method = 'GET') {
   const code = record ? 'ServerLogicNotSupportedLocally' : 'ServerLogicNotFound';
   const message = record
     ? `Server logic "${record.name}" has no active local handler. Register it in a trusted project pack or configure a local mock response. Calls are not forwarded to a live site.`
-    : `The export has no server logic named "${name}".`;
+    : `The export has no active server logic named "${name}".`;
   return {
     status,
     headers: { 'x-sim-route': 'server-logic-unsupported', 'cache-control': 'no-store' },
@@ -93,6 +98,10 @@ export function hostedLogicText(body) {
   });
 }
 
+/**
+ * A failure of the hosted connector. `Headers: null` is recorded for failed reads (list-zt-other section 3, two runs). It is
+ * not recorded for a failed write or custom API: they use the same shape by assumption.
+ */
 export function hostedDataverseFailure(status, method, target, error) {
   const reason = JSON.stringify({ error });
   return {
@@ -102,7 +111,20 @@ export function hostedDataverseFailure(status, method, target, error) {
     ReasonPhrase: reason,
     ServerError: true,
     ServerErrorMessage: `Error executing ${method} request to '${target}': ${reason}`,
-    Headers: {},
+    Headers: null,
+  };
+}
+
+/** A fault inside the portal: the reason is the status text, and only the message says what failed. */
+export function hostedPortalFault(method, target, message) {
+  return {
+    StatusCode: 500,
+    Body: null,
+    IsSuccessStatusCode: false,
+    ReasonPhrase: 'Internal Server Error',
+    ServerError: true,
+    ServerErrorMessage: `Error executing ${method} request to '${target}': ${message}`,
+    Headers: null,
   };
 }
 
@@ -118,17 +140,7 @@ export function hostedCustomApiFailure(status, verb, url, table) {
       innererror: { ...denial, type: 'EntityPermissionCreateIsMissing' },
     });
   }
-  if (status === 500) {
-    return {
-      StatusCode: 500,
-      Body: null,
-      IsSuccessStatusCode: false,
-      ReasonPhrase: 'Internal Server Error',
-      ServerError: true,
-      ServerErrorMessage: `Error executing ${verb} request to '${url}': Object reference not set to an instance of an object.`,
-      Headers: {},
-    };
-  }
+  if (status === 500) return hostedPortalFault(verb, url, 'Object reference not set to an instance of an object.');
   return hostedDataverseFailure(400, verb, url, {
     ...unexpected,
     innererror: { ...unexpected, type: 'UnexpectedError' },

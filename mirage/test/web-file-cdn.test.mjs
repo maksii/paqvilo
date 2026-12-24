@@ -18,9 +18,11 @@ function fixture(settings = {}, site = observed) {
   return { cache, portal, asset, read, load };
 }
 
-test('the CDN observation is explicit and requires evidence', () => {
-  assert.deepEqual(observedConfig(observed), observed);
-  assert.throws(() => observedConfig({ ...observed, evidence: '' }), /evidence/);
+test('the CDN observation is explicit', () => {
+  const { evidence, ...parsed } = observed;
+  assert.ok(evidence);
+  assert.deepEqual(observedConfig(observed), parsed);
+  assert.deepEqual(observedConfig({ ...observed, evidence: '' }), parsed);
   assert.throws(() => observedConfig({ ...observed, contentDeliveryNetwork: true }), /disabled or enabled/);
 });
 

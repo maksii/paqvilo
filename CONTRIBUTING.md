@@ -262,10 +262,18 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   `test/` and `test-browser/` cover Lense and integration; `mirage/test/` and `mirage/test-browser/` cover Mirage.
 - Customer data, portal extracts, environment catalogues, personas, generators, acceptance runners and business evidence
   belong in a separate project; see [project extensions](docs/project-extensions.md).
+- `schemas/*.schema.json` are generated. After a change to a setting (`mirage/lib/config-keys.mjs` or its parser), describe
+  its value in `scripts/config-schema-shapes.mjs`, add a sample to `test/helpers/setting-samples.mjs` and run
+  `node scripts/config-schemas.mjs`; `test/config-schemas.test.mjs` compares the schemas with the parsers.
 - The release allowlist (`scripts/release-check.mjs`) and `scripts/project-boundary.mjs` protect the package and the
   tracked tree. Add reusable tools to `package.json` and the allowlist together. Never add automatic project-pack
   discovery or a business-name condition to core. Platform behaviour an export cannot reveal is a per-site `observed`
   setting with evidence.
+- A behaviour recorded on all recorded sites becomes the default of Mirage at once, without a setting. Add an `observed`
+  setting only when two recorded sites differ, and write in the guide what makes them differ, or that it is not known. If
+  the export shows the reason, read it from there instead. When no recorded site shows a value any more, remove its
+  behaviour, move the setting to `WITHOUT_EFFECT` (`mirage/lib/observed-settings.mjs`), so that an existing configuration
+  starts and is told to delete the line, and name it in the release notes. A changed default goes into `DEFAULTS` there.
 - Do not commit personal configuration, session discovery, tokens, browser cookies or live captures.
 - Original Paqvilo code is AGPL-3.0-only; third-party assets keep their own terms and notices.
 
@@ -289,8 +297,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   Long suites are split into `--shard <index>/<total>` jobs; the gate requires every shard. Mirage and example lanes
   install the .NET SDK from `global.json`.
 - Documentation changes keep quality and applicable release checks. A guide that a test reads can also select its
-  runtime suite. For PRs that omit the Lense suite, the static job checks documented CLI commands and runs the
-  site and guide tests for release-branch site changes. On PRs to `main`, Pages covers those site tests.
+  runtime suite. For PRs that omit the Lense suite, the static job checks the CLI commands and configuration samples
+  of all guides, as a scoped local run does when a guide changed, and runs the site and guide tests for release-branch
+  site changes. On PRs to `main`, Pages covers those site tests.
   Editing a PR's title, base or description reruns CI. The required `CI gate` name stays the same
   and accepts only successes or intended skips. Never use CI skip tokens to bypass required gates.
 - Security runs CodeQL (`security-extended`) for `actions`, `csharp` and `javascript-typescript` on every PR, including

@@ -33,3 +33,31 @@ test('audit completes on 2 MiB of unterminated values inside a secret condition'
   assert.ok(values.startsWith('<condition attribute="password">value="[redacted]"'));
   assert.ok(values.length <= 12_000);
 });
+
+test('audit completes on 2 MiB of unclosed elements, pairs, attributes, escaped quotes and URL user names', () => {
+  const units = [
+    '<password>',
+    '<password',
+    '<b:key>authvalue</b:key><b:value>',
+    '<key>',
+    '<add key="ClientSecret" value="',
+    '<add value="x" ',
+    '&lt;password&gt;',
+    '<password><![CDATA[',
+    '\\',
+    'password=\\"',
+    '"password":"\\',
+    '://a',
+    ':\\/\\/a',
+    '://a:b ',
+    '%3A%2F%2Fa',
+    '"key":"token","value":"\\',
+    '"key":"token",',
+    '"key"\\n',
+    '<setting name="token">',
+  ];
+  for (const unit of units) {
+    const text = auditText(unit.repeat((2 * 1024 * 1024) / unit.length));
+    assert.ok(text.length <= 12_000, unit);
+  }
+});

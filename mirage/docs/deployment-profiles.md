@@ -13,6 +13,7 @@ In a catalogue, set a site's `mirage.deploymentProfiles` (also accepted in `defa
 sites:
   sample:
     source: sources/portal
+    environments: { dev: https://sample-dev.example.com }
     mirage:
       deploymentProfiles:
         default: dev
@@ -40,12 +41,14 @@ Formats follow the
 [Pages deployment-profile tutorial](https://learn.microsoft.com/en-us/power-pages/configure/power-platform-cli-tutorial#upload-the-changes-using-deployment-profile)
 and
 [Solution deployment settings](https://learn.microsoft.com/en-us/power-platform/alm/conn-ref-env-variables-build-tools);
-every mapped file may be JSON or YAML.
+every mapped file may be JSON or YAML. A `pages` entry can also name a [module](#compute-the-patches).
 
 **Supplied web file content (Mirage only).** A YAML or JSON `pages` profile can give an `adx_webfile` patch a
 `filecontent` path. Mirage serves those bytes, including for records whose export omitted the attachment. Paths resolve
 relative to the file declaring `filecontent`. A missing file or a path outside that folder fails import. A new local
-web file also needs its record ID, name, partial URL and parent page ID.
+web file also needs its record ID, name, partial URL and parent page ID. Instead of a path, `filecontent` can hold the
+content itself, as `{ text: "…" }` or `{ base64: "…" }`: a [module](#compute-the-patches) can so change a web file
+without writing it to disk.
 
 ```yaml
 adx_webfile:
@@ -93,6 +96,70 @@ dev:
   ]
 }
 ```
+
+`${origin}` in a `Value` names the local runtime's [own origin](dataverse-plugins.md#clr-plug-in-http), so use it only in a
+file for local runs.
+
+## Compute the patches
+
+A `pages` entry can name an ES module (`.mjs`) that returns the patches instead of listing them:
+
+```yaml
+dev:
+  pages: ./local/overlay.mjs
+```
+
+```js
+// local/overlay.mjs
+export default ({ portal, profile }) => {
+  const template = Object.values(portal.templates).find((item) => item.name === 'Main');
+  return {
+    adx_webtemplate: [{ adx_webtemplateid: template.id, adx_source: template.source.replace('v1', 'v2') }],
+  };
+};
+```
+
+A module can also return the bytes of a web file. This one changes a script of the export:
+
+```js
+import fs from 'node:fs/promises';
+
+/** @type {import('paqvilo/mirage').PagesModule} */
+export default async ({ portal }) => {
+  const script = portal.webFiles.find((item) => item.url === '/app.js');
+  const source = await fs.readFile(script.file, 'utf8');
+  return {
+    adx_webfile: [{ adx_webfileid: script.id, filecontent: { text: source.replace('v1', 'v2') } }],
+  };
+};
+```
+
+- Mirage serves these bytes as they are, with the type of the record's MIME type or else of the file name (`filename`,
+  the partial URL, the exported file or the name). A script or style sheet gets no source map, because no file holds it.
+- `base64` must be valid and padded. The served size has no limit; the source index reads text up to 8 MiB and page
+  inspection up to 1 MiB, as for files.
+- An edit of the exported file runs the module again on reload, which changes the served bytes and the source
+  fingerprint. A file outside the export that only the module reads is not watched: reload after you change it.
+- `portal.webFiles` lists a web file with its path in `file`, or, when an earlier profile file gave the content, with
+  the bytes in `content` and no `file`.
+
+For every module:
+
+- `portal` is the imported export with the profile files listed before the module applied. `profile` is the active
+  profile's name. The function may be asynchronous. It returns what a JSON `pages` profile contains, and Mirage
+  validates the result in the same way. `filecontent` paths resolve relative to the module's folder.
+- The module runs at every import: at startup, on `mirage preflight` and `mirage inspect`, and on each reload, also when only the portal
+  source changed. The computed patches are part of the source fingerprint.
+- An edited module is loaded again, and the process keeps each version it loaded until it ends. Modules it imports are
+  loaded once per process, so restart after you change one. When the module fails because of one of them, the error says so.
+- `paqvilo lense doctor --mirage` (`--all` for every site) loads the modules of every configured profile to check them:
+  the top level of each module runs, its exported function does not. Keep work with effects inside the function.
+  `paqvilo mirage preflight` imports the portal with the active profile (the one pinned in the saved state, else the
+  default), so it runs that profile's function too and exits 2 when the import fails.
+- A module that cannot be loaded, throws or returns an invalid result fails the import. A running portal then keeps
+  serving its last version and records `RELOAD_FAILED` with the module's name and error.
+- **Trust.** A pages module is project code, like a [data pack](data-packs.md): it runs in the Mirage process with your
+  rights. Mirage imports only a path that the configuration names. Only `pages` accepts a module.
 
 ## Validation rules
 
@@ -142,18 +209,19 @@ the answer is 403. Clients submit only registered profile ids and section flags,
 another key answers 400 `InvalidDeploymentProfile`. A successful `PUT` answers the new `profileSelection` (`profile`,
 `enabled`, `sources`, `pinned`, `counts`, `diagnostics`, ...); it shows paths and counts, never file values. The
 [standalone runtime](standalone-organization.md) (`--runtime model-driven` or `dataverse-api`) answers this `PUT` with
-501 `{ "supported": false, "reason": "…" }`.
+501 `NotImplemented` and the reason; so does a Power Pages runtime without `deploymentProfiles`.
 
 - Precedence: exported source → selected profile → project `environmentVariables` → manual local overrides. Manual
   overrides survive a profile switch; rows seeded by a disabled or replaced profile section are removed.
-- Active profile contents are part of the source fingerprint, and mapped files are watched even outside the source
-  roots. A failed switch or reload keeps the last working portal, state and fingerprint. Changing the mapping itself
+- Active profile contents, and the files their `filecontent` values name, are part of the source fingerprint. These files
+  are watched even outside the source roots: an edit raises the revision. A failed switch or reload keeps the last working portal, state and fingerprint. Changing the mapping itself
   needs a restart.
 - Bootstrap, inspection and project bootstrap read the configured default, never a runtime's pin. Lense attached to a
   live environment inspects with the export's own profile that the environment names
   (`environments.<env>.deploymentProfile`, [configuration](../../docs/configuration.md)), else with the profile named
   like that environment (case-insensitive), and reports `INSPECT_PROFILE_NOT_FOR_ENVIRONMENT` (info) when none is,
-  keeping the default. Name the export profile when a local profile adds patches that are never deployed.
+  keeping the default. Name the export profile when a local profile adds patches that are never deployed. A profile
+  without an enabled `pages` file patches no records, so inspection reads the export as it is, as the runtime does.
 
 ## Environment variable types, effective values and secrets
 
@@ -206,10 +274,21 @@ secrets:
   values and defaults for Secret variables. The simulator administration table hides malformed imported references.
   Local version matching follows [Key Vault's case-insensitive identifiers](https://learn.microsoft.com/en-us/azure/key-vault/general/about-keys-secrets-certificates#object-identifiers).
   Mirage models one current version per entry and permits short fixture versions such as `v2`.
-- `RetrieveEnvironmentVariableSecretValue` resolves the reference for the caller when a `secrets` map exists: 200
-  resolved, 403 principal not in `allow`, 404 unbound or missing, 400 expired, disabled or not a Key Vault Secret; 501
-  without a `secrets` map. These refusal statuses are local choices, not captured native responses.
-  `NotifyEnvironmentVariableSecretChange` only validates its arguments.
+- `RetrieveEnvironmentVariableSecretValue` works only in a flow, as an action of the Dataverse connector. A direct call to
+  the Web API or from a plug-in is refused for every caller and variable: 403 `0x80040256` `Access Denied.` (recorded
+  2026-12-23). Read the secret in a flow, or from the project's own configuration.
+- In a flow the action resolves the reference for the flow's user when a `secrets` map exists. Its answers are recorded
+  (2026-12-24, two runs):
+  - 200 with the value, also for an expired secret. The upper and lower case of the name does not matter.
+  - 400 `0x80040216` `Error occurred while reading secret. See server logs for details.` for a secret that is disabled or
+    missing, for a vault that Dataverse may not read, and for a variable without a value. In Mirage this also covers a user
+    who is not in `allow` and a reference without an entry in `secrets`; the resolver diagnostic names the reason.
+  - 400 `0x80040216` for an unknown name and for a variable of another type; 400 `0x80040203` for an empty name; 400
+    `0x80048d19` for a `null` name.
+  - The refused action is `Failed` and has no `error`: read `body('<action>')?['error']`, not `actions('<action>')?['error']`.
+  - Not recorded, because it is outside the purpose of a local development tool: a flow whose user has no rights in
+    Dataverse (403 here) or no role on the vault. Without a `secrets` map Mirage answers 501.
+- `NotifyEnvironmentVariableSecretChange` only validates its arguments.
 - `RetrieveEnvironmentVariables`, OData reads of `environmentvariablevalues` and `/_sim/api/environment` return the
   reference only. The environment table omits `value` and `effectiveValue` for secret definitions, reports `defaultValue` as
   `null` and adds `reference` and `secretStatus` (`bound`, `status`, `version`, `expiresOn`; `not-configured` without a resolver).

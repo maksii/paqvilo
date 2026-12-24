@@ -1,6 +1,7 @@
 // The `providers.storage` and `providers.routes` settings contract: validation only, no provider. storage-provider.mjs
 // re-exports storageSettings; settings-contracts.mjs registers the parser on the config-load path.
 import path from 'node:path';
+import { expectedKeys } from './close-matches.mjs';
 
 /** The storage routes a runtime resolves. */
 export const STORAGE_ROUTES = Object.freeze([
@@ -84,7 +85,8 @@ function configureAzurite(entry, value, label, id) {
   else if (PACK_KIND.test(kind ?? '')) family = 'pack';
   if (!family) throw new Error(`${label}.${id}.kind must be local-disk, azurite or pack:<packId>/<name>`);
   for (const key of Object.keys(value))
-    if (!KIND_KEYS[family].includes(key)) throw new Error(`Unknown ${label}.${id} key '${key}' for kind ${kind}`);
+    if (!KIND_KEYS[family].includes(key))
+      throw new Error(`Unknown ${label}.${id} key '${key}' for kind ${kind}${expectedKeys(KIND_KEYS[family])}`);
   const entry = { kind };
   storageRoot(entry, value, label, id, stateDirectory);
   storageConnectionString(entry, value, label, id);
@@ -100,6 +102,12 @@ function configureAzurite(entry, value, label, id) {
   }
   return entry;
 }
+
+/** The configured local-disk roots of `providers`, relative to the state directory that anchors them. */
+export const localStorageRoots = (providers, stateDirectory) =>
+  Object.values(storageSettings(providers, 'providers', { stateDirectory }).storage)
+    .filter((entry) => entry.root)
+    .map((entry) => path.relative(stateDirectory, entry.root) || '.');
 
 /** Validates the `providers.storage` and `providers.routes` keys of a `providers` config object.
  * Other `providers` keys are returned unchanged for their own validators. `stateDirectory` anchors local-disk roots. */

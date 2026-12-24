@@ -493,7 +493,7 @@
       const links = [...(configuration().ItemActionLinks ?? [])];
       const details = configuration().DetailsActionLink;
       if (details?.Enabled && !links.some((link) => link.Type === 1)) links.unshift(details);
-      return links.filter((link) => link.Enabled !== false && [1, 2, 4].includes(link.Type));
+      return links.filter((link) => link.Enabled !== false && [1, 2, 4, 7].includes(link.Type));
     };
     const formUrl = (link, id) => {
       if (link.URL?.PathWithQueryString) {
@@ -525,7 +525,7 @@
       dialog.querySelector('iframe').src = 'about:blank';
       void restart();
     });
-    const post = async (service, payload) =>
+    const post = async (service, payload, headers = {}) =>
       fetch(`/_services/${service}/${website}`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -533,22 +533,111 @@
           'content-type': 'application/json; charset=utf-8',
           'x-requested-with': 'XMLHttpRequest',
           __RequestVerificationToken: await token(),
+          ...headers,
         },
         body: JSON.stringify(payload),
       });
-    async function runAction(link, id) {
-      if (link.Type === 4) {
-        if (!confirm(text(link.Confirmation) || 'Are you sure you want to delete this record?')) return;
-        const response = await post('entity-grid-delete', {
-          LogicalName: configuration().EntityName ?? layout.EntityName,
-          Id: id,
+    const removeMessageBar = () => element.querySelector('.ms-MessageBar')?.remove();
+    // The message bar of a Delete or a workflow. Its markup and texts are recorded; its place above the table is not.
+    const messageBar = (modifier, message, live = {}) => {
+      const bar = document.createElement('div');
+      bar.className = `ms-MessageBar ${modifier}`;
+      bar.setAttribute('role', 'region');
+      const content = document.createElement('div');
+      content.className = 'ms-MessageBar-text';
+      for (const [name, value] of Object.entries(live)) content.setAttribute(name, value);
+      content.textContent = message;
+      bar.append(content);
+      removeMessageBar();
+      table.before(bar);
+    };
+    // Delete sends at once, without a confirmation. A refusal keeps the rows and does not show the server's message
+    // (recorded 2026-12-24 for a signed-in contact, two runs).
+    async function deleteRow(id) {
+      messageBar('ms-MessageBar-singleline', 'Deleting record ...');
+      let response;
+      try {
+        response = await post('entity-grid-delete', {
+          EntityReference: { Id: id, LogicalName: configuration().EntityName ?? layout.EntityName },
         });
-        if (!response.ok) {
-          show('.view-error');
-          return;
-        }
-        void restart();
-      } else if (link.Type === 8) {
+      } catch (error) {
+        console.error(error);
+      }
+      // A visitor who is not signed in gets the refusal as 200 with the real status in this header. What the page shows
+      // to that visitor is not recorded: the list shows its error view.
+      if (response?.headers.get('x-responded-json')) {
+        removeMessageBar();
+        show('.view-error');
+        return;
+      }
+      if (!response?.ok) {
+        messageBar('ms-MessageBar--error', 'Record deletion failed', { role: 'alert', 'aria-live': 'assertive' });
+        return;
+      }
+      messageBar('ms-MessageBar--success', 'Record deleted successfully');
+      void restart();
+    }
+    // The dialog of a workflow (recorded 2026-12-24, two runs): its texts are fixed, and the visitor reads the tags of the
+    // Confirmation. Resolves whether the visitor confirmed. The markup around the texts is local.
+    const confirmWorkflow = (question) =>
+      new Promise((resolve) => {
+        const asked = document.createElement('dialog');
+        asked.className = 'ms-Dialog-main';
+        asked.setAttribute('aria-label', 'Workflow');
+        const add = (tag, content, value) => {
+          const child = document.createElement(tag);
+          child.textContent = content;
+          if (tag === 'button') {
+            child.type = 'button';
+            child.value = value;
+          }
+          asked.append(child);
+          return child;
+        };
+        add('h2', 'Workflow');
+        add('button', '×', '').setAttribute('aria-label', 'Close');
+        add('p', question);
+        add('button', 'Confirm', 'confirm').className = 'ms-Button--primary';
+        add('button', 'Cancel', '');
+        asked.addEventListener('click', ({ target }) => {
+          if (target.localName === 'button') asked.close(target.value);
+        });
+        asked.addEventListener('close', () => {
+          asked.remove();
+          resolve(asked.returnValue === 'confirm');
+        });
+        element.append(asked);
+        asked.showModal();
+      });
+    // A workflow runs for a reader too and shows its success (recorded 2026-12-24 for a signed-in contact, two runs each).
+    // A refusal is not recorded: the list shows its error view.
+    async function runWorkflow(link, id) {
+      if (link.ShowModal === 1 && !(await confirmWorkflow(link.Confirmation))) return;
+      let response;
+      try {
+        response = await post(
+          'execute-workflow',
+          {
+            entity: { Id: id, LogicalName: configuration().EntityName ?? layout.EntityName },
+            workflow: { Id: link.Workflow.Id, LogicalName: link.Workflow.LogicalName },
+          },
+          { accept: 'application/json, text/plain, */*', 'content-type': 'application/json' },
+        );
+      } catch (error) {
+        console.error(error);
+      }
+      if (response?.status !== 204) {
+        removeMessageBar();
+        show('.view-error');
+        return;
+      }
+      messageBar('ms-MessageBar--success', 'Workflow Initiated Successfully');
+      void restart();
+    }
+    async function runAction(link, id) {
+      if (link.Type === 4) await deleteRow(id);
+      else if (link.Type === 7) await runWorkflow(link, id);
+      else if (link.Type === 8) {
         const response = await post('download-as-csv', {
           base64SecureConfiguration: layout.Base64SecureConfiguration,
           columns: layout.Columns,
@@ -847,15 +936,17 @@
         credentials: 'same-origin',
         headers: { 'x-requested-with': 'XMLHttpRequest' },
       });
-      if (response.status === 403) {
+      const answer = response.json();
+      const data = await (response.ok ? answer : answer.catch(() => null));
+      // A visitor who may not read the table gets 500 with this text (recorded 2026-12-24, two runs).
+      if (response.status === 500 && data?.message === "You don't have the appropriate permissions.") {
         more = false;
         show('.view-access-denied');
         return false;
       }
-      const data = response.ok ? await response.json() : null;
       // The data URL receives the anti-forgery token: only a grid service of this portal is used.
       const service = portalRoute(data?.getDataUrl, '/_services/');
-      if (!Array.isArray(data?.layouts) || !data.layouts.length || !service) {
+      if (!response.ok || !Array.isArray(data?.layouts) || !data.layouts.length || !service) {
         more = false;
         show('.view-error');
         return false;
@@ -1172,10 +1263,10 @@
         : isReadOnly(element);
     const maxFileSize = () =>
       Number(
-        /(?:fileLoad\(this, '[^']*'|imageLoad\(this, '\d+'), '(\d+)'/.exec(
+        /(?:fileLoad\(this, '[^']*'|imageLoad\(this, '[^']*'), '(\d+)'/.exec(
           fileInput?.getAttribute('onchange') ?? '',
         )?.[1] ?? 0,
-      ) * 1024;
+      );
     const setFile = (files) => {
       fileInput.files = files;
       fire(fileInput);
@@ -1290,8 +1381,12 @@
     const setRichText = (value) => {
       const html = String(value ?? '');
       const editor = richEditor();
-      if (typeof editor?.setData === 'function') editor.setData(html);
-      else {
+      if (typeof editor?.setData === 'function') {
+        // The editor keeps the stored value for its own text (richtext-client.mjs setData).
+        const same = editor.getData?.() === html;
+        editor.setData(html);
+        if (same) return fire(element);
+      } else {
         const area = byId(cell, `${id}_editor`);
         if (area) area.value = html;
       }

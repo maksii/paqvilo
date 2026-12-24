@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { validateHeaderValue } from 'node:http';
 import { siteSetting } from './redirects.mjs';
 import path from 'node:path';
 import { corsPageDiagnostics } from './page-cors.mjs';
@@ -429,6 +430,24 @@ export function platformResourceHeaders(
     'x-frame-options': frameOptions,
   };
 }
+
+/**
+ * A response header that a blob download link sets, as Azure sends it (rscd recorded; rscc, rsce, rscl and rsct follow the
+ * same rule here): the low byte of each UTF-16 unit, so a name outside Latin-1 arrives only through filename*=UTF-8''.
+ * null when one of these bytes is a control character other than a tab: Azure refuses the request, and a line break could
+ * add a header of its own.
+ */
+export function blobLinkHeader(value) {
+  const sent = Buffer.from(String(value), 'latin1').toString('latin1');
+  try {
+    validateHeaderValue('value', sent);
+  } catch {
+    return null;
+  }
+  return sent;
+}
+/** Azure's reason in the error body when blobLinkHeader refuses a value. */
+export const BLOB_LINK_HEADER_REFUSED = 'HTTP query parameter values contain invalid characters';
 
 /** RFC 5987 value-chars encoding (UTF-8 percent-encoding) of a header parameter such as filename*. */
 export const rfc5987 = (value) =>

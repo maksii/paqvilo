@@ -269,7 +269,7 @@ describe('feature-control and default messages over HTTP', () => {
     assert.match(result.body.error.message, /maximum allowed length of 200/);
   });
 
-  it('card clone returns a new id and copies the definition; an unknown card is 404', async () => {
+  it('card clone returns a new id and copies the definition; an unknown card is refused', async () => {
     const cloned = await act('CardCreateClone', { CardName: 'Clone', CardId: CARD });
     assert.equal(cloned.status, 200);
     assert.match(cloned.body.CardIdClone, /^[0-9a-f-]{36}$/);
@@ -280,8 +280,14 @@ describe('feature-control and default messages over HTTP', () => {
     const unknown = await act('CardGetFullJson', {
       CardId: 'a3000000-0000-4000-8000-0000000000ee',
     });
-    assert.equal(unknown.status, 404);
-    assert.equal(unknown.body.error.code, '0x80040217');
+    assert.equal(unknown.status, 400, 'the service cannot load its card library (recorded 2026-12-23, two runs)');
+    assert.equal(unknown.body.error.code, '0x80040224');
+    assert.match(unknown.body.error.message, /^Could not load file or assembly 'Microsoft\.PowerCards\.Model/);
+    const uncloned = await act('CardCreateClone', {
+      CardName: 'Clone',
+      CardId: 'a3000000-0000-4000-8000-0000000000ee',
+    });
+    assert.deepEqual([uncloned.status, uncloned.body.error.code], [404, '0x80040217']);
   });
 
   it('an NPS score outside 0 to 10 is refused; a valid one answers 204', async () => {

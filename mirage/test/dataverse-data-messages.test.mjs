@@ -294,7 +294,7 @@ test('mapped lookup imports enforce AppendTo access instead of assigning inacces
   assert.equal(h.store.state.tables.importfile[0].failurecount, 1);
   assert.match(
     h.store.state.tables.importlog[0].errordescription,
-    /does not have AppendToAccess right\(s\) for record with ID aaaaaaaa-0000-0000-0000-0000000000b2 of entity account/,
+    /does not have AppendToAccess right\(s\) for record with id aaaaaaaa-0000-0000-0000-0000000000b2 of entity Account\./,
   );
 });
 
@@ -412,6 +412,30 @@ test('a signed upload PUT reads its bounded anonymous request stream and commits
   assert.equal(await stored.text(), 'stream body');
 });
 
+test('AutoMapEntity maps the columns a Solution source defines', async (t) => {
+  const h = await startServer({
+    extendState: (state) => {
+      state.mappings.contoso_other = {
+        logicalName: 'contoso_other',
+        entitySet: 'contoso_others',
+        idColumn: 'contoso_otherid',
+        fieldMetadata: { name: { dataverseType: 'nvarchar' }, status: { dataverseType: 'int' } },
+      };
+      state.tables.entitymap = [
+        { entitymapid: IMPORT, sourceentityname: 'contoso_widget', targetentityname: 'contoso_other' },
+      ];
+    },
+  });
+  ownedFixture(t).add(() => h.close());
+  assert.equal((await h.send('POST', '/AutoMapEntity', { EntityMapId: IMPORT })).status, 204);
+  assert.deepEqual(
+    h.store.state.tables.attributemap
+      .map((row) => row.targetattributename)
+      .filter((name) => /^(?:name|status)$/.test(name)),
+    ['name', 'status'],
+  );
+});
+
 test('a cascade creates one bin snapshot, restores through the root Target, and preserves rows on a key conflict', async (t) => {
   const child = 'eeeeeeee-0000-0000-0000-000000000001';
   const h = await startServer({
@@ -468,15 +492,14 @@ test('retained export reads the separate datasource and internal retention event
   const h = await sharedServer();
   h.store.state.dataverse.retained = { contoso_widget: [{ contoso_widgetid: GONE, name: 'Archived' }] };
   const response = await h.send('POST', '/ExportRetainedData', {
-    FetchXml: '<fetch><entity name="contoso_widget"><attribute name="name"/></entity></fetch>',
+    FetchXml: '<fetch datasource="retained"><entity name="contoso_widget"><attribute name="name"/></entity></fetch>',
     LayoutXml: '',
   });
   assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
   const id = (await response.json()).ExportedExcelId;
-  const workbook = Buffer.from(
-    h.store.state.tables.retaineddataexcel.find((row) => row.retaineddataexcelid === id).excelcontent,
-    'base64',
-  ).toString();
+  const download = await h.get(`/retaineddataexcels(${id})/excelcontent/$value`);
+  assert.equal(download.status, 200);
+  const workbook = await download.text();
   assert.match(workbook, /Archived/);
   assert.doesNotMatch(workbook, /alpha/);
   // Each body names the parameters the message declares Nullable="false": the service refuses a body without them
@@ -744,21 +767,19 @@ const otherOwnerState = (state) => {
   ];
 };
 
-// @test-kind security: an override that assigns the restored row to another user needs the assign right, as an ordinary create with that owner does.
-test('Restore refuses a Target override that assigns the row to another user as a create does', async (t) => {
+// @test-kind security: an override that assigns the restored row to another user needs the assign right.
+test('Restore refuses a Target override that assigns the row to another user without the assign right', async (t) => {
   const h = await startServer({ roles: ['System Customizer'], extendState: otherOwnerState });
   ownedFixture(t).add(() => h.close());
   await withoutAssignOnWidget(h, 'System Customizer');
   const user = (await (await h.get('/WhoAmI')).json()).UserId;
   seedSnapshot(h, { contoso_widgetid: GONE, name: 'Archived', ownerid: user });
   const bind = { 'ownerid@odata.bind': `/systemusers(${OTHER_OWNER})` };
-  const created = await h.send('POST', '/contoso_widgets', { name: 'Created', ...bind });
-  const createdError = (await created.clone().json()).error;
   const denied = await restoreGone(h, bind);
   const deniedError = (await denied.clone().json()).error;
-  assert.equal(created.status, 403, JSON.stringify(createdError));
-  assert.equal(denied.status, created.status, JSON.stringify(deniedError));
-  assert.equal(deniedError.code, createdError.code);
+  assert.equal(denied.status, 403, JSON.stringify(deniedError));
+  assert.equal(deniedError.code, '0x80040220');
+  assert.match(deniedError.message, /is missing prvAssignContoso_widget privilege/);
   assert.equal(h.store.state.tables.deleteditemreference.length, 1);
 });
 
@@ -772,6 +793,58 @@ test('Restore lets a caller with the assign right assign the restored row to ano
   assert.equal(restored.status, 200, JSON.stringify(await restored.clone().json()));
   const row = h.store.state.tables.contoso_widget.find((item) => item.contoso_widgetid === GONE);
   assert.equal(String(row.ownerid?.id ?? row.ownerid).toLowerCase(), OTHER_OWNER);
+});
+
+// @test-kind observation: recorded 2026-12-23, two runs, administrator and reader alike, in an organization without a retention store.
+test('without a retention store a retained read and export are refused, and an export needs the retained datasource', async (t) => {
+  const h = await startServer();
+  ownedFixture(t).add(() => h.close());
+  const xml = (attribute) =>
+    `<fetch${attribute}><entity name="contoso_widget"><attribute name="name"/></entity></fetch>`;
+  const NO_STORE = 'Insights store database is not provisioned for this organization.';
+  const refusal = async (response) => {
+    const { code, message } = (await response.json()).error;
+    return [response.status, code, message];
+  };
+  const retained = xml(' datasource="retained"');
+  assert.deepEqual(await refusal(await h.get(`/contoso_widgets?fetchXml=${encodeURIComponent(retained)}`)), [
+    400,
+    '0x80097528',
+    NO_STORE,
+  ]);
+  const exported = async (body) => refusal(await h.send('POST', '/ExportRetainedData', body));
+  assert.deepEqual(await exported({ FetchXml: retained }), [400, '0x80040265', NO_STORE]);
+  assert.deepEqual(await exported({ FetchXml: xml('') }), [
+    400,
+    '0x80040265',
+    'Only FetchXml with datasource retained, i.e retained data is allowed for export.',
+  ]);
+  const [status, code, message] = await exported({});
+  assert.deepEqual([status, code], [400, '0x80048d19']);
+  assert.match(message, /FetchXml/);
+  assert.doesNotMatch(message, /LayoutXml/);
+});
+
+// @test-kind security: the fetch element of a retained export is read in linear time, also with very long whitespace.
+test('a retained export reads long whitespace in the fetch element without rescanning', async (t) => {
+  const h = await startServer({
+    extendState: (state) => {
+      (state.dataverse ??= {}).retained = {};
+    },
+  });
+  ownedFixture(t).add(() => h.close());
+  const spaces = ' '.repeat(100_000);
+  const exported = async (opening) => {
+    const FetchXml = `${opening}<entity name="contoso_widget"><attribute name="name"/></entity></fetch>`;
+    const started = performance.now();
+    const response = await h.send('POST', '/ExportRetainedData', { FetchXml });
+    // Reading the whitespace again from each of its characters takes far longer than this.
+    assert.ok(performance.now() - started < 3000, `answered after ${Math.round(performance.now() - started)} ms`);
+    return [response.status, (await response.json()).error?.code];
+  };
+  assert.deepEqual(await exported(`<fetch${spaces}datasource="retained">`), [200, undefined]);
+  assert.deepEqual(await exported(`<fetch${spaces}>`), [400, '0x80040265']);
+  assert.equal((await exported(`<fetch${spaces}x>`))[0], 400);
 });
 
 test("retained FetchXML applies the caller's record ownership filter", async (t) => {
@@ -1215,4 +1288,27 @@ describe('cascade delete: recycle hand-off is Dataverse-only', () => {
     );
     assert.deepEqual(handed, []);
   });
+});
+
+// @test-kind unproven: no recording sends a file column with Restore; Mirage ignores it as in every other write
+test('Restore ignores a value for a file column', async (t) => {
+  const h = await startServer({
+    extendState: (state) => {
+      state.mappings.contoso_widget.fields.attachment = { dataverseType: 'file' };
+    },
+  });
+  ownedFixture(t).add(() => h.close());
+  h.store.state.tables.recyclebinconfig = [{ name: 'contoso_widget', statecode: 0, isreadyforrecyclebin: true }];
+  assert.equal((await h.send('DELETE', `/contoso_widgets(${WIDGET})`)).status, 204);
+  const restored = await h.send('POST', '/Restore', {
+    Target: {
+      '@odata.type': 'Microsoft.Dynamics.CRM.contoso_widget',
+      contoso_widgetid: WIDGET,
+      name: 'Restored',
+      attachment: '90000000-0000-4000-8000-000000000001',
+    },
+  });
+  assert.equal(restored.status, 200, JSON.stringify(await restored.clone().json()));
+  const row = h.store.state.tables.contoso_widget.find((item) => item.contoso_widgetid === WIDGET);
+  assert.deepEqual([row.name, row.attachment ?? null], ['Restored', null]);
 });

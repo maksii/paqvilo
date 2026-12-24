@@ -5,18 +5,24 @@ your own website and Solution exports. For a container-based installation, see [
 
 ## 1. Install
 
-| Tool                                                                        | Why                                                       |
-| --------------------------------------------------------------------------- | --------------------------------------------------------- |
-| [Node.js 26.13.1 or later in the 26.x line](https://nodejs.org/en/download) | Runs Paqvilo; includes npm and npx                        |
-| Edge (default) or Chrome                                                    | The dedicated development browser                         |
-| [Git](https://git-scm.com/downloads)                                        | Baselines for Lense markup patches and change comparisons |
-| An editor such as [VS Code](https://code.visualstudio.com/download)         | Inspect opens sources in it (`code` by default)           |
+| Tool                                                                        | Why                                                        |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| [Node.js 26.13.1 or later in the 26.x line](https://nodejs.org/en/download) | Runs Paqvilo; includes npm and npx                         |
+| Edge (default) or Chrome                                                    | The dedicated development browser                          |
+| [Git](https://git-scm.com/downloads)                                        | Baselines for Lense markup patches and change comparisons  |
+| An editor such as [VS Code](https://code.visualstudio.com/download)         | Inspect opens sources in it (`code` by default)            |
+| [.NET SDK 10 or later](https://dot.net), on macOS and Linux                 | Runs plug-in assemblies, also those uploaded in a Solution |
+
+You need the .NET SDK only when Mirage runs C# code, such as plug-ins. Windows runs plug-ins on the .NET Framework
+instead. Linux also needs the ICU library. Without the SDK on macOS or Linux, a step of an uploaded assembly fails and
+names the cause. See
+[uploaded assemblies](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).
 
 In a new or existing project folder (run `npm init -y` only if there is no `package.json`):
 
 ```sh
 npm init -y
-npm install --save-dev paqvilo@^1.0.0
+npm install --save-dev paqvilo@1
 npx --no-install paqvilo --help
 npx --no-install paqvilo doctor --setup --browser msedge
 ```
@@ -127,15 +133,25 @@ npx --no-install paqvilo mirage inspect --config ./paqvilo.config.yml --site por
 ```
 
 Its `pages` should list your pages; review any `diagnostics`. Settings and export formats are in
-[configuration](configuration.md).
+[configuration](configuration.md); to check the files while you type, see
+[your editor](configuration.md#check-the-files-in-your-editor).
 
 ### Check the generated project
 
 Run `npm run check:scaffold` to locate unfinished choices. The default project also includes markers in
 `pack/pack.mjs` for the pack description and website match, and in `test-browser/smoke.test.mjs` for local
 fixtures and assertions. The generated `docs/acceptance.md` explains how to add a test. You can preview a
-readable export while finishing these tasks. Once you resolve the markers, run `npm run editor:refresh`
-to update generated editor files and `npm run check:project` to check every site's configuration and paths offline.
+readable export while finishing these tasks. Once you resolve the markers, run:
+
+```sh
+git init
+npm run editor:refresh
+npm run check:project
+```
+
+Lense compares your sources with Git, so the folder that holds them must be in a Git repository; a first commit can
+wait. Skip `git init` when the sources are in their own Git checkout. `editor:refresh` updates generated editor files and
+`check:project` checks every site's configuration and paths offline.
 
 ## 3. Work locally with Mirage
 
@@ -163,10 +179,10 @@ Scaffolding generates rows only for tables whose Solution metadata it finds; the
 
 ## 4. Preview live with Lense
 
-Lense compares local files with a Git baseline to patch literal markup. If the export is not yet committed:
+Lense compares local files with a Git baseline to patch literal markup. If the export is not yet committed, commit it
+(run `git init` first if you skipped it above):
 
 ```sh
-git init
 git config core.longpaths true
 git add sources/portal-export
 git commit -m "Baseline portal export"
@@ -179,7 +195,8 @@ npx --no-install paqvilo lense dev --config ./paqvilo.config.yml --site portal -
 ```
 
 Sign in through the portal's own sign-in with your intended account, edit an exported CSS file and save; the stylesheet
-is swapped in place (other saved files reload the affected tabs). **Online / Local** in the panel compares responses.
+is swapped in place, in same-origin frames and open web components too (other saved files reload the affected tabs).
+**Online / Local** in the panel compares responses.
 Liquid and Dataverse still run online, so portal actions change live data and server-side changes still need deployment.
 See [Lense](lense.md).
 
@@ -189,7 +206,7 @@ See [Lense](lense.md).
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `node` or `npm` is not recognized            | Install Node.js, then reopen the terminal and editor.                                                                   |
 | PowerShell blocks `npm.ps1`                  | Use Command Prompt (VS Code terminal dropdown) for the same commands.                                                   |
-| The `paqvilo` command is missing             | Run from the folder containing `package.json`, after `npm install --save-dev paqvilo@^1.0.0`.                           |
+| The `paqvilo` command is missing             | Run from the folder containing `package.json`, after `npm install --save-dev paqvilo@1`.                                |
 | A demo folder is rejected                    | Choose a new folder with `--dir ./another-demo`.                                                                        |
 | Edge cannot launch                           | Install Edge, or add `--browser chrome`.                                                                                |
 | Mirage does not start                        | Read the failure's phase, then `.paqvilo/mirage/logs/startup-*.log`; `mirage preflight` names blocking requirements.    |

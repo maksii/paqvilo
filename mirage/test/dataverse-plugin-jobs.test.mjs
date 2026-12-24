@@ -509,7 +509,11 @@ describe('plugintracelog follows organization.plugintracelogsetting', () => {
         'the platform trace survives the failed business transaction',
       );
       assert.equal(failing.store.tableRows('contoso_widget').length, 0);
-      assert.equal(failing.store.tableRows('plugintracelog')[0].exceptiondetails, 'Invented trace failure');
+      // A synchronous step's row names the fault, also of an ordinary exception (recorded for Create 2026-12-24, two runs).
+      assert.equal(
+        failing.store.tableRows('plugintracelog')[0].exceptiondetails.split('\r\n')[0],
+        'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]: Invented trace failure',
+      );
     } finally {
       await failing.close();
     }

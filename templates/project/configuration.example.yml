@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=./node_modules/paqvilo/schemas/catalogue.schema.json
 # Optional recipe only. Not loaded by the generated scripts.
 # Assumes init --pack sample-data. These are inert placeholder origins.
 sourceRoot: ../checkouts

@@ -8,9 +8,22 @@ import { spawnSync } from 'node:child_process';
 import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
 import { baseVersion } from './release-version.mjs';
 
-// The C# sources the plug-in hosts compile at run time: the host and the compatible .NET Framework assemblies.
-const CLR_SOURCES = /^mirage\/lib\/(?:plugin-clr-host|clr-compat-[a-z0-9-]+)\.cs$/;
+// The C# sources compiled at run time: the plug-in host, the compatible .NET Framework assemblies, the outbound guard and
+// the startup hook of a local Functions worker.
+const CLR_SOURCES =
+  /^mirage\/lib\/(?:plugin-clr-host|outbound-guard-hook|functions-startup-hook|clr-compat-[a-z0-9-]+)\.cs$/;
 
+// The type declarations beside the public entry modules.
+const API_DECLARATIONS = new Set([
+  'mirage/api.d.mts',
+  'mirage/acceptance-api.d.mts',
+  'mirage/browser-types.d.mts',
+  'mirage/testing.d.mts',
+  'mirage/packs.d.mts',
+  'mirage/fixtures.d.mts',
+  'lense/api.d.mts',
+  'lense/dataverse/index.d.mts',
+]);
 const DOCUMENTATION_ASSETS = new Set([
   'docs/assets/overview.svg',
   'docs/assets/lense-icon.png',
@@ -186,6 +199,8 @@ export const PROJECT_TEMPLATE_FILES = [
 ].map((name) => `templates/project/${name}`);
 
 export const REQUIRED_RELEASE_FILES = [
+  'schemas/catalogue.schema.json',
+  'schemas/project.schema.json',
   'lense/model-driven.mjs',
   'lense/commands/model-driven.mjs',
   'lense/model-driven-panel.mjs',
@@ -227,6 +242,8 @@ export const REQUIRED_RELEASE_FILES = [
   'lense/setup/quick.mjs',
   'lense/setup/preview.mjs',
   'lense/setup/preview-runner.mjs',
+  'lense/setup/preview-command.mjs',
+  'lense/setup/config-edit.mjs',
   'docs/setup.md',
   'lense/commands/init.mjs',
   'lense/project-scaffold.mjs',
@@ -300,6 +317,10 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/cli.mjs',
   'mirage/server.mjs',
   'mirage/lib/importer.mjs',
+  'mirage/functions-host.mjs',
+  'mirage/lib/functions-host.mjs',
+  'mirage/lib/functions-service-bus.mjs',
+  'mirage/lib/functions-startup-hook.cs',
   'mirage/lib/project-config.mjs',
   'mirage/admin/index.html',
   'lense/source-inspection.mjs',
@@ -329,6 +350,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/exported-plugins.mjs',
   'mirage/lib/liquid-source.mjs',
   'mirage/lib/plugin-clr.mjs',
+  'mirage/lib/clr-cache-owner.mjs',
   'mirage/lib/plugin-clr-pool-worker.mjs',
   'mirage/lib/plugin-clr-worker.mjs',
   'mirage/lib/plugin-clr-worker-monitor.mjs',
@@ -337,6 +359,8 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/sync-io-worker-entry.mjs',
   'mirage/lib/work-counter.mjs',
   'mirage/lib/plugin-clr-host.cs',
+  'mirage/lib/outbound-guard-hook.cs',
+  'mirage/lib/outbound-guard-node.cjs',
   'mirage/lib/clr-compat.mjs',
   'mirage/lib/clr-compat-system-web-extensions.cs',
   'mirage/lib/clr-compat-system-web.cs',
@@ -351,6 +375,15 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/flow-triggers.mjs',
   'mirage/lib/committed-work.mjs',
   'mirage/trace.mjs',
+  'mirage/operations.mjs',
+  'mirage/operations-command.mjs',
+  'mirage/operations-options.mjs',
+  'mirage/lib/site-runtime.mjs',
+  'lense/findings.mjs',
+  'lense/printable.mjs',
+  'lense/running-report.mjs',
+  'mirage/lib/running-summary.mjs',
+  'mirage/lib/configuration-watch.mjs',
   'mirage/lib/trace-store.mjs',
   'mirage/lib/trace-settings.mjs',
   'mirage/lib/trace-hosts.mjs',
@@ -361,6 +394,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/jqueryui-dialog-compat.js',
   'mirage/lib/date-format-compat.js',
   'mirage/lib/footer-spacing-compat.js',
+  'mirage/lib/footer-overlap-check.js',
   'mirage/lib/bootstrap-fonts/glyphicons-halflings-regular.woff2',
   'mirage/admin/app.mjs',
   'mirage/admin/style.css',
@@ -372,6 +406,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/admin/shell.css',
   'mirage/admin/help-content.mjs',
   'mirage/admin/view-common.mjs',
+  'mirage/admin/observed-text.mjs',
   'mirage/admin/view-services.mjs',
   'mirage/admin/view-flows.mjs',
   'mirage/admin/view-capabilities.mjs',
@@ -414,6 +449,7 @@ export const REQUIRED_RELEASE_FILES = [
   'docs/faq.md',
   ...DOCUMENTATION_ASSETS,
   'examples/project/pack/pack.mjs',
+  ...API_DECLARATIONS,
   'mirage/lib/code-apps-sdk.js',
   'mirage/lib/code-apps-sdk.d.ts',
   'mirage/lib/code-apps-client.js',
@@ -425,6 +461,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/code-apps-workbench.css',
   'lense/code-app-dev-servers.mjs',
   'lense/code-app-dev-wrapper.mjs',
+  'lense/child-groups-watchdog.mjs',
   ...CODE_APP_EXAMPLE_FILES,
   'examples/project/AGENTS.md',
   'examples/project/test/portal.test.mjs',
@@ -515,6 +552,7 @@ export function validateReleaseFiles(files) {
     /^lense\/[a-z0-9/-]+\.mjs$/,
     /^lense\/setup\/[a-z0-9-]+\.(?:html|css)$/,
     /^lense\/setup\/favicon\.svg$/,
+    /^schemas\/(?:catalogue|project)\.schema\.json$/,
     /^docs\/[a-z0-9-]+\.md$/,
     /^docs\/baseline\/[a-z0-9-]+\.md$/,
     /^examples\/project\/(?:README\.md|package\.json|paqvilo\.config\.yml|gitignore\.template|cli\.mjs)$/,
@@ -540,6 +578,9 @@ export function validateReleaseFiles(files) {
     /^mirage\/docs\/baseline\/catalog\/[a-z0-9-]+\.json$/,
   ];
   const paths = new Set(files.map((file) => file.path));
+  // Personal settings files (<name>.local.yml) can lie beside any packed file, and package.json "files" packs them.
+  for (const name of paths)
+    if (/\.local\.[^/]+$/i.test(name)) throw new Error(`Personal settings file in the release: ${name}`);
   // Allow only named product illustrations, never arbitrary screenshots or evidence.
   // npm masks GUIDs as *** in pack's JSON output; the archive retains the real filenames.
   for (const name of paths)
@@ -551,6 +592,9 @@ export function validateReleaseFiles(files) {
       !COMPANY_QUALIFICATION_SOURCES.has(name) &&
       !designDocuments.has(name) &&
       !CLR_SOURCES.test(name) &&
+      name !== 'lense/child-output.cjs' &&
+      name !== 'mirage/lib/outbound-guard-node.cjs' &&
+      !API_DECLARATIONS.has(name) &&
       name !== 'mirage/lib/code-apps-sdk.d.ts' &&
       name !== 'mirage/lib/code-apps-client.d.ts' &&
       name !== 'mirage/lib/code-apps-vite.d.ts' &&
@@ -584,8 +628,11 @@ function checkEditorTasks(root) {
 function validateEditorTask(task, labels, pkg, root) {
   for (const dependency of [task.dependsOn ?? []].flat())
     if (!labels.has(dependency)) throw new Error(`Missing editor task: ${dependency}`);
-  if (task.type === 'npm' && !pkg.scripts[task.script])
-    throw new Error(`Missing npm script in editor task: ${task.script}`);
+  // Generated tasks run `npm run <script>`; the tasks of this checkout use the task type npm.
+  const generated = task.command === 'npm' && task.args?.[0] === 'run';
+  const script = generated ? task.args[1] : task.script;
+  if ((generated || task.type === 'npm') && !pkg.scripts[script])
+    throw new Error(`Missing npm script in editor task: ${script}`);
   if (
     task.command === 'node' &&
     task.args[0] !== '${workspaceFolder}/node_modules/paqvilo/bin/paqvilo.mjs' &&

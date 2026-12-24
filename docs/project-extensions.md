@@ -1,7 +1,7 @@
 # Your portal project, data packs and tests
 
 Keep your portal and business behaviour in a separate repository. Generate it with
-`npx paqvilo@^1.0.0 init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
+`npx paqvilo@1 init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
 uses `pack/`; several `--pack` options use `packs/<id>/`. The main parts of the generated project (single pack, default
 site `portal`) are:
 
@@ -153,14 +153,19 @@ Mirage's built-in process; see [sign-in and sessions](../mirage/docs/sim-adminis
 
 A trusted pack can implement its Dataverse custom APIs. Export
 `customApis: { '<uniquename>': async (ctx) => ({ outputs }) }`, or `{ '<uniquename>': { handler, pluginType } }`; the
-key is the custom API's unique name. `pluginType` is the full name of the provisioned plug-in type (for example
-`Contoso.Plugins.Echo`) used in plug-in messages: the timeout message and the `Plugin.ExceptionFromPluginExecute` and
-trace annotations. Without it, the custom API name stands in.
+key is the custom API's unique name. The handler implements the custom API and does not define it: the definition comes
+from a Solution or a `customapi` row, and without one every call answers "Resource not found". `pluginType` is the full
+name of the provisioned plug-in type (for example `Contoso.Plugins.Echo`) used in plug-in messages: the timeout message
+and the `Plugin.ExceptionFromPluginExecute` and trace annotations. Without it, the custom API name stands in.
 
-`ctx` has `name`, `inputs` (typed by parameter, `undefined` when absent), `target` (`{ logicalName, id, row }` for a
-bound call), `caller`, `origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as
-`ITracingService.Trace` does). The handler runs after parameter checks, as one store transaction. Its `outputs` fill the
-response properties by name; an output left out is the native default.
+`ctx` has `name`, `inputs` (typed by parameter), `target` (`{ logicalName, id, row }` for a bound call), `caller`,
+`origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as `ITracingService.Trace` does).
+`inputs` holds every declared parameter. An optional one that the caller leaves out has the default of its type: `0`,
+`false`, the empty GUID or `0001-01-01T00:00:00.0000000`, and `null` for `String`, `StringArray`, `Picklist`, `Money`,
+`Entity`, `EntityReference` and `EntityCollection`. Compare the value, not its presence. The handler runs after parameter
+checks, as one store transaction. Its `outputs` fill the response properties by name; an output left out is the native
+default. State a row reference as `{ id, logical_name }`; callers get
+[the Web API's form](../mirage/docs/dataverse-api.md#custom-apis).
 
 - Throw `{ pluginFault: 'InvalidPluginExecutionException', message, errorCode? }` for a plug-in fault: 400 `0x80040265`
   with its message. A named `errorCode` such as `0x8004F001` is not the top-level code: native carries it in
@@ -201,7 +206,7 @@ organization service `service` / `organizationService(userId)`, see
 object:
 
 - `MessageName`, `PrimaryEntityName`, `PrimaryEntityId`, `Stage`, `Mode` (0 or 1), `Depth` (1 at the top, one more for
-  each nested handler write) and `InitiatingUserId`.
+  each nested handler write, a workflow's writes included) and `InitiatingUserId`.
 - `UserId`: the step's impersonated user when it names one, else the initiating user.
 - `InputParameters`: `Target` for Create, Update and Delete; `Targets` for bulk messages.
 - `OutputParameters`: `id` for a PostOperation Create.

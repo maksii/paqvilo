@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { bindCompanionCredentials, companionReader } from './companion-credentials.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { applyEnvironmentOverrides, environmentVariableTable } from './sim-environment-routes.mjs';
+import { assertKnownNames } from './known-names.mjs';
 import { checkOperationOverrides } from './operation-override-route.mjs';
 
 const VALUE = 'environmentvariablevalue';
@@ -74,15 +75,20 @@ function ruleProjection(state, rules) {
   });
 }
 
-function stagePolicy(host, { rewrites, local }, error) {
-  if (!local && !rewrites.length) return { apply: () => {}, restore: () => {} };
-  const previous = host.pluginOutbound();
+/** The organization's outbound policy while the services of `plan` run: their rewrites come first. */
+export function companionPolicy(previous, { rewrites, local }) {
   const prefixes = new Set(rewrites.map(({ from }) => from));
-  const policy = {
+  return {
     ...previous,
     rewrites: [...rewrites, ...previous.rewrites.filter(({ from }) => !prefixes.has(from))],
     ...(local && { entraAuthority: 'local' }),
   };
+}
+
+function stagePolicy(host, plan, error) {
+  if (!plan.local && !plan.rewrites.length) return { apply: () => {}, restore: () => {} };
+  const previous = host.pluginOutbound();
+  const policy = companionPolicy(previous, plan);
   return {
     apply: host.stagePluginOutbound({ pluginOutbound: policy }, error),
     restore: host.stagePluginOutbound({ pluginOutbound: previous }, error),
@@ -136,10 +142,16 @@ function guardedState(store, { values, rules, operations }, scoped, error) {
   };
 }
 
-function batchEdit({ values, rules, operations }, store, editRuleBatch) {
+// Who set an environment variable, for an error about it: the definition may be missing for one service of several.
+const variableOwner = (apps) => (name) => {
+  const services = apps.filter((app) => Object.hasOwn(app.environmentVariables ?? {}, name)).map((app) => app.name);
+  return services.length ? ` of companion service ${services.join(', ')}` : '';
+};
+
+function batchEdit({ values, rules, operations, apps = [] }, store, editRuleBatch) {
   return (state) => {
     if (Object.keys(operations).length) state.simulator.operations = { ...state.simulator.operations, ...operations };
-    if (Object.keys(values).length) applyEnvironmentOverrides(store, state, values);
+    if (Object.keys(values).length) applyEnvironmentOverrides(store, state, values, { owner: variableOwner(apps) });
     if (Object.keys(rules).length) {
       // Preserve the administrator's prior undo slot. Service teardown uses its own inverse.
       const undo = state.pluginBatchUndo;
@@ -158,7 +170,18 @@ function restoration(store, { values, rules, operations }, scoped) {
   return (state) => restore.reduce((current, undo) => undo(current), state);
 }
 
+// The administration validators below do not know which service asked. Name it, and what its key was probably meant to be.
+function assertKnownOverrides(apps, store, host, error) {
+  const check = (app, setting, kind, known) =>
+    assertKnownNames(app[setting], { at: `Companion service ${app.name}: ${setting}`, kind, known, error });
+  for (const app of apps) {
+    check(app, 'pluginRules', 'rule', () => store.state.plugins.map((rule) => rule.id));
+    check(app, 'operations', 'operation', () => host.operations().map((item) => item.key));
+  }
+}
+
 export async function attachCompanionOverrides(plan, { store, host, saveState, editRuleBatch, error, change }) {
+  assertKnownOverrides(plan.apps ?? [], store, host, error);
   const policy = stagePolicy(host, plan, error);
   const assertWritable = guard(plan, error);
   if (![plan.values, plan.rules, plan.operations].some((entries) => Object.keys(entries).length)) {
@@ -170,13 +193,14 @@ export async function attachCompanionOverrides(plan, { store, host, saveState, e
       delete store.companionScope;
     };
   }
-  if (Object.keys(plan.operations).length) checkOperationOverrides(plan.operations, host.operations, error);
+  if (Object.keys(plan.operations).length)
+    checkOperationOverrides(plan.operations, host.operations, error, { at: 'Companion services: operations' });
   const rebase = batchEdit(plan, store, editRuleBatch);
   const state = store.snapshot(undefined, { forkTables: true });
   rebase(state);
   const scoped = Object.keys(plan.values).length ? scopedVariables(store, plan.values) : null;
   const project = restoration(store, plan, scoped);
-  store.companionScope = { project, assertWritable };
+  store.companionScope = { project, assertWritable, controlsRule: (id) => Object.hasOwn(plan.rules, id) };
   try {
     policy.apply();
     await saveState(state, { rebase });

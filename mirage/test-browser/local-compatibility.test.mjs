@@ -7,6 +7,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { createSimulator } from '../server.mjs';
+import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 test('clean source-only forms use local date and rich-text compatibility assets with explicit mode', async (t) => {
@@ -39,6 +40,7 @@ test('clean source-only forms use local date and rich-text compatibility assets 
     sourceDir: root,
     stateFile,
     watch: false,
+    compat: { footerSpacing: true },
     initial: {
       tables: { example: [] },
       mappings: { example: { entitySet: 'examples', idColumn: 'exampleid' } },
@@ -241,7 +243,7 @@ test('clean source-only forms use local date and rich-text compatibility assets 
   });
   assert.equal(await page.locator('#effective').inputValue(), '2025-02-03T00:00:00.0000000');
   assert.equal(await page.locator('#effective_datepicker_description').inputValue(), '2/3/2025');
-  // The editor mode is marked before its frame loads; the instance exists once the container reports it ready.
+  // The editor mode is marked first; the instance exists once the container reports it ready.
   await page.locator('[data-sim-editor-mode=compatibility][data-mounted=ready]').waitFor();
   assert.equal(await page.locator('.sim-compatibility-badge').innerText(), 'Compatibility editor');
   assert.equal(
@@ -252,13 +254,12 @@ test('clean source-only forms use local date and rich-text compatibility assets 
     ),
     true,
   );
-  const chrome = page.locator('iframe.fullPageContentEditorFrame').contentFrame();
-  await chrome.locator('iframe.cke_wysiwyg_frame').contentFrame().locator('body').fill('Compatibility formatted text');
-  assert.match(
+  await page.locator('.ck-editor__editable').fill('Compatibility formatted text');
+  assert.equal(
     await page.evaluate(() => window.CKEDITOR.instances.narrative_editor.getData()),
-    /^<p>Compatibility formatted text<\/p>$/,
+    authoredRichText('<p>Compatibility formatted text</p>'),
   );
-  await chrome.locator('button[aria-label=Bold]').click();
+  await page.locator('button[aria-label=Bold]').click();
   assert.equal(
     await page.evaluate(
       () =>

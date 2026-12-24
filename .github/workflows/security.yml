@@ -51,7 +51,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.codeql == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # The JavaScript analysis takes up to an hour on a large change; a stopped scan would block the pull request.
+    timeout-minutes: 90
     permissions:
       contents: read
       security-events: write

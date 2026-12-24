@@ -53,22 +53,22 @@ test('the portal refuses a FetchXML top it cannot read and a count page size wit
   );
 });
 
-test('all-attributes reads a table with a column list as All Columns when the site observes it', async (t) => {
+test('all-attributes reads a table with a column list as All Columns, with and without the former setting', async (t) => {
   const allAttributes = fetch('', '<all-attributes/>');
-  const observed = await startPortalSite(t, {
-    settings: SETTINGS,
-    initial: state(),
-    observed: { webApiFetchAllAttributes: 'refused', evidence: 'invented site' },
-    name: 'fetch-all-attributes',
-  });
-  const refused = await observed(allAttributes);
-  assert.deepEqual(code(refused), [403, '90040101']);
-  assert.equal(refused.json.error.message, 'Attribute All Columns in table x_part is not enabled for Web Api.');
-  const projected = await startPortalSite(t, { settings: SETTINGS, initial: state(), name: 'fetch-all-default' });
-  const answer = await projected(allAttributes);
-  assert.equal(answer.status, 200);
-  assert.equal(
-    answer.json.value.some((row) => 'x_code' in row),
-    false,
-  );
+  for (const observed of [undefined, { webApiFetchAllAttributes: 'refused', evidence: 'invented site' }]) {
+    const read = await startPortalSite(t, {
+      settings: SETTINGS,
+      initial: state(),
+      ...(observed ? { observed } : {}),
+      name: `fetch-all-${observed ? 'attributes' : 'default'}`,
+    });
+    const refused = await read(allAttributes);
+    assert.deepEqual(code(refused), [403, '90040101']);
+    assert.equal(refused.json.error.message, 'Attribute All Columns in table x_part is not enabled for Web Api.');
+    // A query without any attribute reads All Columns as well (recorded live 2026-12-23, two runs).
+    const unnamed = await read(fetch('', ''));
+    assert.deepEqual([unnamed.status, unnamed.json.error.message], [403, refused.json.error.message]);
+    // The unlisted column is in neither answer.
+    assert.doesNotMatch(JSON.stringify([refused.json, unnamed.json]), /x_code/);
+  }
 });

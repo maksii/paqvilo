@@ -611,11 +611,11 @@ test('scenarios, environment variables, references, enrichment, state transfer a
   assert.equal(await fact('Solution layers').innerText(), 'None');
   assert.equal(await fact('Environment variable definitions').innerText(), '0');
   // No LoginPath setting and no observed one: the platform default sign-in path. The observed
-  // headers are listed per response kind with their evidence.
-  assert.equal(await fact('Sign-in page').innerText(), '/signin (platform default)');
+  // headers are listed per response kind.
+  assert.equal(await fact('Sign-in page').innerText(), '/SignIn (platform default)');
   assert.equal(
     await fact('Observed platform behaviour').innerText(),
-    'headers (page x-content-type-options=nosniff; webFile x-content-type-options=nosniff, access-control-allow-origin=https://embed.synthetic.invalid) (evidence: synthetic fixture)',
+    'headers (page x-content-type-options=nosniff; webFile x-content-type-options=nosniff, access-control-allow-origin=https://embed.synthetic.invalid)',
   );
   assert.match(await fact('Startup').innerText(), /^\d+ ms/);
   assert.equal(await fact('Last source reload').innerText(), 'None since start');
@@ -916,6 +916,26 @@ test('state import confirmation follows the latest file selection', async (t) =>
   });
   assert.match(await confirmation.innerText(), /second\.json/);
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: an import names the bodies that its file lacks (mirage/docs/state-storage.md)
+test('a state import says how many bodies its file names without their bytes', async (t) => {
+  const workspace = await fixture(t);
+  const { app, page, errors } = workspace;
+  await openWorkspace(workspace, t, 'runtime');
+  const state = app.store.snapshot();
+  const noteId = '75000000-0000-4000-8000-000000000001';
+  state.tables.annotation = [
+    { annotationid: noteId, filename: 'n.txt', documentbody: null, __blobkey: `annotations/${noteId}/1` },
+  ];
+  await page.locator('#state-import-file').setInputFiles({
+    name: 'keys-only.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(state)),
+  });
+  await page.locator('#confirm').getByRole('button', { name: 'Import state', exact: true }).click();
+  await page.getByText('State imported, but 1 note, attachment or file body is missing', { exact: false }).waitFor();
   assert.deepEqual(errors, []);
 });
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  applyProjectPort,
   loadCatalogue,
   resolveConfig,
   resolveDevTargets,
@@ -10,17 +11,21 @@ import {
   resolveMirageConfig,
   mirageOnlySite,
   sourceEnvironment,
+  catalogueOptions,
 } from '../config.mjs';
 import { hasSourceProfiles, sourceSelectionText, selectedPluginBuilds } from '../source-reports.mjs';
-import { printable } from '../mirage-identity.mjs';
+import { printable } from '../printable.mjs';
 import { detectFormat } from '../portal-model.mjs';
 import { browserProfileInfo, validateBrowserProfile } from '../browser-profile.mjs';
 import { catalogueReport } from '../resolved-catalogue.mjs';
 import { scanSolutionSources } from '../../mirage/lib/solution-schema.mjs';
+import { currentInventory } from '../../mirage/lib/solution-inventory.mjs';
 import { inventoryCounts } from '../model-driven.mjs';
 import { miragePaths } from './mirage.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitAnswered, gitMissing } from '../git.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { canonicalPath, nearestRealPath, samePath } from '../local-file.mjs';
+import { findingSummary, fittingEntries, plural, summaryLines } from '../findings.mjs';
 
 const chooseLazily = (condition, yes, no) => {
   if (condition()) return yes();
@@ -207,10 +212,11 @@ async function scanSiteInventories(sites, cacheFile, writesFiles) {
       } catch {
         /* the cache only saves parsing time */
       }
+      const inventory = currentInventory(scan.inventory);
       site.inventory = {
         level: 'inventory',
-        counts: inventoryCounts(scan.inventory),
-        components: scan.inventory.length,
+        counts: inventoryCounts(inventory),
+        components: inventory.length,
         cache: scan.cache?.stats ?? null,
       };
     } catch (error) {
@@ -347,6 +353,94 @@ function printListJson({
   );
 }
 
+/** What is wrong with the selection, the sources of every site and the browser profile, each message once. */
+function listFindings({ usable, problem, problemCode, sites, profileInfo }) {
+  const selection = usable ? null : (problem ?? 'No usable site and environment');
+  const found = [
+    [problemCode, selection],
+    ...sites.flatMap((site) => [
+      ['source_unavailable', site.sourceError],
+      ...site.environments.map((env) => ['source_unavailable', env.sourceError]),
+      ['inventory_failed', site.inventory?.error],
+    ]),
+    ['browser_profile', profileInfo?.problem],
+  ].filter(([, message]) => message);
+  const seen = new Map(found.toReversed().map(([code, message]) => [message, code]));
+  return [...seen].toReversed().map(([message, code]) => ({ severity: 'error', code, message: printable(message) }));
+}
+
+const summarizedSite = ({ name, source, format, defaultEnv, environments, mirageOnly, inventory }) => ({
+  name,
+  source,
+  format,
+  defaultEnv,
+  environments: environments.map((env) => ({
+    name: env.name,
+    url: env.url,
+    ...(env.caution ? { caution: true } : {}),
+  })),
+  mirageOnly,
+  ...(inventory?.components ? { components: inventory.components } : {}),
+});
+
+/** The sites a summary has room for, the one in effect first. */
+const fittingSites = (sites, inEffect) =>
+  fittingEntries(sites.map(summarizedSite), ({ name }) => name === inEffect?.siteName);
+
+/** `list --summary --json`: the choices and the selection, without the resolved settings of every site. */
+function printListSummaryJson({
+  usable,
+  problemCode,
+  problem,
+  writesFiles,
+  catalogue,
+  sites,
+  inEffect,
+  coverage,
+  findings,
+}) {
+  const listed = fittingSites(sites, inEffect);
+  const report = {
+    schemaVersion: 1,
+    command: 'list',
+    ok: usable,
+    errors: usable ? [] : [{ code: problemCode, message: problem ?? 'No usable site and environment' }],
+    offline: true,
+    writesFiles: [...writesFiles],
+    sourceRoot: catalogue.sourceRoot,
+    sites: listed,
+    omittedSites: sites.length - listed.length,
+    inEffect: inEffect && {
+      site: inEffect.siteName,
+      env: inEffect.envName,
+      url: inEffect.origin,
+      source: inEffect.sourceDir,
+      scope: inEffect.site.scope,
+      baseline: inEffect.site.markup.baseline,
+    },
+    coverage: { mode: coverage.mode, ready: coverage.ready, configuredTargetCount: coverage.configuredTargetCount },
+    problem,
+    findingSummary: findingSummary(findings),
+  };
+  console.log(JSON.stringify(report, null, 2));
+}
+
+function printListSummaryText({ sites, inEffect, usable, problem, rel, findings }) {
+  const listed = new Set(fittingSites(sites, inEffect).map(({ name }) => name));
+  for (const site of sites.filter(({ name }) => listed.has(name))) {
+    const mark = inEffect?.siteName === site.name ? '*' : ' ';
+    const environments = site.environments.map((env) => env.name).join(', ') || 'no environments';
+    console.log(
+      `${mark} ${site.name}  ${site.source ? rel(site.source) : ''}   [${siteDisplayState(site)}]  ${environments}`,
+    );
+  }
+  const omitted = sites.length - listed.size;
+  if (omitted) console.log(`  ${plural(omitted, 'site')} not listed: run without --summary`);
+  if (inEffect) console.log(`in effect:  ${inEffect.siteName} @ ${inEffect.envName}  ${inEffect.origin}`);
+  else console.log(`in effect:  ${usable ? 'no Lense target' : 'nothing usable'} - ${problem}`);
+  for (const line of summaryLines(findingSummary(findings))) console.log(line);
+}
+
 function siteDisplayState(site) {
   if (site.sourceError) return 'source selection unavailable';
   return chooseLazily(
@@ -400,7 +494,7 @@ function printSite(site, context) {
   for (const env of site.environments) printEnvironment(site, env, current, width, inEffect);
   printSiteSelection(site);
   if (!site.environments.length && !site.mirageOnly) console.log('      (no environments configured)');
-  const mirage = site.mirage.resolved && mirageText(site.mirage.resolved, { port: false });
+  const mirage = site.mirage.resolved && mirageText(site.mirage.resolved, { port: site.mirageOnly });
   if (mirage) console.log(`      mirage: ${mirage}`);
   if (site.inventory?.components)
     console.log(
@@ -530,10 +624,18 @@ function printInEffect(inEffect, profileInfo, mirageText) {
 }
 
 function unconfiguredExtracts(catalogue, sites) {
-  const configured = new Set(sites.map((s) => s.source && path.resolve(s.source).toLowerCase()));
-  for (const site of sites)
-    for (const env of site.environments) if (env.source) configured.add(path.resolve(env.source).toLowerCase());
-  return discoverExtracts(catalogue.sourceRoot).filter((dir) => !configured.has(dir.toLowerCase()));
+  // Git answers with real paths, whatever drive or link the project was opened through: compare real paths, and name an
+  // extract below the catalogue folder as that folder is spelled.
+  const configured = new Set();
+  for (const { source } of sites.flatMap((site) => [site, ...site.environments]))
+    if (source) configured.add(canonicalPath(source));
+  const realConfigDir = nearestRealPath(catalogue.configDir);
+  return discoverExtracts(catalogue.sourceRoot)
+    .filter((dir) => !configured.has(canonicalPath(dir)))
+    .map((dir) => {
+      const spelled = path.resolve(catalogue.configDir, path.relative(realConfigDir, dir));
+      return samePath(spelled, dir) ? spelled : dir;
+    });
 }
 
 async function describeSources(catalogue, sites, inEffect, targets, args) {
@@ -556,8 +658,21 @@ async function describeSources(catalogue, sites, inEffect, targets, args) {
   return { checked, sourceError: sites.find((site) => site.name === selected)?.sourceError };
 }
 
+/** The selection with the port of its project file. A project file that does not load leaves the site's port. */
+async function withPortInEffect(inEffect) {
+  if (!inEffect) return inEffect;
+  return applyProjectPort({ ...inEffect, mirageConfig: { ...inEffect.mirageConfig } }).catch(() => inEffect);
+}
+
+/** A site that runs in Mirage only is never the portal in effect, so its own row names its port. */
+async function setMirageOnlyPorts(sites) {
+  for (const { mirageOnly, mirage } of sites)
+    if (mirageOnly && mirage.resolved)
+      mirage.resolved = (await withPortInEffect({ mirageConfig: mirage.resolved })).mirageConfig;
+}
+
 export default async function list(_cfg, args) {
-  const catalogue = { ...loadCatalogue(args), worktrees: new Map() };
+  const catalogue = { ...loadCatalogue(catalogueOptions(args)), worktrees: new Map() };
   let inEffect = null;
   let targets = [];
   let problem = null;
@@ -591,7 +706,14 @@ export default async function list(_cfg, args) {
   const coverage = listCoverage(inEffect, targets, sites, args, catalogue, problem);
   const profileInfo = inEffect ? listedProfileInfo(inEffect) : null;
   const settings = safeSettings(catalogue);
+  inEffect = await withPortInEffect(inEffect);
 
+  if (args.summary) {
+    const findings = listFindings({ usable, problem, problemCode, sites, profileInfo });
+    const summary = { usable, problemCode, problem, writesFiles, catalogue, sites, inEffect, coverage, findings, rel };
+    (args.json ? printListSummaryJson : printListSummaryText)(summary);
+    return usable ? 0 : 1;
+  }
   if (args.json) {
     let resolved;
     try {
@@ -616,6 +738,7 @@ export default async function list(_cfg, args) {
     });
     return usable ? 0 : 1;
   }
+  await setMirageOnlyPorts(sites);
   printListText({
     catalogue,
     sites,

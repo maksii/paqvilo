@@ -8,10 +8,13 @@ import {
   resolveSiteSources,
   sourceEnvironment,
 } from './config.mjs';
+import { nameChoices, unknownSite } from '../mirage/lib/close-matches.mjs';
 import { assertSourceProfileFlags } from '../mirage/tool-options.mjs';
 import { runtimeSettings } from '../mirage/lib/runtime-config.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from './startup-progress.mjs';
-import { guardShutdownSignals } from './signal-forwarding.mjs';
+import { guardShutdownSignals, onShutdownSignals } from './signal-forwarding.mjs';
+import { companionLogLines } from './mirage-identity.mjs';
+import { runningLines } from './running-report.mjs';
 import { logBrowserProfile } from './commands/dev.mjs';
 
 const standaloneBase = Object.freeze({ sourceDir: null, envName: 'local', portals: 'selected', origin: null });
@@ -21,15 +24,17 @@ export function standaloneMirageConfiguration(project, args = {}, options = {}) 
   const configDir = project ? path.dirname(project.configFile) : process.cwd();
   const catalogueFile = args.config ?? path.join(configDir, 'paqvilo.config.yml');
   const catalogue =
-    args.config || existsSync(catalogueFile) ? loadCatalogue({ config: catalogueFile, repo: args.repo }) : null;
-  const settings = catalogue?.settings.values ?? readEnvSettings(configDir).values;
+    args.config || existsSync(catalogueFile)
+      ? loadCatalogue({ config: catalogueFile, repo: args.repo }, options.env)
+      : null;
+  const settings = catalogue?.settings.values ?? readEnvSettings(configDir, options.env).values;
   const selectedSite =
     args.site ?? settings.PAQVILO_SITE ?? catalogue?.root.defaultSite ?? Object.keys(catalogue?.sites ?? {})[0];
   if (
     ((args.config || args.site) && Object.keys(catalogue?.sites ?? {}).length && !catalogue?.sites[selectedSite]) ||
     (args.site && !catalogue?.sites[args.site])
   )
-    throw new Error(`Unknown Mirage configuration '${selectedSite}'.`);
+    throw unknownSite(selectedSite, catalogue?.sites);
   // A catalogue site selected without a project is the runtime's site, whatever its own runtime kind: the runtime takes
   // the site's Mirage settings (Solution roots, data packs, port) and is recorded for that site.
   if (
@@ -64,6 +69,7 @@ export function standaloneMirageConfiguration(project, args = {}, options = {}) 
     browser: browserSettings({
       configDir: catalogue?.configDir ?? configDir,
       browser: catalogue?.root.browser,
+      project: project?.browser,
       options: args,
       settings,
     }),
@@ -71,9 +77,9 @@ export function standaloneMirageConfiguration(project, args = {}, options = {}) 
   };
 }
 
-export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { resolveSources = true } = {}) {
+export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { resolveSources = true, browser } = {}) {
   const selected = catalogue.sites[name];
-  if (!selected) throw new Error(`Unknown Mirage configuration '${name}'.`);
+  if (!selected) throw unknownSite(name, catalogue.sites);
   const env = sourceEnvironment(name, selected, catalogue.settings, { site: args.site, ...args });
   const url = args.url ?? (!args.site && !args.env ? catalogue.settings.values.PAQVILO_URL : undefined);
   if (
@@ -83,7 +89,9 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
     (env || args.env) &&
     !Object.hasOwn(selected.environments ?? {}, env)
   )
-    throw new Error(`Unknown environment "${env ?? args.env}" for site "${name}".`);
+    throw new Error(
+      `Unknown environment "${env ?? args.env}" for site "${name}". ${nameChoices(env ?? args.env, Object.keys(selected.environments ?? {}), 'environments')}`,
+    );
   const envName = env ?? 'local';
   const { site, sourceSelection } = resolveSources
     ? resolveSiteSources(catalogue, name, envName, { ...args, url })
@@ -96,6 +104,7 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
   return {
     ...standaloneBase,
     ...(selected.sourceProfiles ? { site, envName } : {}),
+    selectedEnv: envName,
     ...(sourceSelection ? { sourceSelection } : {}),
     catalogueScope: { configFile: catalogue.configFile, siteName: name },
     configDir: catalogue.configDir,
@@ -108,6 +117,7 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
     editor: catalogue.settings.values.PAQVILO_EDITOR ?? catalogue.root.editor,
     browser: browserSettings({
       browser: catalogue.root.browser,
+      project: browser,
       configDir: catalogue.configDir,
       options: args,
       settings: catalogue.settings.values,
@@ -140,8 +150,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
   const browser = context.browser();
   context.once('close', stop);
   browser?.once('disconnected', stop);
-  source.once('SIGINT', stop);
-  source.once('SIGTERM', stop);
+  const releaseSignals = onShutdownSignals(stop, { source });
   signal?.addEventListener('abort', stop, { once: true });
   if (signal?.aborted) stop();
   try {
@@ -153,6 +162,8 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
     if (!destination.startsWith('/') || destination.startsWith('//') || destination.includes('\\'))
       throw new Error('The starting path must be local to this runtime.');
     if (session.adminUrl) console.log(`admin       ${session.adminUrl}`);
+    for (const line of runningLines(session.runtime?.running)) console.log(`running     ${line}`);
+    for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`service     ${line}`);
     console.log(`Opening ${session.url}${destination}. Close the dedicated browser or press Ctrl+C to stop.`);
     const loaded = await waitForStartupPage(
       page,
@@ -171,8 +182,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
     await stopped;
   } finally {
     progress.close();
-    source.off('SIGINT', stop);
-    source.off('SIGTERM', stop);
+    releaseSignals();
     signal?.removeEventListener('abort', stop);
     context.off('close', stop);
     browser?.off('disconnected', stop);

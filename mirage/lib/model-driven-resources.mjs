@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises';
+import { opendirSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readLocalFile } from '../../lense/local-file.mjs';
 import { readSolutionAssetEntries, solutionAssetName, SOLUTION_ASSET_LIMITS } from './dataverse-solution-assets.mjs';
 import { importCodeComponents, takeAdmittedFiles } from './code-components.mjs';
+import { createPacer } from './cooperative.mjs';
 import { pcfFileType } from './pcf-sources.mjs';
 import { parseSolutionXml, descendants, childText, child, serializeXml } from './solution-xml.mjs';
 import { parseAppActionCommand } from './model-driven/solution.mjs';
@@ -107,11 +109,20 @@ async function layerEntries(layer, budget) {
   if (layer.type !== 'directory') return result;
   const root = await fs.realpath(layer.dir);
   // Code-unit order: resources and the entry budget follow it, and listing order differs between file systems.
+  // Read synchronously with pauses: thousands of small asynchronous reads each wait for a turn of a runtime that answers
+  // requests while it reloads.
+  const pause = createPacer();
   async function sortedEntries(dir) {
-    const entries = [];
-    for await (const entry of await fs.opendir(dir)) {
-      budget.take('traversalEntries', 1);
-      entries.push(entry);
+    await pause();
+    const entries = [],
+      folder = opendirSync(dir);
+    try {
+      for (let entry = folder.readSync(); entry; entry = folder.readSync()) {
+        budget.take('traversalEntries', 1);
+        entries.push(entry);
+      }
+    } finally {
+      folder.closeSync();
     }
     return entries.sort((a, b) => Number(a.name > b.name) - Number(a.name < b.name));
   }

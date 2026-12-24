@@ -2,8 +2,26 @@
 // executable application code. Component codes follow the solutioncomponent table:
 // https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/solutioncomponent
 import { randomUUID, createHash } from 'node:crypto';
-import { parseSolutionXml, child, childText, descendants, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  parseSolutionXml,
+  child,
+  childText,
+  describedIn,
+  descendants,
+  labelsOf,
+  pickLabel,
+  serializeXml,
+} from './solution-xml.mjs';
+import { dropUnpublished, unpublishedVersion } from './dataverse-unpublished.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
+import { cloneStateData } from './state-clone.mjs';
+import {
+  presentMaskingFiles,
+  securityDocument,
+  writeLocalized,
+  writePresentSecurity,
+} from './solution-security-export.mjs';
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const guid = (value) => lower(value).replace(/[{}]/g, '');
@@ -23,6 +41,10 @@ const managedFlags = (node, { hidden = false } = {}) => ({
   ...(hidden ? { ishidden: value(node, 'IsHidden') === '1' } : {}),
   componentstate: 0,
 });
+/** The ids of the managed solutions. */
+export const managedSolutionIds = (state) =>
+  new Set((state.tables.solution ?? []).filter((row) => row.ismanaged === true).map((row) => guid(row.solutionid)));
+
 export const PAYLOAD_COMPONENTS = Object.freeze({
   systemform: 60,
   savedquery: 26,
@@ -32,18 +54,9 @@ export const PAYLOAD_COMPONENTS = Object.freeze({
   webresource: 61,
   key: 14,
 });
-// SiteMap is not in the pinned standard catalogue. Public table identity:
-// https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/sitemap
-const SITEMAP = {
-  entitySet: 'sitemaps',
-  primaryIdAttribute: 'sitemapid',
-  ownershipType: 'OrganizationOwned',
-  tableType: 'Standard',
-};
-
 export function ensureSolutionComponentMapping(state, component, definitionOf) {
   const table = component.logical,
-    definition = definitionOf?.(table) ?? (table === 'sitemap' ? SITEMAP : null);
+    definition = definitionOf?.(table);
   const existing = state.mappings[table];
   if (!definition && !existing) throw new Error(`A public table definition is required for ${table}.`);
   const idColumn = definition?.primaryIdAttribute ?? existing.idColumn;
@@ -80,7 +93,7 @@ function appModuleId(node) {
   return guid(value(node, 'AppModuleId', 'appmoduleid')) || (name ? sourceRecordId('appmodule', name) : '');
 }
 
-function appendAppModules(root, out, add, title) {
+function appendAppModules(root, out, add, title, described) {
   for (const node of [...nodes(root, 'AppModule'), ...nodes(root, 'appmodule')]) {
     const appId = appModuleId(node);
     add(
@@ -89,6 +102,7 @@ function appendAppModules(root, out, add, title) {
       {
         uniquename: value(node, 'UniqueName', 'uniquename'),
         name: title(node),
+        ...described(node),
         appmodulexml: serializeXml(node),
         ...(validId(guid(value(node, 'AppModuleIdUnique', 'appmoduleidunique')))
           ? { appmoduleidunique: guid(value(node, 'AppModuleIdUnique', 'appmoduleidunique')) }
@@ -121,6 +135,8 @@ function appendSiteMaps(root, add, title) {
         appmoduleuniquename: mapName,
         appmoduleid: guid(value(node, 'AppModuleId')),
         name: title(node),
+        sitemapname: title(node),
+        sitemapnameunique: mapName,
       },
       undefined,
       labelsOf(child(node, 'LocalizedNames')),
@@ -144,7 +160,7 @@ function solutionEntityContainers(root, name, entityDir, enclosingEntity) {
 
 const viewRoleConditions = (node) => child(node, 'roledisplayconditionsxml') ?? child(node, 'RoleDisplayConditionsXml');
 
-function appendEntityComponents(containers, add, title) {
+function appendEntityComponents(containers, add, title, described) {
   for (const { node: container, entity } of containers) {
     for (const node of nodes(container, 'systemform'))
       add(
@@ -153,6 +169,7 @@ function appendEntityComponents(containers, add, title) {
         {
           formid: guid(value(node, 'formid', 'FormId')),
           name: title(node),
+          ...described(node),
           objecttypecode: entity,
           formxml: child(node, 'form') ? serializeXml(child(node, 'form')) : childText(node, 'formxml'),
           type: Number(value(node, 'type') ?? 2),
@@ -169,6 +186,7 @@ function appendEntityComponents(containers, add, title) {
         value(node, 'savedqueryid'),
         {
           name: title(node),
+          ...described(node),
           returnedtypecode: entity,
           fetchxml: xmlOf(child(node, 'fetchxml')),
           layoutxml: xmlOf(child(node, 'layoutxml')),
@@ -184,13 +202,14 @@ function appendEntityComponents(containers, add, title) {
   }
 }
 
-function appendWorkflowComponents(root, add, title) {
+function appendWorkflowComponents(root, add, title, described) {
   for (const node of [...nodes(root, 'Workflow'), ...nodes(root, 'workflow')])
     add(
       'workflow',
       value(node, 'WorkflowId', 'workflowid'),
       {
         name: title(node),
+        ...described(node),
         primaryentity: lower(value(node, 'PrimaryEntity', 'primaryentity')),
         xaml: xmlOf(child(node, 'Xaml') ?? child(node, 'xaml')),
         category: Number(value(node, 'Category', 'category') ?? 0),
@@ -205,11 +224,12 @@ function appendWorkflowComponents(root, add, title) {
     );
 }
 
-function appendWebResources(root, add) {
+function appendWebResources(root, add, described) {
   for (const node of [...nodes(root, 'WebResource'), ...nodes(root, 'webresource')])
     add('webresource', value(node, 'WebResourceId', 'webresourceid'), {
       name: value(node, 'Name', 'name'),
       displayname: value(node, 'DisplayName', 'displayname'),
+      ...described(node),
       webresourcetype: Number(value(node, 'WebResourceType', 'webresourcetype') ?? 0),
       ...managedFlags(node, { hidden: true }),
     });
@@ -234,11 +254,12 @@ export function solutionDocumentComponents(xml, { name = '', entityDir, entity: 
     });
   };
   const title = (node) => pickLabel(labelsOf(child(node, 'LocalizedNames')), lcid) ?? value(node, 'Name', 'name') ?? '';
-  appendAppModules(root, out, add, title);
+  const described = (node) => describedIn(node, lcid);
+  appendAppModules(root, out, add, title, described);
   appendSiteMaps(root, add, title);
-  appendEntityComponents(solutionEntityContainers(root, name, entityDir, enclosingEntity), add, title);
-  appendWorkflowComponents(root, add, title);
-  appendWebResources(root, add);
+  appendEntityComponents(solutionEntityContainers(root, name, entityDir, enclosingEntity), add, title, described);
+  appendWorkflowComponents(root, add, title, described);
+  appendWebResources(root, add, described);
   return out;
 }
 
@@ -323,18 +344,94 @@ export function withSolutionAppMembers(components, state, entityId) {
   return out;
 }
 
-/** Capture the prior row once, then maintain per-solution definitions for restore. stamp(row, mapping, { existing }) stamps an active layer row. */
+// Writes a component row over the one that is there. The table gets a copy, as a layer keeps `written`. A web resource and a
+// flow have their content in a file of the import (dataverse-web-resource-content.mjs, solution-record-export.mjs), and the one
+// that a write left in the row wins over it.
+const FILE_COLUMN = { webresource: 'content', workflow: 'clientdata' };
+function writeComponentRow(rows, row, written, { stamp, mapping }) {
+  stamp?.(written, mapping, { existing: Boolean(row) });
+  if (row) delete row[FILE_COLUMN[mapping.logicalName]];
+  if (row) Object.assign(row, written);
+  else rows.push(structuredClone(written));
+}
+
+function addPayloadMember(membership, solutionId, { id, type }) {
+  const isMember = (row) =>
+    lower(row.solutionid) === lower(solutionId) && lower(row.objectid) === lower(id) && row.componenttype === type;
+  if (type === undefined || membership.some(isMember)) return;
+  membership.push({
+    solutioncomponentid: randomUUID(),
+    solutionid: solutionId,
+    objectid: lower(id),
+    componenttype: type,
+    rootcomponentbehavior: 0,
+    ismetadata: true,
+  });
+}
+
+const isChangePending = (state, logicalName, id) => unpublishedVersion({ state }, { logicalName }, id) !== undefined;
+// Switching a process on or off is no change of its definition, and neither is another owner.
+const NO_DEFINITION =
+  /^(?:__sim|ismanaged$|componentstate$|publishedon$|versionnumber$|statecode$|statuscode$|activeworkflowid$|owner|owning|(?:created|modified)(?:on|by|onbehalfby)$)/;
+
+// Whether an unmanaged change is on top of what the layers of a component wrote into its row: one of a request, waiting for its
+// publish or not, or the definition of an unmanaged solution. A row that no layer wrote belongs to the organization itself.
+function isCustomized(state, record, { id, row, managed }) {
+  const top = record.layers.at(-1);
+  if (!top) return Boolean(record.baseRow);
+  if (!top.active || !managed.has(lower(top.solutionId)) || isChangePending(state, record.component.logical, id))
+    return true;
+  if (top.row.versionnumber === row.versionnumber) return false;
+  return Object.keys({ ...top.row, ...row }).some(
+    (name) => !NO_DEFINITION.test(name) && !isDeepStrictEqual(row[name] ?? null, top.row[name] ?? null),
+  );
+}
+
+// Puts what a solution says of a component on top of the layers of its row, and answers that layer.
+function pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping, taken, managed, overwrite }) {
+  const record = (bag[id] ??= {
+    component: { ...component, row: undefined },
+    baseRow: row ? cloneStateData(row) : null,
+    layers: [],
+  });
+  if (taken === 'unmanaged') record.baseRow = null;
+  // An update leaves an unmanaged change on top, as Dataverse does without `overwrite`.
+  const active =
+    !row ||
+    overwrite ||
+    component.given === true ||
+    Boolean(taken) ||
+    !isCustomized(state, record, { id, row, managed });
+  record.layers = record.layers.filter((layer) => lower(layer.solutionId) !== lower(solutionId));
+  // A component that a managed solution has stays managed.
+  const ismanaged = [{ solutionId }, ...record.layers].some((layer) => managed.has(lower(layer.solutionId)));
+  const layer = {
+    solutionId,
+    row: { ...component.row, [mapping.idColumn]: id, ...(mapping.fields?.ismanaged ? { ismanaged } : {}) },
+    active,
+  };
+  record.layers.push(layer);
+  return layer;
+}
+
+/**
+ * Capture the prior row once, then maintain per-solution definitions for restore. stamp(row, mapping, { existing }) stamps an
+ * active layer row. takes(component) tells which row the import, a managed one, takes over (rowOwners in managed-takeover.mjs): its
+ * uninstall deletes an `unmanaged` one, and gives a `source` one back.
+ */
 export function applySolutionPayloads(
   state,
   solutionId,
   components,
-  { overwrite = false, definitionOf, entityId, stamp } = {},
+  { overwrite = false, definitionOf, entityId, stamp, takes = () => '' } = {},
 ) {
   state.dataverse ??= {};
-  state.dataverse.solutionPayloads ??= {};
-  const bag = state.dataverse.solutionPayloads;
+  // Replaced, not changed: a metadata memo tells by the object that no payload was added or removed.
+  const bag = { ...state.dataverse.solutionPayloads };
+  state.dataverse.solutionPayloads = bag;
   const membership = (state.tables.solutioncomponent ??= []);
   const origin = (state.dataverse.componentOrigin ??= {});
+  const managed = managedSolutionIds(state);
   for (const component of withSolutionAppMembers(components, state, entityId)) {
     const id = lower(component.id),
       table = component.logical;
@@ -342,65 +439,81 @@ export function applySolutionPayloads(
     const idColumn = mapping.idColumn;
     const rows = (state.tables[table] ??= []);
     const row = rows.find((row) => guid(row[idColumn]) === id);
-    const record = (bag[id] ??= {
-      component: { ...component, row: undefined },
-      baseRow: row ? structuredClone(row) : null,
-      layers: [],
-    });
-    record.layers = record.layers.filter((layer) => lower(layer.solutionId) !== lower(solutionId));
-    record.layers.push({
-      solutionId,
-      row: { ...component.row, [idColumn]: id },
-      active: !row || overwrite || !record.baseRow,
-    });
-    const layer = record.layers.at(-1);
-    if (layer.active) {
-      stamp?.(layer.row, mapping, { existing: Boolean(row) });
-      if (row) Object.assign(row, layer.row);
-      else rows.push(structuredClone(layer.row));
+    if (!row) dropUnpublished(state, table, id);
+    if (component.member === false) {
+      writeComponentRow(rows, row, { ...component.row }, { stamp, mapping });
+      continue;
     }
-    if (!row && !origin[id]) origin[id] = solutionId;
-    if (
-      component.type !== undefined &&
-      !membership.some(
-        (row) =>
-          lower(row.solutionid) === lower(solutionId) &&
-          lower(row.objectid) === id &&
-          row.componenttype === component.type,
-      )
-    )
-      membership.push({
-        solutioncomponentid: randomUUID(),
-        solutionid: solutionId,
-        objectid: id,
-        componenttype: component.type,
-        rootcomponentbehavior: 0,
-        ismetadata: true,
-      });
+    const taken = row ? takes(component) : '';
+    const layer = pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping, taken, managed, overwrite });
+    if (layer.active) {
+      writeComponentRow(rows, row, layer.row, { stamp, mapping });
+      dropUnpublished(state, table, id, component.row);
+    }
+    if (taken === 'unmanaged' || (!row && !origin[id])) origin[id] = solutionId;
+    addPayloadMember(membership, solutionId, component);
   }
 }
 
-function removePayloadRecord(state, id, record, removed, bag) {
-  if (!record.layers.some((layer) => removed.has(lower(layer.solutionId)))) return;
-  record.layers = record.layers.filter((layer) => !removed.has(lower(layer.solutionId)));
+// The row of a component whose solution goes: the one that is there when an unmanaged change is on top, else the definition of
+// the layer below. Null deletes it.
+function remainingRow(record, row, { customized, managed }) {
+  const below = record.layers.findLast((layer) => layer.active)?.row ?? record.baseRow ?? record.layers.at(-1)?.row;
+  if (!below) return null;
+  if (!row || !customized) return structuredClone(below);
+  const hasManaged = record.layers.some((layer) => managed.has(lower(layer.solutionId)));
+  return Object.hasOwn(row, 'ismanaged')
+    ? { ...row, ismanaged: hasManaged || record.baseRow?.ismanaged === true }
+    : row;
+}
+
+function forgetDeletedRow(state, table, id) {
+  dropUnpublished(state, table, id);
+  // The value of a variable goes with its definition, also one that the organization gave it.
+  if (table === 'environmentvariabledefinition')
+    state.tables.environmentvariablevalue = (state.tables.environmentvariablevalue ?? []).filter(
+      (value) => guid(value.environmentvariabledefinitionid?.id ?? value.environmentvariabledefinitionid) !== id,
+    );
+}
+
+function passOnOrigin(origin, id, layer) {
+  if (layer) origin[id] = layer.solutionId;
+  else delete origin[id];
+}
+
+// Answers the row that keeps an unmanaged change, if there is one.
+function removePayloadRecord(state, id, record, removed, bag, managed) {
+  if (!record.layers.some((layer) => removed.has(lower(layer.solutionId)))) return undefined;
   const table = record.component.logical,
     idColumn = table === 'systemform' ? 'formid' : `${table}id`;
   const rows = (state.tables[table] ??= []),
-    index = rows.findIndex((row) => guid(row[idColumn]) === id);
-  const restored = record.layers.findLast((layer) => layer.active)?.row ?? record.baseRow;
-  if (index >= 0) rows.splice(index, 1, ...(restored ? [structuredClone(restored)] : []));
-  else if (restored) rows.push(structuredClone(restored));
+    index = rows.findIndex((entry) => guid(entry[idColumn]) === id),
+    row = rows[index];
+  const customized =
+    Boolean(row) && isCustomized(state, record, { id, row, managed: new Set([...managed, ...removed]) });
+  record.layers = record.layers.filter((layer) => !removed.has(lower(layer.solutionId)));
+  // What a managed solution introduced or took over goes with the last managed one, whatever unmanaged solution has it too.
+  const own = removed.has(lower(state.dataverse.componentOrigin?.[id]));
+  if (own) record.layers = record.layers.filter((layer) => managed.has(lower(layer.solutionId)));
+  const restored = remainingRow(record, row, { customized, managed });
+  if (index >= 0) rows.splice(index, 1, ...(restored ? [restored] : []));
+  else if (restored) rows.push(restored);
+  if (index >= 0 && !restored) forgetDeletedRow(state, table, id);
   if (!record.layers.length) delete bag[id];
-  if (removed.has(lower(state.dataverse.componentOrigin?.[id]))) {
-    if (record.layers.length) state.dataverse.componentOrigin[id] = record.layers[0].solutionId;
-    else delete state.dataverse.componentOrigin[id];
-  }
+  if (own) passOnOrigin(state.dataverse.componentOrigin, id, record.layers[0]);
+  return customized && restored ? { table, row: restored } : undefined;
 }
 
+/** Answers the rows, as { table, row }, that stay with an unmanaged change. */
 export function removeSolutionPayloads(state, solutionIds) {
   const removed = new Set([...solutionIds].map(lower));
-  const bag = state.dataverse?.solutionPayloads ?? {};
-  for (const [id, record] of Object.entries(bag)) removePayloadRecord(state, id, record, removed, bag);
+  if (!state.dataverse?.solutionPayloads) return [];
+  const bag = { ...state.dataverse.solutionPayloads };
+  state.dataverse.solutionPayloads = bag;
+  const managed = managedSolutionIds(state);
+  return Object.entries(bag)
+    .map(([id, record]) => removePayloadRecord(state, id, record, removed, bag, managed))
+    .filter(Boolean);
 }
 
 export function reassignSolutionPayloads(state, sourceIds, targetId) {
@@ -494,7 +607,8 @@ const putXml = (node, name, text, { inner = false } = {}) => {
   else node.children.push(replacement);
 };
 
-function reflectAppMembers(node, app, state) {
+/** Writes the present members of an app into its element. */
+export function reflectAppMembers(node, app, state) {
   const appUnique = guid(app.appmoduleidunique ?? app.appmoduleid);
   const rows = (state.tables?.appmodulecomponent ?? []).filter((row) => guid(row.appmoduleidunique) === appUnique);
   const container = child(node, 'AppModuleComponents') ??
@@ -603,11 +717,19 @@ function reflectPayloadFields(node, table, row) {
   if (table === 'workflow') putText(node, 'Xaml', row.xaml);
 }
 
+/** The app site map element with the content of its row: the whole element for an imported map, a SiteMap once it was edited. */
+export function siteMapElement(node, xml) {
+  const content = parseSolutionXml(xml);
+  if (content.name === 'AppModuleSiteMap') return content;
+  return { ...node, children: [...node.children.filter((item) => item.name !== 'SiteMap'), content] };
+}
+
 function reflectPayloadRow(node, table, row, state) {
   if (table === 'appmodule' && row.appmodulexml) node = parseSolutionXml(row.appmodulexml);
   if (table === 'appmodule') reflectAppMembers(node, row, state);
-  if (table === 'sitemap' && row.sitemapxml) node = parseSolutionXml(row.sitemapxml);
+  if (table === 'sitemap' && row.sitemapxml) node = siteMapElement(node, row.sitemapxml);
   reflectPayloadName(node, row);
+  writeLocalized(node, 'Descriptions', 'Description', row.description);
   reflectPayloadFields(node, table, row);
   return node;
 }
@@ -656,22 +778,6 @@ function retainNonSchemaEntry(entry, state, retained) {
   } else retained.set(lower(entry.name), entry);
 }
 
-// An import creates the row of each security role and field security profile it brings, so one without a row was deleted since.
-const SECURITY_ROWS = { 20: ['role', 'roleid'], 70: ['fieldsecurityprofile', 'fieldsecurityprofileid'] };
-export function isDeletedSecurity(state, type, id) {
-  const [table, idColumn] = SECURITY_ROWS[type] ?? [];
-  return Boolean(table && id) && !state.tables?.[table]?.some((row) => guid(row[idColumn]) === guid(id));
-}
-function dropDeletedSecurity(root, state) {
-  for (const list of root.children)
-    if (list.name === 'Roles')
-      list.children = list.children.filter((node) => !isDeletedSecurity(state, 20, node.attrs.id));
-    else if (list.name === 'FieldSecurityProfiles')
-      list.children = list.children.filter(
-        (node) => !isDeletedSecurity(state, 70, value(node, 'fieldsecurityprofileid')),
-      );
-}
-
 function filterCustomizationEntities(root, state) {
   const entities = child(root, 'Entities');
   if (!entities) return;
@@ -698,11 +804,31 @@ function filterCustomizationEntities(root, state) {
   });
 }
 
-/** sourceRoot: the customizations of the Solution source the solution was loaded from; the entries and changes go on top. */
-export function mergeSolutionCustomizationEntries(entries, generatedXml, state, sourceRoot = null) {
+/**
+ * The files of an export. sourceRoot: the customizations of the Solution source the solution was loaded from, and sourceFiles
+ * its other files; the entries and changes go on top. solutionId: the solution whose added security components are written too.
+ * writeRecords(root, files) writes the component rows that joined it, and answers the files.
+ */
+export function mergeSolutionCustomizationEntries(
+  entries,
+  generatedXml,
+  state,
+  {
+    sourceRoot = null,
+    sourceFiles = [],
+    solutionId = null,
+    diagnostic = null,
+    writeRecords = (_root, files) => files,
+  } = {},
+) {
   let root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
   const retained = new Map();
   for (const entry of entries) {
+    const security = securityDocument(entry);
+    if (security) {
+      root = mergeSolutionXml(root, security);
+      continue;
+    }
     const schema = isCustomizationSchema(entry.name);
     if (!schema) {
       retainNonSchemaEntry(entry, state, retained);
@@ -735,10 +861,16 @@ export function mergeSolutionCustomizationEntries(entries, generatedXml, state, 
   }
   mergeXmlInto(root, parseSolutionXml(generatedXml), true);
   filterCustomizationEntities(root, state);
-  dropDeletedSecurity(root, state);
   if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
-  return [
+  // First the payloads: the content of an imported app is the element of its file, and the row's own columns go on top of it.
+  root = reflectSolutionPayloadRows(root, state);
+  writePresentSecurity(root, state, solutionId, diagnostic);
+  const files = writeRecords(root, [
+    ...sourceFiles.filter(({ name }) => !retained.has(lower(name))),
     ...retained.values(),
-    { name: 'customizations.xml', data: Buffer.from(serializeXml(reflectSolutionPayloadRows(root, state))) },
+  ]);
+  return [
+    ...presentMaskingFiles(files, state, solutionId),
+    { name: 'customizations.xml', data: Buffer.from(serializeXml(root)) },
   ];
 }

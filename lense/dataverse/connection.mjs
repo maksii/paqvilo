@@ -4,10 +4,12 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { releaseOutputAtExit } from '../child-output.mjs';
 import { isLoopbackOrigin } from './client.mjs';
-import { readInputFile } from './input-file.mjs';
+import { readInputFile, readInputJson } from './input-file.mjs';
 import { matchNamedLine } from '../../mirage/lib/text-scanning.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -36,6 +38,7 @@ export function pacExecutable() {
 export function runProcess(executable, args, { input = '', timeout = 120_000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], shell: false });
+    releaseOutputAtExit(child);
     let stdout = '',
       stderr = '',
       timedOut = false;
@@ -265,7 +268,7 @@ async function registrationRecords(directory) {
   for (const name of names.filter((entry) => entry.endsWith('.json'))) {
     const file = path.join(directory, name);
     try {
-      const record = JSON.parse(await fs.readFile(file, 'utf8'));
+      const record = JSON.parse(await readInputFile(file));
       if (typeof record?.environmentUrl === 'string')
         records.push({ file, environmentUrl: record.environmentUrl, applicationName: record.applicationName });
     } catch {
@@ -369,11 +372,20 @@ export async function registerApplication(
     role = 'System Customizer',
     allowAdditionalApplication = false,
     protect = protectSecret,
+    ...unknown
   } = requiredArgument(
     'registerApplication({ connectionFile, environment, applicationName })',
     'an options object with connectionFile and applicationName',
   ),
 ) {
+  assertKnownOptions('registerApplication(options)', unknown, [
+    'connectionFile',
+    'environment',
+    'applicationName',
+    'role',
+    'allowAdditionalApplication',
+    'protect',
+  ]);
   if (!connectionFile || !applicationName) throw new Error('Registration requires --connection and --name.');
   privateStatePath(connectionFile, '--connection');
   if (existsSync(connectionFile))
@@ -461,11 +473,18 @@ export async function registerApplication(
 }
 
 export async function connectExistingApplication(
-  { registrationFile, secretFile, connectionFile, role, consumeSecretFile = false } = requiredArgument(
+  { registrationFile, secretFile, connectionFile, role, consumeSecretFile = false, ...unknown } = requiredArgument(
     'connectExistingApplication({ registrationFile, secretFile, connectionFile })',
     'an options object with registrationFile, secretFile and connectionFile',
   ),
 ) {
+  assertKnownOptions('connectExistingApplication(options)', unknown, [
+    'registrationFile',
+    'secretFile',
+    'connectionFile',
+    'role',
+    'consumeSecretFile',
+  ]);
   if (!registrationFile || !secretFile || !connectionFile)
     throw new Error('Connect requires registration, secret-file and connection paths.');
   privateStatePath(registrationFile, '--registration');
@@ -473,7 +492,7 @@ export async function connectExistingApplication(
   privateStatePath(connectionFile, '--connection');
   if (existsSync(connectionFile))
     throw new Error('Connection already exists; existing credentials will not be overwritten.');
-  const registration = JSON.parse(await readInputFile(registrationFile, 'registration'));
+  const registration = await readInputJson(registrationFile, 'registration');
   const supplied = parseCredentialFile(await readInputFile(secretFile, 'secret-file'));
   const secret = supplied.value;
   if (!secret || secret.length > 4096 || /\s/.test(secret))
@@ -586,9 +605,10 @@ function credentialFieldsFromLines(text, normalize) {
 
 export async function loadConnection(
   file = requiredArgument('loadConnection(file)', 'a connection file path'),
-  { allowLoopback = false } = {},
+  { allowLoopback = false, ...unknown } = {},
 ) {
-  const connection = JSON.parse(await readInputFile(file, 'connection'));
+  assertKnownOptions('loadConnection(file, options)', unknown, ['allowLoopback']);
+  const connection = await readInputJson(file, 'connection');
   if (connection.schemaVersion !== 1) throw new Error('Unsupported connection schema.');
   connection.environmentUrl = environmentOrigin(connection.environmentUrl, { allowLoopback });
   for (const field of ['tenantId', 'clientId'])

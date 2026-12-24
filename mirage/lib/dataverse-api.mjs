@@ -1,16 +1,13 @@
 import { readRawBody } from './http-body.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
-import {
-  accessNamesOf,
-  entryMessageActive,
-  maskOfNames,
-  recordSharingChange,
-  runEntryMessage,
-  sharedMaskOf,
-} from './plugin-platform-messages.mjs';
+import { entryMessageActive, recordSharingChange, runEntryMessage } from './plugin-platform-messages.mjs';
+import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
+import { unsimulatedOperation } from './dataverse-unsimulated-operations.mjs';
+import { reportOperationGap } from './dataverse-operation-gaps.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
 import { parseEntityReference } from './data.mjs';
-import { entitySetMapping } from './dataverse-values.mjs';
+import { entitySetMapping, entitySetOwner } from './dataverse-values.mjs';
+import { untrackedValues } from './state-tracking.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
 import { assertQueryNames } from './dataverse-query-names.mjs';
 import { assertBesideStoredQuery, assertMetadataOptions } from './dataverse-route-options.mjs';
@@ -21,7 +18,6 @@ import {
   operationContext,
   platformSignature,
   segmentNotFound,
-  unsupportedTable,
 } from './dataverse-operation-signatures.mjs';
 import { assertFunctionReferences, referenceLink } from './dataverse-function-references.mjs';
 import { isIntermediateAttributeType } from './dataverse-metadata-shape.mjs';
@@ -66,13 +62,13 @@ import { charsetPayload, encodeContent, webApiCharset, webApiCoding } from './ht
 import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
-import { bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
+import { FLOW_SERVICE_AUDIENCES, bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
 import { companionApplications } from './companion-credentials.mjs';
 import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mjs';
 import {
+  disabledUserText,
   grantAccess,
   modifyAccess,
-  ownershipOf,
   parseAccessMask,
   privilegeId,
   revokeAccess,
@@ -114,6 +110,7 @@ import {
 } from './dataverse-odata.mjs';
 import { pathProblem, pathSegments, refusedPath, servicePath } from './dataverse-request-path.mjs';
 import { organizationRecord } from './organization-context.mjs';
+import { organizationAllowsTds } from './organization-settings.mjs';
 import { apiVersionAnswer, apiVersionProblem, unavailableVersionBody } from './dataverse-api-version.mjs';
 import {
   acceptedType,
@@ -130,6 +127,7 @@ import { nodeValue } from './dataverse-json-reader.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
 import { asRolePrivilege, byPrivilegeId } from './dataverse-security-messages.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const GLOBAL_DISCO = 'https://globaldisco.crm.dynamics.com';
@@ -226,7 +224,8 @@ function requestHeadBytes(req) {
   for (let at = 0; at + 1 < raw.length; at += 2) size += Buffer.byteLength(`${raw[at]}: ${raw[at + 1]}\r\n`);
   return size;
 }
-// SuppressDuplicateDetection is handled by record validation; SolutionUniqueName, MergeLabels and Consistency have no local effect.
+// SuppressDuplicateDetection is handled by record validation, SolutionUniqueName by dataverse-solutions.mjs and the metadata
+// writes; MergeLabels and Consistency have no local effect.
 // Names a browser or client may use for the listeners: the TLS certificate's subjectAltNames and the listener's own host.
 const TLS_HOST_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -760,7 +759,10 @@ function soap(c) {
   if (c.req.method === 'GET')
     throw unauthorized(
       { reason: 'missing' },
-      c.url.searchParams.has('SdkClientVersion') ? {} : { challenge: SOAP_GET_CHALLENGE },
+      // The SDKs write the name in different cases (ServiceClient sends SDKClientVersion).
+      [...c.url.searchParams.keys()].some((name) => name.toLowerCase() === 'sdkclientversion')
+        ? {}
+        : { challenge: SOAP_GET_CHALLENGE },
     );
   return methodNotAllowed(c);
 }
@@ -781,6 +783,7 @@ async function soapCall(d, c) {
           origin: c.origin,
           version: 'v9.2',
           requestId: c.requestId,
+          share: (name, body, context) => shareAction(d, c, { name }, { ...context, body }),
         },
         d.api,
       ),
@@ -957,72 +960,13 @@ async function principalAccess(d, c, route, subjectId, common) {
   const reference = referenceLink(parseFunctionParameters(route.params, c.url.searchParams).Target, d.store);
   const target = referenceRoute(reference, c.origin, route.version);
   if (target?.kind !== 'entity') throw new DataError('Invalid argument.', 400, 'InvalidKey');
-  const logical = d.store.resolveMapping(target.set).logicalName;
-  // Access is answered for rows that have an owner (live open29 plain.091, open30 call.021 to call.025).
-  if (
-    ownershipOf(logical, d.store.state.tables?.[logical], d.store.resolveMapping(logical)) !== 'user' ||
-    logical === 'systemuser'
-  )
-    throw unsupportedTable('RetrievePrincipalAccess', logical);
-  const rowId = parseKey(target.key)?.id ?? target.key;
-  // No Retrieve pipeline runs before RetrievePrincipalAccess (recorded native webApiNamed).
-  const row = d.store.get(logical, rowId, common.identity, { skipPluginRead: true });
-  if (!row) {
-    // The platform's own account and contact services name their table by its schema name (live open30 call.026).
-    const own = { account: 'Account', contact: 'Contact' }[logical];
-    throw own
-      ? new DataError(`Entity '${own}' With Id = ${rowId} Does Not Exist`, 404, 'NotFound', {
-          innerCode: '0x80040217',
-          httpStatus: 404,
-          service: `Microsoft.Crm.Common.ObjectModel.${own}Service`,
-        })
-      : new DataError(`${logical} With Id = ${rowId} Does Not Exist`, 404, 'NotFound', { id: rowId });
-  }
-  // RetrievePrincipalAccess runs its own pipeline (Target the row, Principal the bound subject; recorded native
-  // webApiNamed), as the SDK path does (plugin-platform-messages.mjs).
-  const subjectTable = principalTableOf(route.set);
-  if (subjectTable !== 'organization' && entryMessageActive(d.store, 'RetrievePrincipalAccess', logical, common)) {
-    let answer;
-    await runEntryMessage(d.store, {
-      message: 'RetrievePrincipalAccess',
-      entity: logical,
-      id: rowId,
-      inputs: {
-        Target: { $type: 'EntityReference', logicalName: logical, id: rowId, name: null },
-        Principal: { $type: 'EntityReference', logicalName: subjectTable, id: subjectId, name: null },
-      },
-      context: common,
-      main: () => {
-        answer = principalAccessAnswer(d, c, route, subjectId, common, logical, row);
-        return { AccessRights: { $type: 'AccessRights', value: maskOfNames(answer.body.AccessRights) } };
-      },
-    });
-    return answer;
-  }
-  return principalAccessAnswer(d, c, route, subjectId, common, logical, row);
-}
-
-function principalAccessAnswer(d, c, route, subjectId, common, logical, row) {
-  let AccessRights;
-  if (route.set === 'systemusers') {
-    const subject = d.principals.byId(subjectId);
-    if (!subject)
-      throw new DataError(`systemuser With Id = ${subjectId} Does Not Exist`, 404, 'NotFound', { id: subjectId });
-    AccessRights = d.principals.principalAccess({ user: subject, entity: logical, row });
-  } else if (route.set === 'teams') {
-    const team = d.store.get('team', subjectId, common.identity, { skipPluginRead: true });
-    if (!team) throw new DataError(`team With Id = ${subjectId} Does Not Exist`, 404, 'NotFound', { id: subjectId });
-    AccessRights = d.principals.teamAccess({ team, entity: logical, row });
-  } else {
-    AccessRights = d.principals.organizationAccess({ entity: logical });
-  }
-  // A team's direct share gives it the shared rights on the row (recorded native webApiNamed: a team holding only a
-  // share answers them), as on the SDK path. A user's share without the table privilege stays None (local model).
-  if (route.set === 'teams')
-    AccessRights = accessNamesOf(
-      maskOfNames(AccessRights) |
-        sharedMaskOf(d.store, logical, row[d.store.resolveMapping(logical).idColumn], subjectId),
-    );
+  const AccessRights = await retrievePrincipalAccess(d, {
+    logical: d.store.resolveMapping(target.set).logicalName,
+    rowId: parseKey(target.key)?.id ?? target.key,
+    subjectTable: principalTableOf(route.set),
+    subjectId,
+    context: common,
+  });
   return {
     status: 200,
     body: {
@@ -1076,7 +1020,7 @@ function entityParameter(d, value) {
   // A reference is also read from the text of its link (live open6 share.targetText).
   const text = typeof value === 'string' ? value : value?.['@odata.id'];
   const link = text == null ? null : parseEntityReference(text);
-  const named = link && Object.values(d.store.state.mappings).find(({ entitySet }) => entitySet === link.set);
+  const named = link && untrackedValues(d.store.state.mappings).find(({ entitySet }) => entitySet === link.set);
   const logical = named?.logicalName ?? CRM_TYPE.exec(String(value?.['@odata.type'] ?? ''))?.[1];
   if (!logical) throw invalidArgument();
   let mapping;
@@ -1583,6 +1527,15 @@ function relationshipSegment(
   return single(projected(found), `${path}/$entity`, type, false);
 }
 
+// Full metadata links each nested item to its entity set; the service fails where the model names none.
+const unknownEntitySet = (details = {}) =>
+  new DataError(
+    "Unable to cast object of type 'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.",
+    500,
+    'InternalError',
+    { innerCode: '0x0', ...details },
+  );
+
 // Each expanded navigation's $select names properties of the navigation's type.
 function checkExpandedSelects(expandItems, cast) {
   for (const option of expandItems) {
@@ -1636,12 +1589,7 @@ function attributesSegment({
   if (segmentKey != null && !item) throw missingMember('Attributes', segmentKey, key, cast);
   // The service cannot write the links of a global choice below a column (live open29 full.030).
   if (full && expand.includes('GlobalOptionSet'))
-    throw new DataError(
-      "Unable to cast object of type 'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.",
-      500,
-      'InternalError',
-      { innerCode: '0x0', nosniff: false, repeatRequestId: false, unmetered: true },
-    );
+    throw unknownEntitySet({ nosniff: false, repeatRequestId: false, unmetered: true });
   const shape = (item) => shapeAttribute(metadata, item, select, expand, expandItems);
   if (segmentKey != null) {
     const type = cast ?? crmTypeName(item);
@@ -1887,9 +1835,10 @@ async function recordCall(d, route, common) {
     collectionActions: d.operations?.collectionActions,
     collectionFunctions: d.operations?.collectionFunctions,
     embedded: common.embedded,
-    dataverseExpandLimit: d.observed?.dataverseExpandLimit,
+    dataverseExpandLimit: observedValue(d.observed, 'dataverseExpandLimit'),
     dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
     propertyOrder: d.propertyOrder,
+    metadataOrders: new Map(),
     navigationOrder: d.navigationOrder,
     linkedNavigations: d.linkedNavigations,
     linkedCollections: d.linkedCollections,
@@ -2197,7 +2146,7 @@ function disabledTarget(caller, target, requestId) {
   return platformRefusal(
     400,
     '0x80040225',
-    `The specified user(Id = ${target.systemuserid}) is disabled. Consider enabling this user. Additional Details: User IsDisabled=True, IsLicensed=${target.islicensed === true ? 'True' : 'False'}. ImpersonatingSystemUserId=${caller.systemuserid}. OriginalCaller=00000000-0000-0000-0000-000000000000 is different.`,
+    disabledUserText(target, { impersonating: caller.systemuserid }),
     requestId,
   );
 }
@@ -2435,7 +2384,9 @@ function handleDataRequest(d, request) {
     namesNothing(d, route) || (route.key == null && boundNameUnknown(d, route, request.req?.method ?? request.method));
   assertQueryNames(request.url, { routed: !unrouted });
   const parameters = request.url.searchParams.has('tag') ? { tag: request.url.searchParams.get('tag') } : {};
-  const answer = () => withPluginRequestTag(d.store, parameters, () => handleTaggedDataRequest(d, request));
+  const run = () => withPluginRequestTag(d.store, parameters, () => handleTaggedDataRequest(d, request));
+  const called = ['GET', 'POST'].includes(request.method) ? calledOperation(d, route, request.url) : null;
+  const answer = () => reportOperationGap(d.store, called, (name) => operationSimulated(d, name), run);
   if (route.set !== 'EntityDefinitions' || request.method !== 'GET') return answer();
   const { url, path = url.pathname, headers = {}, caller } = request;
   // A kept answer skips the dispatch, not the privileges the request's own headers need.
@@ -2514,7 +2465,7 @@ const namesNothing = (d, route) =>
   Boolean(route.set) &&
   !METADATA_SETS.has(route.set) &&
   !(route.candidate && d.operations.has(route.candidate.name)) &&
-  !Object.values(d.store.state.mappings).some((mapping) => mapping.entitySet === route.set);
+  entitySetOwner(d.store.state.mappings, route.set) === undefined;
 
 // A boolean request header's value, lowercased; one that is no boolean (1 and 0 included) is refused before any write
 // (live cov-writes writes.bypass-plugins-invalid, cov-writes-defs writes.mergelabels-temp-column.invalid, cov2-writes
@@ -2688,8 +2639,7 @@ export function dispatchTaggedRoute(d, c, route, common, body) {
 // Extension operations (dataverse-operations.mjs) answer before the built-in functions and actions. Returns null on a miss so
 // the built-ins run. A name registered under another verb, binding or entity is a 404, as a wrong verb is for built-ins.
 const entitySetNamed = (store, name) =>
-  Object.values(store.state.mappings ?? {}).some((mapping) => mapping?.entitySet === name) ||
-  store.virtualTable?.(name)?.mapping?.entitySet === name;
+  entitySetOwner(store.state.mappings, name) !== undefined || store.virtualTable?.(name)?.mapping?.entitySet === name;
 
 // A platform operation's names and values are read before its row is looked up or its message runs.
 function assertPlatformCall(d, route, common) {
@@ -2748,8 +2698,7 @@ const boundOperationKnown = (d, name, binding, entity) =>
 // older one still names a valid segment: the message is refused for the newer table's type (live cov2-operations-defs
 // 1797636574826 temp-custom-api-bound-function and .missing-row, 400 0x80040800 naming the table created later).
 function assertSharedSetBinding(d, route, entity) {
-  const mappings = d.store.state.mappings ?? {};
-  const shadowed = Object.values(mappings).some(
+  const shadowed = untrackedValues(d.store.state.mappings ?? {}).some(
     (other) =>
       other?.entitySet === route.set &&
       other.logicalName !== entity &&
@@ -2825,9 +2774,45 @@ function assertUnqualifiedUnbound(route) {
   if (route.kind === 'function' && route.qualified) throw segmentNotFound(`Microsoft.Dynamics.CRM.${route.name}`);
 }
 
+// The operation a request calls: the Microsoft.Dynamics.CRM. segment after a set or a row, or the one segment at the
+// service root that names no entity set.
+function calledOperation(d, route, url) {
+  if (route.kind === 'boundAction' || route.kind === 'boundFunction') return route.name;
+  const [first, second] = pathSegments(url.pathname);
+  return first && !second && !entitySetNamed(d.store, first.name) ? first.name : null;
+}
+
+/** Whether some call of the operation `name` is answered: by the registry or by this module. */
+const operationSimulated = (d, name) =>
+  d.operations.has(name) ||
+  BUILT_IN_FUNCTIONS.has(name) ||
+  Object.hasOwn(SHARE_ACTIONS, name) ||
+  ROUTER_BOUND.has(name) ||
+  BULK_ACTIONS.includes(name);
+
+// A standard operation without a handler is a gap in the simulator, not the not-found of a mistyped name. A registered
+// operation (a custom API, a platform provider) answers as usual whatever its name.
+function assertSimulated(d, route, { url, method }) {
+  if (method !== 'GET' && method !== 'POST') return;
+  const name = calledOperation(d, route, url);
+  const message = name && !d.operations.has(name) ? unsimulatedOperation(name) : null;
+  if (message) throw new DataError(message, 501, 'LocalOperationNotSimulated');
+}
+
+// A message of an application the organization does not have names nothing, at the service root and on a row (recorded
+// 2026-12-23, two runs, at the root).
+function assertPresent(d, route, { url }) {
+  const name = calledOperation(d, route, url);
+  if (!name || !d.operations.absent?.(name)) return;
+  if (route.kind !== 'boundAction' && route.kind !== 'boundFunction') throw segmentNotFound(name);
+  throw unknownSegment(decodeURIComponent(url.pathname.split('/').at(-1)));
+}
+
 export async function operationCall(d, route, common) {
   const ops = d.operations;
   assertUnqualifiedUnbound(route);
+  assertSimulated(d, route, common);
+  assertPresent(d, route, common);
   assertActionCall(d, route, common.method);
   assertBoundName(d, route, common);
   assertPlatformCall(d, route, common);
@@ -2889,7 +2874,7 @@ function operationTarget(d, op, { binding, entity, id, mapping, keyAttributes },
 function idByKey(d, mapping, keyText) {
   let keyed;
   try {
-    keyed = d.store.findByKey(mapping, keyText);
+    keyed = d.store.findByKey(mapping, keyText, { readOnly: true });
   } catch {
     keyed = null; // an undeclared key names no row
   }
@@ -2965,6 +2950,7 @@ async function runOperation(d, op, route, paramsText, common, target) {
     collectionActions: d.operations?.collectionActions,
     collectionFunctions: d.operations?.collectionFunctions,
     propertyOrder: d.propertyOrder,
+    metadataOrders: new Map(),
     navigationOrder: d.navigationOrder,
     linkedNavigations: d.linkedNavigations,
     linkedCollections: d.linkedCollections,
@@ -2985,6 +2971,9 @@ async function runOperation(d, op, route, paramsText, common, target) {
     async () => (await runInBackground(d.api, call, op)) ?? (await op.handle(call)),
   );
   if (!result) return { status: 204 };
+  // A row below another output of a custom API or a process action (recorded 2026-12-22). The operation has run by then.
+  if (result.nestsRow && fullMetadata(call)) throw unknownEntitySet();
+  if (result.unwritable) throw result.unwritable;
   const jsonBody = result.body !== null && typeof result.body === 'object' && !Buffer.isBuffer(result.body);
   if (!jsonBody) return result;
   // Native operation responses are application/json; odata.metadata=minimal with no charset.
@@ -3204,7 +3193,8 @@ async function answerBatch(d, c, common) {
   const continueOnError = common.prefer.continueOnError;
   const traces = tracesOf(d);
   const root = traces?.enabled ? traces.current() : null;
-  // ponytail: the whole batch takes one slot in the server's change queue, so no other write lands while a changeset runs.
+  // ponytail: the whole batch takes one slot in the server's change queue, so no other write lands while a changeset runs
+  // (one that arrives while a CLR step waits runs beside that step's write instead: besideWaitingStep).
   // Ceiling: a long batch holds writers back; split the batch if that matters.
   const result = await d.change(() =>
     runOwned(() =>
@@ -3540,6 +3530,7 @@ export function createDataverseHandler(deps) {
       if (error?.details?.routing || result.unmetered)
         result.headers = { ...result.headers, 'x-ms-service-request-id': randomUUID() };
       log('dataverse request failed', {
+        ...error?.details?.permissionDiagnostic,
         requestId,
         path: c.url?.pathname,
         status: result.status,
@@ -3659,7 +3650,7 @@ export async function startDataverseApi({
       log: log ?? undefined,
       extensions,
     }));
-  ({ store, settings, change, clock } = organization);
+  ({ store, settings, clock } = organization);
   const {
     api,
     principals,
@@ -3711,6 +3702,10 @@ export async function startDataverseApi({
           grant,
           hint: 'No application registration has this client id. Registrations made in /_sim/ in dry run are kept in memory and end with a restart; declare it in dataverse.applications or register it again.',
         }),
+      onRefusedClient: ({ clientId, grant, error }) => {
+        const unset = organization.unsetSecrets?.().find((item) => item.appId === String(clientId).toLowerCase());
+        log('dataverse token refused', { clientId, grant, error, hint: unset?.message });
+      },
     });
 
     const requests = [];
@@ -3719,7 +3714,7 @@ export async function startDataverseApi({
       observed,
       errorTemplates,
       metadataDocument,
-      change,
+      change: api.change,
       settings,
       operations,
       routes,
@@ -3756,8 +3751,10 @@ export async function startDataverseApi({
       tlsOrigin = listenerOrigin('https', host, httpsServer.address().port);
     }
     // On by default (Enable TDS endpoint); port 0 is ephemeral. Started last: the STS URL needs the HTTPS origin.
-    // Listens even when disabled: the endpoint then refuses every login (tds.enabled false).
+    // Listens and signs in even when disabled: the endpoint then refuses every query. The local setting and the
+    // organization row can each switch it off.
     const tdsSettings = settings.tds ?? { enabled: true, port: 0 };
+    const tdsSetting = () => (typeof tdsSettings.enabled === 'function' ? tdsSettings.enabled() : tdsSettings.enabled);
     tds = await startDataverseTds({
       store,
       authority,
@@ -3773,11 +3770,30 @@ export async function startDataverseApi({
       tls,
       host,
       port: tdsSettings.port,
-      enabled: tdsSettings.enabled,
+      enabled: () => tdsSetting() !== false && organizationAllowsTds(store),
       traces: traces ?? store.traces,
       fieldSecurity: () => api.fieldSecurity ?? null,
+      organizationName: settings.organizationUniqueName ?? settings.uniqueName,
     });
     api.tdsPort = tds?.port ?? null;
+    // The address an access refusal names for the record (dataverse-security.mjs accessDenied).
+    api.webOrigin = origin;
+    // Who calls an HTTP Request trigger (sim-flow-routes.mjs): a token of this tenant for the flow service.
+    api.flowCaller = (header) => {
+      const verdicts = [origin, tlsOrigin]
+        .filter(Boolean)
+        .map((issuer) =>
+          authority.verifyBearer(header, { origin: issuer, tenantId, audiences: FLOW_SERVICE_AUDIENCES }),
+        );
+      let verdict = verdicts.find(({ ok }) => ok) ?? verdicts[0];
+      // Another audience counts only in a token that this authority signed.
+      if (verdict.reason === 'audience' && !authority.signs(String(header).replace(/^Bearer\s+/i, '')))
+        verdict = { ok: false, reason: 'signature' };
+      // The list of allowed users takes e-mail addresses, which can differ from the sign-in name in the token.
+      return verdict.ok
+        ? { ...verdict, email: principals.byObjectId(verdict.claims.oid)?.internalemailaddress ?? null }
+        : verdict;
+    };
 
     return {
       origin,

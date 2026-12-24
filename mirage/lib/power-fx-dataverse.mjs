@@ -30,6 +30,7 @@ import {
   toText,
 } from './power-fx.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { identifyRow } from './power-fx-rows.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { portalLanguage } from './portal-languages.mjs';
@@ -195,7 +196,8 @@ export function dataverseHost(
     }
     Object.defineProperty(record, ALIASES, { value: aliasesOf(logical) });
     Object.defineProperty(record, ROW, { value: { table: mapping.logicalName, id: row[mapping.idColumn] ?? null } });
-    return record;
+    const id = row[mapping.idColumn];
+    return isBlank(id) ? record : identifyRow(record, `${mapping.logicalName}:${String(id).toLowerCase()}`);
   }
   function typed(logical, key, value) {
     if (isBlank(value)) return null;
@@ -233,10 +235,11 @@ export function dataverseHost(
         .find((item) => String(item[mapping.idColumn]).toLowerCase() === String(id).toLowerCase());
       return row ? toRecord(mapping.logicalName, store.withComputed?.(mapping.logicalName, [row])?.[0] ?? row) : null;
     }
-    const rows = query(mapping.logicalName, { $filter: `${mapping.idColumn} eq ${String(id).toLowerCase()}` });
+    const filter = `${mapping.idColumn} eq ${String(id).toLowerCase()}`;
+    const rows = query(mapping.logicalName, { $filter: filter }, { single: true });
     return rows[0] ?? null;
   }
-  function query(logical, params, extended = false) {
+  function query(logical, params, { extended = false, single = false } = {}) {
     assertActive();
     const mapping = mappingOf(logical);
     api.principals.authorize({ user: caller.user, entity: mapping.logicalName, operation: 'read', mapping });
@@ -247,7 +250,7 @@ export function dataverseHost(
       includeKeys: true,
       backendRowsFilter: (name, row) => {
         if (!filters.has(name))
-          filters.set(name, api.principals.readFilter({ user: caller.user, entity: name }) ?? (() => true));
+          filters.set(name, api.principals.readFilter({ user: caller.user, entity: name, single }) ?? (() => true));
         return filters.get(name)(row);
       },
       ...(api.fieldSecurity?.rowMask
@@ -301,7 +304,7 @@ export function dataverseHost(
       if (filters.length) params.$filter = filters.join(' and ');
       if (orderby.length) params.$orderby = orderby.join(',');
       if (top !== null) params.$top = String(top);
-      return query(logical, params, extended);
+      return query(logical, params, { extended });
     };
     const adapter = {
       [Symbol.for('paqvilo.power-fx.dataverse-choices')]: true,
@@ -351,7 +354,10 @@ export function dataverseHost(
         };
         if (Object.hasOwn(operations, info)) {
           try {
-            api.principals.authorize({ user: caller.user, entity: logical, operation: operations[info], mapping });
+            // The permission on the table: whose row a create makes is tested when it does.
+            const operation = operations[info];
+            const privilegeOnly = operation === 'create';
+            api.principals.authorize({ user: caller.user, entity: logical, operation, mapping, privilegeOnly });
             return true;
           } catch (error) {
             if (error?.status === 403) return false;

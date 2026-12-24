@@ -79,7 +79,7 @@ test('Setup compares the effective launch sources and preserves explicit flags i
     explicit.restartCommand,
     /mirage serve --config .* --site example --env test --source-profile current --repo /,
   );
-  assert.ok(explicit.restartCommand.includes(main));
+  assert.ok(explicit.restartCommand.includes(process.platform === 'win32' ? main.replaceAll('\\', '/') : main));
   const unsafe = await status({ ...options, explicitSource: path.join(directory, 'data & more') });
   assert.equal(unsafe.restartCommand, null);
 });
@@ -148,4 +148,33 @@ test('a standalone API site selects ordered Solutions without a portal or enviro
   );
   assert.equal(snapshot.sites[0].sourceStatus.path, null);
   assert.deepEqual(YAML.parse(await fs.readFile(local, 'utf8')), { sites: { example: { sourceProfile: 'current' } } });
+});
+
+test('a source profile selects a Solution ZIP, and a file of another type is refused', async (t) => {
+  const { directory, config, catalogue, main, dev } = await sourceProfileWorkspace(t);
+  for (const repo of [main, dev])
+    for (const name of ['core.zip', 'notes.txt']) await fs.writeFile(path.join(repo, name), 'invented');
+  const select = async (root) => {
+    catalogue.sites.example = {
+      mirage: { runtime: { kind: 'dataverse-api' }, solutionRoots: [root] },
+      sourceProfiles: { current: { solutions: { branch: 'development' } } },
+    };
+    await fs.writeFile(config, YAML.stringify(catalogue));
+    const store = new SetupStore({ directory, processEnv: {} });
+    const { revision, findings } = await store.snapshot();
+    const sourceChoice = { site: 'example', environment: null, profile: 'current' };
+    return { findings, save: () => store.save({ layer: 'personal', revision, sourceChoice }) };
+  };
+  const refused = await select('notes.txt');
+  assert.match(
+    refused.findings.find((item) => item.code === 'missing-solution').message,
+    /^Solution is not a directory, a Solution ZIP or an XML metadata file: /,
+  );
+  await assert.rejects(refused.save(), /No Solution folder or Solution ZIP at .*notes\.txt/);
+  await (await select('core.zip')).save();
+  const { sites } = await new SetupStore({ directory, processEnv: {} }).snapshot();
+  assert.deepEqual(
+    sites[0].solutions.map((row) => [row.path, row.exists]),
+    [[path.join(dev, 'core.zip'), true]],
+  );
 });

@@ -53,6 +53,16 @@ test('every import and export listed in docs/public-api.md resolves through pack
   assert.deepEqual(missing, []);
 });
 
+// @test-kind tooling: every name a public entry point exports has its place in the export table.
+test('the export table in docs/public-api.md lists every name the public entry points export', async () => {
+  const rows = exportTable(fs.readFileSync(new URL('../docs/public-api.md', import.meta.url), 'utf8'));
+  const unlisted = [];
+  for (const { specifier, names } of rows)
+    for (const name of Object.keys(await import(specifier)))
+      if (!names.includes(name)) unlisted.push(`${specifier}: ${name}`);
+  assert.deepEqual(unlisted, []);
+});
+
 // Exported functions that legitimately take no required argument: called bare they succeed, or fail for a reason
 // other than a missing argument (no catalogue in the working directory, no runtime at the default origin, a client
 // shim used before configure()). Every other listed function must refuse a bare call by naming itself and the argument.
@@ -96,6 +106,8 @@ const NO_REQUIRED_ARGUMENT = new Set([
   'decodePagingCookie',
   'escapeXmlAttribute',
   'observedEvidence',
+  // Ignores the failure of a request the caller keeps no record of.
+  'recordCdpFailure',
   'simulatorBackgroundRequest',
   'validateNativeNetworkBaseline',
   'evaluateFlowTriggerConditions',
@@ -254,15 +266,20 @@ test('createSimulator() and preflight() refuse options that select no sources an
       message: `${call} requires an options object with the portal sources (sourceDir or project).`,
     });
     await assert.rejects(fn({}), { name: 'TypeError', message: `${call} requires ${wanted}; got no options.` });
-    await assert.rejects(fn({ source: './portal', strict: true }), {
+    await assert.rejects(fn({ port: 0, watch: false }), {
       name: 'TypeError',
-      message: `${call} requires ${wanted}; got source, strict.`,
+      message: `${call} requires ${wanted}; got port, watch.`,
+    });
+    // A misspelt name is refused by itself, before the sources are looked at.
+    await assert.rejects(fn({ source: './portal', port: 0 }), {
+      name: 'TypeError',
+      message: new RegExp(`^${RegExp.escape(call)} does not know the option 'source'`),
     });
   }
   await assert.rejects(preflight({ runtime: { kind: 'dataverse-api' }, solutionRoots: [] }), {
     name: 'TypeError',
     message:
-      'preflight(options) requires sourceDir (the exported portal directory) or solutionRoots; got runtime, solutionRoots.',
+      'preflight(options) requires solutionRoots for the dataverse-api runtime (the Solution folders under solutions: in a project file, or --solution-root DIR); got runtime, solutionRoots.',
   });
 });
 

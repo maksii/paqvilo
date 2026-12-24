@@ -54,7 +54,8 @@ reload alone does not mean an edit was applied.
   listening runtime or loaded document does not prove the application is ready: page scripts, sign-in and later requests
   can still be pending. Native model-driven overlays finish startup at document load; Mirage model-driven dev also waits
   for the catalogue, staff identity and initial view.
-- `--startup-timeout` (mirage start/dev, model-driven dev; default 120000 ms) is the longest silence without startup
+- `--startup-timeout` (mirage start/dev, model-driven dev; default 120000 ms, or `mirage.startupTimeout` for mirage
+  start/dev) is the longest silence without startup
   progress; each progress record and the runtime's discovery file restart it, and 600000 ms is an absolute cap. Source
   discovery and ownership checks run before the runtime starts and count against the same value as a total.
   `mirage start --json` prints its result on stdout and startup events on stderr. Ctrl+C stops pending startup and the
@@ -65,6 +66,11 @@ reload alone does not mean an edit was applied.
 - Interactive dev leaves `alert`, `confirm`, `prompt` and before-unload dialogs to the user. Owned headless dev
   dismisses alerts, confirms and prompts and accepts before-unload so navigation completes. Each dialog's type, redacted
   message and disposition appear in Activity and agent events. Attached browsers keep control of their dialogs.
+- The panel stays usable while the page shows a modal. It moves into the page's topmost modal `<dialog>` and back, and
+  focus in it is hidden from the page, so a focus trap (Bootstrap) does not take it. A listener that a page adds to
+  `window` before Lense, or a trap that polls the focused element, can still take focus.
+- A visible browser that Lense opens saves downloads to your Downloads folder and prints where. A file that cannot be
+  written there is reported as `download not saved` with the reason.
 - The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one
   is selected. Target selection in the panel commits only on Go or Enter. Leaving a local runtime for a live target, or
   opening a `caution` environment, needs an in-panel confirmation. Check the destination before confirming.
@@ -83,13 +89,14 @@ response before the page runs it.
 for that selection as `browser profile:` and `user-data root`, with `browser profile cannot be used:` when the selection
 cannot launch; `dev` repeats the choice on its `browser` line.
 
-| Option                                                 | Browser                                                                                 |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| none                                                   | The target's toolkit profile, `<profiles>/<site>-<env>`, isolated from your own browser |
-| `--profile <name>`                                     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                            |
-| `--user-data-dir <root>` + `--profile-directory <dir>` | An existing profile; `<root>` is the parent of the Profile Path in `edge://version`     |
-| `--cdp-url <endpoint>`                                 | A browser you started with a debugging endpoint; Lense attaches to it                   |
-| `--cdp-url msedge` + `--profile-directory <dir>`       | Your running everyday Edge (or `chrome`), in the open profile you name                  |
+| Option                                                 | Browser                                                                                                         |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| none                                                   | The target's toolkit profile, `<profiles>/<site>-<env>`, isolated from your own browser                         |
+| `--profile <name>`                                     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                                                    |
+| `--browser-profile <name>`                             | The same, also when `--profile` names a Mirage [startup profile](../mirage/docs/data-packs.md#startup-profiles) |
+| `--user-data-dir <root>` + `--profile-directory <dir>` | An existing profile; `<root>` is the parent of the Profile Path in `edge://version`                             |
+| `--cdp-url <endpoint>`                                 | A browser you started with a debugging endpoint; Lense attaches to it                                           |
+| `--cdp-url msedge` + `--profile-directory <dir>`       | Your running everyday Edge (or `chrome`), in the open profile you name                                          |
 
 `<profiles>` is `browser.profileDir`, by default `.paqvilo/profiles` beside the catalogue (Chrome and Chromium use a
 `default/<channel>/` subfolder). `mirage dev` keeps its own toolkit profile, `<profiles>/<site> Mirage-<env>`.
@@ -177,6 +184,8 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   Lense only and source diagnostics stay warnings; each site line names all three states. Duplicate exported YAML keys
   fail Sources. `--lint-profiles` also scans every exported `deployment-profiles` directory for JSON/YAML syntax errors
   (`profileDiagnostics`: file, parser code, line, column, bound flag); these are warnings.
+- `doctor`, `audit` and `list` take `--summary`, and `doctor` takes `--min-severity`
+  ([findings](cli.md#findings)).
 - `dev --no-overrides` shows the environment as served, for reference captures. `--scope changed` overlays only files
   that differ from the baseline.
 - `map --check` and `status` request every mapped web file anonymously, without the dev profile's sign-in (even when
@@ -216,6 +225,11 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   `*_substitution` attributes and names the template declares in scope (`assign`, `capture`, `for`/`tablerow`
   variables, include parameters) are not reported; `.url` of a `website.languages` loop variable is. An absent,
   unresolved or duplicated setting reports nothing.
+- `analyze` reports `PP-API-005` (warning) when a `Webapi/<table>/fields` list names a navigation property that the
+  site's page code binds only in another letter case, such as `x_region` for `"x_Region@odata.bind"`: the portal compares
+  the list case-sensitively with the name as sent and refuses the write with 403 `90040101`. A name that any list of the
+  site holds exactly, a name built at run time, a table that takes its columns from a view and a site with an unresolved
+  list report nothing.
 - `analyze` reports the Power Pages limits of a PCF manifest: a required `uses-feature` (`APP-PCF-013`, warning), a
   declared Device capture, location, barcode or file API or Utility (`APP-PCF-014`), a bound type outside the Power
   Pages field types (`APP-PCF-015`; a type group passes when one of its types is supported), more than one bound
@@ -234,20 +248,21 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   run on a private page fails with `<path> needs a sign-in (ended on <sign-in URL>)` and prints the rerun command with
   `--headed --signed-in`, and a missed deadline fails with `Sign-in did not complete within the configured deadline`.
   Both report `errorCode` `VERIFY_FAILED`, coverage `incomplete` and exit status 1 after removing the temporary copy.
-  An interrupt (Ctrl+C, SIGINT, SIGTERM) ends the run with `errorCode` `VERIFY_INTERRUPTED` and exit status 1 after
-  closing the panel, interception, watcher and browser and removing the temporary copy (kept when `PAQVILO_KEEP_TEMP`
-  is set). A second signal is absorbed; a third writes `Forced exit: cleanup did not finish.` and exits 130 (SIGINT) or
-  143 (SIGTERM).
+  An interrupt (Ctrl+C, SIGINT, SIGTERM, or a closed terminal on macOS and Linux) ends the run with `errorCode`
+  `VERIFY_INTERRUPTED` and exit status 1 after closing the panel, interception, watcher and browser and removing the
+  temporary copy (kept when `PAQVILO_KEEP_TEMP` is set). A second signal is absorbed; a third writes
+  `Forced exit: cleanup did not finish.` and exits 130 (SIGINT) or 143 (SIGTERM).
 - `mirage start` refuses settings that differ from a live runtime owning the same state file, naming its pid and file;
   stop it or pass `--state <other file>`. A runtime recorded on another host (Windows and WSL, or runners sharing a
   checkout) is never listed, selected, pruned or signalled here, and a start on its state file is refused; when that
   host no longer runs it, delete its entry from the ownership file the message names. `mirage stop` exits 2 only for a
-  selected runtime of this host it could not verify. `mirage status` and `mirage stop` select runtimes by the
-  [scoping rule](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select). If `mirage dev` is
-  killed instead of closed, its browser closes but the runtimes it started keep running: `mirage status` lists them and
-  `mirage stop` stops them. Each `mirage` action accepts only the options its `--help` lists; another fails with
-  `--<option> is not supported by mirage <action>` (`by mirage` for an option no action takes). Interactive
-  `mirage dev` rejects `--json`; use `start` plus the agent API for automation.
+  selected runtime of this host it could not verify or that still runs after `--timeout`. `mirage status` and `mirage stop` select runtimes by the
+  [scoping rule](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select). If a `mirage dev` or
+  `mirage serve` command is killed instead of closed, the runtimes it started save and stop by themselves; Windows ends
+  those of `mirage serve` together with the command. A runtime of
+  `mirage start` keeps running. Each `mirage` action accepts only the options its `--help` lists; another fails with
+  `--<option> is not supported by mirage <action>` (`by mirage` for an option no action takes). Interactive `mirage dev`
+  rejects `--json`; use `start` plus the agent API for automation.
 
 ### JSON envelope
 
@@ -259,7 +274,8 @@ and `check_failed`; strict inventory failures use `strict_failed` with blocked/g
 reports its result after cleanup. `mirage init` names its project file, writes `--solution-root` as its Solution roots
 and carries `--state`, `--port`, `--preset` and `--preset-mode` into the `dev` command it prints; `start` names state,
 discovery, ownership and startup log files; `stop` names the updated ownership file and reports removed discoveries
-separately. `lense mirage inspect` is offline and writes nothing.
+separately. `lense mirage inspect` and `mirage inspect` are one command: both accept the same options and print the same
+report. It is offline and writes nothing; `errors` lists the findings of unreadable sources, which make it exit 1.
 
 ## Source mapping and comparison scope
 
@@ -267,6 +283,14 @@ JavaScript, CSS, images and inline fields map from discovered export metadata; l
 rejects ambiguous matches. Enhanced XML and code-bearing YAML fields are edited through their discovered field/JSON
 descriptors: [`lense/source-edit.mjs`](../lense/source-edit.mjs) preserves sibling values and rejects stale identity or
 paths outside the export.
+
+A page title is compared as text. The hosted `<title>` holds a dash or a Greek or Cyrillic letter as a number, such as
+`&#8212;`, and a heading holds the letter itself. Lense finds the title in both and writes the new one as that place does.
+Markup in a title shows as text. A web link name or snippet in such a form, for example in a tooltip, is found as well.
+
+A title of one or two characters is changed in `<title>` only. A heading that encodes the title, as the standard page
+header does, changes too. A heading that prints a title with `&`, `<`, `>`, `"` or `'` as it is (`{{ page.title }}`)
+keeps its old text until you deploy: the hosted page writes these characters there unencoded, as markup.
 
 HEAD is pinned as the baseline when a target activates, so a later commit does not erase it; an explicit `--baseline`
 ref stays explicit. The panel reports Git drift and can pin a fresh HEAD. Create the initial source commit before
@@ -297,6 +321,14 @@ the local build over the live site, as `pac pages upload-code-site` would deploy
   laid over: the export has no deployed landing page, the portal answered the route with another document, or the
   portal and the build changed the same line (deploy to see that change).
 
+The source watcher also finds a save whose file event the operating system lost, by comparing the watched files shortly
+after it started and after a burst of events (a branch switch, for example). A saved file that another program still
+holds is read as soon as it is released; until then the pages keep its previous version, and the terminal and the event
+log of the panel say so.
+When the source folder is replaced, or is a link that you point at another folder, Lense notices it within about a
+second and refreshes for the files that differ.
+When a link in the source folder leads to a second link, Lense does not notice that you point the second one elsewhere.
+Create the link in the source folder again, or restart Lense.
 The source watcher also watches `powerpages.config.json` and the build folder it names, also before the first build
 creates it: a rebuild reloads the open tabs with the new build. A configuration Lense cannot use (a `compiledPath`
 outside the project, a missing landing page) is reported once as a session fault and the export alone is overlaid.
@@ -334,6 +366,17 @@ A change on a line that also holds Liquid code is laid over by position: where t
 two of its tags, the file's text goes there. Text right beside what Liquid code prints, and a change to the Liquid
 code itself, stay under **Needs deploy**. The portal closing an element a template leaves open is not a difference.
 
+A changed line that is not the only one of its kind in its file (the same markup in both branches of an `if`, equal table
+cells) is laid over only where the page shows which of these lines wrote the text. Elsewhere the served text stays, and
+**Differs from deployed, not applied** says so. That is usually the case for both branches of an `if` / `else` with the
+same markup around different values, and always in HTML that a script loads after the page. An `id` or a class of its own
+on one of the lines makes it distinct.
+
+The browser takes at most 72 MB in one local answer. A larger web file, build file or Solution resource is not laid over:
+the portal answers its address, and the terminal and **Page requests** say so. A download from the portal goes to the
+browser unread and may have any size, except as the answer to a plain form post: there a file over 72 MB fails with a
+message, and the post is not sent again. Switch to **Online** before you repeat it.
+
 Panel keys: **Alt+Shift+P** panel, **Alt+Shift+L** hide/show, **Alt+Shift+O** Online/Local, **Alt+Shift+X** X-ray;
 **Esc** closes a comparison, then clears the filter, then collapses the panel. When the environment is the site's own
 local Mirage (a loopback origin on the port in `sites.<id>.mirage.port`, or on Mirage's default port 8787 when the site
@@ -368,7 +411,8 @@ favorite, listed first under **Favorites** in this browser. The persona this bro
 **signed in**, and **Activity** logs each sign-in and sign-out when it starts and when it finished or failed. **/**
 focuses the persona search and **Esc** clears it. The filter button beside the persona search opens web role, tag,
 account and group chips, each facet with the same **any** chip (personas with any value of it); the next button opens
-the full picker in Mirage admin.
+the full picker in Mirage admin. Under a startup profile with `personaGroups`, **Show all groups** also lists the
+personas the profile hides, in this browser tab until you switch back.
 
 **Switch local data in Tweaks.** In a local Mirage Power Pages preview, open **Tweaks → Data presets**. Search by
 task, description, ID or pack. Compare the source and ID when names match. An unavailable entry explains what to
@@ -777,7 +821,8 @@ return `foreign_origin`; a redirect off the origin returns `origin_changed`; a b
 ### agent reload
 
 Returns page and status. Only an observed GET document with no pending navigation can reload; unknown, restored-history
-and POST documents return `unsafe_reload` (409). Reload issues an explicit GET so a form post is never repeated.
+and POST documents return `unsafe_reload` (409). A download, an empty answer (204) or a stopped navigation leaves the
+open document as it was observed. Reload issues an explicit GET so a form post is never repeated.
 
 ### agent stop
 

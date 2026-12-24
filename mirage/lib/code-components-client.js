@@ -922,12 +922,19 @@
       const field = parts.length === 2 ? fieldOf(parts[1], parts[0]) : own(binding.fields, name);
       return field ?? dataset.columns.find((item) => item.name === name);
     };
+    // A list's or subgrid's grid takes a joined column of the view by its "alias.column" name as it takes it: the service
+    // answers 500 for it (recorded 2026-12-24, two runs, for a list).
+    const joinedColumnName = (name) =>
+      transport === 'grid' && String(name).includes('.') && dataset.columns.some((item) => item.name === name);
     const scope = {
-      filterable: (name, alias) =>
-        datasetIdentifier.test(String(name ?? '')) &&
-        (alias == null
-          ? dataset.columns.some((item) => item.name === name) || Boolean(own(binding.fields, name))
-          : Boolean(fieldOf(name, alias))),
+      filterable: (name, alias) => {
+        if (alias != null) return datasetIdentifier.test(String(name ?? '')) && Boolean(fieldOf(name, alias));
+        if (joinedColumnName(name)) return true;
+        return (
+          datasetIdentifier.test(String(name ?? '')) &&
+          (dataset.columns.some((item) => item.name === name) || Boolean(own(binding.fields, name)))
+        );
+      },
     };
     const unbound = () => {
       throw new TypeError("Cannot read properties of undefined (reading '0')");
@@ -1304,7 +1311,10 @@
           paged: true,
         };
       }
-      const { result } = await api(binding.entity, query(page), 'GET');
+      // The header marks Mirage's own request: a view's FetchXML may be longer than a hosted site takes in an address.
+      const { result } = await api(binding.entity, query(page), 'GET', undefined, {
+        'x-paqvilo-local-binding': 'dataset',
+      });
       return {
         rows: (result.value ?? []).map((row) => {
           const id = row[binding.idColumn];
@@ -2606,6 +2616,16 @@
         return webApiFailure(operation, entityType, error, surface);
       }
     };
+    // A component that pages by maxPageSize gets every row on a hosted site, so say it: in hostCalls, and once in the console.
+    let pageSizeNoted = false;
+    const notePageSize = record('webAPI.retrieveMultipleRecords maxPageSize', () => {
+      if (pageSizeNoted) return;
+      pageSizeNoted = true;
+      console.warn(
+        'Paqvilo: PCF webAPI.retrieveMultipleRecords: maxPageSize has no effect on a Power Pages site. ' +
+          'Every row of the query comes back and there is no next page to follow.',
+      );
+    });
     const unsupportedWebApi = (operation) => () =>
       webApi(operation, null, () =>
         Promise.reject(new Error('PCF webAPI.' + operation + ' is not available on the local Power Pages host')),
@@ -3035,14 +3055,16 @@
           ],
           // The host ignores maxPageSize (no Prefer header, every row of the query) and a FetchXML top, and resolves
           // { entities, nextLink: undefined } (captured, paqvilo-developer pcf-parity summary-F section 1, runs fa and
-          // fb, field and dataset hosts alike).
+          // fb, field and dataset hosts alike; three runs on 2026-12-24 show the page size without effect again).
           retrieveMultipleRecords: [
             4,
-            (entityType, query) =>
-              webApi('retrieveMultipleRecords', entityType, async () => {
+            (entityType, query, maxPageSize) => {
+              if (maxPageSize !== undefined) notePageSize();
+              return webApi('retrieveMultipleRecords', entityType, async () => {
                 const { result } = await api(entityType, options(query ?? ''), 'GET');
                 return { entities: result.value ?? [], nextLink: undefined };
-              }),
+              });
+            },
           ],
           execute: [1, unsupportedWebApi('execute')],
           executeMultiple: [1, unsupportedWebApi('executeMultiple')],

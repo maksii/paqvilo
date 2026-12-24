@@ -21,7 +21,7 @@ import { DataError } from '../lib/data-error.mjs';
 import { recordToSdkEntity } from '../lib/plugin-clr.mjs';
 import { QUEUE_MESSAGE_MAPPING, QUEUE_MESSAGE_TABLE } from '../lib/message-bus.mjs';
 import { parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
-import { isExactNumeric, parseExactJson } from '../lib/exact-numeric.mjs';
+import { isExactNumeric, parseExactJson, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { install as installCustomApi } from '../lib/dataverse-customapi.mjs';
 import { install as installRegistration, resyncMessageFilters } from '../lib/dataverse-plugin-registration.mjs';
 
@@ -230,6 +230,33 @@ async function createWidget(t, attributes) {
   assert.equal(res.status, 200, res.body);
   return guidOf(res.body, 'id');
 }
+
+// @test-kind compatibility: WCF data contract serialization omits i:type when the runtime type is the declared parameter type (OrganizationRequest)
+test('a base OrganizationRequest without i:type runs the message its RequestName names', async () => {
+  const t = await setup();
+  const whoAmI = '<a:Parameters/><a:RequestName>WhoAmI</a:RequestName>';
+  for (const request of [
+    `<request>${whoAmI}</request>`,
+    `<request i:type="a:OrganizationRequest">${whoAmI}</request>`,
+  ]) {
+    const res = await t.send(envelope(`<Execute xmlns="${NS.svc}">${request}</Execute>`));
+    assert.equal(res.status, 200, res.body);
+    assert.match(res.body, /<a:ResponseName>WhoAmI<\/a:ResponseName>/);
+    assert.equal(guidOf(res.body, 'UserId'), t.admin.systemuserid);
+  }
+  // A collection item without i:type is read the same way.
+  const batch = await t.send(
+    execOne('ExecuteTransactionRequest', 'ExecuteTransaction', [
+      pair(
+        'Requests',
+        `<b:value i:type="a:OrganizationRequestCollection"><a:OrganizationRequest>${whoAmI}</a:OrganizationRequest></b:value>`,
+      ),
+      pair('ReturnResponses', bool(true)),
+    ]),
+  );
+  assert.equal(batch.status, 200, batch.body);
+  assert.match(batch.body, /<a:ResponseName>WhoAmI<\/a:ResponseName>/);
+});
 
 test("WhoAmI answers the caller's ids in the g contract namespace", async () => {
   const t = await setup();
@@ -873,9 +900,9 @@ test('ExecuteTransaction rolls every write back and names the faulted index', as
   // The detail is an OrganizationServiceFault typed as ExecuteTransactionFault (i:type); FaultedRequestIndex is its member in xrm/7.1.
   assert.match(
     res.body,
-    /<OrganizationServiceFault xmlns="http:\/\/schemas.microsoft.com\/xrm\/2011\/Contracts"[^>]* i:type="o:ExecuteTransactionFault">/,
+    /<OrganizationServiceFault xmlns="http:\/\/schemas.microsoft.com\/xrm\/2011\/Contracts"[^>]* i:type="a:ExecuteTransactionFault">/,
   );
-  assert.match(res.body, /<o:FaultedRequestIndex>1<\/o:FaultedRequestIndex>/);
+  assert.match(res.body, /<a:FaultedRequestIndex>1<\/a:FaultedRequestIndex>/);
   assert.deepEqual(
     t.store.state.tables.widget.map((row) => row.name),
     ['existing'],
@@ -899,7 +926,7 @@ test('ExecuteTransaction answers an OrganizationResponseCollection of its item r
   );
   assert.equal(res.status, 200, res.body);
   assert.match(res.body, /<b:value i:type="o:OrganizationResponseCollection">/);
-  assert.equal([...res.body.matchAll(/<a:OrganizationResponse i:type="a:CreateResponse">/g)].length, 2);
+  assert.equal([...res.body.matchAll(/<o:OrganizationResponse i:type="a:CreateResponse">/g)].length, 2);
   assert.equal(t.store.state.tables.widget.length, 2);
 });
 
@@ -1029,7 +1056,7 @@ test('a malformed envelope and an invalid date are faults, not exceptions', asyn
 
 test('an operation the service does not simulate is a fault, and a GET is not allowed', async () => {
   const t = await setup();
-  const res = await t.send(execOne('GrantAccessRequest', 'GrantAccess', []));
+  const res = await t.send(execOne('CloneContractRequest', 'CloneContract', []));
   assert.equal(res.status, 500);
   assert.equal(errorCode(res.body), -2147220970);
   const get = await handleSoap(
@@ -1140,10 +1167,51 @@ test('a generic OrganizationRequest runs the registered operation its RequestNam
   const id = await createWidget(t, [pair('name', str('w1'))]);
   const res = await t.send(execute('OrganizationRequest', 'Echo', [pair('Target', refValue('widget', id))]));
   assert.equal(res.status, 200, res.body);
-  assert.match(res.body, /i:type="r:OrganizationResponse"/);
-  assert.match(res.body, /<a:ResponseName>Echo<\/a:ResponseName>/);
+  assert.match(res.body, /<svc:ExecuteResult><a:ResponseName>Echo<\/a:ResponseName>/);
   assert.equal(refIdOf(res.body, 'Target'), id, 'the entity reference round-trips through the operation');
   assert.match(res.body, /<b:key>Count<\/b:key><b:value i:type="c:int">2<\/b:value>/);
+});
+
+test('a registered operation gets each typed SOAP parameter as the value its declaration names', async () => {
+  const t = await setup();
+  const seen = [];
+  const parameters = {
+    Price: 'Edm.Decimal',
+    Cost: 'Edm.Decimal',
+    Size: 'Edm.Int32',
+    None: 'Edm.Decimal',
+    Any: 'Edm.String',
+  };
+  t.api.registry.register({
+    name: 'TypedEcho',
+    kind: 'action',
+    binding: 'unbound',
+    csdl: `<Action Name="TypedEcho">${Object.entries(parameters)
+      .map(([name, type]) => `<Parameter Name="${name}" Type="${type}"/>`)
+      .join('')}</Action>`,
+    handle: (c) => {
+      seen.push({ body: c.body, scales: c.decimalScales });
+      return { status: 204 };
+    },
+  });
+  const answer = await t.send(
+    execute('OrganizationRequest', 'TypedEcho', [
+      pair('Price', valueEl('c:decimal', '1.50')),
+      pair('Cost', valueEl('a:Money', '<a:Value>9007199254740993.25</a:Value>')),
+      pair('Size', valueEl('a:OptionSetValue', '<a:Value>3</a:Value>')),
+      pair('None', '<b:value i:nil="true"/>'),
+      pair('Any', str('3')),
+    ]),
+  );
+  assert.equal(answer.status, 200, answer.body);
+  const [{ body, scales }] = seen;
+  assert.deepEqual([Number(body.Price), body.Size, body.None, body.Any], [1.5, 3, null, '3']);
+  assert.equal(
+    stringifyExactJson(body.Cost),
+    '9007199254740993.25',
+    'a number past the exact range of a double keeps its digits',
+  );
+  assert.equal(scales.get(1.5), '1.50', 'the scale the decimal was written with');
 });
 
 test('BypassCustomPluginExecution needs the bypass privilege and reaches the record writes', async () => {
@@ -1737,7 +1805,7 @@ for (const prefix of ['l', 'o']) {
       const items =
         name === 'ExecuteMultiple'
           ? /<l:ExecuteMultipleResponseItem>/g
-          : /<a:OrganizationResponse i:type="a:CreateResponse">/g;
+          : /<o:OrganizationResponse i:type="a:CreateResponse">/g;
       assert.equal(res.body.match(items).length, 2);
     });
   }
@@ -1773,9 +1841,9 @@ test('a complex response answers its declared members, typed and in DataContract
       },
     }),
   });
-  const res = await t.send(execute('OrganizationRequest', 'RetrieveAuditPartitionList'));
+  const res = await t.send(execute('RetrieveAuditPartitionListRequest', 'RetrieveAuditPartitionList'));
   assert.equal(res.status, 200, res.body);
-  // The response is the SDK's typed class (crm/2011 Contracts), so the client can cast it.
+  // A typed request is answered with the SDK's typed class (crm/2011 Contracts), so the client can cast it.
   assert.match(
     res.body,
     /<svc:ExecuteResult xmlns:r="http:\/\/schemas\.microsoft\.com\/crm\/2011\/Contracts" i:type="r:RetrieveAuditPartitionListResponse">/,

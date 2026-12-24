@@ -85,9 +85,9 @@ test('a failed statement and a batch that does not parse are roots carrying the 
   await client.query('SELECT fx_name FROM fx_unknown');
   await client.query('SELEC fx_name FROM fx_widget');
   const [unknown, broken] = tdsRoots(from).map((root) => root.span);
-  assert.deepEqual([unknown.status, unknown.error.code], ['error', '208']);
-  assert.match(unknown.error.message, /fx_unknown/);
-  assert.deepEqual([broken.name, broken.status, broken.error.code], ['SQL batch', 'error', '102']);
+  assert.deepEqual([unknown.status, unknown.error.code], ['error', '40000']);
+  assert.match(unknown.error.message, /^Invalid table name fx_unknown\./);
+  assert.deepEqual([broken.name, broken.status, broken.error.code], ['SQL batch', 'error', '40000']);
   assert.equal(broken.attributes.sql, undefined, 'an unparsed batch has no redacted text');
   assert.equal(broken.input.sql, 'SELEC fx_name FROM fx_widget');
 });

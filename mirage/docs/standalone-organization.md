@@ -60,6 +60,9 @@ A catalogue site whose `mirage.runtime.kind` is `model-driven` or `dataverse-api
 `solutionRoots` and `dataPacks`; without `--config`, `--site` and `--project` it starts an empty organization that
 belongs to the folder ([which runtimes status and stop select](toolkit-integration.md#which-runtimes-status-and-stop-select)).
 
+`mirage bootstrap-report` and `mirage preflight` accept the same project file or catalogue site
+([bootstrap report](bootstrap-and-sources.md#bootstrap-report)).
+
 A version 1 project file with an unknown key still loads; `inspect` and the runtime's diagnostics report
 `PROJECT_CONFIG_KEY_UNKNOWN` (`Unknown project configuration key '<key>' is ignored.`).
 
@@ -74,7 +77,6 @@ companionServices:
   - name: worker
     command: [node, index.mjs]
     cwd: services/worker
-    port: 0
     readinessPath: /ready
     admin: false
     environmentVariables:
@@ -84,7 +86,10 @@ companionServices:
 `mirage start --project ./mirage.project.yml --json` waits for every service's readiness probe. Check
 `runtime.startupPreset.companionServices` for `ready`. The worker receives the local workspace origin in
 `MIRAGE_PORTAL_ORIGIN`, the administration origin in `MIRAGE_ORIGIN`, and the Dataverse and authority URLs when the
-HTTP API is enabled. Enable the API to use local Entra application credentials. `inspect` does not start commands.
+HTTP API is enabled. Enable the API to use local Entra application credentials or a
+[managed identity](data-packs.md#companion-services) (`managedIdentity: true`). `inspect` does not start commands.
+With `logFile: true` the worker's output goes to `.paqvilo/mirage/companions/worker.log`.
+With `outbound: loopback-only` its [calls to other hosts are refused](data-packs.md#outbound-guard).
 
 The runtime owns these children. A failed launch closes started services. An unexpected exit stops the service
 group and marks the runtime unavailable for reuse. Stop the runtime before changing its service definitions.
@@ -112,7 +117,7 @@ still signs in.
 The standalone runtime loads `deploymentProfiles` like the Power Pages host: the default profile (or the pin saved in
 state) supplies environment variable values and connection reference bindings to the Solution data, the preflight source
 graph and `GET /_sim/api/environment` (`profileSelection`). Switching profiles at run time
-(`PUT /_sim/api/environment/profiles`) is a Power Pages host feature and answers 501 here. Source reloads re-register
+(`PUT /_sim/api/environment/profiles`) is a Power Pages host feature and answers 501 `NotImplemented` here. Source reloads re-register
 Solution components and reject a scan with new errors, as described in
 [sources and bootstrap](bootstrap-and-sources.md); `reload()` rejects with `SOURCE_RELOAD_REJECTED` (409) and its
 `details.diagnostics` list the new errors.

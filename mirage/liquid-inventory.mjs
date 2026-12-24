@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
-import { assertToolPaths, parseToolArgs, toolOptionsHelp, inventoryInputs } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs, inventoryInputs } from './tool-options.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 /**
  * Liquid inventory for an exported Power Pages site (PAC standard YAML or enhanced data model).
  *
@@ -28,6 +29,9 @@ import path from 'node:path';
 import { importPortal } from './lib/importer.mjs';
 import { createPortalRenderer } from './lib/liquid.mjs';
 import { Block, Variable } from './lib/liquid-engine.mjs';
+import { liquidCodeEnd } from './lib/text-scanning.mjs';
+import { findingSummary, sortFindings, summaryLines } from '../lense/findings.mjs';
+import { printableText } from '../lense/printable.mjs';
 
 const WORD = String.raw`\p{L}\p{Mn}\p{Nd}\p{Pc}`;
 const TAG_NAME = new RegExp(String.raw`^\s*([${WORD}]+)\s*([\s\S]*)$`, 'u');
@@ -313,7 +317,7 @@ function sourcesForValues(values, record, kind, isActive, portal) {
   return sources;
 }
 
-/** Position-aware token scan mirroring the DotLiquid tokenizer's quote handling. */
+/** Position-aware token scan that ends each tag and output where the DotLiquid tokenizer of a hosted site does. */
 export function scanTokens(source, rawTags) {
   const text = String(source ?? '');
   const tokens = [];
@@ -337,25 +341,11 @@ export function scanTokens(source, rawTags) {
 
 function readLiquidToken(text, match) {
   const isTag = match[0] === '{%';
-  let i = match.index + 2;
-  let closed = false;
-  while (i < text.length) {
-    const ch = text[i++];
-    if (ch === "'" || ch === '"') {
-      const end = text.indexOf(ch, i);
-      if (end < 0) {
-        i = text.length;
-        break;
-      }
-      i = end + 1;
-    } else if ((isTag ? ch === '%' : ch === '}') && text[i] === '}') {
-      i++;
-      closed = true;
-      break;
-    }
-  }
+  const end = liquidCodeEnd(text, match.index + 2, isTag);
+  const i = end < 0 ? text.length : end;
+  const closed = end >= 0 && text.startsWith(isTag ? '%}' : '}}', end - 2);
   const markup = text
-    .slice(match.index + 2, closed ? i - 2 : i)
+    .slice(match.index + 2, end < 0 ? i : i - 2)
     .replace(/^-/, '')
     .replace(/-$/, '');
   return { token: { type: isTag ? 'tag' : 'output', offset: match.index, markup, closed }, position: i };
@@ -657,7 +647,7 @@ export async function inventoryPortal(portal, { includeInactive = false, include
     objects: objectList,
     properties: propertyList,
     includes: includeList,
-    syntaxErrors,
+    syntaxErrors: sortFindings(syntaxErrors),
     undefinedObjects: objectList.filter((entry) => entry.status === 'undefined').map((entry) => entry.name),
     unknownTags: tagList.filter((entry) => entry.status === 'unknown').map((entry) => entry.name),
     unknownFilters: filterList.filter((entry) => entry.status === 'unknown').map((entry) => entry.name),
@@ -788,6 +778,85 @@ function filterInventoryStatus(entry, engine) {
   return { status };
 }
 
+/** What each kind of finding of the inventory means, worst first. */
+const FINDING_KINDS = {
+  syntaxError: ['error', 'LIQUID_SYNTAX_ERROR'],
+  unknownTag: ['error', 'LIQUID_TAG_UNKNOWN'],
+  unsupported: ['error', 'LIQUID_UNSUPPORTED'],
+  missingInclude: ['warning', 'LIQUID_INCLUDE_MISSING'],
+  unknownFilter: ['warning', 'LIQUID_FILTER_UNKNOWN'],
+  undefinedObject: ['hint', 'LIQUID_OBJECT_UNDEFINED'],
+};
+const PRINTED_SYNTAX_ERRORS = 20;
+/** What to do about a filter that templates use although Power Pages does not have it. */
+const UNKNOWN_FILTER_ADVICE = new Map([
+  ['json', '. Power Pages has no json filter: write quotation marks and escapes in the template'],
+  ['percent', ". Power Pages has no percent filter: write format: 'P0'"],
+]);
+const unknownFilterAdvice = (name) => UNKNOWN_FILTER_ADVICE.get(name) ?? '';
+
+/** The findings of an inventory; those about a name carry the first place that uses it. */
+function inventoryFindings(report) {
+  const finding = (kind, message, { source, line } = {}) => {
+    const [severity, code] = FINDING_KINDS[kind];
+    return { severity, code, message, source, line };
+  };
+  const named = (kind, names, entries, text, advice = () => '') =>
+    names.map((name) => {
+      const entry = entries.find((item) => item.name === name);
+      return finding(kind, `${text}: ${name} x${entry.count}${advice(name)}`, entry.examples[0]);
+    });
+  return sortFindings([
+    ...report.syntaxErrors.map((error) => finding('syntaxError', error.message, error)),
+    ...named('unknownTag', report.unknownTags, report.tags, 'Unknown tag'),
+    ...report.unsupported.map((entry) =>
+      finding('unsupported', `Unsupported ${entry.kind}: ${entry.name} x${entry.count}`, entry.examples[0]),
+    ),
+    ...named('missingInclude', report.missingIncludes, report.includes, 'Missing include'),
+    ...named('unknownFilter', report.unknownFilters, report.filters, 'Unknown filter', unknownFilterAdvice),
+    ...named('undefinedObject', report.undefinedObjects, report.objects, 'Undefined root'),
+  ]);
+}
+
+/** What --summary keeps of an inventory: the totals, and the findings as counts and errors. */
+const summarizedInventory = (report) => ({
+  portal: report.portal,
+  format: report.format,
+  sources: report.sources,
+  totals: report.totals,
+  findingSummary: findingSummary(inventoryFindings(report)),
+});
+
+const usesText = (entry) => {
+  const places = entry.examples.map((example) => `${example.source}:${example.line}`).join(', ');
+  return `${entry.name} x${entry.count} (${places})`;
+};
+
+/** The findings in the order of their severity: errors, warnings, then names that are nil on both platforms. */
+function findingLines(report) {
+  const { syntaxErrors, unknownTags, unsupported, missingIncludes, unknownFilters, undefinedObjects } = report;
+  const lines = [`Syntax errors: ${syntaxErrors.length}`];
+  for (const error of syntaxErrors.slice(0, PRINTED_SYNTAX_ERRORS)) {
+    const message = error.message.replace(/\s+/g, ' ');
+    const shown = message.length > 200 ? `${message.slice(0, 200)}...` : message;
+    lines.push(`  ${error.source}: ${shown}`);
+  }
+  if (syntaxErrors.length > PRINTED_SYNTAX_ERRORS)
+    lines.push(`  ${syntaxErrors.length - PRINTED_SYNTAX_ERRORS} more: see --json`);
+  if (unknownTags.length) lines.push(`Unknown tags (parse errors on both platforms): ${unknownTags.join(', ')}`);
+  lines.push(`Unsupported: ${unsupported.length ? '' : 'none'}`);
+  for (const entry of unsupported) lines.push(`  ${entry.kind} ${usesText(entry)}`);
+  if (missingIncludes.length) lines.push(`Missing includes: ${missingIncludes.join(', ')}`);
+  for (const name of unknownFilters) {
+    const entry = report.filters.find((filter) => filter.name === name);
+    lines.push(
+      `Unknown filter (input returned unchanged on both platforms): ${usesText(entry)}${unknownFilterAdvice(name)}`,
+    );
+  }
+  if (undefinedObjects.length) lines.push(`Undefined roots (nil on both platforms): ${undefinedObjects.join(', ')}`);
+  return lines;
+}
+
 function summarize(report) {
   const lines = [];
   const count = (list, status) => list.filter((entry) => entry.status === status).length;
@@ -804,39 +873,23 @@ function summarize(report) {
     `Objects: ${report.objects.length} distinct roots, ${report.totals.objects} references (global ${count(report.objects, 'global')}, contextual ${count(report.objects, 'contextual')}, local ${count(report.objects, 'local')}, undefined ${count(report.objects, 'undefined')}, unsupported ${count(report.objects, 'unsupported')})`,
     `Properties: ${report.properties.length} distinct first-level members (${count(report.properties, 'unsupported')} unsupported)`,
     `Includes: ${report.includes.length} distinct targets (${report.missingIncludes.length} missing)`,
-    `Syntax errors: ${report.syntaxErrors.length}`,
   );
-  for (const error of report.syntaxErrors.slice(0, 20)) {
-    const message = error.message.replace(/\s+/g, ' ');
-    const shown = message.length > 200 ? `${message.slice(0, 200)}...` : message;
-    lines.push(`  ${error.source}: ${shown}`);
-  }
-  if (report.missingIncludes.length) lines.push(`Missing includes: ${report.missingIncludes.join(', ')}`);
-  if (report.unknownTags.length)
-    lines.push(`Unknown tags (parse errors on both platforms): ${report.unknownTags.join(', ')}`);
-  for (const name of report.unknownFilters) {
-    const entry = report.filters.find((filter) => filter.name === name);
-    const exampleList = entry.examples.map((example) => `${example.source}:${example.line}`).join(', ');
-    lines.push(`Unknown filter (input returned unchanged on both platforms): ${name} x${entry.count} (${exampleList})`);
-  }
-  if (report.undefinedObjects.length)
-    lines.push(`Undefined roots (nil on both platforms): ${report.undefinedObjects.join(', ')}`);
-  lines.push(`Unsupported: ${report.unsupported.length ? '' : 'none'}`);
-  for (const entry of report.unsupported) {
-    const exampleList = entry.examples.map((example) => `${example.source}:${example.line}`).join(', ');
-    lines.push(`  ${entry.kind} ${entry.name} x${entry.count} (${exampleList})`);
-  }
-  return lines.join('\n');
+  return [...lines, ...findingLines(report)].join('\n');
 }
+
+const summaryText = (summary) =>
+  [
+    `Liquid inventory: ${summary.portal} (${summary.format}), ${summary.sources.total} Liquid sources`,
+    ...summaryLines(summary.findingSummary),
+  ].join('\n');
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseToolArgs('liquid-inventory', argv);
-  const usage = `Usage: paqvilo mirage liquid-inventory ${toolOptionsHelp('liquid-inventory')}`;
   if (options.help) {
-    console.log(usage);
+    console.log(mirageToolHelp('liquid-inventory').trimEnd());
     return 0;
   }
-  if (!(options.portal || options.config || options.site)) throw new Error(usage);
+  if (!(options.portal || options.config || options.site)) throw new Error(mirageToolUsage('liquid-inventory'));
   assertToolPaths('liquid-inventory', options);
   const inputs = await inventoryInputs(options);
   if (options.out) {
@@ -852,15 +905,22 @@ async function main(argv = process.argv.slice(2)) {
     includeInactive: options['include-inactive'],
     includeSources: options.sources,
   });
+  const exitCode = options.strict && report.unsupported.length ? 1 : 0;
+  const json = JSON.stringify(reportResult(report, exitCode === 0), null, 2);
   if (options.out) {
     await fs.mkdir(path.dirname(path.resolve(options.out)), { recursive: true });
-    await fs.writeFile(options.out, JSON.stringify(report, null, 2));
+    await fs.writeFile(options.out, json);
   }
-  console.log(options.json ? JSON.stringify(report, null, 2) : summarize(report));
-  return options.strict && report.unsupported.length ? 1 : 0;
+  if (options.summary) {
+    const short = summarizedInventory(report);
+    console.log(
+      options.json ? JSON.stringify(reportResult(short, exitCode === 0), null, 2) : printableText(summaryText(short)),
+    );
+  } else console.log(options.json ? json : printableText(summarize(report)));
+  return exitCode;
 }
 
-if (isEntryPoint(import.meta.url))
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().then(
     (code) => {
       process.exitCode = code;

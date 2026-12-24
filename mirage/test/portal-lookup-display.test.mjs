@@ -43,6 +43,8 @@ async function startPortal(t, { table, entitySet, columns, mappings, tables, enh
   };
 }
 const select = (...names) => names.map((name) => `<attribute name="${name}"/>`).join('');
+// The portal Web API answers a name column only under an alias; without one it leaves the name out.
+const named = (...names) => names.map((name) => `<attribute name="${name}" alias="${name}_shown"/>`).join('');
 const equals = (column, value) => `<filter><condition attribute="${column}" operator="eq" value="${value}"/></filter>`;
 const lookup = (target, extra) => ({ dataverseType: 'lookup', targets: [target], ...extra });
 
@@ -58,10 +60,10 @@ test('a typed stored lookup shows its name when the table mapping declares no co
       systemuser: [{ systemuserid: owner, fullname: 'Current owner' }],
     },
   });
-  const rows = await query(select('accountid', 'owneridname'));
+  const rows = await query(select('accountid', 'owneridname') + named('owneridname'));
   assert.deepEqual(
-    rows.map((row) => row.owneridname),
-    ['Current owner'],
+    rows.map((row) => [row.owneridname, row.owneridname_shown]),
+    [[undefined, 'Current owner']],
   );
 });
 
@@ -128,10 +130,15 @@ test('secured lookups and secured target names stay hidden behind lookup display
       card: [{ cardid: id(52), securedid: open, vaultid: vault, openid: open }],
     },
   });
-  const [row] = await query(select('cardid', ...columns));
+  const [row] = await query(select('cardid', ...columns) + named(...columns));
   assert.deepEqual(
-    columns.map((name) => row[name] ?? null),
+    columns.map((name) => row[`${name}_shown`] ?? null),
     [null, null, 'Open name'],
+  );
+  // Without an alias no name is in the answer, hidden or not.
+  assert.deepEqual(
+    columns.filter((name) => Object.hasOwn(row, name)),
+    [],
   );
   const matches = async (column, value) => (await query(select('cardid') + equals(column, value))).length;
   assert.equal(await matches('securedidname', 'Open name'), 0);

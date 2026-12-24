@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { templateDataRecord } from './error-template-data.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const SHA = /^[a-f0-9]{64}$/;
 const KEYS = new Set([
@@ -80,7 +81,8 @@ function readDefinitions(value, name, label) {
  */
 export function validateDataverseMetadataDocument(value, label = 'dataverseMetadataDocument') {
   templateDataRecord(value, label);
-  for (const key of Reflect.ownKeys(value)) if (!KEYS.has(key)) throw new Error(`${label} has an unknown key`);
+  for (const key of Reflect.ownKeys(value))
+    if (!KEYS.has(key)) throw new Error(`${label} has an unknown key${expectedKeys(KEYS)}`);
   if (value.version !== 1 || typeof value.evidence !== 'string' || !value.evidence.trim())
     throw new Error(`${label} requires version 1 and evidence`);
   if (typeof value.metadataVersion !== 'string' || !/^\d{1,20}$/.test(value.metadataVersion))

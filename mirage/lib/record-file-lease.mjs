@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isAlive as processAlive } from '../../lense/process-identity.mjs';
 
 const hashOf = (identity) =>
   createHash('sha256')
@@ -45,15 +46,6 @@ const integrity = (message) => Object.assign(new Error(message), { code: 'StateI
 const OWNER = '.record-owner.json';
 /** A temporary file name in a record directory, attributed to this process. */
 export const temporaryRecordName = (kind) => process.pid + '-' + randomUUID() + '.' + kind;
-const processAlive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // A reused live PID is conservatively retained.
-    return error.code !== 'ESRCH';
-  }
-};
 
 // Open first, then compare the path with the opened handle. Reads remain bound
 // to that handle even if the name changes after validation.
@@ -93,7 +85,7 @@ function readLease(file) {
 
 /** Remove temporaries that no live process can still use: those of an exited
  * process, and unattributed (earlier) ones while no other live process holds a
- * lease here. A lease that cannot be read counts as live. */
+ * lease here. A lease that cannot be read counts as live, and so does a reused PID. */
 function removeStaleTemporaries(directory, { isAlive = processAlive } = {}) {
   const names = fs.readdirSync(directory);
   const otherLive = hasOtherLiveLease(names, directory, isAlive);
@@ -135,7 +127,7 @@ function removeTemporary(directory, name, pid, otherLive, isAlive) {
 }
 
 // Link failures meaning the filesystem has no hard links (FAT32, exFAT, some shares).
-const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EINVAL', 'EXDEV', 'EMLINK']);
+export const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EINVAL', 'EXDEV', 'EMLINK']);
 /** Publish an owner marker unless one exists. A complete temporary is linked to
  * the final name; without hard links the final name is created exclusively and
  * written by one call, and readers wait for that write to land. */
@@ -262,6 +254,8 @@ const sharingErrors = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const SHARING_RETRY_ATTEMPTS = 100;
 // A request's write path waits at most about 0.4 s for a sharing hold.
 const PROTECT_RETRY_ATTEMPTS = 10;
+// The write of a whole file waits at most about two seconds: every other write waits behind it.
+const WRITE_RETRY_ATTEMPTS = 25;
 /** Rename through sharing holds: retry sharing errors with capped exponential backoff, up to `attempts`
  * attempts (SHARING_RETRY_ATTEMPTS by default), then rethrow the last error. `beforeRetry(attempt)` runs before
  * each retry and returns false to stop without renaming. Backoff is at most 100 ms per attempt. */
@@ -281,13 +275,42 @@ function renameThroughSharingHolds(io, from, to, beforeRetry = () => true, attem
 /** renameThroughSharingHolds for fs/promises-shaped io: the same codes, ceiling and backoff, without blocking
  * the event loop. A replaced file closed a moment ago can still be open in a scanner or indexer. */
 export async function renameThroughSharingHoldsAsync(io, from, to, attempts = SHARING_RETRY_ATTEMPTS) {
+  return throughSharingHolds(() => io.rename(from, to), attempts);
+}
+async function throughSharingHolds(action, attempts, codes = sharingErrors) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await io.rename(from, to);
+      return await action();
     } catch (error) {
-      if (!sharingErrors.has(error?.code) || attempt === attempts - 1) throw error;
+      if (!codes.has(error?.code) || attempt === attempts - 1) throw error;
       await delay(Math.min(2 ** Math.min(attempt + 1, 7), 100));
     }
+  }
+}
+// How a system answers for a file that a Windows program holds. Linux answers EACCES for a file in a Windows folder (WSL
+// below /mnt, a Docker Desktop bind mount). EBUSY is a mount point there and EPERM a protected file: neither ends.
+const holdErrors = new Map([
+  ['win32', sharingErrors],
+  ['linux', new Set(['EACCES'])],
+]);
+/** Runs `action`, which replaces `file` or opens it. It runs again while a Windows program holds the file (a
+ * virus scanner, a backup, a sync client), for at most about two seconds. A longer hold fails: on Windows with a message
+ * that names the file, on Linux with the system's own error, because a missing permission is answered the same there.
+ * Any other refusal is final. */
+export async function waitOutSharingHold(file, action, platform = process.platform) {
+  const codes = holdErrors.get(platform);
+  if (!codes) return action();
+  try {
+    return await throughSharingHolds(action, WRITE_RETRY_ATTEMPTS, codes);
+  } catch (error) {
+    if (platform !== 'win32' || !codes.has(error?.code)) throw error;
+    throw Object.assign(
+      new Error(
+        `${file} cannot be written (${error.code}): another program, such as a virus scanner, a backup or an editor, keeps it open, or it is read-only. Close that program or make the file writable, then try again.`,
+        { cause: error },
+      ),
+      { code: error.code },
+    );
   }
 }
 function replaceRecordOwner(directory, temporary, owner, location, io) {
@@ -311,6 +334,19 @@ function migrateRecordOwner(directory, owner, location, io) {
   } finally {
     io.rmSync(temporary, { force: true });
   }
+}
+
+/**
+ * Copies the record files in `from` to the new directory `to` of the state `stateFile`. The owner key goes along, because
+ * the state file names it. Leases and temporaries belong to running processes and stay behind. `copyFile(from, to)` copies
+ * one file.
+ */
+export async function copyRecordDirectory(from, to, stateFile, copyFile) {
+  await fs.promises.mkdir(to, { mode: 0o700 });
+  for (const name of await fs.promises.readdir(from))
+    if (recordFileName.test(name)) await copyFile(path.join(from, name), path.join(to, name));
+  const owner = readOwner(from);
+  if (owner) publishRecordOwner(to, { format: 2, key: owner.key, state: stateRecordOwner(stateFile) });
 }
 
 /** A live session protects every file it has ever admitted. Publish protection

@@ -1,6 +1,6 @@
 import { cloneStateData } from './state-clone.mjs';
-import { validateDerivedColumns, derivedColumnsOf } from './derived-columns.mjs';
-// Calculated columns (SourceType 1) in the Dataverse API: computed on read, refused on write.
+import { validateDerivedColumns, derivedColumnsOf, dropDerivedColumns } from './derived-columns.mjs';
+// Calculated columns (SourceType 1) in the Dataverse API: computed on read; a written value is ignored.
 //
 // A column is calculated when its metadata says SourceType 1 (exported column facts sit under columnMetadata). On every read
 // the store's computed-column seam (store.setComputedColumns) answers the value computed from the row, so $filter, $orderby,
@@ -33,6 +33,7 @@ import { FxError, decimalArithmetic } from './power-fx.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
+import { currentRequest } from './request-context.mjs';
 import { compileCalculatedXaml, isCalculatedXaml, isUnsupported, runCalculatedXaml } from './calculated-xaml.mjs';
 
 const CALCULATED = 1;
@@ -356,7 +357,8 @@ function storedRow(store, logical, id) {
 }
 
 // The parent row behind a lookup column of the row: the lookup's own logical_name first, else the N:1 relationship.
-// The platform computes calculated columns itself, so the parent is read without the caller's read privilege (assumed).
+// The platform computes calculated columns itself, so the parent is read without the caller's read privilege (recorded
+// 2026-12-23, two runs).
 function relatedRow(store, mapping, row, lookup, table = null) {
   const value = row[lookup];
   if (value === null || value === undefined) return null;
@@ -437,6 +439,17 @@ function chainDepth(api, state, table, column) {
 }
 
 // row is the read copy: a chained calculated column reads computed (a column reading itself reads null).
+// Now() is the time of the request in whole seconds, the same for every row of one answer (recorded 2026-12-23, two runs).
+// A job has one context for its whole run, so its reads take the time as it is.
+const answerTimes = new WeakMap();
+function answerTime(store) {
+  const request = currentRequest();
+  const now = () => Math.floor(store.clock.now() / 1000) * 1000;
+  if (request?.mode !== 'sync') return now();
+  if (!answerTimes.has(request)) answerTimes.set(request, now());
+  return answerTimes.get(request);
+}
+
 function computeColumn(api, state, c, mapping, row, column, formula) {
   const table = mapping.logicalName;
   // A copy of the parent row: a pack function cannot mutate the stored row outside the write journal.
@@ -478,7 +491,7 @@ function computeColumn(api, state, c, mapping, row, column, formula) {
   try {
     if (parsed.unsupported) unsupported(parsed.unsupported);
     const value = parsed.program
-      ? runCalculatedXaml(parsed.program, { ...ctx, row, now: () => api.store.clock.now() })
+      ? runCalculatedXaml(parsed.program, { ...ctx, row, now: () => answerTime(api.store) })
       : evaluate(parsed.ast, row, ctx);
     return typedValue(api, table, column, value ?? null);
   } catch (error) {
@@ -501,8 +514,13 @@ function computeColumn(api, state, c, mapping, row, column, formula) {
   }
 }
 
-// A computed number in the column's type: decimal and money rounded to the column's precision (Accuracy), whole numbers to
-// an integer. A plain number stays a plain number; an exact decimal stays exact.
+// A calculated money value keeps the digits of its result: the precision of the column shows in the formatted value only
+// (recorded 2026-12-24, two runs: 0.125, 0.625 and 1.005 in a column of precision 2 and PrecisionSource 2, rows in the base
+// currency). Not recorded: a row in another currency, the other precision sources, and a result of more than the four digits
+// that money has on the wire.
+const MONEY_PLACES = 4;
+// A computed number in the column's type: a decimal rounded to the column's precision (Accuracy), a whole number to an
+// integer. A plain number stays a plain number; an exact decimal stays exact.
 function typedValue(api, table, column, value) {
   if (typeof value !== 'number' && !isExactNumeric(value)) return value;
   const definition = api.store.fieldDefinitions(table, api.metadataFields)?.[column] ?? {};
@@ -510,10 +528,10 @@ function typedValue(api, table, column, value) {
   const type = String(facts.dataverseType ?? facts.type ?? '').toLowerCase();
   let places;
   if (['int', 'integer', 'bigint', 'whole'].includes(type)) places = 0;
-  else if (type === 'decimal' || type === 'money') {
+  else if (type === 'money') places = MONEY_PLACES;
+  else if (type === 'decimal') {
     const precision = Number(facts.precision ?? facts.Precision ?? 2);
-    const most = type === 'money' ? 4 : 10;
-    places = Number.isInteger(precision) ? Math.min(most, Math.max(0, precision)) : 2;
+    places = Number.isInteger(precision) ? Math.min(10, Math.max(0, precision)) : 2;
   } else return value;
   // roundNumeric answers a plain number when it holds the digits exactly, else an exact decimal.
   const rounded = roundNumeric(value, places, type === 'money' ? 'Money' : 'Decimal');
@@ -576,16 +594,14 @@ function install(api, options = {}) {
     // Native (captured 2026-11-23, Dataverse Web API and the portal /_api): a create or update that includes a
     // calculated column answers 204 and ignores its value; an update with only calculated columns changes no stored
     // column, though modifiedon and versionnumber advance as for an empty update. The value is computed on read.
-    for (const column of Object.keys(data)) {
-      if (!Object.hasOwn(calculated, column.toLowerCase())) continue;
-      delete data[column];
+    dropDerivedColumns(data, calculated, (column) =>
       report(state, {
         code: 'CALCULATED_WRITE_IGNORED',
         table: mapping.logicalName,
         column,
         message: 'A write included this calculated column; its value was ignored, as the platform ignores it.',
-      });
-    }
+      }),
+    );
   });
 }
 

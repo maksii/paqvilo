@@ -1,30 +1,38 @@
 import fs from 'node:fs/promises';
 import { modernFlowWorkflows } from './flow-yaml.mjs';
-import { readLocalFile, readLocalFileSync } from '../../lense/local-file.mjs';
+import { readLocalFile, readLocalFileSync, savedText } from '../../lense/local-file.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { DataError, parseFetchXml } from './data.mjs';
 import { parseSolutionXml, descendants, childText } from './solution-xml.mjs';
-import { executeFlowDefinition, runTrackedFlow, traceFlowRun } from './flow-runtime.mjs';
+import { executeFlowDefinition, flowCommit, runTrackedFlow, traceFlowRun } from './flow-runtime.mjs';
 import { flowRunsOf } from './flow-runs.mjs';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { collectPackExport } from './pack-exports.mjs';
-import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { assertUserIdentity, namesUser } from './flow-identities.mjs';
+import { processFiles } from './solution-process-files.mjs';
 import { environmentVariablePayload } from './secret-resolver.mjs';
-import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
+import { hostnameOf, isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { baseHeaders } from './dataverse-odata.mjs';
 import { siteSetting } from './redirects.mjs';
 import { portalRecordWrites } from './form-service.mjs';
 import { serverLogicParentODataError } from './server-logic-parent-odata.mjs';
-import { hostedMissingRow, hostedCustomApiFailure, serverLogicWriteHeaders } from './server-logic.mjs';
-import { hostedServerLogicRead } from './server-logic-read.mjs';
+import {
+  hostedMissingRow,
+  hostedCustomApiFailure,
+  hostedServerLogicResponse,
+  serverLogicWriteHeaders,
+} from './server-logic.mjs';
+import { hostedServerLogicRead, prepareConnectorQuery } from './server-logic-read.mjs';
+import { deleteOperatorLine } from './server-logic-source.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 // URL rewrites (longest prefix wins), applied before the loopback check: the connector runtime's one rule.
 import { rewrite as rewritten } from './connector-runtime.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -35,6 +43,17 @@ const failure = (message, status = 501, code = 'LocalOperationUnsupported') => n
 const ANSWERED_EXIT_GUARD_MS = 30_000;
 // The server-logic worker's start-up limit: the cold worker start, counted apart from the execution limit.
 const WORKER_STARTUP_LIMIT_MS = 30_000;
+const WORKER_HEAP_MB = 32;
+/**
+ * Keeps the preloads of this process (--import, --require, also in NODE_OPTIONS) out of the server-logic worker: they
+ * would fill its small heap. Coverage stays. Under the permission model the worker inherits everything, because without
+ * these options it would run without the restrictions of the process.
+ */
+function workerIsolation() {
+  if (process.permission) return {};
+  const { NODE_V8_COVERAGE } = process.env;
+  return { execArgv: [], env: NODE_V8_COVERAGE ? { NODE_V8_COVERAGE } : {} };
+}
 const terminateWorker = (worker) => worker.terminate().catch(() => {});
 
 /** Registrations are functions in explicitly trusted, matching project packs. */
@@ -45,24 +64,32 @@ export function operationHandlers(packs = []) {
     cloudFlows: handlers('cloudFlows'),
     flowIdentities: handlers('flowIdentities'),
   };
-  for (const profile of result.flowIdentities.values()) validateServiceProfile(profile);
+  for (const [flow, profile] of result.flowIdentities)
+    if (namesUser(profile)) assertUserIdentity(profile, flow);
+    else validateServiceProfile(profile);
   return result;
 }
 
-export function assertOperationRole(record, identity) {
+export function assertOperationRole(
+  record,
+  identity,
+  refusal = 'The current web roles cannot execute this operation.',
+) {
   const allowed = (record.roleIds ?? []).map(canonical);
   const held = new Set((identity?.roleIds ?? []).map(canonical));
-  if (!allowed.length || !allowed.some((id) => held.has(id)))
-    throw failure('The current web roles cannot execute this operation.', 403, 'Forbidden');
+  if (!allowed.length || !allowed.some((id) => held.has(id))) throw failure(refusal, 403, 'Forbidden');
 }
+/** The web role check of a server logic, with the hosted refusal: no role on the component, or none the caller holds (recorded, two runs). */
+export const assertServerLogicRole = (record, identity) =>
+  assertOperationRole(record, identity, 'User does not have permissions to invoke Server Logic');
 
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 /**
  * The trigger body of a Power Pages flow request (the HTTP route and CloudFlow.TriggerAsync): siteId, siteUrl and userId,
  * then the event data. siteId is the site's Portal.id, the value Mirage gives Microsoft.Dynamic365.Portal.id: `portalId` (the
  * site's observed.portalId) or else the exported website id, lower case (portal-client-object.mjs); siteUrl is the host's site
- * origin without a trailing slash; userId the caller's contact id. The anonymous zero GUID follows the report at
- * https://olashyn.dev/server-logic-cloud-flows/ for both paths, without a local native capture.
+ * origin without a trailing slash; userId the caller's contact id, or the zero GUID for a visitor who is not signed in (recorded
+ * 2026-12-24 for a call from the page, two runs; https://olashyn.dev/server-logic-cloud-flows/ reports it for both paths).
  * The injected values win over same-named event data. Hosted session F8 (request and envelope groups, two runs).
  */
 export function powerPagesFlowPayload(eventData, { portal, portalId = null, siteUrl, identity } = {}) {
@@ -74,8 +101,8 @@ export function powerPagesFlowPayload(eventData, { portal, portalId = null, site
   return { ...injected, ...(plainObject(eventData) ? eventData : {}), ...injected };
 }
 
-// Whether a flow definition answers with a Response action anywhere (scopes, branches and loops included).
-const answersWithResponse = (actions) =>
+/** Whether a flow definition answers with a Response action anywhere (scopes, branches and loops included). */
+export const answersWithResponse = (actions) =>
   Object.values(actions ?? {}).some(
     (action) =>
       action?.type === 'Response' ||
@@ -105,16 +132,26 @@ const upstreamFailure = (runId) =>
     `The server did not receive a response from an upstream server. Request tracking id '${runId ?? ''}'.`,
   );
 const badGateway = () => flowApiError(400, 'IncorrectPayload', 'BadGateway');
+// The answers of single Response statuses (recorded 2026-12-24, two runs). A 205 answered twice as a 504 does.
+const RESPONSE_STATUS_ANSWERS = Object.freeze({
+  205: badGateway,
+  403: () => flowApiError(403, '0000000A', 'FlowAccessDenied'),
+  404: () => flowApiError(404, '00000008', 'FlowNotFound'),
+  500: badGateway,
+  502: badGateway,
+  503: badGateway,
+  504: () => flowApiError(400, 'IncorrectPayload', 'Content length mismatch'),
+});
 
 /**
  * The Power Pages answer of POST /_api/cloudflow/<version>/trigger/<id> (hosted session F8, two runs), from the portal flow
  * pipeline's answer or error: `{ status, text }` (a 200 flow Response: its body, a string raw, anything else as JSON text),
- * `{ status, error: { ErrorCode, Message } }` or `{ status }` (no body).
+ * `{ status, error: { ErrorCode, Message } }` or `{ status }` (no body and no content type).
  * - A refusal of the pipeline (answer.refusal) is its own code: IncorrectFlowId, MissingPermissions, FlowDisabled, FlowNotFound.
- * - A flow Response: 200 passes its body through (its headers are dropped); 204 answers empty; 201 and 202 answer their status
- *   with 0000000B Default; 404 answers 00000008 FlowNotFound; 400 and 409 their status with 00000006 IncorrectPayload; 500 and
- *   503 answer 400 BadGateway. Inferred, not captured: other statuses follow their class (other 2xx Default, other 4xx
- *   IncorrectPayload, other 5xx BadGateway); a status outside 2xx, 4xx and 5xx is a Response that cannot answer (as a 302).
+ * - A flow Response (recorded 2026-12-24 too, two runs): 200 passes its body through (its headers are dropped) and answers empty
+ *   without one, as 204 does; another 2xx answers its status with 0000000B Default, another 4xx its status with 00000006
+ *   IncorrectPayload and another 5xx its status with 00000007 ServerError; RESPONSE_STATUS_ANSWERS has the exceptions. A 400
+ *   without a body has a message of its own. A status outside 2xx, 4xx and 5xx is a Response that cannot answer (as a 302).
  * - A flow without a Response action answers 202 Default however its run ends (`responds` false).
  * - A run that ended without answering its Response (a failed action or Response, Terminate with any status, a cancelled run)
  *   answers 400 with the upstream message and the run id; a Response not answered within 120 s (ResponseTimeout, or a data
@@ -142,12 +179,15 @@ function flowErrorAnswer(error, runId, responds) {
 
 // The answer of a flow Response's status and body (powerPagesFlowAnswer).
 function flowResponseAnswer(status, body, runId) {
+  const empty = body == null || body === '',
+    special = RESPONSE_STATUS_ANSWERS[status];
+  if (status === 204 || (status === 200 && empty)) return { status };
   if (status === 200) return { status, text: envelopeBody(body) };
-  if (status === 204) return { status };
+  if (status === 400 && empty) return flowApiError(400, 'IncorrectPayload', 'The response is not in a JSON format.');
+  if (special) return special();
   if (status >= 200 && status < 300) return flowApiError(status, '0000000B', 'Default');
-  if (status === 404) return flowApiError(404, '00000008', 'FlowNotFound');
   if (status >= 400 && status < 500) return flowApiError(status, '00000006', 'IncorrectPayload');
-  if (status >= 500 && status < 600) return badGateway();
+  if (status >= 500 && status < 600) return flowApiError(status, '00000007', 'ServerError');
   return upstreamFailure(runId);
 }
 
@@ -176,6 +216,24 @@ const envelope = (status, body = '', headers = {}, serverError = null) => ({
   ServerError: Boolean(serverError),
   ServerErrorMessage: serverError,
   Headers: headers ?? {},
+});
+/** The envelope of an HttpClient call, with its fields in the recorded order. IsBinaryBody was recorded for text only. */
+const httpEnvelope = (...answer) => {
+  const { Headers, Body, ...rest } = envelope(...answer);
+  return { ...rest, IsBinaryBody: false, Headers, Body };
+};
+// The recorded reason of a target that cannot be reached.
+const SEND_FAILED = 'An error occurred while sending the request.';
+/** An HttpClient call that got no answer, as a hosted site describes it (list-zt-other sections 4 and 5, two runs, GetAsync only). */
+const hostedHttpFailure = ({ method, url }, reason) => ({
+  StatusCode: 0,
+  IsSuccessStatusCode: false,
+  ReasonPhrase: null,
+  ServerError: true,
+  ServerErrorMessage: `Error executing ${method} request to '${url}': ${reason}`,
+  IsBinaryBody: false,
+  Headers: null,
+  Body: null,
 });
 function hostedFlowEnvelope({ status = 200, body }) {
   const result = envelope(status, status === 202 ? '' : body);
@@ -208,9 +266,16 @@ export function assertServerLogicEnabled(portal, diagnostic = () => {}) {
   throw failure('Server logic is disabled for this site (ServerLogic/Enabled).', 403, 'ServerLogicDisabled');
 }
 
-/** Whether HttpClient may call `host` (the original host, before any local rewrite): ServerLogic/AllowNetworkingToAllDomains (default
- * true) and ServerLogic/AllowedDomains (comma or semicolon separated; a domain also allows its subdomains). */
-function serverLogicDomainAllowed(portal, host) {
+/**
+ * Why the site does not let HttpClient call `host` (the original host, before any local rewrite; null for a text that is no
+ * URL), or null when it does. Recorded with one listed domain and GetAsync (list-zt-other section 5, two runs per
+ * combination): with ServerLogic/AllowNetworkingToAllDomains false only a listed domain and its subdomains are allowed, in
+ * any letter case, and none without a list; without that setting ServerLogic/AllowedDomains restricts nothing. A list beside
+ * the value true, and a list alone for another method, were not recorded: the list keeps restricting them.
+ */
+function serverLogicDomainRefusal(portal, host, method) {
+  if (host === null) return 'The HttpClient target is no URL with a host.';
+  const all = settingOf(portal, 'ServerLogic/AllowNetworkingToAllDomains');
   const domains = String(settingOf(portal, 'ServerLogic/AllowedDomains') ?? '')
     .split(/[;,\s]+/)
     .map((item) =>
@@ -220,11 +285,13 @@ function serverLogicDomainAllowed(portal, host) {
         .replace(/^\*?\./, ''),
     )
     .filter(Boolean);
-  const all = settingFlag(settingOf(portal, 'ServerLogic/AllowNetworkingToAllDomains'), true);
-  // Native combination of AllowedDomains and AllowNetworkingToAllDomains is a guess: a configured list restricts, and networking off with no list refuses all.
-  if (!domains.length) return all;
-  const name = String(host ?? '').toLowerCase();
-  return domains.some((domain) => name === domain || name.endsWith(`.${domain}`));
+  const name = host.toLowerCase();
+  if (domains.some((domain) => name === domain || name.endsWith(`.${domain}`))) return null;
+  if (!settingFlag(all, true))
+    return 'ServerLogic/AllowNetworkingToAllDomains is false and ServerLogic/AllowedDomains does not list the HttpClient target.';
+  const unset = String(all ?? '').trim() === '';
+  if (!domains.length || (unset && method === 'GET')) return null;
+  return `ServerLogic/AllowedDomains does not list the HttpClient target. A hosted site may allow the call: that was recorded only for GetAsync without ServerLogic/AllowNetworkingToAllDomains, not for ${unset ? method : 'the value true'}.`;
 }
 
 /** Capability record of the server-logic bridges (runExportedServerLogic `services`). */
@@ -325,7 +392,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   portalId = null,
   timeout,
   environmentVariables,
-  hosted = (store?.observed ?? portal?.observed)?.serverLogicResponse === 'hosted',
+  hosted = hostedServerLogicResponse(store?.observed ?? portal?.observed),
   services = {},
 }) {
   assertServerLogicTimeout(timeout);
@@ -354,14 +421,16 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   // The hosted source check also rejects this spelling inside a string literal. It accepts
   // named functions and arrows (sl-dec21). This is a compatibility check, not a sandbox.
   if (hosted && /\bfunction\s*\(/i.test(code)) throw failed('Use a named function or an arrow in hosted Server Logic.');
-  const timedOut = () =>
-    failure(
-      hosted
-        ? `Script execution timed out after ${seconds} seconds`
-        : `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`,
+  const localLimit = `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`;
+  const timedOut = (reason = localLimit) => {
+    // The hosted text names the limit of the site, not the one that ended this run.
+    if (hosted) note({ code: 'SERVER_LOGIC_TIME_LIMIT', severity: 'warning', message: reason });
+    return failure(
+      hosted ? `Script execution timed out after ${seconds} seconds` : localLimit,
       500,
       'ServerLogicTimeout',
     );
+  };
   const settings = Object.fromEntries(
     Object.entries(portal.settings ?? {}).map(([name, value]) => [name, value?.value ?? value]),
   );
@@ -378,13 +447,31 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
     Url: requestUrl ?? `/_api/serverlogics/${encodeURIComponent(record.name)}`,
   };
   const note = (entry) =>
-    (services.diagnostic ?? (() => {}))({ serverLogic: record.name, operationId: context.ActivityId, ...entry });
+    (services.diagnostic ?? (() => {}))({
+      name: record.name,
+      serverLogic: record.name,
+      operationId: context.ActivityId,
+      ...entry,
+    });
   if (settingOf(portal, 'ServerLogic/TimeoutInSeconds') != null && seconds * 1000 > bound)
     note({
       code: 'SERVER_LOGIC_TIMEOUT_LOCAL',
       severity: 'info',
       message: `ServerLogic/TimeoutInSeconds is ${seconds} s; the local run is bounded at ${bound} ms.`,
     });
+  const refusedLine = deleteOperatorLine(code);
+  if (refusedLine !== null) {
+    const place = `${path.basename(record.file)}, line ${refusedLine}`;
+    const message = `Server logic "${record.name}" uses the delete operator (${place}). A hosted site refuses such a file, so no function of it runs. Set the property to undefined, or copy the object without it.`;
+    note({
+      code: 'SERVER_LOGIC_DELETE_REFUSED',
+      severity: 'error',
+      file: record.file,
+      line: refusedLine,
+      message,
+    });
+    throw failed(message);
+  }
   // Tracing: one server-logic span around the worker run (input: the function, method, body, input and query; output: the
   // raw result). No span context crosses into the Worker; its RPC requests are answered here on the main thread inside the
   // span (traces.run), so their Dataverse operations and bridges nest under it, its Logger lines are trace events on it and
@@ -426,6 +513,13 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         identity,
         hosted,
       });
+      // The hosted text names no cause, so the cause is a finding.
+      if (answer.connectorError)
+        note({
+          code: 'SERVER_LOGIC_CUSTOM_API_REFUSED',
+          severity: 'warning',
+          message: `InvokeCustomApi ${message.method} ${message.url}: ${answer.reason}`,
+        });
       return answer.connectorError ?? envelope(answer.status, answer.body ?? '', answer.headers);
     },
     async flow(message) {
@@ -446,22 +540,23 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
     },
     async http(message) {
       // The site's domain settings apply to the original host, before any local rewrite.
-      let original = null;
-      try {
-        original = new URL(message.url).hostname;
-      } catch {
-        /* An invalid URL has no allowed original host and is rejected below. */
-      }
-      if (!serverLogicDomainAllowed(portal, original)) {
+      const original = hostnameOf(message.url);
+      // The local response mode keeps its own status and text for a call without an answer.
+      const unanswered = (reason, status, text) =>
+        hosted ? hostedHttpFailure(message, reason) : httpEnvelope(status, '', {}, text);
+      const refusal = serverLogicDomainRefusal(portal, original, message.method);
+      if (refusal) {
         note({
           code: 'SERVER_LOGIC_HTTP_DOMAIN_BLOCKED',
           severity: 'warning',
           host: original,
-          message:
-            'HttpClient target is outside ServerLogic/AllowedDomains (or ServerLogic/AllowNetworkingToAllDomains is false).',
+          message: refusal,
         });
-        // A blocked outbound call answers 403 Forbidden (documented for disabled external calls, assumed for AllowedDomains).
-        return envelope(403, '', {}, 'HTTP target domain is not allowed for server logic');
+        return unanswered(
+          `Request to URL '${message.url}' is not allowed`,
+          403,
+          'HTTP target domain is not allowed for server logic',
+        );
       }
       // Contract: every outbound call goes through loopbackFetch; a cloud host must be rewritten to a declared local service.
       const target = rewritten(message.url, services.httpRewrites);
@@ -472,7 +567,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           host: original,
           message: 'HttpClient target is not a declared local service; declare a connection rewrite to a loopback URL.',
         });
-        return envelope(502, '', {}, 'HTTP target is not a declared local service');
+        return unanswered(SEND_FAILED, 502, 'HTTP target is not a declared local service');
       }
       const headers = Object.fromEntries(
         Object.entries(message.headers ?? {})
@@ -480,15 +575,30 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           .map(([name, value]) => [name, String(value)]),
       );
       if (message.contentType) headers['content-type'] = message.contentType;
-      const response = await tracedFetch(traces, {
-        module: 'portal',
-        operation: String(message.method ?? 'GET').toLowerCase(),
-        url: target,
-        fetch: loopbackFetch,
-        attributes: { serverLogic: record.name, client: 'HttpClient' },
-        init: { method: message.method, headers, body: message.body ?? undefined, signal: AbortSignal.timeout(bound) },
-      });
-      return envelope(response.status, await response.text(), Object.fromEntries(response.headers));
+      try {
+        const response = await tracedFetch(traces, {
+          module: 'portal',
+          operation: String(message.method ?? 'GET').toLowerCase(),
+          url: target,
+          fetch: loopbackFetch,
+          attributes: { serverLogic: record.name, client: 'HttpClient' },
+          init: {
+            method: message.method,
+            headers,
+            body: message.body ?? undefined,
+            signal: AbortSignal.timeout(bound),
+          },
+        });
+        return httpEnvelope(response.status, await response.text(), Object.fromEntries(response.headers));
+      } catch (error) {
+        note({
+          code: 'SERVER_LOGIC_HTTP_FAILED',
+          severity: 'warning',
+          host: original,
+          message: `The local service for the HttpClient target gave no answer: ${error.cause?.message || error.message}`,
+        });
+        return unanswered(SEND_FAILED, error.status ?? 500, error.message);
+      }
     },
   };
   const running = new Promise((resolve, reject) => {
@@ -501,6 +611,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
     // limit on its own code, and terminating a worker that has answered and is ending can end Mirage in a V8 fatal error.
     const answered = new Int32Array(new SharedArrayBuffer(4));
     const worker = new Worker(new URL('./exported-operation-worker.mjs', import.meta.url), {
+      ...workerIsolation(),
       workerData: {
         answered: answered.buffer,
         code,
@@ -512,7 +623,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         environmentVariables: variables,
         timeout: bound,
       },
-      resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8 },
+      resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB, maxYoungGenerationSizeMb: 8 },
     });
     let complete = false;
     let exited = false;
@@ -556,7 +667,15 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         ),
       WORKER_STARTUP_LIMIT_MS,
     );
-    worker.on('error', (error) => finish(failed(error.message)));
+    worker.on('error', (error) =>
+      finish(
+        failed(
+          error.code === 'ERR_WORKER_OUT_OF_MEMORY'
+            ? `Server logic ${record.name} (${context.FunctionName}) reached its memory limit of ${WORKER_HEAP_MB} MB.`
+            : error.message,
+        ),
+      ),
+    );
     worker.on('exit', (code) => {
       exited = true;
       clearTimeout(timer);
@@ -590,7 +709,8 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         let answer;
         try {
           const value = await bridges[message.kind](message);
-          if (value === flowTimedOut) return stop(timedOut());
+          if (value === flowTimedOut)
+            return stop(timedOut('The payload of TriggerAsync reached observed.serverLogicTimeout.flowPayloadBytes.'));
           answer = { value };
         } catch (error) {
           answer = { value: envelope(error.status ?? 500, '', {}, error.message) };
@@ -609,6 +729,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
             ),
           ),
         );
+        if (message.kind === 'query') prepareConnectorQuery(message, params);
         const parentError = serverLogicParentODataError(store, identity, message, params);
         if (parentError) return reply(message, { value: parentError });
         let data,
@@ -670,15 +791,17 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           answer = { value: envelope(hosted ? 204 : status, hosted ? '' : data, headers) };
         }
       } catch (error) {
+        // A failed hosted read has neither a body nor headers (recorded, two runs). For a failed write that is not recorded.
+        const recorded = hosted ? error.details?.connectorError : null;
         answer = {
-          value: {
+          value: recorded ?? {
             StatusCode: error.status ?? 500,
-            Body: '{}',
+            Body: hosted ? null : '{}',
             IsSuccessStatusCode: false,
             ReasonPhrase: error.message,
             ServerError: true,
             ServerErrorMessage: error.message,
-            Headers: {},
+            Headers: hosted ? null : {},
           },
         };
       }
@@ -763,6 +886,9 @@ function hostedActionHeaders(organization, principal, requestId) {
   const match =
     /^(?:([A-Za-z_]\w*)(?:\(([^)]*)\))?\/)?(?:Microsoft\.Dynamics\.CRM\.)?([A-Za-z_]\w*)(?:\((.*)\))?$/.exec(path);
   const error = (status, message) => ({ status, body: { error: { code: '0x80060888', message } }, headers: {} });
+  // The hosted envelope of a refusal, with the local reason beside it.
+  const refused = (status, reason, table) =>
+    hosted ? { connectorError: hostedCustomApiFailure(status, verb, url, table), reason } : error(status, reason);
   if (!match || !['GET', 'POST'].includes(verb))
     return error(404, `No HTTP resource was found that matches the request URI '${url}'.`);
   const [, set, key, name, inline] = match;
@@ -799,10 +925,7 @@ function hostedActionHeaders(organization, principal, requestId) {
           null)
         : null,
     };
-    if (id && !target.row)
-      return hosted
-        ? { connectorError: hostedCustomApiFailure(404, verb, url) }
-        : error(404, `${mapping.logicalName} With Id = ${id} Does Not Exist`);
+    if (id && !target.row) return refused(404, `${mapping.logicalName} With Id = ${id} Does Not Exist`);
     // On the demo a bound POST with no create grant is refused before dispatch. Keep the row read gate too.
     if (
       hosted &&
@@ -812,7 +935,11 @@ function hostedActionHeaders(organization, principal, requestId) {
       store.state.settings.permissionMode !== 'permissive' &&
       !store.rules(mapping.logicalName, 'create', identity).length
     ) {
-      return { connectorError: hostedCustomApiFailure(403, verb, url, mapping.logicalName) };
+      return refused(
+        403,
+        `The current portal user has no create permission for ${mapping.logicalName}.`,
+        mapping.logicalName,
+      );
     }
     if (target.row && !store.allowed(mapping.logicalName, 'read', target.row, identity ?? {}))
       return {
@@ -830,10 +957,10 @@ function hostedActionHeaders(organization, principal, requestId) {
     binding,
     entity: mapping?.logicalName,
   });
-  if (!operation)
-    return hosted && !set
-      ? { connectorError: hostedCustomApiFailure(400, verb, url) }
-      : error(404, `Resource not found for the segment '${name}'.`);
+  if (!operation) {
+    const reason = `Resource not found for the segment '${name}'.`;
+    return hosted && !set ? refused(400, reason) : error(404, reason);
+  }
   // The observed portal fails a collection-bound action before it can return outputs.
   if (
     hosted &&
@@ -841,7 +968,7 @@ function hostedActionHeaders(organization, principal, requestId) {
     verb === 'POST' &&
     store.observed?.serverLogicCollectionActionErrors?.includes(name.toLowerCase())
   )
-    return { connectorError: hostedCustomApiFailure(500, verb, url) };
+    return refused(500, `observed.serverLogicCollectionActionErrors lists ${name}.`);
   try {
     // The Web API operation call (dataverse-api.mjs runOperation) for the principal's systemuser row.
     const user = store.tableRows('systemuser').find((row) => canonical(row.systemuserid) === canonical(principal));
@@ -869,6 +996,7 @@ function hostedActionHeaders(organization, principal, requestId) {
       api: organization.api,
     };
     const answer = await operation.handle(c);
+    if (answer?.unwritable) throw answer.unwritable;
     const status = answer?.status ?? 200;
     const defaults = hostedAction && status === 200 ? hostedActionHeaders(organization, principal, c.requestId) : {};
     return { status, body: answer?.body ?? '', headers: { ...defaults, ...answer?.headers } };
@@ -899,7 +1027,7 @@ function importYamlWorkflows(layer, result, limit) {
 
 function workflowEntries(layer) {
   try {
-    return solutionLayerFiles(layer, /^workflows$/i).filter((file) => /^[^/]+\/[^/]+$/.test(file.name));
+    return processFiles(layer);
   } catch {
     return null;
   }
@@ -909,7 +1037,7 @@ function importWorkflowEntry(layer, entry, byName, result, limit) {
   const name = entry.name.slice(entry.name.indexOf('/') + 1);
   if (!/\.json\.data\.xml$/i.test(name)) return;
   const pair = [entry, byName.get(name.replace(/\.data\.xml$/i, '').toLowerCase())];
-  const files = pair.map((file) => file && path.join(layer.dir, ...file.name.split('/')));
+  const files = pair.map((file) => file && path.join(layer.dir, ...(file.source ?? file.name).split('/')));
   const contained = pair.map((file) => {
     try {
       return file ? file.read(limit).toString('utf8') : null;
@@ -920,8 +1048,9 @@ function importWorkflowEntry(layer, entry, byName, result, limit) {
   if (contained.includes(null)) return;
   // A file that does not parse stops the import; the parser's message alone does not say which file it read.
   const parsed = (parse, index, format) => {
+    const text = savedText(contained[index], files[index]);
     try {
-      return parse(contained[index]);
+      return parse(text);
     } catch (error) {
       throw new Error(`Flow definition ${files[index]} is not valid ${format}: ${error.message}`, { cause: error });
     }
@@ -969,8 +1098,9 @@ export async function importOperationWorkflows(layers = []) {
  * Response answers 202 { runId, status: 'Waiting' }, and resumes through /_sim/api/flow-waits or its wait timer.
  * `onRun(runId)` receives a tracked run's id once it starts. With `responseClosed` the caller does not wait for the Response
  * (a Power Pages request without an eventData string, hosted session F8): the run runs and its Response action fails.
- * `observed` (the site's observations): powerPagesFlowTriggerSchema "not-enforced" runs a Power Pages trigger with input its
- * declared schema refuses, as hosted session F8 recorded; the default "enforced" refuses it (flow-runtime validateTriggerInput). */
+ * `observed` (the site's observations): powerPagesFlowTriggerSchema "not-enforced", the default, runs a Power Pages trigger
+ * with input its declared schema refuses, as hosted session F8 recorded; "enforced" refuses it (flow-runtime
+ * validateTriggerInput). */
 export function runExportedCloudFlow({
   record,
   workflows,
@@ -991,7 +1121,7 @@ export function runExportedCloudFlow({
   const runs = flowRunsOf(store);
   const started = {
     ...context,
-    powerPagesTriggerSchema: observed?.powerPagesFlowTriggerSchema === 'not-enforced' ? 'not-enforced' : 'enforced',
+    powerPagesTriggerSchema: observedValue(observed, 'powerPagesFlowTriggerSchema'),
   };
   const args = {
     definition,
@@ -1019,7 +1149,7 @@ export function runExportedCloudFlow({
     const answer = traceFlowRun(
       store,
       { processId: record.processId, name: record.name ?? workflow.name ?? null, trigger: 'PowerPages', input },
-      () => executeFlowDefinition(args),
+      () => executeFlowDefinition({ ...args, context: { ...args.context, commit: flowCommit(store) } }),
     );
     return typeof answer?.then === 'function' ? answer.then(portalAnswer) : portalAnswer(answer);
   }
@@ -1048,7 +1178,8 @@ export function runExportedCloudFlow({
 const FLOW_RESPONSE_TIMEOUT_MS = 120_000;
 
 /**
- * The answer of a Power Pages flow request whose run waited before its Response (runExportedCloudFlow marks it held): the
+ * The answer of a flow request whose run waited before its Response (runExportedCloudFlow marks it held, and so does the
+ * route of an HTTP Request trigger, sim-flow-routes.mjs): the
  * request waits, on the runtime clock, for the resumed run's Response or end, up to FLOW_RESPONSE_TIMEOUT_MS after
  * `requestedAt` (the request's arrival on the store clock; default now). Call it outside the store transaction, since the
  * resume writes. A run still waiting then answers 504 ResponseTimeout (the Power Pages route answers 400 BadGateway) and keeps

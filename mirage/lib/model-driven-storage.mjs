@@ -4,6 +4,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 
 const copy = copyPlainGraph;
 // Platform-stamped columns a source export never carries (audit, ownership, row version, the owning organization of
@@ -25,6 +26,10 @@ const lookupIdentity = (field, value) => {
     (field.targets?.length === 1 ? field.targets[0] : null);
   return { id: String(id).replace(/[{}]/g, '').toLowerCase(), target: target?.toLowerCase() ?? null };
 };
+
+// The organization create pipeline supplies a default status reason even for a thin portal export that declares only statecode.
+const preservedColumns = (table) => (name) =>
+  system(name) || (name === 'statuscode' && !Object.hasOwn(table.fields, name));
 
 function materializedRows(state, entity, table, preserve) {
   const previous = new Map((state.tables[entity] ?? []).map((row) => [row[table.idColumn], row]));
@@ -57,10 +62,27 @@ function materializeRow(state, table, preserve, previous, source) {
   return row;
 }
 
+/**
+ * Whether this projection stored the column in a mapping, copies of a Solution's columns included: `projected` marks it, and
+ * the next projection derives it again. Earlier versions stored columns without the mark that they had read back.
+ */
+export const isProjectedColumn = (field) =>
+  field?.projected === true || (field?.sourceOriginVerified === false && !field.columnMetadata);
+/** The columns of a mapping's fields that a data pack or the metadata API declares. */
+export const declaredColumns = (fields) =>
+  Object.fromEntries(Object.entries(fields ?? {}).filter(([, field]) => !isProjectedColumn(field)));
+
+// The columns keep the order they have: the metadata version of the APIs is computed from it (metadata-version.mjs).
+function materializedFields(previous, fields) {
+  const next = declaredColumns(previous);
+  for (const [name, field] of Object.entries(copy(fields))) next[name] ??= { ...field, projected: true };
+  const kept = Object.keys(previous ?? {}).filter((name) => Object.hasOwn(next, name));
+  return { ...Object.fromEntries(kept.map((name) => [name, next[name]])), ...next };
+}
+
 function materializeProjection(state, projections, entity, table) {
   if (!table.projected) return;
-  // The organization create pipeline supplies a default status reason even for a thin portal export that declares only statecode.
-  const preserve = (name) => system(name) || (name === 'statuscode' && !Object.hasOwn(table.fields, name));
+  const preserve = preservedColumns(table);
   const previousMapping = state.mappings[entity] ?? {};
   const relationships = { ...previousMapping.relationships };
   for (const field of Object.values(table.fields)) {
@@ -78,7 +100,7 @@ function materializeProjection(state, projections, entity, table) {
     nameColumn: table.nameColumn,
     ownership: table.ownership ?? previousMapping.ownership ?? 'OrganizationOwned',
     ...(table.tableType ? { tableType: table.tableType } : {}),
-    fields: { ...previousMapping.fields, ...copy(table.fields) },
+    fields: materializedFields(previousMapping.fields, table.fields),
     relationships,
     columnDefaults: {
       ...previousMapping.columnDefaults,
@@ -93,7 +115,7 @@ function materializeProjection(state, projections, entity, table) {
 }
 
 function materializeState(state, projections) {
-  for (const [entity, mapping] of Object.entries(state.mappings)) {
+  for (const [entity, mapping] of untrackedEntries(state.mappings)) {
     if (mapping.modelDrivenSource === true && !projections[entity]?.projected) {
       delete state.mappings[entity];
       delete state.tables[entity];
@@ -144,9 +166,23 @@ export function createModelDrivenStorage({ store, tables, overlayOf }) {
     store.rowIndexes = null;
     return state;
   };
+  // The rows of tables whose columns are unchanged, inside the caller's transaction. A row whose source is unchanged
+  // stays the same object, so only the rows a source edit reached are written.
+  const materializeRows = (projections) => {
+    const { state } = store;
+    for (const [entity, table] of Object.entries(projections)) {
+      const current = new Map((state.tables[entity] ?? []).map((row) => [row[table.idColumn], row]));
+      const rows = materializedRows(state, entity, table, preservedColumns(table)).map((row) => {
+        const before = current.get(row[table.idColumn]);
+        return before && isDeepStrictEqual(before, row) ? before : row;
+      });
+      store.arrangeRows(entity, rows, (row) => row[table.idColumn]);
+    }
+  };
   return {
     owns,
     materialize,
+    materializeRows,
     close: () => {
       stopDeleteGuard();
       unsubscribe();

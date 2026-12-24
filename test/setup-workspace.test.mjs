@@ -1,5 +1,6 @@
 // @test-kind contract: the guided setup workspace saves, validates and serves configuration as the product designs it.
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { HOLDS_ON_WINDOWS, holdFile } from '../mirage/test/support/held-file.mjs';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,6 +17,7 @@ import { createSimulator } from '../mirage/server.mjs';
 import { createFixture } from './fixture.mjs';
 import { prepareProject } from '../lense/project-scaffold.mjs';
 import { paqviloPrefix } from '../lense/command-hint.mjs';
+import { hintCommands } from './helpers/mirage-in-process.mjs';
 
 // `paqvilo mirage dev|start` exports MIRAGE_SETUP_RUNTIME to its child; inherited here it would rename restart commands.
 delete process.env.MIRAGE_SETUP_RUNTIME;
@@ -30,6 +32,9 @@ const minimal = {
   defaultSite: 'portal',
   sites: { portal: { source: '.', environments: { dev: 'http://127.0.0.1:8787' }, mirage: { port: 0 } } },
 };
+// A path as a printed command writes it: with slashes on Windows, where Git Bash changes backslashes.
+const shown = (file) => (process.platform === 'win32' ? file.replaceAll('\\', '/') : file);
+const quoted = (file) => (process.platform === 'win32' ? `"${shown(file)}"` : `'${file}'`);
 // The command prefix the setup server derives for the folder it serves (lense/command-hint.mjs).
 const prefixOf = (directory) => paqviloPrefix(directory).join(' ');
 const prefixPattern = (directory) => RegExp.escape(prefixOf(directory));
@@ -166,8 +171,8 @@ test('schema failures, dangerous keys and concurrent edits leave original docume
     [[set(['browser', 'headless'], 'wrong')], /browser\.headless must be true or false/],
     [[set(['__proto__', 'polluted'], true)], /Invalid configuration field path/],
     [
-      [set(['sites', 'portal', 'mirage', 'observed'], { loginPath: '/SignIn' })],
-      /observed\.evidence must name the observation/,
+      [set(['sites', 'portal', 'mirage', 'observed'], { loginPath: 'SignIn' })],
+      /observed\.loginPath must be a site-relative path/,
     ],
     [[{ op: 'set', path: ['sites', 'portal', 'routes'], yaml: '[' }], /Flow sequence must end/],
   ]) {
@@ -624,7 +629,10 @@ test('restart drift follows the runtime identity and names the restart command',
   const base = new URL(server.url).origin;
   let status = await fetch(base + '/_setup/api/status').then((response) => response.json());
   assert.equal(status.runtime.restartRequired, false);
-  assert.equal(status.runtime.restartCommand, `${prefixOf(directory)} lense dev --config "${filename}" --site portal`);
+  assert.equal(
+    status.runtime.restartCommand,
+    `${prefixOf(directory)} lense dev --config ${quoted(filename)} --site portal`,
+  );
   await fs.appendFile(path.join(directory, '.gitignore'), '/invented-output/\n');
   await fs.appendFile(filename, '# comment only\n');
   status = await fetch(base + '/_setup/api/status').then((response) => response.json());
@@ -655,7 +663,7 @@ test('restart drift follows the runtime identity and names the restart command',
   const projectStatus = await fetch(new URL('api/status', project.url)).then((response) => response.json());
   assert.match(
     projectStatus.runtime.restartCommand,
-    new RegExp(String.raw`^${prefixPattern(directory)} mirage serve --project .*mirage\.project\.yml"?$`),
+    new RegExp(String.raw`^${prefixPattern(directory)} mirage serve --project .*mirage\.project\.yml["']?$`),
   );
   assert.equal(projectStatus.ready, true);
   assert.equal(projectStatus.stages.find((item) => item.id === 10).status, 'done');
@@ -677,12 +685,44 @@ test('setup commands start the way paqvilo runs in the served folder and name on
     prefix: 'npx --no-install paqvilo',
     setup: 'npx --no-install paqvilo doctor --setup',
   });
-  assert.equal(value.runtime.restartCommand, `npx --no-install paqvilo lense dev --config ${filename} --site portal`);
+  assert.equal(
+    value.runtime.restartCommand,
+    `npx --no-install paqvilo lense dev --config ${shown(filename)} --site portal`,
+  );
   // The scaffold's check:setup script stands for the setup check once the project defines it as that command.
   manifest.scripts = { 'check:setup': 'paqvilo doctor --setup --config ./paqvilo.config.yml' };
   await fs.writeFile(path.join(directory, 'package.json'), JSON.stringify(manifest));
   value = await status();
   assert.equal(value.commands.setup, 'npm run check:setup');
+});
+
+test('the commands of the setup page keep a settings file name that a shell would change', async (t) => {
+  const directory = await work(t),
+    name = 'x$y & 100%.yml';
+  await fs.writeFile(path.join(directory, name), YAML.stringify(minimal));
+  const server = await startSetupServer({
+    directory,
+    config: name,
+    processEnv: {},
+    runtime: { product: 'Lense', site: 'portal' },
+  });
+  ownedFixture(t).add(() => server.close());
+  const { guide, runtime } = await fetch(new URL('api/status', server.url)).then((response) => response.json());
+  for (const [command, words, file] of [
+    [guide.inspect, ['lense', 'doctor'], name],
+    [guide.data, ['mirage', 'data', 'scaffold', '--profile', 'smoke', '--state', '.paqvilo/smoke-state.json'], name],
+    [guide.preview, ['mirage', 'dev'], name],
+    [guide.project, ['mirage', 'init'], name],
+    [guide.live, ['lense', 'dev'], name],
+    [runtime.restartCommand, ['lense', 'dev'], path.join(directory, name)],
+  ]) {
+    const rest = command === guide.inspect ? '--all' : '--site portal';
+    if (process.platform === 'win32') {
+      // No quotes keep this name in every Windows shell, so Node gets it encoded; the words after it stay readable.
+      assert.ok(command.startsWith('node -e "') && command.endsWith(`" -- ${rest}`), command);
+      assert.deepEqual(hintCommands(command).commands, [[...words, '--config', file]]);
+    } else assert.equal(command, `${prefixOf(directory)} ${words.join(' ')} --config '${file}' ${rest}`);
+  }
 });
 
 test('linked project files outside the catalogue folder, under .paqvilo/ or not project documents are refused without text or save target', async (t) => {
@@ -932,8 +972,18 @@ test('restart drift names the running site and command, is unknown when the iden
   ownedFixture(t).add(() => first.server.close());
   const status = await fetch(first.base + '/_setup/api/status').then((response) => response.json());
   assert.equal(status.runtime.site, 'beta');
-  assert.equal(status.runtime.restartCommand, `${prefixOf(directory)} mirage serve --config "${filename}" --site beta`);
-  assert.equal(status.commandArgs.site, '--site beta');
+  assert.equal(
+    status.runtime.restartCommand,
+    `${prefixOf(directory)} mirage serve --config ${quoted(filename)} --site beta`,
+  );
+  const run = prefixOf(directory);
+  assert.deepEqual(status.guide, {
+    inspect: `${run} lense doctor --config paqvilo.config.yml --all`,
+    data: `${run} mirage data scaffold --profile smoke --state .paqvilo/smoke-state.json --config paqvilo.config.yml --site beta`,
+    preview: `${run} mirage dev --config paqvilo.config.yml --site beta`,
+    project: `${run} mirage init --config paqvilo.config.yml --site beta`,
+    live: `${run} lense dev --config paqvilo.config.yml --site beta`,
+  });
   assert.match(status.runtime.restartScope, /Mirage runtime/);
   const previous = process.env.MIRAGE_SETUP_RUNTIME;
   process.env.MIRAGE_SETUP_RUNTIME = JSON.stringify({ site: 'beta', command: 'mirage dev' });
@@ -1211,6 +1261,34 @@ test('a save that outlasts the old stale window keeps its lock against a second 
   assert.match(await fs.readFile(path.join(directory, 'paqvilo.config.local.yml'), 'utf8'), /chromium/);
   await assert.rejects(fs.access(path.join(directory, 'paqvilo.config.yml.setup.lock')), { code: 'ENOENT' });
 });
+
+// @test-kind contract: a save waits while another program has the configuration open, and never overwrites an edit made meanwhile.
+test(
+  'a save waits for a program that has the configuration file open and keeps an edit made meanwhile',
+  HOLDS_ON_WINDOWS,
+  async (t) => {
+    const directory = await work(t),
+      file = path.join(directory, 'paqvilo.config.yml');
+    await fs.writeFile(file, YAML.stringify(minimal));
+    const store = new SetupStore({ directory, processEnv: {} });
+    const saving = holdFile(t, file);
+    await edit(store, 'shared', [set(['sites', 'portal', 'mirage', 'port'], 8801)]);
+    assert.equal(saving.refusals, 2);
+    assert.equal(YAML.parse(await fs.readFile(file, 'utf8')).sites.portal.mirage.port, 8801);
+
+    const edited = '# saved in an editor\n' + YAML.stringify(minimal);
+    holdFile(t, file, { times: 1, onRefusal: () => fs.writeFile(file, edited) });
+    await assert.rejects(
+      edit(store, 'shared', [set(['sites', 'portal', 'mirage', 'port'], 8802)]),
+      (error) => error.status === 409 && /changed while saving/.test(error.message),
+    );
+    assert.equal(await fs.readFile(file, 'utf8'), edited);
+    assert.deepEqual(
+      (await fs.readdir(directory)).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock')),
+      [],
+    );
+  },
+);
 
 /** The number of a live process other than this one: an owned node child that ends when its input ends. */
 async function liveHolder(t) {

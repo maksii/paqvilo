@@ -243,7 +243,7 @@ async function datasetPortal(t, options = {}) {
     if (url.pathname.startsWith('/_services/')) bodies.push({ path: url.pathname, body: request.postDataJSON() });
   });
   if (options.initScript) await page.addInitScript(options.initScript);
-  if (options.signIn) await signInContext(context, app, options.signIn.contactId, options.signIn);
+  if (options.signIn) await signInContext(context, app, options.signIn.contactId, { roles: options.signIn.roles });
   const grid = Promise.withResolvers();
   if (options.checkPending) {
     await page.route('**/_services/entity-grid-data.json/**', (route) => grid.resolve(route), { times: 1 });
@@ -595,6 +595,25 @@ test('list paging, sorting, filtering, selection, columns and links follow the c
   // openDatasetItem returns undefined and does not navigate, although the list has a details page.
   assert.equal(view.open.result, '$undefined');
   assert.equal(new URL(page.url()).pathname, '/');
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a component's filter that names a joined column of the view as "alias.column" is posted and answers 500, and its sort by that column is posted to a query without any order
+test('a list data set posts a filter and a sort that name a joined column of the view', async (t) => {
+  const { page, errors, bodies } = await datasetPortal(t);
+  const grid = () => bodies.filter((entry) => entry.path.startsWith('/_services/entity-grid-data.json/'));
+  const statuses = [];
+  page.on('response', (response) => {
+    if (response.url().includes('/_services/entity-grid-data.json/')) statuses.push(response.status());
+  });
+  await act(page, "ds.sorting = [{ name: 'ct.emailaddress1', sortDirection: 1 }]; ds.refresh();");
+  assert.equal(grid().at(-1).body.sortExpression, 'ct.emailaddress1 DESC');
+  await act(
+    page,
+    "ds.filtering.setFilter({ filterOperator: 0, conditions: [{ attributeName: 'ct.emailaddress1', conditionOperator: 0, value: 'x' }] }); ds.refresh();",
+  );
+  assert.match(grid().at(-1).body.pcfFilter, /<condition attribute="ct\.emailaddress1" operator="eq" value="x"\/>/);
+  assert.deepEqual(statuses, [200, 500]);
   assert.deepEqual(errors, []);
 });
 

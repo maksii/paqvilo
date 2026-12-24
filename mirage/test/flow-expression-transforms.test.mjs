@@ -92,12 +92,12 @@ test('first and last accept only strings or arrays and preserve valid endpoint v
       Failure: {
         type: 'Response',
         runAfter: { Endpoint: ['Failed'] },
-        inputs: { statusCode: 422, body: "@outputs('Endpoint')?['error']?['code']" },
+        inputs: { statusCode: 422, body: "@actions('Endpoint')?['error']?['code']" },
       },
     }),
     input: { 0: 'invented' },
   });
-  assert.deepEqual(answer, { status: 422, body: 'LocalFlowExpression' });
+  assert.deepEqual(answer, { status: 422, body: 'InvalidTemplate' });
 });
 
 test('skip and take preserve collection types, return new arrays and reject unsafe count coercions', () => {
@@ -164,12 +164,12 @@ test('substring bounds failure follows the imported flow failure branch', async 
       Failed: {
         type: 'Response',
         runAfter: { Extract: ['Failed'] },
-        inputs: { statusCode: 422, body: "@outputs('Extract')?['error']?['code']" },
+        inputs: { statusCode: 422, body: "@actions('Extract')?['error']?['code']" },
       },
     }),
     input: {},
   });
-  assert.deepEqual(answer, { status: 422, body: 'LocalFlowExpression' });
+  assert.deepEqual(answer, { status: 422, body: 'InvalidTemplate' });
 });
 
 const GUID = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
@@ -193,8 +193,10 @@ test('formatDateTime applies standard and custom .NET formats for en-us', () => 
   assert.equal(value("@formatDateTime('2026-01-02T03:04:05Z', 'D', 'en-us')"), 'Friday, January 2, 2026');
   assert.equal(value("@formatDateTime('2026-01-02T15:04:05Z', 'h:mm tt')"), '3:04 PM');
   invalid("@formatDateTime('2026-01-02T03:04:05Z', 'Q')");
+  assert.equal(value("@formatDateTime('2026-01-02T03:04:05Z', 'D', 'de-de')"), 'Freitag, 2. Januar 2026');
+  // The Thai culture counts years in another calendar.
   assert.throws(
-    () => value("@formatDateTime('2026-01-02T03:04:05Z', 'yyyy', 'de-de')"),
+    () => value("@formatDateTime('2026-01-02T03:04:05Z', 'yyyy', 'th-th')"),
     (error) => error.status === 501 && error.code === 'LocalFlowUnsupported',
   );
 });

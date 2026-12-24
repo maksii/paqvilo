@@ -168,6 +168,10 @@ const PARAMETER_TERMS = new Set([
   ].map((name) => `odata.${name}`),
 ]);
 
+/** The reader's refusal of a plain value where a related record or a structure belongs. */
+export const navigationValueMessage = (name) =>
+  `A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property '${name}'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.`;
+
 const inside = (position, part) => (position === 'record' ? part : `${position}.${part}`);
 
 /**
@@ -297,6 +301,13 @@ class PayloadReader {
       this.annotated(name, position);
     }
     if (node.type === 'array' && navigation.many) {
+      // Recorded 2026-12-24, two runs, for every caller.
+      if (!node.items.length)
+        throw this.fail(
+          "The value of 'odata.bind' property annotation is an empty array. The 'odata.bind' property annotation must have a non-empty array as its value.",
+          position,
+          'bind-empty',
+        );
       for (const item of node.items) this.textAnnotation(item, 'odata.bind', position, 'bind-text');
       return;
     }
@@ -313,11 +324,7 @@ class PayloadReader {
     const { many, mapping } = navigation;
     if (node.type === 'null' && !many) return null;
     if (node.type !== 'array' && node.type !== 'object' && node.type !== 'null')
-      throw this.fail(
-        `A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property '${name}'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.`,
-        position,
-        'navigation-node',
-      );
+      throw this.fail(navigationValueMessage(name), position, 'navigation-node');
     if (many !== (node.type === 'array'))
       throw this.fail(
         `A node of type '${nodeName(node)}' was read from the JSON reader when trying to read the contents of the property '${name}'; however, ${many ? "a 'StartArray' node" : "a 'StartObject' node or 'PrimitiveValue' node with null value"} was expected.`,
@@ -717,7 +724,7 @@ class PayloadReader {
     return this.fail(
       node.type === 'array'
         ? `A node of type 'StartArray' was read from the JSON reader when trying to read the contents of the property '${name}'; however, a 'StartObject' node or 'PrimitiveValue' node with null value was expected.`
-        : `A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property '${name}'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.`,
+        : navigationValueMessage(name),
       state,
       node.type === 'array' ? 'structure-array' : 'structure-scalar',
     );

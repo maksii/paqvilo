@@ -931,6 +931,18 @@ test('a modern list asks again for a configuration that failed', async () => {
   assert.equal(errorShown(), false);
 });
 
+// @test-kind contract: the configuration's refusal of a visitor who may not read the table shows the list's own access denied message, not its error view.
+test('a modern list whose configuration is refused shows its access denied message', async () => {
+  const { window } = browser();
+  const { messages } = modernListPage(window, LIST_COLUMNS);
+  const refusal = String.raw`{"message":"You don\u0027t have the appropriate permissions."}`;
+  window.fetch = async () => new Response(refusal, { status: 500, headers: { 'content-type': 'application/json' } });
+  const $pages = await window.Microsoft.PowerPages.onPagesClientApiReady();
+  await $pages.currentPage.lists.getAll()[0].__loadMore();
+  const shown = (name) => messages.find((message) => message.matches(name)).hidden === false;
+  assert.deepEqual([shown('.view-access-denied'), shown('.view-error')], [true, false]);
+});
+
 // @test-kind contract: a list response that cannot be read shows the list error view and is logged with console.error.
 test('a list response that is not JSON shows the list error view and is logged', async () => {
   const { window, logs } = browser();

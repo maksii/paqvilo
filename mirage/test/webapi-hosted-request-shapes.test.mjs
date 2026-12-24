@@ -145,7 +145,7 @@ async function portal(t, { observed = HOSTED, settings = [], permissions, extraM
 // @test-kind observation: signed-in demo sl-dec21 sl-cache, repeated keyed read after a Dataverse update and a different projection
 test('a site can serve an earlier keyed read after an external update, until the portal writes', async (t) => {
   const observed = { ...HOSTED, webApiReadCache: { seconds: 300, externalUpdates: 'stale' } };
-  const { app, call } = await portal(t, { observed });
+  const { app, call } = await portal(t, { observed, settings: [['Webapi/x_item/fields', 'x_itemid,x_name,x_doc']] });
   const key = `/_api/x_items(${ITEM})`;
   const read = () => call('GET', key + '?$select=x_name');
   const first = await read();
@@ -250,10 +250,35 @@ test('a JSON.NET portal routes hosted URL shapes as the hosted Web API does', as
   assert.equal(head.text, '');
 });
 
-test('without the JSON.NET observation the local routes keep their answers', async (t) => {
-  const { call } = await portal(t, { observed: null });
+test('a site without the JSON.NET gateway keeps the local routes', async (t) => {
+  const { call } = await portal(t, {
+    observed: { webApiReadResponse: 'local' },
+  });
   assert.equal((await call('GET', `/_api/x_items(${ITEM})/?$select=x_name`)).status, 404);
-  assert.equal((await call('HEAD', `/_api/x_items(${ITEM})?$select=x_name`)).status, 200);
+});
+
+// dec17-portal method-head-entity and method-options, and a later HEAD of a row on another site (two runs each): every
+// recorded hosted site answers 406, so no site setting selects it.
+test('HEAD and OPTIONS of a published table answer 406 without a site observation', async (t) => {
+  const { call } = await portal(t, { observed: null });
+  for (const method of ['HEAD', 'OPTIONS'])
+    for (const route of [`/_api/x_items(${ITEM})?$select=x_name`, '/_api/x_items']) {
+      const answer = await call(method, route);
+      assert.equal(answer.status, 406, `${method} ${route}`);
+      assert.equal(answer.text, '', `${method} ${route}`);
+      assert.equal(answer.headers.get('content-length'), '0', `${method} ${route}`);
+      assert.equal(answer.headers.get('content-type'), null, `${method} ${route}`);
+    }
+});
+
+// @test-kind unproven: HEAD and OPTIONS of an address that names no table were not recorded
+test('the service documents keep their answers on a site without the JSON.NET gateway', async (t) => {
+  const { call } = await portal(t, {
+    observed: { webApiReadResponse: 'local' },
+  });
+  for (const route of ['/_api/$metadata', "/_api/EntityDefinitions(LogicalName='x_item')"])
+    for (const method of ['HEAD', 'OPTIONS'])
+      assert.notEqual((await call(method, route)).status, 406, `${method} ${route}`);
 });
 
 // dec17-portal method-put-entity, method-delete-collection and method-post-entity-key (demo runs a and b of two sessions).
@@ -376,7 +401,8 @@ test('the observed read cache answers a repeated URL whatever its include-annota
 });
 
 // dec17-portal settings-use-fields-from-view after.a and after.b (spare): with UseFieldsFromView the key in $filter was
-// refused naming the key, while the view's columns were served.
+// refused naming the key, while the view's columns were served. An explicit list without the key answers the same 403
+// 90040101 (recorded live 2026-12-23, two runs).
 test('with the view columns a $filter on an unlisted primary key is refused naming the key', async (t) => {
   const { app } = await portal(t);
   const policyFor = (fromView) =>
@@ -393,12 +419,12 @@ test('with the view columns a $filter on an unlisted primary key is refused nami
       'x_item',
     );
   const query = new URLSearchParams({ $select: 'x_name', $filter: `x_itemid eq ${ITEM}` });
-  assert.throws(
-    () => policyFor(true).assertQuery(query),
-    (error) =>
-      error.status === 403 && error.message === 'Attribute x_itemid in table x_item is not enabled for Web Api.',
-  );
-  assert.doesNotThrow(() => policyFor(false).assertQuery(query));
+  for (const fromView of [true, false])
+    assert.throws(
+      () => policyFor(fromView).assertQuery(query),
+      (error) =>
+        error.status === 403 && error.message === 'Attribute x_itemid in table x_item is not enabled for Web Api.',
+    );
 });
 
 // dec17-portal serverlogic-get, serverlogic-post-body and serverlogic-unknown-and-unmapped-method (demo runs a and b): the

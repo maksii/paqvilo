@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { credentialStore, existingPathError, protectSecret } from './connection.mjs';
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 const limit = 256 * 1024;
@@ -48,8 +49,9 @@ export async function saveProtectedState(
     'a protected state file path under .paqvilo/',
   ),
   value,
-  { purpose, exclusive = true } = {},
+  { purpose, exclusive = true, ...unknown } = {},
 ) {
+  assertKnownOptions('saveProtectedState(file, value, options)', unknown, ['purpose', 'exclusive']);
   file = target(file, purpose);
   if (typeof exclusive !== 'boolean') throw new Error('Protected state exclusive must be Boolean.');
   const text = plaintext(value, purpose),
@@ -97,8 +99,9 @@ export async function saveProtectedState(
  * payload as well as public metadata; never log the returned caller-owned value. */
 export async function loadProtectedState(
   file = requiredArgument('loadProtectedState(file, { purpose })', 'a protected state file path under .paqvilo/'),
-  { purpose } = {},
+  { purpose, ...unknown } = {},
 ) {
+  assertKnownOptions('loadProtectedState(file, options)', unknown, ['purpose']);
   file = target(file, purpose);
   const handle = await fs.open(file, 'r');
   let record;

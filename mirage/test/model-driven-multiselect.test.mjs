@@ -380,12 +380,12 @@ test('a SOAP RetrieveMultiple returns the same selection value for an array-stor
     soapExecute('RetrieveMultipleRequest', 'RetrieveMultiple', [soapPair('Query', contactQuery)]),
   );
   assert.equal(res.status, 200, res.body);
-  const values = [...res.body.matchAll(/<b:key>hobbies<\/b:key><b:value i:type="([^"]+)">([^<]*)<\/b:value>/g)].map(
-    (match) => [match[1], match[2]],
+  const values = [...res.body.matchAll(/<b:key>hobbies<\/b:key><b:value i:type="([^"]+)">(.*?)<\/b:value>/g)].map(
+    ([, type, options]) => [type, [...options.matchAll(/<a:Value>([^<]*)<\/a:Value>/g)].map((match) => match[1])],
   );
   assert.deepEqual(values, [
-    ['c:string', '1,2,3'],
-    ['c:string', '1,2,3'],
+    ['x9:OptionSetValueCollection', ['1', '2', '3']],
+    ['x9:OptionSetValueCollection', ['1', '2', '3']],
   ]);
 });
 

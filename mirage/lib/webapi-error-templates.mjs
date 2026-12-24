@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { odataReaderTemplateDescriptor } from './webapi-error-details.mjs';
 import { templateDataRecord, templateDataArray } from './error-template-data.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const TYPES = new Set([
   'Edm.String',
@@ -43,7 +44,7 @@ export function webApiReaderTemplateKey(descriptor) {
     Object.keys(descriptor).length !== fields.length + 1 ||
     Object.keys(descriptor).some((key) => key !== 'kind' && !fields.includes(key))
   )
-    throw new Error('Finite reader template descriptor required');
+    throw new Error('Finite reader template descriptor required' + (fields ? expectedKeys(['kind', ...fields]) : ''));
   for (const field of fields)
     if (!(field.endsWith('Type') ? TYPES : NODES).has(descriptor[field]))
       throw new Error('Unsupported reader template type/node');

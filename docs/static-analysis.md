@@ -32,7 +32,8 @@ checkout overrides apply as for `--config`. The site's portal `source` and `mira
 checkout root. Catalogue `mirage.codeApps[].dir` and `mirage.canvas.sources` use the catalogue folder.
 Analysis also reads declared sources from the site's linked project without following its inheritance
 again. Explicit project `solutions`, `portals`, `codeApps` and `canvas.sources` use the project folder
-and replace the corresponding inherited list, including when empty. The selected site's
+and replace the corresponding inherited list, including when empty: `portals: []` keeps an inherited portal out of the
+review. The selected site's
 `analysis.limits` include catalogue defaults. Each `--analysis-limit` overrides just the named ceiling.
 
 ## Findings and gates
@@ -51,9 +52,13 @@ and `coverage.exhaustedLimits` before relying on a report.
 - **Warning:** a concrete risk or inconsistency to review; intended configurations may be valid.
 - **Hint:** a possible improvement, missing context or unresolved dependency.
 
+Findings are listed errors first. `--summary` prints only the counts and the errors, and `--min-severity` leaves out the
+findings below a severity ([findings](cli.md#findings)). Neither changes the gate.
+
 Findings carry a stable rule ID, severity, category, confidence, source-relative location, explanation,
 remediation and references. Messages omit source excerpts, setting values, action names, source URLs and
-parser error text; paths and validated metadata GUIDs remain, so keep private reports under the project's
+parser error text (`FLOW-EXPR-003` names the flow, action and input it is about); paths and validated metadata
+GUIDs remain, so keep private reports under the project's
 ignored `.paqvilo/`. Text output prints file paths relative to the working directory (terminal links) with
 terminal controls escaped; `--json` keeps root-relative labels.
 
@@ -100,6 +105,19 @@ Some advice needs context: public access may be deliberate, view-based Web API f
 evidence, dynamic query builders cannot be inferred from literals, and project routes or server-managed
 field allowlists are not universal contracts.
 
+### Escaped flow expressions
+
+`FLOW-EXPR-003` is a hint for a cloud flow or Logic App action input that starts with `@@item(`,
+`@@body(` or `@@outputs(`, also inside a key/value map or an array. The doubled `@` is the
+[language's escape](https://learn.microsoft.com/en-us/azure/logic-apps/workflow-definition-language-schema):
+the flow writes the text with one `@` removed and does not evaluate it. A Select with
+`"select": "@@item()?['new_code']"` gives `@item()?['new_code']` once per row. To evaluate the value, start
+it with a single `@`; in the designer, enter it as an expression. Keep `@@` when you want the literal text.
+
+The message names the flow (its exported display name, else the file name), the action and the input path,
+and `field` is that path, such as `actions.Two.inputs.select.code`. Names are cut to 80 characters. Text
+that only contains `@@` elsewhere, such as after other words, is not reported.
+
 ### Azure site settings
 
 For each website, `PP-AI-001` checks that an export declaring either
@@ -126,14 +144,19 @@ For HTTP actions, `FLOW-SEC-002` warns about literal
 [API Management](https://learn.microsoft.com/en-us/azure/api-management/api-management-subscriptions)
 `Ocp-Apim-Subscription-Key` headers. `FLOW-SEC-003` flags dynamic values when secure input logging is unspecified.
 
+`content.fetchxml-unbounded` reports a FetchXML query without a result bound. `count` bounds it, and so does `top`
+outside a portal. In a portal source `top` bounds nothing: the portal never applies it, so the query returns every
+matching row. A portal source is a Liquid source or script of a portal root, of an export with its website record, or of
+a portal record field; server logic code is not one.
+
 ## Bounded local inventory
 
-Default ceilings, shared by all roots: 128 roots; 10,000 files, directories, records, content units and
+Default ceilings, shared by all roots: 128 roots; 50,000 files, directories, records, content units and
 findings; 100,000 directory entries; 2 MiB per file; 64 MiB processed in total. Reads are
 descriptor-based and confined to their roots.
 
 A site with larger sources raises the ceilings it needs, in the catalogue (`sites.<id>.analysis.limits`,
-for example `files: 50000`) or for one run (`--analysis-limit files=50000`, repeatable; it overrides the
+for example `files: 80000`) or for one run (`--analysis-limit files=80000`, repeatable; it overrides the
 catalogue). The names are `roots`, `files` (also records, content units and findings), `directories`,
 `entries`, `fileBytes`, `archiveBytes` and `totalBytes`. The maximums are 1,024 roots, 500,000 files and
 directories, 5,000,000 entries, 64 MiB per file, 128 MiB per archive and 1 GiB in total. The archive
@@ -155,6 +178,14 @@ defaults:
       archiveBytes: 37748736
       totalBytes: 134217728
 ```
+
+The extension of a file decides how it is read. An export names a web file after its record, which often has no
+extension. The type then comes from the metadata of the web file (`<name>.webfile.yml`, or `powerpagecomponent.xml`):
+the attachment's file name, then its MIME type, then the partial URL. Scripts, style sheets and HTML are read; another
+type, such as a picture, is left out. Text whose type nothing names is listed in `coverage.skipped` with the reason
+`unknown-web-file-type`, and the report is incomplete: it may be a script. Give such a web file a name with an
+extension. A file in `web-files` without metadata is left out as before. The script of a server logic in a Solution
+(`filecontent/<name>.sl`) is read as a script that runs on the server.
 
 With several roots, a file is labelled relative to the roots' common folder (a project file does not
 count); a root nested in another is read as its own root; a root outside that folder, or roots without

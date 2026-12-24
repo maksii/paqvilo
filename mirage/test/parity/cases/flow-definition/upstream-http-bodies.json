@@ -1,0 +1,2057 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "flow-definition",
+  "suite": "upstream-http-bodies",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Automate cloud flow with an HTTP request trigger",
+    "version": "make.powerautomate.com, 2026-12-22",
+    "scope": "body() of an Http action whose answer is application/xml, text/xml, a url-encoded form, a multipart form, JSON or application/octet-stream: the value itself, its $content-type and $content, string(), concat(), an interpolation, length(), json(), xml(), xpath(), formDataValue(), formDataMultiValues() and multipartBody() on it, each with its output or its error. The recorded flow ran every expression after one Http action; each case has one group of them. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-http-bodies-a",
+      "sha256": "fa3d3c4f5737fd29b5b4e2552a9ea77542f9fa39c6f55d97052a48f39ccd037a",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-http-bodies-b",
+      "sha256": "1e6921765ca7e6f7f60dbf0f835535617562984e1ac0c8066577dd0179d17710",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "application-xml:values",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_type": {
+              "type": "Compose",
+              "inputs": "@body('H')?['$content-type']",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_content": {
+              "type": "Compose",
+              "inputs": "@base64ToString(body('H')?['$content'])",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_text": {
+              "type": "Compose",
+              "inputs": "@concat('', body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_interpolated": {
+              "type": "Compose",
+              "inputs": "[@{body('H')}]",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_length": {
+              "type": "Compose",
+              "inputs": "@length(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_json": {
+              "type": "Compose",
+              "inputs": "@json(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "body": "@body('H')",
+                  "string": "@string(body('H'))",
+                  "type": "@actions('P_type')",
+                  "content": "@actions('P_content')",
+                  "text": "@actions('P_text')",
+                  "interpolated": "@actions('P_interpolated')",
+                  "length": "@actions('P_length')",
+                  "json": "@actions('P_json')"
+                }
+              },
+              "runAfter": {
+                "P_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_content": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_text": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_interpolated": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_length": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_json": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data.xml"
+        },
+        "served": {
+          "contentType": "application/xml",
+          "text": "<?xml version=\"1.0\"?><order id=\"1\"><name>Café</name></order>"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "body": {
+            "$content-type": "application/xml",
+            "$content": "PD94bWwgdmVyc2lvbj0iMS4wIj8+PG9yZGVyIGlkPSIxIj48bmFtZT5DYWbDqTwvbmFtZT48L29yZGVyPg=="
+          },
+          "string": "<?xml version=\"1.0\"?><order id=\"1\"><name>Café</name></order>",
+          "type": {
+            "status": "Succeeded",
+            "outputs": "application/xml",
+            "error": null
+          },
+          "content": {
+            "status": "Succeeded",
+            "outputs": "<?xml version=\"1.0\"?><order id=\"1\"><name>Café</name></order>",
+            "error": null
+          },
+          "text": {
+            "status": "Succeeded",
+            "outputs": "<?xml version=\"1.0\"?><order id=\"1\"><name>Café</name></order>",
+            "error": null
+          },
+          "interpolated": {
+            "status": "Succeeded",
+            "outputs": "[<?xml version=\"1.0\"?><order id=\"1\"><name>Café</name></order>]",
+            "error": null
+          },
+          "length": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_length' inputs at line '0' and column '0': 'The template language function 'length' expects its parameter to be an array or a string. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#length for usage details.'."
+            }
+          },
+          "json": {
+            "status": "Succeeded",
+            "outputs": {
+              "?xml": {
+                "@version": "1.0"
+              },
+              "order": {
+                "@id": "1",
+                "name": "Café"
+              }
+            },
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "application-xml:xml",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_xml": {
+              "type": "Compose",
+              "inputs": "@xml(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_xpath": {
+              "type": "Compose",
+              "inputs": "@xpath(xml(body('H')), 'string(/order/name)')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "xml": "@actions('P_xml')",
+                  "xpath": "@actions('P_xpath')"
+                }
+              },
+              "runAfter": {
+                "P_xml": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_xpath": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data.xml"
+        },
+        "served": {
+          "contentType": "application/xml",
+          "text": "<?xml version=\"1.0\"?><order id=\"1\"><name>Café</name></order>"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "xml": {
+            "status": "Succeeded",
+            "outputs": {
+              "$content-type": "application/xml",
+              "$content": "PD94bWwgdmVyc2lvbj0iMS4wIj8+PG9yZGVyIGlkPSIxIj48bmFtZT5DYWbDqTwvbmFtZT48L29yZGVyPg=="
+            },
+            "error": null
+          },
+          "xpath": {
+            "status": "Succeeded",
+            "outputs": "Café",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "application-xml:form",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_form": {
+              "type": "Compose",
+              "inputs": "@formDataValue('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_formMany": {
+              "type": "Compose",
+              "inputs": "@formDataMultiValues('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_part": {
+              "type": "Compose",
+              "inputs": "@multipartBody('H', 0)",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "form": "@actions('P_form')",
+                  "formMany": "@actions('P_formMany')",
+                  "part": "@actions('P_part')"
+                }
+              },
+              "runAfter": {
+                "P_form": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_formMany": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_part": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data.xml"
+        },
+        "served": {
+          "contentType": "application/xml",
+          "text": "<?xml version=\"1.0\"?><order id=\"1\"><name>Café</name></order>"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "form": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_form' inputs at line '0' and column '0': 'The template language function 'formDataValue' failed to retrieve formdata contents from outputs. The output content is not a valid form data content. Supported form data content types are 'multipart/form-data' and 'application/x-www-form-urlencoded' and the provided content type is 'application/xml'.'."
+            }
+          },
+          "formMany": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_formMany' inputs at line '0' and column '0': 'The template language function 'formDataMultiValues' failed to retrieve formdata contents from outputs. The output content is not a valid form data content. Supported form data content types are 'multipart/form-data' and 'application/x-www-form-urlencoded' and the provided content type is 'application/xml'.'."
+            }
+          },
+          "part": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_part' inputs at line '0' and column '0': 'The template language function 'multipartBody' failed to retrieve multipart contents from outputs. The supported multipart content type is 'multipart/*' and the provided content type is 'application/xml'. '."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "text-xml:values",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_type": {
+              "type": "Compose",
+              "inputs": "@body('H')?['$content-type']",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_content": {
+              "type": "Compose",
+              "inputs": "@base64ToString(body('H')?['$content'])",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_text": {
+              "type": "Compose",
+              "inputs": "@concat('', body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_interpolated": {
+              "type": "Compose",
+              "inputs": "[@{body('H')}]",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_length": {
+              "type": "Compose",
+              "inputs": "@length(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_json": {
+              "type": "Compose",
+              "inputs": "@json(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "body": "@body('H')",
+                  "string": "@string(body('H'))",
+                  "type": "@actions('P_type')",
+                  "content": "@actions('P_content')",
+                  "text": "@actions('P_text')",
+                  "interpolated": "@actions('P_interpolated')",
+                  "length": "@actions('P_length')",
+                  "json": "@actions('P_json')"
+                }
+              },
+              "runAfter": {
+                "P_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_content": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_text": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_interpolated": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_length": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_json": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data-text.xml"
+        },
+        "served": {
+          "contentType": "text/xml",
+          "text": "<order id=\"1\"><name>Cafe</name></order>"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "body": "<order id=\"1\"><name>Cafe</name></order>",
+          "string": "<order id=\"1\"><name>Cafe</name></order>",
+          "type": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_type' inputs at line '0' and column '0': 'The template language expression 'body('H')?['$content-type']' cannot be evaluated because property '$content-type' cannot be selected. Property selection is not supported on values of type 'String'. Please see https://aka.ms/logicexpressions for usage details.'."
+            }
+          },
+          "content": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_content' inputs at line '0' and column '0': 'The template language expression 'base64ToString(body('H')?['$content'])' cannot be evaluated because property '$content' cannot be selected. Property selection is not supported on values of type 'String'. Please see https://aka.ms/logicexpressions for usage details.'."
+            }
+          },
+          "text": {
+            "status": "Succeeded",
+            "outputs": "<order id=\"1\"><name>Cafe</name></order>",
+            "error": null
+          },
+          "interpolated": {
+            "status": "Succeeded",
+            "outputs": "[<order id=\"1\"><name>Cafe</name></order>]",
+            "error": null
+          },
+          "length": {
+            "status": "Succeeded",
+            "outputs": 39,
+            "error": null
+          },
+          "json": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_json' inputs at line '0' and column '0': 'The template language function 'json' parameter is not valid. The provided value '<order id=\"1\"><name>Cafe</name></order>' cannot be parsed: 'Unexpected character encountered while parsing value: <. Path '', line 0, position 0.'. Please see https://aka.ms/logicexpressions#json for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "text-xml:xml",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_xml": {
+              "type": "Compose",
+              "inputs": "@xml(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_xpath": {
+              "type": "Compose",
+              "inputs": "@xpath(xml(body('H')), 'string(/order/name)')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "xml": "@actions('P_xml')",
+                  "xpath": "@actions('P_xpath')"
+                }
+              },
+              "runAfter": {
+                "P_xml": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_xpath": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data-text.xml"
+        },
+        "served": {
+          "contentType": "text/xml",
+          "text": "<order id=\"1\"><name>Cafe</name></order>"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "xml": {
+            "status": "Succeeded",
+            "outputs": {
+              "$content-type": "application/xml;charset=utf-8",
+              "$content": "PG9yZGVyIGlkPSIxIj48bmFtZT5DYWZlPC9uYW1lPjwvb3JkZXI+"
+            },
+            "error": null
+          },
+          "xpath": {
+            "status": "Succeeded",
+            "outputs": "Cafe",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "text-xml:form",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_form": {
+              "type": "Compose",
+              "inputs": "@formDataValue('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_formMany": {
+              "type": "Compose",
+              "inputs": "@formDataMultiValues('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_part": {
+              "type": "Compose",
+              "inputs": "@multipartBody('H', 0)",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "form": "@actions('P_form')",
+                  "formMany": "@actions('P_formMany')",
+                  "part": "@actions('P_part')"
+                }
+              },
+              "runAfter": {
+                "P_form": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_formMany": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_part": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data-text.xml"
+        },
+        "served": {
+          "contentType": "text/xml",
+          "text": "<order id=\"1\"><name>Cafe</name></order>"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "form": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_form' inputs at line '0' and column '0': 'The template language function 'formDataValue' failed to retrieve formdata contents from outputs. The output content is not a valid form data content. Supported form data content types are 'multipart/form-data' and 'application/x-www-form-urlencoded' and the provided content type is '<null>'.'."
+            }
+          },
+          "formMany": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_formMany' inputs at line '0' and column '0': 'The template language function 'formDataMultiValues' failed to retrieve formdata contents from outputs. The output content is not a valid form data content. Supported form data content types are 'multipart/form-data' and 'application/x-www-form-urlencoded' and the provided content type is '<null>'.'."
+            }
+          },
+          "part": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_part' inputs at line '0' and column '0': 'The template language function 'multipartBody' failed to retrieve multipart contents from outputs. The supported multipart content type is 'multipart/*' and the provided content type is '<null>'. '."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "url-encoded:values",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_type": {
+              "type": "Compose",
+              "inputs": "@body('H')?['$content-type']",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_content": {
+              "type": "Compose",
+              "inputs": "@base64ToString(body('H')?['$content'])",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_text": {
+              "type": "Compose",
+              "inputs": "@concat('', body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_interpolated": {
+              "type": "Compose",
+              "inputs": "[@{body('H')}]",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_length": {
+              "type": "Compose",
+              "inputs": "@length(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_json": {
+              "type": "Compose",
+              "inputs": "@json(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "body": "@body('H')",
+                  "string": "@string(body('H'))",
+                  "type": "@actions('P_type')",
+                  "content": "@actions('P_content')",
+                  "text": "@actions('P_text')",
+                  "interpolated": "@actions('P_interpolated')",
+                  "length": "@actions('P_length')",
+                  "json": "@actions('P_json')"
+                }
+              },
+              "runAfter": {
+                "P_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_content": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_text": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_interpolated": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_length": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_json": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/form.txt"
+        },
+        "served": {
+          "contentType": "application/x-www-form-urlencoded",
+          "text": "a=1&b=two%20words&a=3"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "body": {
+            "$content-type": "application/x-www-form-urlencoded",
+            "$content": "YT0xJmI9dHdvJTIwd29yZHMmYT0z",
+            "$formdata": [
+              {
+                "key": "a",
+                "value": "1"
+              },
+              {
+                "key": "b",
+                "value": "two words"
+              },
+              {
+                "key": "a",
+                "value": "3"
+              }
+            ]
+          },
+          "string": "a=1&b=two%20words&a=3",
+          "type": {
+            "status": "Succeeded",
+            "outputs": "application/x-www-form-urlencoded",
+            "error": null
+          },
+          "content": {
+            "status": "Succeeded",
+            "outputs": "a=1&b=two%20words&a=3",
+            "error": null
+          },
+          "text": {
+            "status": "Succeeded",
+            "outputs": "a=1&b=two%20words&a=3",
+            "error": null
+          },
+          "interpolated": {
+            "status": "Succeeded",
+            "outputs": "[a=1&b=two%20words&a=3]",
+            "error": null
+          },
+          "length": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_length' inputs at line '0' and column '0': 'The template language function 'length' expects its parameter to be an array or a string. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#length for usage details.'."
+            }
+          },
+          "json": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_json' inputs at line '0' and column '0': 'The template language function 'json' expects its parameter to be a string or an XML. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#json for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "url-encoded:xml",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_xml": {
+              "type": "Compose",
+              "inputs": "@xml(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_xpath": {
+              "type": "Compose",
+              "inputs": "@xpath(xml(body('H')), 'string(/order/name)')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "xml": "@actions('P_xml')",
+                  "xpath": "@actions('P_xpath')"
+                }
+              },
+              "runAfter": {
+                "P_xml": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_xpath": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/form.txt"
+        },
+        "served": {
+          "contentType": "application/x-www-form-urlencoded",
+          "text": "a=1&b=two%20words&a=3"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "xml": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_xml' inputs at line '0' and column '0': 'The template language function 'xml' expects its parameter to be an object containing a content of a known type. The provided content type 'UrlEncodedFormData' is not supported.'."
+            }
+          },
+          "xpath": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_xpath' inputs at line '0' and column '0': 'The template language function 'xml' expects its parameter to be an object containing a content of a known type. The provided content type 'UrlEncodedFormData' is not supported.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "url-encoded:form",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_form": {
+              "type": "Compose",
+              "inputs": "@formDataValue('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_formMany": {
+              "type": "Compose",
+              "inputs": "@formDataMultiValues('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_part": {
+              "type": "Compose",
+              "inputs": "@multipartBody('H', 0)",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "form": "@actions('P_form')",
+                  "formMany": "@actions('P_formMany')",
+                  "part": "@actions('P_part')"
+                }
+              },
+              "runAfter": {
+                "P_form": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_formMany": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_part": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/form.txt"
+        },
+        "served": {
+          "contentType": "application/x-www-form-urlencoded",
+          "text": "a=1&b=two%20words&a=3"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "form": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_form' inputs at line '0' and column '0': 'The template language function 'formDataValue' failed to retrieve formdata contents from outputs. There are more than one items matching the field name 'a'.'."
+            }
+          },
+          "formMany": {
+            "status": "Succeeded",
+            "outputs": ["1", "3"],
+            "error": null
+          },
+          "part": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_part' inputs at line '0' and column '0': 'The template language function 'multipartBody' failed to retrieve multipart contents from outputs. The supported multipart content type is 'multipart/*' and the provided content type is 'application/x-www-form-urlencoded'. '."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "multipart:values",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_type": {
+              "type": "Compose",
+              "inputs": "@body('H')?['$content-type']",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_content": {
+              "type": "Compose",
+              "inputs": "@base64ToString(body('H')?['$content'])",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_text": {
+              "type": "Compose",
+              "inputs": "@concat('', body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_interpolated": {
+              "type": "Compose",
+              "inputs": "[@{body('H')}]",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_length": {
+              "type": "Compose",
+              "inputs": "@length(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_json": {
+              "type": "Compose",
+              "inputs": "@json(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "body": "@body('H')",
+                  "string": "@string(body('H'))",
+                  "type": "@actions('P_type')",
+                  "content": "@actions('P_content')",
+                  "text": "@actions('P_text')",
+                  "interpolated": "@actions('P_interpolated')",
+                  "length": "@actions('P_length')",
+                  "json": "@actions('P_json')"
+                }
+              },
+              "runAfter": {
+                "P_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_content": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_text": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_interpolated": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_length": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_json": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/multi.txt"
+        },
+        "served": {
+          "contentType": "multipart/form-data; boundary=pqb",
+          "text": "--pqb\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--pqb\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\ntwo words\r\n--pqb--\r\n"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "body": {
+            "$content-type": "multipart/form-data; boundary=pqb",
+            "$content": "LS1wcWINCkNvbnRlbnQtRGlzcG9zaXRpb246IGZvcm0tZGF0YTsgbmFtZT0iYSINCg0KMQ0KLS1wcWINCkNvbnRlbnQtRGlzcG9zaXRpb246IGZvcm0tZGF0YTsgbmFtZT0iYiINCg0KdHdvIHdvcmRzDQotLXBxYi0tDQo=",
+            "$multipart": [
+              {
+                "headers": {
+                  "Content-Disposition": "form-data; name=\"a\"",
+                  "Content-Length": "1"
+                },
+                "body": {
+                  "$content-type": "application/octet-stream",
+                  "$content": "MQ=="
+                }
+              },
+              {
+                "headers": {
+                  "Content-Disposition": "form-data; name=\"b\"",
+                  "Content-Length": "9"
+                },
+                "body": {
+                  "$content-type": "application/octet-stream",
+                  "$content": "dHdvIHdvcmRz"
+                }
+              }
+            ]
+          },
+          "string": "--pqb\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--pqb\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\ntwo words\r\n--pqb--\r\n",
+          "type": {
+            "status": "Succeeded",
+            "outputs": "multipart/form-data; boundary=pqb",
+            "error": null
+          },
+          "content": {
+            "status": "Succeeded",
+            "outputs": "--pqb\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--pqb\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\ntwo words\r\n--pqb--\r\n",
+            "error": null
+          },
+          "text": {
+            "status": "Succeeded",
+            "outputs": "--pqb\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--pqb\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\ntwo words\r\n--pqb--\r\n",
+            "error": null
+          },
+          "interpolated": {
+            "status": "Succeeded",
+            "outputs": "[--pqb\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--pqb\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\ntwo words\r\n--pqb--\r\n]",
+            "error": null
+          },
+          "length": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_length' inputs at line '0' and column '0': 'The template language function 'length' expects its parameter to be an array or a string. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#length for usage details.'."
+            }
+          },
+          "json": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_json' inputs at line '0' and column '0': 'The template language function 'json' expects its parameter to be a string or an XML. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#json for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "multipart:xml",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_xml": {
+              "type": "Compose",
+              "inputs": "@xml(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_xpath": {
+              "type": "Compose",
+              "inputs": "@xpath(xml(body('H')), 'string(/order/name)')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "xml": "@actions('P_xml')",
+                  "xpath": "@actions('P_xpath')"
+                }
+              },
+              "runAfter": {
+                "P_xml": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_xpath": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/multi.txt"
+        },
+        "served": {
+          "contentType": "multipart/form-data; boundary=pqb",
+          "text": "--pqb\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--pqb\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\ntwo words\r\n--pqb--\r\n"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "xml": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_xml' inputs at line '0' and column '0': 'The template language function 'xml' expects its parameter to be an object containing a content of a known type. The provided content type 'Multipart' is not supported.'."
+            }
+          },
+          "xpath": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_xpath' inputs at line '0' and column '0': 'The template language function 'xml' expects its parameter to be an object containing a content of a known type. The provided content type 'Multipart' is not supported.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "multipart:form",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_form": {
+              "type": "Compose",
+              "inputs": "@formDataValue('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_formMany": {
+              "type": "Compose",
+              "inputs": "@formDataMultiValues('H', 'a')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_part": {
+              "type": "Compose",
+              "inputs": "@multipartBody('H', 0)",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "form": "@actions('P_form')",
+                  "formMany": "@actions('P_formMany')",
+                  "part": "@actions('P_part')"
+                }
+              },
+              "runAfter": {
+                "P_form": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_formMany": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_part": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/multi.txt"
+        },
+        "served": {
+          "contentType": "multipart/form-data; boundary=pqb",
+          "text": "--pqb\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--pqb\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\ntwo words\r\n--pqb--\r\n"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "form": {
+            "status": "Succeeded",
+            "outputs": {
+              "$content-type": "application/octet-stream",
+              "$content": "MQ=="
+            },
+            "error": null
+          },
+          "formMany": {
+            "status": "Succeeded",
+            "outputs": [
+              {
+                "$content-type": "application/octet-stream",
+                "$content": "MQ=="
+              }
+            ],
+            "error": null
+          },
+          "part": {
+            "status": "Succeeded",
+            "outputs": {
+              "$content-type": "application/octet-stream",
+              "$content": "MQ=="
+            },
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "json:values",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_type": {
+              "type": "Compose",
+              "inputs": "@body('H')?['$content-type']",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_content": {
+              "type": "Compose",
+              "inputs": "@base64ToString(body('H')?['$content'])",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_text": {
+              "type": "Compose",
+              "inputs": "@concat('', body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_interpolated": {
+              "type": "Compose",
+              "inputs": "[@{body('H')}]",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_length": {
+              "type": "Compose",
+              "inputs": "@length(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_json": {
+              "type": "Compose",
+              "inputs": "@json(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "body": "@body('H')",
+                  "string": "@string(body('H'))",
+                  "type": "@actions('P_type')",
+                  "content": "@actions('P_content')",
+                  "text": "@actions('P_text')",
+                  "interpolated": "@actions('P_interpolated')",
+                  "length": "@actions('P_length')",
+                  "json": "@actions('P_json')"
+                }
+              },
+              "runAfter": {
+                "P_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_content": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_text": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_interpolated": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_length": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_json": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data.json"
+        },
+        "served": {
+          "contentType": "application/json",
+          "text": "{\"a\":1}"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "body": {
+            "a": 1
+          },
+          "string": "{\"a\":1}",
+          "type": {
+            "status": "Succeeded",
+            "outputs": null,
+            "error": null
+          },
+          "content": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_content' inputs at line '0' and column '0': 'The template language function 'base64ToString' expects its parameter to be a string. The provided value is of type 'Null'. Please see https://aka.ms/logicexpressions#base64ToString for usage details.'."
+            }
+          },
+          "text": {
+            "status": "Succeeded",
+            "outputs": "{\"a\":1}",
+            "error": null
+          },
+          "interpolated": {
+            "status": "Succeeded",
+            "outputs": "[{\"a\":1}]",
+            "error": null
+          },
+          "length": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_length' inputs at line '0' and column '0': 'The template language function 'length' expects its parameter to be an array or a string. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#length for usage details.'."
+            }
+          },
+          "json": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_json' inputs at line '0' and column '0': 'The template language function 'json' expects its parameter to be a string or an XML. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#json for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "json:xml",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_xml": {
+              "type": "Compose",
+              "inputs": "@xml(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_xpath": {
+              "type": "Compose",
+              "inputs": "@xpath(xml(body('H')), 'string(/order/name)')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "xml": "@actions('P_xml')",
+                  "xpath": "@actions('P_xpath')"
+                }
+              },
+              "runAfter": {
+                "P_xml": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_xpath": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data.json"
+        },
+        "served": {
+          "contentType": "application/json",
+          "text": "{\"a\":1}"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "xml": {
+            "status": "Succeeded",
+            "outputs": {
+              "$content-type": "application/xml;charset=utf-8",
+              "$content": "PGE+MTwvYT4="
+            },
+            "error": null
+          },
+          "xpath": {
+            "status": "Succeeded",
+            "outputs": "",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "octet-stream:values",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_type": {
+              "type": "Compose",
+              "inputs": "@body('H')?['$content-type']",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_content": {
+              "type": "Compose",
+              "inputs": "@base64ToString(body('H')?['$content'])",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_text": {
+              "type": "Compose",
+              "inputs": "@concat('', body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_interpolated": {
+              "type": "Compose",
+              "inputs": "[@{body('H')}]",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_length": {
+              "type": "Compose",
+              "inputs": "@length(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_json": {
+              "type": "Compose",
+              "inputs": "@json(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "body": "@body('H')",
+                  "string": "@string(body('H'))",
+                  "type": "@actions('P_type')",
+                  "content": "@actions('P_content')",
+                  "text": "@actions('P_text')",
+                  "interpolated": "@actions('P_interpolated')",
+                  "length": "@actions('P_length')",
+                  "json": "@actions('P_json')"
+                }
+              },
+              "runAfter": {
+                "P_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_content": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_text": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_interpolated": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_length": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_json": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data.bin"
+        },
+        "served": {
+          "contentType": "application/octet-stream",
+          "text": "plain words"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "body": {
+            "$content-type": "application/octet-stream",
+            "$content": "cGxhaW4gd29yZHM="
+          },
+          "string": "plain words",
+          "type": {
+            "status": "Succeeded",
+            "outputs": "application/octet-stream",
+            "error": null
+          },
+          "content": {
+            "status": "Succeeded",
+            "outputs": "plain words",
+            "error": null
+          },
+          "text": {
+            "status": "Succeeded",
+            "outputs": "plain words",
+            "error": null
+          },
+          "interpolated": {
+            "status": "Succeeded",
+            "outputs": "[plain words]",
+            "error": null
+          },
+          "length": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_length' inputs at line '0' and column '0': 'The template language function 'length' expects its parameter to be an array or a string. The provided value is of type 'Object'. Please see https://aka.ms/logicexpressions#length for usage details.'."
+            }
+          },
+          "json": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_json' inputs at line '0' and column '0': 'The template language function 'json' parameter is not valid. The provided value 'plain words' cannot be parsed: 'Unexpected character encountered while parsing value: p. Path '', line 0, position 0.'. Please see https://aka.ms/logicexpressions#json for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "octet-stream:xml",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "H": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@triggerBody()?['uri']"
+              },
+              "runAfter": {}
+            },
+            "P_xml": {
+              "type": "Compose",
+              "inputs": "@xml(body('H'))",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "P_xpath": {
+              "type": "Compose",
+              "inputs": "@xpath(xml(body('H')), 'string(/order/name)')",
+              "runAfter": {
+                "H": ["Succeeded"]
+              }
+            },
+            "R_http": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "xml": "@actions('P_xml')",
+                  "xpath": "@actions('P_xpath')"
+                }
+              },
+              "runAfter": {
+                "P_xml": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "P_xpath": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "uri": "https://contoso.example/data.bin"
+        },
+        "served": {
+          "contentType": "application/octet-stream",
+          "text": "plain words"
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "xml": {
+            "status": "Succeeded",
+            "outputs": {
+              "$content-type": "application/xml;charset=utf-8",
+              "$content": "cGxhaW4gd29yZHM="
+            },
+            "error": null
+          },
+          "xpath": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'P_xpath' inputs at line '0' and column '0': 'The template language function 'xpath' failed to parse the provided XML.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

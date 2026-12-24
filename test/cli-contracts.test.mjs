@@ -43,14 +43,13 @@ function expectHelp({ route, help, jsonHelp }) {
   const [group, name, action] = canonical.split(' ');
   assert.ok(usage.includes('paqvilo ' + [group, name].filter(Boolean).join(' ')), route);
   if (action) assert.ok(usage.includes(action), route);
-  if (route.startsWith('lense ') && route !== 'lense setup') {
-    assert.equal(jsonHelp.status, 0, route);
-    assert.equal(jsonHelp.stderr, '', route);
-    const document = JSON.parse(jsonHelp.stdout);
-    assert.equal(document.command, 'help', route);
-    assert.equal(document.ok, true, route);
-    assert.equal(document.usage.trim(), usage.trim(), route);
-  }
+  assert.equal(jsonHelp.status, 0, route);
+  assert.equal(jsonHelp.stderr, '', route);
+  const document = JSON.parse(jsonHelp.stdout);
+  assert.equal(document.schemaVersion, 1, route);
+  assert.equal(document.command, 'help', route);
+  assert.equal(document.ok, true, route);
+  assert.equal(document.usage.trim(), usage.trim(), route);
 }
 
 function expectRefusal(route, result, json) {

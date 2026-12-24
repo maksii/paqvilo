@@ -1,9 +1,9 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { createJsonTextCoalescer } from './json-text.mjs';
 import { createReadStream } from 'node:fs';
 import { open, stat, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { createInterface } from 'node:readline';
 import { DataError } from './data-error.mjs';
 import {
   createFragmentAssembler,
@@ -17,15 +17,43 @@ import { pagedRecordsOf, recordTablesCreated } from './record-tables.mjs';
 import { hasRecordGraph } from './record-clone.mjs';
 import { encodeRecordReferences, decodeRecordReferences, restoreRecordReferences } from './record-state.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
+import { applyMember, FileSections } from './state-members.mjs';
+import { textLines } from './text-lines.mjs';
+import { keepLength, keepOriginal } from './start-writes.mjs';
+import { assertSectionShapes } from './state-import.mjs';
 
-const MAGIC = '{"$paqvilo":"mirage-state-journal-v1"}\n';
-const RECORD_MAGIC = '{"$paqvilo":"mirage-state-journal-v2"}\n';
-// A journal header of a later format: v3 and above.
-const NEWER_MAGIC = /^\{"\$paqvilo":"mirage-state-journal-v([3-9]|[1-9]\d+)"/;
+const magicOf = (format) => `{"$paqvilo":"mirage-state-journal-v${format}"}\n`;
+// v1 holds plain operations and v2 adds record references. v3 has both and the member operations of a large section
+// (state-members.mjs), which earlier releases cannot apply: they refuse its header as a newer format.
+const FORMATS = new Map([1, 2, 3].map((format) => [magicOf(format), format]));
+const FORMAT = 3;
+// A journal header of a later format: v4 and above.
+const NEWER_MAGIC = /^\{"\$paqvilo":"mirage-state-journal-v([4-9]|[1-9]\d+)"/;
+// The committed transactions after a checkpoint may take as many bytes as the checkpoint itself. A commit that needs more
+// writes a checkpoint; half of it makes a compaction due. A checkpoint below the threshold (0 journals a state of any
+// size) may be followed by this many: a state smaller than its own changes would write a checkpoint with every commit.
+const MINIMUM_TAIL_BYTES = 16 * 1024 * 1024;
+const overLimit = Symbol('journal limit');
 const STATE_VERSION = 1;
+const NO_STATE = 'StateFileInvalid';
+const DATA_SECTIONS = ['tables', 'mappings', 'simulator', 'dataverse'];
+const STATE_KEYS = new Set([
+  'version',
+  'rowVersion',
+  'permissions',
+  'plugins',
+  'presets',
+  'settings',
+  'personaCatalog',
+  'provenance',
+  ...DATA_SECTIONS,
+]);
 const DEFAULT_JOURNAL_THRESHOLD = 16 * 1024 * 1024;
+const DEFAULT_COMPACTION_IDLE_MS = 2000;
 const REPLAY_BUFFER_ENTRIES = 4096;
 const REPLAY_BUFFER_BYTES = 8 * 1024 * 1024;
+const ROW_OPERATIONS = new Set(['table', 'insert', 'set', 'delete']);
 const TABLE_OPERATION = /^\{"op":"(table|table-value|remove-table|insert|set|delete)","table":/;
 const conflict = () =>
   new DataError(
@@ -41,6 +69,54 @@ const newerState = (format, file) =>
     400,
     'StateVersion',
   );
+const noState = (file, reason) =>
+  new DataError(
+    `The file ${file} is not a Mirage state: ${reason}. It is left as it is. Pass the path of a state file, or of a file that does not exist yet.`,
+    400,
+    NO_STATE,
+  );
+/**
+ * The failure of a state file whose content cannot be parsed or fails its integrity check: the bare parser message names
+ * neither the file nor what to do, and V8's text about a damaged line quotes it. Any other failure (a lock, a
+ * permission, a newer format) explains itself.
+ */
+function unreadableState(file, cause) {
+  if (cause.code === 'EISDIR') return noState(file, 'it is a folder');
+  if (!(cause instanceof SyntaxError) && cause.code !== 'StateIntegrity') return cause;
+  const reason = cause.message.endsWith(' is not valid JSON') ? 'a line is not valid JSON' : cause.message;
+  const message = `The local state file ${file} cannot be read: ${reason}. It is left as it is. Move it aside to start from the sources and the preset, or pass --state <other file>; put a good copy back to keep its data.`;
+  const failure = new DataError(message, cause.status ?? 400, cause.code ?? NO_STATE);
+  return Object.assign(failure, { cause });
+}
+const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+/** The first section of another shape than a runtime starts on, or null. A newer release may have other shapes. */
+function sectionReason(value) {
+  if (value.version > STATE_VERSION) return null;
+  if (value.personaCatalog !== undefined && !isObject(value.personaCatalog)) return 'personaCatalog must be an object';
+  try {
+    assertSectionShapes(value);
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    return error.message;
+  }
+  return null;
+}
+/** Why `value`, the parsed content of a JSON file, is no state, or null. A state may lack any section, even all of them. */
+function noStateReason(value) {
+  if (Array.isArray(value)) return 'it holds a JSON list';
+  if (!isObject(value)) return 'it holds no JSON object';
+  if (
+    !DATA_SECTIONS.some((section) => isObject(value[section])) &&
+    !Object.keys(value).every((key) => STATE_KEYS.has(key))
+  )
+    return 'it holds JSON without a section of a state';
+  return sectionReason(value);
+}
+/** Refuses JSON that is no state: a runtime would start on it and write its own state over the file. */
+function assertStateContent(state, file) {
+  const reason = noStateReason(state);
+  if (reason) throw noState(file, reason);
+}
 /** Refuses a state of a later version than this release writes. A state without a version is an ordinary state. */
 export function assertStateVersion(state, file) {
   const version = state?.version;
@@ -55,13 +131,23 @@ export const stateFileSignature = (info, platform = process.platform) =>
 const signature = stateFileSignature;
 const identity = (info) => [info.dev, info.ino].join(':');
 const fileSignature = async (file) => signature(await stat(file, { bigint: true }));
+async function firstBytes(file, length) {
+  const handle = await open(file, 'r');
+  try {
+    const { bytesRead, buffer } = await handle.read(Buffer.alloc(length));
+    return buffer.subarray(0, bytesRead).toString();
+  } finally {
+    await handle.close();
+  }
+}
 const put = (object, key, value) =>
   Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
 
-function apply(state, entry, recordReferences = false) {
+function apply(state, entry, recordReferences = false, owned = null) {
   if (recordReferences) decodeRecordReferences(entry);
   if (entry.op === 'section') put(state, entry.key, entry.value);
   else if (entry.op === 'remove-section') delete state[entry.key];
+  else if (entry.op === 'member' || entry.op === 'remove-member') applyMember(state, entry, owned);
   else if (entry.op === 'table') put(state.tables, entry.table, []);
   else if (entry.op === 'table-value') put(state.tables, entry.table, entry.value);
   else if (entry.op === 'remove-table') delete state.tables[entry.table];
@@ -73,7 +159,8 @@ function apply(state, entry, recordReferences = false) {
 
 // A large transaction is private until its checksum verifies. Copy only a
 // touched table's array, sharing unchanged rows and sections with the prefix.
-// Journal operations replace rows; they never mutate a shared row's fields.
+// Journal operations replace rows; they never mutate a shared row's fields. A
+// member operation copies the shared containers on its path.
 function journalCandidate(state, recordReferences) {
   const next = { ...state };
   if (Object.hasOwn(state, 'tables')) {
@@ -83,7 +170,8 @@ function journalCandidate(state, recordReferences) {
       for (const name of Object.keys(tables)) put(next.tables, name, tables[name]);
     } else if (tables && typeof tables === 'object') next.tables = { ...tables };
   }
-  const owned = new Set();
+  const owned = new Set(),
+    members = new WeakSet();
   return {
     state: next,
     apply(entry) {
@@ -95,7 +183,7 @@ function journalCandidate(state, recordReferences) {
           owned.add(table);
         }
       }
-      apply(next, entry, recordReferences);
+      apply(next, entry, recordReferences, members);
       if (entry.op === 'table') owned.add(table);
       else if (entry.op === 'remove-table') owned.delete(table);
       else if (entry.op === 'section' && entry.key === 'tables') {
@@ -160,6 +248,7 @@ function applyJournalEntry(
   { retainText, raw, wanted, alreadyHashed, entryStart, rawBytes, bytes, hash },
 ) {
   if (entry.op === 'insert' || entry.op === 'set') retainText(entry.row);
+  if (entry.recordRefs && storage.recordReferences) storage.referencesRead = true;
   if (entry.op === 'commit') applyJournalCommit(storage, replay, entry, hash);
   else if (entry.op === 'begin') applyJournalBegin(replay);
   else applyJournalChange(storage, replay, entry, { wanted, alreadyHashed, entryStart, rawBytes, bytes });
@@ -170,6 +259,7 @@ function applyJournalEntry(
   if (entry.op === 'commit') {
     storage.hash = hash.copy();
     storage.committedBytes = bytes;
+    storage.checkpointBytes ??= bytes;
   }
   return bytes;
 }
@@ -208,10 +298,18 @@ async function* checkpoint(state) {
 // A single append contains a begin marker, bounded JSON records and a commit
 // checksum. Only checksum-verified commits are visible after a restart. A torn
 // tail is retained until the next locked write truncates it to committedBytes.
-async function append(handle, entries, hash, start, { header = false, recordReferences = false, recordStorage } = {}) {
+async function append(
+  handle,
+  entries,
+  hash,
+  start,
+  { header = false, recordReferences = false, recordStorage, limit = Infinity, signal } = {},
+) {
   let bytes = start,
     buffer = '';
   const flush = async () => {
+    signal?.throwIfAborted();
+    if (bytes >= limit) throw overLimit;
     if (buffer) {
       await handle.writeFile(buffer);
       buffer = '';
@@ -223,7 +321,7 @@ async function append(handle, entries, hash, start, { header = false, recordRefe
     buffer += value;
     if (buffer.length >= 65536) await flush();
   };
-  if (header) await write(recordReferences ? RECORD_MAGIC : MAGIC);
+  if (header) await write(magicOf(FORMAT));
   await write('{"op":"begin"}\n');
   for await (const source of entries) {
     const entry = recordReferences ? encodeRecordReferences(source, recordStorage) : source;
@@ -246,17 +344,125 @@ async function append(handle, entries, hash, start, { header = false, recordRefe
   return { hash, committedBytes: bytes };
 }
 
+// r+ writes start at offset zero; use a handle positioned at the committed end through explicit write offsets, including
+// after tail recovery.
+function positionedAt(handle, start) {
+  let position = start;
+  return {
+    writeFile: async (value) => {
+      const buffer = Buffer.from(value);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const result = await handle.write(buffer, offset, buffer.length - offset, position);
+        offset += result.bytesWritten;
+        position += result.bytesWritten;
+      }
+    },
+    sync: () => handle.sync(),
+  };
+}
+
+// Takes a failed append back, and answers whether it did. Never truncate or adopt the identity of an external
+// replacement. In particular, an editor's atomic rename can leave our open descriptor pointing at an unlinked file while
+// the path belongs to the editor.
+async function truncateOwn(file, handle, owned, bytes) {
+  const written = await handle.stat({ bigint: true });
+  const current = await fileSignature(file).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (current !== signature(written) || identity(written) !== identity(owned)) return false;
+  await handle.truncate(bytes);
+  await handle.sync();
+  return true;
+}
+
+const copyOf = (names) => names && new Set(names);
+
+// Follows an operation the file takes: `tables` holds the names of the tables in it, or is null while they are not known.
+function followTable(tables, { op, table }) {
+  if (table === undefined) return;
+  if (op === 'remove-table') tables?.delete(table);
+  else tables?.add(table);
+}
+
+// The operations of one transaction as the file takes them. A table is written whole, once, when it is paged (as one
+// reference to its pages) or when the file does not hold it: a table that came into the state outside a saved write has no
+// operation of its own, and a row operation on it could not be read back. `sectionEntries` collects the section operations
+// (FileSections); `tables`, the names of the tables in the file, follows the operations.
+async function* appended(entries, { state, rowVersion, sectionEntries, tables }) {
+  const whole = new Set();
+  const writtenWhole = ({ op, table }) => {
+    if (!ROW_OPERATIONS.has(op)) return false;
+    const missing = op !== 'table' && tables?.has(table) === false;
+    return whole.has(table) || missing || Boolean(pagedRecordsOf(state?.tables?.[table]));
+  };
+  for await (const entry of entries) {
+    if (entry.key !== undefined) sectionEntries.push(entry);
+    if (!writtenWhole(entry)) yield entry;
+    else if (!whole.has(entry.table)) {
+      whole.add(entry.table);
+      yield { op: 'table-value', table: entry.table, value: state.tables[entry.table] ?? [] };
+    }
+    if (entry.op === 'remove-table') whole.delete(entry.table);
+    followTable(tables, entry);
+  }
+  // A version number can be taken without a save; the file always records the current counter.
+  if (state && state.rowVersion !== rowVersion && !sectionEntries.some((entry) => entry.key === 'rowVersion'))
+    yield { op: 'section', key: 'rowVersion', value: state.rowVersion };
+}
+
 export class StateStorage {
-  constructor(file, { journalThresholdBytes = DEFAULT_JOURNAL_THRESHOLD } = {}) {
-    if (!Number.isSafeInteger(journalThresholdBytes) || journalThresholdBytes < 0)
-      throw new TypeError('journalThresholdBytes must be a non-negative safe integer');
+  constructor(
+    file,
+    { journalThresholdBytes = DEFAULT_JOURNAL_THRESHOLD, compactionIdleMs = DEFAULT_COMPACTION_IDLE_MS } = {},
+  ) {
+    for (const [name, value] of Object.entries({ journalThresholdBytes, compactionIdleMs }))
+      if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`${name} must be a non-negative safe integer`);
     this.file = file;
+    this.compactionIdleMs = compactionIdleMs;
     this.threshold = journalThresholdBytes;
     this.digest = null;
     this.signature = null;
     this.journal = false;
+    // What the file holds of each section, for a journal this release may add member operations to; null otherwise.
+    this.sections = null;
+    // The names of the tables in the file; null while they are not known.
+    this.tables = null;
   }
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ async load({ sections } = {}) {
+  /** The bytes the journal may reach before a commit writes a checkpoint instead. */
+  get limitBytes() {
+    const own = this.checkpointBytes;
+    const small = this.threshold === 0 || own < this.threshold;
+    return own + (small ? Math.max(own, MINIMUM_TAIL_BYTES) : own);
+  }
+  /** Whether rewriting the checkpoint is worth an idle moment: a long journal, or one this release writes to in an earlier
+   * format, where every change of a section is written whole. */
+  get compactionDue() {
+    if (!this.journal) return false;
+    return (
+      (this.appended && this.format !== FORMAT) ||
+      2 * (this.committedBytes - this.checkpointBytes) > this.limitBytes - this.checkpointBytes
+    );
+  }
+  /** Notes the tables and sections of `state`, exactly as load() returned it: section changes can be journaled by member. */
+  noteSections(state) {
+    this.tables = new Set(Object.keys(state.tables ?? {}));
+    this.sections = this.format === FORMAT ? new FileSections(state) : null;
+  }
+  /** The state in the file, or its `sections`; content that cannot be read is refused by naming the file and what to do. */
+  async load(options) {
+    try {
+      return await this.readState(options);
+    } catch (error) {
+      throw unreadableState(this.file, error);
+    }
+  }
+  /* NOSONAR: single-pass routine, splitting it would change shared state */ async readState({
+    sections,
+    // Keeps each paged table as its stored descriptor (record-state.mjs recordDescriptorOf): opens and claims no page file.
+    describeRecords = false,
+  } = {}) {
     this.skippedFragmentEntries = 0;
     this.skippedTableEntries = 0;
     this.peakReplayBufferEntries = 0;
@@ -269,20 +475,17 @@ export class StateStorage {
     // those lines are checksummed but not parsed.
     const skipTables = selected && !selected.has('tables');
     const before = await fileSignature(this.file);
-    const handle = await open(this.file, 'r');
-    let prefix;
-    try {
-      const buffer = Buffer.alloc(Buffer.byteLength(MAGIC));
-      const { bytesRead } = await handle.read(buffer);
-      prefix = buffer.subarray(0, bytesRead).toString();
-    } finally {
-      await handle.close();
-    }
+    const prefix = await firstBytes(this.file, Buffer.byteLength(magicOf(FORMAT)));
     const newer = NEWER_MAGIC.exec(prefix);
     if (newer) throw newerState(`state journal v${newer[1]}`, this.file);
     let state;
-    this.recordReferences = prefix === RECORD_MAGIC;
-    if (prefix === MAGIC || this.recordReferences) {
+    this.format = FORMATS.get(prefix) ?? null;
+    this.recordReferences = this.format >= 2;
+    this.referencesRead = false;
+    this.sections = null;
+    this.appended = false;
+    this.checkpointBytes = undefined;
+    if (this.format) {
       this.journal = true;
       state = { tables: {} };
       const hash = createHash('sha256');
@@ -291,8 +494,7 @@ export class StateStorage {
       const replay = { state, pending: null, committed: false };
       const size = Number((await stat(this.file)).size);
       const stream = createReadStream(this.file, { encoding: 'utf8' });
-      const lines = createInterface({ input: stream, crlfDelay: Infinity });
-      const iterator = lines[Symbol.asyncIterator]();
+      const iterator = textLines(stream);
       // Checkpoint rows are applied eagerly to avoid retaining another copy of
       // millions of rows. An incomplete checkpoint is never accepted.
       try {
@@ -425,7 +627,6 @@ export class StateStorage {
           });
         }
       } finally {
-        lines.close();
         stream.destroy();
       }
       state = replay.state;
@@ -446,6 +647,7 @@ export class StateStorage {
         yield decoder.end();
       }
       state = await parseJsonStream(chunks(this.file), { onObject: retainText });
+      assertStateContent(state, this.file);
       this.digest = hash.digest('hex');
       // An explicit reload can switch a previously journaled file back to JSON.
       // Never append using offsets and a hash inherited from that previous file.
@@ -457,7 +659,8 @@ export class StateStorage {
     this.signature = await fileSignature(this.file);
     if (before !== this.signature) throw conflict();
     assertStateVersion(state, this.file);
-    if (this.recordReferences) {
+    this.rowVersion = state.rowVersion;
+    if (this.referencesRead && !describeRecords) {
       let restored;
       try {
         restored = await restoreRecordReferences(state, this.file + '.records', { stateOwner: this.file });
@@ -487,6 +690,16 @@ export class StateStorage {
     }
     if (current !== this.signature) throw conflict();
   }
+  isUnchanged() {
+    return this.assertUnchanged().then(
+      () => true,
+      () => false,
+    );
+  }
+  /** Call it before a checkpoint replaces the file. */
+  async keepOriginal() {
+    await keepOriginal(this.file, { ours: () => this.isUnchanged() });
+  }
   async persistedDigest() {
     try {
       // Exact-byte hashes are established at load/checkpoint and advanced for
@@ -504,16 +717,26 @@ export class StateStorage {
       }
     }
   }
-  async prepareCheckpoint(temp, state) {
+  /** Writes `state` to `temp`. An aborted `signal` ends it at the next write (an idle compaction another write interrupts). */
+  async prepareCheckpoint(temp, state, { signal } = {}) {
     if (recordTablesCreated && hasRecordGraph(state)) {
       const handle = await open(temp, 'wx', 0o600);
       try {
+        const sections = new FileSections(state);
         const result = await append(handle, checkpoint(state), createHash('sha256'), 0, {
           header: true,
           recordReferences: true,
           recordStorage: { directory: this.file + '.records' },
+          signal,
         });
-        return { ...result, digest: result.hash.copy().digest('hex'), journal: true, recordReferences: true };
+        return {
+          ...result,
+          sections,
+          tables: Object.keys(state.tables ?? {}),
+          digest: result.hash.copy().digest('hex'),
+          journal: true,
+          rowVersion: state.rowVersion,
+        };
       } finally {
         await handle.close();
       }
@@ -525,8 +748,10 @@ export class StateStorage {
       await rm(temp);
       const handle = await open(temp, 'wx', 0o600);
       try {
+        const sections = new FileSections(state);
         result = {
-          ...(await append(handle, checkpoint(state), createHash('sha256'), 0, { header: true })),
+          ...(await append(handle, checkpoint(state), createHash('sha256'), 0, { header: true, signal })),
+          sections,
           journal: true,
         };
       } finally {
@@ -534,88 +759,72 @@ export class StateStorage {
       }
       result.digest = result.hash.copy().digest('hex');
     }
+    result.rowVersion = state.rowVersion;
+    result.tables = Object.keys(state.tables ?? {});
     return result;
   }
   async checkpointCommitted(result) {
     this.journal = result.journal === true;
-    this.recordReferences = result.recordReferences === true;
+    this.format = this.journal ? FORMAT : null;
+    this.recordReferences = this.journal;
+    this.sections = result.sections ?? null;
+    this.tables = new Set(result.tables);
+    this.appended = false;
+    this.rowVersion = result.rowVersion;
     this.hash = result.hash;
-    this.committedBytes = result.committedBytes;
+    this.committedBytes = this.checkpointBytes = result.committedBytes;
     this.digest = result.digest;
     this.signature = await fileSignature(this.file);
   }
   canAppend(state) {
     return this.recordReferences || !recordTablesCreated || !hasRecordGraph(state);
   }
+  /** Writes the operations and their commit marker after the last committed transaction, on the file this store knows. */
+  async #write(handle, opened, entries, { state, sectionEntries, tables }) {
+    const { committedBytes, rowVersion } = this;
+    if (opened !== this.signature) throw conflict();
+    await this.assertUnchanged();
+    await handle.truncate(committedBytes);
+    // Without a paged table in this process no entry can hold a reference to one.
+    const recordReferences = this.recordReferences && recordTablesCreated;
+    const result = await append(
+      positionedAt(handle, committedBytes),
+      appended(entries, { state, rowVersion, sectionEntries, tables }),
+      this.hash.copy(),
+      committedBytes,
+      {
+        recordReferences,
+        recordStorage: recordReferences ? { directory: this.file + '.records' } : undefined,
+        limit: this.limitBytes,
+      },
+    );
+    const written = await handle.stat({ bigint: true });
+    if ((await fileSignature(this.file)) !== signature(written) || written.size !== BigInt(result.committedBytes))
+      throw conflict();
+    return result;
+  }
+  /**
+   * Appends one transaction. False, with the file as it was, when it would pass the bytes a journal may take
+   * (limitBytes): the caller writes a checkpoint instead.
+   */
   async appendChanges(entries, { state } = {}) {
     await this.assertUnchanged();
-    const handle = await open(this.file, 'r+');
-    const previousBytes = this.committedBytes,
-      hash = this.hash.copy();
+    if (this.committedBytes >= this.limitBytes) return false;
+    await keepLength(this.file, this.committedBytes, { ours: () => this.isUnchanged() });
+    const handle = await waitOutSharingHold(this.file, () => open(this.file, 'r+'));
+    const { committedBytes: previousBytes, sections } = this,
+      sectionEntries = [],
+      tables = copyOf(this.tables);
     let result,
       owned,
       failure,
       rolledBack = false;
     try {
       owned = await handle.stat({ bigint: true });
-      if (signature(owned) !== this.signature) throw conflict();
-      await this.assertUnchanged();
-      await handle.truncate(previousBytes);
-      // r+ writes start at offset zero; use a handle positioned at the committed
-      // end through explicit write offsets, including after tail recovery.
-      let position = previousBytes;
-      const positioned = {
-        writeFile: async (value) => {
-          const buffer = Buffer.from(value);
-          let offset = 0;
-          while (offset < buffer.length) {
-            const result = await handle.write(buffer, offset, buffer.length - offset, position);
-            offset += result.bytesWritten;
-            position += result.bytesWritten;
-          }
-        },
-        sync: () => handle.sync(),
-      };
-      const recordReferences = this.recordReferences;
-      async function* collapsed() {
-        const seen = new Set();
-        for await (const entry of entries) {
-          if (
-            state &&
-            ['table', 'insert', 'set', 'delete'].includes(entry.op) &&
-            pagedRecordsOf(state.tables?.[entry.table])
-          ) {
-            if (!seen.has(entry.table)) {
-              seen.add(entry.table);
-              yield { op: 'table-value', table: entry.table, value: state.tables[entry.table] };
-            }
-          } else yield entry;
-        }
-      }
-      result = await append(positioned, collapsed(), hash, previousBytes, {
-        recordReferences,
-        recordStorage: recordReferences ? { directory: this.file + '.records' } : undefined,
-      });
-      const written = await handle.stat({ bigint: true });
-      if ((await fileSignature(this.file)) !== signature(written) || written.size !== BigInt(result.committedBytes))
-        throw conflict();
+      result = await this.#write(handle, signature(owned), entries, { state, sectionEntries, tables });
     } catch (error) {
       failure = error;
-      // Never truncate or adopt the identity of an external replacement. In
-      // particular, an editor's atomic rename can leave our open descriptor
-      // pointing at an unlinked file while the path belongs to the editor.
-      if (error.code !== 'StateConflict') {
-        const written = await handle.stat({ bigint: true });
-        const current = await fileSignature(this.file).catch((error) => {
-          if (error.code !== 'ENOENT') throw error;
-          return null;
-        });
-        if (current === signature(written) && identity(written) === identity(owned)) {
-          await handle.truncate(previousBytes);
-          await handle.sync();
-          rolledBack = true;
-        }
-      }
+      if (error.code !== 'StateConflict') rolledBack = await truncateOwn(this.file, handle, owned, previousBytes);
     } finally {
       await handle.close();
     }
@@ -626,7 +835,8 @@ export class StateStorage {
     if (failure) {
       if (rolledBack && closed && identity(closed) === identity(owned) && closed.size === BigInt(previousBytes))
         this.signature = signature(closed);
-      throw failure;
+      if (failure === overLimit && rolledBack) return false;
+      throw failure === overLimit ? conflict() : failure;
     }
     if (!closed || identity(closed) !== identity(owned) || closed.size !== BigInt(result.committedBytes))
       throw conflict();
@@ -636,17 +846,42 @@ export class StateStorage {
     this.committedBytes = result.committedBytes;
     this.digest = this.hash.copy().digest('hex');
     this.recoveredTail = false;
+    sections?.apply(sectionEntries);
+    this.tables = tables;
+    if (state) this.rowVersion = state.rowVersion;
+    this.appended = true;
+    return true;
   }
 }
 
 /** Public file reads return ordinary detached data. Runtime owners use
  * StateStorage.load() to retain bounded page storage and close its session. */
 export async function readStateFile(file = requiredArgument('readStateFile(file)', 'a state file path'), options) {
+  assertKnownOptions('readStateFile(file, options)', options, ['sections', 'describeRecords']);
   const storage = new StateStorage(file);
   try {
     const state = await storage.load(options);
     return storage.recordSession ? cloneStateData(state) : state;
   } finally {
     storage.recordSession?.close();
+  }
+}
+
+/**
+ * Refuses a file that is no state, and a state of a newer release, before it is copied. A journal is known by its header
+ * and its first transaction, however large it is; a plain JSON state, which stays small, is read.
+ */
+export async function assertStateFile(file) {
+  const [header, first = ''] = (await firstBytes(file, 256)).split(/(?<=\n)/);
+  if (FORMATS.has(header)) {
+    if (first.startsWith('{"op":"begin"')) return;
+    throw new DataError(`The file ${file} is not a Mirage state: its journal holds no data.`, 400, NO_STATE);
+  }
+  try {
+    await new StateStorage(file).readState({ sections: [] });
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const message = `The file ${file} is not a Mirage state: it is neither a state journal nor whole JSON.`;
+    throw Object.assign(new DataError(message, 400, NO_STATE), { cause: error });
   }
 }

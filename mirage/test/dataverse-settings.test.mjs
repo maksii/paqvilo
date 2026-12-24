@@ -467,7 +467,7 @@ test('managed identity endpoint modes are validated and survive configuration no
     [true, /dataverse\.managedIdentity must be an object$/],
     [[], /dataverse\.managedIdentity must be an object$/],
     [{ mode: 'remote' }, /dataverse\.managedIdentity\.mode must be appservice, imds or arc$/],
-    [{ unknown: true }, /Unknown dataverse\.managedIdentity key 'unknown'$/],
+    [{ unknown: true }, /Unknown dataverse\.managedIdentity key 'unknown'; expected mode, resourceAliases$/],
   ])
     assert.throws(() => dataverseSettings({ managedIdentity }), message);
 });

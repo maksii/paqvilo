@@ -9,6 +9,8 @@ import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
 import { hashSecret } from '../../lib/dataverse-auth.mjs';
 import { uuidV5 } from '../../lib/dataverse-security.mjs';
+import { parseSetting } from '../../lib/config-keys.mjs';
+import { createSimulator } from '../../server.mjs';
 import { gateState } from '../harness.mjs';
 import tedious from 'tedious';
 
@@ -176,11 +178,54 @@ describe('Dataverse TDS endpoint through tedious', () => {
   });
 
   // @test-kind security: the read-only TDS endpoint must refuse writes.
-  it('INSERT is refused by the read-only endpoint with error 102', T, async () => {
+  it('INSERT is refused by the read-only endpoint with error 40000', T, async () => {
     await assert.rejects(query(admin, "INSERT INTO widget (name) VALUES ('Refused')"), (err) => {
-      assert.equal(err.number, 102);
-      assert.match(err.message, /read-only/);
+      assert.equal(err.number, 40000);
+      assert.match(err.message, /'INSERT' statement\u200B is not supported\./);
       return true;
     });
   });
+});
+
+// @test-kind compatibility: the DefaultAzureCredential of @azure/identity finds a managed identity through the App Service and IMDS environment variables.
+describe('DefaultAzureCredential in a companion with managedIdentity', () => {
+  const clientId = '77777777-7777-4777-8777-777777777777';
+  for (const mode of ['appservice', 'imds'])
+    it(`gets ${mode} tokens for Dataverse and a second local API`, T, async (t) => {
+      const app = await createSimulator({
+        runtime: { kind: 'dataverse-api' },
+        watch: false,
+        port: 0,
+        dataverse: {
+          enabled: true,
+          port: 0,
+          tds: { enabled: false },
+          managedIdentity: { mode },
+          managedIdentities: [{ clientId, displayName: 'Worker', roles: ['System Administrator'] }],
+          applications: [{ appId: APP_ID, displayName: 'Contoso API', publicClient: true, redirectUris: [REDIRECT] }],
+        },
+        companionServices: parseSetting(
+          'companionServices',
+          [
+            {
+              name: 'worker',
+              command: [process.execPath, 'identity-child.mjs'],
+              port: 0,
+              env: { API_AUDIENCE: `api://${APP_ID}` },
+              rewriteFrom: ['https://worker.example.test/'],
+              managedIdentity: clientId,
+            },
+          ],
+          { base: import.meta.dirname },
+        ),
+      });
+      t.after(() => app.close());
+      const { config } = await (await fetch(`${app.url}/_sim/api/state`)).json();
+      const answer = await fetch(`${config.pluginOutbound.rewrites[0].to}proof`);
+      assert.deepEqual(await answer.json(), {
+        dataverse: { aud: app.dataverse.origin, appid: clientId },
+        whoAmI: 200,
+        api: { aud: `api://${APP_ID}`, appid: clientId },
+      });
+    });
 });

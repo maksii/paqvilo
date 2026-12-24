@@ -37,6 +37,14 @@ The Git branch and commit are read when asked, at most every ten seconds, so a c
 runs is reported as it is now. `instance` is also in `GET /_sim/api/status`, and `mirage status` prints its name and
 container.
 
+## What it runs
+
+After the identity, `paqvilo mirage whoami` asks the runtime's [status route](sim-administration.md#status-payload) what
+it runs: the startup profile, default persona, plug-in mode, companion services, state file, uptime, version and whether
+the configuration changed since the start ([what status shows](toolkit-integration.md#what-status-shows)). `--json` has
+it under `running`, `null` when no listener of the asked address serves the status route, as for an older version. These
+facts are not part of the identity document, which holds no path.
+
 ## What it never holds
 
 The answer goes to any client that reaches the listener, so it holds no token (neither the administration's, the

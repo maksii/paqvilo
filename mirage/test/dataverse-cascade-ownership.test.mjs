@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EXTENSION } from '../lib/dataverse-cascade.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { cascadeMappings } from './support/parent-child-tables.mjs';
+import { administrators, cascadeMappings } from './support/parent-child-tables.mjs';
 
 const PARENT = '55555555-5555-4555-8555-555555555511',
   CHILD = '55555555-5555-4555-8555-555555555512';
@@ -48,6 +48,7 @@ async function setup(t) {
     { systemuserid: ONE, fullname: 'Invented one', businessunitid: unit },
     { systemuserid: TWO, fullname: 'Invented two', businessunitid: unit },
   );
+  administrators(store, [ONE, TWO]);
   addTeam(store, unit);
   const child = () => store.state.tables.x_child.find((row) => row.x_childid === CHILD);
   return { ...fixture, bu, child };
@@ -117,6 +118,7 @@ test('ownerid@odata.bind assigns a standard user-owned table whose export declar
   const { store, request, json } = fixture;
   const unit = { id: store.state.tables.businessunit[0].businessunitid, logical_name: 'businessunit' };
   store.state.tables.systemuser.push({ systemuserid: ONE, fullname: 'Invented one', businessunitid: unit });
+  administrators(store, [ONE]);
   addTeam(store, unit);
   const row = () => store.state.tables.account.find((item) => item.accountid === ACCOUNT);
   await json(await request('PATCH', `/accounts(${ACCOUNT})`, { 'ownerid@odata.bind': `/systemusers(${ONE})` }), 200);

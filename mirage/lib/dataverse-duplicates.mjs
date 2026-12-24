@@ -10,6 +10,8 @@ import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl, parseDataverseRoute } from './dataverse-odata.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { BULK_DUPLICATE_TYPE } from './dataverse-async.mjs';
+import { fetchQueryJson } from './dataverse-misc-messages.mjs';
+import { fromBulkDeleteJson } from './dataverse-soap-query.mjs';
 import { childText, parseSolutionXml } from './solution-xml.mjs';
 import { conditionsOf, publishedRules } from './dataverse-duplicate-rules.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
@@ -365,16 +367,36 @@ const retrieveDuplicates = (api) => async (c) => {
 // BulkDetectDuplicates: an asynchronous system job over the published rules of a table, at most 5,000 duplicates.
 // The job is a system job of dataverse-async (operationtype 8). Each detected pair writes one duplicaterecord row linked to the job.
 // Assumptions: the privilege (none is documented), the Query wire shape, and whether both directions of a pair are written.
+// The Query selects the base rows; each one is compared with every row of the matching table.
 const MAX_BULK_DUPLICATES = 5000;
+// The request's Query as QueryExpression JSON: a FetchExpression converts first.
+function detectionQuery(api, query) {
+  if (!String(query?.['@odata.type'] ?? '').endsWith('FetchExpression')) return query;
+  return fetchQueryJson(api, query.Query);
+}
+// The stored rows a detection starts from, in the order the query selects them. A query without conditions, links and a
+// top selects the table.
+async function detectionRows(api, c, mapping, query) {
+  const rows = api.store.tableRows(mapping.logicalName);
+  const { criteria, linkEntities, topCount } = fromBulkDeleteJson(query);
+  if (!criteria.conditions.length && !criteria.filters.length && !linkEntities.length && topCount == null) return rows;
+  const byId = new Map(rows.map((row) => [textOf(row[mapping.idColumn]).toLowerCase(), row]));
+  const ids = await api.queryRowIds(c, query);
+  return ids.map((id) => byId.get(textOf(id).toLowerCase())).filter(Boolean);
+}
 const ref = (logical, id) => ({ id, logical_name: logical, name: '' });
 const bulkDetectDuplicates = (api) => async (c) => {
   const { store } = api;
   const body = typeof c.body === 'string' ? JSON.parse(c.body || '{}') : (c.body ?? {});
-  const entity = body.Query?.EntityName ?? body.Query?.entityName;
+  const query = detectionQuery(api, body.Query);
+  const entity = query?.EntityName ?? query?.entityName;
   if (!entity) throw new DataError('Query must name the entity to check.', 400, 'InvalidRequest'); // native message text not known
   const mapping = mappingOf(store, entity);
   if (!mapping) throw new DataError(`${entity} does not exist.`, 404, 'UnknownEntity');
   api.principals.authorize({ user: c.user, entity, operation: 'read', mapping });
+  const stated = { ...query, EntityName: mapping.logicalName };
+  delete stated.entityName;
+  fromBulkDeleteJson(stated); // refuses what the query model does not carry
   const jobId = await api.systemJob(
     {
       name: body.JobName || 'Bulk Duplicate Detection',
@@ -385,7 +407,7 @@ const bulkDetectDuplicates = (api) => async (c) => {
       const readable = api.principals.readFilter({ user: c.user, entity, mapping });
       const rules = publishedRules(store, (r) => same(r.baseentityname, entity));
       const pairs = [];
-      scan: for (const row of store.tableRows(entity)) {
+      scan: for (const row of await detectionRows(api, c, mapping, stated)) {
         if (readable && !readable(row)) continue;
         for (const rule of rules) {
           const matchId = mappingOf(store, rule.matchingentityname)?.idColumn; // no mapping: duplicatesUnder finds nothing

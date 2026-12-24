@@ -1,5 +1,5 @@
-// State transitions (status reasons) in the Dataverse API: on a table that enforces them, a status change may only go to a
-// status the current status allows.
+// State transitions (status reasons) in the Dataverse API: on a table that enforces them, a write that names the state and
+// the status may only go to a status the current status allows.
 //
 // A table enforces transitions when install's `transitions` names it, or when its metadata carries EnforceStateTransitions
 // (dataverseMetadata.EnforceStateTransitions === true). Other tables are untouched. An explicit table entry enforces even
@@ -9,14 +9,15 @@
 //   2. the status option's TransitionData: an array of statuscode values (exported metadata form) or the native
 //      allowedtransitions XML, where sourcestatusid is the status and tostatusid the allowed targets;
 //   3. no list: any target is allowed, reported once as STATE_TRANSITIONS_UNCONFIGURED.
-// beforeWrite on update (and on an upsert that updates): a statuscode change to a status the current one does not allow is
-// refused, whichever state the target status belongs to. A state change through Update (PATCH of statecode/statuscode) is the
-// Web API's way to change state and SetStateRequest is deprecated in its favour, so a state change itself is not refused;
-// Mirage's SOAP SetState is such a PATCH and gets the same check. Creates are not transitions and are not checked.
-// IsValidStateTransition is registered by dataverse-record-messages.mjs and is reused, not registered again: its handler asks
-// api.stateTransitions.isValid first, which calls the exported isValidStateTransition evaluator. On an enforced table this module answers IsValid with the same targets (the state must match
-// and the target must be allowed; a state change is valid here, as SetState makes it). Other tables keep that module's answer.
-// The refusal's inner code 0x8004F00E (InvalidStateTransition) is taken from its documented name; its 400 status is a guess.
+// beforeWrite on update (and on an upsert that updates), recorded 2026-12-23 in two runs:
+//   - statecode with statuscode: a status that the current one does not list is refused with 400 0x8004F00E, the current
+//     status itself included. SOAP SetState is such a write and gets the same answer as a fault;
+//   - statuscode alone is stored without this check. A status of the other state is refused by the state rules
+//     (0x80048408), not here;
+//   - statecode alone takes the default status of the state. Whether that one is checked is not recorded; it is not here.
+// Creates are not transitions and are stored with any status.
+// IsValidStateTransition is registered by dataverse-record-messages.mjs: its handler asks api.stateTransitions.isValid first,
+// which tells the evaluator that a table named by `transitions` enforces them too. The answer holds no verdict (IsValid null).
 // The XML is matched with sourcestatusid before tostatusid, the order of the documented example; another order is not read.
 import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './data.mjs';
@@ -73,10 +74,7 @@ function validateTableTransitions(result, table, statuses) {
 const facts = (definition) => ({ ...definition, ...definition?.columnMetadata });
 const statusOptions = (api, logical) =>
   facts(api.store.fieldDefinition(logical, 'statuscode', api.metadataFields)).options ?? [];
-const stateOptions = (api, logical) =>
-  facts(api.store.fieldDefinition(logical, 'statecode', api.metadataFields)).options ?? [];
 const optionOf = (options, value) => options.find((option) => Number(option.value) === value) ?? null;
-const sameId = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase() && a != null && b != null;
 
 // OptionSetValue ({ Value }) or a plain number; null when absent or not a whole number.
 function numberOf(value) {
@@ -117,22 +115,18 @@ function noteUnconfigured(state, logical, from, source) {
   });
 }
 
-const refuse = (message) => new DataError(message, 400, 'InvalidRequest', { innerCode: REFUSED });
-
 function checkWrite(state, api, mapping, existing, data) {
+  if (data.statecode == null) return;
   const logical = mapping.logicalName;
   const from = numberOf(existing.statuscode);
-  const to = data.statuscode === undefined ? null : numberOf(data.statuscode);
-  if (to !== null && from !== null && to !== from) {
-    const options = statusOptions(api, logical);
-    const { allowed, source } = targetsFrom(state, logical, options, from);
-    noteUnconfigured(state, logical, from, source);
-    if (allowed && !allowed.includes(to)) {
-      throw refuse(
-        `The status of ${logical} cannot change from ${from} to ${to}: the transitions allowed from status ${from} do not include ${to}.`,
-      );
-    }
-  }
+  const to = numberOf(data.statuscode);
+  if (to === null || from === null) return;
+  const { allowed, source } = targetsFrom(state, logical, statusOptions(api, logical), from);
+  noteUnconfigured(state, logical, from, source);
+  if (allowed && !allowed.includes(to))
+    throw new DataError(`Entity: ${logical} does not have valid status code`, 400, 'InvalidRequest', {
+      innerCode: REFUSED,
+    });
 }
 
 const stripOrigin = (text) =>
@@ -155,33 +149,11 @@ function entityOf(api, value) {
   return ref ? { mapping: api.store.resolveMapping(ref.set), id: ref.id } : null;
 }
 
-// The record-messages evaluator does the authorization, the entity lookup and the unknown-status refusal, then this
-// answers IsValid for enforced tables with the rule above. Other tables keep that evaluator's answer.
+// The record-messages evaluator answers; this only tells it that a table named by `transitions` enforces them as well.
 function isValidFor(api, state) {
   return async (c) => {
     const target = entityOf(api, c.params?.Entity);
-    const enforced = Boolean(target) && enforces(state, target.mapping);
-    const answer = await isValidStateTransition(api, c, { enforced });
-    if (!enforced) return answer;
-    const logical = target.mapping.logicalName;
-    const row = api.store.tableRows(logical).find((item) => sameId(item[target.mapping.idColumn], target.id));
-    const from = numberOf(row?.statuscode);
-    if (!row || from === null) return answer;
-    const options = statusOptions(api, logical);
-    const next = Number(c.params.NewStatus);
-    const option = optionOf(options, next);
-    const { allowed, source } = targetsFrom(state, logical, options, from);
-    noteUnconfigured(state, logical, from, source);
-    const stateValue = Number(option?.state ?? 0);
-    const stateOption = stateOptions(api, logical).find((item) => Number(item.value) === stateValue);
-    const wanted = String(c.params.NewState ?? '').toLowerCase();
-    const stateMatches =
-      wanted === String(stateValue) ||
-      [stateOption?.invariantName, stateOption?.label].some(
-        (name) => name != null && String(name).toLowerCase() === wanted,
-      );
-    const isValid = option !== null && stateMatches && (allowed === null || allowed.includes(next));
-    return { ...answer, body: { ...answer.body, IsValid: isValid } };
+    return isValidStateTransition(api, c, { enforced: Boolean(target) && enforces(state, target.mapping) });
   };
 }
 

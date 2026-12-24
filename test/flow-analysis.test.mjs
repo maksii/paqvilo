@@ -736,3 +736,58 @@ test('two insecure HTTP actions are two findings at their own lines', (t) => {
   assert.notEqual(findings[0].id, findings[1].id);
   assert.ok(findings.every((item) => item.exactLocation === true));
 });
+
+// @test-kind contract: the escaped-expression hint is a Paqvilo review rule that names the flow, the action and the input path.
+test('an input that starts with an escaped item, body or outputs call is hinted with its flow, action and path', (t) => {
+  const root = tempDirSync('paq-flow-escaped-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'Workflows'));
+  const select = (value) => ({ type: 'Select', inputs: { from: "@outputs('Rows')", select: value }, runAfter: {} });
+  const body = {
+    properties: {
+      definition: definition({
+        Rows: compose([{ new_code: 'A' }]),
+        One: select("@item()?['new_code']"),
+        Two: select("@@item()?['new_code']"),
+        One_map: select({ code: "@item()?['new_code']" }),
+        Group: scope({
+          Two_map: select({ code: "@@Body('Rows')" }),
+          Two_list: compose({ list: ['kept', "@@outputs ('Rows')"] }),
+        }),
+        // Ordinary text: an address, @@ away from the start, another function, and an escaped literal @@item.
+        Text: compose(['someone@example.invalid', "code @@item()?['new_code']", 'a @@ b', '@@triggerBody()']),
+        Longer: compose(['@@@item()', '@@items', "@{item()?['new_code']}", '@@{item()}']),
+      }),
+    },
+  };
+  const source = JSON.stringify(body, null, 2);
+  fs.writeFileSync(path.join(root, 'Workflows', 'CopyRows-11111111-1111-4111-8111-111111111111.json'), source);
+  // A flow exported inside clientdata has one approximate location; each input is still its own finding.
+  const wrapped = { name: 'Embedded rows', clientdata: JSON.stringify(body) };
+  fs.writeFileSync(path.join(root, 'Workflows', 'wrapped.json'), JSON.stringify(wrapped));
+  const report = analyzeProject(root, { failOn: 'hint' });
+  const findings = report.findings.filter((item) => item.ruleId === 'FLOW-EXPR-003');
+  const inputs = [
+    ['Two', 'inputs.select'],
+    ['Two_map', 'inputs.select.code'],
+    ['Two_list', 'inputs.list[1]'],
+  ];
+  for (const [file, flow] of [
+    ['Workflows/CopyRows-11111111-1111-4111-8111-111111111111.json', 'CopyRows'],
+    ['Workflows/wrapped.json', 'Embedded rows'],
+  ]) {
+    const own = findings.filter((item) => item.file === file);
+    assert.deepEqual(own.map((item) => item.field).sort(), inputs.map(([a, i]) => `actions.${a}.${i}`).sort());
+    for (const [action, input] of inputs) {
+      const found = own.find((item) => item.field === `actions.${action}.${input}`);
+      assert.equal(found.severity, 'hint');
+      assert.match(found.message, /writes this text literally, with one @ removed, and does not evaluate it\./);
+      assert.ok(found.message.endsWith(` Flow '${flow}', action '${action}', input ${input}.`), found.message);
+      assert.match(found.remediation, /single @/);
+    }
+  }
+  assert.equal(findings.length, 6);
+  const two = findings.find((item) => item.exactLocation && item.field === 'actions.Two.inputs.select');
+  assert.match(source.split('\n')[two.line - 1], /"select": "@@item\(\)/);
+  assert.equal(report.verdict, 'error', 'a hint fails --fail-on hint like any other');
+});

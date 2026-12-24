@@ -261,12 +261,9 @@ test('a self N:N navigation retains its source-qualified direction after a pre-o
   }
 });
 
-// @test-kind contract: Paqvilo observed setting requires evidence and explicit unique relationship schemas
-test('self N:N denial observations require evidence and explicit unique relationship schemas', () => {
-  assert.throws(
-    () => observedConfig({ webApiSelfNnPermissionErrors: { widget_labels: 'native-classic' } }),
-    /evidence/,
-  );
+// @test-kind contract: Paqvilo observed setting requires explicit unique relationship schemas
+test('self N:N denial observations require explicit unique relationship schemas', () => {
+  assert.doesNotThrow(() => observedConfig({ webApiSelfNnPermissionErrors: { widget_labels: 'native-classic' } }));
   for (const value of [
     'native-classic',
     {},

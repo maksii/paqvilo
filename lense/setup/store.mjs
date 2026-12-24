@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import YAML from 'yaml';
 import { catalogueRoot, loadCatalogue, sourceRootVariable } from '../config.mjs';
+import { installedSchemaComment } from '../config-schema-comment.mjs';
 import { assertScaffoldPath } from '../scaffold.mjs';
 import {
   breakStaleLock,
@@ -20,22 +21,37 @@ import { detectFormat, portalSourceDir } from '../portal-model.mjs';
 import {
   defaultedSetting,
   observedConfig,
+  readProjectLocal,
   resolveProjectConfig,
   projectOrigin,
+  projectPort,
+  projectStateFile,
+  PROJECT_ONLY_KEYS,
 } from '../../mirage/lib/project-config.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
+import { isSolutionRoot, SOLUTION_ROOT_KINDS, solutionRootKind } from '../../mirage/solution-root-path.mjs';
 import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
 import { projectKeys, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../../mirage/lib/config-keys.mjs';
 import { docsLinks } from '../../mirage/lib/docs-links.mjs';
+import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { renderTemplate } from './templates.mjs';
 import { runtimeSources, setupSources, sourceChoiceEdit } from './source-profiles.mjs';
+import {
+  blankConfiguration,
+  configDocument as document,
+  editConfiguration,
+  jsonText,
+  setupError,
+  withLineEndingsOf,
+  withStyleOf,
+} from './config-edit.mjs';
+
+export { setupError } from './config-edit.mjs';
 
 const run = promisify(execFile);
 const LIMIT = 256 * 1024;
-const blocked = new Set(['__proto__', 'prototype', 'constructor']);
-export const setupError = (message, status = 400) => Object.assign(new Error(message), { status });
 const docs = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
 export const setupVersion = docs.version;
 /** `{ key: { href, path, label } }`, pinned to the installed release tag (mirage/lib/docs-links.mjs). */
@@ -55,22 +71,7 @@ const rowNames = (site) => ({
   services: Object.keys(site?.mirage?.localServices ?? {}),
   environments: Object.keys(site?.environments ?? {}),
 });
-// Structural keys of a project file (mirage/lib/project-config.mjs PROJECT_ONLY_KEYS) plus every registered setting.
-const PROJECT_KEYS = new Set([
-  'version',
-  'defaultPortal',
-  'default_portal',
-  'portals',
-  'solutions',
-  'references',
-  'referenceEnvironments',
-  'presets',
-  'lcid',
-  'watch',
-  'stateDirectory',
-  'state_directory',
-  ...projectKeys(),
-]);
+const PROJECT_KEYS = new Set([...PROJECT_ONLY_KEYS, ...projectKeys()]);
 /** A linked file is shown and editable only when it is a Mirage project document: version 1 or 2 with project keys only. */
 const projectDocument = (raw) =>
   plain(raw) && [1, 2].includes(raw.version) && Object.keys(raw).every((key) => PROJECT_KEYS.has(key));
@@ -221,7 +222,13 @@ function addSiteResourceFindings(site, add) {
   for (const row of site.sourceChoices?.rows ?? [])
     if (row.error) add('source-profile', `${row.environment ?? site.id} · ${row.current}: ${row.error}`);
   for (const solution of site.solutions)
-    if (!solution.exists) add('missing-solution', `Solution folder does not exist: ${solution.path}`);
+    if (!solution.exists)
+      add(
+        'missing-solution',
+        solutionRootKind(solution.path) === 'unsupported'
+          ? `Solution is not ${SOLUTION_ROOT_KINDS}: ${solution.path}`
+          : `Solution folder does not exist: ${solution.path}`,
+      );
     else if (solution.recognized === false)
       add(
         'solution-layout',
@@ -261,7 +268,7 @@ function addDuplicateFindings(result) {
         });
       else origins.set(origin, label);
     }
-    const port = site.mirage.port;
+    const port = site.projectPort ?? site.mirage.port;
     if (!Number.isInteger(port) || port <= 0) continue;
     if (ports.has(port))
       result.findings.push({
@@ -273,159 +280,31 @@ function addDuplicateFindings(result) {
   }
 }
 
-function validConfigEdit(edit) {
-  return (
-    edit &&
-    ['set', 'delete'].includes(edit.op) &&
-    Array.isArray(edit.path) &&
-    edit.path.length > 0 &&
-    edit.path.length <= 12 &&
-    !edit.path.some(
-      (key) => !((typeof key === 'string' && key && !blocked.has(key)) || (Number.isInteger(key) && key >= 0)),
-    )
-  );
+/** The settings of a template below the comments that an otherwise empty file already has. */
+function templateText(store, input, before, file) {
+  if (before.shared !== null && !blankConfiguration(before.shared))
+    throw setupError('A template creates a new configuration; edit the existing file instead.', 409);
+  const created = renderTemplate(store.kind, input.template, input.values);
+  if (/\.json$/i.test(file)) return jsonText(created, before.shared);
+  const comments = before.shared?.trim() ? before.shared.trimEnd() + '\n' : '';
+  const schema = installedSchemaComment(store.kind, path.dirname(file));
+  return withStyleOf(before.shared, comments + (schema ? `#${schema}\n` : '') + YAML.stringify(created));
 }
 
-function editValue(edit) {
-  let value = edit.value;
-  if (edit.yaml !== undefined) {
-    if (typeof edit.yaml !== 'string' || edit.value !== undefined)
-      throw setupError('A YAML field edit must contain only YAML text.');
-    const parsed = YAML.parseDocument(edit.yaml);
-    if (parsed.errors.length) throw setupError(parsed.errors[0].message);
-    value = parsed.toJS({ maxAliasCount: 50 });
-  }
-  return value;
-}
-
-function applyConfigEdit(doc, edit, kind, linkedSite) {
-  if (edit.op === 'delete') {
-    doc.deleteIn(edit.path);
-    return;
-  }
-  const value = editValue(edit);
-  // Environment shorthand remains usable through guided nested field edits.
-  if (
-    kind === 'catalogue' &&
-    !linkedSite &&
-    edit.path[0] === 'sites' &&
-    edit.path[2] === 'environments' &&
-    edit.path.length > 4
-  ) {
-    const at = edit.path.slice(0, 4),
-      previous = doc.getIn(at);
-    if (typeof previous === 'string') doc.setIn(at, doc.createNode({ url: previous }));
-  }
-  doc.setIn(edit.path, doc.createNode(value));
-}
-
-function valueAt(value, at) {
-  return at.reduce((parent, key) => parent?.[key], value);
-}
-
-function collectPreservedYamlTokens(
-  node,
-  at,
-  serialized,
-  originalDocument,
-  serializedDocument,
-  originalText,
-  replacements,
-) {
-  const next = serialized.getIn(at, true);
-  if (
-    (YAML.isMap(node) || YAML.isSeq(node)) &&
-    node.flow &&
-    node.range &&
-    next?.range &&
-    isDeepStrictEqual(valueAt(originalDocument.raw, at), valueAt(serializedDocument.raw, at))
-  ) {
-    replacements.push({
-      start: next.range[0],
-      end: next.range[1],
-      value: originalText.slice(node.range[0], node.range[1]),
+/** The text a save writes, and the settings that change with it through a YAML anchor. */
+function createSaveText(store, input, before, file, linkedSite, original) {
+  if (input.template !== undefined) return { text: templateText(store, input, before, file), sharedChanges: [] };
+  // JSON projects keep their original encoding.
+  const json = (linkedSite || store.kind === 'project') && /\.json$/i.test(file);
+  if (typeof input.text !== 'string')
+    return editConfiguration(original, input.operations, {
+      environmentShorthand: store.kind === 'catalogue' && !linkedSite,
+      json,
     });
-    return; // Whole-collection replacement must not overlap restored child tokens.
-  }
-  if (YAML.isMap(node)) {
-    for (const pair of node.items)
-      collectPreservedYamlTokens(
-        pair.value,
-        [...at, pair.key.value],
-        serialized,
-        originalDocument,
-        serializedDocument,
-        originalText,
-        replacements,
-      );
-  } else if (YAML.isSeq(node)) {
-    node.items.forEach((item, index) =>
-      collectPreservedYamlTokens(
-        item,
-        [...at, index],
-        serialized,
-        originalDocument,
-        serializedDocument,
-        originalText,
-        replacements,
-      ),
-    );
-  } else if (
-    YAML.isScalar(node) &&
-    node.range &&
-    YAML.isScalar(next) &&
-    next.range &&
-    Object.is(node.value, next.value)
-  ) {
-    replacements.push({
-      start: next.range[0],
-      end: next.range[1],
-      value: originalText.slice(node.range[0], node.range[1]),
-    });
-  }
-}
-
-function preserveYamlText(rendered, originalText, originalDocument) {
-  const serializedDocument = document(rendered, 'Configuration');
-  const serialized = serializedDocument.doc;
-  const replacements = [];
-  collectPreservedYamlTokens(
-    originalDocument.doc.contents,
-    [],
-    serialized,
-    originalDocument,
-    serializedDocument,
-    originalText,
-    replacements,
-  );
-  replacements.sort((a, b) => b.start - a.start);
-  return replacements.reduce(
-    (value, edit) => value.slice(0, edit.start) + edit.value + value.slice(edit.end),
-    rendered,
-  );
-}
-
-function createSaveText(store, input, before, file, linkedSite, layerText) {
-  if (input.template !== undefined) {
-    if (before.shared !== null)
-      throw setupError('A template creates a new configuration; edit the existing file instead.', 409);
-    const created = renderTemplate(store.kind, input.template, input.values);
-    return /\.json$/i.test(file) ? JSON.stringify(created, null, 2) + '\n' : YAML.stringify(created);
-  }
-  if (typeof input.text === 'string') return input.text;
-  // A new layer starts as an empty block mapping, so guided edits write block-style YAML.
-  const { doc } =
-    layerText(before) === null ? { doc: new YAML.Document({}) } : document(layerText(before), 'Configuration');
-  if (!Array.isArray(input.operations) || input.operations.length > 100)
-    throw setupError('Send at most 100 configuration edits.');
-  for (const edit of input.operations) {
-    if (!validConfigEdit(edit)) throw setupError('Invalid configuration field path.');
-    applyConfigEdit(doc, edit, store.kind, linkedSite);
-  }
-  const originalText = layerText(before) ?? '{}\n';
-  const originalDocument = document(originalText, 'Configuration');
-  const rendered = doc.toString({ lineWidth: 0 });
-  return preserveYamlText(rendered, originalText, originalDocument);
+  if (json) return { text: jsonText(document(input.text, 'Project').raw, original), sharedChanges: [] };
+  // A browser gives the text of its editor with plain line feeds, whatever the file has.
+  const text = input.text.includes('\r') ? input.text : withStyleOf(original, input.text);
+  return { text, sharedChanges: [] };
 }
 
 function assertSaveInput(input, linkedSite, localFile) {
@@ -440,7 +319,55 @@ function assertSaveInput(input, linkedSite, localFile) {
     throw setupError('A template creates the shared configuration.');
 }
 
+/** The locks of a save, in the order they are taken: the session's main file, then the file that is written. */
+function saveLocks(main, file) {
+  const locks = [main + '.setup.lock'];
+  // Another session writes the same file under its own main file: two catalogues share the personal file of their
+  // folder, and a project file is edited on its own and as a layer of a catalogue.
+  if (path.relative(main, file) !== '') locks.push(file + '.setup.lock');
+  return locks;
+}
+
+/** The ignore rules a save needs that `ignores` does not have. */
+function missingIgnoreRules(ignores, directory, file, projectFile) {
+  const lines = new Set(ignores.split(/\r?\n/).map((line) => line.trim()));
+  const rules = [
+    '.paqvilo/',
+    '.env',
+    'paqvilo.config.local.yml',
+    '*.setup.lock',
+    ...(projectFile ? [projectLocalRule(path.relative(directory, file))] : []),
+  ]
+    .filter((rule) => !lines.has(rule) && !lines.has('/' + rule))
+    .map((rule) => '/' + rule);
+  // The lock of a project file in a folder below: only a rule without a slash reaches it.
+  if (path.relative(directory, path.dirname(file)) !== '' && !lines.has('*.setup.lock'))
+    return [...rules.filter((rule) => rule !== '/*.setup.lock'), '*.setup.lock'];
+  return rules;
+}
+
+/** Keeps the permissions of a file that a save replaces: `temporary` was created for its owner only. */
+async function keepPermissions(temporary, existing, personal) {
+  // Windows has no permission bits; other file systems may refuse them.
+  if (process.platform === 'win32' || !existing) return;
+  let mode = existing.mode & (personal ? 0o600 : 0o777);
+  const { uid, gid } = await fs.stat(temporary);
+  // Without its group the file would open to another group.
+  if (gid !== existing.gid)
+    await fs.chown(temporary, uid, existing.gid).catch(() => {
+      mode &= ~0o070;
+    });
+  await fs.chmod(temporary, mode).catch(() => {});
+}
+
+/** The ignore rule for the local files of a project file, given relative to the ignore file. */
+function projectLocalRule(file) {
+  const name = file.slice(0, -path.extname(file).length).replaceAll(path.sep, '/');
+  return name.replace(/[\\*?[\]]/g, String.raw`\$&`) + '.local.*';
+}
+
 const SAVE_LOCK_STALE_MS = 30_000;
+const SAVING = { state: 'Configuration is being saved.', work: 'save', again: 'save again' };
 
 // The save lock has the record and the rule of the Mirage ownership lock (lense/commands/mirage.mjs): it is removed
 // when its process has gone, and a live save holds it however long its work takes. A save does not wait, it answers
@@ -452,10 +379,12 @@ const SAVE_LOCK_STALE_MS = 30_000;
 // such a lock, which no process can be shown to hold, is removed. One remover at a time re-reads the lock first, so a
 // lock another save has just created is never removed. A lock taken on another host (another operating system or
 // machine sharing the folder) is never judged here and answers busy, naming that host.
-async function openSaveLock(lockFile, options) {
+// A preview operation takes the same lock while it begins (preview.mjs). With `checkHolderAtOnce` a live holder is
+// checked whatever the age of its lock.
+export async function openSetupLock(lockFile, options, { state, work, again } = SAVING) {
   if (await createHeld(lockFile, options)) return;
   const holder = await lockHolder(lockFile, options);
-  const longHeld = (lock) => lock.ageMs > SAVE_LOCK_STALE_MS;
+  const longHeld = (lock) => (options.checkHolderAtOnce && lock.pid !== null) || lock.ageMs > SAVE_LOCK_STALE_MS;
   const verdict = await lockVerdict(holder, longHeld(holder), options);
   if (holder.missing) {
     let refusal;
@@ -464,7 +393,7 @@ async function openSaveLock(lockFile, options) {
     };
     if (await createHeld(lockFile, { ...options, refused })) return;
     if ((await lockHolder(lockFile, options)).missing)
-      throw new Error(`Could not create ${lockFile}: the folder refuses new files. Make it writable and save again.`, {
+      throw new Error(`Could not create ${lockFile}: the folder refuses new files. Make it writable and ${again}.`, {
         cause: refusal,
       });
   } else if (verdict === 'gone') {
@@ -473,7 +402,7 @@ async function openSaveLock(lockFile, options) {
     if (broken.removed && (await createHeld(lockFile, options))) return;
   }
   throw setupError(
-    `Configuration is being saved.${lockOwnershipNote(verdict, holder)} Retry shortly; if no save is running, remove ${lockFile}.`,
+    `${state}${lockOwnershipNote(verdict, holder)} Retry shortly; if no ${work} is running, remove ${lockFile}.`,
     409,
   );
 }
@@ -521,13 +450,102 @@ async function textFile(file, root = path.dirname(file)) {
     throw error;
   }
 }
-function document(text, label) {
-  const doc = YAML.parseDocument(text ?? '{}\n', { uniqueKeys: true });
-  if (doc.errors.length) throw setupError(`${label}: ${doc.errors[0].message}`);
-  const raw = doc.toJS({ maxAliasCount: 50 });
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw setupError(`${label} must be a mapping`);
-  return { doc, raw };
+/**
+ * The text of .env, which Setup only compares: as on the command line it may be a symbolic link, and one that leads
+ * nowhere counts as missing.
+ */
+async function envText(file) {
+  let stat;
+  try {
+    stat = await fs.stat(file);
+  } catch (error) {
+    if (['ENOENT', 'ELOOP'].includes(error.code)) return null;
+    throw error;
+  }
+  if (!stat.isFile()) throw setupError(`${file} must be a regular file.`);
+  if (stat.size > LIMIT) throw setupError(`${file} exceeds 256 KiB.`, 413);
+  return readLocalFile(file, { maxBytes: LIMIT, encoding: 'utf8' });
 }
+/** The local file beside a project file; the error of one that cannot be read is kept for the page that shows it. */
+async function projectLocal(file, root) {
+  try {
+    return { local: await readProjectLocal(file, (name) => textFile(name, root)) };
+  } catch (error) {
+    return { localError: error };
+  }
+}
+const localText = ({ local, localError }) => local?.source ?? localError?.message ?? null;
+/** The project that a document and its local file give together. */
+function resolveStoredProject(raw, file, { local = null, localError } = {}, processEnv = process.env) {
+  if (localError) throw localError;
+  return resolveProjectConfig(raw, file, { checkSources: false, local, processEnv });
+}
+const configured = (text) => text !== null && !blankConfiguration(text);
+
+/** What a start reads from a project file beside the options of its runtime. */
+function launchedProject(project, portals) {
+  const targets = project.runtime.kind === 'power-pages' ? portals.map(({ id }) => id) : ['organization'];
+  return {
+    startup: startupPresetChoice({}, { project }),
+    stateFiles: targets.map((id) => projectStateFile(project, id, '')),
+    defaultPortal: project.defaultPortal,
+    solutionRoots: project.solutionRoots,
+    solutionOrder: project.solutionOrder,
+    dataPacks: project.dataPacks,
+    environmentVariables: project.environmentVariables,
+    references: project.references,
+    lcid: project.lcid,
+    watch: project.watch,
+    browser: project.browser,
+    nodeHeapMb: project.nodeHeapMb,
+  };
+}
+
+const without = (value, ...keys) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
+
+/** What a start reads from the `mirage` settings of a catalogue site beside the options of its runtime. */
+function launchedSite(mirage) {
+  return {
+    startup: startupPresetChoice({}, { catalogue: mirage }),
+    solutionRoots: mirage.solutionRoots,
+    solutionOrder: mirage.solutionOrder,
+    dataPacks: mirage.dataPacks,
+    port: mirage.port,
+    project: mirage.project,
+    nodeHeapMb: mirage.nodeHeapMb,
+    // How a profile is started changes nothing that a running preview serves.
+    profiles: Object.entries(mirage.profiles ?? {}).map(([name, profile]) => [
+      name,
+      without(profile, 'startupTimeout', 'preStart'),
+    ]),
+  };
+}
+
+/** What Lense read from the site and the shared settings. The first environment is the default one. */
+const launchedLense = ({ root }, site) => ({
+  // The Mirage settings are compared as they resolve; the other settings left out belong to other sites or are resolved.
+  site: without(site, 'mirage'),
+  environmentOrder: Object.keys(site.environments),
+  shared: without(root, 'sites', 'defaults', 'defaultSite', 'sourceRoot'),
+});
+
+/** The options of a runtime, complete, with the parts of runtimeIdentity that come from the environment. */
+function launchedOptions(sources) {
+  const options = runtimeOptions(sources);
+  return { options, identity: runtimeIdentity(options) };
+}
+
+// The order of keys in the file does not matter to a runtime.
+const digestOf = (value) =>
+  createHash('sha256')
+    .update(
+      JSON.stringify(value, (_key, item) => {
+        if (item instanceof RegExp) return String(item);
+        if (item instanceof Map || item instanceof Set) return [...item];
+        return plain(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item;
+      }),
+    )
+    .digest('hex');
 // The setup page shows a folder's Git state within this deadline; a later answer is shown as a timeout.
 const SOURCE_STATUS_GIT_DEADLINE_MS = 3000;
 export async function sourceStatus(
@@ -543,7 +561,7 @@ export async function sourceStatus(
   const status = { path: directory, exists: false, format: null, git: null };
   if (!directory) return status;
   try {
-    status.exists = (await fs.stat(directory)).isDirectory();
+    status.exists = portal ? (await fs.stat(directory)).isDirectory() : isSolutionRoot(directory);
   } catch {
     return status;
   }
@@ -558,7 +576,9 @@ export async function sourceStatus(
     status.gitState = 'ready';
     return status;
   }
-  return inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues });
+  // Git runs in the folder of a Solution ZIP.
+  const folder = (await fs.stat(directory)).isDirectory() ? directory : path.dirname(directory);
+  return inspectGit(folder, status, { runGit, gitDeadlineMs, gitQueues });
 }
 
 async function inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues }) {
@@ -618,7 +638,7 @@ const placeholder = (value) => {
 export class SetupStore {
   constructor({ directory = process.cwd(), config, project, processEnv = process.env, runGit = run, lock = {} } = {}) {
     this.runGit = runGit;
-    // How the save lock reads other processes and reports a lock it could not remove (see openSaveLock).
+    // How the save lock reads other processes and reports a lock it could not remove (see openSetupLock).
     this.lock = { warn: (message) => console.error(message), ...lock };
     this.kind = config || !project ? 'catalogue' : 'project';
     this.file = path.resolve(directory, config ?? project ?? 'paqvilo.config.yml');
@@ -631,9 +651,10 @@ export class SetupStore {
   /* NOSONAR: preserve linked-project read and refusal ordering */ async files() {
     const shared = await textFile(this.file);
     const personal = this.localFile ? await textFile(this.localFile) : null;
+    const own = this.kind === 'project' ? await projectLocal(this.file) : {};
     // Hash .env for conflicts only. Its content never leaves the store.
     const envFile = path.join(this.directory, '.env');
-    const env = this.kind === 'catalogue' ? await textFile(envFile) : null;
+    const env = this.kind === 'catalogue' ? await envText(envFile) : null;
     const ignores = await textFile(path.join(this.directory, '.gitignore'));
     // Linked project files (sites.<id>.mirage.project) are layers of the same session and revision.
     // Only files inside the catalogue folder, outside .paqvilo/, that are project documents become layers;
@@ -671,21 +692,25 @@ export class SetupStore {
           raw = null;
         }
       if (text !== null && !projectDocument(raw)) {
-        refused[site] = { file, code: 'project-invalid' };
+        refused[site] = {
+          file,
+          code: 'project-invalid',
+          ...(raw && !raw.version ? { reason: 'version is missing' } : {}),
+        };
         continue;
       }
-      projects[site] = { file, text, raw };
+      projects[site] = { file, text, raw, ...(await projectLocal(file, this.directory)) };
     }
     const linked = Object.keys(projects)
       .sort(/* NOSONAR: preserve default string coercion */)
-      .map((site) => [site, projects[site].file, projects[site].text]);
+      .map((site) => [site, projects[site].file, projects[site].text, localText(projects[site])]);
     const refusals = Object.keys(refused)
       .sort(/* NOSONAR: preserve default string coercion */)
       .map((site) => [site, refused[site].file, refused[site].code]);
     const revision = createHash('sha256')
-      .update(JSON.stringify([shared, personal, env, ignores, ...linked, ...refusals]))
+      .update(JSON.stringify([shared, personal, env, ignores, localText(own), ...linked, ...refusals]))
       .digest('hex');
-    return { shared, personal, projects, refused, revision };
+    return { shared, personal, own, projects, refused, revision };
   }
   /** Resolved `mirage.project` file of each catalogue site (a site value wins over defaults; null clears). */
   linkedProjects(shared, personal) {
@@ -710,82 +735,63 @@ export class SetupStore {
     return result;
   }
   /**
-   * Digest of what a running preview loaded from this configuration: the registered identity settings
-   * (runtimeIdentity, as lense/commands/mirage.mjs compares them) plus sources, Solutions, packs, port and
-   * startup preset. Edits elsewhere (.gitignore, comments, other sites) leave it unchanged. A Lense runtime also
-   * loaded the site's environments, start page, scope and routes and the catalogue browser.
+   * Digest of what a running preview loaded from this configuration: every resolved setting of the target (a setting
+   * that lense/commands/mirage.mjs leaves out of its reuse comparison still needs a restart to apply), its sources,
+   * port, state file and startup preset. Only settings of the start command itself are left out. Edits elsewhere
+   * (.gitignore, comments, other sites) leave it unchanged. A Lense runtime also loaded the site and the shared
+   * settings of the catalogue.
    */
   async runtimeIdentity(siteId = null, product = 'Mirage', runtime = {}) {
     const files = await this.files();
-    if (files.shared === null) return null;
-    let value;
+    if (!configured(files.shared)) return null;
     if (this.kind === 'project') {
-      const project = await this.validate(files.shared, null);
-      const portal = project.portals.find((item) => item.id === project.defaultPortal) ?? null;
-      value = {
-        settings: runtimeIdentity(runtimeOptions({ project, portal })),
-        startup: startupPresetChoice({}, { project }),
-        sourceDir: portal?.sourceDir ?? null,
-        solutionRoots: portal?.solutionRoots ?? project.solutionRoots,
-        solutionOrder: project.solutionOrder,
-        dataPacks: project.dataPacks,
-        environmentVariables: project.environmentVariables,
-      };
-    } else {
-      const catalogue = loadCatalogue({ config: this.file, repo: runtime?.explicitRepo }, this.processEnv);
-      let id = Object.keys(catalogue.sites)[0];
-      if (siteId && catalogue.sites[siteId]) id = siteId;
-      else if (catalogue.root.defaultSite && catalogue.sites[catalogue.root.defaultSite])
-        id = catalogue.root.defaultSite;
-      if (!catalogue.sites[id]) return null;
-      const { site, mirage, sourceSelection } = runtimeSources(catalogue, id, runtime);
-      const linked = files.projects[id]?.text
-        ? await resolveProjectConfig(
-            document(files.projects[id].text, 'Project configuration').raw,
-            files.projects[id].file,
-            { checkSources: false },
-          )
-        : null;
-      const portal = linked?.portals.find((item) => item.id === linked.defaultPortal) ?? null;
-      const { port, preset, presetMode, presetConfiguration, solutionRoots, solutionOrder, dataPacks, project } =
-        mirage;
-      value = {
-        site: id,
-        sourceProfile: sourceSelection?.name,
-        settings: runtimeIdentity(runtimeOptions({ project: linked, portal, catalogue: mirage })),
-        sourceDir: site.sourceDir,
-        solutionRoots,
-        solutionOrder,
-        dataPacks,
-        port,
-        preset,
-        presetMode,
-        presetConfiguration,
-        project,
-        linked: linked && {
-          startup: startupPresetChoice({}, { project: linked }),
-          solutionRoots: linked.solutionRoots,
-          dataPacks: linked.dataPacks,
-          environmentVariables: linked.environmentVariables,
-        },
-        ...(product === 'Lense'
-          ? {
-              lense: {
-                environments: site.environments,
-                startPath: site.startPath,
-                scope: site.scope,
-                routes: site.routes,
-                browser: catalogue.root.browser,
-              },
-            }
-          : {}),
-      };
+      const project = await this.validate(files.shared, null, files.own);
+      return digestOf({
+        ...launchedProject(project, project.portals),
+        // One preview can serve each of the project's websites.
+        portals: project.portals.map((portal) => ({
+          id: portal.id,
+          sourceDir: portal.sourceDir,
+          solutionRoots: portal.solutionRoots,
+          ...launchedOptions({ project, portal }),
+        })),
+        ...launchedOptions({ project }),
+        port: projectPort(project),
+      });
     }
-    return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const catalogue = loadCatalogue({ config: this.file, repo: runtime?.explicitRepo }, this.processEnv);
+    let id = Object.keys(catalogue.sites)[0];
+    if (siteId && catalogue.sites[siteId]) id = siteId;
+    else if (catalogue.root.defaultSite && catalogue.sites[catalogue.root.defaultSite]) id = catalogue.root.defaultSite;
+    if (!catalogue.sites[id]) return null;
+    const { site, mirage, sourceSelection } = runtimeSources(catalogue, id, runtime);
+    const linked = files.projects[id]?.text
+      ? await resolveStoredProject(
+          document(files.projects[id].text, 'Project configuration').raw,
+          files.projects[id].file,
+          files.projects[id],
+          this.processEnv,
+        )
+      : null;
+    const portal = linked?.portals.find((item) => item.id === linked.defaultPortal) ?? null;
+    return digestOf({
+      site: id,
+      sourceProfile: sourceSelection?.name,
+      sourceDir: site.sourceDir,
+      ...launchedSite(mirage),
+      ...launchedOptions({ project: linked, portal, catalogue: mirage }),
+      linked: linked && {
+        ...launchedProject(linked, portal ? [portal] : []),
+        sourceDir: portal?.sourceDir,
+        portalSolutionRoots: portal?.solutionRoots,
+        port: projectPort(linked, mirage.port),
+      },
+      ...(product === 'Lense' ? { lense: launchedLense(catalogue, site) } : {}),
+    });
   }
-  async validate(shared, personal) {
+  async validate(shared, personal, own) {
     const base = document(shared, 'Shared configuration').raw;
-    if (this.kind === 'project') return resolveProjectConfig(base, this.file, { checkSources: false });
+    if (this.kind === 'project') return resolveStoredProject(base, this.file, own, this.processEnv);
     // Validate both the shared document and the effective merge. Overrides cannot hide schema errors.
     catalogueRoot(base);
     const root = catalogueRoot(base, document(personal, 'Personal configuration').raw);
@@ -816,7 +822,13 @@ export class SetupStore {
       revision: files.revision,
       ready: false,
       layers: {
-        shared: { file: this.file, exists: files.shared !== null, text: files.shared ?? '' },
+        shared: {
+          file: this.file,
+          // A file with comments only has no settings yet: the page offers to create them.
+          exists: configured(files.shared),
+          text: files.shared ?? '',
+          ...(files.own.local ? { localFile: files.own.local.file } : {}),
+        },
         ...(this.localFile
           ? { personal: { file: this.localFile, exists: files.personal !== null, text: files.personal ?? '' } }
           : {}),
@@ -828,6 +840,7 @@ export class SetupStore {
               file: item.file,
               exists: item.text !== null,
               text: item.text ?? '',
+              ...(item.local ? { localFile: item.local.file } : {}),
               site,
               values: redactSettings(item.raw ?? {}),
             },
@@ -838,7 +851,7 @@ export class SetupStore {
       findings: [],
       settings: {},
     };
-    if (files.shared === null)
+    if (!configured(files.shared))
       result.findings.push({
         code: 'missing-config',
         section: '#overview',
@@ -848,8 +861,8 @@ export class SetupStore {
             : 'Create the settings file above: choose what to run, then Create settings file.',
       });
     try {
-      if (files.shared === null) return result;
-      const valid = await this.validate(files.shared, files.personal);
+      if (!configured(files.shared)) return result;
+      const valid = await this.validate(files.shared, files.personal, files.own);
       if (this.kind === 'project') {
         const authored = document(result.layers.shared.text, 'Project configuration').raw;
         result.layers.shared.values = redactSettings(authored);
@@ -996,9 +1009,15 @@ export class SetupStore {
           continue;
         }
         try {
-          const project = await resolveProjectConfig(document(linked.text, 'Project configuration').raw, linked.file, {
-            checkSources: false,
-          });
+          const project = await resolveStoredProject(
+            document(linked.text, 'Project configuration').raw,
+            linked.file,
+            linked,
+            this.processEnv,
+          );
+          const row = result.sites.find((item) => item.id === site);
+          const port = projectPort(project, row?.mirage?.port);
+          if (row && port != null) row.projectPort = port;
           const solutions = await Promise.all(project.solutions.map((solution) => inspectSource(solution.root)));
           addSiteResourceFindings({ solutions }, add);
           for (const pack of project.dataPacks)
@@ -1023,7 +1042,7 @@ export class SetupStore {
       result.findings.push({ code: 'configuration', message: error.message });
     }
     for (const finding of result.findings) finding.section = sectionOf(finding, this.kind); // NOSONAR: extra argument kept as originally written
-    result.ready = files.shared !== null && result.findings.length === 0;
+    result.ready = configured(files.shared) && result.findings.length === 0;
     return result;
   }
   /* NOSONAR: preserve configuration validation, revision and atomic-rename await ordering */ async save(input) {
@@ -1070,56 +1089,70 @@ export class SetupStore {
           'Personal configuration is already tracked by Git. Untrack it before saving private overrides.',
         );
     }
-    const lockFile = this.file + '.setup.lock';
-    await assertScaffoldPath(lockFile);
-    await openSaveLock(lockFile, this.lock);
-    let temporary;
+    const locks = saveLocks(this.file, file),
+      held = [];
+    for (const lockFile of locks) await assertScaffoldPath(lockFile);
+    let temporary, sharedChanges;
     try {
+      for (const lockFile of locks) {
+        await openSetupLock(lockFile, this.lock);
+        held.push(lockFile);
+      }
       const before = await this.files();
       if (before.revision !== input.revision)
         throw setupError('Configuration changed outside this page. Reload before saving.', 409);
       if (linkedSite && before.projects[linkedSite]?.file !== file)
         throw setupError('Configuration changed outside this page. Reload before saving.', 409);
-      let text = createSaveText(this, input, before, file, linkedSite, layerText);
+      const created = createSaveText(this, input, before, file, linkedSite, layerText(before));
+      const { text } = created;
+      ({ sharedChanges } = created);
       if (Buffer.byteLength(text) > LIMIT) throw setupError('Configuration exceeds 256 KiB', 413);
 
       if (linkedSite) {
         const raw = document(text, 'Project configuration').raw;
-        await resolveProjectConfig(raw, file, { checkSources: false });
+        await resolveStoredProject(raw, file, before.projects[linkedSite], this.processEnv);
         if (!projectDocument(raw))
           throw setupError('A linked project file holds version 1 or 2 and project keys only.');
       } else {
         await this.validate(
           input.layer === 'shared' ? text : before.shared,
           input.layer === 'personal' ? text : before.personal,
+          before.own,
         );
       }
-      // JSON projects keep their original encoding.
-      if (projectFile && /\.json$/i.test(file)) text = JSON.stringify(document(text, 'Project').raw, null, 2) + '\n';
 
       if ((await this.files()).revision !== before.revision)
         throw setupError('Configuration changed while saving. Reload before saving.', 409);
       temporary = file + '.' + randomUUID() + '.tmp';
-      await fs.writeFile(temporary, text, { flag: 'wx', mode: 0o600 });
+      const existing = await fs.stat(file).catch(() => null);
+      // A new shared file gets the ordinary permissions; the personal file is for its owner only.
+      const mode = existing || input.layer === 'personal' ? 0o600 : 0o666;
+      await fs.writeFile(temporary, text, { flag: 'wx', mode });
+      await keepPermissions(temporary, existing, input.layer === 'personal');
       await assertScaffoldPath(file);
       // Make personal files and future local runtime state safe in a newly configured folder.
 
       const ignores = (await textFile(ignoreFile)) ?? '';
-      const lines = new Set(ignores.split(/\r?\n/).map((line) => line.trim()));
-      const rules = ['.paqvilo/', '.env', 'paqvilo.config.local.yml', '*.setup.lock'].filter(
-        (rule) => !lines.has(rule) && !lines.has('/' + rule),
-      );
+      const rules = missingIgnoreRules(ignores, this.directory, file, projectFile);
       if (rules.length)
         await fs.appendFile(
           ignoreFile,
-          `\n# Paqvilo local settings and state\n${rules.map((rule) => '/' + rule).join('\n')}\n`,
+          withLineEndingsOf(ignores, `\n# Paqvilo local settings and state\n${rules.join('\n')}\n`),
         );
 
-      await fs.rename(temporary, file);
+      let known;
+      await waitOutSharingHold(file, async () => {
+        // An editor may have saved the file while another program kept it open.
+        const current = await textFile(file);
+        if (known !== undefined && current !== known)
+          throw setupError('Configuration changed while saving. Reload before saving.', 409);
+        known = current;
+        await fs.rename(temporary, file);
+      });
     } finally {
       if (temporary) await fs.rm(temporary, { force: true }).catch(() => {});
-      await releaseHeld(lockFile, this.lock.warn);
+      for (const lockFile of held.toReversed()) await releaseHeld(lockFile, this.lock.warn);
     }
-    return this.snapshot();
+    return { ...(await this.snapshot()), ...(sharedChanges.length ? { sharedChanges } : {}) };
   }
 }

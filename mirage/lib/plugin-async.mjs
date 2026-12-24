@@ -16,9 +16,10 @@ import {
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import { createRequestContext, runWithRequest } from './request-context.mjs';
 import { PLUGIN_MAX_DEPTH, recordToSdkEntity } from './plugin-clr.mjs';
-import { multipleMessage } from './plugin-single-multiple.mjs';
+import { multipleMessage, writesTargets } from './plugin-single-multiple.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
 import { DataError } from './data-error.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 // Each run gets its own request context: the starting request's correlation (carried by the committed event, else the chain)
 // as the parent, mode async, the writer as principal; a plug-in trace log and nested events then carry that correlation.
@@ -97,7 +98,7 @@ function jobColumns(store, item, event, chain) {
   }
   const recordId =
     // A bridged multiple job (plugin-single-multiple.mjs) concerns its single event's row.
-    idColumn && !['createmultiple', 'updatemultiple', 'retrievemultiple'].includes(event.operation)
+    idColumn && !(writesTargets(event.operation) || event.operation === 'retrievemultiple')
       ? (event.row?.[idColumn] ?? null)
       : null;
   return {
@@ -327,6 +328,8 @@ export function createAsyncPluginRunner({
   limits = {},
   acceptedChains = new Set(),
   systemJobs = () => false,
+  // False while the host still composes its steps and handlers: a registered step then looks like a placeholder.
+  ready = () => true,
   // Calibration knob: milliseconds a staged job waits before it may start (an internal start time in the job's data;
   // postponeuntil stays null, as natively). 0 starts it on the next scheduler turn; an organization's default is
   // ASYNC_START_DELAY_MS (dataverse-settings.mjs).
@@ -414,9 +417,9 @@ export function createAsyncPluginRunner({
           entity: event.entity,
           operation: event.operation,
           stage: 40,
-          target: structuredClone(event.target ?? {}),
-          record: structuredClone(event.row),
-          previous: structuredClone(event.previous ?? null),
+          target: cloneStateData(event.target ?? {}),
+          record: cloneStateData(event.row),
+          previous: cloneStateData(event.previous ?? null),
           identity: structuredClone(event.identity ?? {}),
           // The operation's portal caller (exported-plugins.mjs), as the synchronous web hook context reports it.
           portalCaller: event.frame?.portalCallerUserId ?? null,
@@ -561,9 +564,9 @@ export function createAsyncPluginRunner({
             entity: event.entity,
             operation: event.operation,
             stage: 40,
-            target: structuredClone(event.target ?? {}),
-            record: structuredClone(event.row),
-            previous: structuredClone(event.previous ?? null),
+            target: cloneStateData(event.target ?? {}),
+            record: cloneStateData(event.row),
+            previous: cloneStateData(event.previous ?? null),
             identity: structuredClone(event.identity ?? {}),
             changedAttributes: event.submittedAttributes,
             customApi: event.customApi,
@@ -649,8 +652,10 @@ export function createAsyncPluginRunner({
     }
   };
   // The job span (committed-work.mjs traceJob) parents explicitly by the staging span; the request context names it too.
-  const inContext = (run) => (job) =>
-    traceJob(
+  const inContext = (run) => (job) => {
+    // A step the host has not registered yet is no placeholder: its job stays Ready, with no attempt counted.
+    if (!ready()) return retryCommittedJob;
+    return traceJob(
       store,
       job,
       (span) =>
@@ -663,6 +668,7 @@ export function createAsyncPluginRunner({
         ),
       { name: itemOf(job.payload.itemId)?.name ?? null },
     );
+  };
   // A rethrown transaction failure reaches the job runner, which counts the attempt (committed-work.mjs).
   const unregister = [
     jobs.register('plugin', inContext(runStep), { diagnostic }),
@@ -673,16 +679,18 @@ export function createAsyncPluginRunner({
   // SetStateDynamicEntity, sharing), also when a retry waits; jobs regarding other rows still run. Inside the deleting
   // transaction, every waiting plug-in and web hook job regarding the row ends Canceled (3/32) without errorcode or
   // message, with the platform's friendly message (native asyncDeletedRow, two captures).
+  // Answers the ids of those jobs. They stop waiting once the transaction committed: a rollback keeps them.
   const failWaitingWrites = (event) => {
     let idColumn;
     try {
       idColumn = store.resolveMapping(event.entity)?.idColumn;
     } catch {
-      return;
+      return [];
     }
     const rowId = idColumn && event.row?.[idColumn],
-      rows = store.state.tables?.asyncoperation ?? [];
-    if (!rowId) return;
+      rows = store.state.tables?.asyncoperation ?? [],
+      ended = [];
+    if (!rowId) return ended;
     for (let index = rows.length - 1; index >= 0; index--) {
       const job = rows[index];
       if (
@@ -692,10 +700,10 @@ export function createAsyncPluginRunner({
         !/"kind":"(?:plugin|webhook)"/.test(String(job.data ?? ''))
       )
         continue;
-      own.delete(job.asyncoperationid);
+      ended.push(job.asyncoperationid);
       if (!systemJobs()) store.removeRow('asyncoperation', rows, index);
       else
-        Object.assign(job, {
+        store.mutateRow('asyncoperation', rows, index, {
           statecode: 3,
           statuscode: 32,
           completedon: new Date(clockFunction(store.clock ?? systemClock)()).toISOString(),
@@ -704,6 +712,7 @@ export function createAsyncPluginRunner({
           errorcode: null,
         });
     }
+    return ended;
   };
   const selectAsyncSteps = (event) =>
     items()
@@ -712,7 +721,7 @@ export function createAsyncPluginRunner({
           item.enabled &&
           item.contract?.supportedDeployment !== 1 &&
           item.contract?.mode === 1 &&
-          pluginStepMatchesEntity(item, event.entity) &&
+          pluginStepMatchesEntity(item, event.entity, store) &&
           (String(item.message).toLowerCase() === event.operation ||
             (!event.fromBulk && String(item.message).toLowerCase() === multipleMessage(event.operation))) &&
           item.stage === 40 &&
@@ -792,14 +801,17 @@ export function createAsyncPluginRunner({
     if (closed) return null;
     const entries = [],
       notes = [],
+      ended = [],
       counts = new Map(),
       delay = Number(startDelayMs()) || 0,
       start = delay > 0 ? { startAfter: clockFunction(store.clock ?? systemClock)() + delay } : {};
     // Jobs are created in operation order, so an outer operation's jobs precede those of the nested operations its
     // PostOperation steps ran, although the nested ones committed their events first (native depth.json).
     const ordered = [...events].sort((a, b) => (a.operationMark?.sequence ?? 0) - (b.operationMark?.sequence ?? 0));
-    for (const event of ordered) {
-      if (event.operation === 'delete') failWaitingWrites(event);
+    for (const committed of ordered) {
+      // An elastic upsert commits a created or an updated row, but only the steps of its own message run.
+      const event = committed.pluginMessage ? { ...committed, operation: committed.pluginMessage } : committed;
+      if (event.operation === 'delete') ended.push(...failWaitingWrites(event));
       if (closing && sequence > stopSequence && !acceptedChains.has(event.chain?.id)) {
         notes.push({
           code: 'PLUGIN_ASYNC_STOPPED',
@@ -809,13 +821,18 @@ export function createAsyncPluginRunner({
       }
       for (const item of selectAsyncSteps(event)) queueAsyncStep(event, item, { counts, entries, notes, start });
     }
-    return stageCommittedJobs(store, {
+    const staged = stageCommittedJobs(store, {
       entries,
       diagnostics: notes,
       report: diagnostic,
       counts,
       ledger: { runs, accepted: acceptedChains, own },
     });
+    if (!ended.length) return staged;
+    return () => {
+      for (const id of ended) own.delete(id);
+      staged?.();
+    };
   };
   const unsubscribe = store.addCommitStager(stage);
   const drain = () => jobs.drain();

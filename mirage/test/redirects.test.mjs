@@ -164,6 +164,8 @@ test('an evidenced 301 redirect observation changes record responses, preserving
   const dir = await exportDir(t);
   const portal = await importPortal(dir);
   const target = new URL('/go', 'http://local.invalid');
+  assert.equal(resolveUnmatchedRoute(portal, target).status, 302);
+  portal.observed = { redirect301: 'configured' };
   assert.equal(resolveUnmatchedRoute(portal, target).status, 301);
   const app = await createSimulator({
     sourceDir: dir,
@@ -195,7 +197,11 @@ test('observed marker-only redirect failure preserves higher-priority URL and pa
     sourceDir: dir,
     port: 0,
     watch: false,
-    observed: { siteMarkerRedirect: 'null-reference', evidence: 'invented/root-child-marker-errors.json' },
+    observed: {
+      siteMarkerRedirect: 'null-reference',
+      pageErrorPresentation: 'diagnostic',
+      evidence: 'invented/root-child-marker-errors.json',
+    },
   });
   ownedFixture(t).add(() => app.close());
   app.portal.redirects.push({ inboundUrl: 'missing-marker', siteMarkerId: 'absent' });
@@ -221,10 +227,12 @@ test('observed marker-only redirect failure preserves higher-priority URL and pa
 
 test('unresolved paths follow redirects and the canonical slash before Page Not Found; URL history is opt-in', async (t) => {
   const portal = await importPortal(await exportDir(t));
+  portal.observed = { siteMarkerRedirect: 'resolve' };
   const route = (target, options = {}) =>
     resolveUnmatchedRoute(portal, new URL(target, 'http://local.invalid'), options);
   assert.deepEqual((({ status, location, source }) => ({ status, location, source }))(route('/go')), {
-    status: 301,
+    // Recorded: a redirect record configured as 301 answers 302.
+    status: 302,
     location: '/secure/',
     source: 'redirect',
   });
@@ -281,7 +289,7 @@ test('denied pages redirect anonymous visitors to the absolute language sign-in 
   // Requested casing and query are kept; RFC 3986 escaping with upper-case hex.
   assert.equal(
     anonymous.location,
-    'http://127.0.0.1:5000/en-US/signin?ReturnUrl=' + escapeDataString(url.pathname + url.search),
+    'http://127.0.0.1:5000/en-US/SignIn?ReturnUrl=' + escapeDataString(url.pathname + url.search),
   );
   assert.equal(escapeDataString("/a b/?x='~'(*)!"), '%2Fa%20b%2F%3Fx%3D%27~%27%28%2A%29%21');
   assert.equal(anonymous.page.id, 'denied');
@@ -290,7 +298,7 @@ test('denied pages redirect anonymous visitors to the absolute language sign-in 
   portal.websiteLanguages = [];
   assert.equal(
     deniedPageRoute(portal, new URL('http://local.invalid/secure/'), {}, {}).location,
-    '/signin?ReturnUrl=%2Fsecure%2F',
+    '/SignIn?ReturnUrl=%2Fsecure%2F',
   );
   const signedIn = deniedPageRoute(portal, url, { id: 'person' }, { code: 'PAGE_ACCESS_DENIED' });
   assert.equal(signedIn.status, 403);
@@ -321,15 +329,15 @@ test('language prefixes and the Knowledge Article site-marker route follow the c
     { kind: 'redirect', status: 302, location: '/signin?returnurl=%2Fsecure%2F' },
   );
   // The sign-in path is Authentication/ApplicationCookie/LoginPath when exported (casing
-  // kept), else /signin; values that are not a site-relative path are ignored.
-  assert.equal(loginPath(portal), '/signin');
+  // kept), else /SignIn, as every recorded site writes it; values that are not a site-relative path are ignored.
+  assert.equal(loginPath(portal), '/SignIn');
   for (const [value, expected] of [
-    ['/SignIn', '/SignIn'],
+    ['/signin', '/signin'],
     [' /account/login ', '/account/login'],
-    ['//evil.example/x', '/signin'],
-    ['https://evil.example/', '/signin'],
-    ['signin', '/signin'],
-    ['/signin?x=1', '/signin'],
+    ['//evil.example/x', '/SignIn'],
+    ['https://evil.example/', '/SignIn'],
+    ['signin', '/SignIn'],
+    ['/signin?x=1', '/SignIn'],
   ]) {
     portal.settings['Authentication/ApplicationCookie/LoginPath'] = value;
     assert.equal(loginPath(portal), expected, value);
@@ -408,7 +416,7 @@ test('a configured LoginPath is the sign-in path: its casing in both hops, its p
 
 // @test-kind contract: an evidenced observation (observed.loginPath) applies only when the export sets no LoginPath
 test('an observed sign-in path applies when the export sets no LoginPath; an exported LoginPath wins', async (t) => {
-  const observed = { loginPath: '/SignIn', evidence: 'docs/runtime-evidence.md' };
+  const observed = { loginPath: '/login', evidence: 'docs/runtime-evidence.md' };
   const dir = await exportDir(t);
   const app = await createSimulator({
     sourceDir: dir,
@@ -420,14 +428,14 @@ test('an observed sign-in path applies when the export sets no LoginPath; an exp
   const get = (target) => fetch(app.url + target, { redirect: 'manual' });
   const first = await get('/secure/');
   assert.equal(first.status, 302);
-  assert.equal(first.headers.get('location'), app.url + '/en-US/SignIn?ReturnUrl=%2Fsecure%2F');
-  const second = await get('/en-US/SignIn?ReturnUrl=%2Fsecure%2F');
+  assert.equal(first.headers.get('location'), app.url + '/en-US/login?ReturnUrl=%2Fsecure%2F');
+  const second = await get('/en-US/login?ReturnUrl=%2Fsecure%2F');
   assert.equal(second.status, 302);
-  assert.equal(second.headers.get('location'), '/SignIn?ReturnUrl=%2Fsecure%2F');
-  assert.equal((await get('/SignIn?ReturnUrl=%2Fsecure%2F')).status, 200);
+  assert.equal(second.headers.get('location'), '/login?ReturnUrl=%2Fsecure%2F');
+  assert.equal((await get('/login?ReturnUrl=%2Fsecure%2F')).status, 200);
   const { status } = await (await get('/__sim/api/state?summary=1')).json();
-  assert.deepEqual(status.bootstrap.signInPath, { path: '/SignIn', source: 'observed', evidence: observed.evidence });
-  assert.deepEqual(status.bootstrap.observed, observed);
+  assert.deepEqual(status.bootstrap.signInPath, { path: '/login', source: 'observed' });
+  assert.deepEqual(status.bootstrap.observed, { loginPath: '/login' });
   // The export's own setting wins over an observation and the difference is reported.
   const portal = applyObserved(
     await importPortal(
@@ -441,25 +449,25 @@ test('an observed sign-in path applies when the export sets no LoginPath; an exp
   assert.deepEqual(signInPath(portal), { path: '/signin', source: 'site-setting' });
   assert.deepEqual(
     portal.diagnostics.filter((d) => d.code.startsWith('LOGIN_PATH_')).map((d) => [d.code, d.configured, d.loginPath]),
-    [['LOGIN_PATH_OBSERVED_IGNORED', '/signin', '/SignIn']],
+    [['LOGIN_PATH_OBSERVED_IGNORED', '/signin', '/login']],
   );
   const unset = applyObserved(await importPortal(await exportDir(t)), observed);
   assert.deepEqual(
     unset.diagnostics.filter((d) => d.code.startsWith('LOGIN_PATH_')).map((d) => d.code),
     ['LOGIN_PATH_OBSERVED'],
   );
-  assert.deepEqual(signInPath(await importPortal(await exportDir(t))), { path: '/signin', source: 'default' });
+  assert.deepEqual(signInPath(await importPortal(await exportDir(t))), { path: '/SignIn', source: 'default' });
   // Other observations attach to the portal without sign-in diagnostics.
   const webApi = applyObserved(await importPortal(await exportDir(t)), {
-    webApiInnerError: 'all-errors',
+    webApiInnerError: 'dataverse-errors',
     evidence: 'fixture/reports/inner-errors.json',
   });
-  assert.deepEqual(webApi.observed, { webApiInnerError: 'all-errors', evidence: 'fixture/reports/inner-errors.json' });
+  assert.deepEqual(webApi.observed, { webApiInnerError: 'dataverse-errors' });
   assert.equal(
     webApi.diagnostics.some((d) => d.code.startsWith('LOGIN_PATH_')),
     false,
   );
-  assert.deepEqual(signInPath(webApi), { path: '/signin', source: 'default' });
+  assert.deepEqual(signInPath(webApi), { path: '/SignIn', source: 'default' });
   assert.equal(
     applyObserved(await importPortal(await exportDir(t)), { evidence: 'nothing observed' }).observed,
     undefined,
@@ -470,9 +478,9 @@ test('an observed sign-in path applies when the export sets no LoginPath; an exp
       sourceDir: dir,
       port: 0,
       watch: false,
-      observed: { loginPath: '/SignIn' },
+      observed: { loginPath: 'SignIn' },
     }),
-    /observed\.evidence/,
+    /observed\.loginPath must be a site-relative path/,
   );
 });
 
@@ -494,15 +502,15 @@ test('the runtime renders Page Not Found (404), Access Denied (403), sign-in red
         /No exported page or asset maps to \/no-such-route\/.*HTTP 404/.test(d.message),
     ),
   );
-  // Anonymous: 302 to the absolute /en-US/signin URL with the Access Denied page as body.
+  // Anonymous: 302 to the absolute /en-US/SignIn URL with the Access Denied page as body.
   const anonymous = await get('/Secure/?tab=1');
   assert.equal(anonymous.status, 302);
-  assert.equal(anonymous.headers.get('location'), app.url + '/en-US/signin?ReturnUrl=%2FSecure%2F%3Ftab%3D1');
+  assert.equal(anonymous.headers.get('location'), app.url + '/en-US/SignIn?ReturnUrl=%2FSecure%2F%3Ftab%3D1');
   assert.match(anonymous.headers.get('content-type'), /^text\/html/);
   assert.match(await anonymous.text(), /<title>Access Denied<\/title>/);
   assert.equal(
     (await get('/secure/doc.txt')).headers.get('location'),
-    app.url + '/en-US/signin?ReturnUrl=%2Fsecure%2Fdoc.txt',
+    app.url + '/en-US/SignIn?ReturnUrl=%2Fsecure%2Fdoc.txt',
   );
   const languageSignIn = await get('/en-US/signin?ReturnUrl=%2Fsecure%2F');
   assert.equal(languageSignIn.status, 302);
@@ -601,13 +609,13 @@ test('portal responses carry only HTTP/* site-setting headers; web files use the
   );
   assert.equal(home.headers.get('access-control-allow-origin'), '*');
   for (const absent of ['x-content-type-options', 'samesite']) assert.equal(home.headers.get(absent), null, absent);
-  // Web files: charset on every type, the record's disposition (none = inline), the
+  // Web files: the MIME type of the attachment without a charset, the record's disposition (none = inline), the
   // attachment file name, unquoted base64 SHA-256 ETag, Vary, no Last-Modified, and 304.
   const file = await get('/site.css');
   assert.equal(file.status, 200);
   const servedCss = await file.text();
   assert.equal(servedCss.split('\n/*# sourceMappingURL=')[0], css);
-  assert.match(file.headers.get('content-type'), /^text\/css; ?charset=utf-8$/);
+  assert.equal(file.headers.get('content-type'), 'text/css');
   assert.equal(file.headers.get('content-disposition'), "inline;filename*=UTF-8''site.css");
   const etag = createHash('sha256').update(servedCss).digest('base64');
   assert.equal(file.headers.get('etag'), etag);
@@ -623,7 +631,7 @@ test('portal responses carry only HTTP/* site-setting headers; web files use the
   assert.equal(await cached.text(), '');
   assert.equal((await get('/site.css', { headers: { 'if-none-match': '"other"' } })).status, 200);
   const logo = await get('/logo.png');
-  assert.equal(logo.headers.get('content-type'), 'image/png; charset=utf-8');
+  assert.equal(logo.headers.get('content-type'), 'image/png');
   assert.equal(logo.headers.get('content-disposition'), "attachment;filename*=UTF-8''logo.png");
   // no-cache is the explicit opt-in for a dev loop without timestamped links.
   await settings({ webFileCaching: 'revalidate' });
@@ -978,8 +986,9 @@ test('enhanced-model redirect components (type 30) import and route like adx_red
         portal.redirects.findIndex((r) => r.name === a.name) - portal.redirects.findIndex((r) => r.name === b.name),
     ),
   );
+  portal.observed = { siteMarkerRedirect: 'resolve' };
   const route = (target) => resolveUnmatchedRoute(portal, new URL(target, 'http://local.invalid'));
-  assert.deepEqual([route('/old-target').status, route('/old-target/').location], [301, '/target/']);
+  assert.deepEqual([route('/old-target').status, route('/old-target/').location], [302, '/target/']);
   assert.deepEqual([route('/PROMO?x=1').status, route('/PROMO?x=1').location], [302, 'https://example.test/promo']);
   assert.equal(route('/retired').location, '/page-not-found/');
   // As with the legacy provider, the redirect query has no statecode filter; the match is flagged.

@@ -35,21 +35,21 @@ export default {
 
 `validatePack` (from `paqvilo/mirage/packs`) enforces the core shape when a pack loads:
 
-| Key                                               | Rule                                                                                                                                                                              |
-| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                 |
-| `name`, `description`                             | Required non-empty strings.                                                                                                                                                       |
-| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called. |
-| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                        |
-| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                    |
-| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                               |
-| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                             |
-| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                       |
-| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                          |
-| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                              |
-| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                   |
-| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures.    |
-| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                              |
+| Key                                               | Rule                                                                                                                                                                                                      |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                                         |
+| `name`, `description`                             | Required non-empty strings.                                                                                                                                                                               |
+| `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called.                         |
+| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                                                |
+| `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                                            |
+| `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                                                       |
+| `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                                                     |
+| `dataFiles`                                       | Optional data property: writable DATA files; see [simulation levels](simulation-levels.md).                                                                                                               |
+| `configurationPresets`                            | Optional; see [pack configuration presets](#pack-configuration-presets).                                                                                                                                  |
+| `webApiErrorTemplates`, `dataverseErrorTemplates` | Optional data properties; see [captured error templates](#captured-error-templates).                                                                                                                      |
+| `dataverseMetadataDocument`                       | Optional data property: a captured `$metadata` document; see [captured organization metadata](#captured-organization-metadata).                                                                           |
+| `dataset`, `profiles`, `parity`                   | Optional: `dataset({ profile, seed, counts, portal, metadata, records })` returns the fragment `data generate` merges; `profiles` (an object) limits accepted `--profile` names; project parity fixtures. |
+| `datasets`                                        | Optional map of [startup slices](#startup-profiles) to fragments or functions that return fragments.                                                                                                      |
 
 Every other key is a [recognized export](#recognized-exports) or produces a `PACK_EXPORT_UNKNOWN` diagnostic. A preset
 owns no file: where writes persist depends on the [simulation level](simulation-levels.md) and the pack's `dataFiles`.
@@ -66,6 +66,9 @@ that creates a registry cycle; generators may import runtime utilities lazily.
 | Body                                   | `{ name, description, mappings, tables, permissions?, personaRoles?, contactRoles?, configurationPreset?, ... }` |
 | `{ name, description, load() }`        | Lazy body, memoized; each use receives a detached copy. Wins when `createOwned` is also present.                 |
 | `{ name, description, createOwned() }` | Ownership transfer for large generated presets (see below).                                                      |
+
+Each form takes an optional `version`, a string or a number. Raise it when the data of the preset changes: a state that
+the earlier version seeded then says so ([changed packs and kept state](#changed-packs-and-kept-state)).
 
 `createOwned({ records })` must return synchronously (an `async` factory or a returned promise is rejected as a preset
 that did not load an object) and must return a new private plain body on every call; do not keep or reuse its rows,
@@ -104,6 +107,11 @@ organization exists, rows without `ownerid`, `createdby` or `modifiedby` get its
 business unit) in the columns their table declares (Solution attributes or mapping fields); the simulated platform's
 own tables are left alone. Values a row carries are kept. A pack-binding context without a site (no Solution metadata)
 leaves rows as written.
+
+Write a choice as its option number, the form a write stores. A preset row may also hold the pair
+`{ value: 1, label: 'Male' }`: reads, filters, sorting and plug-ins use its `value`, and an update of another column,
+`UpdateMultiple` included, keeps the pair. Two limits apply. A `groupby` answers the pair as stored, and an SDK write
+accepts only the number.
 
 ### Web-role assignments in a preset
 
@@ -162,25 +170,80 @@ paqvilo mirage start --site portal --profile team-b --dataverse-enabled --datave
 paqvilo mirage stop --site portal
 ```
 
+On a site with startup profiles, `--profile` names one of them; choose the browser profile with `--browser-profile`,
+`browser.profile` or `PAQVILO_PROFILE`. The [generated editor files](../../docs/project-scaffold.md#editor-refresh) do
+this and add one task for each startup profile.
+
+From a test or an embedded tool, pass the ID to
+[`createSimulator({ config, site, profile })`](../../docs/public-api.md#start-a-configured-site-or-project).
+
+A profile can build on another one with `extends`:
+
+```yaml
+profiles:
+  base: { preset: core, startPath: /review/, environmentVariables: { sample_Region: north } }
+  api:
+    extends: base
+    environmentVariables: { sample_ServiceUrl: 'http://127.0.0.1:41234/' }
+```
+
+`api` starts with every setting of `base`. Its own settings replace the inherited ones, lists included.
+`environmentVariables`, `operations`, `pluginRules`, `dataverse` and `providers` merge by name. A profile extends one
+profile, which can extend another. The parent may stand in `defaults.mirage`, in the organization, in the site or in
+`paqvilo.config.local.yml`. An unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
+in catalogue and project files. They copy the anchor's settings and merge nothing by name.
+
+A profile sets `providers` for the services that only it needs. This site opens the
+[Azure SDK endpoints](azure-sdk-endpoints.md) for one team and leaves them off for the other:
+
+```yaml
+profiles:
+  pages: {}
+  functions:
+    providers:
+      azureEndpoints: true
+      messaging:
+        local: { kind: local-queue, queues: { orders: {} } }
+```
+
+The settings merge over the site's `providers`. A storage or messaging provider, a route or an entry of
+`messaging.endpoints` replaces the site's entry of the same name. `outbox` and `azureEndpoints` merge by field, so
+`azureEndpoints: { serviceBus: false }` closes one endpoint of the site and `azureEndpoints: false` closes them all.
+`azureEndpoints: true` keeps the site's settings, also an endpoint that the site closes. The sites of a
+[shared organization](toolkit-integration.md#shared-organizations) must not set the same provider differently.
+
+Profiles and companion services can share operation modes and rule switches through
+[operation groups](operations.md#operation-groups). Modes that every start needs belong in
+[default modes](operations.md#default-modes).
+
 - `start`, `dev` and `serve` accept `--profile`, `--dataverse-enabled` and `--dataverse-port N`. Either Dataverse flag
   enables the API, preserving other settings such as applications. Port 0 chooses a free port. Explicit CLI values
   win. For `dev` on sites without startup profiles, `--profile` keeps selecting a browser profile. With startup
-  profiles, configure the browser separately through `browser.profile` or `PAQVILO_PROFILE`.
+  profiles, name the browser profile with `--browser-profile`, `browser.profile` or `PAQVILO_PROFILE`; beside
+  `--browser-profile`, `--profile` is always a startup profile.
 - Startup profiles default to `presetMode: bootstrap`. The preset seeds a new state once. Mirage applies datasets
   in order, with the slice ID as the default generator profile. A pack's `datasets[profile]` supplies a fragment or
   a function that returns one. When absent, Mirage uses the pack's `dataset` function. Both functions receive
-  `{ profile, seed, counts }`.
+  `{ profile, seed, counts, portal, metadata, records }`. `portal` and `metadata` are the imported portal and Solution
+  metadata that `presets()` gets, so a slice can read table columns from the import instead of a committed copy.
+  `records.table(rows, { primaryKey })` streams many rows into [paged record storage](state-storage.md#paged-record-storage).
   Rows merge by primary key, existing edits survive by default, and explicit dataset `personaRoles` add memberships.
   See [additive dataset fragments](#additive-dataset-fragments) for opt-in patches and group label changes.
   `provenance.datasetSlices` tracks successful IDs across team switches, so give each slice a stable, state-wide
   unique ID. A saved slice from a different explicit pack requires a fresh ID. A failed generator publishes
   none of that [portal's batch](toolkit-integration.md#shared-organizations). An explicit
-  `--preset-mode always` reapplies the base and can replace data, including earlier slices.
+  `--preset-mode always` reapplies the base and can replace data, including earlier slices. For a pack that changed
+  after a slice was applied, see [changed packs and kept state](#changed-packs-and-kept-state).
+- Applying a preset in the administration adds the profile's datasets again. A reset rebuilds the startup preset and then
+  the datasets, as a new state gets them.
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
-  choices only. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
+  choices only: `/_sim/sign-in?persona=KEY`, launches and test sessions accept every persona and scenario of the
+  state. **Show all groups** in the sign-in, identity-provider and administration pickers and in the Lense dev panel lists the hidden ones too. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
   `mirage start --json` reports the selected profile, path, persona and installed slice IDs for that profile.
   `appliedDatasets` identifies the ones this listener added during startup.
+- `startupTimeout`, `preStart` and `nodeHeapMb` in a profile replace the site's
+  [start commands and limits](../../docs/configuration.md#start-commands-and-limits).
 - The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.
   Existing explicit administration overrides and pins still win. The launch defaults do not overwrite those settings.
 
@@ -200,11 +263,12 @@ profiles:
 
 ### Companion services
 
+To run a .NET Azure Functions project as a companion, use the [local Functions host](azure-functions.md).
+
 A companion runs **trusted local code with Mirage administration access**. Use an argument array and a working
-directory under the catalogue folder. For fixed ports use `readinessUrl` as above. For an ephemeral port use
-`port: 0` with an optional `readinessPath` (default `/`) or `readinessUrl: '${origin}/ready'`.
-Bind the child to `127.0.0.1` on the supplied
-`PORT`. Mirage reserves all ports before starting the first service. It starts services in order, waiting for a
+directory under the catalogue folder. Mirage chooses a free port for each service, as with `port: 0`, and asks
+`readinessPath` (default `/`) whether the service is ready. Bind the child to `127.0.0.1` on the supplied `PORT`. For a
+program with a port of its own, state `readinessUrl` with that port, as above. Mirage reserves all ports before starting the first service. It starts services in order, waiting for a
 successful loopback GET without following redirects. A ready listener already on a fixed port is refused.
 The startup guard defaults to 120 seconds and accepts `timeoutMs` from 1,000 to 300,000.
 
@@ -224,7 +288,6 @@ profiles:
     companionServices:
       - name: relay
         command: [node, relay.mjs]
-        port: 0
         readinessPath: /ready
         passEnv: [SAMPLE_RELAY_ROOT]
         captureStderr: true
@@ -232,7 +295,6 @@ profiles:
         environmentVariables: { sample_Relay: '${origin}/messages' }
       - name: worker
         command: [node, worker.mjs]
-        port: 0
         readinessPath: /health
         env:
           RELAY_URL: '${relay.origin}'
@@ -255,14 +317,33 @@ profiles:
           'plugin-step:11111111-1111-4111-8111-111111111111': { mode: disabled }
 ```
 
-- In a service's `env`, `environmentVariables`, operation responses and rewrite destinations, `${origin}` names its origin.
-  `${relay.origin}` names the service called `relay`. Each `rewriteFrom` prefix routes CLR HTTP to the service's
+- In a service's `command`, `readinessPath`, `readinessUrl`, `env`, `environmentVariables`, operation responses and
+  rewrite destinations, `${origin}` names its origin. `${relay.origin}` names the service called `relay`. A readiness
+  address must stay on the service's own origin. Each `rewriteFrom` prefix routes CLR HTTP to the service's
   loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
-- The child gets its declared string `env` and a limited system environment for paths, home, temporary files,
-  language and time zone. `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf`
-  header, `MIRAGE_PORTAL_ORIGIN` is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself.
-  `MIRAGE_DATAVERSE_ORIGIN`, `MIRAGE_TENANT_ID` and `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false`
-  to omit `MIRAGE_CSRF` from the child environment. The process still runs as trusted local code.
+- `${dataverseOrigin}` names the origin of the running Dataverse API in the same settings, such as
+  `env: { API_URL: '${dataverseOrigin}/api/data/v9.2/' }`. Startup fails and names the service when the API is disabled.
+- `cwd`, `logFile` and the prefixes in `rewriteFrom` and `pluginOutbound.rewrites[].from` are used as they are written.
+  A placeholder there stops the start.
+- An unknown placeholder, such as `${dataverseorigin}` or `${relay.url}`, fails startup. The error names the service, the
+  setting, close matches and the known placeholders. Write `$${name}` for the text `${name}` itself, for example
+  `LAYOUT: '$${longdate} $${message}'`. A name in capitals, such as `${HOME}`, reaches the service as it is written, for a
+  shell or program that expands it. Mirage does not replace it and reports `COMPANION_VARIABLE_NOT_REPLACED`, unless you
+  write `$${HOME}`. Other forms, such as `${HOME:-x}`, always stay as they are. A `command` can hold the code of a
+  shell or of another language, so it keeps every `${...}` that is no placeholder of Mirage and reports it with the same
+  code.
+- The child gets its declared string `env` and a limited system environment: command paths, the home, temporary and
+  program folders, `DOTNET_ROOT`, `NUGET_PACKAGES`, the names of the system and processor, language and time zone.
+  `MIRAGE_ORIGIN` is the administration origin, `MIRAGE_CSRF` supplies the `x-sim-csrf` header, `MIRAGE_PORTAL_ORIGIN`
+  is the portal and `MIRAGE_COMPANION_ORIGIN` is the service itself. `MIRAGE_DATAVERSE_ORIGIN`, `MIRAGE_TENANT_ID` and
+  `MIRAGE_AUTHORITY_URL` are empty when the API is disabled. Set `admin: false` to omit `MIRAGE_CSRF` from the child
+  environment. The process still runs as trusted local code.
+- A .NET build in a service starts no shared build server: Mirage sets `MSBUILDDISABLENODEREUSE=1`,
+  `DOTNET_CLI_USE_MSBUILD_SERVER=0` and `UseSharedCompilation=false`. A value in `env` or `passEnv` takes precedence.
+- On Windows the case of a name in `env`, `passEnv` and the `.env` file does not matter.
+- With [Azure SDK endpoints](azure-sdk-endpoints.md) on, the child also gets `MIRAGE_AZURE_STORAGE_CONNECTION_STRING` and
+  `MIRAGE_SERVICEBUS_CONNECTION_STRING`. `${storageConnectionString}` and `${serviceBusConnectionString}` place them in
+  `env` or `environmentVariables`. Mirage masks them like the client secret.
 - `entraAuthority: local` requires the local Dataverse API and redirects CLR Entra requests to it. Only a service
   selecting a seeded confidential application through `clientId` receives `MIRAGE_CLIENT_ID` and `MIRAGE_CLIENT_SECRET`.
   Mirage generates a secret per service, keeps its verifier in memory and removes it when the group stops.
@@ -270,9 +351,26 @@ profiles:
   Restart the profile after changing it. The registration's grants and roles still apply.
   Use `MIRAGE_AUTHORITY_URL` with `/oauth2/v2.0/token` for local grants. Keep credentials out of configuration,
   command arguments and logs.
-- In `env` and `environmentVariables`, `${tenantId}` and `${authorityUrl}` use the running Dataverse API.
-  `${clientId}` and `${clientSecret}` use the service's own local application. Startup fails if the requested
-  identity is unavailable. Services can share origins but cannot reference a sibling's credentials.
+- `managedIdentity: true` lets a service get tokens from the local
+  [managed identity endpoint](dataverse-api.md#managed-identity-and-federated-credentials) with `DefaultAzureCredential`
+  or another Azure identity library. It selects the first of `dataverse.managedIdentities`. Give a client ID, such as
+  `managedIdentity: 33333333-3333-4333-8333-333333333333`, to select another one; the service then also gets
+  `AZURE_CLIENT_ID`. The other variables follow `dataverse.managedIdentity.mode`:
+  - `appservice`: `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`.
+  - `imds`: `AZURE_POD_IDENTITY_AUTHORITY_HOST` and `IMDS_ENDPOINT`.
+  - `arc`: `IDENTITY_ENDPOINT` and `IMDS_ENDPOINT`. Microsoft's libraries read Arc secrets only from the Azure Arc agent
+    folder, so use this mode with your own client.
+
+  Startup fails without the local Dataverse API or a matching identity, or if `env` or `passEnv` names one of these
+  variables. Mirage masks the identity header in logs, traces and captured stderr.
+
+- `${tenantId}`, `${authorityUrl}` and `${dataverseOrigin}` use the running Dataverse API. `${clientId}` and
+  `${clientSecret}` use the service's own local application. The IDs and addresses work in every setting that takes
+  `${origin}`. `${clientSecret}` and the two connection strings work only in `env` and `environmentVariables`, so no
+  secret reaches a command line or an address. A value that is not available fails the start. The error names the placeholder, the setting
+  and what to switch on: `dataverse.enabled`, the service's `clientId` with `entraAuthority: local`, or
+  `providers.azureEndpoints`. Services can share origins but cannot reference a sibling's credentials, so only
+  `origin` takes the name of a service.
   A trusted CLR plug-in with permission to read the variable can retrieve its value through
   `RetrieveEnvironmentVariableValue` or the `value` column of `environmentvariablevalue` with `Retrieve` or
   `RetrieveMultiple`. Mirage expands the secret only when sending that SDK response to the plug-in.
@@ -286,19 +384,184 @@ profiles:
   `PORT`, `MIRAGE_*`, `PAQVILO_*` and process loader settings. Names are checked for conflicts ignoring case.
   If a forwarded value changes, stop and restart Mirage. The launcher compares a digest of those values
   before reusing a running instance. It leaves them out of the session record.
-- Mirage discards companion output by default. For local troubleshooting, `captureStderr: true` includes up to
+- Mirage discards companion output by default. To keep it, set `logFile: true` on the service. Mirage then writes its
+  standard output and error to `mirage/companions/<site>/<name>.log` in the state directory (`.paqvilo`). A relative path
+  that ends in `.log` selects another file there. Each start begins a new file, and a file that reaches 10 MB starts
+  again. `mirage start` and `mirage status` print the path, and `--json` has it in `startupPreset.companionLogs`.
+  Mirage masks [secrets](#masked-values) in it; `plainEnv` keeps ordinary settings readable. The addresses and IDs that
+  Mirage assigns stay readable. A service may still print other private data, so check a log before you share it.
+- For startup troubleshooting, `captureStderr: true` includes up to
   five final stderr lines (1,000 characters total) from the failing service in the startup error and startup log.
-  Mirage masks declared and forwarded values, runtime credentials and common credential patterns. The service
-  may still print other private data, so enable capture only for a trusted service with safe diagnostics.
+  Mirage masks [secrets](#masked-values) and the addresses and IDs it assigns. The service may still print other private
+  data, so enable capture only for a trusted service with safe diagnostics.
   Standard output stays private. Capture stops once the group is ready.
 - After all services are ready, Mirage applies the service variables, rule flags and [operation modes](operations.md)
   together using the administration validators and one runtime reload. Unknown definitions, rule IDs and
-  unavailable operation modes fail startup. Service overrides take precedence for their lifetime. Administration edits
+  unavailable operation modes fail startup. For an unknown definition, rule ID or operation key, the error names the
+  service, the key and close matches. A selected Solution must contain the definition of every variable. Service overrides take precedence for their lifetime. Administration edits
   to controlled values or replacement of a controlled operations map or outbound policy return HTTP 409.
   Reset, import, presets and scenario switches also return HTTP 409 if they would change a controlled setting.
   Checkpoints and state exports retain the earlier values and unrelated edits. Shutdown or startup failure stops owned children.
   If a child exits unexpectedly, Mirage stops its peers, restores the previous values and outbound policy, and
-  reports `startupPreset.companionServices: stopped`. Stop Mirage before restarting the profile.
+  reports `startupPreset.companionServices: stopped`. The `COMPANION_SERVICE_EXITED` diagnostic names the service, its
+  exit code or signal and its log file, if it has one. Stop Mirage before restarting the profile.
+- Services stop with the runtime, together with the processes they started. This also applies when a terminal closes
+  (`SIGHUP`) or when the `mirage dev` or `mirage serve` command is killed. Windows gives `mirage serve` only about
+  five seconds after its window is closed. Work that needs longer is cut off, so stop it with **Ctrl+C**.
+- If the runtime itself is killed (`kill -9`), its services end with it, whatever program they are and whether or not they
+  read their standard input. On macOS and Linux this takes at most about three seconds. A small watchdog process waits
+  beside the runtime (`paqvilo-watchdog` in the process list, about 2 MB). It gives the services half a second to end by
+  themselves, then sends `SIGTERM` to the process group of each and, 1.5 seconds later, `SIGKILL`. It ends with the
+  runtime. If the watchdog is killed too, the next `mirage start`, `mirage dev` or `mirage stop` in the same state folder
+  ends the services. Paqvilo ends a process group only when its start time or its private marker matches the record.
+  Otherwise it leaves the group running, and the next start or stop reports it.
+- `outbound: loopback-only` refuses calls of a service, and of the Node.js and .NET processes it starts, to other hosts.
+  See [Outbound guard](#outbound-guard).
+- `stdin: pipe` tells a service at once that the runtime was killed, so that it can clean up first: its standard input
+  stays open, without data, until the runtime has ended. The default is `stdin: ignore`.
+- If your own code calls `createSimulator`, service processes are recorded, and `logFile` is written, in the folder of
+  its state file. Pass `stateDir` to select another folder; without a state file or a configuration `logFile` needs it.
+  `mirage serve`, `start` and `dev` use `.paqvilo`.
+
+#### Masked values
+
+`[redacted]` takes the place of secrets in the log file and the captured error output of a service. Always masked are the
+credentials Mirage issues, connection strings and their keys, and common forms of credentials, such as `Bearer` tokens and
+passwords in URLs. A value of `passEnv` comes from your own environment, so it is always masked unless `plainEnv` names it.
+A value of `env` is masked when its name sounds secret or when the value alone could be a credential. The table gives the
+details, which also apply to the `devServer.env` of a [Code App](code-apps.md), whose output Mirage prints:
+
+| Value                                                                                                                                                                                       | Masked                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `0`, `true`, `false`, `yes`, `no`, or one or two characters without a letter or digit                                                                                                       | Never                          |
+| Eight or more characters in `passEnv`, or under a name that sounds secret                                                                                                                   | Wherever it occurs             |
+| Fewer characters in `passEnv`, or under such a name                                                                                                                                         | Only as a whole word or number |
+| In `env` under another name: fewer than six characters, a port, version, time or date, a local address with a plain path, or a common word such as `Information`, `Production` or `enabled` | Never                          |
+| In `env` under another name: one word of up to 19 letters, a number of 6 to 12 digits, or any 6 or 7 characters                                                                             | Only as a whole word or number |
+| Any other value                                                                                                                                                                             | Wherever it occurs             |
+
+- A name sounds secret when it contains `key`, `secret`, `token`, `password`, `passwd`, `passphrase`, `pwd`,
+  `credential`, `connection`, `signature`, `csrf`, `cookie` or `authorization`, ends in `pass`, `pw` or `psw`, as in
+  `DBPSW`, or has a word such as `pw`, `sas`, `sig`, `auth`, `pin`, `otp`, `pat`, `pem` or `cert`, as in `BLOB_SAS` and
+  `smtpPwFile`. The name `CODE` counts too.
+- One word or number stays readable when it is also the name of a service or portal, or a part of a `command`.
+- With `MODE: local` and `RETRIES: '1'`, `http://127.0.0.1:43210 on localhost, attempt 1 of 3` stays as it is. With
+  `PIN: '4711'`, `pin 4711` is masked and port `14711` is not.
+- Give a secret of fewer than six characters a name that sounds secret. Under a name such as `LOGIN` it stays readable.
+- If a masked value is no secret, such as `BATCH_BYTES: '262144'`, list its name in `plainEnv` of the service:
+
+  ```yaml
+  companionServices:
+    - name: worker
+      command: [node, worker.mjs]
+      port: 0
+      logFile: true
+      env: { QUEUE_NAME: orders-incoming, SKIP_AUTH: '1', SMTP_PW: '4711' }
+      plainEnv: [QUEUE_NAME, SKIP_AUTH]
+  ```
+
+  Now `queue orders-incoming, attempt 1 of 3` is written unchanged, and `4711` stays masked. `plainEnv` takes names from
+  `env` and `passEnv` of the same service, spelled as there. Any other name is refused. Your list also wins for a name or
+  value that looks like a secret; the diagnostic `COMPANION_PLAIN_SECRET` then names it. A value stays masked while a
+  setting that is not listed, of this or another service in the group, has the same value and is masked. The credentials
+  Mirage issues and the common forms of credentials are always masked.
+
+#### Which keys a service needs
+
+`name` and `command` are enough for a program that listens on `PORT` and answers `/`. Add another key only when its line
+applies:
+
+| Key                                             | State it when                                                                                                         |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `cwd`                                           | the program must run in another folder than that of the configuration file                                            |
+| `readinessPath`                                 | the program does not answer `/`                                                                                       |
+| `readinessUrl`                                  | the program has a port of its own                                                                                     |
+| `timeoutMs`                                     | the program needs more than two minutes to become ready                                                               |
+| `env`, `passEnv`                                | the program needs a value                                                                                             |
+| `plainEnv`                                      | a value that is no secret is masked in the log                                                                        |
+| `logFile`                                       | you want to read the output later                                                                                     |
+| `captureStderr`                                 | there is no `logFile`, and a failed start must show the last error lines. With `logFile` the error names the file     |
+| `stdin: pipe`                                   | the program must clean up when the runtime is killed. A program that reads its input to the end waits forever with it |
+| `outbound: loopback-only`                       | the service must not call other hosts. We advise it for each service that needs no real host                          |
+| `admin: false`                                  | the service does not call `/_sim/api`. We advise it for each such service, which then gets no administration token    |
+| `managedIdentity`, `entraAuthority`, `clientId` | the service signs in                                                                                                  |
+| `rewriteFrom`, `pluginOutbound`                 | plug-ins call the real address of the service                                                                         |
+
+Several services can share their lines with a YAML anchor:
+
+```yaml
+companionServices:
+  - &local
+    name: orders
+    command: [node, orders.mjs]
+    admin: false
+    outbound: loopback-only
+    logFile: true
+  - <<: *local
+    name: prices
+    command: [node, prices.mjs]
+```
+
+#### Outbound guard
+
+By default a companion service can call any host. Set `outbound: loopback-only` on a service to refuse calls to other hosts:
+
+```yaml
+pluginOutbound:
+  rewrites:
+    - { from: 'https://relay.example.test/', to: 'http://127.0.0.1:8181/' }
+profiles:
+  integration:
+    companionServices:
+      - name: worker
+        command: [dotnet, bin/Worker.dll]
+        port: 0
+        outbound: loopback-only
+```
+
+- A call to another host fails before its name is resolved. The error names the host. Only `localhost`, `127.0.0.0/8`
+  and `[::1]` are allowed.
+- In Node.js, a `lookup` function that the code passes for `localhost` must return a loopback address; the connection or
+  datagram is refused otherwise.
+- The [rewrites of `pluginOutbound`](dataverse-plugins.md#clr-plug-in-http) apply first, then the check. Rewrites of
+  the services in the profile come before the configured ones. With `entraAuthority: local`, calls to
+  `https://login.microsoftonline.com/` go to the local authority. The service gets the rewrites at its start. A later
+  change through the administration API does not reach it.
+- The guard for .NET is a startup hook that Mirage compiles, so it needs a .NET SDK 10 or later. Without one, .NET
+  processes do not start. Commands such as `dotnet run` are guarded too and cannot restore packages. Build the service
+  first.
+- The guard allows no proxy, not even on loopback, because a proxy forwards requests to other hosts. The service does not
+  get `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper or lower case) and `NODE_USE_ENV_PROXY`. The diagnostic
+  `COMPANION_PROXY_IGNORED` names the ones it had. A Node.js child process that gets them again ignores them with a warning.
+- Mirage sets `DOTNET_STARTUP_HOOKS` and `NODE_OPTIONS` in the service environment. Child processes inherit them. Values
+  from the service's own `env` still run, after the guard.
+
+What happens to each kind of call:
+
+| Call                              | .NET                                                                                                                                                                                                             | Node.js                                                                                                       |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Rewritten, then refused by name   | `HttpClient`, `HttpWebRequest`, `ClientWebSocket`, also after a redirect                                                                                                                                         | `fetch`, `http`, `https`. A redirect to a rewritten address is refused.                                       |
+| Refused by name, without rewrites | An HTTP handler with `ActivityHeadersPropagator = null`, TCP sockets, connected UDP sockets, `Dns`                                                                                                               | `net`, `tls`, `http2`, `WebSocket`, client packages such as `undici`, `dgram`, `dns`                          |
+| Not blocked, but reported         | UDP to an IP address without a connected socket, pings to an IP address, packages that declare native libraries, the start of other programs                                                                     | Native add-ons, `node:ffi`, `node:quic`, `process.binding`, the start of programs other than Node.js and .NET |
+| Not seen                          | Code that speaks to a proxy on loopback over its own socket, native libraries that are loaded by code instead of declared, functions of the operating system's own libraries, `System.Net.Quic` to an IP address | Code that speaks to a proxy on loopback over its own socket                                                   |
+
+- A lookup of the name of the machine itself stays allowed. So does a Node.js `dns.lookup` of an IP address, which needs
+  no name server.
+- A report is a line on the standard error of the process and the diagnostic `COMPANION_OUTBOUND_NOT_BLOCKED` with the name
+  of the service. It appears once per process or service. It names the code or program, not the address, which the guard
+  cannot see. .NET reports the start of any program once, also of one that is guarded.
+- .NET wraps the refusal of a socket or a lookup in an `EventSourceException`. The inner exception and the standard error
+  name the host. An asynchronous connection that is refused by its IP address can end in a `SocketException` without a
+  reason; then only the standard error names the address.
+- A .NET program that switches off `System.Diagnostics.Tracing.EventSource.IsSupported` has only its HTTP clients guarded.
+  Then a handler with `ActivityHeadersPropagator = null` gets a refused connection to `127.0.0.1:1`, or is not guarded with
+  `UseProxy = false`. The guard reports such a program.
+- Node.js children and worker threads are guarded also when the code gives them an environment of their own. A .NET process
+  passes the guard on through the environment, so a child that starts without it is not guarded.
+- Other runtimes, .NET Framework and ahead-of-time compiled .NET programs are not guarded.
+
+The guard protects trusted code from mistakes. It is not a sandbox. Use network isolation of the operating system when you
+need a guarantee.
 
 ## Additive dataset fragments
 
@@ -342,11 +605,97 @@ const { state: next, report } = mergeDataset(state, fragment, {
   first declaration wins in slice order. `report.addedPlugins` counts rules added. Reapplying a base data preset
   discards the rules installed by the removed slices. Local rules survive unless the preset replaces `plugins`.
 - `provenance.datasetSlices` records successful slice IDs in order. `provenance.datasetSliceDetails[sliceId]`
-  stores `{ packId, provenance }` and any `pluginIds` contributed by the slice. The first slice also fills
+  stores `{ packId, provenance }`, any `pluginIds` contributed by the slice, its `version` and `options`, and in `added`
+  the IDs of what it brought. The first slice also fills
   `provenance.dataPacks[packId]` if absent. Later slices
   retain that entry. A repeated ID skips the merge, preserving later local edits. Without a slice ID,
   `mergeDataset` updates the pack entry directly.
 - To grant selected slice permissions alongside exported rules, see [dataset permissions](#dataset-permissions).
+
+### Changed packs and kept state
+
+With `presetMode: bootstrap` the state outlives the pack version that seeded it. Rules and data are treated differently:
+
+- **Rules of the startup preset follow the loaded pack.** On each start Mirage takes over changed, added and removed
+  pack rules before it checks the state. Rules you added stay. A pack rule you switched off stays off, and one you
+  deleted stays deleted. A pack rule you edited keeps your edit; Mirage warns when the pack also changed that rule.
+- **Data and slice rules stay as they were applied.** Mirage compares each applied dataset with the loaded pack and the
+  startup profile, and warns when the version or an option (`profile`, `seed`, `counts`, `patchRows`,
+  `groupMetadata`) differs. Without a version, only the options are compared.
+- **Data of a preset stays as it was applied.** Mirage records the `version` of each applied preset under
+  `provenance.presetVersions` in the state and warns when the loaded pack has another one. A preset without a version,
+  or a state that recorded none, is not compared. On a site a preset replaces all data, so only the last one counts. A
+  runtime without a portal replaces only the tables that the preset has, and compares every preset whose rows can remain.
+
+The warnings appear in the startup output, `paqvilo mirage status`, `paqvilo mirage preflight` (with the same
+`--profile` and `--state` as the start; without `--state`, both use the default state file of the selected site) and on
+the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in JSON output.
+
+| Code                          | Meaning                                                                          |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| `DATASET_DRIFT`               | The pack or the profile defines an applied dataset differently.                  |
+| `DATASET_VERSION_UNAVAILABLE` | The current version could not be read, for example because a generator failed.   |
+| `PRESET_DRIFT`                | The pack has another version of a preset that seeded the state.                  |
+| `PRESET_VERSION_UNAVAILABLE`  | That preset is not registered any more, or its version could not be read.        |
+| `PACK_RULES_DRIFT`            | Local edits, or a state of an earlier toolkit, keep rules that the pack changed. |
+| `PACK_RULES_FOLLOWED`         | Information: this start took over changed pack rules.                            |
+| `PACK_RULES_UNAVAILABLE`      | The preset that installed the rules is not registered, so they stay as they are. |
+
+Data is not replaced until you ask for it:
+
+```sh
+paqvilo mirage start --site my-site --refresh-dataset review-v1   # one dataset; repeat the option for more
+paqvilo mirage start --site my-site --refresh-rules               # the rules of the startup preset
+paqvilo mirage start --site my-site --preset base --preset-mode always  # the data of a preset, once
+```
+
+A preset is applied as a whole: your edits of its tables are lost. Applying it in `/_sim/` or resetting the state there
+does the same on a running site. Each of them records the version of the pack and ends the warning.
+
+A dataset refresh takes back the rows, rules, permissions, memberships and personas that the slice added, including your
+edits of them, and applies the slice again. Other data stays. A row that other data still refers to also stays, and
+the report names it under `keptRows`. A slice applied by an earlier toolkit has no list of its rows; its refresh
+replaces the rows that the new version names, and reports `incomplete: true`. A refresh that fails changes nothing.
+
+A start that is refused, for example because of an unknown operation in the startup profile, leaves the state file as it
+was: your edits of rules and datasets are still there. That includes pack DATA files (`simulation`) and the sites of a
+shared organization: when a second site is refused, what the first one saved is taken back.
+
+Restart after editing a pack file: a running Mirage keeps the pack it loaded, so `start` refuses these options while one
+runs.
+
+The running site offers the same: `GET /_sim/api/datasets`, `POST /_sim/api/datasets/<id>/refresh`,
+`GET /_sim/api/pack-rules` and `POST /_sim/api/pack-rules/refresh`. Writes need the `x-sim-csrf` header.
+`createSimulator` takes `refreshDatasets: ['review-v1']` and `refreshRules: true`.
+
+A saved rule that the loaded pack can no longer run, for example because its expression operator is gone, stops the
+start with `STATE_RULE_UNLOADABLE`. The error names the state file, the rule, its pack and the option that replaces it.
+`--preset-mode always` does not check rules that it replaces.
+
+Two declarations keep these checks fast. Put `plugins` and `version` beside `load` or `createOwned` in a lazy preset, and
+Mirage reads them without generating the preset. They then replace those of the generated body. Without them, each start
+on a kept state that holds rules, or that recorded a version, runs `load` or `createOwned` once more to compare them;
+rows given to `records.table()` as an iterable are not generated for that. Put a `version` on the dataset function
+(`Object.assign(generate, { version: 2 })`) or on `profiles[name]`, and Mirage does not run the generator to learn its
+version. `mirage preflight` compares a kept state in the same way. Otherwise the offline reports generate no preset or
+dataset ([what preflight reads of a preset](capabilities-and-preflight.md)).
+
+### Dataset errors
+
+Selecting or merging a dataset fails before any data changes. `error.code` identifies the cause:
+
+| Code                         | Meaning                                                                                                                                                                                                              |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                                                                                                                            |
+| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.                                                                                                              |
+| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                                                                                                                                  |
+| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                                                                                                                    |
+| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                                                                                                                       |
+| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.                                                                                                              |
+| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.                                                                                                             |
+| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                                                                                                                     |
+| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                                                                                                                         |
+| `DATASET_INVALID`            | Any other malformed fragment or `mergeDataset()` argument, such as an invalid rule, an unknown option or a function in a row (`error.details.path` names the value). Checks with a code of their own keep that code. |
 
 ## Dataset permissions
 
@@ -381,6 +730,29 @@ paqvilo mirage data scaffold --source ./portal-export --solution-root ./solution
 paqvilo mirage data generate --pack customer-demo --pack-module ./pack/pack.mjs --profile deep --state .paqvilo/state.json
 ```
 
+`data generate` needs a pack with a `dataset` function, here `./pack/pack.mjs`:
+
+```js
+export default {
+  id: 'customer-demo',
+  name: 'Customer demo',
+  description: 'Invented local records for this project',
+  matches: ({ portal }) => portal?.website?.name === 'Customer portal',
+  presets: () => ({}),
+  dataset: ({ counts }) => ({
+    mappings: { sample_item: { entitySet: 'sample_items', idColumn: 'sample_itemid' } },
+    tables: {
+      sample_item: Array.from({ length: counts.items ?? 2 }, (_, index) => ({
+        sample_itemid: `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
+        sample_name: `Item ${index + 1}`,
+      })),
+    },
+  }),
+};
+```
+
+The fixed IDs make a repeated run find its own rows. Add `--count items=20` for more of them.
+
 `data scaffold` needs no pack: `smoke` (the default) creates minimal rows and `dev` fills writable columns from
 metadata, deterministically (IDs and links included); `--rows N` sets the rows per table. Review its `report`: rows per
 table, generated memberships and `unresolvedRequiredLookups` (required lookups it could not fill). Tables without
@@ -390,12 +762,16 @@ or the catalogue site (`--site`, else the catalogue's default site); roots come 
 
 `data generate` loads packs from `--pack-module`, the `--project` file's `dataPacks` and, with `--config` or `--site`,
 the catalogue site's `dataPacks` (`--config` alone selects the default site). It calls the pack's
-`dataset({ profile, seed, counts })` (`--profile` is optional and defaults to `deep`; a name outside the pack's
-`profiles` fails) and merges the returned fragment into a copy of `--state`, written to `--out` (default: `--state`);
+`dataset({ profile, seed, counts, portal, metadata, records })` (`--profile` is optional and defaults to `deep`; a name outside
+the pack's `profiles` fails) and merges the returned fragment into a copy of `--state`, written to `--out` (default: `--state`);
 `scaffold` writes its state the same way. Repeatable `--count NAME=N` passes validated non-negative integers as
 `counts`, whose names and meaning belong to your pack. `--rows` belongs to `scaffold`; `--pack`, `--pack-module`,
 `--count` and `--materialize-persona-memberships` belong to `generate`; a misplaced option fails. A single-value option
 given twice fails (`--state may be given only once`).
+
+`portal` and `metadata` come from the selected source: a `--project` portal, a catalogue site or `--source` with
+`--solution-root`. A standalone site or project supplies `metadata` only. Both are undefined when the command names no
+source, so a generator that needs them should say so.
 
 Additive generation leaves memberships and the configured identity unchanged. A dataset fragment may declare
 `personaRoles: [{ contactId, roles }]`; apply them with `data generate --materialize-persona-memberships` (the portal
@@ -428,8 +804,9 @@ disposal, so use pack exports.
 
 `shell.headerNotificationQuery` names a web template that owns all audience and visibility rules and returns
 `{ "notifications": [{ "notificationText": "Local notice", "severity": "info", "visible": true }] }`. Severity is
-`success`, `danger`, `warning` or `info`; only visible rows count. Text is bounded plain text, HTML-escaped. Invalid
-rows produce `HEADER_NOTIFICATION_QUERY_INVALID` and are omitted. The query renders only for a signed-in visitor and
+`success`, `danger`, `warning` or `info`; only visible rows count. Text is bounded plain text, HTML-escaped. The page
+lists the first 100 visible rows and the badge counts all of them; `HEADER_NOTIFICATION_LIMIT` states how many are not
+listed. Invalid rows produce `HEADER_NOTIFICATION_QUERY_INVALID` and are omitted. The query renders only for a signed-in visitor and
 only when the site's shell profile (from `mirage capture-shell`) observed the header notifications; without a matching
 template in the export the page reports `HEADER_NOTIFICATION_QUERY_MISSING`.
 
@@ -488,7 +865,8 @@ cloudFlows: {
   invocation context, site settings, user information and permission-scoped local Dataverse helpers. Writes need a
   verified HTTP write request; Liquid `serverlogic` calls are read-only and return `success`, `status_code`, `data` and
   `raw_result`. External HTTP, connectors and custom APIs need a project handler. The worker limits resources; it is not
-  a sandbox for untrusted code.
+  a sandbox for untrusted code. It has 32 MB of memory. It does not load the preloads of the process (`--import`,
+  `--require` or `NODE_OPTIONS`), except under the Node.js permission model.
 - `runExportedCloudFlow()` interprets supported request flows and activated Dataverse row triggers. Unsupported
   connectors, expressions and settings need project handlers or per-action mocks; see [operations](operations.md).
 
@@ -514,7 +892,8 @@ httpFixtures: [
 ```
 
 A backend descriptor needs a GUID `userId`, non-empty `evidence` and explicit `grants` of
-`{ entity, operations, predicate? }`, with optional `bulkTables`. A connector function receives
+`{ entity, operations, predicate? }`, with optional `bulkTables`. A `flowIdentities` entry can instead name a local user with
+`{ objectId }`; the flow then has [the roles of that user](operations.md#connections-and-connectors). A connector function receives
 `{ connectorId, operationId, parameters, nextLink? }` and a context with `caller`, `principal`, `correlationId`,
 `actionPath`, `settings`, `timeoutMs` and `outbox`. When the runtime has an outbox, `context.outbox.capture(entry)`
 records what a messaging stand-in would send (for example `{ channel: 'outlook', to, subject, body }`) as a capture-only
@@ -558,6 +937,52 @@ disabled, unsupported or not registered, and without an organization. A `/_sim/`
 write; reapplying the preset is not needed. The skipped evaluation's `rule` trace event and `plugin` log line carry
 `reason: 'pluginStepsExecuting'` and the step ids.
 
+A rule's `secondary` list writes other rows once the rule applied: `{ entity, operation, match, set }` with `create`,
+`update` or `delete`. Two operations write a file or image column of the rows `match` names:
+
+```js
+secondary: [
+  {
+    entity: 'contoso_report',
+    operation: 'uploadFile',
+    match: { contoso_reportid: '$record.contoso_reportid' },
+    column: 'contoso_document',
+    fileName: { op: 'concat', args: ['$record.contoso_name', '.txt'] },
+    content: { op: 'concat', args: ['Report for ', '$record.contoso_name'] },
+    contentType: 'text/plain',
+  },
+];
+```
+
+`content` is text (UTF-8); `contentBase64` takes bytes instead. `deleteFile` takes `entity`, `match` and `column` and
+clears the column. An upload passes the size, extension and image checks of a Web API upload and rolls back with the
+write. Like every secondary action it runs as the platform: no table permission, security role or column security
+applies, and it starts no plug-in step or flow. A rule has no download: only a
+[JavaScript handler](dataverse-plugins.md#model-a-write) can use the bytes of a file.
+
+Standard PCF controls come from Solution manifests, not packs; see [code components](code-components.md).
+
+#### Rule keys
+
+Mirage reads these keys of a rule:
+
+| Place                                            | Keys                                                                                                                                                           |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rule                                             | `id`, `name`, `description`, `entity`, `enabled`, `operations`, `when`, `validate`, `defaults`, `set`, `secondary`, `pluginSteps`, `after`                     |
+| `after`                                          | `delayMs`                                                                                                                                                      |
+| Entry of `validate`                              | `field`, `required`, `pattern`, `min`, `max`, `oneOf`, `assert`, `unique`, `message`, `innerCode`                                                              |
+| Entry of `secondary`                             | `entity`, `operation`, `match`, `requireMatch`, `foreach`; for rows also `set`; for files also `column`, `fileName`, `contentType`, `content`, `contentBase64` |
+| Expression in `set`, `defaults`, `match`, `args` | `literal`, or `op` and `args`; `find` and `findMany` also `match`; the operator of a pack may read others                                                      |
+
+Any other key changes nothing, so a typing mistake such as `operation` for `operations` makes the rule run on more
+writes than intended. It is reported as the warning `RULE_KEY_UNKNOWN`, which names the pack, the rule, the place of the
+key and the nearest key. The warning is in `/_sim/api/diagnostics`, `paqvilo mirage preflight` and the pack's
+diagnostics on the **Data packs** page. It does not stop the start. Rules that a `load()`, `createOwned()` or dataset
+adds are known once a start has applied them; without a state file, preflight checks the rules that the preset declares.
+Column names in `set`, `defaults` and `match` are not checked.
+
+#### Delayed rules
+
 A rule with `after: { delayMs }` (whole milliseconds, 0 to 600000; `id` required; create/update only; no `validate`)
 models an external service that writes a row's outcome later, such as a cloud flow whose HTTP call returns at once and
 whose function updates the row afterwards. It does not apply inside the write: once the write commits, each matching
@@ -567,8 +992,6 @@ Update through the record pipeline (rules, plug-in steps, flows), then `secondar
 System Job corresponds, so the job row is removed when it ends; diagnostics `RULE_FOLLOW_UP_COMPLETED`, `_SKIPPED` and
 `_FAILED` report it. A failing job rolls back only its own writes, and a pending job survives a restart. It runs only
 on an organization backend (`mirage serve`/`dev`, `createSimulator`).
-
-Standard PCF controls come from Solution manifests, not packs; see [code components](code-components.md).
 
 ## Portal search summary fixture
 
@@ -699,7 +1122,7 @@ visitor's current permissions. A changed, foreign or reused-elsewhere value is r
 `InvalidDataSummaryRequest` before any read, and a value is valid only while the simulator that signed it runs.
 
 Generative AI governance for site users (Copilot hub, at tenant, environment or site level) is not in the export. Record a
-site whose governance blocks it as `observed.siteUserGenerativeAi: disabled` with evidence: every summary request then
+site whose governance blocks it as `observed.siteUserGenerativeAi: disabled`: every summary request then
 answers 400 `90041001` `Generative AI features are disabled` before the site switch, any read or the pack. Hosted model
 output and the hosted recommendation format are not modelled. Without the pack, normal portal dispatch applies.
 [Power Pages Data Summarization API](https://learn.microsoft.com/en-us/power-pages/configure/data-summarization-api)
@@ -725,6 +1148,7 @@ to `{ value, pack }`; `packProvides(packs)` lists `{ pack, export, key }`.
 | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------- |
 | `serverLogics`, `cloudFlows`                                                                                           | lower-case name                                                 | error                   |
 | `flowIdentities`                                                                                                       | flow id or name, braces stripped, lower-case                    | error                   |
+| `operationDefaults` ([default modes](operations.md#default-modes))                                                     | operation key, braces stripped, lower-case                      | error                   |
 | `pluginSteps`, `pluginRuntimes`                                                                                        | canonical GUID                                                  | error                   |
 | `pluginTypes`, `dataverseMessages`, `expressionOperators`                                                              | exact name                                                      | error                   |
 | `customApis` (a function or `{ handler, pluginType? }`)                                                                | lower-case unique name                                          | error                   |
@@ -772,7 +1196,8 @@ Flow extension exports (both contract level):
 `virtualTables` declares tables virtual, optionally with `fallback: 'local'`; see
 [Dataverse contract modules](dataverse-contract-modules.md#virtual-providers).
 
-An unknown key (a typo such as `customAPIs`) is a `PACK_EXPORT_UNKNOWN` warning and the pack still loads.
+An unknown key (a typo such as `customAPIs`) is a `PACK_EXPORT_UNKNOWN` warning and the pack still loads. Unknown keys of
+declarative rules are [`RULE_KEY_UNKNOWN`](#rule-keys) warnings.
 `discoverPacks` returns the diagnostics as `packs.diagnostics`; `validatePackExports(pack, { strict: true })` throws
 instead.
 

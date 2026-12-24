@@ -1,4 +1,12 @@
-import { indexPersonaCatalog, filterPersonaIndex, personaFilters, foldPersonaText } from './persona-search.mjs';
+import {
+  indexPersonaCatalog,
+  filterPersonaIndex,
+  personaFilters,
+  foldPersonaText,
+  personaGroupSwitchUrl,
+  setAllPersonaGroups,
+  showsAllPersonaGroups,
+} from './persona-search.mjs';
 import { personaCard, personaDetailsView, personaHtml } from './persona-picker-view.mjs';
 
 const mounted = new WeakMap();
@@ -31,8 +39,9 @@ const read = (key) => {
 const write = (key, value) => {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    /* optional browser preference */
+    return false; // optional browser preference
   }
 };
 const storageKey = (report) => `paqvilo:persona-picker:${report.scope ?? 'local'}`;
@@ -65,6 +74,7 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
   const { index, byKey, contexts } = pickerIndex(report);
   const mode = root.dataset.personaMode;
   const preferences = read(storageKey(report));
+  let pinsStored = true;
   let selected = root.querySelector('[data-selected="true"]')?.dataset.personaRow ?? null;
   let state = { q: '', roles: [], accounts: [], groups: [], tags: [], hideNoRoles: false, ...filters };
   let rows = [],
@@ -264,11 +274,15 @@ export function mountPersonaPicker(root, report, { filters = {}, onSelect, onFil
   const togglePin = (button) => {
     const key = button.dataset.personaPin;
     const hadFocus = document.activeElement === button;
-    const pinned = new Set(preferences.pinned ?? []);
-    if (pinned.has(key)) pinned.delete(key);
+    const unpin = preferences.pinned.includes(key);
+    // Another tab or picker may have saved since this one read the lists: apply the one change to the stored lists.
+    // After a failed write the pins live in this picker only, so they are not read again.
+    if (pinsStored) Object.assign(preferences, read(storageKey(report)));
+    const pinned = new Set(preferences.pinned);
+    if (unpin) pinned.delete(key);
     else pinned.add(key);
     preferences.pinned = [...pinned];
-    write(storageKey(report), preferences);
+    pinsStored = write(storageKey(report), preferences);
     shortcuts();
     update();
     if (hadFocus && !button.isConnected) {
@@ -349,7 +363,11 @@ async function enhanceSignIn() {
   const roots = [...document.querySelectorAll('[data-persona-picker][data-persona-mode="signin"]')];
   if (!roots.length) return;
   try {
-    const response = await fetch('/__sim/api/personas');
+    const query = setAllPersonaGroups(
+      new URLSearchParams(),
+      showsAllPersonaGroups(new URLSearchParams(location.search)),
+    ).toString();
+    const response = await fetch('/__sim/api/personas' + (query && '?' + query));
     if (!response.ok) return;
     const report = await response.json();
     if (!report.enabled) return;
@@ -360,6 +378,9 @@ async function enhanceSignIn() {
           const url = new URL(location.href);
           setPersonaFilterParams(url.searchParams, state);
           history.replaceState(history.state, '', url);
+          // The switch keeps the filters chosen since the page was rendered.
+          const groupSwitch = root.querySelector('[data-persona-groups-switch]');
+          if (groupSwitch) groupSwitch.setAttribute('href', personaGroupSwitchUrl(url));
         },
       });
   } catch {

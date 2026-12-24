@@ -6,16 +6,18 @@
 // queued persisted lines and SSE frames. --json prints one envelope { schemaVersion: 1, ok, command, result } (watch: one
 // per line); a failure is { ok: false, error: { code, message, parameter? } }. A filter or setting the runtime (or the
 // same check before connecting) refuses prints `<code>: <message>` and exits 2; any other failure exits 1.
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { jsonRequested, reportResult, unknownNameError } from '../lense/cli-contract.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import { once } from 'node:events';
 import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
-import { mirageToolHelp } from './tool-registry.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
 import { idMatches, searchText, traceFailed } from './lib/trace-store.mjs';
+import { printable, printableText } from '../lense/printable.mjs';
 import { checkTraceSyntax, createTraceFilters, invalid, UUID } from './trace-options.mjs';
 
 const ACTIONS = new Set(TOOL_ACTIONS.trace);
-const usage = () => invalid(mirageToolHelp('trace').trim());
+const usage = () => invalid(mirageToolUsage('trace'));
 
 // list and spans print local time (YYYY-MM-DD HH:MM:SS.mmm) with the zone named once in the STARTED header, as the _sim
 // Monitor does; --utc prints the ISO UTC instant instead. ponytail: one offset (now's) for the header, so a
@@ -250,9 +252,9 @@ async function watch(client, { count, json, traceEnd, filters }, io) {
   const unsubscribe = client.trace.subscribe((event) => {
     if (event.type !== type || (count && printed >= count) || !matches(event)) return;
     let line;
-    if (json) line = JSON.stringify({ schemaVersion: 1, ok: true, command: 'watch', result: event });
-    else if (traceEnd) line = traceLine(event.trace);
-    else line = spanLine(event.span);
+    if (json) line = JSON.stringify(reportResult({ command: 'watch', result: event }));
+    else if (traceEnd) line = printable(traceLine(event.trace));
+    else line = printable(spanLine(event.span));
     io.print(line);
     if (count && ++printed >= count) unsubscribe();
   });
@@ -333,7 +335,12 @@ async function showTree(client, id, filters) {
   if (values.help) return io.print(mirageToolHelp('trace').trim());
   const [action, ...rest] = positionals;
   if (action !== undefined && !ACTIONS.has(action))
-    throw invalid(`Unknown trace subcommand '${action}'. Choose ${[...ACTIONS].join(', ')}.`);
+    throw unknownNameError(`Unknown trace subcommand '${action}'. Choose ${[...ACTIONS].join(', ')}.`, {
+      kind: 'action',
+      name: action,
+      names: ACTIONS,
+      code: 'InvalidArguments',
+    });
   if (!ACTIONS.has(action)) throw usage();
   progress.command = action;
   const { filtered, change } = checkTraceSyntax(action, rest, values);
@@ -357,15 +364,14 @@ async function showTree(client, id, filters) {
   if (action === 'export' && filters.format === 'bundle') {
     const { format: _format, ...bundleFilters } = filters; // NOSONAR: binding is excluded from the rest object or is a placeholder
     const documents = await client.exportBundle(bundleFilters);
-    if (values.json)
-      return io.print(JSON.stringify({ schemaVersion: 1, ok: true, command: action, result: documents }));
+    if (values.json) return io.print(JSON.stringify(reportResult({ command: action, result: documents })));
     for (const document of documents) io.print(JSON.stringify(document));
     return;
   }
   if (action === 'export' && !values.json) return streamExport(client, filters, io);
   const result = await traceRequest(client, action, rest, filters, change);
-  if (values.json) return io.print(JSON.stringify({ schemaVersion: 1, ok: true, command: action, result }));
-  for (const line of human(action, result, { utc: values.utc })) io.print(line);
+  if (values.json) return io.print(JSON.stringify(reportResult({ command: action, result })));
+  for (const line of human(action, result, { utc: values.utc })) io.print(printableText(line));
 }
 
 /** The code, message and parameter of a failed trace command, from the runtime's error envelope when it sent one. */
@@ -385,23 +391,27 @@ function traceFailure(error, accepted) {
     envelope,
     message: envelope?.message ?? error.message ?? String(error),
     parameter: envelope?.parameter ?? error.parameter,
+    suggestion: error.suggestion,
     refused,
   };
 }
 
 /** Prints a failed trace command as a JSON envelope or as text, and resolves to its exit code (2 when refused). */
 function printTraceFailure(failure, args, io, command) {
-  const { code, envelope, message, parameter, refused } = failure;
-  if (args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).includes('--json'))
+  const { code, envelope, message, parameter, suggestion, refused } = failure;
+  if (jsonRequested(args))
     io.print(
-      JSON.stringify({
-        schemaVersion: 1,
-        ok: false,
-        command,
-        error: { code, message, ...(parameter ? { parameter } : {}) },
-      }),
+      JSON.stringify(
+        reportResult(
+          {
+            command,
+            error: { code, message, ...(parameter ? { parameter } : {}), ...(suggestion ? { suggestion } : {}) },
+          },
+          false,
+        ),
+      ),
     );
-  else io.report(envelope || refused ? `${code}: ${message}` : message);
+  else io.report(printableText(envelope || refused ? `${code}: ${message}` : message));
   return refused ? 2 : 1;
 }
 
@@ -421,4 +431,4 @@ export async function runTraceCommand(args, { stdout = process.stdout, stderr = 
   }
 }
 
-if (isEntryPoint(import.meta.url)) process.exitCode = await runTraceCommand(process.argv.slice(2));
+if (startedAsProgram(import.meta.url)) process.exitCode = await runTraceCommand(process.argv.slice(2));

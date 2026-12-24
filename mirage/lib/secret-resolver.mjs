@@ -43,8 +43,8 @@ export function createSecretResolver({
     const value = clock();
     return value instanceof Date ? value.getTime() : Number(value);
   };
-  // The status every caller shares; principal and value checks belong to resolve().
-  const inspect = (reference) => {
+  // The status every caller shares; principal and value checks belong to resolve(). expired: whether an expired secret is read.
+  const inspect = (reference, { expired = false } = {}) => {
     const parsed = parseSecretReference(reference);
     if (!parsed) return { parsed, status: 'unbound', reason: 'The value is not a Key Vault secret reference.' };
     const entry = settings[parsed.key];
@@ -52,7 +52,7 @@ export function createSecretResolver({
     const version = parsed.version ?? entry.versions?.current ?? null;
     const base = { parsed, entry, version, expiresOn: entry.expiresOn ?? null };
     if (entry.disabled) return { ...base, status: 'disabled', reason: `Secret ${parsed.key} is disabled.` };
-    if (entry.expiresOn && Date.parse(entry.expiresOn) <= now())
+    if (!expired && entry.expiresOn && Date.parse(entry.expiresOn) <= now())
       return { ...base, status: 'expired', reason: `Secret ${parsed.key} expired on ${entry.expiresOn}.` };
     if (parsed.version && lower(parsed.version) !== lower(entry.versions?.current))
       return { ...base, status: 'missing', reason: `Secret ${parsed.key} has no version ${parsed.version}.` };
@@ -106,8 +106,8 @@ export function createSecretResolver({
     }
   };
   const resolver = {
-    async resolve(reference, { principalId, purpose } = {}) {
-      const state = inspect(reference);
+    async resolve(reference, { principalId, purpose, expired } = {}) {
+      const state = inspect(reference, { expired });
       if (state.status !== 'available') return refuse(state, purpose);
       // Fail closed: an entry without an allow list is denied to everyone.
       if (!principalId || !state.entry.allow.includes(lower(principalId)))

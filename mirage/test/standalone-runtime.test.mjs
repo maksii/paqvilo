@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { createSimulator } from '../server.mjs';
 import { loadProjectConfig, projectSummary } from '../lib/project-config.mjs';
 import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
@@ -13,6 +14,7 @@ import { dataverseHostStatus } from '../lib/dataverse-settings.mjs';
 import { readLocalFile } from '../../lense/local-file.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { asciiTemporaryFolder } from './support/ascii-folder.mjs';
 
 const APP = '77777777-7777-4777-8777-777777777777';
 const CLIENT = '99999999-9999-4999-8999-999999999999';
@@ -79,7 +81,7 @@ async function readOwnedArcSecret(challenge) {
 }
 // Writes the invented Solution only; tests that start their own runtime (or CLI) need no fixture runtime.
 async function solutionSources(t, sourceOverrides = {}) {
-  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-organization-'));
+  const root = await makeTemporaryDirectory(path.join(asciiTemporaryFolder(), 'mirage-organization-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const solution = path.join(root, 'solution');
   const files = {
@@ -160,6 +162,57 @@ async function client(sim) {
       ...(values ? { body: JSON.stringify(values) } : {}),
     });
 }
+
+// @test-kind contract: the PowerShell request in mirage/docs/dataverse-api.md works as printed against a local API
+test(
+  'the documented PowerShell request gets a token and calls WhoAmI',
+  {
+    skip: process.platform !== 'win32' && 'Windows PowerShell 5.1 comes with Windows only',
+    timeout: SCENARIO_HANG_GUARD_MS,
+  },
+  async (t) => {
+    const document = await fs.readFile(new URL('../docs/dataverse-api.md', import.meta.url), 'utf8');
+    const block = /^```powershell\r?\n(\$ORIGIN = .*?)^```/ms.exec(document)[1];
+    const value = (name) => new RegExp(String.raw`${name} = '([^']+)'`).exec(block)[1];
+    const previous = process.env.SIM_CLIENT_SECRET;
+    process.env.SIM_CLIENT_SECRET = 'invented & secret+value';
+    t.after(() => {
+      if (previous === undefined) delete process.env.SIM_CLIENT_SECRET;
+      else process.env.SIM_CLIENT_SECRET = previous;
+    });
+    const organizationId = '44444444-4444-4444-4444-444444444444';
+    const { sim, root } = await fixture(t, {
+      runtime: { kind: 'dataverse-api' },
+      dataverse: {
+        enabled: true,
+        port: 0,
+        tenantId: value('TENANT_ID'),
+        organizationId,
+        applications: [
+          {
+            appId: value('client_id'),
+            displayName: 'Integration client',
+            secretEnvironmentVariable: 'SIM_CLIENT_SECRET',
+            roles: ['System Administrator'],
+          },
+        ],
+      },
+    });
+    const file = path.join(root, 'request.ps1');
+    await fs.writeFile(
+      file,
+      "$ErrorActionPreference = 'Stop'\n& {\n" +
+        block.replace(value('ORIGIN'), sim.dataverse.origin) +
+        '} | ConvertTo-Json -Compress\n',
+    );
+    const { stdout } = await promisify(execFile)(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file],
+      { windowsHide: true },
+    );
+    assert.equal(JSON.parse(stdout).OrganizationId, organizationId);
+  },
+);
 
 // Hang guard only: it drives a runtime, the CLI or child processes through this file's fixtures; on a loaded slow host that is slow, not hung.
 test(
@@ -314,8 +367,8 @@ test('standalone validation responses agree with the documented payload and quer
   }
 });
 
-// @test-kind contract: Paqvilo's project platform settings need evidence, known keys and in-range values; no native behaviour is claimed.
-test('project platform settings need evidence, known keys and in-range values', async (t) => {
+// @test-kind contract: Paqvilo's project platform settings need known keys and in-range values; no native behaviour is claimed.
+test('project platform settings need known keys and in-range values', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-platform-config-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'project.json'),
@@ -329,11 +382,12 @@ test('project platform settings need evidence, known keys and in-range values', 
   };
   await fs.writeFile(file, JSON.stringify(config));
   const project = await loadProjectConfig(file);
-  assert.deepEqual(projectSummary(project).platform, config.platform);
-  assert.deepEqual(project.platform, config.platform);
+  assert.deepEqual(projectSummary(project).platform, { QueryLinkEntityLimit: 1 });
+  assert.deepEqual(project.platform, { QueryLinkEntityLimit: 1 });
+  await fs.writeFile(file, JSON.stringify({ ...config, platform: { QueryLinkEntityLimit: 50 } }));
+  assert.deepEqual((await loadProjectConfig(file)).platform, { QueryLinkEntityLimit: 50 });
   for (const [platform, message] of [
     [{ QueryLinkEntityLimit: 0, evidence: 'Invalid' }, /QueryLinkEntityLimit/],
-    [{ QueryLinkEntityLimit: 50 }, /evidence/],
     [{ unknown: 1, evidence: 'Invalid' }, /unknown/],
   ]) {
     await fs.writeFile(file, JSON.stringify({ ...config, platform }));
@@ -349,7 +403,6 @@ for (const kind of ['dataverse-api', 'model-driven'])
       dataverse: { enabled: true, tls: false, tds: { enabled: false } },
       platform: { QueryLinkEntityLimit: 1, evidence: 'Invented organization limit' },
     });
-    const config = { platform: { QueryLinkEntityLimit: 1, evidence: 'Invented organization limit' } };
     const org = await client(sim);
     const xml =
       '<fetch><entity name="x_item"><attribute name="x_itemid"/><link-entity name="x_item" alias="a" from="x_itemid" to="x_itemid"/><link-entity name="x_item" alias="b" from="x_itemid" to="x_itemid"/></entity></fetch>';
@@ -362,10 +415,9 @@ for (const kind of ['dataverse-api', 'model-driven'])
           ...(values ? { body: JSON.stringify(values) } : {}),
         }),
       );
-    assert.equal(
-      (await admin()).find((item) => item.key === 'QueryLinkEntityLimit').configuredEvidence,
-      config.platform.evidence,
-    );
+    const configured = (await admin()).find((item) => item.key === 'QueryLinkEntityLimit');
+    assert.deepEqual([configured.value, configured.source], [1, 'catalogue']);
+    assert.doesNotMatch(JSON.stringify(configured), /Invented organization limit/);
     await admin('PATCH', '', { QueryLinkEntityLimit: 50 });
     assert.equal((await org('GET', '/x_items?fetchXml=' + encodeURIComponent(xml))).status, 200);
     await admin('DELETE', '/QueryLinkEntityLimit');
@@ -653,6 +705,9 @@ test('selected Dataverse locale reaches source apps, navigation, forms, views an
   assert.equal((await body(await org('GET', `/systemforms(${FORM})?$select=name`))).name, 'Informations');
   assert.equal((await body(await org('GET', `/savedqueries(${VIEW})?$select=name`))).name, 'Articles actifs');
   await body(await org('PATCH', `/appmodules(${APP})`, { name: 'Locally renamed' }));
+  // An app and a form show a change once it is published (recorded 2026-12-24, two runs).
+  const publish = async () => assert.equal((await org('POST', '/PublishAllXml', {})).status, 204);
+  await publish();
   assert.equal((await body(await ui(sim, 'GET'))).apps[0].name, 'Locally renamed');
   await body(
     await org('PATCH', `/systemforms(${FORM})`, {
@@ -660,6 +715,7 @@ test('selected Dataverse locale reaches source apps, navigation, forms, views an
         '<form><tabs><tab><columns><column><sections><section><rows><row><cell><control datafieldname="x_name"/></cell><cell><control datafieldname="x_missing"/></cell><cell><control id="unsupported"/></cell></row></rows></section></sections></column></columns></tab></tabs></form>',
     }),
   );
+  await publish();
   const overlaidFields = (await body(await ui(sim, 'GET'))).tables.x_item.forms[0].tabs[0].sections[0].fields;
   assert.equal(overlaidFields[0].supported, true);
   assert.equal(Object.hasOwn(overlaidFields[0], 'reason'), false);

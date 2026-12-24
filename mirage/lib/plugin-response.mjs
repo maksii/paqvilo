@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { sessionToken } from './dataverse-elastic.mjs';
 // Private SDK response handoff. Public DataStore/flow results retain
 // their existing shapes, and nested SDK calls never share a response frame.
 const captures = new WeakMap();
@@ -10,6 +11,35 @@ export function populatePluginSystemOutputs(frame, values) {
   if (frame.systemOutputsPopulated) return;
   frame.outputParameters = { $type: 'ParameterCollection', values: { ...frame.outputParameters?.values, ...values } };
   frame.systemOutputsPopulated = true;
+}
+/** The RecordCreated and Target of an upserted row. */
+export const upsertResponse = (logicalName, { created, id }) => ({
+  RecordCreated: created,
+  Target: { $type: 'EntityReference', logicalName, id, name: null },
+});
+/** The Results of UpsertMultiple, an UpsertResponse[]; `upserted` holds { created, id } for each row. */
+export const upsertResults = (logicalName, upserted) => ({
+  $type: 'SdkArray',
+  elementType: 'UpsertResponse',
+  values: upserted.map((row) => ({
+    $type: 'OrganizationResponse',
+    responseName: 'Upsert',
+    contract: 'Upsert',
+    custom: false,
+    results: upsertResponse(logicalName, row),
+  })),
+});
+/** The outputs of Upsert and UpsertMultiple at PostOperation (recorded 2026-12-24 on an elastic table, two runs). An
+ * Upsert that UpsertMultiple runs has none, and neither has any other message. */
+export function upsertOutputs({ store, entity, operation, record, previous, frame }) {
+  if (operation === 'upsertmultiple') return { Results: upsertResults(entity, record.upserted) };
+  if (operation !== 'upsert' || frame.bulkOrigin) return {};
+  const id = record[store.resolveMapping(entity).idColumn];
+  return {
+    ...upsertResponse(entity, { created: previous == null, id }),
+    id: { $type: 'Guid', value: id },
+    'x-ms-session-token': frame.sessionToken ?? sessionToken(store, entity),
+  };
 }
 export function captureSdkResponse(store, operation, entity, execute) {
   const stack = captures.get(store) ?? [];

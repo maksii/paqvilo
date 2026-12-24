@@ -1,22 +1,16 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { validateLivePath } from './live.mjs';
+import { webFileBytes, webFileSourcePath } from './web-file-source.mjs';
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const prefix = '/__sim-static/observed-stylesheets/';
 const fail = (code, message) => Object.assign(new Error(message), { code, status: 422 });
 async function sourceBytes(portal, resource) {
-  const root = await fs.realpath(portal.sourceDir),
-    file = await fs.realpath(resource.file),
-    relative = path.relative(root, file);
-  if (relative.startsWith('..') || path.isAbsolute(relative))
+  const relative = webFileSourcePath(portal, resource);
+  if (relative === null)
     throw fail('OBSERVED_STYLESHEET_SOURCE_ESCAPE', 'Stylesheet source escaped the imported portal export.');
-  if (!resource.url?.endsWith('.css') || !file.toLowerCase().endsWith('.css'))
+  if (!resource.url?.endsWith('.css') || !relative.toLowerCase().endsWith('.css'))
     throw fail('OBSERVED_STYLESHEET_TYPE', 'Only mapped static CSS files can have a stylesheet observation.');
-  return {
-    bytes: await fs.readFile(file),
-    relative: relative.replaceAll('\\', '/'),
-  };
+  return { bytes: await webFileBytes(resource), relative };
 }
 /* NOSONAR: preserve sequential capture and await boundaries */ export async function captureObservedStylesheets(
   cache,

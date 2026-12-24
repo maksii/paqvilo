@@ -467,8 +467,13 @@ test('@odata.bind accepts only the exact navigation property name', async (t) =>
       method: 'POST',
       body: { name: 'Wrong case', [`${name}@odata.bind`]: `/new_producttypes(${G(21)})` },
     });
-    assert.deepEqual([rejected.status, rejected.body.error.code], [400, '9004010A'], name);
-    assert.equal(rejected.headers.get('x-sim-error-code'), 'UndeclaredNavigationProperty');
+    // The field list is compared first and case-sensitively: it holds only the first name (recorded 2026-12-22, two runs).
+    const [status, code, cause] =
+      name === 'new_producttype'
+        ? [400, '9004010A', 'UndeclaredNavigationProperty']
+        : [403, '90040101', 'WebApiFieldNotEnabled'];
+    assert.deepEqual([rejected.status, rejected.body.error.code], [status, code], name);
+    assert.equal(rejected.headers.get('x-sim-error-code'), cause);
   }
   assert.equal(
     app.store.snapshot().tables.account.some((row) => row.name === 'Wrong case'),
@@ -503,19 +508,20 @@ test('@odata.bind accepts only the exact navigation property name', async (t) =>
     body: { fullname: 'Cy', 'parentcustomerid@odata.bind': `/accounts(${G(1)})` },
   });
   assert.deepEqual([logical.status, logical.body.error.code], [400, '9004010A']);
-  // Disassociation (null) follows the same rule.
   const cleared = await json(`/_api/accounts(${G(1)})`, {
     method: 'PATCH',
     body: { 'new_ProductType@odata.bind': null },
     headers: { 'If-Match': '*' },
   });
-  assert.equal(cleared.status, 204);
+  // Recorded 2026-12-24, two runs: the portal answers a bind of null with 500, and the lookup stays.
+  assert.deepEqual([cleared.status, cleared.body.error.code], [500, '9004010A']);
   const wrongClear = await json(`/_api/accounts(${G(1)})`, {
     method: 'PATCH',
     body: { 'new_producttype@odata.bind': null },
     headers: { 'If-Match': '*' },
   });
-  assert.equal(wrongClear.status, 400);
+  // The portal cannot read a bind of null, whatever it names.
+  assert.equal(wrongClear.status, 500);
 });
 
 test('role-less multi-table relationships get the documented <lookup>_<table> navigation names', async (t) => {
@@ -561,6 +567,32 @@ test('unsupported exported server logic answers in the camelCase envelope', asyn
   assert.deepEqual(
     [answer.status, answer.body.success, answer.body.serverLogicName, answer.body.data],
     [501, false, 'Echo', null],
+  );
+});
+
+// @test-kind contract: the finding is Mirage's own; it states what was recorded on 2026-12-24 (a criterion hides a button and refuses no request)
+test('a Delete, Deactivate or Activate action with a FilterCriteria is reported as no protection', () => {
+  const form = (name, ...actions) => ({ name, metadata: { adx_settings: JSON.stringify({ Actions: actions }) } });
+  const FilterCriteria = '<fetch><entity name="x_order" /></fetch>';
+  const criteria = (forms) =>
+    platformChangeDiagnostics({ forms }).filter((item) => item.code === 'FORM_ACTION_CRITERION_NOT_ENFORCED');
+  const [finding, ...more] = criteria([
+    form('Order', { Type: 'DeleteAction', FilterCriteria }, { Type: 'DeactivateAction', FilterCriteria }),
+    form('Note', { Type: 'DeleteAction' }, { Type: 'ActivateAction', FilterCriteria }),
+  ]);
+  assert.deepEqual(more, []);
+  assert.deepEqual(
+    [finding.severity, finding.count, finding.items],
+    [
+      'warning',
+      3,
+      ['basic form Order: DeleteAction', 'basic form Order: DeactivateAction', 'basic form Note: ActivateAction'],
+    ],
+  );
+  assert.match(finding.message, /only hides the button.*Protect the rows with table permissions/);
+  assert.deepEqual(
+    criteria([form('Note', { Type: 'DeleteAction' }), { name: 'Damaged', metadata: { adx_settings: '{' } }]),
+    [],
   );
 });
 

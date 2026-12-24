@@ -19,6 +19,7 @@ const STATUS = Object.freeze({
   Unauthorized: 401,
   Unsupported: 501,
 });
+export const isProviderErrorCode = (code) => Object.hasOwn(STATUS, code);
 export const STORAGE_OPERATIONS = Object.freeze(['put', 'commit', 'get', 'head', 'delete', 'list', 'sas']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
 
@@ -34,6 +35,8 @@ export class ProviderError extends DataError {
   }
 }
 
+/** The longest storage key; KEY admits no longer one. */
+export const MAX_KEY_LENGTH = 1024;
 const KEY = /^[a-z0-9][a-z0-9\-_./]{0,1023}$/;
 /** Returns the lower-case key or throws ProviderError InvalidKey. The rejected key is never echoed. */
 // A list prefix may end with the separator ({ prefix: true }); every other empty or . segment would alias a key after URL normalisation.
@@ -76,6 +79,11 @@ export function assertProvider(provider) {
     fail("operation 'sas' needs verifySas(url)");
   if (provider.preflight !== undefined && typeof provider.preflight !== 'function')
     fail('preflight must be a function when present');
+  if (provider.readSync !== undefined && typeof provider.readSync !== 'function')
+    fail('readSync must be a function when present');
+  for (const batch of ['putMany', 'deleteMany'])
+    if (provider[batch] !== undefined && typeof provider[batch] !== 'function')
+      fail(`${batch} must be a function when present`);
 }
 
 /** The default idle bound of a readiness probe: a provider that makes no progress for this long has given no answer. */
@@ -193,6 +201,18 @@ export async function preflightProvider(
   }
 }
 
+/**
+ * Gives up the body of a get() that will not be read to its end. An open file or connection stays behind an unread body, and
+ * Node ends the process when it collects an open file handle. Takes every form a provider returns; harmless once it is read.
+ */
+export function releaseBody(body) {
+  // A Node stream, a web stream or a generator.
+  const stop = body?.destroy ?? body?.cancel ?? body?.return;
+  if (typeof stop !== 'function') return;
+  body.on?.('error', () => {});
+  (async () => stop.call(body))().catch(() => {});
+}
+
 const UNAVAILABLE = new Set([
   'ECONNREFUSED',
   'ECONNRESET',
@@ -226,9 +246,9 @@ function mapError(error, id) {
 export function guardProvider(provider, { counters = () => null } = {}) {
   assertProvider(provider);
   const { id, operations } = provider.descriptor;
-  const call = async (operation, args) => {
-    if (!operations.includes(operation))
-      throw new ProviderError('Unsupported', `Storage provider '${id}' does not support ${operation}.`, {
+  const call = async (operation, args, declared = operation) => {
+    if (!operations.includes(declared))
+      throw new ProviderError('Unsupported', `Storage provider '${id}' does not support ${declared}.`, {
         provider: id,
       });
     try {
@@ -268,6 +288,22 @@ export function guardProvider(provider, { counters = () => null } = {}) {
     if (result) count('deletes');
     return result;
   };
+  // Optional batches (storage-local-disk.mjs): many objects with one write of the provider's index.
+  function* checkedKeys(items) {
+    for (const item of items) yield { ...item, key: validateKey(item.key, id) };
+  }
+  if (typeof provider.putMany === 'function')
+    guarded.putMany = async (objects) => {
+      const stored = await call('putMany', [checkedKeys(objects)], 'put');
+      for (const { size } of stored) written(size);
+      return stored;
+    };
+  if (typeof provider.deleteMany === 'function')
+    guarded.deleteMany = async (items) => {
+      const deleted = await call('deleteMany', [[...checkedKeys(items)]], 'delete');
+      count('deletes', deleted.length);
+      return deleted;
+    };
   guarded.list = async (prefix = '', options) =>
     call('list', [prefix === '' ? '' : validateKey(prefix, id, { prefix: true }), options]);
   guarded.verifySas = async (url, options) => {
@@ -279,6 +315,14 @@ export function guardProvider(provider, { counters = () => null } = {}) {
       throw mapError(error, id);
     }
   };
+  if (typeof provider.readSync === 'function')
+    guarded.readSync = (key) => {
+      try {
+        return provider.readSync(validateKey(key, id));
+      } catch (error) {
+        throw mapError(error, id);
+      }
+    };
   if (typeof provider.compact === 'function') guarded.compact = () => provider.compact();
   // A probe the bound aborted can still be in its cleanup: close waits for each probe started through this wrapper that
   // has not settled yet.

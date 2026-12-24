@@ -95,11 +95,8 @@ test('a partial subgroup shortcut filters to that subgroup, excluding siblings a
   assert.equal(await panel.locator('[data-facet="subgroups"][aria-pressed="true"]').innerText(), 'Team / Blue');
 });
 
-test('Lense picker searches 500 personas, combines facets and opens a catalogue setup through portal sign-in', async (t) => {
-  const fixture = await personaFixture(t, { count: 500, curated: 490, groupCount: 20 });
-  const { app, sourceDir } = fixture;
-  const identityUpdate = await fixture.call('/personas/select', 'POST', { contactId: contactId(499) });
-  assert.equal(identityUpdate.response.status, 200, JSON.stringify(identityUpdate.value));
+// The panel of a real Mirage, on its Tweaks tab.
+async function openTweaks(t, { app, sourceDir, root: stateDir }) {
   const browser = await chromium.launch(browserLaunchOptions({ headless: true })),
     context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
   const session = new OverlaySession({
@@ -109,7 +106,7 @@ test('Lense picker searches 500 personas, combines facets and opens a catalogue 
     sourceMaps: false,
     siteName: 'Synthetic catalogue',
     envName: 'local',
-    stateDir: fixture.root,
+    stateDir,
     browser: {},
     mirage: true,
     mirageSourceRoots: [sourceDir],
@@ -136,6 +133,15 @@ test('Lense picker searches 500 personas, combines facets and opens a catalogue 
   const root = page.locator('#paqvilo-panel');
   await root.locator('.pill').click();
   await root.locator('[data-act="tab"][data-v="tweaks"]').click();
+  return { context, page, errors, root };
+}
+
+test('Lense picker searches 500 personas, combines facets and opens a catalogue setup through portal sign-in', async (t) => {
+  const fixture = await personaFixture(t, { count: 500, curated: 490, groupCount: 20 });
+  const { app } = fixture;
+  const identityUpdate = await fixture.call('/personas/select', 'POST', { contactId: contactId(499) });
+  assert.equal(identityUpdate.response.status, 200, JSON.stringify(identityUpdate.value));
+  const { context, page, errors, root } = await openTweaks(t, fixture);
   await root.locator('[data-panel-persona-count]').filter({ hasText: 'of 500 personas' }).waitFor();
   assert.ok((await root.locator('[data-panel-persona-row]').count()) < 100);
   // The default persona leads, under its own group header; the catalogue groups follow as group headers.
@@ -233,5 +239,41 @@ test('Lense picker searches 500 personas, combines facets and opens a catalogue 
   // The scenario runs on its own runtime, which reports no administration origin to the page: its session is read as a request, not from the page.
   const signed = await context.request.get(new URL('/_sim/api/session', page.url()).href).then((r) => r.json());
   assert.equal(signed.contactId, contactId(1));
+  assert.deepEqual(errors, []);
+});
+
+test('the panel offers the groups a startup profile hides, keeps the choice through a reload and signs one of them in', async (t) => {
+  const fixture = await personaFixture(t, {
+    startupProfile: { name: 'team', datasets: [], personaGroups: ['group-0'] },
+  });
+  const { context, page, errors, root } = await openTweaks(t, fixture);
+  const total = async (count) =>
+    root
+      .locator('[data-panel-persona-count]')
+      .filter({ hasText: `of ${count} personas` })
+      .waitFor({ state: 'attached' });
+  const { total: listed, groupFilter } = await (await fetch(`${fixture.app.url}/__sim/api/personas`)).json();
+  await total(listed);
+  const toggle = root.locator('[data-act="persona-groups"]');
+  assert.equal(await toggle.innerText(), `Show all groups (${groupFilter.hidden} more)`);
+  await toggle.press('Enter');
+  await total(60);
+  assert.equal(await toggle.innerText(), 'Show only the profile’s groups');
+  assert.equal(await toggle.evaluate((button) => button.matches(':focus')), true);
+  await page.reload();
+  await total(60);
+  await root.locator('[data-panel-persona-query]').fill('person-3');
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: 'load' }),
+    root
+      .locator(`[data-act="signin"][data-contact="${contactId(3)}"]`)
+      .first()
+      .click(),
+  ]);
+  await total(60);
+  const session = await context.request.get(`${fixture.app.url}/_sim/api/session`);
+  assert.equal((await session.json()).contactId, contactId(3));
+  await toggle.click();
+  await total(listed);
   assert.deepEqual(errors, []);
 });

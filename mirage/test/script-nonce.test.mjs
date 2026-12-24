@@ -216,14 +216,14 @@ test('observed every-script scope nonces every script element and hashes every h
   assert.deepEqual(proven.scriptPolicy.handlerHashes, []);
 });
 
-// @test-kind contract: observed.scriptNonceScope is a per-site choice that needs evidence; the default is the fail-closed "proven"
-test('observed.scriptNonceScope accepts proven or every-script with evidence', async () => {
+// @test-kind contract: observed.scriptNonceScope is a per-site choice; the default is the fail-closed "proven"
+test('observed.scriptNonceScope accepts proven or every-script', async () => {
   const { observedConfig } = await import('../lib/project-config.mjs');
   assert.equal(
     observedConfig({ scriptNonceScope: 'every-script', evidence: 'invented capture' }).scriptNonceScope,
     'every-script',
   );
-  assert.throws(() => observedConfig({ scriptNonceScope: 'every-script' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ scriptNonceScope: 'every-script' }));
   assert.throws(() => observedConfig({ scriptNonceScope: 'all', evidence: 'invented capture' }), /scriptNonceScope/);
 });
 
@@ -279,6 +279,77 @@ test('source-debugged page copy scripts keep their nonce decisions through the e
   assert.deepEqual(plain.scripts, expected);
   assert.deepEqual(debugged.scripts, expected);
   assert.deepEqual(debugged.withheld, plain.withheld);
+});
+
+test('page copy scripts that are a field of the record file keep their nonce decisions through the editable tag', async (t) => {
+  const { default: fsp } = await import('node:fs/promises');
+  const { default: os } = await import('node:os');
+  const { default: path } = await import('node:path');
+  const { importPortal } = await import('../lib/importer.mjs');
+  const { createPortalRenderer } = await import('../lib/liquid.mjs');
+  const { runWithSourceDebugging } = await import('../lib/source-debug.mjs');
+  const G = (n) => `f0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const xml = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const component = (id, type, name, content) => [
+    `powerpagecomponents/${G(id)}/powerpagecomponent.xml`,
+    `<powerpagecomponent powerpagecomponentid="${G(id)}"><content>${xml(JSON.stringify(content))}</content><name>${name}</name><powerpagecomponenttype>${type}</powerpagecomponenttype><powerpagesiteid><powerpagesiteid>${G(1)}</powerpagesiteid></powerpagesiteid><statecode>0</statecode></powerpagecomponent>`,
+  ];
+  const copy =
+    '<script>window.first = 1;</script>\n<script>\nwindow.second = 2;\n//# sourceURL=own.js\n</script>' +
+    "{% assign built = '<scr' | append: 'ipt>window.built = 1;</scr' | append: 'ipt>' %}{{ built }}";
+  const template =
+    "{% editable page 'adx_copy' type: 'html', liquid: true %}{% editable page 'adx_copy' liquid: false %}";
+  const standard = (page) => ({
+    'website.yml': 'adx_websiteid: invented-site\nadx_name: Invented debug site',
+    'web-pages/home/Home.webpage.yml': `adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true\nadx_pagetemplateid: page${page}`,
+    'page-templates/Page.pagetemplate.yml':
+      'adx_pagetemplateid: page\nadx_webtemplateid: page\nadx_usewebsiteheaderandfooter: false',
+    'web-templates/Page.webtemplate.yml': 'adx_webtemplateid: page\nadx_name: Page',
+    'web-templates/Page.webtemplate.source.html': template,
+  });
+  const forms = {
+    'enhanced Solution record': Object.fromEntries([
+      [
+        `powerpagesites/${G(1)}/powerpagesite.xml`,
+        `<powerpagesite powerpagesiteid="${G(1)}"><name>Contoso</name><content>{}</content></powerpagesite>`,
+      ],
+      component(10, 2, 'Home', { partialurl: '/', pagetemplateid: G(20), isroot: true, title: 'Home', copy }),
+      component(20, 6, 'Main', { type: 756150001, webtemplateid: G(30), usewebsiteheaderandfooter: false }),
+      component(30, 8, 'Main', { source: template }),
+    ]),
+    'encoded YAML field': standard(`\nadx_copy: ${JSON.stringify(copy)}`),
+    'copy file': { ...standard(''), 'web-pages/home/Home.webpage.copy.html': copy },
+  };
+  const first = 'window.first = 1;';
+  for (const [form, files] of Object.entries(forms)) {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'paqvilo-debug-field-'));
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    for (const [relative, text] of Object.entries(files)) {
+      await fsp.mkdir(path.dirname(path.join(root, relative)), { recursive: true });
+      await fsp.writeFile(path.join(root, relative), text);
+    }
+    const renderer = createPortalRenderer(await importPortal(root));
+    await runWithSourceDebugging(true, async () => {
+      const rendered = await renderer.renderPage('/', {});
+      const { html, scriptPolicy } = renderer.scriptNoncesFor(rendered, { nonce: NONCE, pending: 'data-pending' });
+      const found = scripts(html);
+      // The Liquid copy's two authored scripts and the one Liquid built, then the literal copy's two.
+      assert.deepEqual(
+        found.map((script) => script.nonce),
+        [NONCE, NONCE, null, NONCE, NONCE],
+        form,
+      );
+      assert.equal(scriptPolicy.withheld.length, 1, form);
+      const [one, two] = found;
+      assert.ok(one.text.startsWith(first), form);
+      assert.equal(one.text.match(/sourceURL=/g).length, 1, form);
+      // The author's own sourceURL comment stays; Mirage adds the source file once.
+      assert.equal(two.text.match(/sourceURL=/g).length, 2, form);
+      assert.match(two.text, /sourceURL=own\.js/);
+      assert.match(two.text, /sourceURL=file:[^\n]*\?inline=2/);
+      assert.equal(two.text.includes('sourceMappingURL='), form === 'copy file', form);
+    });
+  }
 });
 
 // @test-kind observation: hosted session F3 (two runs, captures runs/a/csp-base and runs/b/csp-base) listed the platform shell's handler hashes first and the page's own after them, as two groups
@@ -745,7 +816,9 @@ test("the injectors' places in a normal document are unchanged, and every script
     html,
     document.replace('<head>', `<head><script ${injected} src="/__sim-static/vendor/jquery.min.js"></script>`),
   );
-  html = injectRuntimeCompatibility(html, { footerSpacing: true }, [], { injectedScripts: injected });
+  html = injectRuntimeCompatibility(html, { footerSpacing: true, compat: { footerSpacing: true } }, [], {
+    injectedScripts: injected,
+  });
   assert.ok(
     html.endsWith(
       `<footer>F</footer><script ${injected} src="/__sim-static/vendor/footer-spacing-compat.js"></script></body></html>`,
@@ -1281,4 +1354,53 @@ test('a custom error page carries the nonce policy and withholds the nonce from 
   } finally {
     await portalError.close();
   }
+});
+
+const nonceDiagnostics = async ({ sim }) => {
+  const response = await fetch(sim.url + '/_sim/api/diagnostics', { headers: { 'x-sim-csrf': sim.csrf } });
+  return (await response.json()).diagnostics.filter((entry) => entry.code === 'PORTAL_CSP_NONCE_WITHHELD');
+};
+// A table of `columns` outputs for 5000 rows (a FetchXML page), then the page's own script and handler.
+const largeTable = (columns) => ({
+  'Main.webtemplate.source.html':
+    `<table>{% for row in (1..5000) %}<tr>${'<td>{{ row }}</td>'.repeat(columns)}</tr>{% endfor %}</table>` +
+    '<button id="late" onclick="window.late = 1">Late</button><script>window.authored = \'ran\';</script>',
+});
+
+// @test-kind contract: render provenance follows a page of 5000 rows, so the scripts after it are proved as on a small page
+test('the scripts and handlers after a table of 5000 rows keep the nonce', async (t) => {
+  const portal = await startNoncePortal({ files: largeTable(6) });
+  t.after(() => portal.close());
+  const response = await fetch(portal.sim.url + '/', { headers: { 'sec-fetch-dest': 'document' } });
+  const html = await response.text(),
+    nonce = pageNonce(response.headers);
+  for (const needle of ["window.authored = 'ran'", "window.pageScript = 'ran'"])
+    assert.deepEqual(
+      scripts(html)
+        .filter((script) => script.text.includes(needle))
+        .map((script) => script.nonce),
+      [nonce],
+      needle,
+    );
+  assert.ok(response.headers.get('content-security-policy').includes(`'sha256-${hash('window.late = 1')}'`));
+  assert.deepEqual(await nonceDiagnostics(portal), []);
+});
+
+// @test-kind contract: a page past the interval limit fails closed and the diagnostic names the limit, not data output
+test('a page past the interval limit blocks its later scripts and names the limit', async (t) => {
+  const portal = await startNoncePortal({ files: largeTable(52) });
+  t.after(() => portal.close());
+  const response = await fetch(portal.sim.url + '/', { headers: { 'sec-fetch-dest': 'document' } });
+  const found = scripts(await response.text());
+  const nonceOf = (needle) => found.find((script) => script.text.includes(needle)).nonce;
+  assert.equal(nonceOf("window.authored = 'ran'"), null);
+  assert.equal(
+    nonceOf("window.pageScript = 'ran'"),
+    pageNonce(response.headers),
+    'custom JavaScript is a part of its own',
+  );
+  const [entry, ...others] = await nonceDiagnostics(portal);
+  assert.deepEqual([entry.scripts, entry.handlers, entry.limited, others.length], [1, 1, true, 0]);
+  assert.match(entry.message, /more than 500,000 pieces of text/);
+  assert.doesNotMatch(entry.message, /data output/);
 });

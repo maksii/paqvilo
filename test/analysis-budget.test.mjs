@@ -121,7 +121,7 @@ test('analyze and doctor take the budget from the catalogue site, and --analysis
   );
   const overrides = JSON.parse(analyzed.stdout).reports[0].analysis.coverage.limitOverrides;
   assert.deepEqual(overrides, [
-    { limit: 'directories', value: 20000, default: 10000, source: 'sites.example.analysis.limits' },
+    { limit: 'directories', value: 20000, default: 50000, source: 'sites.example.analysis.limits' },
     { limit: 'totalBytes', value: 268435456, default: ANALYSIS_LIMITS.totalBytes, source: '--analysis-limit' },
   ]);
   const doctor = await run(fx.dir, 'lense', 'doctor', '--config', config, '--analysis-limit', 'files=20000', '--json');

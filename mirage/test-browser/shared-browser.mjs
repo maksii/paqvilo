@@ -205,6 +205,22 @@ export async function openPortalPage(page, url, options) {
   return response;
 }
 
+/** Loads the page again for a visitor who is not signed in and holds the rights of the signed-in contact. */
+export async function reloadAsVisitor(page, app) {
+  await app.store.transact(() => {
+    for (const permission of app.store.state.permissions) permission.roles.push('Anonymous Users');
+  });
+  await page.context().clearCookies();
+  await page.reload();
+}
+
+/** Takes the right to delete off every permission. */
+export const takeDeleteOff = (app) =>
+  app.store.transact(() => {
+    for (const permission of app.store.state.permissions)
+      permission.operations = permission.operations?.filter((operation) => operation !== 'delete');
+  });
+
 /** Waits until the ready handlers the page's scripts have registered so far have run (see `openPortalPage`). */
 export async function readyHandlersRan(page) {
   await page.evaluate(
@@ -331,13 +347,18 @@ export function accountListAccess(contact, { operations = ['read'], fields = [{ 
  * A simulator over `initial`, whose state file lives in `dir`, and a page in a fresh context signed in as the Member
  * `contact`. The simulator and the context close with the test; `errors` collects the page's errors.
  */
-export async function signedInSimulatorPage(t, browser, { dir, initial, contact, identityProvider, contextOptions }) {
+export async function signedInSimulatorPage(
+  t,
+  browser,
+  { dir, initial, contact, identityProvider, contextOptions, compat },
+) {
   const app = await createSimulator({
     sourceDir: dir,
     stateFile: path.join(dir, 'state.json'),
     initial,
     watch: false,
     ...(identityProvider ? { identityProvider } : {}),
+    ...(compat ? { compat } : {}),
   });
   let context;
   ownedFixture(t).add(() => context?.close());

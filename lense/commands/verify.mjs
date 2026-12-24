@@ -20,7 +20,7 @@ import { GIT_HANG_GUARD_MS, GitBaseline } from '../git.mjs';
 import { editSource } from '../source-edit.mjs';
 import { portalResourceUrl } from '../online.mjs';
 import { replaceDelimitedAlternatives } from '../../mirage/lib/text-scanning.mjs';
-import { shutdownSignalCounter } from '../signal-forwarding.mjs';
+import { onShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startPath as validateStartPath } from '../config-schema.mjs';
 import { inspectionSources } from '../source-inspection.mjs';
 import { deploymentDiagnosticCode } from '../resource-audit.mjs';
@@ -122,6 +122,19 @@ export function redactedPageUrl(value) {
   } catch {
     return '[redacted URL]';
   }
+}
+
+/** Why a headless run ends at a page that needs a sign-in, with the command that allows for one. */
+export function signInNeeded(startPath, pageUrl, config, platform = process.platform) {
+  const command = paqviloCommand(['lense', 'verify'], {
+    script: 'verify',
+    config,
+    extra: ['--headed', '--signed-in', '--path', startPath],
+    platform,
+  });
+  // Git Bash turns an argument that starts with a slash into a file path (docs/cli.md).
+  const gitBash = platform === 'win32' ? '. In Git Bash, write MSYS_NO_PATHCONV=1 before the command.' : '';
+  return `${startPath} needs a sign-in (ended on ${redactedPageUrl(pageUrl)}). Run: ${command}  and sign in in the window that opens${gitBash}`;
 }
 
 /**
@@ -255,22 +268,17 @@ function git(cwd, ...args) {
   );
 }
 
-const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM'];
-
 /**
  * Aborts the run's wait loops on the first interrupt; the second is absorbed and the third forces the exit.
- * The signals are read from `source`, which defaults to the process. The returned function removes the listeners again.
+ * A closed terminal counts as an interrupt. The signals are read from `source`, which defaults to the process. The
+ * returned function removes the listeners again.
  */
 export function abortOnInterrupt(controller, { source = process, ...options } = {}) {
   const onSignal = shutdownSignalCounter({
     onFirst: (signal) => controller.abort(new Error(`Verification was interrupted by ${signal}`)),
     ...options,
   });
-  const listeners = INTERRUPT_SIGNALS.map((signal) => [signal, () => onSignal(signal)]);
-  for (const [signal, listener] of listeners) source.on(signal, listener);
-  return () => {
-    for (const [signal, listener] of listeners) source.off(signal, listener);
-  };
+  return onShutdownSignals(onSignal, { source });
 }
 
 /**
@@ -655,9 +663,7 @@ export default async function verify(cfg, args, options) {
     let started = await open();
     if (!onTarget()) {
       if (!args.headed) {
-        throw new Error(
-          `${startPath} needs a sign-in (ended on ${redactedPageUrl(page.url())}). Run: ${paqviloCommand(['lense', 'verify'], { script: 'verify', config: cfg.configFile, extra: ['--headed', '--signed-in', '--path', startPath] })}  and sign in in the window that opens`,
-        );
+        throw new Error(signInNeeded(startPath, page.url(), cfg.configFile));
       }
       log(
         `  ....  ${startPath} needs a sign-in: please sign in in the browser window (waiting up to ${signInTimeout} ms)`,

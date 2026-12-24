@@ -214,6 +214,17 @@ test('a message larger than the broker frame size crosses as a multi-frame trans
   await assert.rejects(bus.send('fx-orders', { text: 'x'.repeat(300_000) }), { code: 'TooLarge' });
 });
 
+// @test-kind contract: next-incoming-id counts transfer frames (https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transport-v1.0-os.html#doc-session-flow-control).
+test('the session window counts the frames of a large message, not the message', async (t) => {
+  const { broker, bus } = await fixture(t, { broker: { maxFrameSize: 1024 } });
+  await bus.send('fx-orders', { text: 'x'.repeat(10_000) });
+  const [message] = await bus.receive('fx-orders', { waitMs: WAIT_HANG_GUARD_MS });
+  await bus.complete(message.lockToken);
+  await settled(bus);
+  const flows = broker.frames.filter(({ code }) => code === 0x13).map(({ fields }) => fields[0]);
+  assert.ok(flows.at(-1) >= 10, `the last flow names frame ${flows.at(-1)}`);
+});
+
 test('a scheduled message carries x-opt-scheduled-enqueue-time and stays invisible until due', async (t) => {
   const lockMs = 30_000; // The broker's existing default, made explicit to read the exact transfer's delivery time.
   const { broker, bus } = await fixture(t, { broker: { lockMs } });

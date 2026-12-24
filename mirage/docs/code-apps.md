@@ -40,7 +40,7 @@ not Microsoft's full schema. `loadCodeApps(entries, projectRoot, { bindings })` 
 | `CODEAPP_CONFIG_MISSING`          | The configuration file does not exist                                                                         |
 | `CODEAPP_CONFIG_INVALID`          | Not a JSON object, a field of the wrong type, or `localAppUrl` not a loopback http(s) URL without credentials |
 | `CODEAPP_LOCAL_URL_MISSING`       | Neither the project nor the configuration supplies a valid local URL                                          |
-| `CODEAPP_CONNECTION_UNBOUND`      | A connection reference has no matching binding                                                                |
+| `CODEAPP_CONNECTION_UNBOUND`      | A connection reference has no matching binding (chat and mail: see below)                                     |
 | `CODEAPP_DATASOURCE_AMBIGUOUS`    | An alias or logical name maps to several entity sets; that mapping is omitted                                 |
 | `CODEAPP_TOKEN_REFUSED`           | `token` was asked for a resource other than the local Dataverse origin                                        |
 | `CODEAPP_CONNECTOR_NOT_SIMULATED` | A connector operation has no simulation                                                                       |
@@ -48,6 +48,10 @@ not Microsoft's full schema. `loadCodeApps(entries, projectRoot, { bindings })` 
 Bindings are project `connections` entries keyed by the reference key or, failing that, the connector ID, with the
 matching `connector` and a configured simulated provider. A binding does not prove the provider implements every
 operation and grants no access to an online connection. An unbound connection does not stop the app from loading.
+
+The Teams, Outlook and Mail actions that only send [work without a binding](messaging-and-outbox.md#connector-send-actions):
+Mirage captures them in the outbox. For Teams and Outlook the diagnostic stays and says so, because `power.config.json`
+does not tell whether the app also reads. The Mail connector (`shared_sendmail`) only sends, so it has no diagnostic.
 
 Diagnostics appear in `GET status`, the loader page, `/_sim/` and the runtime state (`GET /_sim/api/state`,
 `simulator.state()`). The hosts reread `power.config.json` per request; restart Mirage after changing the project
@@ -223,20 +227,29 @@ an online session.
   expanded or executed. A bare name resolves on `PATH` with each `PATHEXT` extension; a name with a path is used as
   written. An `npm` command needs `npm_execpath`, or give the Node executable and npm CLI path. An element containing
   NUL or a line break is refused when the configuration is read.
-- `cwd`: relative to the app directory. `env`: string environment values.
+- `cwd`: relative to the app directory. `env`: string environment values. A value replaces the inherited one; on Windows
+  the case of a name does not matter.
 - `timeoutMs`: start-up hang guard, an integer from 1000 to 300000 (default 120000). It ends only a wait for a server
   that never answers; the error names the app, origin and bound.
 
 Mirage supplies `PAQVILO_MIRAGE_URL` (the actual origin, also with `--port 0`) and `PAQVILO_CODE_APP` to each server it
-starts. The app must serve its fixed `localAppUrl` and proxy the bridge to Mirage. Two `devServer` apps on the same
-loopback listener are refused at start. A URL that already answers is reused and stays user-owned, as do entries
-without `devServer`. The session waits for its servers before opening the browser, prefixes their bounded logs with the
-app name (Vite's "points to missing source files" warnings for `node_modules` are hidden), and on exit stops only the
-servers it started and its owned browser. `mirage stop` for the project ends the session the same way and exits 0; an
-attached browser keeps running and only the page the command opened is closed. A server that fails readiness or exits
-fails the start and owned resources are cleaned up. Shutdown waits for each owned server's stdout and stderr to close;
-if it reports streams that did not close, look for descendants holding inherited handles. Keep dev commands in the
-foreground.
+starts. A .NET build in such a server starts no shared build server, unless your shell or `env` sets
+`MSBUILDDISABLENODEREUSE`, `DOTNET_CLI_USE_MSBUILD_SERVER` or `UseSharedCompilation`. The app must serve its fixed
+`localAppUrl` and proxy the bridge to Mirage. Two `devServer` apps on the same loopback listener are refused at start. A
+URL that already answers is reused and stays user-owned, as do entries without `devServer`. The session waits for its
+servers before opening the browser, prefixes their bounded logs with the app name (Vite's "points to missing source
+files" warnings for `node_modules` are hidden), and on exit stops only the servers it started and its owned browser. If
+the session itself is killed, these servers end with it, on macOS and Linux [within about three
+seconds](data-packs.md#companion-services), and its runtime stops. `mirage stop`
+for the project ends the session the same way and exits 0; an attached browser keeps running and only the page the
+command opened is closed. A server that fails readiness or exits fails the start and owned resources are cleaned up.
+Shutdown waits for each owned server's stdout and stderr to close; if it reports streams that did not close, look for
+descendants holding inherited handles. Keep dev commands in the foreground.
+
+A session with several portals (`--portals all`, or a project with more than one portal) starts the servers of each
+project once. `PAQVILO_MIRAGE_URL` then names the runtime of the portal that opens first, and the browser opens that
+portal instead of the workbench. Portals that declare the same app folder and address share one server. Different
+`devServer` apps on one address are refused, as in one portal.
 
 ## Run the invented example
 

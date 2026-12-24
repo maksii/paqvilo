@@ -7,6 +7,7 @@ import { stampMs, systemClock } from './runtime-clock.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { outboxSettings } from './outbox-settings.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 export const OUTBOX_TABLE = 'paqvilo_outboxentry';
 const ID = 'paqvilo_outboxentryid';
@@ -121,7 +122,7 @@ export function createOutbox({
     return store.state.tables[OUTBOX_TABLE];
   };
   const write = (fn, nested) => store.transact(() => fn(seed()), { incremental: true, nested });
-  const view = ({ [ID]: id, ...rest }) => structuredClone({ id, ...rest });
+  const view = ({ [ID]: id, ...rest }) => cloneStateData({ id, ...rest });
   const listRow = ({ [ID]: id, to, channel, subject, createdOn, state, correlationId }) =>
     structuredClone({ id, to, channel, subject, createdOn, state, correlationId });
   const dropBytes = async (keys) => {

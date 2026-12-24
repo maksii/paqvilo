@@ -4,6 +4,7 @@ import { sameToken } from './admin-origin.mjs';
 import { authenticationSettings, timeSpanMs } from './external-login.mjs';
 import { hashPassword, hashPasswordV2, identityVersion, verifyHashedPassword } from './identity-password-hash.mjs';
 import { loginPath, servicePages, siteSetting } from './redirects.mjs';
+import { requestChunks } from './http-body.mjs';
 
 // The platform's local account pages (hosted session F4 AUTH-04g). POST /SignIn (the site's sign-in path) is the local
 // sign-in when it carries PasswordValue; the sign-in page's other posts go back to the host.
@@ -208,7 +209,7 @@ async function readForm(req) {
   const chunks = [];
   let size = 0;
   // Credential request bodies deliberately never enter the host's request capture.
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > 8192) throw Object.assign(new Error('The local account form is too large.'), { status: 413 });
     chunks.push(chunk);
@@ -257,7 +258,7 @@ export function createLocalAccounts({
   signIn,
   // The platform sign-in page's posts that carry no local password (personas, providers): (req, res, url, fields).
   signInPost = null,
-  // lib/sign-in-flow.mjs invitations: find(code) and redeem({ code, contactId, subject, contactFields }).
+  // lib/sign-in-flow.mjs invitations: find(code) and redeem({ code, contactId, subject, contactFields, verify }).
   invitations = null,
   // (password, hash) => whether the password matches the stored hash.
   verifyPassword = (password, hash) => verifyHashedPassword(hash, password),
@@ -592,12 +593,14 @@ export function createLocalAccounts({
 
   // The user name and address the platform's user validator reports as taken (they reveal accounts: hosted behaviour,
   // answered only with observed.registrationDuplicateMessages "named").
-  function takenIdentities(username, email, flags, invited) {
+  // `reserved`: whether the names other registrations hold count too; a registration's own check on its turn leaves them
+  // out, as it holds the name itself.
+  function takenIdentities(username, email, flags, invited, reserved = (name) => reservations.has(name)) {
     return [
-      (reservations.has(`name:${key(username)}`) || accountsByName(key(username)).length > 0) &&
+      (reserved(`name:${key(username)}`) || accountsByName(key(username)).length > 0) &&
         `The username "${username}" is already taken.`,
       flags.uniqueEmail &&
-        (reservations.has(`email:${email}`) ||
+        (reserved(`email:${email}`) ||
           store.tableRows('contact').some((row) => key(row.emailaddress1) === email && idOf(row) !== invited)) &&
         `The email "${email}" is already taken.`,
     ].filter(Boolean);
@@ -609,10 +612,13 @@ export function createLocalAccounts({
     reportHosted(
       'LOCAL_ACCOUNT_DUPLICATE_HOSTED_MESSAGES',
       url.pathname,
-      'A hosted site answers a registration with a taken user name or address with 200 and `The username "<name>" is already taken.` or `The email "<address>" is already taken.`, which tells visitors which accounts exist (hosted session F4 AUTH-04g). Mirage answers 409 "These details cannot be used for local registration." and names neither; set observed.registrationDuplicateMessages to named, with evidence, to reproduce the hosted messages.',
+      'A hosted site answers a registration with a taken user name or address with 200 and `The username "<name>" is already taken.` or `The email "<address>" is already taken.`, which tells visitors which accounts exist (hosted session F4 AUTH-04g). Mirage answers 409 "These details cannot be used for local registration." and names neither; set observed.registrationDuplicateMessages to named to reproduce the hosted messages.',
     );
     return { message: 'These details cannot be used for local registration.', status: 409 };
   };
+
+  const takenRefusal = (url, flags, taken) =>
+    flags.namedDuplicates ? refused(taken.join(' ')) : duplicateRefusal(url);
 
   // Why a registration post is refused, as the { message, status } the form shows again, or null when it registers.
   function registrationRefusal(req, url, read, flags, { code, invitation, email, username, password }) {
@@ -631,17 +637,27 @@ export function createLocalAccounts({
     const policy = passwordProblems(password, flags);
     if (policy.length) return refused(policy.join(' '));
     const taken = takenIdentities(username, email, flags, invitation?.invited ?? null);
-    if (taken.length) return flags.namedDuplicates ? refused(taken.join(' ')) : duplicateRefusal(url);
+    if (taken.length) return takenRefusal(url, flags, taken);
     const accountCount = store.tableRows('contact').filter((row) => row[COLUMN.username]).length;
     if (accountCount + reservations.size >= MAX_ACCOUNTS) return refused(registrationUnavailable);
     return null;
   }
 
   // Creates the account while its user name and address are reserved: the invited contact becomes the account, or a new
-  // contact is created. Returns the account's contact id, or null when the invitation can no longer be redeemed.
+  // contact is created. Returns the account's contact id, or null when the invitation can no longer be redeemed. Another
+  // writer (an external sign-in, the Web API) may take the name or address while this one waits for its transaction, so
+  // it is checked again there: a taken one throws LOCAL_ACCOUNT_TAKEN with what is taken.
   async function createAccount(flags, { code, invited, username, password, email }) {
     const reserved = [`name:${key(username)}`, `email:${email}`];
     for (const item of reserved) reservations.add(item);
+    const requireFree = () => {
+      const taken = takenIdentities(username, email, flags, invited, () => false);
+      if (taken.length)
+        throw Object.assign(new Error('The user name or email address is taken.'), {
+          code: 'LOCAL_ACCOUNT_TAKEN',
+          taken,
+        });
+    };
     try {
       const fields = {
         [COLUMN.username]: username,
@@ -659,7 +675,13 @@ export function createLocalAccounts({
         // found through `invitations` (register); without that service it cannot be redeemed.
         if (!invitations) return null;
         try {
-          await invitations.redeem({ code, contactId: invited, subject: username, contactFields: fields });
+          await invitations.redeem({
+            code,
+            contactId: invited,
+            subject: username,
+            contactFields: fields,
+            verify: requireFree,
+          });
         } catch (error) {
           if (error?.code === 'INVITATION_INVALID') return null;
           throw error;
@@ -668,7 +690,17 @@ export function createLocalAccounts({
       }
       const contactId = randomUUID();
       const contact = mapping();
-      await store.create(contact.logicalName, { [contact.idColumn]: contactId, ...fields }, { admin: true });
+      await store.transact(
+        () => {
+          requireFree();
+          return store.createRecordAsync(
+            contact.logicalName,
+            { [contact.idColumn]: contactId, ...fields },
+            { admin: true },
+          );
+        },
+        { incremental: true },
+      );
       return contactId;
     } finally {
       for (const item of reserved) reservations.delete(item);
@@ -691,7 +723,14 @@ export function createLocalAccounts({
     const refusal = registrationRefusal(req, url, read, flags, { code, invitation, email, username, password });
     if (refusal) return again(refusal.message, email, refusal.status);
     const invited = invitation?.invited ?? null;
-    const contactId = await createAccount(flags, { code, invited, username, password, email });
+    let contactId;
+    try {
+      contactId = await createAccount(flags, { code, invited, username, password, email });
+    } catch (error) {
+      if (error?.code !== 'LOCAL_ACCOUNT_TAKEN') throw error;
+      const { message, status } = takenRefusal(url, flags, error.taken);
+      return again(message, email, status);
+    }
     if (contactId === null) return again(MESSAGE.invalidInvitation, email);
     const account = accountById(contactId);
     seenEmails.set(contactId, account.email);
@@ -978,6 +1017,12 @@ export function createLocalAccounts({
     if (!challengeFor(account, 'confirm', code)) {
       const used = account && usedConfirmations.get(account.contactId);
       const refusedReuse = used && sameToken(used, digest(code));
+      if (refusedReuse)
+        reportHosted(
+          'LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE',
+          url.pathname,
+          'A hosted site lets a local account confirmation link be used again until the account changes (hosted session F4 AUTH-04g). Mirage uses it once and answers 403 to a second use; set observed.confirmationLinkReuse to reusable to reproduce the hosted behaviour.',
+        );
       return page(req, res, url, 'Confirm Email', note(MESSAGE.invalidToken), refusedReuse ? 403 : 200);
     }
     if (req.method !== 'HEAD') {
@@ -987,11 +1032,6 @@ export function createLocalAccounts({
       if (!flags.reusableConfirmation) {
         consume(account, 'confirm');
         usedConfirmations.set(account.contactId, digest(code));
-        reportHosted(
-          'LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE',
-          url.pathname,
-          'A hosted site lets a local account confirmation link be used again until the account changes (hosted session F4 AUTH-04g). Mirage uses it once and answers 403 to a second use; set observed.confirmationLinkReuse to reusable, with evidence, to reproduce the hosted behaviour.',
-        );
       }
     }
     return redirect(res, `${profileUrl() ?? '/'}?Message=ConfirmEmailSuccess`);

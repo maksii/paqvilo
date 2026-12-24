@@ -1,14 +1,19 @@
+import { canonicalNumber } from './exact-json.mjs';
+
 // JSON object member order is immaterial. Arrays, nulls and absent fields are distinct.
 const byKey = ([a], [b]) => {
   if (a === b) return 0;
   return a < b ? -1 : 1;
 };
+// The page and the runtime keep the same number in different forms, so a number is compared by its value.
 const stable = (value) =>
-  JSON.stringify(value, (_key, item) =>
-    item && typeof item === 'object' && !Array.isArray(item)
+  JSON.stringify(value, function (key, item) {
+    const number = canonicalNumber(this[key]);
+    if (number !== null) return { $number: number };
+    return item && typeof item === 'object' && !Array.isArray(item)
       ? Object.fromEntries(Object.entries(item).sort(byKey))
-      : item,
-  );
+      : item;
+  });
 const same = (a, b) => a === b || stable(a) === stable(b);
 
 // The server locates the page and the editor locates the row using the same linked identity.

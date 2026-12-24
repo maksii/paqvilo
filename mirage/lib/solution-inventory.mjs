@@ -14,18 +14,22 @@
 // listed by name and size only unless a local analysis budget opts into larger archives.
 import YAML from 'yaml';
 import { CANVAS_ASSETS } from './canvas-assets.mjs';
-import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
+import { describedIn, parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { yamlNode } from './solution-yaml.mjs';
 import { readCanvasSource, canvasInventoryRecord } from './canvas-source.mjs';
 import { compileOpenApi, compileConnector } from './custom-connector.mjs';
 import { dotnetSdk, SDK_MISSING } from './custom-connector-script.mjs';
 import { modernFlowFacts } from './flow-yaml.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 export const CANVAS_MSAPP_LIMIT = 32 * 1024 * 1024;
 export const TEXT_LIMIT = 16 * 1024 * 1024;
 
 const ANY = /./;
 const DATA = /\.(?:xml|json|ya?ml)$/i;
+// The components whose JSON or YAML is read for their record. A modern flow says itself that a file does not parse; any
+// other file, such as one kept with a bot, only lists its component.
+const READ_COMPONENTS = new Set(['connector', 'connectionreference']);
 /**
  * One row per component kind. `folders`: Solution folder names (classic and YAML, matched case-insensitively);
  * `files`: which files of such a folder describe the component; `name`: 'folder' names a nested file after its first
@@ -215,6 +219,20 @@ export const INVENTORY_FOLDERS = Object.freeze(
       code: 'SOLUTION_COMPONENT_INVENTORY',
       reason: 'PLUGIN_PACKAGE_NOT_LOADED',
     },
+    // Masking rules and their links to columns, imported into the security tables (dataverse-security.mjs
+    // importSolutionSecurity). A link lies in the folder of its rule, the only place that names the rule (maskingRuleOf).
+    // A top-level attributemaskingrules folder, which no export has, is read too: its links have no rule.
+    ...['maskingrule', 'attributemaskingrule'].map((component) => ({
+      component,
+      componentType: null,
+      folders: [`${component}s`],
+      files: DATA,
+      name: 'folder',
+      level: 'behaviour',
+      code: 'SOLUTION_MASKING_RULE_INVENTORY',
+      reason: null,
+      note: 'A column linked to such a masking rule reads null here',
+    })),
     // The SolutionPackager folder name of mobile offline profiles (component type 161) is a guess.
     // Mobile offline profiles drive the model-driven host's offline sessions (model-driven/offline.mjs).
     {
@@ -264,10 +282,22 @@ const stem = (file) =>
     );
 
 /**
+ * The rule whose folder holds the file of a masking rule link, or null for any other file. Recorded in two exports, one
+ * unmanaged and one managed (2026-12-23): `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`,
+ * and the file does not name the rule.
+ */
+export const maskingRuleOf = (file) =>
+  /(?:^|\/)maskingrules\/([^/]+)\/attributemaskingrules\/[^/]+\/[^/]+$/i.exec(file)?.[1] ?? null;
+
+/**
  * `{ kind: 'inventory', component, componentName }` for a file inside an inventory folder, else null. `parts` are the
  * path segments; `lower` the same segments in lower case. Charts sit below `Entities/<table>/Visualizations/`.
  */
 export function classifyInventoryPath(parts, lower) {
+  if (maskingRuleOf(parts.join('/')) !== null)
+    return BY_COMPONENT.get('attributemaskingrule').files.test(parts.at(-1))
+      ? { kind: 'inventory', component: 'attributemaskingrule', componentName: parts.at(-2) }
+      : null;
   for (let index = 0; index < lower.length - 1; index++) {
     const row = BY_FOLDER.get(lower[index]);
     if (!row || (row.component === 'chart' && lower[index - 2] !== 'entities')) continue;
@@ -282,7 +312,13 @@ export function classifyInventoryPath(parts, lower) {
 
 // Learn solution-source-control-yaml-format: security roles and field security profiles are stored as XML internally and
 // converted to YAML, so a YAML role or profile file is read through yamlNode into the same element the XML parser reads.
-const SECURITY_YAML_ROOTS = { role: 'Role', fieldsecurityprofile: 'FieldSecurityProfile' };
+// No YAML repository with a masking rule was recorded; its file is read by the same rule.
+export const SECURITY_YAML_ROOTS = {
+  role: 'Role',
+  fieldsecurityprofile: 'FieldSecurityProfile',
+  maskingrule: 'maskingrule',
+  attributemaskingrule: 'attributemaskingrule',
+};
 const UNREAD_SECURITY = {
   role: { field: 'privileges', reason: 'ROLE_NOT_IMPORTED' },
   fieldsecurityprofile: { field: 'permissions', reason: 'FIELD_SECURITY_NOT_IMPORTED' },
@@ -325,17 +361,23 @@ export function inventoryRecord({
   };
 }
 
-// Attribute or child-element text, matched case-insensitively.
-function value(node, ...names) {
+const childNamed = (node, key) => node.children?.find((item) => item.name.toLowerCase() === key);
+// Attribute or child-element text, matched case-insensitively. An element's text is read by `of`, without its outer spaces unless
+// the caller says otherwise.
+function valueBy(of, node, names) {
   for (const name of names) {
     const key = name.toLowerCase();
     for (const [attribute, text] of Object.entries(node.attrs ?? {}))
       if (attribute.toLowerCase() === key && text !== '') return text;
-    const found = node.children?.find((item) => item.name.toLowerCase() === key);
-    if (found && found.text.trim() !== '') return found.text.trim();
+    const found = childNamed(node, key);
+    if (found && of(found) !== '') return of(found);
   }
   return undefined;
 }
+const value = (node, ...names) => valueBy((item) => item.text.trim(), node, names);
+// A text whose spaces count: Dataverse keeps the ones around the description of a role in the export and the import (recorded
+// 2026-12-24, two runs), and a masking rule may mask with a space or look for one.
+const wholeText = (node, name) => valueBy((item) => item.text, node, [name]);
 // A chart's table, description and data and presentation XML (the chart data service, portal-chart-builder.mjs). The
 // XML is an element child in an unpacked Solution and escaped text elsewhere.
 function chartXml(node, name) {
@@ -361,6 +403,11 @@ function chartDefinition(node) {
       presentationDescription: chartXml(node, 'presentationdescription'),
     },
   };
+}
+// The text of <displayname default="..."> and its like: null for an empty one, undefined where the element is absent.
+function defaultText(node, name) {
+  const found = childNamed(node, name);
+  return found && (found.attrs.default || null);
 }
 const labelOf = (node) => {
   const stack = [...(node.children ?? [])];
@@ -435,6 +482,7 @@ const ELEMENTS = {
         id: value(node, 'connectionreferenceid'),
         name: value(node, 'connectionreferencelogicalname'),
         displayName: value(node, 'connectionreferencedisplayname'),
+        ...describedIn(node),
         connectorId: connectorId ?? null,
         dependencies: connectorId ? [{ component: 'connector', name: connectorName(connectorId) }] : [],
       });
@@ -510,6 +558,7 @@ const ELEMENTS = {
         id: value(node, 'fieldsecurityprofileid'),
         name: value(node, 'name'),
         permissions: fieldPermissionsOf(node),
+        ...securityPropertiesOf(node),
       }),
   },
   role: {
@@ -520,6 +569,29 @@ const ELEMENTS = {
         id: value(node, 'id', 'roleid'),
         name: value(node, 'name'),
         privileges: rolePrivilegesOf(node),
+        ...securityPropertiesOf(node),
+      }),
+  },
+  maskingrule: {
+    containers: ['maskingrules'],
+    record: (node) =>
+      inventoryRecord({
+        component: 'maskingrule',
+        name: value(node, 'name'),
+        displayName: defaultText(node, 'displayname'),
+        description: defaultText(node, 'description'),
+        regularExpression: wholeText(node, 'regularexpression') ?? null,
+        maskedCharacter: wholeText(node, 'maskedcharacter') ?? null,
+      }),
+  },
+  attributemaskingrule: {
+    containers: ['attributemaskingrules'],
+    record: (node) =>
+      inventoryRecord({
+        component: 'attributemaskingrule',
+        name: value(node, 'uniquename'),
+        entity: value(node, 'entityname')?.toLowerCase() ?? null,
+        attribute: value(node, 'attributelogicalname')?.toLowerCase() ?? null,
       }),
   },
   report: {
@@ -556,6 +628,18 @@ function descendantsNamed(node, name) {
   visit(node);
   return found;
 }
+// The description of a role or profile and the isinherited of a role (0: team privileges only), where the file states them.
+function securityPropertiesOf(node) {
+  const isInherited = value(node, 'isinherited');
+  return statedProperties({
+    description: wholeText(node, 'description'),
+    isInherited: ['0', '1'].includes(isInherited) ? Number(isInherited) : null,
+  });
+}
+const statedProperties = ({ description, isInherited }) => ({
+  ...(description == null ? {} : { description }),
+  ...(isInherited == null ? {} : { isInherited }),
+});
 // <RolePrivileges><RolePrivilege name="prvReadx_item" level="Global" /> -> [{ name, depth }] (depth Basic, Local, Deep or Global).
 function rolePrivilegesOf(node) {
   return descendantsNamed(node, 'roleprivilege')
@@ -603,17 +687,54 @@ function fieldPermissionsOf(node) {
     .filter((item) => item.entity && item.attribute);
 }
 
+const isLinkOfColumn = (record) => Boolean(record.entity && record.attribute);
+// What a masking rule or a link defines, and whether it is complete; null for any other record.
+function maskingDefinition(record) {
+  if (record.component === 'maskingrule') {
+    const { displayName, description, regularExpression, maskedCharacter } = record;
+    return {
+      columns: { displayName, description, regularExpression, maskedCharacter },
+      complete: Boolean(regularExpression),
+    };
+  }
+  if (record.component !== 'attributemaskingrule' || !isLinkOfColumn(record)) return null;
+  const { entity, attribute, rule } = record;
+  return { columns: { entity, attribute, rule }, complete: Boolean(rule) };
+}
+
 /**
  * The security definitions of a Solution source: `{ securityRoles: [{ id, name, solution, managed, privileges }],
- * fieldSecurityProfiles: [{ id, name, solution, managed, permissions }] }` from inventory records (role and
- * fieldsecurityprofile). A later layer replaces a role's privilege set and a profile's permissions (Learn
- * how-managed-solutions-merged, "Replace behavior for custom security roles"). `managed` names the managed layers
- * (a Set of solution unique names, lower case) when the caller knows them.
+ * fieldSecurityProfiles: [{ id, name, solution, managed, permissions }], maskingRules, maskingRuleLinks }` (a role also has the
+ * `isInherited` and both the `description` that the file states) from inventory
+ * records (role, fieldsecurityprofile, maskingrule and attributemaskingrule). A later layer replaces a role's privilege set
+ * and a profile's permissions (Learn how-managed-solutions-merged, "Replace behavior for custom security roles"), also under
+ * another name of the same id. Two of one name with ids that differ are two components.
+ * A rule without its expression and a link without its rule replace no complete one of an earlier layer.
+ * `managed` names the managed layers (a Set of solution unique names, lower case) when the caller knows them.
  */
 export function securityDefinitions(records = [], { managed = new Set() } = {}) {
   const roles = new Map(),
-    profiles = new Map();
+    profiles = new Map(),
+    maskingRules = new Map(),
+    maskingRuleLinks = new Map();
   const ordered = [...records].sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));
+  const define = (definitions, definition) => {
+    const solutions = new Set();
+    const name = definition.name.toLowerCase();
+    const isSame = ([, earlier]) =>
+      definition.id && earlier.id ? earlier.id === definition.id : earlier.name.toLowerCase() === name;
+    const earlierOnes = [...definitions].filter(isSame);
+    // Without an id it can be only one of those that share its name.
+    for (const [earlierKey, earlier] of definition.id ? earlierOnes : earlierOnes.slice(0, 1)) {
+      for (const solution of earlier.solutions ?? [earlier.solution]) solutions.add(solution);
+      definition.id ??= earlier.id;
+      definitions.delete(earlierKey);
+    }
+    solutions.add(definition.solution);
+    // Each Solution that defines the component has it as a member.
+    if (solutions.size > 1) definition.solutions = [...solutions];
+    definitions.set(definitions.has(name) ? `${name}|${definition.id}` : name, definition);
+  };
   for (const record of ordered) {
     const base = {
       id: record.id ?? null,
@@ -622,11 +743,20 @@ export function securityDefinitions(records = [], { managed = new Set() } = {}) 
       managed: managed.has(String(record.solution ?? '').toLowerCase()),
     };
     if (record.component === 'role' && Array.isArray(record.privileges))
-      roles.set(record.name.toLowerCase(), { ...base, privileges: record.privileges });
+      define(roles, { ...base, ...statedProperties(record), privileges: record.privileges });
     if (record.component === 'fieldsecurityprofile' && Array.isArray(record.permissions))
-      profiles.set(record.name.toLowerCase(), { ...base, permissions: record.permissions });
+      define(profiles, { ...base, ...statedProperties(record), permissions: record.permissions });
+    const masking = maskingDefinition(record);
+    const known = record.component === 'maskingrule' ? maskingRules : maskingRuleLinks;
+    if (masking && (masking.complete || !known.has(record.name.toLowerCase())))
+      define(known, { ...base, ...masking.columns });
   }
-  return { securityRoles: [...roles.values()], fieldSecurityProfiles: [...profiles.values()] };
+  return {
+    securityRoles: [...roles.values()],
+    fieldSecurityProfiles: [...profiles.values()],
+    maskingRules: [...maskingRules.values()],
+    maskingRuleLinks: [...maskingRuleLinks.values()],
+  };
 }
 
 // View and chart ids a dashboard's FormXml references, once each.
@@ -796,6 +926,7 @@ function dataFacts(text, file) {
           'connectorid',
           'connectionreferencedisplayname',
           'connectionreferenceid',
+          'description',
         ].includes(lower)
       )
         fields[lower] ??= entry;
@@ -849,13 +980,29 @@ function parsedInventoryEntry(file, text, component, name, size) {
   const records = inventoryFacts(root, { component, componentName: name }).filter(
     (record) => record.component === component,
   );
-  for (const record of records) record.name ||= name;
+  for (const record of records) {
+    record.name ||= name;
+    if (component === 'attributemaskingrule') record.rule = maskingRuleOf(file);
+  }
   if (component === 'customcontrol') return [customControlInventoryRecord(root, component, name)];
   return records.length ? records : [inventoryRecord({ component, name })];
 }
 
+function connectionReferenceFields(fields) {
+  const connectorId = fields.connectorid ?? null;
+  return {
+    id: fields.connectionreferenceid,
+    displayName: fields.connectionreferencedisplayname,
+    ...(fields.description === undefined ? {} : { description: fields.description || null }),
+    connectorId,
+    dependencies: connectorId ? [{ component: 'connector', name: connectorName(connectorId) }] : [],
+  };
+}
+
 function populateDataEntryFacts(extra, text, file, component, name, size, textLimit) {
   if (text == null || !(size <= textLimit)) return null; // NOSONAR: the negated comparison preserves NaN behavior
+  // UTF-16 parses to nothing: a file that is read is refused by name, not listed without its content.
+  if (READ_COMPONENTS.has(component) && DATA.test(file)) text = savedText(text, file);
   if (component === 'connector') {
     Object.assign(extra, connectorFacts(text, file));
     return null;
@@ -872,13 +1019,7 @@ function populateDataEntryFacts(extra, text, file, component, name, size, textLi
     if (facts.invalid) extra.diagnostics = [facts.invalid];
   }
   if (component !== 'connectionreference') return null;
-  const connectorId = fields.connectorid ?? null;
-  Object.assign(extra, {
-    id: fields.connectionreferenceid,
-    displayName: fields.connectionreferencedisplayname,
-    connectorId,
-    dependencies: connectorId ? [{ component: 'connector', name: connectorName(connectorId) }] : [],
-  });
+  Object.assign(extra, connectionReferenceFields(fields));
   return [inventoryRecord({ component, name: fields.connectionreferencelogicalname ?? name, ...extra })];
 }
 
@@ -904,8 +1045,8 @@ export function inventoryEntry(
 export const connectionReferenceFacts = (records) =>
   records
     .filter((record) => record.component === 'connectionreference' && record.name)
-    .map((record) =>
-      Object.fromEntries(
+    .map((record) => ({
+      ...Object.fromEntries(
         Object.entries({
           logicalName: record.name,
           displayName: record.displayName,
@@ -913,7 +1054,8 @@ export const connectionReferenceFacts = (records) =>
           id: record.id,
         }).filter(([, entry]) => entry != null),
       ),
-    );
+      ...(record.description === undefined ? {} : { description: record.description }),
+    }));
 
 /**
  * One record per component and name in a layer: later facts fill fields earlier ones left empty, dependencies are
@@ -998,25 +1140,99 @@ function upgradeConnectorRecords(merged) {
   for (const record of merged.values()) upgradeConnectorRecord(record);
 }
 
+// A link without its rule, or a rule without its expression, hides the column. A link that names no column masks nothing.
+function reportMaskingRecords(merged) {
+  for (const record of merged) {
+    if (record.component === 'maskingrule' && !record.regularExpression)
+      Object.assign(record, { level: 'inventory', reason: 'MASKING_RULE_NOT_IMPORTED' });
+    if (record.component !== 'attributemaskingrule' || (record.rule && isLinkOfColumn(record))) continue;
+    Object.assign(record, { level: 'inventory', reason: 'MASKING_RULE_NOT_IMPORTED' });
+    record.diagnostics = [
+      isLinkOfColumn(record)
+        ? {
+            code: 'SOLUTION_MASKING_RULE_FOLDER',
+            severity: 'warning',
+            message: `The masking rule link ${record.name} lies outside the folder of its rule, and its file does not name the rule. Move its folder to maskingrules/<name of the rule>/attributemaskingrules/${record.name}/. Until then ${record.entity}.${record.attribute} reads null.`,
+          }
+        : {
+            code: 'SOLUTION_MASKING_RULE_UNREADABLE',
+            severity: 'error',
+            message: `The masking rule link ${record.name} names no table and column, so no column is masked by it. Export the Solution again.`,
+          },
+    ];
+  }
+}
+
 function upgradeMergedInventory(merged) {
+  reportMaskingRecords(merged);
   upgradeModernFlowRecords(merged);
   upgradeConnectorRecords(merged);
 }
 
+// Kinds whose record name is the schema name, which is unique in an organization. Solutions of two development environments
+// may give one component two ids. The other kinds are named by a title, which several components may share.
+const NAMED_UNIQUELY = new Set([
+  'canvasapp',
+  'connector',
+  'connectionreference',
+  'environmentvariable',
+  'customcontrol',
+  'webresource',
+]);
+// Where each component stands in a list. Two records are one component when their ids are equal, or their names when the name
+// is unique or one of them has no id: two charts of one title are two components.
+function componentPlaces() {
+  const ids = new Map(),
+    names = new Map();
+  const keyOf = (record, key) => `${record.component}:${key}`;
+  const nameOf = (record) => keyOf(record, record.name.toLowerCase());
+  return {
+    find(record) {
+      const place = record.id ? ids.get(keyOf(record, record.id)) : undefined;
+      if (place !== undefined) return place;
+      const named = names.get(nameOf(record));
+      return record.id && named?.id && !NAMED_UNIQUELY.has(record.component) ? undefined : named?.place;
+    },
+    note(record, place) {
+      if (record.id) ids.set(keyOf(record, record.id), place);
+      const named = names.get(nameOf(record));
+      names.set(nameOf(record), { place, id: record.id ?? (named?.place === place ? named.id : null) });
+    },
+  };
+}
+
 export function mergeInventory(records) {
-  const merged = new Map();
+  const merged = [],
+    places = componentPlaces();
   for (const record of records) {
-    const key = `${record.component}:${record.name.toLowerCase()}`;
-    const current = merged.get(key);
-    if (!current) {
-      merged.set(key, { ...record, dependencies: [...record.dependencies] });
-      continue;
-    }
-    mergeInventoryRecord(current, record);
+    let place = places.find(record);
+    if (place === undefined) place = merged.push({ ...record, dependencies: [...record.dependencies] }) - 1;
+    else mergeInventoryRecord(merged[place], record);
+    places.note(record, place);
   }
   upgradeMergedInventory(merged);
-  return [...merged.values()];
+  return merged;
 }
+
+/**
+ * The components in effect among the inventory records of ordered layers, each with the number of its contributions: one
+ * record per component, of the later layer. A layer that only lists a component, without its source, replaces no source.
+ */
+export function inventoryVariants(records) {
+  const current = [],
+    places = componentPlaces();
+  for (const record of records) {
+    let place = places.find(record);
+    if (place === undefined) place = current.push({ record, variants: 0 }) - 1;
+    const entry = current[place];
+    if (!record.sourceMissing || entry.record.sourceMissing) entry.record = record;
+    entry.variants += record.variants ?? 1;
+    places.note(record, place);
+  }
+  return current;
+}
+/** The records of inventoryVariants alone. */
+export const currentInventory = (records) => inventoryVariants(records).map((entry) => entry.record);
 
 /** Canvas payloads and metadata may be supplied by separate selected layers. */
 export function mergeCanvasLayers(records) {
@@ -1059,6 +1275,11 @@ export function mergeCanvasLayers(records) {
 
 /** Diagnostic code of an inventory-level component kind (once per kind per layer). */
 export const inventoryCode = (component) => BY_COMPONENT.get(component)?.code ?? 'SOLUTION_COMPONENT_INVENTORY';
+/** What the missing import of a component kind changes for the reader of its diagnostic, or an empty text. */
+export const inventoryNote = (component) => {
+  const note = BY_COMPONENT.get(component)?.note;
+  return note ? ` ${note}.` : '';
+};
 
 /**
  * The canvas record of an `.msapp` payload: canvas-source.mjs parses its Src/*.pa.yaml (screens, components, data

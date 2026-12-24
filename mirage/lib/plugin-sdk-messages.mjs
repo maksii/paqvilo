@@ -14,13 +14,13 @@ import { systemIds } from './runtime-clock.mjs';
 
 // The organization modules load after this one: a static import would close a module cycle through plugin-clr.mjs
 // (exported-plugins.mjs and the settings registry load it while they initialize). SDK calls run long after startup.
-let dataverseError, metadataRequests, notifyServiceEndpoint;
+let dataverseError, missingRowDetails, metadataRequests, notifyServiceEndpoint;
 void Promise.all([
   import('./dataverse-odata.mjs'),
   import('./dataverse-soap-metadata.mjs'),
   import('./dataverse-webhooks.mjs'),
 ]).then(([odata, metadata, webhooks]) => /* NOSONAR: module-level promise chain must not block evaluation */ {
-  ({ dataverseError } = odata);
+  ({ dataverseError, missingRowDetails } = odata);
   ({ metadataRequests } = metadata);
   ({ notifyServiceEndpoint } = webhooks);
 });
@@ -51,8 +51,9 @@ export const organizationApiOf = (store) => store.recordPipeline?.organizationAp
  * The OrganizationServiceFault a plug-in's FaultException<OrganizationServiceFault> carries for an organization failure:
  * the Dataverse error code the Web API answers for the same failure (its innerCode, else the code its status maps to).
  * null for a local adapter gap (501) or an error that is not a DataError: those stay NotSupportedException in the host.
+ * `retrieve` ({ depth, requestId }) is given for a Retrieve: the fault of a missing row then has the platform's details.
  */
-export function sdkFault(cause) {
+export function sdkFault(cause, retrieve = null) {
   if (!(cause instanceof DataError) || cause.status === 501) return null;
   const inner = cause.details?.innerCode ?? (cause.code === 'NotFound' ? '0x80040217' : null);
   const hex = /^0x[a-f\d]{1,8}$/i.test(inner ?? '') ? inner : dataverseError(cause).body?.error?.code;
@@ -62,7 +63,11 @@ export function sdkFault(cause) {
     errorCode: Number.parseInt(hex, 16) | 0, // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
     message: cause.message,
     timestamp: new Date().toISOString(),
-    errorDetails: cause.details?.sourceException?.exceptionDetails ?? {},
+    errorDetails: {
+      ...(retrieve && hex === '0x80040217' ? missingRowDetails({ ...retrieve, message: cause.message }) : {}),
+      ...cause.details?.sourceException?.exceptionDetails,
+      ...cause.details?.errorDetails,
+    },
     ...(Number.isInteger(cause.faultedRequestIndex) ? { faultedRequestIndex: cause.faultedRequestIndex } : {}),
     provenance: 'Local modeled SDK fault; native timestamp/correlation/stack are not available',
   };

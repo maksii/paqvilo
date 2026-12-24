@@ -1,9 +1,12 @@
+import { untracked, untrackedMember } from './state-tracking.mjs';
+import { identityOf } from './object-identity.mjs';
 import { createHash } from 'node:crypto';
 import { editedChoices, withEditedOptions } from './column-options.mjs';
+import { isProjectedColumn } from './model-driven-storage.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifySolutionPath, parseSchemaDocument, buildSolutionSchema, tableFields } from './solution-schema.mjs';
-import { parseSolutionXml, descendants, pickLabel } from './solution-xml.mjs';
+import { parseSolutionXml, descendants, pickLabel, translatedLabel } from './solution-xml.mjs';
 
 const id = (value) =>
   String(value ?? '')
@@ -60,6 +63,8 @@ const rowMatches = (row, stamp) => {
     if (keys[field] !== stamp.keys[field]) return false;
     const value = row[keys[field]];
     if (typeof value !== stamp.types[field] || !Object.is(stampedValue(value), stamp.values[field])) return false;
+    // A cloned row holds equal but distinct strings; keep the current one, so the next comparison is by identity.
+    if (typeof value === 'string') stamp.values[field] = value;
   }
   return true;
 };
@@ -96,22 +101,31 @@ const mappingFieldCount = (mapping, stamp) => {
     }
   return fields;
 };
-const mappingsMatch = (mappings, stamps) => {
-  if (!stamps) return false;
-  let count = 0;
-  for (const name of Object.keys(mappings ?? {})) {
-    const mapping = mappings[name],
-      stamp = stamps.get(name),
-      fields = mappingFieldCount(mapping, stamp);
-    if (fields < 0) return false;
-    if (mapping.dataverseMetadata || fields) {
-      if (stamp?.fields.size !== fields || !Object.is(stampedValue(mapping.dataverseMetadata), stamp.metadata))
-        return false;
-      count++;
-    }
-  }
-  return count === stamps.size;
+const mappingMatches = (mapping, stamp) => {
+  const fields = mapping ? mappingFieldCount(mapping, stamp) : 0;
+  if (fields < 0) return false;
+  if (!mapping?.dataverseMetadata && !fields) return !stamp;
+  return stamp?.fields.size === fields && Object.is(stampedValue(mapping.dataverseMetadata), stamp.metadata);
 };
+// `reached`: the only mappings that can differ from the stamps (reachedSince); null compares every one.
+const mappingsMatch = (mappings, stamps, reached) => {
+  if (!stamps) return false;
+  if (reached) return [...reached].every((name) => mappingMatches(untrackedMember(mappings, name), stamps.get(name)));
+  const plain = untracked(mappings),
+    names = Object.keys(plain ?? {});
+  return (
+    names.every((name) => mappingMatches(plain[name], stamps.get(name))) &&
+    [...stamps.keys()].every((name) => Object.hasOwn(plain, name))
+  );
+};
+/**
+ * What a memo compares inside a write transaction: a function that answers the names of the members of `tables` or
+ * `mappings` that can differ since the memo's own full comparison under the same tracking (`tracked`), or null when
+ * everything has to be compared. `tracker` is the store's StateTracker of the running transaction.
+ */
+const reachedSince = (tracker, tracked, state) =>
+  tracker && tracker.id === tracked && tracker.covers(state) ? (key) => tracker.reached(key) : () => null;
+const NO_LAYERS = Object.freeze([]);
 const layerFields = ['id', 'ownerSolutionId', 'uniqueName', 'solutionVersion', 'managed'];
 const layerStamp = (layer) => ({
   values: layerFields.map((key) => layer[key]),
@@ -124,11 +138,13 @@ const layerMatches = (layer, stamp) =>
     rowsMatch(layer.entries ?? [], stamp.entries),
   );
 // The column facts a mapping field supplies: its columnMetadata, or for a field the mapping declares only by type the
-// minimal facts of that type. A column the solution already declares keeps the solution's definition.
+// minimal facts of that type. A column the solution already declares keeps the solution's definition. The
+// portal projection (model-driven-storage.mjs) can store a copy of an earlier one, so its columns count by their type only.
 const mappingFacts = (field, solutionField) => {
-  if (field?.columnMetadata) return field.columnMetadata;
+  const projected = isProjectedColumn(field);
+  if (field?.columnMetadata && !projected) return field.columnMetadata;
   if (solutionField || !field?.dataverseType) return null;
-  return { type: String(field.dataverseType).toLowerCase() };
+  return { type: String(field.dataverseType).toLowerCase(), ...(projected ? { projected } : {}) };
 };
 const mappingFieldFacts = (base, name, mapping) =>
   Object.entries(mapping?.fields ?? {}).some(([attribute, field]) =>
@@ -168,11 +184,6 @@ function withMappedTables(metadata, mappings) {
   );
   return { ...metadata, entities: { ...metadata.entities, ...entities } };
 }
-// The same keys, each bound to a value that `same` accepts for the pair of the old and the new value.
-const sameEntries = (previous, current, same = Object.is) => {
-  const names = Object.keys(current ?? {});
-  return names.length === Object.keys(previous).length && names.every((name) => same(previous[name], current[name]));
-};
 // A mapping field's snapshot: the field object, then each own key and its value in order, because mappedFields spreads
 // the whole field. A writer that replaces the field or changes any of its keys in place makes the snapshot differ.
 const fieldSnapshot = (field) =>
@@ -193,20 +204,37 @@ const fieldReadsAs = (snapshot, field) => {
       return false;
   return true;
 };
-// Whether every table only a mapping declares still reads as the recorded field reads (mappedTableReads).
-const mappedTablesReadAs = (reads, metadata, mappings) => {
-  let tables = 0;
-  for (const name of Object.keys(mappings ?? {})) {
-    if (metadata.entities?.[name]) continue;
-    const previous = reads[name];
-    if (!previous) return false;
-    tables++;
-    const fields = mappings[name]?.fields ?? {};
-    const attributes = Object.keys(fields);
-    if (attributes.length !== Object.keys(previous).length) return false;
-    for (const attribute of attributes) if (!fieldReadsAs(previous[attribute], fields[attribute])) return false;
+// Whether one mapping still has the recorded field reads (fieldReads).
+const mappingReadsAs = (previous, mapping) => {
+  if (!previous) return false;
+  const fields = mapping?.fields ?? {},
+    attributes = Object.keys(fields);
+  return (
+    attributes.length === Object.keys(previous).length &&
+    attributes.every((attribute) => fieldReadsAs(previous[attribute], fields[attribute]))
+  );
+};
+// Whether the memo's value still holds for one mapping. A transaction with a private working copy (a changeset) replaces a
+// mapping it takes by an equal copy: the memo then goes on with the copy instead of building every table again.
+const mappingUnchanged = (last, metadata, name, mapping) => {
+  const previous = last.mappings[name];
+  if (!mapping || !previous) return mapping === previous;
+  const declared = Boolean(metadata.entities?.[name]);
+  if (!declared && !mappingReadsAs(last.tables[name], previous)) return false;
+  if (previous === mapping) return true;
+  if (!declared) {
+    if (!isDeepStrictEqual(previous.fields, mapping.fields)) return false;
+    last.tables[name] = fieldReads(mapping);
   }
-  return tables === Object.keys(reads).length;
+  last.mappings[name] = mapping;
+  return true;
+};
+const mappingsUnchanged = (last, metadata, mappings) => {
+  const names = Object.keys(mappings ?? {});
+  return (
+    names.length === Object.keys(last.mappings).length &&
+    names.every((name) => mappingUnchanged(last, metadata, name, mappings[name]))
+  );
 };
 // The field reads of each table only a mapping declares, keyed by table name.
 const mappedTableReads = (metadata, mappings) =>
@@ -218,51 +246,94 @@ const mappedTableReads = (metadata, mappings) =>
 /**
  * One memo of withMappedTables. While the revision function returns a value that is unchanged, and the metadata and the
  * state are the objects of the previous call, the previous value is returned without reading any mapping. Otherwise the
- * memo compares the mapping objects, the fields the mapped tables read and the metadata log, and rebuilds only when one
+ * memo compares the mappings, the fields the mapped tables read and the metadata log, and rebuilds only when one
  * differs. A null revision means the store cannot vouch for its content, so every call takes the comparison, except
  * inside one read epoch of the overlay (readEpoch, the overlay's readEpochToken): the overlay retains its first
  * projection for the whole epoch, and so does this memo, so a bulk reader inside a transaction (an extension install
  * that reads the columns of every table) compares the mappings once, not once per table. The metadata is the overlay's
- * result, which keeps its identity across ordinary record writes.
+ * result, which keeps its identity across ordinary record writes. `tracker` answers the store's StateTracker: under one
+ * tracking only the mappings the transaction reached are compared again.
  */
-export function createMappedTables({ revision, readEpoch } = {}) {
+export function createMappedTables({ revision, readEpoch, tracker } = {}) {
   let last = null;
   return (metadata, state) => {
-    const current = revision?.() ?? null;
-    if (current !== null && last?.metadata === metadata && last.state === state && last.revision === current)
+    const current = revision?.() ?? null,
+      stateId = identityOf(state);
+    if (current !== null && last?.metadata === metadata && last.state === stateId && last.revision === current)
       return last.value;
     const epoch = readEpoch?.() ?? null;
-    if (epoch !== null && last?.epoch === epoch && last.metadata === metadata && last.state === state)
+    if (epoch !== null && last?.epoch === epoch && last.metadata === metadata && last.state === stateId)
       return last.value;
-    const seq = state.dataverse?.metadataLog?.at(-1)?.seq ?? 0;
-    if (
-      last?.metadata !== metadata ||
-      last.seq !== seq ||
-      !sameEntries(last.mappings, state.mappings) ||
-      !mappedTablesReadAs(last.tables, metadata, state.mappings)
-    )
+    const seq = state.dataverse?.metadataLog?.at(-1)?.seq ?? 0,
+      tracking = tracker?.() ?? null;
+    const unchanged = () => {
+      if (last?.metadata !== metadata || last.seq !== seq) return false;
+      const reached = reachedSince(tracking, last.tracked, state)('mappings');
+      if (!reached) return mappingsUnchanged(last, metadata, untracked(state.mappings));
+      return [...reached].every((name) =>
+        mappingUnchanged(last, metadata, name, untrackedMember(state.mappings, name)),
+      );
+    };
+    if (!unchanged()) {
+      const mappings = untracked(state.mappings); // read only: no mapping counts as taken by the transaction
       last = {
         metadata,
         seq,
-        mappings: { ...state.mappings },
-        tables: mappedTableReads(metadata, state.mappings),
-        value: withMappedTables(metadata, state.mappings),
+        mappings: { ...mappings },
+        tables: mappedTableReads(metadata, mappings),
+        value: withMappedTables(metadata, mappings),
       };
-    last.state = state;
+    }
+    last.tracked = tracking?.covers(state) ? tracking.id : null;
+    last.state = stateId;
     last.revision = current;
     last.epoch = epoch;
     return last.value;
   };
 }
 
+/**
+ * The effective metadata for work between requests (a reload of portal content). `read()` compares every form, view and
+ * Solution component of the state with its last result, so its cost grows with the Solutions; `current(base)` keeps the
+ * value while nothing was committed. Work that commits only tables `read` does not use carries the value over its own
+ * commit: `const carry = carrier()` before it, `carry()` after it.
+ */
+export function createCommittedMetadata({ store, read }) {
+  let last = null;
+  // `store.revision` counts commits. `dataRevision` also follows the site tables, which `read` does not use and which
+  // differ for every candidate of a reload.
+  const valid = (base) =>
+    last !== null && last.base === base && last.state === identityOf(store.state) && last.revision === store.revision;
+  return {
+    current(base) {
+      // The state of an open transaction has no revision yet.
+      if (store.inTransaction()) return read();
+      if (!valid(base)) last = { base, state: identityOf(store.state), revision: store.revision, value: read() };
+      return last.value;
+    },
+    carrier() {
+      const kept = valid(last?.base) ? last : null;
+      return () => {
+        if (kept && kept === last) last = { ...kept, revision: store.revision };
+      };
+    },
+  };
+}
+
 /** Build one host-local overlay, never write exported files or run imported code.
  * Parsed documents are cached by immutable asset digest. Normal business-record
  * writes do not decode or parse ZIP payloads again. appsOf is the model-driven
- * catalogue's source parser, supplied by the host to keep this adapter acyclic. */
-export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument = parseSchemaDocument } = {}) {
+ * catalogue's source parser, supplied by the host to keep this adapter acyclic.
+ * tracker answers the store's StateTracker: inside a write transaction only the forms, views, apps and mappings it
+ * reached are compared again with the last result, not the whole catalogue at every metadata read. */
+export function createSolutionMetadataOverlay({
+  appsOf = () => [],
+  parseDocument = parseSchemaDocument,
+  tracker = () => null,
+} = {}) {
   const parsed = new Map();
   const readEpoch = new AsyncLocalStorage();
-  let previousBase, previousKey, previousRows, previousInputs, previous, mappingProbe;
+  let previousBase, previousKey, previousRows, previousInputs, previous, previousTracked, previousSources, mappingProbe;
   // Whether a base entity's mapping carries Dataverse metadata, rescanned only when the base,
   // the mapping set or its size, or the metadata log changes. Metadata writers log every
   // column/table change; a solution import adds a layer, which takes the full path below.
@@ -276,7 +347,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       mappingProbe.size !== size ||
       mappingProbe.seq !== seq
     )
-      mappingProbe = { base, mappings, size, seq, value: hasBaseMappingMetadata(base, mappings) };
+      mappingProbe = { base, mappings, size, seq, value: hasBaseMappingMetadata(base, untracked(mappings)) };
     return mappingProbe.value;
   };
   /* NOSONAR */ const resolve = (base = {}, state = {}) => {
@@ -288,21 +359,34 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       if (epoch.lastRevision !== revision) epoch.resolved = false;
       epoch.lastRevision = revision;
     }
-    if (reusable && epoch.resolved && epoch.base === base && epoch.state === state) return epoch.value;
+    if (reusable && epoch.resolved && epoch.base === base && epoch.state === identityOf(state)) return epoch.value;
     const finish = (value) => {
       if (reusable) {
         epoch.resolved = true;
         epoch.base = base;
-        epoch.state = state;
+        epoch.state = identityOf(state);
         epoch.value = value;
         epoch.token = {};
       }
       return value;
     };
-    const layers = state.dataverse?.solutionAssets?.layers ?? [];
+    const layers = state.dataverse?.solutionAssets?.layers ?? NO_LAYERS;
     const baseline = state.dataverse?.sourceSolutionComponents?.baseline;
     const payloads = state.dataverse?.solutionPayloads;
+    const tracking = tracker() ?? null;
+    const reached = reachedSince(tracking, previousTracked, state);
+    const reachedTables = reached('tables');
+    // Under one tracking the imported layers, the source baseline and the payloads are the compared ones while they are the
+    // same objects: their writers replace them (dataverse-solution-assets, -source-components, -solution-components).
+    const sameSources = Boolean(
+      reachedTables &&
+      previousBase === base &&
+      previousSources?.layers === layers &&
+      previousSources.baseline === baseline &&
+      previousSources.payloads === payloads,
+    );
     if (
+      !(sameSources && previousSources.present) &&
       !layers.length &&
       !Object.keys(baseline ?? {}).length &&
       !Object.keys(state.dataverse?.editedOptions ?? {}).length &&
@@ -310,8 +394,25 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       !baseMappingMetadata(base, state)
     )
       return finish(base);
+    // Reading the forms, views and mappings hands none out (state-tracking.mjs): the transaction does not take them.
+    const compared = () => {
+      if (sameSources) return;
+      previousTracked = tracking?.covers(state) ? tracking.id : null;
+      previousSources =
+        previousTracked === null
+          ? null
+          : {
+              layers,
+              baseline,
+              payloads,
+              present: layers.length > 0 || Object.keys(baseline ?? {}).length > 0,
+            };
+    };
     const rows = Object.fromEntries(
-      ['systemform', 'savedquery', 'appmodule', 'sitemap'].map((table) => [table, state.tables?.[table] ?? []]),
+      ['systemform', 'savedquery', 'appmodule', 'sitemap'].map((table) => [
+        table,
+        untrackedMember(state.tables, table) ?? [],
+      ]),
     );
     const key = [
       layers.map((layer) => [layer.id, layer.ownerSolutionId]),
@@ -323,17 +424,23 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
     if (
       previousBase === base &&
       isDeepStrictEqual(previousKey, key) &&
-      Object.entries(rows).every(([table, values]) => rowsMatch(values, previousRows?.[table])) &&
-      mappingsMatch(state.mappings, previousInputs?.mappings) &&
-      presenceMatches(baseline, previousInputs?.baseline) &&
-      presenceMatches(payloads, previousInputs?.payloads) &&
-      layers.length === previousInputs?.layers.length &&
-      layers.every((layer, index) => layerMatches(layer, previousInputs.layers[index]))
-    )
+      Object.entries(rows).every(
+        ([table, values]) => reachedTables?.has(table) === false || rowsMatch(values, previousRows?.[table]),
+      ) &&
+      mappingsMatch(state.mappings, previousInputs?.mappings, reached('mappings')) &&
+      (sameSources ||
+        (presenceMatches(baseline, previousInputs?.baseline) &&
+          presenceMatches(payloads, previousInputs?.payloads) &&
+          layers.length === previousInputs?.layers.length &&
+          layers.every((layer, index) => layerMatches(layer, previousInputs.layers[index]))))
+    ) {
+      compared();
       return finish(previous);
+    }
+    const mappings = untracked(state.mappings);
     const rowStamps = Object.fromEntries(Object.entries(rows).map(([table, values]) => [table, values.map(rowStamp)]));
     const inputs = {
-      mappings: mappingStamps(state.mappings),
+      mappings: mappingStamps(mappings),
       baseline: presenceStamp(baseline),
       payloads: presenceStamp(payloads),
       layers: layers.map(layerStamp),
@@ -402,7 +509,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
         schemaComplete: table.schemaComplete,
         completeness: table.completeness,
       };
-      const mapping = state.mappings?.[name];
+      const mapping = mappings?.[name];
       for (const [attribute, field] of Object.entries(mapping?.fields ?? {})) {
         const facts = mappingFacts(field, entities[name].fields[attribute]);
         if (!facts) continue;
@@ -412,19 +519,20 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
           ...field,
           ...properties,
           name: attribute,
-          label: pickLabel(facts.labels, base.lcid) ?? entities[name].fields[attribute]?.label ?? attribute,
+          label:
+            pickLabel(facts.labels, base.lcid) ?? entities[name].fields[attribute]?.label ?? field.label ?? attribute,
         };
       }
       const dm = mapping?.dataverseMetadata;
       if (dm)
         Object.assign(entities[name], {
-          label: pickLabel(dm.labels?.DisplayName, base.lcid) ?? entities[name].label,
-          collectionLabel: pickLabel(dm.labels?.DisplayCollectionName, base.lcid) ?? entities[name].collectionLabel,
+          label: translatedLabel(entities[name].label, dm.labels?.DisplayName, base.lcid),
+          collectionLabel: translatedLabel(entities[name].collectionLabel, dm.labels?.DisplayCollectionName, base.lcid),
         });
     }
     const choices = editedChoices(state);
     for (const [name, entity] of Object.entries(entities)) {
-      const mapping = state.mappings?.[name];
+      const mapping = mappings?.[name];
       if (!mapping) continue;
       const next = (entities[name] = { ...entity, fields: { ...entity.fields } });
       for (const [attribute, field] of Object.entries(mapping.fields ?? {})) {
@@ -436,7 +544,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
           ...field,
           ...properties,
           name: attribute,
-          label: pickLabel(properties.labels, base.lcid) ?? next.fields[attribute]?.label ?? attribute,
+          label: pickLabel(properties.labels, base.lcid) ?? next.fields[attribute]?.label ?? field.label ?? attribute,
           ...(!isDeepStrictEqual(facts, base.entities?.[name]?.fields?.[attribute]?.columnMetadata)
             ? { sourceOriginVerified: false }
             : {}),
@@ -446,9 +554,9 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
         const edited = withEditedOptions(mapping, attribute, field, choices);
         if (edited !== field) next.fields[attribute] = { ...edited, sourceOriginVerified: false };
       }
-      next.label = pickLabel(mapping.dataverseMetadata?.labels?.DisplayName, base.lcid) ?? next.label;
-      next.collectionLabel =
-        pickLabel(mapping.dataverseMetadata?.labels?.DisplayCollectionName, base.lcid) ?? next.collectionLabel;
+      const translations = mapping.dataverseMetadata?.labels;
+      next.label = translatedLabel(next.label, translations?.DisplayName, base.lcid);
+      next.collectionLabel = translatedLabel(next.collectionLabel, translations?.DisplayCollectionName, base.lcid);
       const original = base.entities?.[name];
       if (
         original &&
@@ -601,6 +709,7 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       const row = rows.appmodule.find((row) => id(row.appmoduleid) === app.id || row.uniquename === app.uniqueName);
       if (row) Object.assign(app, { name: row.name ?? app.name, uniqueName: row.uniquename ?? app.uniqueName });
     }
+    compared();
     previousBase = base;
     previousKey = key;
     previousRows = rowStamps;
@@ -628,22 +737,27 @@ export function createSolutionMetadataOverlay({ appsOf = () => [], parseDocument
       return epoch && !epoch.closed && epoch.resolved ? epoch.token : null;
     },
     withReadEpoch: (fn, options = {}) => {
-      const { valid = () => true, revision } = options;
+      const { valid = () => true, revision, unchanged = false } = options;
       const inherited = readEpoch.getStore();
-      if (inherited && !inherited.closed && !Object.keys(options).length) return fn();
+      if (inherited && !inherited.closed && (inherited.unchanged || !Object.keys(options).length)) return fn();
       const parent = inherited && !inherited.closed ? inherited : null;
       // Explicit nested boundaries may narrow validity or change the revision
       // source. Never let an outer snapshot bypass either restriction, or reuse
       // its pre-boundary projection after an inner write.
       if (parent) parent.resolved = false;
-      const epoch = {
-        resolved: false,
-        valid: () => (!parent || parent.valid()) && valid(),
-        revision: parent?.revision || revision ? () => JSON.stringify([parent?.revision?.(), revision?.()]) : undefined,
-      };
+      // `unchanged`: fn may write rows, and writes no form, view, mapping or solution component. Its one projection then
+      // serves every row, also inside the epoch of a request, which ends with the first write of a transaction.
+      const epoch = unchanged
+        ? { resolved: false, unchanged, valid: () => true }
+        : {
+            resolved: false,
+            valid: () => (!parent || parent.valid()) && valid(),
+            revision:
+              parent?.revision || revision ? () => JSON.stringify([parent?.revision?.(), revision?.()]) : undefined,
+          };
       const close = () => {
         epoch.closed = true;
-        epoch.value = undefined;
+        epoch.base = epoch.value = undefined;
         if (parent) parent.resolved = false;
       };
       return readEpoch.run(epoch, () => {

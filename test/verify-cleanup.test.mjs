@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import chokidar from 'chokidar';
 import { chromium } from 'playwright-core';
 import verify, { abortOnInterrupt } from '../lense/commands/verify.mjs';
 import { createFixture, SITE } from './fixture.mjs';
 
-const SIGNALS = ['SIGINT', 'SIGTERM'];
+// Windows has no signal for a closed terminal.
+const POSIX = process.platform !== 'win32';
+const SIGNALS = ['SIGINT', 'SIGTERM', ...(POSIX ? ['SIGHUP'] : [])];
 const LOGIN_URL = 'http://127.0.0.1:1/sign-in';
 const TARGET_URL = 'http://127.0.0.1:1/';
 const SNIPPET_LINE = '<p>All rights reserved by the agency.</p>';
@@ -218,25 +219,22 @@ function startVerify(t, { at, signal = 'SIGINT', idle = Promise.resolve() }) {
   const listenersBefore = SIGNALS.map((name) => source.listenerCount(name));
   process.on('unhandledRejection', recordRejection);
   t.after(() => process.off('unhandledRejection', recordRejection));
-  // watchSources assigns its own whenIdle to the watcher it creates; the run waits on the gated one instead
-  const watch = chokidar.watch;
-  t.mock.method(chokidar, 'watch', (...args) => {
-    const instance = watch.apply(chokidar, args);
-    Object.defineProperty(instance, 'whenIdle', {
-      configurable: true,
-      get: () => () => {
-        marks.push('watcher idle wait');
-        // The run waits twice: before it asks whether the page is still online, then before the diagnostics. Only
-        // the second wait is the held one.
-        if (at === 'idle' && marks.length === 1) return Promise.resolve();
-        if (at === 'idle') t.mock.timers.enable({ apis: ['setTimeout'] });
-        idleRequested.resolve();
-        return idle;
-      },
-      set: () => {},
-    });
-    return instance;
+  // watchSources assigns its own whenIdle to the watcher it creates; the run waits on the gated one instead. The
+  // watcher is an EventEmitter the test cannot reach, so the gate sits on what it inherits.
+  Object.defineProperty(EventEmitter.prototype, 'whenIdle', {
+    configurable: true,
+    get: () => () => {
+      marks.push('watcher idle wait');
+      // The run waits twice: before it asks whether the page is still online, then before the diagnostics. Only
+      // the second wait is the held one.
+      if (at === 'idle' && marks.length === 1) return Promise.resolve();
+      if (at === 'idle') t.mock.timers.enable({ apis: ['setTimeout'] });
+      idleRequested.resolve();
+      return idle;
+    },
+    set: () => {},
   });
+  t.after(() => delete EventEmitter.prototype.whenIdle);
   // The copy is where the run writes its edits, so the first write into it is the first edit of the run.
   let copyRoot = null;
   const copy = fs.cpSync;
@@ -355,6 +353,7 @@ test('an interrupted sign-in wait removes the temporary sources and reports the 
   const tempSource = /^copying sources to (.+) \.\.\.$/.exec(copied)[1];
   assert.equal(launchOptions.handleSIGINT, false);
   assert.equal(launchOptions.handleSIGTERM, false);
+  assert.equal(launchOptions.handleSIGHUP, false);
   const report = JSON.parse(output[0]);
   assert.equal(report.passed, false);
   assert.equal(report.errorCode, 'VERIFY_INTERRUPTED');
@@ -385,6 +384,28 @@ test('an interrupt during an ordinary wait stops the run instead of polling to i
 
 test('a SIGTERM during an ordinary wait stops the run the same way', async (t) => {
   assertInterrupted(await interruptedRun(t, { at: 'until', signal: 'SIGTERM' }), { launched: true });
+});
+
+test('a closed terminal stops the run, closes the browser and removes the copies', { skip: !POSIX }, async (t) => {
+  for (const at of ['copy', 'launch', 'goto', 'until'])
+    assertInterrupted(await interruptedRun(t, { at, signal: 'SIGHUP' }), { launched: at !== 'copy' });
+});
+
+test('several hang-ups of one closing terminal count as one interrupt', { skip: !POSIX }, () => {
+  const source = new EventEmitter();
+  source.stdout = new EventEmitter();
+  source.stderr = new EventEmitter();
+  const controller = new AbortController();
+  const exits = [];
+  const remove = abortOnInterrupt(controller, { source, write: () => {}, exit: (code) => exits.push(code) });
+  for (let count = 0; count < 4; count += 1) source.emit('SIGHUP');
+  assert.equal(controller.signal.reason.message, 'Verification was interrupted by SIGHUP');
+  assert.deepEqual(exits, []);
+  // The report still goes to a terminal that is gone.
+  for (const stream of [source.stdout, source.stderr])
+    assert.doesNotThrow(() => stream.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' })));
+  remove();
+  assert.equal(source.listenerCount('SIGHUP'), 0);
 });
 
 test('an interrupt while the page load is awaited stops the run before the document is used', async (t) => {

@@ -43,7 +43,7 @@ import {
   compileOperator,
 } from './dataverse-conditions.mjs';
 import { fiscalCalendar } from './fiscal-calendar.mjs';
-import { clusteredRows, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
+import { clusteredRows, emptyAggregate, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import { roundTripDouble } from './dataverse-json-reader.mjs';
 
 const FETCH_LIMITS = Object.freeze({
@@ -201,6 +201,18 @@ export const FETCH_UNSUPPORTED_ATTRIBUTES = Object.freeze({
 const fail = (message, status = 400, code = 'InvalidFetchXml', details) => {
   throw new DataError(message, status, code, details);
 };
+// The local bound on joined rows is no Dataverse limit: the text says so and names what passed it and how to raise it. An
+// alias comes from the query and reaches HTML in an inline Liquid error, so only a plain name is repeated.
+function joinLimitMessage({ link, table, joinRows, linkRows, limit }, { named = true, counted = true } = {}) {
+  const alias = /^[\w.-]{1,128}$/.test(link) ? `"${link}" ` : '';
+  const passed = named ? `the link ${alias}to ${table}` : 'a link named in the diagnostics';
+  const counts = counted ? ` with ${linkRows} of ${joinRows} joined rows` : '';
+  return (
+    `The FetchXML joins produce more than ${limit} intermediate rows. This is a local safety limit, not a Dataverse limit; ` +
+    `${passed} passed it${counts}. Narrow the query with conditions or fewer links, or raise the platform setting ` +
+    'FetchJoinRowLimit.'
+  );
+}
 const children = (node, name) => node.children.filter((child) => child.name === name);
 const bool = (value) => /^(?:true|1)$/i.test(String(value ?? '').trim());
 // Over the Web API a fetch aggregates only for the text true (live cov-fetchxml bool.aggregate-one, bool.aggregate-upper).
@@ -211,11 +223,6 @@ const unsignedInteger = (raw) => {
   const value = Number(text);
   return Number.isSafeInteger(value) ? value : null;
 };
-
-export function hasValidFetchTop(fetch) {
-  const value = unsignedInteger(fetch.attrs.top);
-  return value !== null && value >= 1 && value <= FETCH_LIMITS.top;
-}
 
 const integerAttribute = (fetch, name, { min = 1, max } = {}) => {
   const raw = fetch.attrs[name];
@@ -283,25 +290,81 @@ const entityReference = (entity) => {
   if (entity === '&') fail('Undefined XML entity reference', 400, 'InvalidRequest');
   return XML_ENTITIES[entity.toLowerCase()] ?? characterReference(entity);
 };
-export const xmlDecode = (value) =>
-  String(value).replace(/&(?:amp|lt|gt|quot|apos);|&#(?:x[\da-f]+|\d+);|&/gi, entityReference);
+const XML_REFERENCES = /&(?:amp|lt|gt|quot|apos);|&#(?:x[\da-f]+|\d+);|&/gi;
+export const xmlDecode = (value) => String(value).replace(XML_REFERENCES, entityReference);
+
+const XML_NAME = /[\p{L}_][\p{L}\p{N}\p{M}._-]*/uy;
+const xmlNameAt = (source, at) => {
+  XML_NAME.lastIndex = at;
+  return XML_NAME.exec(source)?.[0] ?? null;
+};
+
+/**
+ * Refuse a query that is not well-formed XML with the text of the platform's XmlReader, which ends in the line and the
+ * position of the character at `at`, both counted from 1. A Liquid page shows the text (live 2026-12-22: `<` in a value,
+ * a quote that ends a value early, `&` before a name without `;`); the Web APIs answer their own, which
+ * `details.malformedXml` selects. The remaining texts are those of the .NET XmlReader.
+ */
+function failMalformedXml(message, source, at) {
+  const lines = source.slice(0, at).split(/\r\n|\r|\n/);
+  fail(`${message} Line ${lines.length}, position ${lines.at(-1).length + 1}.`, 400, 'InvalidRequest', {
+    malformedXml: true,
+  });
+}
+const badNameStart = (source, at) => {
+  const code = source.codePointAt(at).toString(16).toUpperCase().padStart(2, '0');
+  failMalformedXml(`Name cannot begin with the '${source[at]}' character, hexadecimal value 0x${code}.`, source, at);
+};
+// The '&' at `at` starts none of the references XML defines.
+function failReference(source, at) {
+  if (source[at + 1] === '#') entityReference('&');
+  const name = xmlNameAt(source, at + 1);
+  if (!name) failMalformedXml('An error occurred while parsing EntityName.', source, at + 1);
+  const end = at + 1 + name.length;
+  if (source[end] === ';') failMalformedXml(`Reference to undeclared entity '${name}'.`, source, at + 1);
+  if (end >= source.length) entityReference('&');
+  failMalformedXml(`'${source[end]}' is an unexpected token. The expected token is ';'.`, source, end);
+}
+// xmlDecode of the part of a document that starts at `start`.
+const decodeAt = (text, source, start) =>
+  text.replace(XML_REFERENCES, (entity, index) =>
+    entity === '&' ? failReference(source, start + index) : entityReference(entity),
+  );
+function decodeAttributeValue(raw, source, start) {
+  const markup = raw.indexOf('<');
+  if (markup < 0) return decodeAt(raw, source, start);
+  // The reader stops at the first fault, which can be a reference before the '<'.
+  decodeAt(raw.slice(0, markup), source, start);
+  return failMalformedXml("'<', hexadecimal value 0x3C, is an invalid attribute character.", source, start + markup);
+}
 export const xmlEscapeAttribute = (value) =>
   String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-function parseXmlAttributes(attributeText, elementName) {
+// Only white space separates two attributes: a quote inside a value ends it, and what follows starts no attribute.
+function assertAttributeStart(source, at, separated) {
+  if (/[/>]/.test(source[at])) return;
+  const name = xmlNameAt(source, at);
+  if (name === null && source[at] !== ':') badNameStart(source, at);
+  if (!separated) failMalformedXml(`'${name ?? ':'}' is an unexpected token. Expecting white space.`, source, at);
+}
+// The attributes of an element, whose text starts at `start` of the document.
+function parseXmlAttributes(attributeText, elementName, source, start) {
   const attrs = Object.create(null);
   const attribute = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
   let at = 0;
   while (at < attributeText.length) {
+    const before = at;
     while (at < attributeText.length && /\s/.test(attributeText[at])) at++;
     if (at === attributeText.length) break;
+    assertAttributeStart(source, start + at, at > before);
     attribute.lastIndex = at;
     const parsed = attribute.exec(attributeText);
     if (!parsed) fail(`Malformed attributes on ${elementName}`, 400, 'InvalidRequest');
     // An attribute named twice is not well-formed XML.
     if (Object.hasOwn(attrs, parsed[1])) fail(`Duplicate attribute on ${elementName}`, 400, 'InvalidRequest');
-    attrs[parsed[1]] = xmlDecode(parsed[2] ?? parsed[3]);
     at = attribute.lastIndex;
+    const raw = parsed[2] ?? parsed[3];
+    attrs[parsed[1]] = decodeAttributeValue(raw, source, start + at - 1 - raw.length);
   }
   return attrs;
 }
@@ -325,7 +388,7 @@ function closeXmlElement(token, stack) {
   const closed = stack.pop();
   if (closed.children.length) spacingOf(closed).after = spacingOf(closed).pending;
 }
-function appendXmlToken(token, stack, maxDepth) {
+function appendXmlToken(token, stack, maxDepth, source, start) {
   if (token.startsWith('</')) {
     closeXmlElement(token, stack);
     return;
@@ -338,8 +401,9 @@ function appendXmlToken(token, stack, maxDepth) {
   }
   if (!token.startsWith('<')) {
     if (stack.length === 1 && token.trim()) fail('Unexpected text outside FetchXML', 400, 'InvalidRequest');
-    stack.at(-1).text = (stack.at(-1).text ?? '') + xmlDecode(token);
-    spacingOf(stack.at(-1)).pending += xmlDecode(token);
+    const text = decodeAt(token, source, start);
+    stack.at(-1).text = (stack.at(-1).text ?? '') + text;
+    spacingOf(stack.at(-1)).pending += text;
     return;
   }
   const match = /^<([\w:-]+)/.exec(token);
@@ -347,7 +411,8 @@ function appendXmlToken(token, stack, maxDepth) {
   const content = token.slice(match[0].length, -1).trimEnd();
   const selfClosing = content.endsWith('/');
   const attributeText = selfClosing ? content.slice(0, -1) : content;
-  const node = { name: match[1], attrs: parseXmlAttributes(attributeText, match[1]), children: [], text: '' };
+  const attrs = parseXmlAttributes(attributeText, match[1], source, start + match[0].length);
+  const node = { name: match[1], attrs, children: [], text: '' };
   const parent = spacingOf(stack.at(-1));
   spacingOf(node).before = parent.pending;
   parent.pending = '';
@@ -371,10 +436,12 @@ export function parseXmlDocument(source, { root, maxDepth = FETCH_LIMITS.xmlDept
   if (/<!DOCTYPE|<!ENTITY/i.test(source))
     fail('FetchXML declarations and external entities are not supported', 400, 'InvalidRequest');
   const document = { name: '#document', attrs: {}, children: [] };
-  const stack = [document];
-  for (const token of xmlTokens(String(source))) {
-    if (token.startsWith('<!--') || token.startsWith('<?')) continue;
-    appendXmlToken(token, stack, maxDepth);
+  const stack = [document],
+    text = String(source);
+  let start = 0;
+  for (const token of xmlTokens(text)) {
+    if (!token.startsWith('<!--') && !token.startsWith('<?')) appendXmlToken(token, stack, maxDepth, text, start);
+    start += token.length;
   }
   if (stack.length !== 1 || document.children.length !== 1 || (root && document.children[0].name !== root))
     fail(
@@ -389,8 +456,9 @@ export function parseXmlDocument(source, { root, maxDepth = FETCH_LIMITS.xmlDept
 
 // Never restart matching inside an unterminated tag/comment. Each input character
 // is scanned once, including quoted '>' values and malformed adversarial XML.
-function scanXmlTag(source, at) {
-  let quote = null;
+function scanXmlTag(source, start) {
+  let at = start,
+    quote = null;
   for (at++; at < source.length; at++) {
     const char = source[at];
     if (quote) {
@@ -399,10 +467,23 @@ function scanXmlTag(source, at) {
     else if (char === '>') {
       at++;
       break;
-    } else if (char === '<') fail('Malformed FetchXML element', 400, 'InvalidRequest');
+    } else if (char === '<') failXmlTag(source, start, 'Malformed FetchXML element', at);
   }
-  if (source[at - 1] !== '>' || quote) fail('Unterminated FetchXML element', 400, 'InvalidRequest');
+  if (source[at - 1] !== '>' || quote) failXmlTag(source, start, 'Unterminated FetchXML element');
   return at;
+}
+// A quote inside a value moves the end of the tag, so the fault of an attribute before `end` comes first when there is one.
+function failXmlTag(source, start, message, end = source.length) {
+  const name = /^<([\w:-]+)/.exec(source.slice(start, start + 256));
+  if (name) {
+    const attributes = start + name[0].length;
+    try {
+      parseXmlAttributes(source.slice(attributes, end), name[1], source, attributes);
+    } catch (error) {
+      if (error.details?.malformedXml) throw error;
+    }
+  }
+  fail(message, 400, 'InvalidRequest');
 }
 
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function* xmlTokens(source) {
@@ -452,6 +533,71 @@ function validateRestrictedLink(node, type, label) {
     });
 }
 
+/** The joins and the filter links of a whole query; a link inside a filter is a filter link, the links below it are joins. */
+function countLinks(node, counts) {
+  for (const child of node.children) {
+    if (!FETCH_SCHEMA[child.name]) continue;
+    if (child.name === 'link-entity') counts[node.name === 'filter' ? 'filterLinks' : 'ordinaryLinks']++;
+    countLinks(child, counts);
+  }
+  return counts;
+}
+
+/**
+ * The limit of links that Dataverse meets first, and the joins it has counted then: first the joins outside every filter,
+ * nested ones included, then the links in filters and the joins inside them in the order of the query (recorded
+ * 2026-12-23, two runs; joins inside a filter link measured twice in one session).
+ */
+function metLinkLimit(fetch, limits) {
+  const inFilters = [];
+  let joins = 0,
+    filterLinks = 0;
+  const visit = (node, filtered) => {
+    for (const child of node.children) {
+      if (!FETCH_SCHEMA[child.name]) continue;
+      const link = child.name === 'link-entity';
+      const inFilter = filtered || (link && node.name === 'filter');
+      if (link && inFilter) inFilters.push(node.name === 'filter');
+      else if (link) joins++;
+      visit(child, inFilter);
+    }
+  };
+  visit(fetch, false);
+  for (const isFilterLink of inFilters) {
+    if (joins > limits.links || joins + filterLinks > limits.linksAndFilters) break;
+    if (isFilterLink) filterLinks++;
+    else joins++;
+  }
+  return { passesJoins: joins > limits.links, countedJoins: joins };
+}
+
+/** Refuses a query over a limit of links. */
+function refuseLinkBudget({ fetch, limits, linkBudgetError }) {
+  const counts = countLinks(fetch, { ordinaryLinks: 0, filterLinks: 0 });
+  const { passesJoins: joins, countedJoins } = metLinkLimit(fetch, limits);
+  const details = {
+    innerCode: '0x8004430d',
+    ...counts,
+    countedJoins,
+    totalLinks: counts.ordinaryLinks + counts.filterLinks,
+    limit: joins ? limits.links : limits.linksAndFilters,
+    setting: joins ? 'QueryLinkEntityLimit' : 'FetchLinkAndFilterLimit',
+  };
+  const message =
+    linkBudgetError === 'reported-counts'
+      ? reportedLinkBudget(details)
+      : 'Number of link entities in query exceeded maximum limit.';
+  fail(message, 400, 'UnsupportedQuery', details);
+}
+
+/** Refuses a query of the portal whose joins and filter links are over a limit, whatever else the query holds. */
+export function assertLinkBudget(fetch, { limits: overrides = {}, linkBudgetError = 'documented' } = {}) {
+  const limits = { ...FETCH_LIMITS, ...overrides };
+  const { ordinaryLinks, filterLinks } = countLinks(fetch, { ordinaryLinks: 0, filterLinks: 0 });
+  if (ordinaryLinks > limits.links || ordinaryLinks + filterLinks > limits.linksAndFilters)
+    refuseLinkBudget({ fetch, limits, linkBudgetError });
+}
+
 function validateLinkNode(node, parent, linkDepth, state) {
   if (!node.attrs.name) fail('The FetchXML link-entity element requires a name.', 400, 'InvalidFetchXml');
   const type = node.attrs['link-type'] ?? 'inner';
@@ -470,18 +616,7 @@ function validateLinkNode(node, parent, linkDepth, state) {
   if (parent?.name !== 'filter') state.ordinaryLinks++;
   const nextLinkDepth = linkDepth + 1;
   if (state.ordinaryLinks > state.limits.links || state.links.length > state.limits.linksAndFilters)
-    fail(
-      linkBudgetMessage(state.linkBudgetError, state.ordinaryLinks, state.links.length, state.limits),
-      400,
-      'UnsupportedQuery',
-      {
-        innerCode: '0x8004430d',
-        ordinaryLinks: state.ordinaryLinks,
-        filterLinks: state.links.length - state.ordinaryLinks,
-        totalLinks: state.links.length,
-        limit: state.ordinaryLinks > state.limits.links ? state.limits.links : state.limits.linksAndFilters,
-      },
-    );
+    refuseLinkBudget(state);
   if (nextLinkDepth > state.limits.linkDepth)
     fail(`FetchXML link nesting exceeds ${state.limits.linkDepth} levels`, 400, 'UnsupportedQuery');
   return nextLinkDepth;
@@ -548,11 +683,16 @@ function validateConditionNode(node, state) {
 // A direct Dataverse read counts a row's children through the caller's hierarchy lookup (live cov-fetchxml
 // hier.rowaggregate-countchildren); other callers keep the refusal above.
 const countsChildren = (node) => node.name === 'attribute' && node.attrs.rowaggregate === 'CountChildren';
-function childCount(identity, table, attribute, id) {
+// `trees` belongs to the running query: the lookup reads the table once for all of its rows.
+function childCount(identity, table, attribute, id, trees) {
   if (id == null) return null;
-  const ids = identity?.dataverse?.hierarchy?.(table, attribute, guidKey(scalar(id)) ?? id, 'under');
+  const ids = identity?.dataverse?.hierarchy?.(table, attribute, guidKey(scalar(id)) ?? id, 'under', trees);
   return ids == null ? null : [...ids].length;
 }
+
+// The portal's own query for the criterion of a form action holds <no-attrs /> (recorded 2026-12-24, two runs).
+const admitsNoAttributes = (node, child, state) =>
+  state.noAttributes && node.name === 'entity' && child.name === 'no-attrs';
 
 function validateNodeSchema(node, schema, state) {
   for (const [key, reason] of Object.entries(FETCH_UNSUPPORTED_ATTRIBUTES[node.name] ?? {}))
@@ -575,7 +715,7 @@ function validateNodeSchema(node, schema, state) {
   }
   // A direct Dataverse HTTP read ignores an element the FetchXML schema doesn't define (live: <no-attrs /> answers 200).
   for (const child of node.children)
-    if (!schema.children.includes(child.name) && !state.dataverseWebApi)
+    if (!schema.children.includes(child.name) && !state.dataverseWebApi && !admitsNoAttributes(node, child, state))
       fail(`Unsupported FetchXML ${child.name} inside ${node.name}`, 400, 'UnsupportedQuery');
 }
 
@@ -644,6 +784,36 @@ function generatedAnyAllFilters(fetch, generatedAnyAllAliases) {
 }
 
 /**
+ * Names the links. One without an alias gets its table and its position among all links in document order, those that table
+ * permissions add included (recorded 2026-12-23, two runs). The name of an added link avoids the author's aliases.
+ */
+function nameLinks(links, generated) {
+  const aliasOf = new Map(),
+    byAlias = new Map(),
+    byName = new Map();
+  const taken = new Set(links.map((link) => link.attrs.alias));
+  links.forEach((link, index) => {
+    let name = `${link.attrs.name}${index + 1}`;
+    while (generated.has(index) && taken.has(name)) name += '_';
+    const alias = link.attrs.alias ?? name;
+    if (byAlias.has(alias))
+      fail(
+        `${alias} is not a unique alias. It clashes with an autogenerated alias or user provided alias`,
+        400,
+        'InvalidFetchXml',
+        { innerCode: '0x80041130' },
+      );
+    aliasOf.set(link, alias);
+    byAlias.set(alias, link);
+  });
+  // A table name means the author's link first, then one that table permissions added.
+  const unnamed = links.map((link, index) => ({ link, index })).filter(({ link }) => !link.attrs.alias);
+  unnamed.sort((left, right) => generated.has(left.index) - generated.has(right.index));
+  for (const { link } of unnamed) if (!byName.has(link.attrs.name)) byName.set(link.attrs.name, link);
+  return { aliasOf, byAlias, byName };
+}
+
+/**
  * Validate a parsed <fetch> against the documented schema and query limits.
  * profiles "webapi" and "sdk": Dataverse validates the schema, so undeclared attributes fail.
  * profile "portal" (Liquid, lists, lookups): the portal re-serialises the query
@@ -707,11 +877,17 @@ export function planFetch(
     profile = 'portal',
     limits: overrides = {},
     generatedAnyAllAliases = [],
+    generatedLinkOrdinals = [],
     linkBudgetError = 'documented',
     dataverseIdentity = false,
-    zeroCountUsesDefault = false,
+    // A Liquid fetchxml query.
+    liquid = false,
     dataverseWebApi = false,
+    addsOrderColumns = dataverseWebApi,
+    portalFileNames = false,
     preferredPage = false,
+    // The query of the portal itself for an action's criterion, which names no column.
+    noAttributes = false,
   } = {},
 ) {
   const limits = { ...FETCH_LIMITS, ...overrides };
@@ -724,6 +900,7 @@ export function planFetch(
   const filterLevels = new Map();
   const filterLevel = (node) => (node?.name === 'filter' ? (filterLevels.get(node) ?? 1) : 0);
   const validationState = {
+    fetch,
     strict,
     diagnostics,
     qualifiedFilters,
@@ -733,6 +910,7 @@ export function planFetch(
     filterLevels,
     dataverseIdentity,
     dataverseWebApi,
+    noAttributes,
     conditions: 0,
     ordinaryLinks: 0,
     unionHints: 0,
@@ -743,7 +921,7 @@ export function planFetch(
       fail(`FetchXML nesting exceeds ${FETCH_LIMITS.xmlDepth} levels`, 400, 'UnsupportedQuery');
     const schema = FETCH_SCHEMA[node.name];
     if (!schema) {
-      if (dataverseWebApi) return;
+      if (dataverseWebApi || node.name === 'no-attrs') return;
       fail(`Unsupported FetchXML element ${node.name}`, 400, 'UnsupportedQuery');
     }
     validateNodeSchema(node, schema, validationState);
@@ -760,24 +938,9 @@ export function planFetch(
   if (entities.length !== 1 && !(dataverseWebApi && entities.length))
     fail('FetchXML requires one entity', 400, 'InvalidFetchXml');
   const root = entities[0];
-  const aliasOf = new Map(),
-    byAlias = new Map(),
-    byName = new Map(),
-    parentOf = new Map(),
+  const { aliasOf, byAlias, byName } = nameLinks(links, new Set(generatedLinkOrdinals));
+  const parentOf = new Map(),
     filtered = new Set();
-  links.forEach((link, index) => {
-    const alias = link.attrs.alias ?? `${link.attrs.name}${index + 1}`;
-    if (byAlias.has(alias))
-      fail(
-        `${alias} is not a unique alias. It clashes with an autogenerated alias or user provided alias`,
-        400,
-        'InvalidFetchXml',
-        { innerCode: '0x80041130' },
-      );
-    aliasOf.set(link, alias);
-    byAlias.set(alias, link);
-    if (!link.attrs.alias && !byName.has(link.attrs.name)) byName.set(link.attrs.name, link);
-  });
   const indexParents = (node, owner) => {
     for (const child of node.children) {
       if (child.name === 'link-entity') {
@@ -792,7 +955,11 @@ export function planFetch(
   const aggregate = dataverseWebApi ? isNativeAggregate(fetch) : bool(fetch.attrs.aggregate);
   // A direct Dataverse HTTP read answers top="0" with no rows.
   const top = integerAttribute(fetch, 'top', { min: dataverseWebApi ? 0 : 1, max: FETCH_LIMITS.top });
-  const count = fetchCount(fetch, top, { dataverseWebApi, zeroCountUsesDefault });
+  // A zero count asks for the default page (the portal Web API: recorded live 2026-12-23, two runs).
+  const count = fetchCount(fetch, top, {
+    dataverseWebApi,
+    zeroCountUsesDefault: liquid || profile === 'webapi',
+  });
   // Over the Web API a page number without a count is not read (live open6 linkOrder.*.zero).
   const unread = dataverseWebApi && count == null && Number(fetch.attrs.page) < 1;
   const page = unread ? null : integerAttribute(fetch, 'page', { min: 1 });
@@ -817,6 +984,7 @@ export function planFetch(
     parentOf,
     aggregate,
     profile,
+    liquid,
     diagnostics,
     distinct: bool(fetch.attrs.distinct),
     top,
@@ -834,6 +1002,9 @@ export function planFetch(
     datasource: (datasource ?? 'default').toLowerCase(),
     dataverseIdentity,
     dataverseWebApi,
+    addsOrderColumns,
+    portalFileNames,
+    noAttributes,
   };
 }
 
@@ -901,6 +1072,8 @@ const joinKey = (value) => {
   if (raw == null || raw === '') return null;
   return guidKey(raw) ?? (typeof raw === 'number' ? String(raw) : foldText(raw));
 };
+// A text column, or one without metadata: its stored '' is a value beside null.
+const holdsText = (definition) => [null, 'string'].includes(fieldKind(definition));
 const cookieValue = (value) => {
   const raw = scalar(value);
   if (raw == null) return '';
@@ -1028,6 +1201,38 @@ export function structuralIntersects(
   return structural;
 }
 
+/**
+ * The link of a planned subgrid query that names the subgrid's parent row (native-services.mjs gridParentLink), or null.
+ * `whole` tells that it still is that restriction and nothing else of the query reads it.
+ */
+export function gridParentOf(plan, gridParent) {
+  if (!gridParent) return null;
+  const { link: attrs, parentId } = gridParent;
+  // A step that hands on the query as a QueryExpression writes out the default link type.
+  const link = children(plan.root, 'link-entity').find((node) => {
+    const { 'link-type': type = 'inner', ...binding } = node.attrs;
+    return (
+      type === 'inner' &&
+      Object.keys(binding).length === Object.keys(attrs).length &&
+      Object.entries(attrs).every(([name, value]) => binding[name] === value)
+    );
+  });
+  if (!link) return null;
+  const conditions = link.children.length === 1 && link.children[0].name === 'filter' ? link.children[0].children : [];
+  const [condition] = conditions;
+  const restricts =
+    conditions.length === 1 &&
+    condition.name === 'condition' &&
+    condition.attrs.attribute === attrs.from &&
+    condition.attrs.operator === 'eq' &&
+    condition.attrs.value === parentId;
+  const reads = (node) =>
+    node.attrs.entityname === attrs.alias ||
+    node.attrs.valueof?.startsWith(`${attrs.alias}.`) ||
+    node.children.some(reads);
+  return { link, whole: restricts && !reads(plan.root) };
+}
+
 function validatePortalDateOnlyIn(operator, definition, values) {
   if (operator !== 'in' || !isDateOnlyField(definition)) return;
   // A long decimal integer is neither a date literal nor a compact calendar date.
@@ -1040,6 +1245,20 @@ function validatePortalDateOnlyIn(operator, definition, values) {
 // cov2-fetchxml agg.extremes-annotated, agg.groupby-money-decimal-double).
 const webApiExtreme = (plan, column, value) =>
   plan.dataverseWebApi ? extremeAggregate(value, column.definition) : value;
+
+// Over the Web API a whole number without a value to aggregate answers 0 and the other types no value: when no row matches,
+// for a column hidden from the caller, and in a link-entity without a row (recorded 2026-12-23, two runs).
+const webApiValueless = (plan, column) => (plan.dataverseWebApi ? emptyAggregate(column.definition) : null);
+
+// The aggregates that answer a value of the column, not a count.
+export const AMOUNTS = new Set(['min', 'max', 'sum', 'avg']);
+// The amounts of a result row that no value went into. Such a 0 is no value of the column, so column security does not mask
+// it (dataverse-records.mjs maskGroups).
+const VALUELESS = new WeakMap();
+function markValueless(row, { key, aggregate }, values) {
+  if (!values.length && AMOUNTS.has(aggregate)) VALUELESS.set(row, (VALUELESS.get(row) ?? new Set()).add(key));
+}
+export const isValueless = (row, key) => VALUELESS.get(row)?.has(key) === true;
 
 // The other groups settle a tie, ascending (live q17 p.aggregate.5, r.2.1395.aggregate).
 function addTieGroups(specs, groups) {
@@ -1059,10 +1278,16 @@ function clusteredSumOrAverage(column, values) {
   return value;
 }
 
+// A row without a value meets these conditions in every query of the platform: Liquid, the portal and Dataverse Web APIs,
+// FetchExpression and QueryExpression (live 2026-12-22, a text column).
+const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not-begin-with', 'not-end-with']);
+
 /**
  * Execute a planned FetchXML query.
  * ctx: { mapping(name), readableRows(logical), tableRows(logical),
  *        canRead(logical,row), definition(logical, attribute), lookupName(ref),
+ *        hiddenColumn(mapping, attribute): (row) => whether column security hides it, or null,
+ *        gridParent: the parent restriction of a subgrid (gridParentOf),
  *        identity, settings, now, platformLanguageCode }
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export function executeFetch(plan, ctx) {
@@ -1135,12 +1360,11 @@ function clusteredSumOrAverage(column, values) {
         ? 'known'
         : ctx.column(logical, attribute);
     // The Dataverse caller rejects a column its metadata doesn't define, even when that metadata is incomplete
-    // (0x80041103, the native text); the portal rejects only an unknown column under strict.
+    // (0x80041103, the native text); the portal rejects only an unknown column under strict, and in the criterion of a form
+    // action, whose failed query shows the button (recorded 2026-12-24, two runs).
     const dataverse = plan.dataverseIdentity === true;
-    if (
-      (status === 'unknown' && (dataverse || settings.fetchColumnValidation === 'strict')) ||
-      (status === 'unverified' && dataverse)
-    )
+    const strict = plan.noAttributes || settings.fetchColumnValidation === 'strict';
+    if ((status === 'unknown' && (dataverse || strict)) || (status === 'unverified' && dataverse))
       fail(
         dataverse
           ? `'${logical}' entity doesn't contain attribute with Name = '${attribute}' and NameMapping = 'Logical' (look up attribute by name is case-sensitive).`
@@ -1285,14 +1509,18 @@ function clusteredSumOrAverage(column, values) {
       const { relation, columns } = structural.get(link);
       const endpoint = ctx.mapping(relation.entity);
       // Structural validation proves every authored child is this exact endpoint.
-      // Classic Liquid may use that node's backend context. A bare intersect
-      // has no authored endpoint context, and the API still checks row grants.
-      const endpointLink = ctx.nativeLiquidStructuralEndpoints ? children(link, 'link-entity')[0] : undefined;
+      // Classic Liquid may use that node's backend context, and the standard permission model leaves the check to the
+      // endpoint's own link. A bare intersect has no authored endpoint context: its row grants are checked here.
+      const authored = children(link, 'link-entity')[0];
+      const endpointLink = ctx.nativeLiquidStructuralEndpoints ? authored : undefined;
+      const open = (ctx.openStructuralEdges || ctx.openGridPairs?.has(link)) && authored !== undefined;
       const readable = new Set(
-        ctx.readableRows(endpoint.logicalName, endpointLink).map((row) => joinKey(fieldValue(row, relation.to))),
+        open
+          ? []
+          : ctx.readableRows(endpoint.logicalName, endpointLink).map((row) => joinKey(fieldValue(row, relation.to))),
       );
       rows = (ctx.tableRows(lm.logicalName) ?? [])
-        .filter((edge) => readable.has(joinKey(fieldValue(edge, relation.intersect.to))))
+        .filter((edge) => open || readable.has(joinKey(fieldValue(edge, relation.intersect.to))))
         .map((edge) => Object.fromEntries([...columns].filter((key) => own(edge, key)).map((key) => [key, edge[key]])));
       const far = peerOrderColumn(link);
       if (far) rows = pkSort(rows, far);
@@ -1349,6 +1577,16 @@ function clusteredSumOrAverage(column, values) {
       return source == null ? undefined : targetValue(source);
     };
     const qualified = `${mappingOf.get(targetNode).logicalName}.${attribute}`;
+    // A column that column security hides from the caller meets no condition, `null` and `not-null` included; another
+    // branch of an `or` filter still can (live 2026-12-22, Dataverse Web API and plug-in queries).
+    const unhidden = (predicate, alias, name) => {
+      const hidden = ctx.hiddenColumn?.(mappingOf.get(aliasNode(alias)), name);
+      if (!hidden) return predicate;
+      return (item) => {
+        const row = alias == null ? item.base : item.aliases[alias];
+        return !(row != null && hidden(row)) && predicate(item);
+      };
+    };
     if (condition.attrs.valueof != null) {
       const [otherAliasRaw, otherAttribute] = condition.attrs.valueof.includes('.')
         ? condition.attrs.valueof.split('.', 2)
@@ -1364,13 +1602,14 @@ function clusteredSumOrAverage(column, values) {
       // Over the Web API a not-equal comparison with another column takes the rows without the first one (live q17
       // condition.771: text ne memo).
       const nullsDiffer = plan.dataverseWebApi && ['ne', 'neq'].includes(condition.attrs.operator);
-      return (item) => {
+      const compared = (item) => {
         const other = otherAlias == null ? item.base : item.aliases[otherAlias];
         const left = read(item),
           right = other == null ? undefined : otherValue(other);
         if (nullsDiffer && left == null) return true;
         return compare(left, right);
       };
+      return unhidden(unhidden(compared, targetAlias, attribute), otherAlias, otherAttribute);
     }
     const values = valuesOf(condition);
     if (plan.profile === 'portal' && !plan.dataverseIdentity && !ctx.noBackendAdmission)
@@ -1387,12 +1626,10 @@ function clusteredSumOrAverage(column, values) {
     });
     if (
       ctx.canMatchStoredNull &&
-      (['ne', 'neq'].includes(condition.attrs.operator) ||
-        (plan.dataverseWebApi &&
-          ['not-in', 'not-like', 'not-begin-with', 'not-end-with'].includes(condition.attrs.operator))) &&
+      NULL_MATCHING_OPERATORS.has(condition.attrs.operator) &&
       matchesStoredNull(mappingOf.get(targetNode), attribute, columnDefinition)
-    )
-      return (item) => {
+    ) {
+      const matches = (item) => {
         const row = targetAlias == null ? item.base : item.aliases[targetAlias];
         const value = read(item);
         // A declared column a stored row never received is null in Dataverse (no unset state), as one nulled explicitly.
@@ -1401,7 +1638,9 @@ function clusteredSumOrAverage(column, values) {
           predicate(value)
         );
       };
-    return (item) => predicate(read(item));
+      return unhidden(matches, targetAlias, attribute);
+    }
+    return unhidden((item) => predicate(read(item)), targetAlias, attribute);
   };
   const compileFilterPart = (child, ownerAlias) => {
     if (child.name === 'filter') return compileFilter(child, ownerAlias);
@@ -1435,7 +1674,7 @@ function clusteredSumOrAverage(column, values) {
   // Both the sidecar and an unchanged, sole predicate for that generated alias
   // are required; an authored generated-looking alias supplies no authority.
   const permissionPredicates = new Map();
-  if (plan.distinct && !plan.aggregate) {
+  if (plan.distinct || plan.aggregate) {
     const conditions = [],
       nodes = [];
     const collect = (node) => {
@@ -1505,6 +1744,14 @@ function clusteredSumOrAverage(column, values) {
       ? rows.filter((row) => childPlan.index.has(joinKey(fieldValue(row, child.attrs.to))))
       : rows;
   };
+  // Each row left on a path of a table permission leads to a row that meets its condition, and a distinct query shows none
+  // of them. So one row is enough, where a join per permission would multiply the rows of all of them.
+  const provesExistence = (link, permissionPredicate) => {
+    if (plan.aggregate || !ctx.permissionLink?.(link)) return false;
+    const below = children(link, 'link-entity');
+    if (!below.length) return Boolean(permissionPredicate);
+    return !permissionPredicate && below.length === 1 && linkPlan(below[0]).existenceOnly;
+  };
   const unfilteredLinkIndex = (link) => indexRows(candidatesFor(link), link.attrs.from);
   const linkPlan = (link) => {
     if (linkPlans.has(link)) return linkPlans.get(link);
@@ -1521,7 +1768,8 @@ function clusteredSumOrAverage(column, values) {
     const local = !children(link, 'filter').some((f) => referencesOtherAlias(f, alias));
     let rows = candidatesFor(link);
     if (filter && local) rows = rows.filter((row) => filter({ base: null, aliases: { [alias]: row } }));
-    const permissionPredicate = permissionPredicates.get(link);
+    // An aggregate counts the joined rows, so its paths keep every row (permissionWeight).
+    const permissionPredicate = plan.aggregate ? undefined : permissionPredicates.get(link);
     if (permissionPredicate) rows = rows.filter(permissionPredicate);
     // Propagate a qualified terminal restriction up its compiler-owned path.
     // Outer paths with no qualifying principal remain null alternatives; other
@@ -1533,6 +1781,7 @@ function clusteredSumOrAverage(column, values) {
       index,
       filter: local ? null : filter,
       unfiltered: null,
+      existenceOnly: local && provesExistence(link, permissionPredicate),
       permissionRestricted:
         Boolean(permissionPredicate) ||
         children(link, 'link-entity').some((child) => linkPlans.get(child)?.permissionRestricted),
@@ -1577,32 +1826,65 @@ function clusteredSumOrAverage(column, values) {
   const stats = { joinedRows: 0, earlyLimit: null };
   const joinRowLimit = Number(settings.fetchJoinRowLimit ?? FETCH_LIMITS.joinRows);
   let joinedRows = 0;
-  function countJoined(count) {
+  const linkRows = new Map();
+  function countJoined(count, link) {
     joinedRows += count;
-    if (joinedRows > joinRowLimit)
-      fail(
-        `The FetchXML joins produce more than ${joinRowLimit} intermediate rows locally; narrow the query with conditions or fewer links.`,
-        400,
-        'UnsupportedQuery',
-        { joinRows: joinedRows, limit: joinRowLimit },
-      );
+    linkRows.set(link, (linkRows.get(link) ?? 0) + count);
+    if (joinedRows > joinRowLimit) refuseJoin(link);
+  }
+  function refuseJoin(link) {
+    // Joins that table permissions add read rows the visitor may not see and remove them later: the answer to the visitor
+    // then holds no row count, and never names a link the query did not author. The diagnostic holds both.
+    const permissionLink = ctx.permissionLink?.(link) === true;
+    const failure = {
+      link: plan.aliasOf.get(link),
+      table: mappingOf.get(link).logicalName,
+      readTable: mappingOf.get(plan.root).logicalName,
+      joinRows: joinedRows,
+      linkRows: linkRows.get(link),
+      limit: joinRowLimit,
+      permissionLink,
+    };
+    const message = joinLimitMessage(failure);
+    const counted = !plan.links.some((other) => ctx.permissionLink?.(other));
+    fail(joinLimitMessage(failure, { named: !permissionLink, counted }), 400, 'UnsupportedQuery', {
+      joinRows: joinedRows,
+      limit: joinRowLimit,
+      permissionDiagnostic: {
+        code: 'FETCH_JOIN_LIMIT_EXCEEDED',
+        severity: 'warning',
+        ...failure,
+        setting: 'FetchJoinRowLimit',
+        message,
+      },
+    });
   }
   function appendQualifiedRows(next, row, link, type, matches) {
     if (type === 'matchfirstrowusingcrossapply') {
       const qualifying = joinTree(matches, link);
       if (qualifying.length) {
-        countJoined(1);
+        countJoined(1, link);
         next.push(qualifying[0]);
       }
     } else if (matches.length) {
-      countJoined(matches.length);
+      countJoined(matches.length, link);
       for (const match of matches) next.push(match);
     } else if (type === 'outer') {
-      countJoined(1);
+      countJoined(1, link);
       next.push(withLink(row, plan.aliasOf.get(link), null));
     }
   }
+  /** One row of a permission path for each row. The paths of a table add no row, so the bound counts only the first. */
+  function joinExistence(rows, link, nodeAlias, type) {
+    const { alias } = linkPlan(link);
+    const parent = plan.parentOf.get(link);
+    const first = children(parent, 'link-entity').find((other) => linkPlan(other).existenceOnly);
+    if (first === link && !ctx.permissionLink(parent)) countJoined(rows.length, link);
+    const next = rows.map((row) => withLink(row, alias, candidatesOf(row, link, nodeAlias)[0] ?? null));
+    return joinTree(type === 'outer' ? next : next.filter((row) => row.aliases[alias] !== null), link);
+  }
   function joinRowsForLink(rows, link, nodeAlias, type, remaining) {
+    if (linkPlan(link).existenceOnly) return joinExistence(rows, link, nodeAlias, type);
     const crossApply = type === 'matchfirstrowusingcrossapply';
     const leaf = !children(link, 'link-entity').length;
     const next = [];
@@ -1618,7 +1900,7 @@ function clusteredSumOrAverage(column, values) {
       // Charge the full fanout before allocating wrappers. A leaf CROSS APPLY
       // takes only its first match. A final leaf can also omit off-page rows.
       const count = crossApply ? 1 : candidates.length;
-      countJoined(count);
+      countJoined(count, link);
       const end = leaf ? Math.min(count, remaining - next.length) : count;
       for (let i = 0; i < end; i++) next.push(withLink(row, alias, candidates[i]));
     }
@@ -1628,9 +1910,15 @@ function clusteredSumOrAverage(column, values) {
     return crossApply || leaf ? next : joinTree(next, link);
   }
 
+  // The parent row of a subgrid is known: its link restricts the root rows directly, without a join.
+  const parentRow = gridParentOf(plan, ctx.gridParent);
+  const joinedLinks = (node) => {
+    const links = children(node, 'link-entity').filter((link) => !weighedLinks.has(link));
+    return parentRow?.whole && node === root ? links.filter((link) => link !== parentRow.link) : links;
+  };
   function joinTree(rows, node, remaining = Infinity) {
     const nodeAlias = node === root ? null : plan.aliasOf.get(node);
-    const links = children(node, 'link-entity');
+    const links = joinedLinks(node);
     for (const link of links) {
       const type = link.attrs['link-type'] ?? 'inner';
       if (SEMI_JOIN_TYPES.has(type)) {
@@ -1643,11 +1931,90 @@ function clusteredSumOrAverage(column, values) {
     return rows;
   }
 
+  // An aggregate counts each combination of the rows that its permission paths join (recorded 2026-12-23, two runs). No
+  // column reads those rows, so their number is enough: `weight` of a row under one or-filter of permissions.
+  const weighedLinks = new Set();
+  const topOfPath = (link) => {
+    let top = link;
+    while (ctx.permissionLink?.(plan.parentOf.get(top))) {
+      top = plan.parentOf.get(top);
+      if (children(top, 'link-entity').length !== 1) return null;
+    }
+    return top;
+  };
+  /** The joined rows of a path for a parent row, and those that meet its condition. */
+  const countPath = (link, parent, predicate, counted) => {
+    const linked = linkPlan(link);
+    const key = parent == null ? null : joinKey(fieldValue(parent, link.attrs.to));
+    if (counted.get(link)?.has(key)) return counted.get(link).get(key);
+    const [below] = children(link, 'link-entity');
+    const found = (key == null ? undefined : linked.index.get(key)) ?? [];
+    const missing = link.attrs['link-type'] === 'outer' ? [null] : [];
+    const answer = { all: 0, met: 0 };
+    for (const row of found.length ? found : missing) {
+      const next = below ? countPath(below, row, predicate, counted) : { all: 1, met: predicate(row) ? 1 : 0 };
+      answer.all += next.all;
+      answer.met += next.met;
+    }
+    if (!counted.has(link)) counted.set(link, new Map());
+    counted.get(link).set(key, answer);
+    return answer;
+  };
+  /** The paths and the other conditions of an or-filter whose paths can be counted, or null. */
+  function weighedFilter(filter) {
+    if (filter.name !== 'filter' || filter.attrs.type !== 'or') return null;
+    const paths = [],
+      others = [];
+    for (const part of filter.children) {
+      const link = part.name === 'condition' ? plan.byAlias.get(part.attrs.entityname) : null;
+      const predicate = permissionPredicates.get(link);
+      const top = predicate ? topOfPath(link) : null;
+      if (top) paths.push({ top, predicate });
+      else if (readsPermissionPath(part)) return null;
+      else others.push(compileFilterPart(part, null));
+    }
+    if (!paths.length || paths.some(({ top }) => !countsPath(top))) return null;
+    const counted = new Map();
+    return {
+      links: paths.map(({ top }) => top),
+      weight: (row) => {
+        let all = 1,
+          unmet = 1;
+        for (const { top, predicate } of paths) {
+          const owner = plan.parentOf.get(top);
+          const parent = owner === root ? row.base : row.aliases[plan.aliasOf.get(owner)];
+          const path = countPath(top, parent, predicate, counted);
+          all *= path.all;
+          unmet *= path.all - path.met;
+        }
+        return others.some((other) => other(row)) ? all : all - unmet;
+      },
+    };
+  }
+  const readsPermissionPath = (node) =>
+    ctx.permissionLink?.(plan.byAlias.get(node.attrs.entityname)) === true || node.children.some(readsPermissionPath);
+  const countsPath = (link) =>
+    ['inner', 'outer', undefined].includes(link.attrs['link-type']) &&
+    !linkPlan(link).filter &&
+    children(link, 'link-entity').every(countsPath);
+  /** Repeats each row by its weights, up to the number of rows that an aggregate reads. */
+  function repeatWeighed(joined, weights) {
+    const most = (plan.aggregateLimit ?? plan.limits?.aggregateRecords ?? FETCH_LIMITS.aggregateRecords) + 1;
+    const repeated = [];
+    for (const row of joined) {
+      const times = weights.reduce((product, weight) => product * weight(row), 1);
+      for (let i = 0; i < times && repeated.length < most; i++) repeated.push(row);
+      if (repeated.length >= most) break;
+    }
+    return repeated;
+  }
+
   const lookupName = (ref) => ctx.lookupName?.(ref) ?? ref?.name;
   // One offset for every sort key of the query: row keys (sortKeyOf) and paging-cookie cursor keys (seekIndex) use it.
   const timeZoneOffsetMinutes = Number(settings.timeZoneOffsetMinutes ?? 0);
+  // The Web API's cookie writes an empty value of a column that isn't text as a null bound, so such a row sorts as a null.
   const sortKeyOf = (value, columnDefinition) =>
-    makeSortKey(value, {
+    makeSortKey(plan.dataverseWebApi && value === '' && !holdsText(columnDefinition) ? null : value, {
       definition: columnDefinition,
       rawChoice: plan.rawChoiceOrder,
       lookupName,
@@ -1735,6 +2102,12 @@ function clusteredSumOrAverage(column, values) {
   else if (plan.retained) inputs = [];
   else inputs = ctx.readableRows(rootMapping.logicalName, root);
   if (ctx.rootRowFilter) inputs = inputs.filter((row) => ctx.rootRowFilter(row));
+  if (parentRow?.whole) {
+    const { to } = parentRow.link.attrs;
+    const key = joinKey(ctx.gridParent.parentId);
+    if (ctx.equalRows) inputs = ctx.equalRows(inputs, to, ctx.gridParent.parentId);
+    inputs = inputs.filter((row) => joinKey(fieldValue(row, to)) === key);
+  }
   // Only ANDed root GUID equalities can narrow inputs before the complete predicate.
   // Text/numeric/date comparisons are left to the predicate's collation and coercion rules.
   const narrow = (filter) => {
@@ -1782,11 +2155,18 @@ function clusteredSumOrAverage(column, values) {
   }));
   const filters = children(root, 'filter');
   const afterJoin = [];
+  const weights = [];
   if (filters.some((filter) => referencesOtherAlias(filter, null))) {
     // Conditions on AND paths constrain every satisfying row. Move root-only
     // expressions as a unit, preserving the alternatives of each OR filter.
     const beforeJoin = [];
     for (const part of filters.flatMap(conjuncts)) {
+      const weighed = plan.aggregate ? weighedFilter(part) : null;
+      if (weighed) {
+        weights.push(weighed.weight);
+        for (const link of weighed.links) weighedLinks.add(link);
+        continue;
+      }
       const predicate = compileFilterPart(part, null);
       if (readsOnlyRootColumns(part)) beforeJoin.push(predicate);
       else afterJoin.push(predicate);
@@ -1803,6 +2183,7 @@ function clusteredSumOrAverage(column, values) {
   let rootOrder;
   if (limit == null) {
     rows = applyJoinedFilters(joinTree(rows, root));
+    if (weights.length) rows = repeatWeighed(rows, weights);
   } else {
     // Rows of one root stay together and roots keep the final order, so joining roots
     // in that order and stopping once `limit` rows exist gives the same first rows.
@@ -1832,6 +2213,7 @@ function clusteredSumOrAverage(column, values) {
 
   // ---- columns
   const columns = [];
+  const hierarchyTrees = new Map();
   const outputKeys = new Map();
   // Repeating an identical <attribute> in the same entity or link-entity
   // selects that column once (exported portal templates do this and render
@@ -1889,6 +2271,8 @@ function clusteredSumOrAverage(column, values) {
     const name = attribute.attrs.name;
     assertStructural(alias, name, 'attribute');
     const columnDefinition = definition(node, name);
+    // A cross-applied file column answers only the name of the file (Dataverse Web API, recorded 2026-12-24, two runs).
+    if (crossApply && plan.dataverseWebApi && !plan.aggregate && columnDefinition?.dataverseType === 'file') return;
     let aliasKey = name;
     if (alias != null) aliasKey = crossApply ? appliedName(node, name) : `${alias}.${linkedName(node, name)}`;
     const key = attribute.attrs.alias ?? aliasKey;
@@ -1914,7 +2298,7 @@ function clusteredSumOrAverage(column, values) {
     };
     if (plan.dataverseWebApi && countsChildren(attribute)) {
       column.definition = null;
-      column.read = (source) => childCount(ctx.identity, lm.logicalName, name, source[lm.idColumn]);
+      column.read = (source) => childCount(ctx.identity, lm.logicalName, name, source[lm.idColumn], hierarchyTrees);
     }
     assertAggregateColumn(attribute, column, name);
     if (claim(key, column)) columns.push(column);
@@ -1978,12 +2362,13 @@ function clusteredSumOrAverage(column, values) {
   // A direct Dataverse HTTP read also returns a root order column the query doesn't select (live q17 order.1/order.5: an
   // unselected order column is a row property, listed in the context only when the first row has it). top, distinct, an
   // order inside a link-entity and one that names a link leave the order columns out (live q17: 31 rows, open45), and a lookup order, which sorts by the
-  // name, adds nothing.
+  // name, adds nothing. A portal's Web API and its Liquid answer the same column (recorded live 2026-12-22, two equal runs);
+  // they drop a valid top before this.
   const linkOrders = (node) =>
     children(node, 'link-entity').some((link) => children(link, 'order').length || linkOrders(link));
   const namesLink = children(root, 'order').some((order) => order.attrs.entityname != null);
   if (
-    plan.dataverseWebApi &&
+    plan.addsOrderColumns &&
     !plan.aggregate &&
     !plan.distinct &&
     plan.top == null &&
@@ -2013,6 +2398,33 @@ function clusteredSumOrAverage(column, values) {
       };
       if (claim(name, column)) columns.push(column);
     }
+  // The portal's Web API answers the name of a file beside the file: x_file_name for x_file of the queried table, also
+  // when the attribute has an alias, and after the key of a linked one, d.x_file_x_file_name, or doc_x_file_name with the
+  // alias doc (recorded live 2026-12-22, two equal runs). The portal sends a cross-applied link as an inner one, so
+  // the names are the same (recorded live 2026-12-24, two runs); one that observed.webApiFetchXmlLinkTypes keeps cross-applied, and a file
+  // beside its selected name in a link, are not recorded and keep their answers.
+  const collectFileName = (file) => {
+    const name = `${file.attribute}_name`;
+    const linked = file.alias != null;
+    const plainKey = file.key === `${file.alias}.${file.attribute}` && !outputKeys.has(`${file.alias}.${name}`);
+    if (linked && !file.aliased && !plainKey) return;
+    const key = linked ? `${file.key}_${name}` : name;
+    if (outputKeys.has(key)) return;
+    const node = aliasNode(file.alias);
+    const read = readColumn(node, name);
+    const column = {
+      ...file,
+      key,
+      attribute: name,
+      aliased: linked && file.aliased,
+      fileNameOf: file.attribute,
+      definition: definition(node, name) ?? { dataverseType: 'nvarchar' },
+      read: (source) => (isEmpty(file.read(source)) ? null : read(source)),
+    };
+    if (claim(key, column)) columns.push(column);
+  };
+  if (plan.portalFileNames && !plan.aggregate)
+    for (const column of columns.filter((item) => item.definition?.dataverseType === 'file')) collectFileName(column);
   const allAttributeAliases = [];
   const collectAll = (node, alias) => {
     const type = node === root ? 'inner' : (node.attrs['link-type'] ?? 'inner');
@@ -2030,7 +2442,8 @@ function clusteredSumOrAverage(column, values) {
   const rootAll =
     allAttributeAliases.includes(null) ||
     (!children(root, 'attribute').length &&
-      !(plan.dataverseWebApi && (columns.length || children(root, 'no-attrs').length)));
+      !children(root, 'no-attrs').length &&
+      !(plan.dataverseWebApi && columns.length));
 
   // ---- ordering
   const orderSpecs = [];
@@ -2159,19 +2572,22 @@ function clusteredSumOrAverage(column, values) {
     end,
     more = false,
     pagingCookie = null;
+  // No cookie names the values of an order on a column the caller may not see, and one the caller wrote is no guess of them.
+  const concealed = !plan.aggregate && ordersByConcealed(orderSpecs);
+  const askedCookie = concealed ? null : plan.pagingCookie;
   if (plan.top != null) end = Math.min(plan.top, entities.length);
   else {
     start = (plan.page - 1) * plan.pageSize;
     // Over the Web API the conversion has already refused a cookie the query reads (fetchxml-native.mjs); one it ignores
     // pages by offset.
     let cookie = null;
-    if (plan.pagingCookie && plan.dataverseWebApi) {
+    if (askedCookie && plan.dataverseWebApi) {
       try {
-        cookie = parsePagingCookie(plan.pagingCookie);
+        cookie = parsePagingCookie(askedCookie);
       } catch {
         cookie = null;
       }
-    } else if (plan.pagingCookie) cookie = parsePagingCookie(plan.pagingCookie);
+    } else if (askedCookie) cookie = parsePagingCookie(askedCookie);
     if (cookie && cookieSupported && cookie.page === plan.page - 1 && keys.length) {
       const seek = seekIndex(cookie, keys);
       if (seek != null) start = seek;
@@ -2188,7 +2604,7 @@ function clusteredSumOrAverage(column, values) {
   }
   if (plan.dataverseWebApi && plan.aggregate) assertDatePartExtremes(pageEntities);
   if (plan.top == null && cookieSupported && pageEntities.length)
-    pagingCookie = buildCookie(plan.page, keys.slice(start, end));
+    pagingCookie = concealed ? null : buildCookie(plan.page, keys.slice(start, end));
   else if (plan.dataverseWebApi && plan.aggregate && plan.top == null && orderSpecs.length)
     pagingCookie = aggregatePagingCookie(plan.page, orderSpecs, columns);
   else if (
@@ -2222,7 +2638,7 @@ function clusteredSumOrAverage(column, values) {
       columns: columns.map(({ definition: _definition, read: _read, ...column }) => column),
       aliases: Object.fromEntries(plan.links.map((link) => [plan.aliasOf.get(link), mappingOf.get(link).logicalName])),
       allAttributeAliases,
-      ...(plan.dataverseWebApi && {
+      ...((plan.dataverseWebApi || plan.profile === 'webapi') && {
         rootLinks: children(root, 'link-entity').map((link) => ({ alias: plan.aliasOf.get(link), to: link.attrs.to })),
       }),
     },
@@ -2231,6 +2647,13 @@ function clusteredSumOrAverage(column, values) {
   Object.defineProperty(result, 'diagnostics', { value: plan.diagnostics ?? [], enumerable: false });
   Object.defineProperty(result, 'stats', { value: stats, enumerable: false });
   return result;
+
+  function ordersByConcealed(specs) {
+    return specs.some(({ order, alias }) => {
+      const table = mappingOf.get(aliasNode(alias));
+      return Boolean(table && ctx.concealedColumn?.(table.logicalName, order.attrs.attribute));
+    });
+  }
 
   // A date column grouped by a date part reads as that part for every aggregate of the same column, so a min or a max with a
   // value cannot be written as a date (live q17 p.aggregate.46, .57; open5 part.*: not for a null one).
@@ -2349,7 +2772,9 @@ function clusteredSumOrAverage(column, values) {
         value = calculateAggregate(column, values, bucket.rows.length, exact);
         if (column.aggregate === 'min' || column.aggregate === 'max') value = webApiExtreme(plan, column, value);
       }
+      value ??= webApiValueless(plan, column);
       if (value != null) entity[column.key] = value;
+      markValueless(entity, column, values);
     }
     if (plan.dataverseWebApi) projectGroups();
     return entity;
@@ -2393,9 +2818,9 @@ function clusteredSumOrAverage(column, values) {
   }
 
   function implicitAggregateOrder(groups) {
-    // The portal Web API hands the query to Dataverse, whose grouped order it keeps (dec17-portal spare-more
-    // fetchxml-aggregate, runs a and b: the null group first, then 1, 2, 3).
-    if (!(plan.dataverseWebApi || plan.profile === 'webapi') || !groups.length) return;
+    // The portal hands the query to Dataverse, whose grouped order it keeps: the Web API (dec17-portal spare-more
+    // fetchxml-aggregate, runs a and b: the null group first, then 1, 2, 3) and Liquid (recorded live 2026-12-23, two runs).
+    if (!(plan.dataverseWebApi || plan.profile === 'webapi' || plan.liquid) || !groups.length) return;
     // A direct query limited to the root key and primary name follows the
     // primary name when grouped by it. Never read an unprojected name here.
     const name = primaryNameColumn(rootMapping);
@@ -2416,6 +2841,8 @@ function clusteredSumOrAverage(column, values) {
   }
 
   function sortAggregateRows(out, groups) {
+    // A query that is not sent has no order to check.
+    if (ctx.noBackendAdmission) return;
     const specs = orderSpecs.map(({ order, alias: table }) => {
       const alias = order.attrs.alias;
       const column =
@@ -2486,8 +2913,8 @@ function clusteredSumOrAverage(column, values) {
             timeZoneOffsetMinutes: column.usertimezone ? Number(settings.timeZoneOffsetMinutes ?? 0) : 0,
             fiscal: fiscalGrouping ? fiscal : undefined,
           });
-        // The Web API groups a fiscal period within its year: "2026-04" (live q17 r.1.292).
-        if (plan.dataverseWebApi && column.dategrouping === 'fiscal-period')
+        // Dataverse groups a fiscal period within its year: "2026-04" (live q17 r.1.292), for an SDK caller too.
+        if ((plan.dataverseWebApi || plan.dataverseIdentity) && column.dategrouping === 'fiscal-period')
           return `${groupIn('fiscal-year')}-${String(groupIn('fiscal-period')).padStart(2, '0')}`;
         return groupIn(column.dategrouping);
       }
@@ -2500,7 +2927,8 @@ function clusteredSumOrAverage(column, values) {
       if (!buckets.has(signature)) buckets.set(signature, { values, rows: [] });
       buckets.get(signature).rows.push(row);
     }
-    if (!groups.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
+    // An aggregate without a column counts nothing: no row gives no row (recorded 2026-12-24, two runs).
+    if (!groups.length && !buckets.size && !plan.noAttributes) buckets.set('[]', { values: [], rows: [] });
     const rootName = primaryNameColumn(rootMapping);
     // Over the Web API a bucket is read in clustered (key) order: a text group shows the last value read, and the sums
     // add in that order (dataverse-aggregates.mjs; live q17 p.aggregate.4 'cafe', 'ALPHA').
@@ -2567,7 +2995,8 @@ function clusteredSumOrAverage(column, values) {
       if (spec.attribute === pk) return true;
       const value = spec.read(item.row.base);
       const entry = cookie.values.get(spec.attribute);
-      return entry?.last === cookieValue(value) && entry.empty === (value === '');
+      const empty = entry?.empty || (plan.dataverseWebApi && entry?.blank);
+      return entry?.last === cookieValue(value) && Boolean(empty) === (value === '');
     });
   }
 
@@ -2620,6 +3049,8 @@ function clusteredSumOrAverage(column, values) {
   function webApiCookieColumn(spec, lastValue, firstValue) {
     const column = cookieColumnName(spec.attribute, spec.definition);
     const kind = column === spec.attribute ? null : fieldKind(spec.definition);
+    // A stored empty text is a bound of its own, last="": as a null it would place the cursor before every such row.
+    const isNullBound = (value) => isEmpty(value) && !(value === '' && holdsText(spec.definition));
     const text = (value) => {
       if (kind === 'lookup') return lookupName(value) ?? '';
       if (kind === 'choice' || kind === 'boolean')
@@ -2627,7 +3058,7 @@ function clusteredSumOrAverage(column, values) {
       return webApiCookieValue(value, spec.definition);
     };
     const bound = (name, value) =>
-      isEmpty(value) ? ` ${name}null="1"` : ` ${name}="${xmlEscapeAttribute(text(value))}"`;
+      isNullBound(value) ? ` ${name}null="1"` : ` ${name}="${xmlEscapeAttribute(text(value))}"`;
     return `<${column}${bound('last', lastValue)}${bound('first', firstValue)} />`;
   }
 
@@ -2668,11 +3099,14 @@ function aggregatePagingCookie(page, orderSpecs, columns) {
   return `<cookie page="${page}">${parts.join('')}</cookie>`;
 }
 
-function linkBudgetMessage(mode, ordinaryLinks, filterCount, limits) {
-  if (mode !== 'reported-counts') return 'Number of link entities in query exceeded maximum limit.';
-  if (ordinaryLinks > limits.links)
-    return `Number of link entity: ${ordinaryLinks} exceed limit ${limits.links}. isReport=False.`;
-  return `Number of link entity: ${ordinaryLinks}, Number of link filter: ${filterCount - ordinaryLinks} exceed limit ${limits.linksAndFilters}. isReport=False.`;
+/**
+ * The text of the backend for a refused query, from the details of its error. The backend stops counting at the first link
+ * over the limit, so the text says the limit and one, not the size of the query.
+ */
+export function reportedLinkBudget({ countedJoins, setting, limit }) {
+  if (setting === 'QueryLinkEntityLimit')
+    return `Number of link entity: ${limit + 1} exceed limit ${limit}. isReport=False.`;
+  return `Number of link entity: ${countedJoins}, Number of link filter: ${limit + 1 - countedJoins} exceed limit ${limit}. isReport=False.`;
 }
 // Equality key of a value under the collation: groupby, distinct and countcolumn distinct agree with filter equality.
 function canonical(value, collation = 'CI_AI') {

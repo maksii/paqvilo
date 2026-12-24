@@ -41,7 +41,7 @@ configured `solutionRoots` appears in the app picker.
   page keeps its owning app's context.
 - The area selector shows the app's authored sitemap groups. Relative `main.aspx` entity-list entries keep their table
   and saved view, including the view's filter. Area selection, view preferences, recent items and pins are stored in
-  the local browser, keyed by app, table and view. Returning from a record restores the table, view, keyword, filters,
+  the local browser, keyed by app, table and view. Open tabs keep each other's changes. Returning from a record restores the table, view, keyword, filters,
   page and area.
 
 The shell first loads a compact app and navigation index and fetches table metadata on demand; refresh and staff
@@ -51,7 +51,8 @@ changes refetch metadata and permissions. The complete catalogue endpoint remain
 ## Grids, forms and records
 
 - **Grids.** Switch areas, views, search, sort, page, change and reorder columns, and add AND-combined filter
-  conditions. The exported FetchXML, with its filters and joins, stays the base query. Text operators (Contains, Does
+  conditions. The exported FetchXML, with its filters and joins, stays the base query. Its order also stays
+  when it names only a column of a linked table; a column the user picks replaces it. Text operators (Contains, Does
   not contain, Begins with, Ends with) treat `%` and `_` literally. A table's exported
   `Microsoft.PowerApps.PowerAppsOneGrid` default configuration selects paging: `EnablePagination=yes` gives server
   pages with first/previous/next controls; `no`, or the built-in default, loads further pages on scroll. Without that
@@ -60,13 +61,15 @@ changes refetch metadata and permissions. The complete catalogue endpoint remain
   spans, labels and visibility render as authored. Missing forms or views get labelled metadata-generated defaults.
   Unsupported controls and script dependencies stay visible as limitations.
 - **Fields.** A control registry renders scalar, choice, multiselect, Boolean, date, multiline, JSON, duration and
-  lookup fields. Date-only, time-zone-independent and user-local values stay distinct. The date/time editor offers
+  lookup fields. Date-only, time-zone-independent and user-local values stay distinct: the first two
+  are the same day and clock in every browser time zone, a user-local one is an instant (with a date format, midnight of
+  the day in the user's zone, in lists too). The date/time editor offers
   48 half-hour choices and accepts typed minutes; user-local editors use the browser time zone unless the project sets
   `settings.timeZoneOffsetMinutes` (source PCFs keep the browser environment). Lookup suggestions and Advanced lookup
   read local target tables and exported lookup views; Advanced lookup stages a selection until Done. A polymorphic
   lookup keeps the selected table; a typed ID with several possible targets needs an explicit selection. File and image
   controls are read-only with a visible reason.
-- **Saves.** Updates and deletes need the current ETag; a rejected stale save keeps the draft. An update sends only
+- **Saves.** The form's saves and deletes need the current ETag; a rejected stale save keeps the draft. An update sends only
   fields touched by control events, so untouched relationships and hidden values survive tab changes; a create sends
   the editable rendered values. Save commands lock the form until handlers and persistence finish.
 - **Subgrids.** A table subgrid renders when its target table, saved view and a unique parent lookup or named

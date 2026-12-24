@@ -11,8 +11,8 @@ import { isDateOnlyField } from './dataverse-values.mjs';
 import { decimalParts, decimalText } from './exact-numeric.mjs';
 import { createHash } from 'node:crypto';
 import { mappedODataPropertyOrder } from './odata-property-order.mjs';
-import { parseSolutionXml } from './solution-xml.mjs';
-import { ATTRIBUTE_TYPE_NAMES, attributeMetadata } from './attribute-metadata.mjs';
+import { parseSolutionXml, pickLabel } from './solution-xml.mjs';
+import { ATTRIBUTE_TYPE_NAMES, attributeMetadata, isSecurableLookup } from './attribute-metadata.mjs';
 import { tableFields } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import {
@@ -66,6 +66,7 @@ import {
   MEDIA_COLUMN,
   collectionSchemaName,
   companionColumn,
+  recordedColumn,
   systemColumn,
 } from './dataverse-metadata-defaults.mjs';
 
@@ -266,6 +267,14 @@ export function httpMetadata(value, declared, { root = true } = {}) {
   return out;
 }
 
+const CREATION_FACTS = [
+  'ColumnNumber',
+  'CreatedOn',
+  'ModifiedOn',
+  'IntroducedVersion',
+  'IsValidForForm',
+  'IsValidForGrid',
+];
 const PREFIX = /^[a-z0-9]+_/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OBJECT_TYPE_CODES = {
@@ -1773,6 +1782,16 @@ export function createMetadataService({
     return [...new Set(names.map((name) => name.toLowerCase()))].sort((a, b) => Number(a > b) - Number(a < b));
   }
 
+  // One read asks for a table's columns several times. A loaded schema object never changes (an edit yields another
+  // object), so its column definitions are built once and shared: callers copy a definition before they change it.
+  const solutionColumns = new WeakMap();
+  function solutionColumnsOf(root, logical) {
+    if (!solutionColumns.has(root)) solutionColumns.set(root, new Map());
+    const tables = solutionColumns.get(root);
+    if (!tables.has(logical)) tables.set(logical, tableFields(root, logical));
+    return tables.get(logical);
+  }
+
   // The columns of a table: s is its Solution schema table, m its mapping.
   function columnsOf(root, logical, s, m) {
     const thin = mappedColumns(m);
@@ -1784,7 +1803,12 @@ export function createMetadataService({
     );
     const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
     const fields = s
-      ? { ...(!declaresColumns ? thin : {}), ...standardFields(logical), ...tableFields(root, logical), ...custom }
+      ? {
+          ...(!declaresColumns ? thin : {}),
+          ...standardFields(logical),
+          ...solutionColumnsOf(root, logical),
+          ...custom,
+        }
       : { ...thin, ...standardFields(logical), ...custom };
     // A status or status reason without an exported definition has the system one.
     const choices = editedChoices({ dataverse: { globalOptionSets: read(globalOptionSets) } });
@@ -1881,6 +1905,14 @@ export function createMetadataService({
     let tableType = 'Standard';
     if (src.isVirtual) tableType = 'Virtual';
     else if (elastic) tableType = 'Elastic';
+    // The platform's own tables are managed, and so are their labels, changed ones too (recorded 2026-12-24 on account,
+    // contact and fax).
+    const platform = Boolean(src.def);
+    const tableLabels = (labels, fallback) => {
+      const block = labelBlock(labels, fallback, lcid);
+      for (const label of [...block.LocalizedLabels, block.UserLocalizedLabel]) if (label) label.IsManaged = platform;
+      return block;
+    };
     const shape = {
       TableType: tableType,
       DataSourceId: null,
@@ -1910,18 +1942,17 @@ export function createMetadataService({
       IsValidForAdvancedFind: true,
       IsPrivate: false,
       HasChanged: null,
+      // A translated label replaces the one of its language that a Solution or the platform gives the table.
       // Labels the table writer (dataverse-metadata-tables.mjs) stores are dataverseMetadata.labels = { DisplayName, DisplayCollectionName, Description } of lcid maps.
-      DisplayName: labelBlock(
-        src.s?.labels ?? src.def?.labels ?? dm.labels?.DisplayName,
+      DisplayName: tableLabels(
+        { ...(src.s?.labels ?? src.def?.labels), ...dm.labels?.DisplayName },
         src.m?.label ?? capitalize(src.logical),
-        lcid,
       ),
-      DisplayCollectionName: labelBlock(
-        src.s?.collectionLabels ?? src.def?.collectionLabels ?? dm.labels?.DisplayCollectionName,
+      DisplayCollectionName: tableLabels(
+        { ...(src.s?.collectionLabels ?? src.def?.collectionLabels), ...dm.labels?.DisplayCollectionName },
         src.m?.collectionLabel ?? capitalize(src.entitySet),
-        lcid,
       ),
-      Description: labelBlock(dm.labels?.Description ?? null, null, lcid),
+      Description: tableLabels({ ...src.s?.descriptionLabels, ...dm.labels?.Description }, null),
       // Opt-in per table: the flag marks the entity set in $metadata when annotations=true.
       ChangeTrackingEnabled: boolOf(
         src.s?.changeTrackingEnabled ?? src.m?.changeTrackingEnabled ?? dm.ChangeTrackingEnabled ?? false,
@@ -1938,8 +1969,9 @@ export function createMetadataService({
     // EntityMetadata has no such property).
     if (elastic) Object.assign(shape, { CanCreateCharts: false, IsDuplicateDetectionEnabled: false });
     const result = withOverrides(shape, dm);
-    // EntityMetadata.IsManaged: true while a managed layer holds the table (dataverse-metadata-relationships.mjs projectManagedFlags).
-    result.IsManaged = dm.managedLayer === true;
+    // EntityMetadata.IsManaged: a platform table, or one that a managed layer holds (dataverse-metadata-relationships.mjs
+    // projectManagedFlags).
+    result.IsManaged = platform || dm.managedLayer === true;
     if (src.isVirtual) result.TableType = 'Virtual';
     else result.TableType = elastic ? 'Elastic' : 'Standard';
     for (const [property, field] of [
@@ -1962,7 +1994,7 @@ export function createMetadataService({
       AttributeType: attrType,
       AttributeTypeName: { Value: typeName },
       ColumnNumber: null,
-      Description: labelBlock(null, null, lcid),
+      Description: labelBlock(def.descriptionLabels ?? null, null, lcid),
       DisplayName: labelBlock(def.labels, def.label ?? name, lcid),
       EntityLogicalName: src.logical,
       HasChanged: null,
@@ -2091,6 +2123,7 @@ export function createMetadataService({
           ? {
               ...def,
               labels: def.labels ?? facts.labels,
+              descriptionLabels: def.descriptionLabels ?? facts.descriptionLabels,
               requiredLevel: def.requiredLevel ?? facts.requiredLevel,
               // A file or image column keeps its SchemaName as sent (live cov10-operations 1797693612364
               // r10-column-put-full-retrieved-definition.doc.typed.read: pqwp_doc).
@@ -2120,6 +2153,8 @@ export function createMetadataService({
         IsPrimaryImage: facts.isPrimaryImage ?? null,
       });
     meta.IsSecured = boolOf(dm.IsSecured ?? facts.isSecured ?? meta.IsSecured ?? false);
+    if (isSecurableLookup(src.logical, name, type, facts.isCustomField ?? custom))
+      Object.assign(meta, { CanBeSecuredForRead: true, CanBeSecuredForCreate: true, CanBeSecuredForUpdate: true });
     // Solution exports may omit system columns. Their generated definitions lack mapping flags.
     const mappedAudit = src.fields[name]
       ? undefined
@@ -2262,16 +2297,48 @@ export function createMetadataService({
     return target === src.logical ? src : source(target);
   }
 
+  // A column of a standard table has its own number, dates, version and form and grid flags too (recorded: the column
+  // metadata of contact in a hosted list answer, for platform columns and for one that a solution added).
+  function withCreationFacts(src, attribute) {
+    const name = attribute.LogicalName;
+    const recorded = src.def ? recordedColumn(src.logical, name) : null;
+    const facts = { ...attribute, ...recorded };
+    // An export states the flags of its columns.
+    if (src.fields[name]?.columnMetadata?.displayMask != null)
+      for (const flag of ['IsValidForForm', 'IsValidForGrid']) facts[flag] = attribute[flag];
+    const added = columnFacts(src, name);
+    Object.assign(facts, added);
+    // A column added to the table (recorded 2026-12-24 on account): its labels have ids, and Settings is an empty list.
+    return added.ColumnNumber ? withLabelIds({ ...facts, Settings: facts.Settings ?? [] }, '') : facts;
+  }
+
+  // The columns as the SDK messages answer them: with the facts of the Web API's definitions.
+  function sdkAttributesOf(src) {
+    if (!customTable(src)) return httpAttributesOf(src);
+    const facts = creationFactsOf(src);
+    return attributesOf(src).map((attribute) => ({ ...attribute, ...facts[attribute.LogicalName] }));
+  }
+
+  // What the Web API's definitions say about the creation of each column, where they say something.
+  const creationFactsOf = (src) =>
+    Object.fromEntries(
+      httpAttributesOf(src).map((attribute) => [
+        attribute.LogicalName,
+        Object.fromEntries(CREATION_FACTS.filter((key) => attribute[key] != null).map((key) => [key, attribute[key]])),
+      ]),
+    );
+
   /** The Web API definitions of a table's columns: a custom table's platform columns take their platform definitions. */
   function httpAttributesOf(src) {
     const list = attributesOf(src);
-    if (!customTable(src)) return list;
+    if (!customTable(src)) return list.map((attribute) => withCreationFacts(src, attribute));
     const entity = httpEntity(src, entityOf(src));
     const byName = new Map(list.map((a) => [a.LogicalName, a]));
     const table = {
       idColumn: src.idColumn,
       schemaName: entity.SchemaName,
-      label: entity.DisplayName?.UserLocalizedLabel?.Label ?? null,
+      // The texts of the platform's columns name the table as its Solution does. Assumed: a later translation leaves them.
+      label: pickLabel(src.s?.labels, lcid) ?? entity.DisplayName?.UserLocalizedLabel?.Label ?? null,
       ownership: src.ownership,
     };
     // A lookup's name column is as long as its target's primary name column.
@@ -2687,7 +2754,7 @@ export function createMetadataService({
       { picklist: 'Picklist', boolean: 'Boolean', state: 'State', status: 'Status' }[set.type] ?? 'Picklist',
     IsGlobal: true,
     IsCustomOptionSet: true,
-    IsManaged: false,
+    IsManaged: set.managed === true,
     IntroducedVersion: set.introducedVersion ?? null,
     IsCustomizable: {
       Value: set.isCustomizable ?? true,
@@ -2737,8 +2804,8 @@ export function createMetadataService({
       IsGlobal: true,
       // The standard file's sets (standardGlobalOptionSets) are platform sets, not created ones.
       IsCustomOptionSet: !standardGlobalOptionSets()[name],
-      // true while a managed layer holds the set (dataverse-metadata-relationships.mjs projectManagedFlags).
-      IsManaged: set.managedLayer === true,
+      // true while a managed layer holds the set (dataverse-metadata-relationships.mjs projectManagedFlags), or a managed source.
+      IsManaged: set.managedLayer === true || set.managed === true,
       IntroducedVersion: set.IntroducedVersion ?? set.introducedVersion ?? null,
       IsCustomizable: set.IsCustomizable ?? {
         Value: set.isCustomizable ?? true,
@@ -3335,6 +3402,11 @@ export function createMetadataService({
     },
 
     objectTypeCode: (logical) => objectTypeCode(logical),
+    /** By column: the number, dates, version and form and grid flags that the column's definition states. */
+    columnCreationFacts(logical) {
+      const src = source(logical);
+      return src ? creationFactsOf(src) : {};
+    },
     displayName: (logical) => {
       const src = source(logical);
       return src ? entityOf(src).DisplayName?.UserLocalizedLabel?.Label : undefined;
@@ -3429,7 +3501,7 @@ export function createMetadataService({
       if (!src) return null;
       const bits = entityFilterBits(entityFilters);
       const out = { '@odata.type': '#Microsoft.Dynamics.CRM.EntityMetadata', ...entityOf(src) };
-      if (bits & 2) Object.assign(out, { Attributes: attributesOf(src), Keys: keysOf(src) });
+      if (bits & 2) Object.assign(out, { Attributes: sdkAttributesOf(src), Keys: keysOf(src) });
       if (bits & 4) Object.assign(out, { Privileges: privilegesOf(src) });
       if (bits & 8)
         Object.assign(out, {
@@ -3471,7 +3543,7 @@ export function createMetadataService({
       if (entityKey != null) sources = [sourceFor(entityKey)];
       else if (GUID.test(String(attributeKey ?? ''))) sources = logicalNames().map((n) => source(n));
       for (const src of sources) {
-        const hit = src && attributeIn(src, attributeKey);
+        const hit = src && attributeAmong(sdkAttributesOf(src), attributeKey);
         if (hit) return { AttributeMetadata: limitLabels(hit, labelLanguages) };
       }
       return null;

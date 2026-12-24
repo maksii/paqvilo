@@ -19,6 +19,7 @@ import {
   writerLockBusyMessage,
 } from '../lib/transactional-files.mjs';
 import { stateFileEndpoints } from '../lib/state-file-claim.mjs';
+import { holdStartToken, newStartIdentity, startTokenOf } from '../../lense/process-identity.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
@@ -281,6 +282,99 @@ test('a lock naming this process with a nonce it does not hold is reclaimed: its
   await store.create('item', { itemid: 'written' });
   assert.deepEqual(await fs.readdir(root), ['state.json']);
 });
+
+/**
+ * An unrelated live process, for a lock that names its number. With `foreign` the system answers for it as for a process
+ * of another account: it exists, and this account may not signal it.
+ */
+function unrelatedProcess(t, foreign) {
+  const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+    stdio: ['pipe', 'ignore', 'inherit'],
+    windowsHide: true,
+  });
+  const exited = once(other, 'exit');
+  ownedFixture(t).add(async () => {
+    other.stdin.end();
+    await exited;
+  });
+  const { kill } = process;
+  if (foreign)
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid === other.pid) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM', syscall: 'kill' });
+      return kill.call(process, pid, signal);
+    });
+  return other;
+}
+
+for (const foreign of [false, true])
+  test(
+    `Windows: a lock is reclaimed when a program of ${foreign ? 'another' : 'this'} account has the number of its ended writer, and kept while the writer runs`,
+    { skip: process.platform === 'win32' ? false : 'a start token names its writer on Windows only' },
+    async (t) => {
+      const file = path.join(await directory(t), 'state.json'),
+        lock = `${file}.lock`;
+      const other = unrelatedProcess(t, foreign);
+      const start = newStartIdentity();
+      const pipe = holdStartToken(startTokenOf(start));
+      await once(pipe, 'listening');
+      const live = record(other.pid, { start });
+      await fs.writeFile(lock, live.text);
+      assert.equal(
+        (await takeWriterLock(file)).busy?.kind,
+        'live',
+        'the pipe of the start token shows the writer running',
+      );
+      assert.equal(await fs.readFile(lock, 'utf8'), live.text);
+      // The system removes the pipe with its writer.
+      await new Promise((resolve) => pipe.close(resolve));
+      const reported = [];
+      const taken = await takeWriterLock(file, { onReclaim: (entry) => reported.push(entry.ownerPid) });
+      assert.equal(taken.busy, undefined);
+      assert.deepEqual(reported, [other.pid]);
+      // This writer holds the pipe of the token its own lock names.
+      const own = JSON.parse(taken.text);
+      assert.match(own.start, /^token:[\da-f]{32}$/);
+      await fs.writeFile(lock, JSON.stringify({ ...own, owner: live.owner, pid: other.pid }));
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+      // Without a token nothing tells the two apart: the lock is kept.
+      const unnamed = record(other.pid);
+      await fs.writeFile(lock, unnamed.text);
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+    },
+  );
+
+for (const foreign of [false, true])
+  test(
+    `Linux: a lock is reclaimed when a program of ${foreign ? 'another' : 'this'} account has the number of its ended writer, and kept while the writer runs`,
+    { skip: process.platform === 'linux' ? false : 'start ticks name the writer on Linux only' },
+    async (t) => {
+      const file = path.join(await directory(t), 'state.json'),
+        lock = `${file}.lock`;
+      const other = unrelatedProcess(t, foreign);
+      // The start in clock ticks since boot: field 22 of the process's stat line, the 20th after its name.
+      const stat = `/proc/${other.pid}/stat`,
+        ticks = (await fs.readFile(stat, 'utf8')).split(') ').at(-1).split(' ')[19];
+      const live = record(other.pid, { ticks });
+      await fs.writeFile(lock, live.text);
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live', 'the start shows the writer running');
+      assert.equal(await fs.readFile(lock, 'utf8'), live.text);
+      const ended = record(other.pid, { ticks: String(Number(ticks) - 1) });
+      await fs.writeFile(lock, ended.text);
+      // A start that cannot be read (/proc may hide the processes of other accounts) says nothing: the lock is kept.
+      const { readFile } = fs;
+      const hidden = t.mock.method(fs, 'readFile', async (name, ...rest) => {
+        if (name === stat) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+        return readFile(name, ...rest);
+      });
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+      hidden.mock.restore();
+      const reported = [];
+      const taken = await takeWriterLock(file, { onReclaim: (entry) => reported.push(entry.ownerPid) });
+      assert.equal(taken.busy, undefined);
+      assert.deepEqual(reported, [other.pid]);
+      await releaseWriterLock(file, taken);
+    },
+  );
 
 test('starters racing to reclaim one stale lock: exactly one reclaims it and takes the lock', async (t) => {
   const root = await directory(t),

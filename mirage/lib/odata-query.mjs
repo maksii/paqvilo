@@ -7,7 +7,7 @@ import { DataError } from './data-error.mjs';
 import { conditionTree, readNativeFilter } from './dataverse-filter-reader.mjs';
 import { looseDateTime, parameterDateTime, parseGuidText } from './dataverse-filter-values.mjs';
 import { isExactNumeric, parseNumericLiteral, roundNumeric, sumNumeric, averageNumeric } from './exact-numeric.mjs';
-import { distinctValues, emptyAggregate, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
+import { distinctValues, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import { CRM_FUNCTIONS, choicesEqual, compileOperator, stringFunctionMatcher } from './dataverse-conditions.mjs';
 import {
   compareForFilter,
@@ -163,12 +163,22 @@ export function checkOperandTypes(node, columnDefinition) {
   visit(node);
 }
 
+// A text function compared with true or false, or null for any other comparison. The service ignores what the function is
+// compared with, `eq false` and `ne true` included (recorded for the Dataverse and the portal Web API). In the filter rows of a
+// flow trigger (counts) the comparison holds, on either side.
+function textFunctionCondition(op, left, right, counts) {
+  if (!counts) return left.type === 'string' && right.kind === 'boolean' ? left : null;
+  const [call, literal] = left.type === 'string' ? [left, right] : [right, left];
+  if (call.type !== 'string' || literal.kind !== 'boolean' || !['eq', 'ne'].includes(op)) return null;
+  return literal.value === (op === 'eq') ? call : { type: 'not', operand: call };
+}
 /**
  * Parse an OData expression into an AST.
  * strictEdm (Dataverse Web API records only; default off, so portal and flow readers are unchanged): the
  * simulator's extended functions answer 501 "isn't supported", and comparisons between operand types that can
  * never match fail statically (0x80060888) before any row is read. columnDefinition(name) gives column metadata.
  * extendedFunctionsNotImplemented: the extended functions answer that 501 without strictEdm's operand typing (portal).
+ * textFunctionsCompare: a text function compared with true or false is that comparison (the filter rows of a flow trigger).
  */
 export function parseODataExpression(
   source,
@@ -181,6 +191,7 @@ export function parseODataExpression(
     columnDefinition = () => null,
     nativeSyntax = false,
     boundTree = false,
+    textFunctionsCompare = false,
   } = {},
 ) {
   if (nativeSyntax) {
@@ -424,7 +435,9 @@ export function parseODataExpression(
     if (ODATA_COMPARISON.has(op)) {
       take();
       conditions++;
-      return { type: 'compare', op, left, right: unary() };
+      const right = unary();
+      const asked = dialect === 'dataverse' ? textFunctionCondition(op, left, right, textFunctionsCompare) : null;
+      return asked ?? { type: 'compare', op, left, right };
     }
     if (op === 'in') {
       if (dialect !== 'extended')
@@ -572,9 +585,19 @@ function pathNavigation(currentMapping, currentRow, head, ctx) {
   return navigation;
 }
 
+/** The any and all lambdas of an expression, without those inside another one. */
+export function outerLambdas(node) {
+  if (node.type === 'lambda') return [node];
+  return [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])].flatMap((part) =>
+    part?.type ? outerLambdas(part) : [],
+  );
+}
+
 /**
  * Compile an AST into a predicate over store rows.
- * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now }
+ * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
+ *        hiddenColumn?(mapping,attr) -> (row) => whether column security hides it, or null,
+ *        uncheckedLambdas?, readableLambdas?, readableRow?(row) (lambda-permissions.mjs) }
  */
 export function compileODataPredicate(ast, mapping, ctx) {
   const settings = ctx.settings ?? {};
@@ -606,7 +629,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
       currentMapping = navigation.mapping;
       [head, ...rest] = rest;
       if (currentRow == null)
-        return { value: undefined, definition: ctx.definition(currentMapping.logicalName, head), unjoined: true };
+        return {
+          value: undefined,
+          definition: ctx.definition(currentMapping.logicalName, head),
+          unjoined: true,
+          hidden: ctx.nativeQuery === true && scope.size > 0 && ctx.hiddenColumn?.(currentMapping, head)?.({}) === true,
+        };
     }
     if (currentRow == null) return { value: undefined, definition: null };
     const nav = (ctx.relationships?.(currentMapping) ?? currentMapping.relationships)?.[head];
@@ -624,9 +652,17 @@ export function compileODataPredicate(ast, mapping, ctx) {
         definition: { dataverseType: 'lookup' },
       };
     }
-    return { value: columnValue(currentRow, head), definition: ctx.definition(currentMapping.logicalName, head) };
+    const definition = ctx.definition(currentMapping.logicalName, head);
+    const hidden = ctx.hiddenColumn?.(currentMapping, head)?.(currentRow) === true;
+    // A direct Dataverse read asks a condition through a lookup of the related row. One whose column is hidden from the caller
+    // meets none, as if there were no related row: `ne` and a negated condition take every row, whatever the value (recorded
+    // 2026-12-23, four runs). The row's own hidden column stays unknown, and so does a lookup inside any and all.
+    if (hidden && ctx.nativeQuery && depth && scope.size === 0) return { value: undefined, definition, unjoined: true };
+    return { value: columnValue(currentRow, head), definition, hidden };
   };
-  const collection = (segments, row, rowMapping, scope) => {
+  const lambdaNavigation = (node) =>
+    node.body && ctx.uncheckedLambdas?.has(node) ? ctx.navigateUnchecked : ctx.navigate;
+  const collection = (segments, row, rowMapping, scope, navigateLast) => {
     let [head, ...rest] = segments;
     let currentRow = row,
       currentMapping = rowMapping;
@@ -647,7 +683,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
       [head, ...rest] = rest;
       if (currentRow == null) return { rows: [], mapping: currentMapping };
     }
-    const navigation = ctx.navigate(currentMapping, currentRow, head);
+    const navigation = navigateLast(currentMapping, currentRow, head);
     if (!navigation)
       fail(
         `Could not find a navigation property named '${head}' on ${currentMapping.logicalName}.`,
@@ -706,7 +742,40 @@ export function compileODataPredicate(ast, mapping, ctx) {
     const fn = compile(node);
     return ['path', 'literal', 'call'].includes(node.type) ? (row, m, s) => truthOf(fn(row, m, s)) : fn;
   };
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ const compile = (node) => {
+  // Whether a condition reads a hidden column of the row, inside a function call or a nested lambda included.
+  const readsHidden = (node) => {
+    if (node.type === 'path')
+      return (row, rowMapping, scope) => resolvePath(node.segments, row, rowMapping, scope).hidden === true;
+    if (node.type === 'crm') {
+      const segments = [
+        ...(node.variable ? [node.variable] : []),
+        ...String(node.params.PropertyName.value).split('/'),
+      ];
+      return readsHidden({ type: 'path', segments });
+    }
+    if (node.type === 'lambda') {
+      const body = node.body ? readsHidden(node.body) : () => false;
+      return (row, rowMapping, scope) => {
+        const { rows, mapping: target } = collection(node.path, row, rowMapping, scope, lambdaNavigation(node));
+        return rows.some((item) =>
+          body(item, target, new Map([...scope, [node.variable, { row: item, mapping: target }]])),
+        );
+      };
+    }
+    const parts = [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])]
+      .filter((part) => part?.type)
+      .map(readsHidden);
+    return (row, rowMapping, scope) => parts.some((part) => part(row, rowMapping, scope));
+  };
+  // A condition on a column that column security hides from the caller is unknown, `eq null`, `ne` and a negated condition
+  // included, so no row matches it; another branch of an `or` still can.
+  const compile = (node) => {
+    const condition = compileNode(node);
+    if (!ctx.hiddenColumn || !['compare', 'in', 'string', 'crm'].includes(node.type)) return condition;
+    const hidden = readsHidden(node);
+    return (row, rowMapping, scope) => (hidden(row, rowMapping, scope) ? null : condition(row, rowMapping, scope));
+  };
+  /* NOSONAR: single-pass routine, splitting it would change shared state */ const compileNode = (node) => {
     switch (node.type) {
       case 'literal':
         return () => node.value;
@@ -864,7 +933,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
           if (resolved && !joined(resolved)) return false;
           const value = subjectFn(row, m, s);
           // A negated text condition takes the rows without a value.
-          if (isEmpty(value)) return ctx.nativeQuery ? false : null;
+          if (isEmpty(value)) return ctx.nativeQuery || ctx.negatedTextMatchesNull ? false : null;
           return matcher(value, resolved?.definition);
         };
       }
@@ -939,22 +1008,34 @@ export function compileODataPredicate(ast, mapping, ctx) {
       case 'lambda': {
         boundPath(node.path);
         const body = node.body ? truth(node.body) : null;
+        // Read over every related row, also those that the visitor may not read (lambda-permissions.mjs).
+        const navigateLast = lambdaNavigation(node);
+        // A direct Dataverse read asks whether a related row meets the condition, so any and all are never unknown (recorded
+        // 2026-12-23, two runs): a row with a stored null does not meet it and fails all, and one whose column is hidden from
+        // the caller neither meets nor fails it. A lambda in a lambda is not recorded and stays unknown.
+        const settles = ctx.nativeQuery && node.body && !outerLambdas(node.body).length;
+        const hidden = settles && ctx.hiddenColumn ? readsHidden(node.body) : null;
+        // any: true if one item is true; all: false if one item is false; else
+        // unknown when an item is unknown.
+        const decisive = node.kind === 'any';
+        // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
+        // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none. A direct
+        // Dataverse read leaves such a row out of `not all` as well (recorded 2026-12-23, two runs).
+        let overNone = !decisive && !ctx.lambdaAllNeedsRows;
+        if (!decisive && ctx.nativeQuery) overNone = null;
         return (row, rowMapping, scope) => {
-          const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope);
+          const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope, navigateLast);
           if (!body) return rows.length > 0;
-          // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
-          // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none.
-          if (node.kind === 'all' && (ctx.lambdaAllNeedsRows || ctx.nativeQuery) && rows.length === 0) return false;
-          const test = (item) =>
-            body(item, targetMapping, new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]));
-          // any: true if one item is true; all: false if one item is false; else
-          // unknown when an item is unknown.
-          const decisive = node.kind === 'any';
+          if (rows.length === 0) return overNone;
+          const scopeOf = (item) => new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]);
           let unknown = false;
           for (const item of rows) {
-            const value = test(item);
+            const inner = scopeOf(item);
+            const value = body(item, targetMapping, inner);
             if (value === decisive) return decisive;
-            if (value == null) unknown = true;
+            if (value != null) continue;
+            if (!settles || scope.size > 0) unknown = true;
+            else if (!decisive && !hidden?.(item, targetMapping, inner)) return false;
           }
           return unknown ? null : !decisive;
         };
@@ -986,7 +1067,11 @@ export function compileODataPredicate(ast, mapping, ctx) {
     }
   };
   const predicate = truth(ast);
-  return (row) => predicate(row, mapping, new Map()) === true;
+  const readable = ctx.readableLambdas ?? [];
+  return (row) =>
+    predicate(row, mapping, new Map()) === true &&
+    ctx.readableRow?.(row) !== false &&
+    readable.every(({ path }) => collection(path, row, mapping, new Map(), ctx.navigate).rows.length > 0);
 }
 
 // ---- Query options
@@ -1221,17 +1306,29 @@ export function applyPaths(steps) {
   return out;
 }
 
+// A definition is derived from the table's whole metadata, so a query resolves each path once, not once per row. The first
+// row that needs it asks, so a query without rows adds no metadata check.
+function oncePerPath(definitionOf) {
+  const known = new Map();
+  return (path) => {
+    const name = path.join('/');
+    if (!known.has(name)) known.set(name, definitionOf(path));
+    return known.get(name);
+  };
+}
+
 /** Sort rows by $orderby with Dataverse semantics and a primary-key tie breaker. */
 export function sortRows(
   rows,
   specs,
   { mapping, valueOf, definition, lookupName, collation = 'CI_AI', rawChoice = false, tieBreak = true },
 ) {
+  const definitionOf = oncePerPath(definition);
   const keyed = rows.map((row, index) => ({
     row,
     index,
     keys: specs.map((spec) =>
-      makeSortKey(valueOf(row, spec.path), { definition: definition(spec.path), rawChoice, lookupName }),
+      makeSortKey(valueOf(row, spec.path), { definition: definitionOf(spec.path), rawChoice, lookupName }),
     ),
     pk: tieBreak ? makeSortKey(row?.[mapping.idColumn], { definition: { dataverseType: 'primarykey' } }) : null,
   }));
@@ -1253,13 +1350,10 @@ export function sortRows(
   if (aggregate.method === '$count') return rows.length;
   const values = rows.map((row) => ctx.pathValue(row, aggregate.path)).filter((value) => !isEmpty(scalar(value)));
   if (aggregate.method === 'countdistinct') return distinctValues(values, ctx.settings?.collation).length;
-  if (ctx.nativeQuery && (aggregate.method === 'sum' || aggregate.method === 'average')) {
-    const definition = ctx.pathDefinition(aggregate.path);
-    if (rows.length === 0) return emptyAggregate(definition);
-    const result = numericAggregate(aggregate.method, values, definition);
-    // As over FetchXML, an integer sum of nulls is 0 (live open5 apply.none.group).
-    return result == null && aggregate.method === 'sum' && fieldKind(definition) === 'integer' ? 0 : result;
-  }
+  // The page of a direct read answers 0 for a whole number without a value (dataverse-records.mjs nativeApplyPage).
+  if (ctx.nativeQuery && !values.length) return null;
+  if (ctx.nativeQuery && (aggregate.method === 'sum' || aggregate.method === 'average'))
+    return numericAggregate(aggregate.method, values, ctx.pathDefinition(aggregate.path));
   const numbers = values.map((value) => Number(scalar(value))).filter(Number.isFinite);
   const definition = ctx.pathDefinition(aggregate.path),
     numericKind = fieldKind(definition),
@@ -1275,7 +1369,6 @@ export function sortRows(
       break;
     case 'min':
     case 'max': {
-      if (ctx.nativeQuery && rows.length === 0) return emptyAggregate(ctx.pathDefinition(aggregate.path));
       if (!values.length) break;
       const definition = ctx.pathDefinition(aggregate.path);
       const keyed = values.map((value) => ({ value, key: makeSortKey(value, { definition, rawChoice: true }) }));
@@ -1353,7 +1446,8 @@ function joinedGroupRows(rows, properties, ctx) {
 }
 
 /** Apply $apply group/aggregate steps over already permission-filtered rows. */
-export function evaluateApply(steps, rows, ctx) {
+export function evaluateApply(steps, rows, context) {
+  const ctx = { ...context, pathDefinition: oncePerPath(context.pathDefinition) };
   let current = rows;
   let grouped = false;
   // Of consecutive filter steps, the platform keeps only the last one.

@@ -44,7 +44,14 @@ test('a packaged toolkit requires the Function dependencies locally at their loc
   const sample = path.join(root, 'examples/implicit-grant');
   const functions = path.join(sample, 'functions');
   const entry = path.join(sample, 'run-local.mjs');
-  for (const file of ['scripts/ensure-dependencies.mjs', 'lense/entry-point.mjs', 'lense/process-identity.mjs']) {
+  const modules = [
+    'scripts/ensure-dependencies.mjs',
+    'lense/child-output.cjs',
+    'lense/child-output.mjs',
+    'lense/entry-point.mjs',
+    'lense/process-identity.mjs',
+  ];
+  for (const file of modules) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await copyFile(new URL('../../' + file, import.meta.url), path.join(root, file));
   }

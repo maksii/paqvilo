@@ -24,7 +24,7 @@ export async function personaFixture(t, {count=60, curated=50, groupCount=5, ...
     simulator:{mode:'local',pageMode:'local',permissionSource:'configured',identity:{contactId:contactId(1),roleSource:'memberships'},contactRoles:[{contactId:contactId(1),roleId:'reviewer'}],endpoints:[]},
   };
   const pack={id:'persona-fixture',name:'Synthetic personas',description:'Invented fixture only',matches:()=>true,presets:()=>({}),personaCatalog:packCatalog};
-  const app=await createSimulator({...fixture,initial,packs:[pack],watch:false,...options});
+  const app=await createSimulator({...fixture.options,initial,packs:[pack],watch:false,...options});
   fixture.onCleanup(()=>app.close());
   const call=async(route,method='GET',body,headers={})=>{
     const response=await fetch(app.url+'/_sim/api'+route,{method,headers:{'content-type':'application/json','x-sim-csrf':app.csrf,...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});

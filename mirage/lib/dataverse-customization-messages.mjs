@@ -2,9 +2,8 @@
 // QueueUpdateRibbonClientMetadata, RetrieveFilteredForms, CopySystemForm, RetrieveUnpublished, RetrieveUnpublishedMultiple and
 // PublishTheme. Registered as extension operations (dataverse-operations.mjs).
 //
-// Publishing: Mirage keeps no unpublished layer. Every write applies at once (PublishXml does nothing, dataverse-metadata-tables.mjs),
-// so RetrieveUnpublished and RetrieveUnpublishedMultiple return the current rows, as the platform does for components with no
-// pending changes.
+// Publishing: RetrieveUnpublished and RetrieveUnpublishedMultiple show the changes of apps, views and forms that wait to be
+// published (dataverse-unpublished.mjs), and a new app. Every other write applies at once, so they return its current rows.
 //
 // Ribbons: Mirage has no ribbon model and does not read RibbonDiffXml from Solutions. Every ribbon answer is the documented
 // default (empty) RibbonDiffXml, zipped and base64 encoded.
@@ -88,12 +87,14 @@ function ribbonFilterOf(value) {
   return found[1];
 }
 
-// systemform id from a Target entity reference or a bare id; null when the parameter is absent.
-function destinationOf(target) {
-  if (target === undefined || target === null) return null;
-  const match = GUID.exec(String(target?.formid ?? target?.systemformid ?? target?.['@odata.id'] ?? target));
-  if (!match) throw invalid('Target must be a systemform reference.'); // native message text not known
-  return match[1];
+// What the Target of CopySystemForm says of the new form: its id and its name. A link to a form (@odata.id) says nothing.
+function copyTargetOf(target) {
+  if (target === undefined || target === null) return {};
+  if (typeof target !== 'object') throw invalid('Target must be a systemform.'); // native message text not known
+  const { formid, name } = target;
+  const id = GUID.exec(String(formid ?? ''))?.[1];
+  if (formid != null && !id) throw invalid('Target must be a systemform.');
+  return { ...(id && { formid: id }), ...(name != null && { name }) };
 }
 
 // The id of an entity reference given as an object, as its JSON text or as a bare id.
@@ -179,9 +180,11 @@ function operations(api) {
       requestId: c.requestId,
       // The service does not read the $select of a function as the selection of its rows: each links everything.
       wholeRows: true,
+      unpublished: true,
       collectionActions: c.collectionActions,
       collectionFunctions: c.collectionFunctions,
       propertyOrder: c.propertyOrder,
+      metadataOrders: c.metadataOrders,
       navigationOrder: c.navigationOrder,
       linkedNavigations: c.linkedNavigations,
       linkedCollections: c.linkedCollections,
@@ -321,36 +324,20 @@ function operations(api) {
       }),
     },
     {
-      // Copies a systemform. Target is the form the copy is written to; absent, a new row is created.
-      // Assumption: the copy's name and formid (undocumented).
+      // Copies a systemform. Target describes the new form, so the id of a form that exists is refused as a duplicate key, and
+      // a copy without a name is called like its source with a 1. The copy is published at once (recorded 2026-12-24, two runs).
+      // Not recorded: other columns of Target. They are not read.
       name: 'CopySystemForm',
       kind: 'action',
       binding: 'entity',
       entity: 'systemform',
       handle: async (c) => {
-        const destination = destinationOf(c.body?.Target);
+        const wanted = copyTargetOf(c.body?.Target);
         need(c, 'create', 'SystemForm', 'systemform');
-        const content = formContentOf(c.target.row);
+        const content = { ...formContentOf(c.target.row), name: `${c.target.row.name ?? ''}1`, ...wanted };
         // The primary id of systemform is formid (standard tables file), so every lookup and write uses the mapping's id column.
-        const idColumn = c.target.mapping.idColumn;
-        const newId = await write(async () => {
-          if (!destination) {
-            const created = await api.records.createInternal(c, 'systemform', content, { authorized: true });
-            return created[idColumn];
-          }
-          const row = tableOf(store, 'systemform').find((r) => sameId(r[idColumn], destination));
-          if (!row) throw notFound('systemform', destination);
-          api.principals.authorize({
-            user: c.user,
-            entity: 'systemform',
-            operation: 'write',
-            row,
-            mapping: c.target.mapping,
-          });
-          await api.records.updateInternal(c, 'systemform', row[idColumn], content, { authorized: true });
-          return row[idColumn];
-        });
-        return read(c, `/api/data/${c.version}/systemforms(${newId})`);
+        const created = await write(() => api.records.createInternal(c, 'systemform', content, { authorized: true }));
+        return read(c, `/api/data/${c.version}/systemforms(${created[c.target.mapping.idColumn]})`);
       },
       csdl: csdlOf('action', 'CopySystemForm', { bound: 'systemform', returns: 'mscrm.systemform' }),
     },

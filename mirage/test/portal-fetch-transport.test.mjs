@@ -26,7 +26,7 @@ test('observed transport uses RFC3986 punctuation escaping and separate ordered 
     () => assertPortalFetchXmlTransport("!'()* ", profile(29, 29, 29)),
     (e) => e.status === 500 && e.details.reason === 'uri-construction',
   );
-  assert.throws(() => observedConfig({ webApiFetchXmlTransport: profile(1, 2, 3) }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiFetchXmlTransport: profile(1, 2, 3) }));
   for (const value of [profile(3, 2, 4), { ...profile(1, 2, 3), encoding: 'arbitrary' }, profile('1', 2, 3)])
     assert.throws(
       () => observedConfig({ webApiFetchXmlTransport: value, evidence: 'Invented boundary controls' }),

@@ -196,3 +196,33 @@ test('an array or list count that cannot fit its declared size throws before any
   // list32 of 255 items whose size 5 covers one byte after the count.
   assert.throws(() => decode(Buffer.from([0xd0, 0, 0, 0, 5, 0, 0, 0, 0xff, 0x40])), RangeError);
 });
+
+// Coefficient and exponent of the binary integer decimal encoding (IEEE 754-2008, 3.5.2), which AMQP 1.0 uses (types 1.6.13-1.6.15).
+test('decimals are read as their exact text', () => {
+  const cases = {
+    7432800000: '0', // decimal32: exponent bias 101
+    '74318004d2': '12.34',
+    '74b18004d2': '-12.34',
+    7433800001: '1e2',
+    '7477f8967f': '9999999e90', // a coefficient above 23 bits
+    '746c495441': '9000.001',
+    7478000000: 'Infinity',
+    '8431800000000004d2': '12.34', // decimal64: bias 398
+    '846c7386f26fc0ffff': '9999999999999999',
+    '84ec68000000000001': '-900719925474099.3',
+    '847c00000000000000': 'NaN',
+    '94303c00000000000000000000000004e2': '12.50', // decimal128: bias 6176, as the .NET client writes 12.50m
+    '9430080000ffffffffffffffffffffffff': '7.9228162514264337593543950335',
+    '9430420000000000000000000000000005': '5e1',
+    '94f8000000000000000000000000000000': '-Infinity',
+    '947c000000000000000000000000000000': 'NaN',
+  };
+  for (const [bytes, expected] of Object.entries(cases))
+    assert.equal(decode(Buffer.from(bytes, 'hex'))[0], expected, bytes);
+  for (const code of ['74', '84', '94'])
+    assert.throws(() => decode(Buffer.from(code + '30', 'hex')), RangeError, 'a truncated decimal is refused');
+  const pair = Buffer.from('e00a0274318004d232800000', 'hex'); // array8 of two decimal32
+  assert.deepEqual(decode(pair)[0], ['12.34', '0']);
+  // decimal128 allows 34 digits: a larger coefficient is not canonical and means zero.
+  assert.equal(decode(Buffer.from('943041ffffffffffffffffffffffffffff', 'hex'))[0], '0');
+});

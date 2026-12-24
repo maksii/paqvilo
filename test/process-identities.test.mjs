@@ -63,7 +63,8 @@ for (const platform of ['win32', 'linux'])
 
 test('a Windows identity read is one PowerShell start without a time limit, and an unread helper reads nothing', async (t) => {
   const calls = [];
-  let outcome = { status: 0, signal: null, stdout: '1111\r\n' };
+  let outcome = { status: 0, signal: null, stdout: '1111\r\n' },
+    printed = '2222\r\npaqvilo:end\r\n';
   processPlatform(t, 'win32', {
     spawnSync(command, args, options) {
       calls.push(args.at(-1));
@@ -77,17 +78,21 @@ test('a Windows identity read is one PowerShell start without a time limit, and 
       calls.push(args.at(-1));
       assert.equal(command, 'powershell.exe');
       assert.equal(options.timeout, undefined);
-      done(null, '2222\r\n');
+      done(null, printed);
     },
   });
   assert.equal(processIdentity(110), '1111');
   assert.equal(await processIdentityAsync(120), '2222');
   assert.match(calls[0], /^\(Get-Process -Id 110 /);
-  assert.match(calls[1], /^\(Get-Process -Id 120 /);
+  assert.match(calls[1], /^\(Get-Process -Id 120 .*; 'paqvilo:end'$/);
   // A helper that did not run reads nothing, and is not started again.
   outcome = { status: null, signal: null, error: Object.assign(Error('Invented failure'), { code: 'ENOENT' }) };
   assert.equal(processIdentity(130), null);
   assert.equal(calls.length, 3);
+  // An answer without the end line was cut off: its number may be a part of the start time.
+  printed = '22';
+  assert.equal(await processIdentityAsync(120), null);
+  assert.equal(calls.length, 4);
 });
 
 test('an invalid PID or an aborted signal starts no helper', async (t) => {

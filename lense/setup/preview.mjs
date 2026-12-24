@@ -5,9 +5,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
+import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
+import { releaseHeld } from '../commands/mirage.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
+import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
+import { copiedPath } from './quick.mjs';
+import { openSetupLock } from './store.mjs';
 
 const SKIP = new Set(['node_modules', 'dist', 'coverage', 'bin', 'obj']);
 const posix = (file) => file.split(path.sep).join('/');
@@ -227,8 +233,14 @@ const holds = async (file, pattern) => {
  * One folder of the setup folder picker: its subfolders (dot folders and build output hidden, at most 500), each with what
  * it holds, and the folder written as the configuration writes it (`value`, from the source root). Read-only.
  */
-export async function listFolders({ directory, sourceRoot = directory, folder, files = null }) {
-  const current = path.resolve(directory, folder || '.');
+export async function listFolders({
+  directory,
+  sourceRoot = directory,
+  folder,
+  files = null,
+  platform = process.platform,
+}) {
+  const current = path.resolve(directory, (platform === 'win32' ? copiedPath(folder) : folder) || '.');
   let entries;
   try {
     entries = await fs.readdir(current, { withFileTypes: true });
@@ -304,6 +316,8 @@ const samePath = (a, b) => Boolean(a && b) && path.relative(a, b) === '';
 const seenReady = new Map();
 
 function sessionSite(sites, session, kind) {
+  // A runtime that no site owns (ownerScope) is no site's preview, also when a folder matches.
+  if (kind !== 'project' && session.catalogueScope?.catalogueSite === null) return undefined;
   const recorded =
     kind === 'project' ? session.portal : (session.catalogueScope?.catalogueSite ?? session.catalogueScope?.siteName);
   if (recorded) return sites.find((item) => item.id === recorded);
@@ -397,49 +411,145 @@ export async function previewSessions({ kind, file, sites = [], live }) {
 
 const ACTIONS = new Set(['start', 'stop', 'restart']);
 const operationFile = (file) => path.join(path.dirname(file), '.paqvilo', 'setup', 'preview-operation.json');
-const alive = (pid) => {
+/** The record is only ever replaced whole. Windows can refuse to open it at the moment of the replacement. */
+async function operationRecord(file, platform) {
+  const target = operationFile(file);
+  return JSON.parse(await waitOutSharingHold(target, () => fs.readFile(target, 'utf8'), platform));
+}
+const savedAt = (file) =>
+  fs.stat(file).then(
+    (stat) => stat.mtimeMs,
+    () => 0,
+  );
+/**
+ * Whether the configuration has changed since an operation began: by the settings a preview loads (`settings`), else by
+ * the files of all layers. A record without them, or a caller that gives none, compares the time of the main file.
+ */
+async function changedSince(value, file, configuration, settings) {
+  if (settings && value.identity) {
+    const identity = await configuration?.identity(value.site);
+    if (identity) return identity !== value.identity;
+  }
+  const revision = value.revision && (await configuration?.revision());
+  if (revision) return revision !== value.revision;
+  return Date.parse(value.at) < (await savedAt(file));
+}
+/** Whether Windows refuses this user a signal to `pid`: the process belongs to another account. */
+function signalRefused(pid) {
   try {
     process.kill(pid, 0);
-    return true;
+    return false;
   } catch (error) {
     return error.code === 'EPERM';
   }
-};
-/** The last start, stop or restart: { action, site, state: running | done | failed, step, message, at }. */
-export async function previewOperation(file) {
+}
+/** Whether the runner of a `running` record still runs. Windows can give the PID of an ended one to another program. */
+async function runnerAlive({ pid, at }, { platform = process.platform, startTimeOf } = {}) {
+  if (!isAlive(pid)) return false;
+  if (platform !== 'win32') return true;
+  // The runner belongs to this user, so a process that refuses the signal is another program.
+  if (signalRefused(pid)) return false;
+  const { recordedPidReused } = await import('../commands/mirage.mjs');
+  return !(await recordedPidReused(pid, Date.parse(at), { platform, startTimeOf }));
+}
+/**
+ * The last start, stop or restart: { action, site, state: running | done | failed, step, message, at, cancellable,
+ * settingsChanged }. The configurations of a folder share one record: an operation of another one is shown only while
+ * it runs, with the name of its file as `configuration`, and is never cancellable from here.
+ * `configuration` answers the current `identity(site)` and `revision()` (SetupStore), or null. `system` replaces how
+ * the process of the runner is read (platform, startTimeOf).
+ */
+export async function previewOperation(file, configuration = null, system = {}) {
   try {
-    const value = JSON.parse(await fs.readFile(operationFile(file), 'utf8'));
-    // A runner that died without a final record failed; a failure older than the configuration file no longer describes it.
-    if (value.state === 'running' && !alive(value.pid))
-      return { ...value, state: 'failed', message: value.message ?? 'The preview operation stopped unexpectedly.' };
-    const saved = await fs.stat(file).then(
-      (stat) => stat.mtimeMs,
-      () => 0,
-    );
-    if (value.state === 'failed' && Date.parse(value.at) < saved) return null;
-    // Settings saved after a preview started here apply only once it restarts.
+    const value = await operationRecord(file, system.platform);
+    // The page needs neither the digests nor the identity of the runner.
+    const { process: runner, configuration: owner, ...shown } = value;
+    for (const key of ['identity', 'revision', 'began']) delete shown[key];
+    const own = owner === undefined || samePath(owner, path.basename(file));
+    if (value.state === 'running' && (await runnerAlive(value, system)))
+      return own
+        ? { ...shown, cancellable: value.step === 'start' && Boolean(runner) }
+        : { ...shown, configuration: owner, cancellable: false };
+    if (!own) return null;
+    if (value.state === 'running') {
+      // A runner that died without a final record failed.
+      shown.state = 'failed';
+      shown.message ??= 'The preview operation stopped unexpectedly.';
+    }
+    // A failure older than the saved configuration no longer describes it.
+    if (shown.state === 'failed') return (await changedSince(value, file, configuration)) ? null : shown;
+    // Settings saved after a preview began to start here apply only once it restarts.
     return {
-      ...value,
-      settingsChanged: value.state === 'done' && value.action !== 'stop' && Date.parse(value.at) < saved,
+      ...shown,
+      settingsChanged: value.action !== 'stop' && (await changedSince(value, file, configuration, true)),
     };
   } catch {
     return null;
   }
 }
+
+/** The runner of the start that a stop ends, as it recorded itself. */
+async function runningStart(file) {
+  const { pid, process: runner, began } = await operationRecord(file);
+  return { pid, process: runner, began };
+}
+
+/** The operation files whose next operation this process is beginning. */
+const beginning = new Set();
+const BEGINNING = { state: 'Another preview operation is beginning.', work: 'preview operation', again: 'try again' };
+const warn = (message) => console.error(message);
+/** Removes what runners that were killed while they wrote the record `target` have left. No runner may be running. */
+async function removeUnfinishedRecords(target) {
+  const [folder, name] = [path.dirname(target), path.basename(target)];
+  for (const entry of await fs.readdir(folder))
+    if (entry.startsWith(`${name}.`) && entry.endsWith('.tmp'))
+      await fs.rm(path.join(folder, entry), { force: true }).catch(() => {});
+}
+const operationRunning = () =>
+  Object.assign(new Error('Another preview operation is still running; wait for it to finish.'), { status: 409 });
+
 /**
  * Starts, stops or restarts the local preview of `site` in a detached runner, so a restart outlives the preview that
- * serves this page. One operation at a time.
+ * serves this page. One operation at a time; a stop ends the start of its own site that is still running.
  */
-export async function runPreviewOperation({ kind, file, site = null, action, selection = null }) {
+export async function runPreviewOperation({ kind, file, site = null, action, selection = null, configuration = null }) {
   if (!ACTIONS.has(action)) throw Object.assign(new Error('Choose start, stop or restart.'), { status: 400 });
-  const current = await previewOperation(file);
-  if (current?.state === 'running')
-    throw Object.assign(new Error('Another preview operation is still running; wait for it to finish.'), {
-      status: 409,
-    });
   const target = operationFile(file);
-  await fs.mkdir(path.dirname(target), { recursive: true });
+  // Two requests at once would both find no running operation.
+  if (beginning.has(target)) throw operationRunning();
+  beginning.add(target);
+  try {
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    // So would two setup processes. From here to its record, an operation is known by this lock.
+    const lock = `${target}.lock`;
+    await openSetupLock(lock, { warn, checkHolderAtOnce: true }, BEGINNING);
+    try {
+      return await beginOperation({ kind, file, site, action, selection, configuration, target });
+    } finally {
+      await releaseHeld(lock, warn);
+    }
+  } finally {
+    beginning.delete(target);
+  }
+}
+
+async function beginOperation({ kind, file, site, action, selection, configuration, target }) {
+  const current = await previewOperation(file, configuration);
+  const cancels = action === 'stop' && current?.cancellable && current.site === site;
+  if (current?.state === 'running' && !cancels) throw operationRunning();
+  // The start that this stop was meant for has just finished: its preview has to be chosen now.
+  if (action === 'stop' && selection && !selection.stop && !cancels)
+    throw Object.assign(new Error('The start has just finished. Refresh, then stop the preview.'), { status: 409 });
+  if (!cancels) await removeUnfinishedRecords(target);
+  // The state before the start: whether it reads what is saved while it runs is not known.
+  const carried = {
+    configuration: path.basename(file),
+    identity: await configuration?.identity(site),
+    revision: await configuration?.revision(),
+  };
+  const cancel = cancels ? await runningStart(file) : undefined;
   const runner = fileURLToPath(new URL('./preview-runner.mjs', import.meta.url));
+  const token = startTokenOf(newStartIdentity());
   const child = spawn(
     process.execPath,
     [
@@ -450,9 +560,13 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
       file,
       site ?? '',
       JSON.stringify(selection),
+      JSON.stringify({ ...carried, cancel }),
+      ...(token ? [START_TOKEN_OPTION, token] : []),
     ],
-    { cwd: path.dirname(file), detached: true, stdio: 'ignore', windowsHide: true },
+    { cwd: path.dirname(file), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
   );
+  // A runner that has already ended is reported by its record.
+  child.stdin?.on('error', () => {});
   const record = {
     action,
     site,
@@ -461,7 +575,15 @@ export async function runPreviewOperation({ kind, file, site = null, action, sel
     pid: child.pid,
     at: new Date().toISOString(),
   };
-  await fs.writeFile(target, JSON.stringify(record));
+  // The runner waits until this record is written and then replaces it with its own. A write after that would remove the
+  // identity of the runner, and no stop could end the start.
+  try {
+    await replaceBytes(target, { bytes: JSON.stringify({ ...carried, ...record }) });
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+  child.stdin?.end('\n');
   child.unref();
   return record;
 }

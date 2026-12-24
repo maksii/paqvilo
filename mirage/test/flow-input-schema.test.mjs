@@ -25,7 +25,13 @@ const parse = (content, schema) =>
         Reply: {
           type: 'Response',
           runAfter: { Parse: ['Succeeded', 'Failed'] },
-          inputs: { body: { status: "@actions('Parse')['status']", outputs: "@outputs('Parse')" } },
+          inputs: {
+            body: {
+              status: "@actions('Parse')['status']",
+              outputs: "@outputs('Parse')",
+              error: "@actions('Parse')?['error']",
+            },
+          },
         },
       },
     },
@@ -41,7 +47,7 @@ test('enum comparison charges wide early mismatches and distinguishes array leng
   validateFlowInput([], { type: 'array', enum: [[]] });
   const result = await parse(Array(1), { type: 'array', enum: [[]] });
   assert.equal(result.body.status, 'Failed');
-  assert.equal(result.body.outputs.error.code, 'ValidationFailed');
+  assert.equal(result.body.error.code, 'ValidationFailed');
 });
 
 test('allOf checks every schema independently together with sibling constraints', () => {
@@ -186,7 +192,7 @@ test('flat schema assertions and repeated object scans share the bounded validat
   );
   const answer = await parse(value, { required: names });
   assert.equal(answer.body.status, 'Failed');
-  assert.equal(answer.body.outputs.error.code, 'LocalFlowUnsupported');
+  assert.equal(answer.body.error.code, 'LocalFlowUnsupported');
   validateFlowInput(smaller, { required: Object.keys(smaller) });
 });
 
@@ -198,13 +204,13 @@ test('ParseJson composition failures use its actual failure branch and successfu
   };
   const failed = await parse({ x_code: 5 }, schema);
   assert.equal(failed.body.status, 'Failed');
-  assert.equal(failed.body.outputs.error.code, 'ValidationFailed');
+  assert.equal(failed.body.error.code, 'ValidationFailed');
   for (const content of [{ x_code: 'local' }, { x_code: false }]) {
     const answer = await parse(content, schema);
-    assert.deepEqual(answer.body, { status: 'Succeeded', outputs: { body: content } });
+    assert.deepEqual(answer.body, { status: 'Succeeded', outputs: { body: content }, error: null });
   }
   const overlapping = await parse(2, { oneOf: [{ type: 'integer' }, { type: 'number' }] });
-  assert.equal(overlapping.body.outputs.error.code, 'ValidationFailed');
+  assert.equal(overlapping.body.error.code, 'ValidationFailed');
   const matching = await parse('2', { anyOf: [{ type: 'integer' }, { type: 'number' }] });
   assert.equal(matching.body.status, 'Succeeded');
 });
@@ -212,7 +218,7 @@ test('ParseJson composition failures use its actual failure branch and successfu
 test('ParseJson preserves unsupported schema errors instead of claiming an ordinary validation mismatch', async () => {
   const answer = await parse({}, { anyOf: [true, { $ref: 'https://example.invalid/schema.json' }] });
   assert.equal(answer.body.status, 'Failed');
-  assert.equal(answer.body.outputs.error.code, 'LocalFlowUnsupported');
+  assert.equal(answer.body.error.code, 'LocalFlowUnsupported');
 });
 
 test('a failing composed Request schema prevents every action from executing', () => {
@@ -254,4 +260,39 @@ test('an Http request trigger checks its body against the schema only with Enabl
     async () => run(flow({ type: 'Request', kind: 'Button', inputs: { schema } })),
     (error) => error.code === 'InvalidRequest',
   );
+});
+
+test('the evaluation limit grows with the rows of a value and names itself', () => {
+  const row = { type: 'object', required: ['x_name'], properties: { x_name: { type: 'string' } } };
+  for (let index = 0; index < 20; index++) row.properties['x_' + index] = { type: ['integer', 'null'] };
+  const schema = { type: 'array', items: row },
+    value = Array.from({ length: 2000 }, (_, index) => ({
+      x_name: 'row ' + index,
+      ...Object.fromEntries(
+        Array.from({ length: 20 }, (_unused, column) => ['x_' + column, column % 3 ? column : null]),
+      ),
+    }));
+  validateFlowInput(value, schema);
+  // A wrong value in the last row is a mismatch, not a limit.
+  value.at(-1).x_3 = 'text';
+  assert.throws(() => validateFlowInput(value, schema), { code: 'InvalidRequest', message: /\[1999\]\.x_3/ });
+  assert.throws(() => validateFlowInput(Array(10_001).fill(1), { items: true }), {
+    code: 'LocalFlowUnsupported',
+    message: /validation work limit of 10000 evaluation checks/,
+  });
+  // The limit has an end: a schema whose branches multiply the work of many rows is refused.
+  value.at(-1).x_3 = 3;
+  const heavy = { items: { allOf: Array(40).fill({ properties: row.properties }) } };
+  assert.throws(() => validateFlowInput(value, heavy), {
+    code: 'LocalFlowUnsupported',
+    message: /validation work limit of 1000000 evaluation checks/,
+  });
+});
+
+test('the schema traversal keeps its limit whatever the value holds', () => {
+  const value = Array.from({ length: 100 }, () => ({ x_name: 'x' }));
+  assert.throws(() => validateFlowInput(value, { items: { required: Array(10_001).fill('x_name') } }), {
+    code: 'LocalFlowUnsupported',
+    message: /validation work limit of 10000 schema traversal checks/,
+  });
 });

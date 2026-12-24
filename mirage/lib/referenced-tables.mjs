@@ -1,0 +1,79 @@
+// The tables that a portal export names, and what a state needs for them. mirage/docs/bootstrap-and-sources.md, "New tables".
+import { portalField as field } from './importer.mjs';
+import { isRemovedMapping } from './solution-data.mjs';
+import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
+
+const MISSING = 'TABLE_METADATA_MISSING';
+export const TABLE_NAME = /^[a-z][a-z0-9_]*$/i;
+
+/** The exported table permissions that are active. */
+export const activePermissions = (portal) =>
+  portal.records.filter((r) => r.kind === 'tablepermission' && Number(field(r, 'statecode', 0)) !== 1);
+
+/** The tables an export names: in its table permissions, FetchXML templates, forms, lists and enabled Web API settings. */
+export function referencedTables(portal) {
+  const names = activePermissions(portal).map((record) => field(record, 'entitylogicalname'));
+  for (const template of new Set(Object.values(portal.templates)))
+    for (const match of template.source.matchAll(/<(?:entity|link-entity)\b[^>]*\bname\s*=\s*["'](\w+)["']/gi))
+      names.push(match[1]);
+  for (const form of [...portal.forms, ...portal.lists]) names.push(form.entityName);
+  for (const [name, value] of Object.entries(portal.settings ?? {})) {
+    const table = /^Webapi\/([a-z][a-z0-9_]*)\/enabled$/i.exec(name)?.[1];
+    if (table && String(value).toLowerCase() === 'true') names.push(table);
+  }
+  return new Set(names.filter((name) => name && TABLE_NAME.test(name)).map((name) => name.toLowerCase()));
+}
+
+function inferredMapping(entity) {
+  const standard = standardTable(entity);
+  return {
+    entitySet: standard?.entitySet ?? pluralizeEntitySetName(entity),
+    entitySetSource: standard ? 'dataverse-reference' : 'pluralized',
+    idColumn: standard?.primaryIdAttribute ?? `${entity}id`,
+    idColumnSource: standard ? 'dataverse-reference' : 'convention',
+    ...(standard?.primaryNameAttribute ? { nameColumn: standard.primaryNameAttribute } : {}),
+    relationships: {},
+    inferred: true,
+  };
+}
+
+/**
+ * Add what `state` lacks of the tables these portals name: a mapping and an empty table. A mapping or table the state
+ * has stays as it is, so a kept state gets the tables its sources name since. Returns the findings about the tables that
+ * no Solution layer defines, without those whose mapping in the state is not the inferred one.
+ */
+export function addReferencedTables(state, portals, metadata) {
+  const findings = [];
+  for (const entity of new Set(portals.flatMap((portal) => [...referencedTables(portal)]))) {
+    const imported = metadata?.mappings?.[entity];
+    if (imported && !state.mappings[entity]) {
+      const { fieldMetadata: _fields, schemaComplete: _complete, ...mapping } = imported; // NOSONAR: binding is excluded from the rest object or is a placeholder
+      state.mappings[entity] = structuredClone(mapping);
+    }
+    if (!imported) {
+      const inferred = inferredMapping(entity);
+      // A table that lost its Solution is named by the portal alone, as at a start without that Solution.
+      if (isRemovedMapping(state.mappings[entity])) state.mappings[entity] = inferred;
+      const mapping = (state.mappings[entity] ??= inferred);
+      if (metadata?.mappings && mapping.entitySet === inferred.entitySet && mapping.idColumn === inferred.idColumn)
+        findings.push({
+          code: MISSING,
+          entity,
+          entitySet: mapping.entitySet,
+          message:
+            'The portal references this table, but no selected solution layer defines it; its entity set and primary key use the documented Dataverse catalogue or the pluralization fallback.',
+        });
+    }
+    // Asking for the key hands no table out (state-tracking.mjs): a start copies only the tables it changes.
+    if (!Object.hasOwn(state.tables, entity)) state.tables[entity] = [];
+  }
+  return findings.sort((a, b) => (a.entity < b.entity ? -1 : 1));
+}
+
+/** addReferencedTables for a state in force, whose findings about earlier sources are replaced. */
+export function refreshReferencedTables(state, portals, metadata) {
+  const findings = addReferencedTables(state, portals, metadata);
+  const others = (state.simulator.importDiagnostics ?? []).filter(({ code }) => code !== MISSING);
+  state.simulator.importDiagnostics = [...findings, ...others];
+  return state;
+}

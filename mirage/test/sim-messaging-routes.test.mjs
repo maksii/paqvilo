@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { messagingTopology } from '../lib/messaging-topology.mjs';
 import { createLocalMessageBus, messagingSettings } from '../lib/message-bus.mjs';
 import { createOutbox } from '../lib/outbox.mjs';
 import { createMessagingRoutes, redactSecrets } from '../lib/sim-messaging-routes.mjs';
@@ -110,6 +111,30 @@ test('DELETE /_sim/api/messages/<entity> needs the CSRF header and purges only t
   assert.deepEqual(purged.body, { entity: 'x-queue', purged: 1 });
   assert.equal(bus.peek('x-queue').length, 0);
   assert.equal(bus.peek('x-other').length, 1);
+});
+
+test('a declared queue is counted and purged under one name, whatever the case of the names that lead to it', async (t) => {
+  const { api, call } = await serve(t, (store) => {
+    const settings = messagingSettings({
+      local: { kind: 'local-queue', queues: { orders: {} } },
+      endpoints: { 'Invented queue': 'local/Orders' },
+    });
+    return { messaging: { bus: createLocalMessageBus({ store, topology: messagingTopology(settings) }), settings } };
+  });
+  const { bus } = api.providers.messaging;
+  await bus.send('Orders', { n: 1 });
+  await bus.send('orders', { n: 2 });
+  await api.store.transact(() => {
+    api.store.state.tables.paqvilo_queuemessage[0].entity = 'ORDERS'; // stored before the queue was declared
+  });
+  const { entities } = (await call('GET', '/_sim/api/messages')).body;
+  assert.deepEqual(
+    entities.map(({ entity, stats }) => [entity, stats.active]),
+    [['orders', 2]],
+  );
+  assert.equal((await call('GET', '/_sim/api/messages?entity=Orders')).body.messages.length, 2);
+  const purged = await call('DELETE', '/_sim/api/messages/Orders', { 'x-sim-csrf': CSRF });
+  assert.deepEqual(purged.body, { entity: 'Orders', purged: 2 });
 });
 
 test('GET /_sim/api/outbox filters by correlationId, channel and since', async (t) => {
@@ -273,4 +298,27 @@ test('DELETE fails closed when the simulator has no CSRF token, even without a h
   assert.equal((await call('DELETE', '/_sim/api/messages/x-queue')).status, 403);
   assert.equal((await call('DELETE', '/_sim/api/messages/x-queue', { 'x-sim-csrf': '' })).status, 403);
   assert.equal(bus.peek('x-queue').length, 1);
+});
+
+test('a query value that cannot be read is refused with its parameter, not read as another one', async (t) => {
+  const { api, call } = await serve(t, withBus);
+  for (let n = 0; n < 3; n++) await api.providers.messaging.bus.send('x-queue', { n }, { messageId: `m${n}` });
+  const parameter = async (path) => {
+    const { status, body } = await call('GET', path);
+    assert.deepEqual([status, body.error?.code], [400, 'InvalidQueryParameter'], path);
+    return body.error.parameter;
+  };
+  for (const max of ['0', '-1', 'two', '1.5'])
+    for (const entity of ['', '&entity=x-queue'])
+      assert.equal(await parameter(`/_sim/api/messages?max=${max}${entity}`), 'max');
+  assert.equal(await parameter('/_sim/api/outbox?summary=maybe'), 'summary');
+  const peeked = async (max) =>
+    (await call('GET', `/_sim/api/messages?entity=x-queue&max=${max}`)).body.messages.length;
+  assert.deepEqual([await peeked('2'), await peeked(''), await peeked('5000')], [2, 3, 3]);
+
+  await api.providers.outbox.capture({ channel: 'email', to: [], subject: 'Hello', body: 'Long text' });
+  const hasBody = async (summary) =>
+    Object.hasOwn((await call('GET', `/_sim/api/outbox?summary=${summary}`)).body.entries[0], 'body');
+  for (const value of ['1', 'true']) assert.equal(await hasBody(value), false, value);
+  for (const value of ['0', 'false', '']) assert.equal(await hasBody(value), true, value);
 });

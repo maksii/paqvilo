@@ -7,11 +7,23 @@ import test from 'node:test';
 import { createSimulator } from '../server.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { createChangeLog, nextRowVersion } from '../lib/dataverse-changes.mjs';
-import { runAtomic } from '../lib/dataverse-transaction-context.mjs';
+import { besideWaitingStep, runAtomic } from '../lib/dataverse-transaction-context.mjs';
+import { createRequestContext, runWithRequest } from '../lib/request-context.mjs';
+import { NS } from '../lib/dataverse-soap-xml.mjs';
+import { stateTrackingChecks } from '../lib/state-tracking.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
+import { entityValue, execute, pair, refValue, str, valueEl } from './support/soap-requests.mjs';
 import { clientCredentialsCall, signedInRequester } from './support/web-api.mjs';
 import { assemblyXml, disableSteps, pluginFixture, pluginId, stepXml } from './plugin-fixture.mjs';
+
+// Every copy a waiting step makes on first use is compared with a whole copy, and a difference fails the call.
+test.before(() => {
+  stateTrackingChecks.verify = true;
+});
+test.after(() => {
+  stateTrackingChecks.verify = false;
+});
 
 const source = `using System;
 using System.Net.Http;
@@ -143,10 +155,67 @@ namespace Invented.WidgetRules {
  }
 }`;
 
+async function accessToken(api, appId, secret) {
+  const response = await fetch(`${api.origin}/${api.tenantId}/oauth2/v2.0/token`, {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: appId,
+      client_secret: secret,
+      scope: `${api.origin}/.default`,
+    }),
+  });
+  return (await response.json()).access_token;
+}
+
+/** A multipart $batch with one changeset of `parts` ([method, path, body]); answers the statuses of its parts. */
+async function changeset(app, token, parts) {
+  const lines = parts.flatMap(([method, path, body], index) => [
+    '--change',
+    'Content-Type: application/http',
+    'Content-Transfer-Encoding: binary',
+    `Content-ID: ${index + 1}`,
+    '',
+    `${method} ${app.dataverse.origin}/api/data/v9.2/${path} HTTP/1.1`,
+    'Content-Type: application/json',
+    '',
+    JSON.stringify(body),
+  ]);
+  const response = await fetch(`${app.dataverse.origin}/api/data/v9.2/$batch`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'multipart/mixed;boundary=batch' },
+    body: [
+      '--batch',
+      'Content-Type: multipart/mixed;boundary=change',
+      '',
+      ...lines,
+      '--change--',
+      '--batch--',
+      '',
+    ].join('\r\n'),
+  });
+  return [...(await response.text()).matchAll(/^HTTP\/1\.1 (\d+)/gm)].map(([, status]) => Number(status));
+}
+
+async function soapStatus(app, token, message, xml) {
+  const response = await fetch(`${app.dataverse.origin}/XRMServices/2011/Organization.svc/web`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'text/xml; charset=utf-8',
+      SOAPAction: `${NS.svc}/IOrganizationService/Execute`,
+    },
+    body: xml,
+  });
+  const text = await response.text();
+  assert.equal(response.status, 200, `${message}: ${text}`);
+  return [response.status];
+}
+
 async function callbackFixture(
   t,
   mode,
-  { overlap = false, timeoutMs, stage = 40, jobs = false, nested = false, reads = false } = {},
+  { overlap = false, timeoutMs, stage = 40, jobs = false, nested = false, reads = false, answer = null } = {},
 ) {
   const fixture = await pluginFixture(t);
   const initial = fixture.app.store.snapshot();
@@ -278,6 +347,13 @@ async function callbackFixture(
       }
       const call = await clientCredentialsCall(app.dataverse, appId, secret);
       const who = await call('GET', 'WhoAmI');
+      if (answer) {
+        observations.push(
+          await answer({ app, call, path: req.url, id, token: () => accessToken(app.dataverse, appId, secret) }),
+        );
+        res.end((await who.json()).UserId);
+        return;
+      }
       if (jobs) {
         const job = await call('GET', 'fx_jobs(' + id + ')?$select=fx_jobid,fx_note,_fx_widgetid_value');
         const row = await job.json();
@@ -671,6 +747,146 @@ test(
   },
 );
 
+// What the service a waiting step calls writes, by request path; each answers the statuses it got.
+const CONTACT = pluginId(300);
+const created = (name) => entityValue('contact', [pair('lastname', str(name))]);
+const serviceWrites = {
+  changeset: async ({ app, token }) =>
+    changeset(app, await token(), [
+      ['POST', 'contacts', { lastname: 'changeset 1' }],
+      ['POST', 'contacts', { lastname: 'changeset 2' }],
+    ]),
+  // Parts outside a changeset, then a group: each is a transaction of its own.
+  'json-batch': async ({ call }) => {
+    const part = (id, extra) => ({
+      id,
+      method: 'POST',
+      url: 'contacts',
+      headers: { 'content-type': 'application/json' },
+      body: { lastname: `json-batch ${id}` },
+      ...extra,
+    });
+    const response = await call('POST', '$batch', { requests: [part('1'), part('2', { atomicityGroup: 'g' })] });
+    return [...(await response.text()).matchAll(/^HTTP\/1\.1 (\d+)/gm)].map(([, status]) => Number(status));
+  },
+  'bulk-message': async ({ call }) => {
+    const Targets = ['bulk-message 1', 'bulk-message 2'].map((lastname) => ({
+      '@odata.type': 'Microsoft.Dynamics.CRM.contact',
+      lastname,
+    }));
+    return [(await call('POST', 'contacts/Microsoft.Dynamics.CRM.CreateMultiple', { Targets })).status];
+  },
+  'soap-transaction': async ({ app, token }) => {
+    const requests = ['soap-transaction 1', 'soap-transaction 2'].map(
+      (name) =>
+        `<a:OrganizationRequest i:type="a:CreateRequest"><a:Parameters>${pair('Target', created(name))}</a:Parameters></a:OrganizationRequest>`,
+    );
+    const xml = execute('ExecuteTransactionRequest', 'ExecuteTransaction', [
+      pair('Requests', valueEl('a:OrganizationRequestCollection', requests.join(''))),
+      pair('ReturnResponses', valueEl('c:boolean', 'true')),
+    ]);
+    return soapStatus(app, await token(), 'ExecuteTransaction', xml);
+  },
+  'named-message': async ({ app, call, token }) => {
+    const { UserId } = await (await call('GET', 'WhoAmI')).json();
+    const xml = execute('AssignRequest', 'Assign', [
+      pair('Target', refValue('contact', CONTACT)),
+      pair('Assignee', refValue('systemuser', UserId)),
+    ]);
+    return soapStatus(app, await token(), 'Assign', xml);
+  },
+  'portal-write': async ({ app }) => {
+    const response = await fetch(`${app.url}/_api/fx_widgets(${pluginId(88)})`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: 'portal-write' }),
+    });
+    return [response.status];
+  },
+};
+// The rows a service sees through the Web API while the step still waits for it.
+const committedNames = async (call) => {
+  const contacts = (await (await call('GET', 'contacts?$select=lastname')).json()).value.map((row) => row.lastname);
+  const widgets = (await (await call('GET', 'fx_widgets?$select=fx_title')).json()).value.map((row) => row.fx_title);
+  return [...contacts, ...widgets].sort((a, b) => String(a).localeCompare(String(b)));
+};
+
+test('atomic requests of a service commit while the CLR step that called it waits', { skip: CLR_SKIP }, async (t) => {
+  const { app, call, post, observations } = await callbackFixture(t, 0, {
+    answer: async (request) => {
+      const name = request.path.slice(1);
+      const statuses = await serviceWrites[name](request);
+      return { name, statuses, seen: (await committedNames(request.call)).filter((row) => row?.startsWith(name)) };
+    },
+  });
+  const contact = await call('POST', 'contacts', { contactid: CONTACT, lastname: 'Assigned' });
+  assert.equal(contact.status, 204, await contact.text());
+  // The step throws when its service does not answer within 10 seconds, so 204 proves that no request waited for it.
+  for (const name of Object.keys(serviceWrites)) {
+    const response = await post(name);
+    assert.equal(response.status, 204, `${name}: ${await response.text()}`);
+  }
+  const two = (name) => [`${name} 1`, `${name} 2`];
+  assert.deepEqual(observations, [
+    { name: 'changeset', statuses: [204, 204], seen: two('changeset') },
+    { name: 'json-batch', statuses: [204, 204], seen: two('json-batch') },
+    { name: 'bulk-message', statuses: [200], seen: two('bulk-message') },
+    { name: 'soap-transaction', statuses: [200], seen: two('soap-transaction') },
+    { name: 'named-message', statuses: [200], seen: [] },
+    { name: 'portal-write', statuses: [204], seen: ['portal-write'] },
+  ]);
+  assert.equal(app.store.isolatedCount, 0);
+});
+
+test(
+  'a changeset of the called service survives the rejected step, and a failed one leaves the step its write',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const { app, post, observations } = await callbackFixture(t, 0, {
+      answer: async ({ app, path, token }) =>
+        changeset(app, await token(), [
+          ['POST', 'contacts', { lastname: path }],
+          ...(path === '/failed' ? [['PATCH', `fx_widgets(${pluginId(88)})`, { fx_unknown: 1 }]] : []),
+        ]),
+    });
+    const rejected = await post('reject');
+    assert.equal(rejected.status, 400);
+    assert.match(await rejected.text(), /Roll back the widget/);
+    const accepted = await post('failed');
+    assert.equal(accepted.status, 204, await accepted.text());
+    assert.deepEqual(observations, [[204], [400]]);
+    assert.deepEqual(
+      app.store
+        .tableRows('contact')
+        .map((row) => row.lastname)
+        .filter((name) => name?.startsWith('/')),
+      ['/reject'],
+    );
+    assert.deepEqual(
+      app.store.tableRows('fx_widget').map((row) => new URL(row.fx_title, 'x:/').pathname),
+      ['/committed', '/failed'],
+    );
+  },
+);
+
+test(
+  'a changeset that writes a row of the waiting step conflicts with it and is kept',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const { app, post, observations } = await callbackFixture(t, 0, {
+      answer: async ({ app, token }) =>
+        changeset(app, await token(), [['PATCH', `fx_widgets(${pluginId(88)})`, { fx_note: 'from the batch' }]]),
+    });
+    const response = await post('conflict');
+    assert.equal(response.status, 409, await response.text());
+    assert.deepEqual(observations, [[204]]);
+    assert.deepEqual(
+      app.store.tableRows('fx_widget').map((row) => row.fx_note),
+      ['from the batch'],
+    );
+  },
+);
+
 test('a rejected PreOperation step keeps its SDK update private', { skip: CLR_SKIP }, async (t) => {
   const { app, post, observations } = await callbackFixture(t, 0, { stage: 20 });
   const response = await post('pre');
@@ -765,6 +981,66 @@ test('a returning step drains a slower callback before publishing and retains it
   assert.equal(store.isolatedCount, 0);
 });
 
+test('a request beside a waiting step keeps every transaction of its own, and queues normally once the step returned', async () => {
+  const state = emptyState();
+  state.mappings.widget = { entitySet: 'widgets', idColumn: 'widgetid' };
+  state.tables.widget = [];
+  const store = new DataStore({ state });
+  const waiting = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const insert = (id) => store.insertRow('widget', store.tableRows('widget'), { widgetid: pluginId(id) });
+  const ids = () => store.tableRows('widget').map((row) => row.widgetid);
+  assert.equal(
+    store.runPluginCallback(() => assert.fail('no step waits')),
+    undefined,
+  );
+  const outer = store.transact(async () => {
+    insert(1);
+    store.isolatePluginTransaction();
+    waiting.resolve();
+    await release.promise;
+    assert.equal(
+      store.runPluginCallback(() => assert.fail("the step's own transaction is no callback")),
+      undefined,
+    );
+  });
+  await waiting.promise;
+  // Background work keeps its turn: no request at all, or an asynchronous run.
+  const refused = () => besideWaitingStep(store, () => assert.fail('background work runs beside the step'));
+  assert.equal(refused(), undefined);
+  assert.equal(runWithRequest(createRequestContext({ mode: 'async' }), refused), undefined);
+  assert.equal(
+    await runWithRequest(createRequestContext(), () => besideWaitingStep(store, () => 'request')),
+    'request',
+  );
+  const transactional = [];
+  await store.runPluginCallback(async () => {
+    await store.transact(() => {
+      transactional.push(store.pluginInTransaction);
+      insert(2);
+    });
+    assert.deepEqual(ids(), [pluginId(2)]);
+    await assert.rejects(
+      store.transact(
+        () => {
+          transactional.push(store.pluginInTransaction);
+          insert(3);
+          throw new Error('Cancel this change set');
+        },
+        { isolated: true },
+      ),
+      /Cancel this change set/,
+    );
+    release.resolve();
+    await outer;
+    await store.transact(() => insert(4));
+  });
+  // A plain transaction stays invisible to IsInTransaction; a change set is visible.
+  assert.deepEqual(transactional, [false, true]);
+  assert.deepEqual(ids(), [pluginId(2), pluginId(1), pluginId(4)]);
+  assert.equal(store.isolatedCount, 0);
+});
+
 test('two writers claiming the same sequence conflict and retain the independent commit', async () => {
   const store = new DataStore({ state: emptyState() });
   const waiting = Promise.withResolvers(),
@@ -782,6 +1058,62 @@ test('two writers claiming the same sequence conflict and retain the independent
   release.resolve();
   await assert.rejects(outer, { code: 'StateConflict' });
   assert.deepEqual(store.state.settings.pluginSequences, { serial: 1 });
+});
+
+// What a waiting transaction and an independent commit beside it make of one starting state, changed by each in turn.
+async function besideWaiting(start, waitingChange, otherChange) {
+  const store = new DataStore({ state: { ...emptyState(), dataverse: start } });
+  const waiting = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const outer = store.transact(async () => {
+    waitingChange(store.state.dataverse);
+    store.isolatePluginTransaction();
+    waiting.resolve();
+    await release.promise;
+  });
+  await waiting.promise;
+  await store.tryPluginCallback(() => {
+    otherChange(store.state.dataverse);
+  });
+  release.resolve();
+  await outer.catch((error) => assert.equal(error.code, 'StateConflict'));
+  return { kept: store.state.dataverse, conflict: await outer.then(() => false).catch(() => true) };
+}
+
+test('two writers of one section keep entries apart, and one entry changed by both is a conflict', async () => {
+  const start = () => ({ files: { a: { size: 1 }, b: { size: 1 }, c: { size: 1 } } });
+  const apart = await besideWaiting(
+    start(),
+    (section) => {
+      section.files.own = { size: 2 };
+      delete section.files.a;
+      section.auditDetails = { own: {} };
+    },
+    (section) => {
+      section.files.other = { size: 3 };
+      delete section.files.b;
+      section.auditDetails = { other: {} };
+    },
+  );
+  assert.deepEqual(apart, {
+    conflict: false,
+    kept: {
+      files: { c: { size: 1 }, own: { size: 2 }, other: { size: 3 } },
+      auditDetails: { own: {}, other: {} },
+    },
+  });
+  for (const [own, other] of [
+    [({ files }) => (files.a = { size: 2 }), ({ files }) => (files.a = { size: 3 })],
+    [({ files }) => (files.a.size = 2), ({ files }) => (files.a.name = 'other')],
+    [({ files }) => delete files.a, ({ files }) => (files.a = { size: 3 })],
+    [({ files }) => (files.a = { size: 2 }), ({ files }) => delete files.a],
+  ]) {
+    const { kept, conflict } = await besideWaiting(start(), own, other),
+      expected = start();
+    other(expected);
+    assert.equal(conflict, true);
+    assert.deepEqual(kept, expected);
+  }
 });
 
 test('a change set rollback retains callback change tracking and excludes the aborted row', async () => {

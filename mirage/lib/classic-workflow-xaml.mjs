@@ -21,9 +21,12 @@
 //       values" / "is not matched to a value in ... a list"; an empty operand matches no listed value, as for NotEqual)
 //     EvaluateLogicalCondition And / Or, ConvertCrmXrmTypes
 //   GetEntityProperty / SetEntityProperty on InputEntities("primaryEntity"), InputEntities("related_<lookup>#<table>")
-//     (the N:1 row the primary row's lookup names, read once) or CreatedEntities("<key>")
+//     (the N:1 row the primary row's lookup names, read once), InputEntities("<argument>#<table>") (the row an input
+//     argument of a process action names, read once) or CreatedEntities("<key>")
 //   Assign of CreatedEntities("<key>") = New Entity("<table>"), of an entity's .Id from another entity's .Id or Guid.Empty,
 //     and of one entity variable to another
+//   Assign of an output argument of a process action from a variable, with the cast the designer writes for its type
+//     (OUTPUT_CAST): text by ToString(), a row reference by DirectCast (recorded 2026-12-22)
 //   UpdateEntity and CreateEntity of a CreatedEntities entity (the attributes SetEntityProperty set), SetState with literal
 //     State and Status OptionSetValues, TerminateWorkflow with InvalidPluginExecutionException(OperationStatus.Succeeded or
 //     Canceled, <variable>) as Stop workflow with its status and message
@@ -50,7 +53,10 @@
 // case. A run's writes go through the host (dataverse-workflows.mjs: the records pipeline as the run-as user).
 // A run that fails at a step with options.suspendOnFailure answers { status: 'failed', error, logs, snapshot } instead of
 // throwing; its snapshot resumes at the failing step.
+import { rowArgumentsOf } from './custom-process-actions.mjs';
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const XAML_LIMITS = Object.freeze({ length: 1024 * 1024, elements: 20_000, depth: 64, parameters: 64 });
 
@@ -66,6 +72,10 @@ const NEW_ENTITY = /^\[New Entity\("([a-z_][a-z0-9_]{0,127})"\)\]$/i;
 const OR_MAX =
   /^\[Microsoft\.VisualBasic\.IIf\(Microsoft\.VisualBasic\.IsNothing\(([A-Za-z_]\w{0,127})\), DateTime\.MaxValue, ([A-Za-z_]\w{0,127})\)\]$/;
 const PAST_DUE = /^\[DateTime\.UtcNow >= DirectCast\(([A-Za-z_]\w{0,127}), System\.DateTime\)\.ToUniversalTime\(\)\]$/;
+// The designer's "Assign value to output argument": the text of a variable, or the variable cast to the argument's type.
+const OUTPUT_TEXT = /^\[([A-Za-z_]\w{0,127})\.ToString\(\)\]$/;
+const OUTPUT_CAST =
+  /^\[(?:(?:CBool|CInt|CDate)\(([A-Za-z_]\w{0,127})\)|DirectCast\(([A-Za-z_]\w{0,127}), ?(?:System\.Decimal|Microsoft\.Xrm\.Sdk\.EntityReference)\))\]$/;
 const DATE_MIN_VALUE = '0001-01-01T00:00:00.000Z';
 const DATE_MAX_VALUE = '9999-12-31T23:59:59.999Z';
 const TIME_SPAN_PARTS = ['Years', 'Months', 'Days', 'Hours', 'Minutes'];
@@ -84,6 +94,7 @@ const CHILD_PARAMETERS_DEFAULT = '[New Dictionary(Of System.String, System.Objec
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]{5,16}(?:Z|[+-]\d{2}:\d{2})$/;
 const RELATED = /^related_([a-z0-9_]{1,128})#([a-z0-9_]{1,128})$/i;
+const ARGUMENT_ROW = /^([A-Za-z_]\w{0,127})#(\w{1,128})$/;
 const KEYWORDS = new Set(['True', 'False', 'Nothing']);
 const CONDITIONS = new Set([
   'Equal',
@@ -121,8 +132,15 @@ class Unsupported extends Error {}
 // What one parse collects besides the steps: GUID literals by variable (an EntityReference may take its id from one), the
 // lookup literals activation checks (with the designer steps around each, innermost first), the names of the open
 // designer steps, and the forms the Web API refuses although they run (Postpone, an unpreserved RetrieveCurrentTime).
+// rowArguments are the input arguments of a process action that name a row.
 let context = null;
-const newContext = () => ({ guids: new Map(), references: [], ancestors: [], webApi: [] });
+const newContext = (root) => ({
+  guids: new Map(),
+  references: [],
+  ancestors: [],
+  webApi: [],
+  rowArguments: new Set(rowArgumentsOf(root)),
+});
 const unsupported = (message) => {
   throw new Unsupported(message);
 };
@@ -189,6 +207,8 @@ function entityRefOf(text, where, { id = false } = {}) {
   if (!match || Boolean(match[3]) !== id)
     unsupported(`${where} is not ${id ? "an entity's Id" : 'an entity'} reference of the supported subset.`);
   const scope = match[1] === 'InputEntities' ? 'input' : 'created';
+  const argument = scope === 'input' && ARGUMENT_ROW.exec(match[2])?.[1];
+  if (context?.rowArguments.has(argument)) return { scope, key: match[2], argument };
   if (scope === 'input' && match[2] !== 'primaryEntity' && !RELATED.test(match[2]))
     unsupported(
       `${where} reads InputEntities("${match[2]}"), which is neither the primary entity nor a related entity.`,
@@ -682,7 +702,10 @@ function compileSequence(node, depth) {
     if (localName(child.name) === 'Sequence.Variables') variables.push(...variablesOf(child));
     else body.push(child);
   }
-  return { kind: 'sequence', variables, steps: compileSteps(body, depth + 1) };
+  const steps = compileSteps(body, depth + 1);
+  // The designer states the type of an output it assigns in a variable no step reads; an argument may have its name.
+  const used = variables.filter(({ name }) => name !== 'TypeName' || usesVariable({ steps }, name));
+  return { kind: 'sequence', variables: used, steps };
 }
 
 function compileGet(node) {
@@ -720,6 +743,15 @@ function compileAssign(node) {
   if (orMax && target && orMax[1] === target && orMax[2] === target) return { kind: 'orMax', variable: target };
   const pastDue = PAST_DUE.exec(value);
   if (pastDue && target) return { kind: 'pastDue', due: pastDue[1], result: target };
+  const text = OUTPUT_TEXT.exec(value);
+  const cast = OUTPUT_CAST.exec(value);
+  if (text || cast)
+    return {
+      kind: 'output',
+      variable: text?.[1] ?? cast[1] ?? cast[2],
+      text: Boolean(text),
+      result: variableName(to, 'Assign To'),
+    };
   const created = NEW_ENTITY.exec(value);
   if (created) return { kind: 'new', to: entityRefOf(to, 'Assign To'), table: created[1].toLowerCase() };
   if (to.endsWith('.Id]'))
@@ -949,7 +981,7 @@ export function parseClassicWorkflow(xaml) {
   try {
     const root = parseSolutionXml(xaml.replace(/^\uFEFF/, ''));
     countElements(root);
-    context = newContext();
+    context = newContext(root);
     context.ancestors.push('WorkflowStep0');
     const body = workflowBody(root);
     // mxswa:Workflow.Variables declares the workflow's own variables (summary-F6 OPS-01d).
@@ -1021,8 +1053,11 @@ function deepFreeze(value) {
 // (ConditionStep, WaitStep) is logged when it is evaluated; a branch when the body it ran completed; any other step when
 // it completed. A step that fails is logged with status 3 and error code 0x80044331 (-2147204303), and so is every
 // condition around it; a Stop is logged completed. Message: '' for conditions, branches and Stop, null for other steps.
+// While the run waits, the wait is Waiting (5) and every condition around it Running (1) (hosted, two captures).
+const RUNNING = 1;
 const LOGGED = 2;
 const FAILED = 3;
+const WAITING = 5;
 export const FAILED_STEP_CODE = -2147204303;
 const logEntry = (step, message) => ({
   stepname: `Step_${step.number}`,
@@ -1033,6 +1068,11 @@ const logEntry = (step, message) => ({
 });
 function markFailed(entry, error) {
   Object.assign(entry, { status: FAILED, errorcode: FAILED_STEP_CODE, message: String(error?.message ?? error) });
+}
+// The run suspends inside the open conditions, of which `wait` (a logged wait) is the innermost.
+function noteSuspension(state, wait) {
+  for (const condition of state.conditions) condition.status = RUNNING;
+  if (wait) state.conditions.at(-1).status = WAITING;
 }
 // The first failure of a run: where it resumes (the current step path) and the log rows it marks failed (the failing
 // step's own, when it has one, and every open condition around it).
@@ -1046,7 +1086,7 @@ function noteFailure(state, error, entry = null) {
   }
 }
 
-const clone = (value) => (value === null || value === undefined ? null : structuredClone(value));
+const clone = (value) => (value === null || value === undefined ? null : cloneStateData(value));
 const empty = (value) => value === null || value === undefined || value === '';
 const idOfValue = (value) => String(value?.id ?? value ?? '').toLowerCase();
 
@@ -1060,15 +1100,18 @@ function scopeOf(state, ref) {
   return ref.scope === 'input' ? state.input : state.created;
 }
 
-// A related entity (related_<lookup>#<table>) is the row the primary row's lookup names, read when first referenced.
-async function resolveEntity(state, ref) {
+// A related entity (related_<lookup>#<table>) is the row the primary row's lookup names, and <argument>#<table> the row
+// an argument names; each is read when first referenced. An argument that names no row that exists fails the run
+// (recorded 2026-12-22).
+function* resolveEntity(state, ref) {
   const scope = scopeOf(state, ref);
   if (scope.has(ref.key)) return scope.get(ref.key);
   if (ref.scope === 'created') return null;
-  const [, lookup, table] = RELATED.exec(ref.key);
+  const [, lookup, table] = (ref.argument ? ARGUMENT_ROW : RELATED).exec(ref.key);
   const primary = state.input.get('primaryEntity');
-  const id = idOfValue(primary?.attributes?.[lookup.toLowerCase()]);
-  const row = id ? await state.host.read(table.toLowerCase(), id) : null;
+  const id = idOfValue(ref.argument ? state.vars.get(ref.argument) : primary?.attributes?.[lookup.toLowerCase()]);
+  const row = id ? yield* awaitPluginIo(state.host.read(table.toLowerCase(), id)) : null;
+  if (ref.argument && id && !row) fail(`Entity '${table.toLowerCase()}' With Id = ${id} Does Not Exist`);
   const entity = row ? entityOf(table.toLowerCase(), id, row) : null;
   scope.set(ref.key, entity);
   return entity;
@@ -1136,8 +1179,8 @@ function convertValue(value, type) {
   return String(value);
 }
 
-async function runGet(state, step) {
-  const entity = await resolveEntity(state, step.entity);
+function* runGet(state, step) {
+  const entity = yield* resolveEntity(state, step.entity);
   let value = null;
   if (entity) {
     checkTable(entity, step.table, 'GetEntityProperty');
@@ -1148,21 +1191,21 @@ async function runGet(state, step) {
   state.vars.set(step.result, value);
 }
 
-async function runSet(state, step) {
-  const entity = await resolveEntity(state, step.entity);
+function* runSet(state, step) {
+  const entity = yield* resolveEntity(state, step.entity);
   if (!entity) fail(`SetEntityProperty sets ${step.attribute} on an entity no earlier step built.`);
   checkTable(entity, step.table, 'SetEntityProperty');
   entity.attributes[step.attribute] = clone(valueOf(state, step.value));
   entity.changed.add(step.attribute);
 }
 
-async function runWrite(state, step) {
-  const entity = await resolveEntity(state, step.entity);
+function* runWrite(state, step) {
+  const entity = yield* resolveEntity(state, step.entity);
   if (!entity) fail(`${step.kind === 'create' ? 'CreateEntity' : 'UpdateEntity'} has no entity to write.`);
   checkTable(entity, step.table, step.kind === 'create' ? 'CreateEntity' : 'UpdateEntity');
   const data = changedData(entity);
   if (step.kind === 'create') {
-    const row = await state.host.create(step.table, data);
+    const row = yield* awaitPluginIo(state.host.create(step.table, data));
     entity.id = idOfValue(row?.[state.host.idColumn(step.table)]);
     entity.attributes = clone(row) ?? {};
     entity.changed = new Set();
@@ -1171,81 +1214,87 @@ async function runWrite(state, step) {
     return;
   }
   if (!entity.id) fail(`UpdateEntity has no ${step.table} row id to update.`);
-  const row = await state.host.update(step.table, entity.id, data);
+  const row = yield* awaitPluginIo(state.host.update(step.table, entity.id, data));
   refresh(state, step.table, entity.id, row);
   state.host.trace(
     `UpdateEntity: updated ${step.table}(${entity.id}): ${Object.keys(data).join(', ') || '(no columns)'}.`,
   );
 }
 
-async function runOwner(state, step) {
-  const entity = await resolveEntity(state, step.entity);
+function* runOwner(state, step) {
+  const entity = yield* resolveEntity(state, step.entity);
   if (!entity?.id) fail('AssignEntity needs an existing row.');
   checkTable(entity, step.table, 'AssignEntity');
   const owner = valueOf(state, step.owner);
   if (!owner?.id || !['systemuser', 'team'].includes(owner.logical_name))
     fail('AssignEntity needs a user or team owner.');
-  const row = await state.host.assign(step.table, entity.id, owner);
+  const row = yield* awaitPluginIo(state.host.assign(step.table, entity.id, owner));
   refresh(state, step.table, entity.id, row);
   if (step.output) scopeOf(state, step.output).set(step.output.key, copyEntity(entity));
 }
 
-async function runEmail(state, step) {
-  const draft = await resolveEntity(state, step.entity);
+function* runEmail(state, step) {
+  const draft = yield* resolveEntity(state, step.entity);
   if (!draft) fail('SendEmail needs a draft.');
   checkTable(draft, 'email', 'SendEmail');
-  const sent = await state.host.sendEmail(draft.id, changedData(draft));
+  const sent = yield* awaitPluginIo(state.host.sendEmail(draft.id, changedData(draft)));
   draft.id = sent[state.host.idColumn('email')];
   refresh(state, 'email', draft.id, sent);
   if (step.result) state.vars.set(step.result, draft.id);
 }
 
-async function runActivity(state, step) {
+function* runActivity(state, step) {
   const values = Object.fromEntries(step.inputs.map(({ name, value }) => [name, valueOf(state, value)]));
-  const result = await state.host.activity(step, values);
+  const result = yield* awaitPluginIo(state.host.activity(step, values));
   for (const { name, variable } of step.outputs) {
     if (!Object.hasOwn(result, name)) fail(`${step.typeName} has no output ${name}.`);
     state.vars.set(variable, clone(result[name]));
   }
 }
 
-async function runState(state, step) {
-  const entity = await resolveEntity(state, step.entity);
+function* runState(state, step) {
+  const entity = yield* resolveEntity(state, step.entity);
   if (!entity?.id) fail(`SetState has no ${step.table} row id.`);
   checkTable(entity, step.table, 'SetState');
-  const row = await state.host.update(step.table, entity.id, { statecode: step.state, statuscode: step.status });
+  const row = yield* awaitPluginIo(
+    state.host.update(step.table, entity.id, { statecode: step.state, statuscode: step.status }),
+  );
   refresh(state, step.table, entity.id, row);
   state.host.trace(`SetState: ${step.table}(${entity.id}) to state ${step.state}, status ${step.status}.`);
 }
 
 // The host starts the child (dataverse-workflows.mjs: a real-time child runs inside this run's transaction, a background
 // child is queued once it commits); a parent without that host capability fails at the step.
-async function runChild(state, step) {
-  const entity = await resolveEntity(state, step.entity);
+function* runChild(state, step) {
+  const entity = yield* resolveEntity(state, step.entity);
   if (!entity?.id) fail(`StartChildWorkflow has no ${step.table} row id.`);
   checkTable(entity, step.table, 'StartChildWorkflow');
   if (typeof state.host.startChild !== 'function') fail('StartChildWorkflow: this host cannot start a child workflow.');
-  const outcome = await state.host.startChild({ workflowId: step.workflowId, table: step.table, id: entity.id });
+  const outcome = yield* awaitPluginIo(
+    state.host.startChild({ workflowId: step.workflowId, table: step.table, id: entity.id }),
+  );
   state.host.trace(
     `StartChildWorkflow: ${outcome?.queued ? 'queued' : 'ran'} workflow ${step.workflowId} on ${step.table}(${entity.id}).`,
   );
 }
 
-async function runAssign(state, step) {
+function* runAssign(state, step) {
   const scope = scopeOf(state, step.to);
   if (step.kind === 'new') {
     scope.set(step.to.key, entityOf(step.table, null, null));
     return;
   }
   if (step.kind === 'copy') {
-    scope.set(step.to.key, copyEntity(await resolveEntity(state, step.from)));
+    scope.set(step.to.key, copyEntity(yield* resolveEntity(state, step.from)));
     return;
   }
-  const target = await resolveEntity(state, step.to);
+  const target = yield* resolveEntity(state, step.to);
   if (!target) fail(`Assign sets the Id of an entity no earlier step built.`);
-  const source = step.from ? await resolveEntity(state, step.from) : null;
+  const source = step.from ? yield* resolveEntity(state, step.from) : null;
   target.id = source?.id ?? null;
 }
+
+const NO_STEPS = { steps: [] };
 
 // A resumed run walks back to the step that suspended along state.resume (one index or branch side per level); the steps
 // before it on that path are not run again and their containers keep the restored variables.
@@ -1254,10 +1303,10 @@ const halted = (state) => Boolean(state.stop || state.suspended);
 
 // Runs `work` with `segment` on the current step path (what a suspension or a failure records). A failure is recorded
 // at the innermost position that fails, unless a designer action step around it records it at that step (runStep).
-async function at(state, segment, work) {
+function* at(state, segment, work) {
   state.path.push(segment);
   try {
-    return await work();
+    return yield* work();
   } catch (error) {
     if (!state.action) noteFailure(state, error);
     throw error;
@@ -1266,13 +1315,13 @@ async function at(state, segment, work) {
   }
 }
 
-async function runSequence(state, step) {
+function* runSequence(state, step) {
   const resumed = resuming(state);
   const from = resumed ? state.resume.shift() : 0;
   if (!resumed) for (const variable of step.variables ?? []) state.vars.set(variable.name, variable.value);
   for (let index = from; index < step.steps.length; index++) {
     if (halted(state)) return;
-    await at(state, index, () => runStep(state, step.steps[index]));
+    yield* at(state, index, () => runStep(state, step.steps[index]));
   }
 }
 
@@ -1282,54 +1331,55 @@ function logBranch(state, step) {
 }
 
 // A branch that runs one of its bodies answers true.
-async function runBranch(state, step) {
+function* runBranch(state, step) {
   if (resuming(state)) {
     const side = state.resume.shift();
-    await at(state, side, () => runSequence(state, side === 'then' ? step.then : step.else));
+    yield* at(state, side, () => runSequence(state, side === 'then' ? step.then : step.else));
     logBranch(state, step);
     return true;
   }
   const holds = valueOf(state, step.condition) === true;
   const body = holds ? step.then : step.else;
   if (body) {
-    await at(state, holds ? 'then' : 'else', () => runSequence(state, body));
+    yield* at(state, holds ? 'then' : 'else', () => runSequence(state, body));
     logBranch(state, step);
   }
   return holds || Boolean(body);
 }
 
 // A logged condition: its entry is written when it is evaluated and stays open while its body runs, so a failure inside
-// marks it failed too. A condition passed on the way back to a resumed step was logged by the earlier part of the run.
-async function withCondition(state, step, work, { log = true } = {}) {
-  const entry = step.step && log ? logEntry(step.step, '') : null;
-  if (entry) state.logs.push(entry);
+// marks it failed too. A condition passed on the way back to a resumed step was logged by the earlier part of the run: its
+// entry (reopened) says how that row ends.
+function* withCondition(state, step, work, { log = true } = {}) {
+  const entry = step.step ? logEntry(step.step, '') : null;
+  if (entry) (log ? state.logs : state.reopened).push(entry);
   if (entry) state.conditions.push(entry);
   try {
-    return await work();
+    return yield* work();
   } finally {
     if (entry) state.conditions.pop();
   }
 }
 
-async function runChoice(state, step) {
+function* runChoice(state, step) {
   const resumed = resuming(state);
-  return withCondition(
+  yield* withCondition(
     state,
     step,
-    async () => {
+    function* () {
       let from = 0,
         matched = false;
       if (resumed) {
         from = state.resume.shift();
         matched = step.steps[from]?.kind === 'branch';
-        if (matched) await at(state, from, () => runBranch(state, step.steps[from]));
+        if (matched) yield* at(state, from, () => runBranch(state, step.steps[from]));
         from += matched ? 1 : 0;
       } else for (const variable of step.variables) state.vars.set(variable.name, variable.value);
       for (let index = from; index < step.steps.length; index++) {
         if (halted(state)) return;
         const item = step.steps[index];
-        if (item.kind !== 'branch') await at(state, index, () => runStep(state, item));
-        else if (!matched) matched = await at(state, index, () => runBranch(state, item));
+        if (item.kind !== 'branch') yield* at(state, index, () => runStep(state, item));
+        else if (!matched) matched = yield* at(state, index, () => runBranch(state, item));
       }
     },
     { log: !resumed },
@@ -1338,10 +1388,12 @@ async function runChoice(state, step) {
 
 // A wait: its conditions are evaluated (again on each resume, against the record as it is then); the first wait branch whose
 // condition holds runs, and when none holds the run suspends here. A resume inside a branch's body continues that body.
-async function runWait(state, step) {
+function* runWait(state, step) {
   if (resuming(state) && step.steps[state.resume[0]]?.kind === 'branch') {
     const index = state.resume.shift();
-    await withCondition(state, step, () => at(state, index, () => runBranch(state, step.steps[index])), { log: false });
+    yield* withCondition(state, step, () => at(state, index, () => runBranch(state, step.steps[index])), {
+      log: false,
+    });
     return;
   }
   // A resume at one of its condition evaluations (which failed) evaluates the wait again.
@@ -1349,19 +1401,19 @@ async function runWait(state, step) {
   // The wait a resumed run continues at is evaluated again but was logged when it first suspended.
   const again = state.waitResumed;
   state.waitResumed = false;
-  await withCondition(
+  yield* withCondition(
     state,
     step,
-    async () => {
+    function* () {
       state.waitDue = null;
       for (const variable of step.variables) state.vars.set(variable.name, variable.value);
       for (let index = 0; index < step.steps.length; index++) {
         if (halted(state)) return;
         const item = step.steps[index];
-        if (item.kind !== 'branch') await at(state, index, () => runStep(state, item));
+        if (item.kind !== 'branch') yield* at(state, index, () => runStep(state, item));
         else if (valueOf(state, item.condition) === true) {
-          await at(state, index, async () => {
-            await at(state, 'then', () => (item.then ? runSequence(state, item.then) : null));
+          yield* at(state, index, function* () {
+            yield* at(state, 'then', () => runSequence(state, item.then ?? NO_STEPS));
             logBranch(state, item);
           });
           return;
@@ -1376,6 +1428,7 @@ async function runWait(state, step) {
         columns: step.columns ?? [],
         path: [...state.path],
       };
+      noteSuspension(state, Boolean(step.step));
       state.host.trace(
         until === null
           ? 'Wait: no wait condition holds; the run waits for a change of the columns its conditions read.'
@@ -1395,17 +1448,18 @@ function runPostpone(state, step) {
   if (!Number.isFinite(until)) fail('Postpone PostponeUntil is not a date and time.');
   if (until <= state.host.now()) return;
   state.suspended = { kind: 'timeout', until, columns: [], path: [...state.path] };
+  noteSuspension(state, false);
   state.host.trace(`Postpone: the run waits until ${new Date(until).toISOString()}.`);
 }
 
-// A step runs to completion or answers a promise of its completion (runStep awaits either).
-/** @type {Map<string, (state: object, step: object) => void | Promise<void>>} */
+// A step runs to completion or answers its generator, which yields the promises of the host (carryOut runs either).
+/** @type {Map<string, (state: object, step: object) => unknown>} */
 const STEPS = new Map([
   ['sequence', runSequence],
   ['choice', runChoice],
   ['wait', runWait],
   ['postpone', runPostpone],
-  ['branch', (state, step) => runBranch(state, step)],
+  ['branch', runBranch],
   ['get', runGet],
   ['set', runSet],
   ['new', runAssign],
@@ -1440,6 +1494,15 @@ const STEPS = new Map([
         step.result,
         step.sources.map((name) => (empty(state.vars.get(name)) ? '' : textOf(state.vars.get(name)))).join(''),
       ),
+  ],
+  [
+    'output',
+    // The text of nothing fails the run with the message of .NET (recorded 2026-12-22); a cast of nothing sets nothing.
+    (state, step) => {
+      const value = state.vars.get(step.variable) ?? null;
+      if (step.text && value === null) fail('Object reference not set to an instance of an object.');
+      state.vars.set(step.result, step.text ? textOf(value) : clone(value));
+    },
   ],
   ['now', (state, step) => state.vars.set(step.result, new Date(state.host.now()).toISOString())],
   // The designer's Timeout wait: an unset due time never comes; the condition holds once the clock reaches the due time,
@@ -1523,17 +1586,25 @@ const textOf = (value) => {
   return String(value);
 };
 
+function* carryOut(run, state, step) {
+  const steps = run(state, step);
+  if (typeof steps?.next === 'function') yield* steps;
+}
+
 const CONTAINERS = new Set(['choice', 'wait', 'branch']);
 
 // A designer step that is not a condition or a branch (create, update, set state, stop, or a Sequence named for one) is
 // logged when it completes; a step named inside it belongs to it. A failure marks it and the open conditions failed.
-async function runStep(state, step) {
+function* runStep(state, step) {
   const run = STEPS.get(step.kind);
-  if (!step.step || CONTAINERS.has(step.kind) || state.action) return run(state, step);
+  if (!step.step || CONTAINERS.has(step.kind) || state.action) {
+    yield* carryOut(run, state, step);
+    return;
+  }
   const entry = logEntry(step.step, null);
   state.action = entry;
   try {
-    await run(state, step);
+    yield* carryOut(run, state, step);
   } catch (error) {
     noteFailure(state, error, entry);
     throw error;
@@ -1545,15 +1616,40 @@ async function runStep(state, step) {
   state.logs.push(entry);
 }
 
+/** The steps of one kind anywhere in a program. */
+export const stepsOfKind = (program, kind) => collect(program.steps, (step) => (step.kind === kind ? [step] : []));
+
+// The members of a compiled step that name a variable; every other text is a table, a column, a label or a type. A step
+// kind that names one under another member adds it here.
+const VARIABLE_MEMBERS = new Set(['variable', 'result', 'idVariable', 'sources', 'date', 'span', 'due']);
+/** Whether a program reads or sets the variable `name`. */
+export function usesVariable(program, name) {
+  const uses = (value) =>
+    value !== null &&
+    typeof value === 'object' &&
+    Object.entries(value).some(
+      ([member, item]) =>
+        member !== 'literal' && ((VARIABLE_MEMBERS.has(member) && [item].flat().includes(name)) || uses(item)),
+    );
+  return uses(program.steps);
+}
+
 /**
- * Runs a parsed program against its primary row. host: { primary: { logicalName, id, row }, idColumn(table), hasTable(table),
+ * Runs a parsed program against its primary row (null for an unbound action). host: { primary: { logicalName, id, row }, idColumn(table), hasTable(table),
  * read(table, id) → row | null, create(table, data) → stored row, update(table, id, data) → stored row, trace(text),
- * now() → ms }. Answers { status: 'succeeded' | 'canceled', message } (canceled only from a Stop workflow step), or
+ * now() → ms, arguments: a Map with the arguments of a process action, which the steps read and set by name }. Answers { status: 'succeeded' | 'canceled', message } (canceled only from a Stop workflow step), or
  * { status: 'waiting', wait: { kind: 'condition' | 'timeout', until }, snapshot } when a wait or Postpone suspended it;
  * options.resume (that snapshot) continues the run there, with the primary row read again. A step that cannot be carried out
  * throws ClassicWorkflowError, and a host write's own error propagates unchanged.
+ * Answers a promise, or the result itself with options.synchronous, for which the host must answer values.
  */
-export async function runClassicWorkflow(program, host, { resume = null, suspendOnFailure = false } = {}) {
+export function runClassicWorkflow(program, host, { synchronous = false, ...options } = {}) {
+  const run = () => drivePluginIo(programSteps(program, host, options));
+  return synchronous ? run() : Promise.try(run);
+}
+
+// A generator, as every step that calls the host is: it yields each promise the host answers.
+function* programSteps(program, host, { resume = null, suspendOnFailure = false } = {}) {
   const state = {
     host,
     vars: new Map(resume?.vars ?? (program.variables ?? []).map((variable) => [variable.name, variable.value])),
@@ -1565,13 +1661,15 @@ export async function runClassicWorkflow(program, host, { resume = null, suspend
     action: null,
     conditions: [],
     logs: [],
+    reopened: [],
     path: [],
     resume: resume ? [...resume.path] : [],
     // A run resumed at a wait or Postpone evaluates it again without logging it again.
     waitResumed: resume ? resume.kind !== 'failure' : false,
   };
-  const { logicalName, id, row } = host.primary;
-  state.input.set('primaryEntity', entityOf(logicalName, id, row));
+  for (const [name, value] of host.arguments ?? []) state.vars.set(name, value);
+  const { primary } = host;
+  state.input.set('primaryEntity', primary && entityOf(primary.logicalName, primary.id, primary.row));
   const snapshot = (path, kind) => ({
     kind,
     path,
@@ -1579,16 +1677,25 @@ export async function runClassicWorkflow(program, host, { resume = null, suspend
     created: [...state.created].map(clone),
   });
   try {
-    await runSequence(state, { variables: [], steps: program.steps });
+    yield* runSequence(state, { variables: [], steps: program.steps });
   } catch (error) {
     // A background run that fails at a step waits there (the job Suspended / Waiting); its earlier writes stay.
     if (!suspendOnFailure) throw error;
-    return { status: 'failed', error, logs: state.logs, snapshot: snapshot(state.failure?.path ?? [], 'failure') };
+    return {
+      status: 'failed',
+      error,
+      logs: state.logs,
+      ...(resume ? { reopened: state.reopened } : {}),
+      snapshot: snapshot(state.failure?.path ?? [], 'failure'),
+    };
   }
-  if (state.stop) return { ...state.stop, logs: state.logs };
+  for (const name of host.arguments?.keys() ?? []) host.arguments.set(name, state.vars.get(name));
+  // How the open rows of an earlier part of the run end.
+  const logged = { logs: state.logs, ...(resume ? { reopened: state.reopened } : {}) };
+  if (state.stop) return { ...state.stop, ...logged };
   if (state.suspended) {
     const { kind, until, columns, path } = state.suspended;
-    return { status: 'waiting', wait: { kind, until, columns }, logs: state.logs, snapshot: snapshot(path, kind) };
+    return { status: 'waiting', wait: { kind, until, columns }, ...logged, snapshot: snapshot(path, kind) };
   }
-  return { status: 'succeeded', message: null, logs: state.logs };
+  return { status: 'succeeded', message: null, ...logged };
 }

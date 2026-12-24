@@ -1,6 +1,13 @@
+import { cloneJson, parseJson, stringifyJson } from './exact-json.mjs';
 import { personaHtml as h, renderPersonaPicker } from './persona-picker-view.mjs';
 import { mountPersonaPicker, rememberPersona, setPersonaFilterParams } from './persona-picker.mjs';
-import { foldPersonaText, personaFilters, personaRowKey } from './persona-search.mjs';
+import {
+  foldPersonaText,
+  personaFilters,
+  personaRowKey,
+  setAllPersonaGroups,
+  showsAllPersonaGroups,
+} from './persona-search.mjs';
 
 const hashParams = () => new URLSearchParams(location.hash.split('?')[1] ?? '');
 function updatePickerRoute(update) {
@@ -8,6 +15,27 @@ function updatePickerRoute(update) {
   const params = hashParams();
   update(params);
   history.replaceState(history.state, '', path + (params.size ? '?' + params : ''));
+}
+
+/**
+ * The persona report of the current route. A link to a persona that the startup profile hides loads all groups, so the
+ * linked persona can be selected.
+ */
+export async function loadPersonaReport(request) {
+  const params = hashParams();
+  const all = () => request('/personas?' + setAllPersonaGroups(new URLSearchParams(), true));
+  if (showsAllPersonaGroups(params)) return all();
+  const report = await request('/personas');
+  const linked = params.get('persona');
+  const listed = () => [...report.personas, ...report.other].some((persona) => personaRowKey(persona) === linked);
+  return linked && report.groupFilter && !listed() ? all() : report;
+}
+
+// Turning the switch over drops the linked persona, which would otherwise load all groups again.
+function groupSwitchRoute(report) {
+  const params = setAllPersonaGroups(hashParams(), !report.groupFilter?.showingAll);
+  params.delete('persona');
+  return location.hash.split('?')[0] + '?' + params;
 }
 
 const chooseLazily = (condition, yes, no) => {
@@ -29,7 +57,7 @@ export function personaSessionPanel(report, session, selectedKey) {
       : entries.find((p) => personaRowKey(p) === linkedKey);
   const key = selected ? personaRowKey(selected) : '';
   const signedIn = session?.signedIn ? 'Signed in as ' + h(session.name ?? session.contactId) : 'Signed out';
-  return `<section id="persona-session-panel" class="panel"><h2>This browser’s portal session</h2><p>${signedIn} · ${h((session?.roles ?? []).join(', ') || 'No web roles')}</p><p class="muted">Choose a persona to sign in as its contact. A persona with a context opens in a separate local runtime with its own data and session.</p>${linkedKey && !selected ? '<p class="notice">The linked persona is unavailable. Choose a persona below.</p>' : ''}<div class="toolbar persona-launchbar"><span data-persona-launch-summary>Selected: ${h(selected?.label ?? selected?.name ?? 'None')}</span><button id="persona-launch" type="button" class="button primary" data-persona-launch="${h(key)}"${selected ? '' : ' disabled'}>${h(launchLabel(report, selected))}</button>${session?.signedIn ? '<button class="button" data-action="session-sign-out">Sign out</button>' : ''}</div>${renderPersonaPicker(report, { id: 'browser-persona-picker', enhanced: true, collapsed: true, selectedKey: key })}</section>`;
+  return `<section id="persona-session-panel" class="panel"><h2>This browser’s portal session</h2><p>${signedIn} · ${h((session?.roles ?? []).join(', ') || 'No web roles')}</p><p class="muted">Choose a persona to sign in as its contact. A persona with a context opens in a separate local runtime with its own data and session.</p>${linkedKey && !selected ? '<p class="notice">The linked persona is unavailable. Choose a persona below.</p>' : ''}<div class="toolbar persona-launchbar"><span data-persona-launch-summary>Selected: ${h(selected?.label ?? selected?.name ?? 'None')}</span><button id="persona-launch" type="button" class="button primary" data-persona-launch="${h(key)}"${selected ? '' : ' disabled'}>${h(launchLabel(report, selected))}</button>${session?.signedIn ? '<button class="button" data-action="session-sign-out">Sign out</button>' : ''}</div>${renderPersonaPicker(report, { id: 'browser-persona-picker', enhanced: true, collapsed: true, selectedKey: key, groupSwitchUrl: groupSwitchRoute(report) })}</section>`;
 }
 
 function launchLabel(report, persona) {
@@ -152,7 +180,7 @@ function maps(value = {}) {
   return Object.entries(value)
     .map(
       ([name, value]) =>
-        `<div class="persona-map-row"><label>Name<input data-map-name value="${h(name)}" required></label><label>JSON value<textarea data-map-value rows="2" spellcheck="false" required>${h(JSON.stringify(value))}</textarea></label><button type="button" class="button" data-remove-row aria-label="Remove value">Remove</button></div>`,
+        `<div class="persona-map-row"><label>Name<input data-map-name value="${h(name)}" required></label><label>JSON value<textarea data-map-value rows="2" spellcheck="false" required>${h(stringifyJson(value))}</textarea></label><button type="button" class="button" data-remove-row aria-label="Remove value">Remove</button></div>`,
     )
     .join('');
 }
@@ -165,7 +193,7 @@ function readMapField(form, name, row) {
     if (Object.hasOwn(map, key)) throw new Error('Duplicate override: ' + key);
     let value;
     try {
-      value = JSON.parse(node.querySelector('[data-map-value]').value);
+      value = parseJson(node.querySelector('[data-map-value]').value);
     } catch {
       throw new Error(`Enter valid JSON for the override “${key}”.`);
     }
@@ -206,7 +234,7 @@ function readEditorField(form, data, row, name, kind) {
           () => kind === 'json',
           () => {
             try {
-              return JSON.parse(value);
+              return parseJson(value);
             } catch {
               throw new Error('Enter valid JSON for namespaced extensions.');
             }
@@ -277,7 +305,7 @@ function textControlMarkup(name, label, kind, value) {
   return `<label>${h(label)}<textarea name="${name}" rows="${kind === 'json' ? 3 : 4}">${h(
     chooseLazily(
       () => kind === 'json',
-      () => (value ? JSON.stringify(value, null, 2) : ''),
+      () => (value ? stringifyJson(value, 2) : ''),
       () => value ?? '',
     ),
   )}</textarea></label>`;
@@ -422,7 +450,7 @@ export function mountPersonaAdministration(
     const save = async (catalog, onSaved) => {
       await request('/persona-catalog', {
         method: 'PUT',
-        body: JSON.stringify({ catalog, expectedDigest: report.catalogDigest }),
+        body: stringifyJson({ catalog, expectedDigest: report.catalogDigest }),
       });
       onSaved?.();
       await updateAfterWrite('Local catalogue saved.');
@@ -482,8 +510,8 @@ export function mountPersonaAdministration(
         base[kind] ??= [];
         const id = rowId(kind, item),
           at = base[kind].findIndex((value) => rowId(kind, value) === id);
-        if (at < 0) base[kind].push(structuredClone(item));
-        else base[kind][at] = structuredClone(item);
+        if (at < 0) base[kind].push(cloneJson(item));
+        else base[kind][at] = cloneJson(item);
       };
       const ensure = (kind, id) => {
         if (!id || (base[kind] ?? []).some((item) => rowId(kind, item) === id)) return;
@@ -523,8 +551,7 @@ export function mountPersonaAdministration(
       const button = event.target.closest('button');
       if (!button) return;
       const { type } = selection;
-      const editorSave = (row) =>
-        save(withDependencies(structuredClone(report.stateCatalog ?? emptyCatalog()), type, row));
+      const editorSave = (row) => save(withDependencies(cloneJson(report.stateCatalog ?? emptyCatalog()), type, row));
       try {
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-prev')) {
           selection.page--;
@@ -548,7 +575,7 @@ export function mountPersonaAdministration(
             `Remove the override for ${id}?`,
             'The data pack version will be used if there is one. Otherwise, this entry will be removed.',
             async () => {
-              const base = structuredClone(report.stateCatalog);
+              const base = cloneJson(report.stateCatalog);
               base[type] = base[type].filter((row) => rowId(type, row) !== id);
               await save(base);
             },
@@ -556,7 +583,7 @@ export function mountPersonaAdministration(
           );
         }
         if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ button.hasAttribute('data-export')) {
-          const blob = new Blob([JSON.stringify(report.catalog, null, 2) + '\n'], { type: 'application/json' }),
+          const blob = new Blob([stringifyJson(report.catalog, 2) + '\n'], { type: 'application/json' }),
             url = URL.createObjectURL(blob),
             a = document.createElement('a');
           a.href = url;
@@ -568,7 +595,7 @@ export function mountPersonaAdministration(
           const input = container.querySelector('[data-import]');
           let catalog;
           try {
-            catalog = JSON.parse(input.value);
+            catalog = parseJson(input.value);
           } catch {
             container.querySelector('[data-import-error]').textContent =
               'Enter a valid JSON catalogue before replacing it.';

@@ -442,7 +442,8 @@ test('a bare navigation maps the platform script without adding a hold or alteri
   assert.ok(requests.includes(app.url + asset));
   assert.ok(!requests.some((url) => url.includes('/__sim/frame-ready/')));
   assert.deepEqual(await page.evaluate(() => [typeof window.jQuery, document.readyState]), ['undefined', 'complete']);
-  assert.equal(await (await fetch(app.url)).text(), body);
+  // A page of a web template ends with one line end, as on the recorded sites.
+  assert.equal(await (await fetch(app.url)).text(), body + '\r\n');
 });
 
 // @test-kind contract+security: confinement maps only recognized platform assets and refuses unrelated scripts.
@@ -555,6 +556,6 @@ for (const transport of ['postback', 'json'])
     await page.getByRole('button', { name: 'Submit', exact: true }).click();
     await page.locator('#MessageLabel').waitFor();
     const [saved] = app.store.snapshot().tables.widget;
-    assert.equal(saved?.effectiveon, '2026-03-20T00:00:00.0000000');
-    assert.equal(saved?.expires, '2026-03-20T16:04:52.0000000');
+    assert.equal(saved?.effectiveon, '2026-03-20');
+    assert.equal(saved?.expires, '2026-03-20T16:04:52Z');
   });

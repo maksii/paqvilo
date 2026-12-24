@@ -5,7 +5,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
-import { applyPortalOverrides, validatePortalOverrides } from '../lib/portal-overrides.mjs';
+import {
+  applyPortalOverrides,
+  mergePortalValues,
+  portalOverrideEntries,
+  validatePortalOverrides,
+} from '../lib/portal-overrides.mjs';
+import { connectRuntime } from '../testing/runtime.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { ownedFixture, ownedClose, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
@@ -109,8 +115,8 @@ test(
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const fixture = await setupPortalOverrides(t, { persist: true });
-    const state = await (await fetch(fixture.app.url + '/_sim/api/state?summary=1')).json();
-    assert.equal(state.config.portalSnippets[0].value, 'Source greeting');
+    const snippets = await (await fetch(fixture.app.url + '/_sim/api/portal-snippets')).json();
+    assert.equal(snippets[0].value, 'Source greeting');
     // Portal API reads run as a browser session with the Reader role (a session role override).
     const reader = () => ({ headers: signInHeaders(fixture.app, 'person', { roles: ['Reader'] }) });
     const mutate = async (kind, id, value, method = 'PATCH') =>
@@ -157,3 +163,88 @@ test(
     );
   },
 );
+
+test('an override in another letter case changes the exported value under its exported spelling', () => {
+  const source = {
+    settings: { 'Webapi/item/enabled': 'true', Theme: 'Source' },
+    settingEnvironmentVariables: { 'Service/Key': 'x_key' },
+    snippets: { 'Header/Title': 'Exported' },
+    snippetTranslations: { fr: { 'header/Title': 'Exporté' }, de: {} },
+  };
+  const apply = (settings, snippets) => applyPortalOverrides(source, { settings, snippets });
+  assert.deepEqual(apply({ 'webapi/ITEM/enabled': 'false', added: 'x' }, {}).settings, {
+    'Webapi/item/enabled': 'false',
+    Theme: 'Source',
+    added: 'x',
+  });
+  assert.deepEqual(apply({ theme: null, absent: null }, {}).settings, { 'Webapi/item/enabled': 'true' });
+  // A setting bound to a secret keeps its name, by which inspection hides the value.
+  assert.equal(apply({ 'service/key': 'local' }, {}).settings['Service/Key'], 'local');
+  const { snippets, snippetTranslations } = apply({}, { 'HEADER/TITLE': 'Changed' });
+  assert.deepEqual(snippets, { 'Header/Title': 'Changed' });
+  assert.deepEqual(snippetTranslations, { fr: { 'header/Title': 'Changed' }, de: { 'Header/Title': 'Changed' } });
+  assert.deepEqual(apply({}, { 'header/title': null }).snippetTranslations, { fr: {}, de: {} });
+  // Two stored spellings from an earlier version: the exported one wins, else the one written last.
+  assert.equal(apply({ Theme: 'exact', theme: 'other' }, {}).settings.Theme, 'exact');
+  assert.equal(apply({ THEME: 'first', theme: 'last' }, {}).settings.Theme, 'last');
+  assert.deepEqual(apply({ NEW: 'first', New: 'last' }, {}).settings.New, 'last');
+  // An export with two spellings of one name: a lookup finds the first of them, so the override is given to both.
+  const twice = applyPortalOverrides({ settings: { Theme: 'a', theme: 'b' } }, { settings: { theme: 'c' } });
+  assert.deepEqual(twice.settings, { Theme: 'c', theme: 'c' });
+});
+
+test('the listing has one row per setting, whatever spelling its override was stored in', () => {
+  const source = { settings: { Theme: 'Source', Kept: 'x' } };
+  const rows = portalOverrideEntries(source, { settings: { theme: null, Added: 'new', added: 'newer' } }, 'settings');
+  assert.deepEqual(
+    rows.map(({ id, value, overridden, deleted }) => [id, value, overridden, deleted]),
+    [
+      ['Kept', 'x', false, false],
+      ['Theme', null, true, true],
+      ['added', 'newer', true, false],
+    ],
+  );
+  const merged = mergePortalValues({ Theme: 'parent', Kept: 'x' }, { theme: 'persona' });
+  assert.deepEqual(merged, { Kept: 'x', theme: 'persona' });
+});
+
+test('setSiteSetting and setSnippet take effect, and reset, in another letter case', async (t) => {
+  const { app } = await setupPortalOverrides(t);
+  const runtime = await connectRuntime({ origin: app.url });
+  const items = async () =>
+    (await fetch(app.url + '/_api/items', { headers: signInHeaders(app, 'person', { roles: ['Reader'] }) })).status;
+  const home = async () => (await fetch(app.url + '/')).text();
+  const send = async (method, route, body) =>
+    fetch(`${app.url}/_sim/api${route}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  assert.equal(await items(), 200);
+  assert.equal((await runtime.setSiteSetting('webapi/ITEM/enabled', 'false')).id, 'Webapi/item/enabled');
+  assert.equal(await items(), 404);
+  await runtime.setSnippet('greeting', 'Changed greeting');
+  assert.match(await home(), /Changed greeting/);
+  const listed = (await runtime.siteSettings()).filter(({ id }) => id.toLowerCase() === 'webapi/item/enabled');
+  assert.deepEqual(
+    listed.map(({ id, value, overridden }) => [id, value, overridden]),
+    [['Webapi/item/enabled', 'false', true]],
+  );
+  const added = await send('POST', '/portal-settings', { name: 'WEBAPI/item/enabled', value: 'false' });
+  assert.equal(added.status, 409);
+  assert.equal((await (await fetch(`${app.url}/_sim/api/portal-settings/theme`)).json()).id, 'Theme');
+  await runtime.resetSiteSetting('WEBAPI/ITEM/ENABLED');
+  assert.equal(await items(), 200);
+  await runtime.resetSnippet('GREETING');
+  assert.match(await home(), /Source greeting/);
+  assert.equal((await send('DELETE', '/portal-settings/theme')).status, 404);
+
+  // A saved experiment is applied the same way.
+  await runtime.saveExperiment({
+    id: 'no-items',
+    name: 'No items',
+    portalOverrides: { settings: { 'webapi/item/enabled': 'false' } },
+  });
+  await runtime.applyExperiment('no-items');
+  assert.equal(await items(), 404);
+});

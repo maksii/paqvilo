@@ -46,5 +46,5 @@ export async function accountListPage(
   };
   const { app, page, errors } = await signedInSimulatorPage(t, browser, { dir, initial, contact, contextOptions });
   await page.route('**/*', (route) => (route.request().url().startsWith(app.url) ? route.continue() : route.abort()));
-  return { page, errors, grid: page.locator('.entity-grid'), url: `${app.url}/` };
+  return { app, page, errors, grid: page.locator('.entity-grid'), url: `${app.url}/` };
 }

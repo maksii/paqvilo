@@ -89,9 +89,9 @@ const ENHANCED = Object.fromEntries([
   ],
   ['powerpagecomponents/reader/powerpagecomponent.xml', component(READER, 11, 'Readers', { adx_name: 'Readers' })],
   setting(1, 'Webapi/contact/enabled', 'true'),
-  setting(2, 'Webapi/contact/fields', 'fullname'),
+  setting(2, 'Webapi/contact/fields', 'contactid,fullname'),
   setting(3, 'Webapi/powerpagecomponent/enabled', 'true'),
-  setting(4, 'Webapi/powerpagecomponent/fields', 'name'),
+  setting(4, 'Webapi/powerpagecomponent/fields', 'powerpagecomponentid,name'),
 ]);
 const contactSelf = {
   id: 'self',
@@ -285,7 +285,7 @@ test('standard model: contacts expand their web roles through adx_webrole_contac
       'webrole.yml': `- adx_webroleid: ${PUBLISHER}\n  adx_name: Publishers\n- adx_webroleid: ${READER}\n  adx_name: Readers\n`,
       'sitesetting.yml': [
         ['Webapi/contact/enabled', 'true'],
-        ['Webapi/contact/fields', 'fullname'],
+        ['Webapi/contact/fields', 'contactid,fullname'],
         ['Webapi/adx_webrole/enabled', 'true'],
         ['Webapi/adx_webrole/fields', 'adx_name'],
       ]
@@ -317,7 +317,7 @@ test('classic PAC YAML with an explicit enhanced model supplies component rows a
       'webrole.yml': `- adx_webroleid: ${PUBLISHER}\n  adx_name: Publishers\n  adx_description: Source description\n`,
       'sitesetting.yml': [
         ['Webapi/contact/enabled', 'true'],
-        ['Webapi/contact/fields', 'fullname'],
+        ['Webapi/contact/fields', 'contactid,fullname'],
         ['Webapi/powerpagecomponent/enabled', 'true'],
         ['Webapi/powerpagecomponent/fields', 'name,content,powerpagecomponenttype'],
       ]

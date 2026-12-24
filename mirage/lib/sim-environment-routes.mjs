@@ -1,6 +1,9 @@
 // /_sim/api/environment administration shared by both hosts: environment variable definitions with their local values
 // and secret reference status, local overrides (PATCH in bulk or PUT/DELETE by schema name) and the deployment profile
 // selection (PUT /environment/profiles). A host passes `environment`; a piece it cannot serve answers { supported: false, reason }.
+import { sameToken } from './admin-origin.mjs';
+import { closeMatches } from './close-matches.mjs';
+import { changeWithBody } from './http-body.mjs';
 import { isSecretDefinition, parseSecretReference, secretReferenceOf } from './secret-resolver.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 
@@ -76,12 +79,26 @@ export function environmentVariableTable(store, { secrets = null } = {}) {
   };
 }
 
-function validateOverride(definition, value) {
-  if (!definition) throw fail('Environment variable definition not found.', 404);
-  // A Secret definition holds a Key Vault reference, never the secret itself (the resolver reads the value at use).
-  if (definition.secret && value !== null && !parseSecretReference(value))
+// Every unknown name at once, each with the definitions it was probably meant to name. Never a value.
+function assertDefined(names, definitions, owner) {
+  const missing = names.filter((name) => !definitions.has(name));
+  if (!missing.length) return;
+  const listed = missing.map((name) => {
+    const matches = closeMatches(name, definitions.keys());
+    const hint = matches.length ? ` (close matches: ${matches.join(', ')})` : '';
+    return `'${name}'${owner(name)}${hint}`;
+  });
+  throw fail(
+    `Environment variable definition not found: ${listed.join(', ')}. The selected Solutions must contain the definition.`,
+    404,
+  );
+}
+
+// A Secret definition holds a Key Vault reference, never the secret itself (the resolver reads the value at use).
+function assertReference({ schemaName, secret }, value, owner) {
+  if (secret && value !== null && !parseSecretReference(value))
     throw fail(
-      'A Secret environment variable takes a Key Vault secret reference, not a plain value.',
+      `The Secret environment variable '${schemaName}'${owner(schemaName)} takes a Key Vault secret reference, not a plain value.`,
       400,
       'SecretValueNotAccepted',
     );
@@ -107,8 +124,9 @@ function writeValue(rows, valueMapping, definition, value) {
 /**
  * Validate the whole edit against the current definitions before changing any rows. Re-run on the fresh snapshot
  * inside a portal rebase, or directly in the standalone store transaction. Keep overrides across Solution re-seeding.
+ * `owner(name)` is what an error adds behind a name: who set it, when that is not the caller.
  */
-export function applyEnvironmentOverrides(store, state, values, baselineRows = []) {
+export function applyEnvironmentOverrides(store, state, values, { baselineRows = [], owner = () => '' } = {}) {
   const entries = Object.entries(values);
   if (entries.some(([, value]) => value !== null && typeof value !== 'string'))
     throw fail('Environment variable values are text, or null to remove the local value.');
@@ -121,7 +139,8 @@ export function applyEnvironmentOverrides(store, state, values, baselineRows = [
       'ENVIRONMENT_VARIABLES_UNAVAILABLE',
     );
   const definitions = new Map(table.definitions.map((item) => [item.schemaName, item]));
-  for (const [name, value] of entries) validateOverride(definitions.get(name), value);
+  assertDefined(Object.keys(values), definitions, owner);
+  for (const [name, value] of entries) assertReference(definitions.get(name), value, owner);
 
   const rows = (state.tables[valueMapping.logicalName] ??= []);
   const baseline = new Map(baselineRows.map((row) => [row.schemaname, row.value]));
@@ -154,10 +173,15 @@ function decodeSchemaName(name) {
   }
 }
 
+export const NO_DEPLOYMENT_PROFILES = 'No deploymentProfiles are configured for this runtime.';
+/** The 501 of a host that cannot select a deployment profile, with its reason. */
+export const profilesUnavailable = (reason = 'This host does not switch deployment profiles.') =>
+  fail(reason, 501, 'NotImplemented');
+
 /**
- * environment: { definitions(), profiles(), setOverrides(values), selectProfile?(body) â†’ summary,
- * selectProfileUnsupported?() â†’ the reason a host without selectProfile gives, extra?() â†’ host fields of GET /environment }.
- * profiles() may answer { supported: false, reason }; a missing selectProfile answers 501 { supported: false, reason }.
+ * environment: { definitions(), profiles(), setOverrides(values), selectProfile?(body) → summary,
+ * selectProfileUnsupported?() → the reason a host without selectProfile gives, extra?() → host fields of GET /environment }.
+ * profiles() may answer { supported: false, reason }; a missing selectProfile answers 501 `NotImplemented`.
  * Errors are thrown with { status, code } for the host's error handler. Resolves true when it answered.
  */
 export function createEnvironmentRoutes({
@@ -174,8 +198,7 @@ export function createEnvironmentRoutes({
     const relative = match[1],
       method = req.method;
     if (!['GET', 'HEAD'].includes(method)) {
-      const token = csrf();
-      if (!token || req.headers['x-sim-csrf'] !== token) throw fail('Missing simulator CSRF token.', 403);
+      if (!sameToken(req.headers['x-sim-csrf'], csrf())) throw fail('Missing simulator CSRF token.', 403);
     }
     if (relative === '/environment' && method === 'GET') {
       json(res, 200, {
@@ -186,29 +209,40 @@ export function createEnvironmentRoutes({
       return true;
     }
     if (relative === '/environment/profiles' && method === 'PUT') {
+      // A JSON object, or null, which removes the pin. Any other body is refused before the host says what it can do.
+      const read = async () => {
+        const body = await jsonBody(req);
+        if (body !== null && (typeof body !== 'object' || Array.isArray(body)))
+          throw fail('Request body must be a JSON object.');
+        return body;
+      };
       if (!environment.selectProfile) {
+        await read();
         // Why this host cannot switch: its own reason, never the profile summary.
-        json(res, 501, {
-          supported: false,
-          reason: environment.selectProfileUnsupported?.() ?? 'This host does not switch deployment profiles.',
-        });
-        return true;
+        throw profilesUnavailable(environment.selectProfileUnsupported?.());
       }
-      await change(async () => json(res, 200, await environment.selectProfile(await jsonBody(req))));
+      await changeWithBody(change, read, async (readBody) =>
+        json(res, 200, await environment.selectProfile(readBody())),
+      );
       return true;
     }
     if (relative === '/environment/variables' && method === 'PATCH') {
-      await change(async () => {
-        await environment.setOverrides(batchValues(await jsonObjectBody(req)));
-        json(res, 200, { environmentVariables: environment.definitions() });
-      });
+      await changeWithBody(
+        change,
+        () => jsonObjectBody(req),
+        async (readBody) => {
+          await environment.setOverrides(batchValues(readBody()));
+          json(res, 200, { environmentVariables: environment.definitions() });
+        },
+      );
       return true;
     }
     const variable = /^\/environment\/variables\/([^/]+)$/.exec(relative);
     if (variable && (method === 'PUT' || method === 'DELETE')) {
       const schemaName = decodeSchemaName(variable[1]);
-      await change(async () => {
-        const value = method === 'DELETE' ? null : (await jsonObjectBody(req)).value;
+      const read = async () => (method === 'DELETE' ? { value: null } : jsonObjectBody(req));
+      await changeWithBody(change, read, async (readBody) => {
+        const { value } = readBody();
         await environment.setOverrides({ [schemaName]: value });
         json(
           res,

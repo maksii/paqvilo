@@ -1,12 +1,19 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { resetDatasetSlices } from './dataset-slices.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { seedPresetBody } from './solution-schema.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { nameChoices } from './close-matches.mjs';
+import { declaredColumns } from './model-driven-storage.mjs';
+import { pagedRecordsOf } from './record-tables.mjs';
+import { sourceRecordId } from './source-record-id.mjs';
 import {
+  GENERATED_PRESET,
   LAZY_PRESET,
   OWNED_PRESET,
+  PRESET_BODY,
   defineLazyPreset,
   discoverPacks,
   genericPresets,
@@ -66,6 +73,7 @@ const isCompactDescriptor = (preset) => preset?.builtin === true && !bodyKeys.so
   generatedPresets = builtinPresets,
   context,
 ) {
+  assertKnownOptions('resolvePreset(state, name, generatedPresets, context)', context, ['records']);
   const copySaved = (value) => cloneStateData(value, { forkTables: Boolean(context?.records) });
   const saved = hasOwn(state.presets, name) ? state.presets[name] : undefined;
   const generatedHas = hasOwn(generatedPresets, name);
@@ -92,15 +100,19 @@ function applyExistingMappings(result, state) {
   for (const [entity, mapping] of Object.entries(result.mappings ?? {})) {
     const existing = state.mappings?.[entity];
     if (existing?.userConfigured === true) result.mappings[entity] = clone(existing);
-    else if (existing?.metadataSources?.length && !mapping.metadataSources?.length)
+    else if (existing?.metadataSources?.length && !mapping.metadataSources?.length) {
+      const { fields, ...imported } = clone(existing);
+      const declared = declaredColumns(fields);
       result.mappings[entity] = {
         ...mapping,
-        ...clone(existing),
+        ...imported,
+        ...(Object.keys(declared).length ? { fields: declared } : {}),
         relationships: {
           ...mapping.relationships,
           ...clone(existing.relationships),
         },
       };
+    }
   }
 }
 
@@ -132,6 +144,50 @@ export function compactBuiltinPresets(presets, library = builtinPresets) {
       return [id, preset];
     }),
   );
+}
+
+/**
+ * Gives every row of a resolved preset without an ID one, so it can be opened, changed and deleted. The ID follows from
+ * the preset, the table and the position of the row: applying the preset again makes the same row.
+ */
+export function identifyPresetRows(name, preset, mappings) {
+  for (const [entity, rows] of Object.entries(preset.tables ?? {})) {
+    // As DataStore.resolveMapping names the ID of a table without a mapping.
+    const { idColumn = `${entity}id` } = preset.mappings?.[entity] ?? mappings?.[entity] ?? {};
+    // Paged rows were written by a store, which gave each its ID.
+    if (!Array.isArray(rows) || pagedRecordsOf(rows)) continue;
+    for (const [index, row] of rows.entries())
+      if (row && !String(row[idColumn] ?? '').trim())
+        rows[index] = { ...row, [idColumn]: sourceRecordId(entity, `preset:${name}:${index}`) };
+  }
+}
+
+// The tables whose rows register code or change what a registered operation runs (dataverse-plugin-registration.mjs,
+// dataverse-workflows.mjs workflowsWithActivation).
+const REGISTRATION_TABLES = [
+  'pluginassembly',
+  'plugintype',
+  'sdkmessageprocessingstep',
+  'sdkmessageprocessingstepimage',
+  'serviceendpoint',
+  'customapi',
+  'workflow',
+];
+
+/**
+ * The registrations that applying a preset adds, for a report that applies nothing. `generated` says that only the
+ * factory of the preset knows its rows: that factory, which may build a whole data set, runs with `run` alone.
+ */
+export function presetRegistrations(library, id, { run = false } = {}) {
+  const { get, value } = Object.getOwnPropertyDescriptor(library, id) ?? {};
+  const generated = get?.[GENERATED_PRESET] === true;
+  if (generated && !run) return { tables: {}, generated };
+  const body = generated ? library[id] : (get?.[PRESET_BODY]?.() ?? value);
+  const tables = {};
+  for (const table of REGISTRATION_TABLES)
+    if (body?.tables?.[table]) tables[table] = structuredClone([...body.tables[table]]);
+  identifyPresetRows(id, { tables });
+  return { tables, generated };
 }
 
 /** Apply a resolved preset's state sections in place (DataStore transaction body). */
@@ -182,7 +238,16 @@ export function bootstrapPresetLibrary({
   tables = {},
   packs = defaultPacks,
   options,
+  ...unknown
 } = {}) {
+  assertKnownOptions('bootstrapPresetLibrary(options)', unknown, [
+    'portal',
+    'metadata',
+    'mappings',
+    'tables',
+    'packs',
+    'options',
+  ]);
   const importedMappings = clone(mappings);
   const importedTables = clone(tables);
   const library = {
@@ -198,6 +263,7 @@ export function bootstrapPresetLibrary({
         throw new Error(`Preset '${id}' from data pack ${pack.id} duplicates an existing preset`);
       defineLazyPreset(library, id, entry, {
         pack: pack.id,
+        detached: true,
         finish: (body, { owned = false } = {}) => {
           // These sections are composed separately; cloning the whole body first
           // temporarily duplicates every generated business row for no purpose.
@@ -225,7 +291,8 @@ export function bootstrapPresetLibrary({
  * Body-free preset listing for admin/CLI: generic presets, the portal library
  * (`library`, normally the bootstrap presets) and stored state presets.
  */
-export function listPresets({ state = {}, library = {} } = {}) {
+export function listPresets({ state = {}, library = {}, ...unknown } = {}) {
+  assertKnownOptions('listPresets(options)', unknown, ['state', 'library']);
   const stored = state.presets ?? {};
   const ids = [...new Set([...Object.keys(genericPresets()), ...Object.keys(library ?? {}), ...Object.keys(stored)])];
   return ids.map((id) => {
@@ -245,6 +312,14 @@ export function listPresets({ state = {}, library = {} } = {}) {
     };
   });
 }
+
+/** The presets to choose instead of the unknown `name`. */
+export const presetChoices = (name, sources) =>
+  nameChoices(
+    name,
+    listPresets(sources).map(({ id }) => id),
+    'presets',
+  );
 
 // UI metadata only. Never hydrate a lazy pack just to explain whether an entry or its optional
 // linked configuration can be selected. Standalone hosts have no configuration experiments.

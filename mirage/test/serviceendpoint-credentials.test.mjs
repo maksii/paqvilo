@@ -336,6 +336,14 @@ test('a Basic User reads no service endpoint credential through FetchXML or SOAP
   }
 });
 
+// The bytes of an answer as text, without what is new in every error: the number of the request and its time.
+const refusalText = (answer) =>
+  utf16TextOf(answer)
+    .replace(/(RequestId: TDS;[\da-f-]+;)\d+/, '$1')
+    .replace(/Time: [\d:.T-]+Z/, 'Time');
+// An ERROR token has its text at byte 11, after the token, its length, number, state, class and the text's length.
+const utf16TextOf = (answer) => answer.subarray(11).toString('utf16le');
+
 test('an administrator reads no service endpoint credential through TDS; a guess of one matches no row', async () => {
   const harness = await startOrganization({ tls: testCertificate });
   try {
@@ -352,7 +360,11 @@ test('an administrator reads no service endpoint credential through TDS; a guess
       const right = await tdsQuery(client, `SELECT name FROM serviceendpoint WHERE authvalue = '${WEBHOOK_KEY}'`);
       const wrong = await tdsQuery(client, `SELECT name FROM serviceendpoint WHERE authvalue = '${WRONG_GUESS}'`);
       assert.equal(right.indexOf(utf16('Invented hook')), -1, 'a hidden operand matches no row');
-      assert.equal(right.equals(wrong), true, 'a right and a wrong guess answer alike');
+      const [rightText, wrongText] = [right, wrong].map(refusalText);
+      assert.match(rightText, /Invalid column name 'authvalue'/, 'the hidden column is refused by its name');
+      // Only the number of the request and its time may differ.
+      assert.equal(rightText, wrongText, 'a right and a wrong guess answer alike');
+      assert.equal(right.length, wrong.length);
     } finally {
       login.client.close();
     }

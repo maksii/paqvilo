@@ -20,9 +20,23 @@ which store indexes keep large writes linear. State file formats and persistence
   still resolves the complete inventory. Opening a source checks its current contents against the recorded revision.
 - **Source watching.** On Windows, watching uses one recursive OS notification per distinct root, filtered to the
   watched sources and debounced until files settle; each folder above a root is also watched (without subfolders) to
-  notice a replaced root. Other platforms use chokidar. The `watcher` timing below names the backend. Keep source roots
-  out of folders other programs write to constantly (such as the temporary folder), or start with `--no-watch`
-  (`watch: false`).
+  notice a replaced root. Other platforms use chokidar and compare the identity of each root once a second, for a
+  root that is a link also where it leads: point it elsewhere, and the new target is loaded and watched. On macOS a
+  source that is a symbolic link, and a linked folder or file inside a source, is watched by its real path with one watch,
+  so a stop takes no longer than without links. Changes are still reported with the path as you configured it.
+  When such a link inside a source has no target yet, macOS notices the target within a second. Other systems
+  notice it at the next comparison (see below) or reload. The
+  `watcher` timing below names the backend. An operating system can lose a file event: macOS does when any watch of
+  the process opens or closes in the milliseconds around a save. So the names, sizes and times of the watched files
+  are compared once shortly after the watcher started or was replaced, after another watch opened or closed (macOS),
+  after a burst of events (a branch switch or a build, not a single save), after a folder was removed, and after a
+  notice that does not name a file (a full event buffer on Windows, for example) or an error of the watcher; a change
+  found that way reloads like any other. On the Power Pages host such a notice or error is also followed by a full
+  reload. A link in a source that leads elsewhere, or that is new, is followed from then on, also when its event was
+  lost. When the system refuses to read a folder or a file, another comparison follows once. For 15,000 files a
+  comparison takes about 0.3 s of processor time beside the requests. Nothing is compared while nothing happens. Keep
+  source roots out of folders other programs write to constantly (such as the temporary folder), or start with
+  `--no-watch` (`watch: false`).
 
 On the Power Pages host, `status.bootstrap.timings` of `GET /_sim/api/state` (also `simulator.state()`) reports source
 and cache, state restore and composition, preset and organization costs, state-file size and format, and memory
@@ -36,6 +50,57 @@ observer is not awaited and its errors do not fail startup. `createMirageContext
 happens before any event, so measure a cold `import('paqvilo/mirage')` separately. Startup has no built-in deadline;
 supervise the process when you need one. A listening runtime does not mean the browser has loaded the application.
 
+## Table sizes and heap
+
+`status.bootstrap.tableSizes` of both hosts reports what the runtime held when it became ready: `rows`,
+`approximateBytes` (the rows as JSON), `inMemoryBytes` (the same without paged tables), `tableCount` and the 20
+`largest` tables. `mirage bootstrap-report` prints the ten largest tables, and `--json` lists every table with rows
+under `tableSizes.tables`. The report reads the state file `serve` uses for the same selection, or the one named by
+`--state FILE`; without a file it describes the rows a first start creates, before data packs add theirs
+(`source: "bootstrap"`). Tables over 100 rows are sampled, so bytes are estimates. A paged table is counted from its
+stored description and its rows are not loaded; its bytes are its share of the compressed page files (`compressed: true`).
+
+Rows of ordinary tables live in the heap; the rows of paged tables stay in their page files. Size the heap from
+`inMemoryBytes`:
+
+```text
+heap limit in MB = 512 + 4 x inMemoryBytes in MB
+```
+
+A runtime that has just started needs less: about 75 MB, plus 0.9 to 1.3 times `inMemoryBytes` in a measurement with 30
+generated tables of 27 columns and 126,000 to 252,000 rows. Solutions add their metadata: with 30 layers, 540 tables,
+5,250 forms and views and 2,200 workflows, `inMemoryBytes` was 173 MB, the heap 445 to 480 MB after a start and up to
+820 MB during a reset; with 435,000 rows instead of 126,000 it was 890 MB and 1,820 MB. The factor of four leaves room for
+query indexes, private copies of a transaction and tables with many short values. Node's own default is usually about
+4 GB, so the rule matters above roughly 900 MB of in-memory rows, on a machine with little memory, or when several
+runtimes share one process.
+
+The size covers a start, jobs with waiting flow runs, the startup preset applied again and a reset. In a measurement
+with 401,000 rows in 30 generated tables of 27 columns, `inMemoryBytes` was 282 MB, so the rule gives 1,640 MB. The pack
+joined nearly all text in code, with template strings:
+
+| Startup preset                                          | After the start | After three changesets | After the reset | Largest heap after a full collection | Enough for all steps |
+| ------------------------------------------------------- | --------------: | ---------------------: | --------------: | -----------------------------------: | -------------------: |
+| `load()`                                                |          617 MB |                 977 MB |          627 MB |                             1,462 MB |             1,640 MB |
+| `createOwned()` with arrays                             |          522 MB |                 535 MB |          532 MB |                             1,648 MB |             1,700 MB |
+| `createOwned()` with `records.table()` and `primaryKey` |           79 MB |                  90 MB |           93 MB |                               108 MB |               524 MB |
+
+Text that code joined takes several times its size until the runtime gets the rows, which then keeps the plain text only.
+A `createOwned()` that returns arrays is therefore largest when the preset is applied again or reset: the new rows are
+built while the running state stays, since a failed reset returns to it. If nearly all its text is joined, use
+512 + 5 x `inMemoryBytes`. For a large generated preset, stream the rows through
+[`records.table()`](state-storage.md#paged-record-storage) with a `primaryKey` instead: they never add up in memory.
+A preset with `load()` stays in memory beside the state.
+
+The runtime holds one version of each table: the newest. A flow run that waits for a time or an approval, a timer, a
+plug-in host or a connection that began inside a transaction keeps no earlier version. Used heap after a garbage
+collection therefore stays level during a long session, however many flow runs wait. If it grows with every job, report it.
+
+- Set `mirage.nodeHeapMb` in the catalogue or project, or pass `--node-heap MB` to `mirage start`, `dev` or `serve`
+  ([start commands and limits](../../docs/configuration.md#start-commands-and-limits)).
+- A runtime embedded with `createSimulator()` shares the heap of its process: start that process with
+  `NODE_OPTIONS=--max-old-space-size=MB`.
+
 ## Activity and source inspection
 
 A rendered template lookup uses the portal index directly. An unresolved Solution reference can still require the
@@ -46,6 +111,16 @@ at the beginning of a file need no line index. Other offsets use checkpoints 256
 Audit and trace text is redacted before truncation. A bounded message or an extracted URL field can share storage
 with a much longer input string. Mirage copies truncated text, extracted entity names and ordinary URL parameter
 values so retained entries can release the discarded input.
+
+## Page rendering and visitor counts
+
+A render reads web roles and page access rules once for its visitor and decides each page once, so navigation costs the
+same with few or many source records. An `include` finds its web template by name in one lookup. Both follow the loaded
+portal: a reload, an override, or another visitor or role decides the next request.
+
+The administration state counts the rows each table shows the session's visitor. Mirage keeps the counts until the data,
+the grants, the visitor or the loaded portal changes. A Custom Access grant can compare with the current time, so with
+one every state request counts again.
 
 ## Model-driven catalogue
 
@@ -106,7 +181,10 @@ cooperative response ordering, cancellation and linear id reads when input doubl
 
 The record store keeps primary-key, alternate-key and per-table revision indexes on its write path, so single-record
 reads, multiple-record creates and upserts, cascades and security reads stay linear in row count; an index that cannot
-prove its answer falls back to a scan. Paging behaviour you can observe:
+prove its answer falls back to a scan. An `UpsertMultiple` of 32 or more targets looks its keys up in an index when all
+of them name the same single text key and neither the keys nor the stored values hold a letter outside ASCII. It scans
+the table once per target for any other key, and where that costs less than checking the stored rows: a batch with fewer
+targets than the rows have columns. Paging behaviour you can observe:
 
 - **Web API paging.** For small first pages and keyset continuations over standard tables, Mirage scans the
   candidates once for sorting. Ordered runs need one page of keys. Unsorted candidates are reduced to the best
@@ -122,7 +200,9 @@ prove its answer falls back to a scan. Paging behaviour you can observe:
   the next page by one.
 - **FetchXML joins.** When root ordering determines the result, a final unfiltered leaf join can stop materializing
   rows once the page and required counts are covered. The join limit still accounts for the full matching group.
-- **Computed columns** (calculated and formula) evaluate lazily once per row per query.
+- **Computed columns** (calculated and formula) evaluate lazily once per row per query. A query whose text names no
+  computed column of a table reads its rows as stored; one that names a column, returns every column or cannot be judged
+  from its text reads a copy of each row.
 
 Known cost: a table is an ordered array, so deleting k rows from a table of n rows moves up to k·n references (one
 native block move per row), and a single-record Web API GET reads the table once in the response formatter.

@@ -52,7 +52,7 @@ const COMMANDS = [
   [['lense', 'mirage', 'inspect'], mirageHint],
   [['mirage', 'init'], mirageHint],
   [['mirage', 'start'], mirageHint],
-  [['mirage', 'inspect'], '--config <catalogue>'],
+  [['mirage', 'inspect'], mirageHint],
   [['mirage', 'preflight'], '--config <catalogue>'],
   [['mirage', 'serve', '--port', '0'], '--config <catalogue>'],
   [['mirage', 'data', 'scaffold', '--profile', 'smoke'], '--config <catalogue>'],
@@ -127,6 +127,14 @@ test(
     assert.deepEqual(toolkit.writes(), []);
   },
 );
+
+test('the shell capture answers a missing --config with the code of every other Mirage command', async (t) => {
+  const empty = folder(t);
+  const args = ['mirage', 'capture-shell', '--config', path.join(empty, 'missing.yml'), '--json'];
+  const { status, stdout, stderr } = await run(t, empty, args);
+  assert.equal(status, 1, stdout + stderr);
+  assert.equal(JSON.parse(stdout).error.code, 'CONFIG_NOT_FOUND');
+});
 
 test('a --source run without a catalogue borrows only the sample site defaults; init uses its runtime options', async (t) => {
   const empty = folder(t);

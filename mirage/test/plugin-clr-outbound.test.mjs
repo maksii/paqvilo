@@ -1,16 +1,21 @@
 // @test-kind security: CLR plug-ins may use ordinary HTTP clients only against loopback, including configured rewrites.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import { parseSetting, resolveCatalogueSettings, runtimeIdentity, runtimeOptions } from '../lib/config-keys.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { holdLoopbackPort } from '../lib/loopback-port.mjs';
 import { createSimulator } from '../server.mjs';
+import { isAlive } from '../../lense/process-identity.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
-import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
+import { CLR_FRAMEWORK, CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { clientCredentialsCall } from './support/web-api.mjs';
 import { assemblyXml, disableSteps, pluginFixture, pluginId, stepXml } from './plugin-fixture.mjs';
 
@@ -205,6 +210,160 @@ test(
   },
 );
 
+// Requests that never ask the process's default proxy. The custom proxy is skipped for local addresses.
+const ownProxySource = `using System;
+using System.Net;
+using System.Net.Http;
+using Microsoft.Xrm.Sdk;
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+namespace Invented.WidgetRules {
+ public sealed class Validate : IPlugin {
+  public void Execute(IServiceProvider services) {
+   var context = (IPluginExecutionContext)services.GetService(typeof(IPluginExecutionContext));
+   var target = (Entity)context.InputParameters["Target"];
+   var parts = ((string)target["fx_title"]).Split(' ');
+   if (parts[0] == "shared") { target["fx_note"] = SendShared(new Uri(parts[1])); return; }
+   // Changing the settings of a host sends nothing.
+   ServicePointManager.FindServicePoint(new Uri("http://example.invalid/")).ConnectionLeaseTimeout = 60000;
+   target["fx_note"] = Send(parts[0], parts[1] == "custom" ? new WebProxy("http://proxy.invalid:8080/", true) : null, parts[2]);
+  }
+  // The default proxy hook rewrites the Uri instance of its request, which the host's ServicePoint may hold as well.
+  static string SendShared(Uri uri) {
+   var text = uri.OriginalString;
+   var point = ServicePointManager.FindServicePoint(uri);
+   using (var response = WebRequest.Create(uri).GetResponse()) { }
+   try { return Send("HttpWebRequest", null, text); }
+   catch (InvalidOperationException) { return "refused"; }
+   finally { GC.KeepAlive(point); }
+  }
+  static string Send(string transport, IWebProxy proxy, string url) {
+   if (transport == "HttpClient") {
+    using (var handler = new HttpClientHandler()) {
+     if (proxy == null) handler.UseProxy = false; else handler.Proxy = proxy;
+     using (var client = new HttpClient(handler)) return client.GetStringAsync(url).GetAwaiter().GetResult();
+    }
+   }
+   if (transport == "WebClient") {
+    using (var client = new WebClient()) { client.Proxy = proxy; return client.DownloadString(url); }
+   }
+   var request = (HttpWebRequest)WebRequest.Create(url);
+   request.Proxy = proxy;
+   using (var response = request.GetResponse())
+   using (var reader = new System.IO.StreamReader(response.GetResponseStream())) return reader.ReadToEnd();
+  }
+ }
+}`;
+
+test('a plug-in that sets its own proxy or none still reaches loopback only', { skip: CLR_SKIP }, async (t) => {
+  const fixture = await uploadedPlugin(t, ownProxySource);
+  const { origin } = await service(t);
+  const app = await createSimulator({ ...fixture, pluginOutbound: policy(origin) });
+  ownedFixture(t).add(() => app.close());
+  // Answers the status, the text the plug-in read and the refusals this request added.
+  const send = async (...title) => {
+    const denied = () => app.state().diagnostics.filter((note) => note.code === 'PLUGIN_CLR_OUTBOUND_DENIED');
+    const before = denied().length;
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: title.join(' ') }),
+    });
+    await response.text();
+    const note = response.status === 204 ? app.store.snapshot().tables.fx_widget.at(-1).fx_note : null;
+    return { status: response.status, note, denied: denied().slice(before) };
+  };
+  const received = { status: 204, note: 'Form received', denied: [] };
+  for (const transport of ['HttpClient', 'HttpWebRequest', 'WebClient']) {
+    for (const proxy of ['none', 'custom']) {
+      const name = transport + ' ' + proxy;
+      // .NET Framework sees the host of the connection, which is the proxy when there is one.
+      let host = /http:\/\/example\.invalid\/x/;
+      if (CLR_FRAMEWORK) host = proxy === 'custom' ? /http:\/\/proxy\.invalid:8080\// : /http:\/\/example\.invalid\//;
+      assert.deepEqual(await send(transport, proxy, origin + 'local'), received, name);
+      // The second request to a refused host is refused too.
+      for (const url of ['http://example.invalid/x?secret=hidden', 'http://example.invalid/x', origin + 'redirect']) {
+        const refused = await send(transport, proxy, url);
+        assert.equal(refused.status, 400, name + ' ' + url);
+        assert.ok(refused.denied.length > 0, name + ' ' + url + ' leaves a diagnostic');
+        for (const { message, stepId } of refused.denied) {
+          assert.equal(stepId, pluginId(3));
+          assert.match(message, /permits loopback only/);
+          assert.match(message, host);
+          assert.doesNotMatch(message, /hidden/);
+        }
+      }
+      assert.deepEqual(await send(transport, proxy, origin + 'local'), received, name + ' after the refusals');
+    }
+    // A rewrite needs the default proxy on .NET Framework. Without it the request must not leave the computer.
+    const mapped = await send(transport, 'none', from + 'mapped');
+    if (CLR_FRAMEWORK) {
+      assert.equal(mapped.status, 400, transport);
+      assert.match(mapped.denied.at(-1)?.message ?? '', /https:\/\/identity\.invalid\//);
+    } else assert.deepEqual(mapped, received, transport);
+  }
+  const shared = await send('shared', from + 'shared');
+  assert.equal(shared.status, 204);
+  assert.equal(shared.note, CLR_FRAMEWORK ? 'refused' : 'Form received');
+  assert.equal(shared.denied.length, CLR_FRAMEWORK ? 1 : 0);
+});
+
+// Takes its proxy from the variable, as the pipeline of the Azure SDK does.
+const shellProxySource = `using System;
+using System.Net;
+using System.Net.Http;
+using Microsoft.Xrm.Sdk;
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+namespace Invented.WidgetRules {
+ public sealed class Validate : IPlugin {
+  public void Execute(IServiceProvider services) {
+   var context = (IPluginExecutionContext)services.GetService(typeof(IPluginExecutionContext));
+   var target = (Entity)context.InputParameters["Target"];
+   var proxy = Environment.GetEnvironmentVariable("HTTP_PROXY");
+   using (var handler = new HttpClientHandler()) {
+    if (proxy != null) handler.Proxy = new WebProxy(proxy);
+    using (var client = new HttpClient(handler)) target["fx_note"] = client.GetStringAsync((string)target["fx_title"]).GetAwaiter().GetResult();
+   }
+  }
+ }
+}`;
+
+// @test-kind security: a proxy of the shell that started Mirage does not carry a plug-in's request past the loopback check
+test('a plug-in that reads the proxy of the shell still reaches loopback only', { skip: CLR_SKIP }, async (t) => {
+  const fixture = await uploadedPlugin(t, shellProxySource);
+  const { origin, worker } = await service(t);
+  const received = [];
+  worker.on('message', (request) => received.push(request.url));
+  const before = process.env.HTTP_PROXY;
+  process.env.HTTP_PROXY = origin;
+  t.after(() => {
+    if (before === undefined) delete process.env.HTTP_PROXY;
+    else process.env.HTTP_PROXY = before;
+  });
+  const app = await createSimulator(fixture);
+  ownedFixture(t).add(() => app.close());
+  const send = async (url) => {
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: url }),
+    });
+    await response.text();
+    return response.status;
+  };
+  assert.equal(await send('http://vault.contoso.invalid/secrets'), 400);
+  assert.deepEqual(
+    app
+      .state()
+      .diagnostics.filter((note) => note.code === 'PLUGIN_CLR_OUTBOUND_DENIED')
+      .map((note) => note.message.replace(/^.*: /, '')),
+    ['CLR plug-in HTTP permits loopback only. Refused http://vault.contoso.invalid/secrets'],
+  );
+  // The proxy answers this one; it is also the proof that nothing arrived before it.
+  assert.equal(await send(origin + 'local'), 204);
+  assert.equal(received.length, 1);
+  assert.match(received[0], /\/local$/);
+});
+
 // @test-kind contract: a separate service acknowledges the CLR step before it needs the simulator's HTTP listeners.
 test(
   'a service can acknowledge sync and async creates, then read and update the same table',
@@ -225,13 +384,14 @@ test(
       assert.equal(created.status, 201);
       const { secret, systemuserid } = await created.json();
       const { origin, tenantId } = app.dataverse;
-      const serviceApp = await service(t, { api: { origin, tenantId }, appId, secret });
+      const serviceApp = await service(t, { api: { origin, tenantId }, appId, secret, afterCommit: mode === 0 });
       const call = await clientCredentialsCall(app.dataverse, appId, secret);
       const done = once(serviceApp.worker, 'message', { signal: t.signal });
       const results = await Promise.all(
         [1, 2].map((i) => call('POST', 'fx_widgets', { fx_title: 'callback ' + serviceApp.origin + 'work/' + i })),
       );
       for (const response of results) assert.equal(response.status, 204, await response.text());
+      if (mode === 0) serviceApp.worker.postMessage('committed');
       const [outcomes] = await done;
       assert.deepEqual(outcomes, [204, 204]);
       const rows = app.store.snapshot().tables.fx_widget;
@@ -245,7 +405,7 @@ test(
 );
 
 async function configureOutbound(app, pluginOutbound, status = 200) {
-  const response = await fetch(app.url + '/_sim/api/config', {
+  const response = await fetch(app.url + '/_sim/api/config?summary=1', {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
     body: JSON.stringify({ pluginOutbound }),
@@ -596,5 +756,83 @@ test(
     await check();
     await app.close();
     await check();
+  },
+);
+
+const chattyPlugin = `using System;
+using Microsoft.Xrm.Sdk;
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+namespace Invented.WidgetRules {
+ public sealed class Validate : IPlugin {
+  public void Execute(IServiceProvider services) {
+   var tracing = (ITracingService)services.GetService(typeof(ITracingService));
+   for (var line = 0; line < 320; line++) tracing.Trace("ok " + line);
+  }
+ }
+}`;
+
+// @test-kind contract: Paqvilo's own diagnostics list and runtime log; no native behaviour is claimed.
+test(
+  'a chatty successful CLR trace logs no warning and leaves every earlier finding',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const app = await createSimulator({
+      ...(await uploadedPlugin(t, chattyPlugin)),
+      logs: { retain: 2000 },
+      trace: { level: 'full' },
+    });
+    ownedFixture(t).add(() => app.close());
+    const read = async (route) => (await fetch(app.url + '/_sim/api' + route)).json();
+    // An earlier finding the plug-in output used to push out of the shared 300-entry buffer.
+    assert.equal((await fetch(app.url + '/_api/undeclared_rows')).status >= 400, true);
+    const findings = (list) => list.filter((item) => item.code !== 'PLUGIN_CLR_TRACE');
+    const before = findings((await read('/diagnostics')).diagnostics);
+    assert.ok(before.some((item) => item.path === '/_api/undeclared_rows'));
+    const response = await fetch(app.url + '/_api/fx_widgets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+      body: JSON.stringify({ fx_title: 'Chatty' }),
+    });
+    assert.equal(response.status, 204, await response.text());
+    const after = (await read('/diagnostics')).diagnostics;
+    const traces = after.filter((item) => item.code === 'PLUGIN_CLR_TRACE');
+    assert.equal(traces.length, 300, 'the output buffer has its own bound');
+    assert.equal(traces.at(-1).message, 'ok 319', 'and keeps the latest lines');
+    assert.ok(traces.every((item) => item.severity === 'info' && item.traceId));
+    for (const finding of before)
+      assert.ok(
+        after.some((item) => isDeepStrictEqual(item, finding)),
+        finding.code,
+      );
+    const lines = (await read('/logs?type=diagnostic&limit=1000')).items ?? [];
+    const traceLines = lines.filter((line) => line.diagnostic?.code === 'PLUGIN_CLR_TRACE');
+    assert.equal(traceLines.length, 320);
+    assert.deepEqual([...new Set(traceLines.map((line) => line.level))], ['info']);
+  },
+);
+
+// @test-kind contract: a CLR host never outlives its runtime, whether that was asked to stop or killed.
+test(
+  'a CLR host ends with a runtime that is hung up and with one that is killed',
+  { skip: CLR_SKIP || (process.platform === 'win32' && 'Windows has no hang-up signal') },
+  async (t) => {
+    const fixture = await uploadedPlugin(t);
+    const target = await service(t);
+    const options = path.join(path.dirname(fixture.sourceDir), 'runtime-options.json');
+    await fs.writeFile(options, JSON.stringify(fixture));
+    for (const signal of ['SIGHUP', 'SIGKILL']) {
+      const script = fileURLToPath(new URL('./fixtures/clr-runtime-process.mjs', import.meta.url));
+      const child = spawn(process.execPath, [script, options, target.origin + 'token'], {
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      ownedFixture(t).add(() => child.kill('SIGKILL'));
+      const closed = once(child, 'exit');
+      const [note] = await once(child.stdout, 'data');
+      const host = Number(/^Form received (\d+)/.exec(String(note))?.[1]);
+      assert.ok(host > 1 && isAlive(host), String(note));
+      child.kill(signal);
+      assert.deepEqual(await closed, signal === 'SIGHUP' ? [0, null] : [null, 'SIGKILL']);
+      while (isAlive(host)) await delay(50);
+    }
   },
 );

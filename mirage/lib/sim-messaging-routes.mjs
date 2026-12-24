@@ -5,6 +5,9 @@
 import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, localMessageBusDescriptor } from './message-bus.mjs';
 import { messagingOf } from './dataverse-webhooks.mjs';
 import { auditText } from './audit-log.mjs';
+import { answerCode } from './admin-api.mjs';
+import { sameToken } from './admin-origin.mjs';
+import { queryFlag, queryInteger } from './admin-record-checks.mjs';
 
 const PREFIX = /^\/(?:_sim|__sim)\/api\/(messages|outbox)(?:\/(.*))?$/;
 /** The /_sim/api prefixes this router answers (status `routes`). */
@@ -70,7 +73,8 @@ const send = (res, status, body) => {
   res.end(status === 204 ? undefined : JSON.stringify(redactSecrets(body)));
   return true;
 };
-const fail = (res, status, code, message) => send(res, status, { error: { code, message } });
+const fail = (res, status, code, message, parameter) =>
+  send(res, status, { error: { code, message, ...(parameter ? { parameter } : {}) } });
 const decode = (text) => {
   try {
     return decodeURIComponent(text);
@@ -99,12 +103,9 @@ export function createMessagingRoutes({ api, csrf }) {
         if (deletion.response) return deletion.response;
         let purged = 0;
         // ponytail: purge edits the local bus table directly; a pack bus without rows in this store needs its own purge operation.
-        await api.store.transact(
-          () => {
-            purged = removeMessageRows(api, deletion.entity);
-          },
-          { incremental: true },
-        );
+        await api.store.serviceTransact(() => {
+          purged = removeMessageRows(api, deletion.entity, messaging.bus.nameOf);
+        });
         return send(res, 200, { entity: deletion.entity, purged });
       }
       return fail(
@@ -114,12 +115,8 @@ export function createMessagingRoutes({ api, csrf }) {
         'Use GET /_sim/api/messages[?entity=] or DELETE /_sim/api/messages/<entity>.',
       );
     } catch (error) {
-      return fail(
-        res,
-        Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 500,
-        error.code ?? 'Error',
-        error.message,
-      );
+      const status = Number(error.status) >= 400 && Number(error.status) < 600 ? Number(error.status) : 500;
+      return fail(res, status, answerCode(req, error.code ?? 'Error', status), error.message, error.parameter);
     }
   };
 }
@@ -134,6 +131,7 @@ function handleOutboxRequest(api, res, url, rest, method) {
       ? send(res, 200, entry)
       : fail(res, 404, 'OutboxEntryNotFound', 'This outbox message is no longer retained.');
   }
+  const summary = queryFlag(url.searchParams, 'summary');
   if (!outbox) return send(res, 200, { configured: false, entries: [] });
   const query = (name) => url.searchParams.get(name) ?? undefined;
   return send(res, 200, {
@@ -142,22 +140,20 @@ function handleOutboxRequest(api, res, url, rest, method) {
       correlationId: query('correlationId'),
       channel: query('channel'),
       since: query('since'),
-      summary: query('summary') === '1',
+      summary,
     }),
   });
 }
 
 async function handleMessagesGet(api, res, url, messaging) {
+  const max = Math.min(queryInteger(url.searchParams, 'max', { fallback: 100 }), 1000);
   if (!messaging) return send(res, 200, { configured: false, entities: [], endpoints: {} });
   const entity = url.searchParams.get('entity');
   const { bus } = messaging; // ponytail: inspects the default bus only; list per provider when buses holds more than one.
   if (entity) {
     if (typeof bus.peek !== 'function')
       return fail(res, 501, 'MessagePeekUnavailable', 'The configured message bus does not provide a peek operation.');
-    return send(res, 200, {
-      entity,
-      messages: await bus.peek(entity, { max: Math.min(Number(url.searchParams.get('max')) || 100, 1000) }),
-    });
+    return send(res, 200, { entity, messages: await bus.peek(entity, { max }) });
   }
   const names = new Set();
   const external = new Map();
@@ -168,7 +164,8 @@ async function handleMessagesGet(api, res, url, messaging) {
       provider = slash < 0 ? defaultId : path.slice(0, slash),
       queue = path.slice(slash + 1);
     const targetBus = Object.hasOwn(messaging.buses, provider) ? messaging.buses[provider] : null;
-    if (provider === defaultId || targetBus?.descriptor === localMessageBusDescriptor) names.add(queue);
+    if (provider === defaultId || targetBus?.descriptor === localMessageBusDescriptor)
+      names.add(bus.nameOf?.(queue) ?? queue);
     else external.set(path, { entity: queue, provider, management: 'external', stats: null });
   }
   const snapshot = bus.statsByEntity?.(names);
@@ -191,8 +188,7 @@ function localQueueNames(api) {
 }
 
 function prepareMessageDeletion(req, res, rest, messaging, csrf) {
-  const token = csrf();
-  if (!token || req.headers['x-sim-csrf'] !== token)
+  if (!sameToken(req.headers['x-sim-csrf'], csrf()))
     return { response: fail(res, 403, 'Forbidden', 'Missing simulator CSRF token.') };
   if (!messaging) return { response: fail(res, 404, 'NotFound', 'No messaging provider is configured.') };
   const segments = rest.split('/').map(decode);
@@ -201,11 +197,12 @@ function prepareMessageDeletion(req, res, rest, messaging, csrf) {
   return { entity: segments.join('/') };
 }
 
-function removeMessageRows(api, entity) {
+// nameOf: the bus's spelling of an entity name, which it compares without case where the entity is declared.
+function removeMessageRows(api, entity, nameOf = String) {
   let purged = 0;
   const rows = api.store.state.tables?.[QUEUE_MESSAGE_TABLE] ?? [];
   for (let index = rows.length - 1; index >= 0; index -= 1)
-    if (rows[index].entity === entity) {
+    if (nameOf(rows[index].entity) === nameOf(entity)) {
       api.store.removeRow(QUEUE_MESSAGE_TABLE, rows, index);
       purged += 1;
     }

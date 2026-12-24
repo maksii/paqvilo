@@ -1,4 +1,4 @@
-// @test-kind unproven: local model of status transitions (TransitionData, EnforceStateTransitions, IsValidStateTransition); 0x8004F00E name documented, 400 status assumed
+// @test-kind unproven: local model of status transitions where a table lists none or a pack names them; the recorded answers are tagged below
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EXTENSION, validateTransitions } from '../lib/dataverse-state-transitions.mjs';
@@ -78,13 +78,13 @@ const patch = (request, table, id, body) => request('PATCH', `/${table}s(${id})`
 
 test('an allowed status change on an enforced table is stored', async (t) => {
   const { request, json, rowOf } = await setup(t);
-  await json(await patch(request, 'x_ticket', TICKET, { statuscode: 2 }), 200);
+  await json(await patch(request, 'x_ticket', TICKET, { statecode: 0, statuscode: 2 }), 200);
   assert.equal(rowOf('x_ticket', TICKET).statuscode, 2);
 });
 
 test('a status change the current status does not allow is refused and stores nothing', async (t) => {
   const { request, rowOf } = await setup(t);
-  await refused(await patch(request, 'x_ticket', TICKET, { statuscode: 6 }));
+  await refused(await patch(request, 'x_ticket', TICKET, { statecode: 0, statuscode: 6 }));
   assert.equal(rowOf('x_ticket', TICKET).statuscode, 1);
 });
 
@@ -98,7 +98,10 @@ test('a PATCH that changes the state to an allowed status in that state is store
 
 test('a state change to a status that is not allowed is refused whichever state it belongs to', async (t) => {
   const { request, rowOf } = await setup(t, { status: 5, options: { transitions: { x_ticket: { 5: [3] } } } });
-  await refused(await patch(request, 'x_ticket', TICKET, { statecode: 1, statuscode: 4 }), /do not include 4/);
+  await refused(
+    await patch(request, 'x_ticket', TICKET, { statecode: 1, statuscode: 4 }),
+    /^Entity: x_ticket does not have valid status code$/,
+  );
   assert.equal(rowOf('x_ticket', TICKET).statuscode, 5);
   assert.equal(rowOf('x_ticket', TICKET).statecode, 0);
 });
@@ -135,10 +138,7 @@ test('SOAP SetState on an enforced table changes the state through the same chec
   const fault = await refusedSoap.text();
   assert.equal(refusedSoap.status, 500, fault);
   assert.match(fault, /<ErrorCode>-2147160050<\/ErrorCode>/);
-  assert.match(
-    fault,
-    /<Message>The status of x_ticket cannot change from 5 to 4: the transitions allowed from status 5 do not include 4\.<\/Message>/,
-  );
+  assert.match(fault, /<Message>Entity: x_ticket does not have valid status code<\/Message>/);
   assert.equal(rowOf('x_ticket', TICKET).statuscode, 5);
   const accepted = await setState(3);
   const text = await accepted.text();
@@ -146,14 +146,6 @@ test('SOAP SetState on an enforced table changes the state through the same chec
   assert.match(text, /SetStateResponse/);
   assert.equal(rowOf('x_ticket', TICKET).statecode, 1);
   assert.equal(rowOf('x_ticket', TICKET).statuscode, 3);
-});
-
-test('writing the current status and state again is not a transition', async (t) => {
-  // Status 1 does not list itself among its targets, so a check that treated this as a change would refuse it.
-  const { request, json, rowOf, diagnostics } = await setup(t);
-  await json(await patch(request, 'x_ticket', TICKET, { statuscode: 1, statecode: 0 }), 200);
-  assert.equal(rowOf('x_ticket', TICKET).statuscode, 1);
-  assert.deepEqual(diagnostics, []);
 });
 
 test('a table without enforcement is untouched', async (t) => {
@@ -166,9 +158,9 @@ test('a table without enforcement is untouched', async (t) => {
 
 test('a status without TransitionData allows any same-state change and reports it once', async (t) => {
   const { request, json, rowOf, diagnostics, store } = await setup(t, { status: 5 });
-  await json(await patch(request, 'x_ticket', TICKET, { statuscode: 2 }), 200);
+  await json(await patch(request, 'x_ticket', TICKET, { statecode: 0, statuscode: 2 }), 200);
   store.state.tables.x_ticket[0].statuscode = 5;
-  await json(await patch(request, 'x_ticket', TICKET, { statuscode: 1 }), 200);
+  await json(await patch(request, 'x_ticket', TICKET, { statecode: 0, statuscode: 1 }), 200);
   assert.equal(rowOf('x_ticket', TICKET).statuscode, 1);
   assert.equal(
     diagnostics.filter((entry) => entry.code === 'STATE_TRANSITIONS_UNCONFIGURED' && entry.status === 5).length,
@@ -178,9 +170,9 @@ test('a status without TransitionData allows any same-state change and reports i
 
 test('explicit transitions win over the metadata and enforce a table without the flag', async (t) => {
   const { request, json, rowOf } = await setup(t, { options: { transitions: { x_plain: { 1: [5] } } } });
-  await refused(await patch(request, 'x_plain', PLAIN, { statuscode: 2 }));
+  await refused(await patch(request, 'x_plain', PLAIN, { statecode: 0, statuscode: 2 }));
   assert.equal(rowOf('x_plain', PLAIN).statuscode, 1, 'the metadata lists 2 for status 1, the explicit map does not');
-  await json(await patch(request, 'x_plain', PLAIN, { statuscode: 5 }), 200);
+  await json(await patch(request, 'x_plain', PLAIN, { statecode: 0, statuscode: 5 }), 200);
   assert.equal(rowOf('x_plain', PLAIN).statuscode, 5);
 });
 
@@ -193,14 +185,17 @@ const isValid = async ({ request, json }, entitySet, id, status, state) => {
   return (await json(response, 200))['IsValid'];
 };
 
-test('IsValidStateTransition answers with the same rule on an enforced table, and a plain table refuses the message', async (t) => {
+// @test-kind observation: a table that enforces its transitions answers IsValid null for an allowed target, a refused one,
+// the current status and a status of the other state (recorded 2026-12-23, two runs); one that does not refuses the message
+test('IsValidStateTransition holds no verdict on an enforced table, and a plain table refuses the message', async (t) => {
   const fixture = await setup(t);
-  const check = (status, state) => isValid(fixture, 'x_tickets', TICKET, status, state);
-  assert.equal(await check(2, '0'), true, 'status 1 allows 2, an Active target');
-  assert.equal(await check(5, '0'), true, 'status 1 allows 5');
-  assert.equal(await check(6, '0'), false, 'status 1 does not allow 6');
-  assert.equal(await check(3, '1'), false, 'status 1 does not allow 3');
-  assert.equal(await check(2, '1'), false, 'the state must match the target status option');
+  for (const [status, state] of [
+    [2, '0'],
+    [6, 'Active'],
+    [1, 'Active'],
+    [3, 'Active'],
+  ])
+    assert.equal(await isValid(fixture, 'x_tickets', TICKET, status, state), null, `${state} ${status}`);
   // A table that does not enforce transitions refuses the message (recorded native IsValidStateTransition.success).
   const plain = encodeURIComponent(JSON.stringify({ '@odata.id': `x_plains(${PLAIN})` }));
   const refused = await fixture.request(
@@ -210,14 +205,89 @@ test('IsValidStateTransition answers with the same rule on an enforced table, an
   assert.equal(refused.status, 405);
 });
 
-test('IsValidStateTransition follows explicit transitions on a table that enforces them', async (t) => {
+test('IsValidStateTransition is answered for a table that explicit transitions enforce', async (t) => {
   const fixture = await setup(t, { options: { transitions: { x_plain: { 1: [5] } } } });
-  assert.equal(
-    await isValid(fixture, 'x_plains', PLAIN, 2, '0'),
-    false,
-    'the metadata lists 2, the explicit map does not',
-  );
-  assert.equal(await isValid(fixture, 'x_plains', PLAIN, 5, '0'), true, 'the explicit map lists 5');
+  assert.equal(await isValid(fixture, 'x_plains', PLAIN, 5, '0'), null);
+});
+
+const STAGE = '88888888-8888-4888-8888-888888888888';
+// Active(1) to Checked or Inactive, Checked to Approved or Inactive, Approved to Inactive, Inactive to Active.
+const stageMappings = {
+  x_stage: {
+    logicalName: 'x_stage',
+    entitySet: 'x_stages',
+    idColumn: 'x_stageid',
+    nameColumn: 'x_name',
+    dataverseMetadata: { EnforceStateTransitions: true, schemaName: 'x_stage' },
+    stateStatusDefaults: { 0: 1, 1: 2 },
+    relationships: {},
+    fields: {
+      x_name: text,
+      statecode: { ...STATECODE, dataverseType: 'state' },
+      statuscode: {
+        dataverseType: 'status',
+        options: [
+          { value: 1, label: 'Active', state: 0, TransitionData: transitions(1, 3, 2) },
+          { value: 3, label: 'Checked', state: 0, TransitionData: transitions(3, 4, 2) },
+          { value: 4, label: 'Approved', state: 0, TransitionData: transitions(4, 2) },
+          { value: 2, label: 'Inactive', state: 1, TransitionData: transitions(2, 1) },
+        ],
+      },
+    },
+  },
+};
+function transitions(from, ...targets) {
+  const list = targets.map((to) => `<allowedtransition sourcestatusid="${from}" tostatusid="${to}" />`).join('');
+  return `<allowedtransitions xmlns="http://schemas.microsoft.com/crm/2009/WebServices">${list}</allowedtransitions>`;
+}
+
+// @test-kind observation: writes of statuscode and statecode on a table with enforced transitions, a fresh row for each
+// case (recorded 2026-12-23, two runs)
+test('only a write that names the state and the status is checked against the transitions', async (t) => {
+  const { request, store } = await contractModuleFixture(t, { mappings: stageMappings, extension: EXTENSION });
+  const noStatus = ['0x8004f00e', 'Entity: x_stage does not have valid status code'];
+  const otherState = (status) => [
+    '0x80048408',
+    `${status} is not a valid status code for state code x_stageState.Active on x_stage with Id ${STAGE}.`,
+  ];
+  // [status before, body, refusal or null, status after]
+  const cases = [
+    [1, { statuscode: 3 }, null, 3],
+    [1, { statuscode: 4 }, null, 4],
+    [1, { statuscode: 1 }, null, 1],
+    [1, { statuscode: 2 }, otherState(2), 1],
+    [4, { statuscode: 2 }, otherState(2), 4],
+    [1, { statecode: 0, statuscode: 3 }, null, 3],
+    [1, { statecode: 1, statuscode: 2 }, null, 2],
+    [1, { statecode: 0, statuscode: 4 }, noStatus, 1],
+    [1, { statecode: 0, statuscode: 1 }, noStatus, 1],
+    [1, { statecode: 1 }, null, 2],
+  ];
+  for (const headers of [{ 'if-match': '*' }, {}])
+    for (const [from, body, refusal, after] of cases) {
+      const label = `${from} ${JSON.stringify(body)} ${JSON.stringify(headers)}`;
+      store.state.tables.x_stage = [
+        { x_stageid: STAGE, x_name: 'Invented stage', statecode: 0, statuscode: from, versionnumber: 1 },
+      ];
+      const response = await request('PATCH', `/x_stages(${STAGE})`, body, { prefer: '', ...headers });
+      const raw = await response.text();
+      assert.equal(response.status, refusal ? 400 : 204, `${label}: ${raw}`);
+      if (refusal) {
+        const { code, message } = JSON.parse(raw).error;
+        assert.deepEqual([code, message], refusal, label);
+      }
+      const [row] = store.state.tables.x_stage;
+      assert.equal(row.statuscode, after, label);
+      assert.equal(row.statecode, after === 2 ? 1 : 0, label);
+    }
+});
+
+// @test-kind observation: a create is stored with any status of its state (recorded 2026-12-23, two runs)
+test('a create is not a transition', async (t) => {
+  const { request, store } = await contractModuleFixture(t, { mappings: stageMappings, extension: EXTENSION });
+  const response = await request('POST', '/x_stages', { x_name: 'Approved at once', statuscode: 4 }, { prefer: '' });
+  assert.equal(response.status, 204, await response.text());
+  assert.equal(store.state.tables.x_stage.find((row) => row.x_name === 'Approved at once').statuscode, 4);
 });
 
 // @test-kind contract: Paqvilo's transition map validation (configuration shape and refusal messages)

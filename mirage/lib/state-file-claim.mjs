@@ -4,7 +4,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { usedOnOtherHost } from './offline-state.mjs';
+import { requiredArgument } from './required-argument.mjs';
 import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
+import { startsBeside, undoOfStart } from './start-writes.mjs';
 
 /*
  * One runtime writes a state file. The writer lock beside the file is held only while a save runs, and the ownership
@@ -22,6 +25,15 @@ import { privateSocketFolder, unixSocketFits } from './socket-path.mjs';
 
 /** The option under which createSimulator hands a host the claim it took, for the host's close to release. */
 export const STATE_CLAIM = Symbol('state file claim');
+
+/**
+ * The option that tells createSimulator that a project file names the state file: the runtime then claims its folder too.
+ * File bytes, caches and keys lie beside the state file, so two such projects cannot share one folder.
+ */
+export const OWN_STATE_FOLDER = Symbol('state folder of its own');
+// The name whose claim stands for the folder; no file of this name exists.
+const STATE_FOLDER_CLAIM = '.state-folder';
+const LINGER_MS = 2000; // how long a process that asked for the holder may keep the answer unread once the claim ends
 
 /**
  * The folder of this account's claims: its private folder in /tmp, which does not depend on TMPDIR (two runtimes may have
@@ -86,7 +98,21 @@ const inUse = (stateFile, holder) =>
     { status: 409, code: 'StateFileInUse', holder: holder ?? null },
   );
 
-/** What the holder of `endpoint` says about itself, or `{}` when it says nothing readable; null when nobody holds it. */
+const folderInUse = (stateFile, holder) =>
+  Object.assign(
+    new Error(
+      `The folder of the state file ${stateFile} is in use by another Mirage runtime${holderText(holder)}. File bytes, caches and keys lie beside a state file, so the stateFile of each project needs a folder of its own, such as .paqvilo/<project>/state.json. Stop that runtime, or change stateFile in one of the project files.`,
+    ),
+    { status: 409, code: 'StateFolderInUse', holder: holder ?? null },
+  );
+
+// How a connection fails when nobody listens. Any other failure (another account's socket) is somebody.
+const NOBODY = new Set(['ECONNREFUSED', 'ENOENT', 'ENOTSOCK']);
+
+/**
+ * What the holder of `endpoint` says about itself, or `{}` when it says nothing readable; null when nobody holds it, and
+ * `{ unknown: true }` when no connection came about in time, which a busy holder and a free name have in common.
+ */
 function askHolder(endpoint, { connect = net.connect, timeoutMs = 2000 } = {}) {
   return new Promise((resolve) => {
     let text = '';
@@ -96,14 +122,14 @@ function askHolder(endpoint, { connect = net.connect, timeoutMs = 2000 } = {}) {
       socket.destroy();
       resolve(value);
     };
-    socket.setTimeout(timeoutMs, () => finish(connected ? {} : null));
+    socket.setTimeout(timeoutMs, () => finish(connected ? {} : { unknown: true }));
     socket.on('connect', () => {
       connected = true;
     });
     socket.on('data', (chunk) => {
       text += chunk;
     });
-    socket.on('error', () => finish(connected ? {} : null));
+    socket.on('error', (error) => finish(connected || !NOBODY.has(error.code) ? {} : null));
     socket.on('close', () => {
       if (!connected) return resolve(null);
       try {
@@ -115,7 +141,22 @@ function askHolder(endpoint, { connect = net.connect, timeoutMs = 2000 } = {}) {
   });
 }
 
-/** Whether nobody listens on the socket `address`. Any answer but a refusal (another account's socket) is somebody. */
+/**
+ * The running Mirage that holds `file`, as `{ pid, url }`, or null when none does. `url` is null while that runtime still
+ * starts or serves no address, and both are null for a holder that does not say who it is. `unknown: true` beside them
+ * means that this cannot be told: the holder's address did not answer in time, or a runtime on another host uses the file.
+ */
+export async function stateFileHolder(file = requiredArgument('stateFileHolder(file)', 'a state file path')) {
+  if (typeof file !== 'string' || !file) throw new TypeError('stateFileHolder(file) takes a state file path.');
+  for (const endpoint of await stateFileEndpoints(file)) {
+    const holder = await askHolder(endpoint);
+    if (holder)
+      return { pid: holder.pid ?? null, url: holder.url ?? null, ...(holder.unknown ? { unknown: true } : {}) };
+  }
+  return (await usedOnOtherHost(file)) ? { pid: null, url: null, unknown: true } : null;
+}
+
+/** Whether nobody listens on the socket `address`. */
 const abandoned = (address) =>
   new Promise((resolve) => {
     const socket = net.connect(address);
@@ -123,7 +164,7 @@ const abandoned = (address) =>
       socket.destroy();
       resolve(false);
     });
-    socket.once('error', (error) => resolve(['ECONNREFUSED', 'ENOENT', 'ENOTSOCK'].includes(error.code)));
+    socket.once('error', (error) => resolve(NOBODY.has(error.code)));
   });
 
 /**
@@ -163,14 +204,20 @@ async function inTurn(work) {
 
 /**
  * Claims `stateFile` for this process until `release()`. Rejects with 409 `StateFileInUse`, naming the holder, when
- * another runtime holds it. `describe(info)` sets what this holder tells a later claimant (`{ pid, url }`).
+ * another runtime holds it. `describe(info)` sets what this holder tells a later claimant (`{ pid, url }`). With
+ * `ownFolder` it claims the folder as well, and rejects with 409 `StateFolderInUse` when another such claim holds that.
  */
-export async function claimStateFile(stateFile) {
-  const addresses = await stateFileEndpoints(stateFile);
+export async function claimStateFile(stateFile, { ownFolder = false } = {}) {
+  const fileAddresses = await stateFileEndpoints(stateFile);
+  const folder = path.join(path.dirname(path.resolve(stateFile)), STATE_FOLDER_CLAIM);
+  const addresses = [...fileAddresses, ...(ownFolder ? await stateFileEndpoints(folder) : [])];
   let info = { pid: process.pid };
+  const sockets = new Set();
   const listen = (address) =>
     new Promise((resolve, reject) => {
       const server = net.createServer((socket) => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
         socket.on('error', () => {});
         socket.end(`${JSON.stringify(info)}\n`);
       });
@@ -183,8 +230,20 @@ export async function claimStateFile(stateFile) {
       });
     });
   const servers = [];
-  const release = () =>
-    Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(() => resolve()))));
+  const release = async () => {
+    const closed = servers.splice(0).map((server) => new Promise((resolve) => server.close(() => resolve())));
+    // A process that asked and was suspended since never ends its side, and may not even take the answer.
+    for (const socket of sockets) socket.destroySoon();
+    let late;
+    const cutOff = new Promise((resolve) => {
+      late = setTimeout(() => {
+        for (const socket of sockets) socket.destroy();
+        resolve();
+      }, LINGER_MS);
+    });
+    await Promise.race([Promise.all(closed), cutOff]);
+    clearTimeout(late);
+  };
   /** Listens on every address, or returns the one that somebody else holds. */
   const take = async () => {
     for (const address of addresses) {
@@ -208,7 +267,7 @@ export async function claimStateFile(stateFile) {
     return null;
   };
   const held = await (process.platform === 'win32' ? take() : inTurn(take));
-  if (held) throw inUse(stateFile, await askHolder(held));
+  if (held) throw (fileAddresses.includes(held) ? inUse : folderInUse)(stateFile, await askHolder(held));
   return {
     describe: (next) => {
       info = { pid: process.pid, ...next };
@@ -219,15 +278,25 @@ export async function claimStateFile(stateFile) {
 
 /**
  * A claim on `stateFile` that is taken when the runtime first needs the file (`take()`), so a start refused for another
- * reason (an invalid option) says that reason; `describe` and `release` do nothing before it is taken.
+ * reason (an invalid option) says that reason; `describe` and `release` do nothing before it is taken. `prepare` runs
+ * under the new claim, before the runtime reads the file; when it fails, the claim is given back. The release of a start
+ * that has not succeeded first puts back what that start wrote (start-writes.mjs).
  */
-export function deferredStateClaim(stateFile) {
+export function deferredStateClaim(stateFile, { prepare, ownFolder } = {}) {
+  const undo = undoOfStart();
   let taking = null;
   let info = null;
   return {
     take: () =>
-      (taking ??= claimStateFile(stateFile).then((claim) => {
+      (taking ??= claimStateFile(stateFile, { ownFolder }).then(async (claim) => {
         if (info) claim.describe(info);
+        try {
+          await startsBeside(stateFile);
+          await prepare?.();
+        } catch (error) {
+          await undo().finally(claim.release);
+          throw error;
+        }
         return claim;
       })),
     describe: (next) => {
@@ -240,7 +309,8 @@ export function deferredStateClaim(stateFile) {
     release: async () => {
       const claim = await taking?.catch(() => null);
       taking = null;
-      await claim?.release();
+      // What a start without success wrote goes while nobody else can open the file.
+      if (claim) await undo().finally(claim.release);
     },
   };
 }

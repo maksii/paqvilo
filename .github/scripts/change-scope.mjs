@@ -9,7 +9,7 @@ import { baseVersion } from '../../scripts/release-version.mjs';
 const toolkitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const releaseMetadataFiles = ['package.json', 'package-lock.json', 'paqvilo-lock.json'];
 const sdkFixture =
-  /^mirage\/test-sdk\/(?:cert-auth|dynamics-web-api|python-dataverse|serviceclient|tds|webapi-samples)\//;
+  /^mirage\/test-sdk\/(?:azure-clients|cert-auth|dynamics-web-api|functions-worker|python-dataverse|serviceclient|tds|webapi-samples)\//;
 const dependencyFile =
   /(?:^|\/)(?:package(?:-lock)?\.json|(?:npm-shrinkwrap|paqvilo-lock)\.json|packages\.lock\.json|requirements\.lock\.txt|[^/]+\.(?:cs|fs|vb|pcf|cds)proj)$/;
 const documentationPaths = /^(?:docs\/|mirage\/docs\/|examples\/)/;
@@ -123,7 +123,9 @@ export function dependencyConsumers(root = toolkitRoot) {
   function resolveSelf(specifier) {
     if (!specifier.startsWith(`${pkg.name}/`)) return null;
     const key = `.${specifier.slice(pkg.name.length)}`;
-    const exact = pkg.exports?.[key];
+    // A conditional entry names the module as its default beside the type declarations.
+    const entry = pkg.exports?.[key];
+    const exact = entry?.default ?? entry;
     if (typeof exact === 'string') return path.resolve(root, exact);
     for (const [pattern, target] of Object.entries(pkg.exports ?? {})) {
       if (!pattern.endsWith('/*') || typeof target !== 'string' || !key.startsWith(pattern.slice(0, -1))) continue;
@@ -165,6 +167,7 @@ function initialScope() {
     localCodeql: false,
     sonar: false,
     policyOnly: false,
+    guides: false,
     // Required code-scanning comparisons need the same configurations as main,
     // including PRs that change only documentation or one source language.
     codeql: true,
@@ -189,6 +192,7 @@ function expandChange(file, scope, reverse) {
 }
 
 function setInitialChangeFlags(files, scope) {
+  scope.guides = files.some((file) => file.endsWith('.md'));
   scope.package = files.some((file) => !/^(?:site\/|\.github\/|SECURITY\.md$|CODE_OF_CONDUCT\.md$)/.test(file));
   scope.dependencies = files.some((file) => dependencyFile.test(file));
   scope.site = files.some((file) =>
@@ -222,6 +226,9 @@ function classifyOneChange(file, scope, getReverse) {
     expandChange(file, scope, getReverse());
     // These browser modules are also served through URL mappings, not only filesystem imports.
     if (/^(?:lense\/setup\/|mirage\/admin\/)/.test(file)) scope.lense = scope.mirage = true;
+    // The Lense suite compares every public declaration with its module. It finds them through package.json exports,
+    // so no import names them.
+    if (/\.d\.[cm]?ts$/.test(file)) scope.lense = true;
   } else {
     // Dependencies, templates, build/workflow changes and new paths remain shared until classified.
     scope.lense = scope.mirage = scope.examples = scope.smoke = true;

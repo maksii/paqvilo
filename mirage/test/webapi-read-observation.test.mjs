@@ -23,7 +23,7 @@ function fixture() {
   });
   return store;
 }
-async function request(store, path, headers = {}, observed) {
+async function request(store, path, headers = {}, observed, settings = {}) {
   const events = [],
     res = {
       headersSent: false,
@@ -39,7 +39,7 @@ async function request(store, path, headers = {}, observed) {
   await handleWebApi({ method: 'GET', headers }, res, url, {
     store,
     identity: { contactId: recordId, roles: ['Reader'] },
-    portal: { observed, settings: { 'Webapi/widget/enabled': 'true', 'Webapi/widget/fields': 'title' } },
+    portal: { observed, settings: { 'Webapi/widget/enabled': 'true', 'Webapi/widget/fields': 'title', ...settings } },
     origin: url.origin,
     origins: [url.origin],
     json(out, status, body, headers) {
@@ -49,6 +49,11 @@ async function request(store, path, headers = {}, observed) {
   });
   return events;
 }
+
+// The list of a site whose pages name the primary key.
+const KEYED_WIDGET = { 'Webapi/widget/fields': 'widgetid,title' };
+
+const LOCAL_HEADERS = { webApiWriteHeaders: 'local' };
 
 test('read responses wait for the SDK observation persistence boundary, including raw properties and 304', async () => {
   for (const [path, headers, expected] of [
@@ -68,7 +73,7 @@ test('read responses wait for the SDK observation persistence boundary, includin
       await fn();
       completed = true;
     };
-    const events = await request(store, path, headers);
+    const events = await request(store, path, headers, LOCAL_HEADERS);
     assert.equal(completed, true);
     assert.equal(events[0].status, expected);
     const failure = fixture();
@@ -76,7 +81,7 @@ test('read responses wait for the SDK observation persistence boundary, includin
       await fn();
       throw new DataError('Invented persistence conflict', 409, 'StateConflict');
     };
-    const rejected = await request(failure, path, headers);
+    const rejected = await request(failure, path, headers, LOCAL_HEADERS);
     assert.equal(rejected.length, 2, 'No successful response escapes before commit');
     assert.equal(rejected[0].status, 409);
     assert.match(rejected[1].body.error.message, /persistence conflict/);
@@ -139,7 +144,7 @@ test('evidenced CDS code shape preserves the platform code without enabling inne
   assert.equal(response.status, 400);
   assert.equal(webApiErrorResponse(failure).body.error.cdscode, '0x8004430d');
   assert.equal(webApiErrorResponse(failure, { cdsErrorCode: 'innererror' }).body.error.cdscode, undefined);
-  assert.throws(() => observedConfig({ webApiCdsErrorCode: 'cdscode' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiCdsErrorCode: 'cdscode' }));
 });
 
 test('native API authored-budget admission keeps its separate unexpected-error envelope', () => {
@@ -177,10 +182,10 @@ test('an evidenced global metadata version is preserved as an opaque string in t
     }),
   );
   const source = '<fetch><entity name="widget"><attribute name="widgetid"/></entity></fetch>';
-  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source));
+  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source), {}, {}, KEYED_WIDGET);
   assert.equal(response[0].status, 200);
   assert.equal(response[1].body['@Microsoft.Dynamics.CRM.globalmetadataversion'], '9007199254740993');
-  assert.throws(() => observedConfig({ webApiGlobalMetadataVersion: '1' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiGlobalMetadataVersion: '1' }));
   assert.throws(() => observedConfig({ webApiGlobalMetadataVersion: 1, evidence: 'Source' }), /numeric string/);
 });
 
@@ -259,7 +264,7 @@ test('native API permits structural join keys while retaining their projection, 
   const portal = {
     settings: {
       'Webapi/widget/enabled': 'true',
-      'Webapi/widget/fields': 'title',
+      'Webapi/widget/fields': 'widgetid,title',
       'Webapi/detail/enabled': 'true',
       'Webapi/detail/fields': 'detailid',
     },
@@ -332,7 +337,7 @@ test('native empty FetchXML responses retain counts while omitting the selected-
   store.setObserved({ tablePermissionQueryPipeline: 'native-classic', evidence: 'Invented empty wire fixture' });
   const source =
     '<fetch returntotalrecordcount="true"><entity name="widget"><attribute name="widgetid"/><filter><condition attribute="title" operator="eq" value="Missing"/></filter></entity></fetch>';
-  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source));
+  const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source), {}, {}, KEYED_WIDGET);
   assert.equal(response[0].status, 200);
   assert.deepEqual(response[1].body.value, []);
   assert.equal(response[1].body['@odata.context'], 'http://localhost/_api/$metadata#widgets');
@@ -400,6 +405,7 @@ test('observed FetchXML applies structural order to the row and omits empty cont
       {
         webApiReadResponse: 'jsonnet-indented',
       },
+      KEYED_WIDGET,
     );
     assert.equal(response.status, 200);
     return body;
@@ -415,4 +421,53 @@ test('observed FetchXML applies structural order to the row and omits empty cont
   const count = await read('<attribute name="title" alias="n" aggregate="countcolumn"/>', true);
   assert.equal(count.value[0].n, 1);
   assert.equal(count['@odata.context'], root);
+});
+
+// @test-kind compatibility: Microsoft Learn, Web API entity types: a uniqueidentifier column with a relationship (stageid) is an Edm.Guid property, not a lookup property
+test('the portal Web API names a uniqueidentifier column the same in every read, whatever relationship reads it', async () => {
+  const store = fixture();
+  const parent = '20000000-0000-0000-0000-000000000001';
+  Object.assign(store.state.mappings.widget, {
+    fields: { title: { type: 'string' }, groupkey: { dataverseType: 'uniqueidentifier' } },
+    relationships: { group_nav: { entity: 'group', from: 'groupkey', to: 'groupid', many: false } },
+  });
+  store.state.mappings.group = {
+    entitySet: 'groups',
+    idColumn: 'groupid',
+    nameColumn: 'title',
+    fields: { title: { type: 'string' } },
+    relationships: { group_widgets: { entity: 'widget', from: 'groupid', to: 'groupkey', many: true } },
+  };
+  store.state.tables.group = [{ groupid: parent, title: 'Contoso', versionnumber: 1 }];
+  store.state.tables.widget = [
+    { widgetid: recordId, title: 'First', groupkey: parent, versionnumber: 1 },
+    { widgetid: recordId.replace(/1$/, '2'), title: 'Second', versionnumber: 1 },
+  ];
+  store.state.permissions.push({ entity: 'group', scope: 'global', operations: ['read'], roles: ['Reader'] });
+  const settings = {
+    'Webapi/widget/fields': 'title,groupkey',
+    'Webapi/group/enabled': 'true',
+    'Webapi/group/fields': 'title',
+  };
+  const xml =
+    '<fetch><entity name="widget"><attribute name="title"/><attribute name="groupkey"/><order attribute="title"/></entity></fetch>';
+  for (const query of [
+    'widgets?$select=title,groupkey&$orderby=title',
+    'widgets?$orderby=title',
+    `widgets?fetchXml=${encodeURIComponent(xml)}`,
+  ]) {
+    const [response, { body }] = await request(store, `/_api/${query}`, {}, undefined, settings);
+    assert.equal(response.status, 200, `${query}: ${JSON.stringify(body)}`);
+    assert.deepEqual(
+      body.value.map((row) => row.groupkey ?? null),
+      [parent, null],
+      query,
+    );
+    assert.doesNotMatch(JSON.stringify(body), /_groupkey_value/, query);
+  }
+  const expand = 'groups?$select=title&$expand=group_widgets($select=title;$top=1;$orderby=title)';
+  const [response, { body }] = await request(store, `/_api/${expand}`, {}, undefined, settings);
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.value[0].group_widgets[0].title, 'First');
+  assert.doesNotMatch(JSON.stringify(body), /_groupkey_value/);
 });

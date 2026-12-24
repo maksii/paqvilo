@@ -171,14 +171,27 @@ function postedChoices(value) {
   if (control === 'multiselect') return postedChoices(value);
   if (control === 'textarea') return value.replace(/\r\n|\r/g, '\n');
   // The rich text control's hidden value is the editor's HTML as a JSON string (lib/platform.mjs).
+  // An emptied editor posts the JSON string of no text (""), which is stored like an empty post.
   if (control === 'richtext' && value.startsWith('"')) {
     try {
-      return JSON.parse(value);
+      const html = JSON.parse(value);
+      return html === '' ? null : html;
     } catch {
       /* posted text stays as typed */
     }
   }
   return value;
+}
+
+// What a lookup postback that cannot be bound was about: the column, the table written, the tables the form posted and
+// the many-to-one relationships the column has in the mappings (a missing one is the usual cause).
+function lookupContext(field, mapping, entities, relationships) {
+  const quoted = entities.filter(Boolean).map((name) => `'${name.slice(0, LOGICAL_NAME_LIMIT)}'`);
+  const posted = quoted.length ? [...new Set(quoted)].slice(0, 4).join(', ') : 'none';
+  const candidates = relationships.map(([navigation, relation]) => `${navigation} (${relation.entity})`);
+  return `column '${field.name}' of table '${mapping?.logicalName}', posted lookup table ${posted}; candidate relationships: ${
+    candidates.join(', ') || 'none'
+  }`;
 }
 
 function applyNativeLookup(field, value, posted, descriptor, mapping, submission, store) {
@@ -190,7 +203,9 @@ function applyNativeLookup(field, value, posted, descriptor, mapping, submission
   const postedEntities = wire
     ? posted.filter(([name]) => name === wire + '_entityname').map(([, text]) => text)
     : [submission.context.lookups?.[field.name]?.entity ?? ''];
-  if (postedEntities.length > 1) throw new NativePostbackError('Ambiguous native lookup target');
+  const refusal = (reason) =>
+    new NativePostbackError(`${reason}: ${lookupContext(field, mapping, postedEntities, relationships)}.`);
+  if (postedEntities.length > 1) throw refusal('Ambiguous native lookup target');
   // An unselected native lookup posts both hidden controls as empty.
   const entities = postedEntities.filter((text) => text !== '');
   const targets = entities.length
@@ -198,7 +213,7 @@ function applyNativeLookup(field, value, posted, descriptor, mapping, submission
     : relationships;
   if (value == null) {
     if (!relationships.length || (entities.length && !targets.length))
-      throw new NativePostbackError('Native lookup target is unresolved');
+      throw refusal('Native lookup target is unresolved');
     // A polymorphic column has several navigation names but one stored
     // value. Clearing each navigation separately supplies the same column
     // twice; use the source-bound column's explicit null instead.
@@ -206,7 +221,7 @@ function applyNativeLookup(field, value, posted, descriptor, mapping, submission
     else submission.body.values[field.name] = null;
     return;
   }
-  if (targets.length !== 1) throw new NativePostbackError('Native lookup target is unresolved');
+  if (targets.length !== 1) throw refusal('Native lookup target is unresolved');
   const [navigation, relation] = targets[0],
     target = store.resolveMapping(relation.entity);
   delete submission.body.values[field.name];
@@ -303,17 +318,20 @@ const REQUEST_VALIDATION_MESSAGE =
 // state-0 runs s0g, s0h and s0r refused `<script>` on a basic form and on a multistep step and accepted, stored as posted,
 // `<img src=x onerror=…>`, `<svg onload=…>`, `<a href="javascript:…">`, `<iframe …>`, `<b onclick=…>` and `<p><strong>`.
 const SCRIPT_BLOCK = /<\s*script\b/i;
-// The safe-HTML rule (the setting false): besides script blocks, an event-handler attribute is refused (s0i, s0j refused
-// `onerror` and accepted `<p><strong>`). The script and HTML-document URLs, the entity inside a tag and the embedding
-// elements are refused by inference from Learn's "prevent any malicious code execution"; no capture tested them.
-const UNSAFE_MARKUP = [
-  SCRIPT_BLOCK,
-  /<\s*(?:iframe|object|embed|frame|frameset)\b/i,
-  /^\s*(?:javascript|vbscript)\s*:/i,
-  /^\s*data\s*:\s*text\/html/i,
-];
-// The same rule's tokens that count only inside a tag (`<[^>]*` before them): an event-handler attribute, a script or
-// HTML-document URL and an entity. None of them can hold `<` or `>`.
+// The safe-HTML rule (the setting false), recorded 2026-12-24 in two runs with 29 texts on a basic form, a multistep form
+// and the rich text input. The posted text is read as markup: these tags are saved as they are, every other tag is refused.
+// A tag, an attribute or an address that was not sent gets the refusal, too: http links, lists, images without a handler.
+const savedTags = (addresses) =>
+  new RegExp(
+    String.raw`<(?:/(?:a|b|p|strong)|p|strong|b(?:\s+title="[^"<>]*")?|a(?:\s+href="(?:${addresses})[^"<>]*")?)\s*>`,
+    'gi',
+  );
+const SAVED_TAGS = savedTags('https://');
+// In the JSON string of the rich text input the hosted site does not judge these addresses.
+const SAVED_RICH_TEXT_TAGS = savedTags('https://|javascript:|vbscript:|data:text/html,|&#106;avascript:');
+const UNSAFE_MARKUP = [/<[a-z/!?]/i, /<\s*(?:script|iframe|object|embed|frame|frameset)\b/i];
+// The same rule's tokens that count after a `<` that starts no tag, up to the next `>` (not recorded, so refused): an
+// event-handler attribute, a script or HTML-document URL and an entity. None of them can hold `<` or `>`.
 const UNSAFE_IN_TAG = [/[\s/"'`]on[a-z]+\s*=/gi, /(?:javascript|vbscript)\s*:/gi, /data\s*:\s*text\/html/gi, /&#/g];
 
 // Whether the global `pattern` (whose match holds neither `<` nor `>`) matches after a `<` with no `>` between them: the
@@ -332,55 +350,109 @@ function matchesInsideTag(text, pattern) {
   return false;
 }
 
+/** The markup in the JSON string that the rich text editor posts; null for another text. */
+function richTextMarkup(text) {
+  try {
+    const markup = JSON.parse(text);
+    return typeof markup === 'string' ? markup : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the safe-HTML rule saves a posted text; `richText` is the markup of the rich text input, else null. */
+function safeMarkup(text, richText) {
+  // A saved tag leaves its `>`, so that nothing before and after it joins to another tag.
+  const rest = richText === null ? text.replace(SAVED_TAGS, '>') : richText.replace(SAVED_RICH_TEXT_TAGS, '>');
+  return (
+    !UNSAFE_MARKUP.some((pattern) => pattern.test(rest)) &&
+    !UNSAFE_IN_TAG.some((pattern) => matchesInsideTag(rest, pattern))
+  );
+}
+
 /**
  * Request validation of a basic or multistep form post (Microsoft Learn, basic forms, "Request validation"): the default
  * rule refuses script blocks only; with Site/DisableFormDataSafeHtmlValidation false the safe-HTML rule applies.
- * DisableValidationWebTemplate true turns request validation off. A field the rich text editor renders follows the same
- * rule as any other field (inferred: no editor post was determinable). Every posted text is checked, array values
- * included; a post whose form is not in the sources is checked as a whole.
+ * DisableValidationWebTemplate true turns request validation off. The rich text editor posts its HTML as one JSON string
+ * that follows the same rule as any other field (recorded 2026-12-24, two runs, the default rule). Every posted text is
+ * checked, array values included; a post whose form is not in the sources is checked as a whole.
  */
-function validateNativeRequest(submission, portal) {
+function validateNativeRequest(submission, portal, descriptor) {
   const setting = (name) =>
     String(siteSetting(portal ?? {}, name) ?? '')
       .trim()
       .toLowerCase();
   if (setting('DisableValidationWebTemplate') === 'true') return;
   const safeHtml = setting('Site/DisableFormDataSafeHtmlValidation') === 'false';
-  const unsafe = (text) =>
-    safeHtml
-      ? UNSAFE_MARKUP.some((pattern) => pattern.test(text)) ||
-        UNSAFE_IN_TAG.some((pattern) => matchesInsideTag(text, pattern))
-      : SCRIPT_BLOCK.test(text);
-  for (const value of Object.values(submission.body.values ?? {})) {
+  const richText = new Set((descriptor?.fields ?? []).filter((field) => field.richText).map(({ name }) => name));
+  const unsafe = (text, name) =>
+    SCRIPT_BLOCK.test(text) || (safeHtml && !safeMarkup(text, richText.has(name) ? richTextMarkup(text) : null));
+  for (const [name, value] of Object.entries(submission.body.values ?? {})) {
     const texts = (Array.isArray(value) ? value : [value]).filter((item) => typeof item === 'string');
-    if (texts.some(unsafe))
+    if (texts.some((text) => unsafe(text, name)))
       throw new DataError(REQUEST_VALIDATION_MESSAGE, 400, 'FormRequestValidation', { requestValidation: true });
   }
+}
+
+// The file and image columns a save changes. The chosen file is the part named after the column; without one, the hidden
+// fields the upload script fills tell a deleted file from an unchanged one. Every other file part of the page belongs to
+// another form or to the page's own markup and is ignored.
+function postedFileColumns(descriptor, posted, files) {
+  const controls = new URLSearchParams(posted);
+  return (descriptor?.fileColumns ?? []).flatMap(({ name, control, wireName }) => {
+    const file = files.find((item) => item.field === `${wireName}_input_file`);
+    if (file) return [{ field: name, operation: 'upload', name: file.name, type: file.type, content: file.content }];
+    if (control === 'image') {
+      const cleared =
+        /^true$/i.test(controls.get(`${wireName}hidden_image_change`) ?? '') && !controls.get(`${wireName}hidden`);
+      return cleared ? [{ field: name, operation: 'delete' }] : [];
+    }
+    // The posted file id counts for a deletion alone (form-service.mjs submittedFileColumns).
+    return /^delete$/i.test(controls.get(`${wireName}hidden_file_change`) ?? '')
+      ? [{ field: name, operation: 'delete', fileId: controls.get(`${wireName}hidden_file_id`) }]
+      : [];
+  });
 }
 
 /** Transport-neutral adapter: source/session/permission checks stay in the service. */
 export async function submitNativePostback(entries, rendered, options) {
   const posted = [...entries];
   const submission = resolveNativeFormSubmission(posted, rendered, options?.requestUrl);
-  // Files posted with the page (the attach-file control) are the submission's attachments.
-  if (Array.isArray(options?.attachments) && options.attachments.length)
-    submission.body.attachments = options.attachments.map(({ name, type, content, noteId, regarding }) => ({
+  const descriptor = rendered.find(
+    (item) => item.descriptor.kind === submission.kind && item.descriptor.formId === submission.formId,
+  )?.descriptor;
+  const files = Array.isArray(options?.attachments) ? options.attachments : [];
+  // The files of the submitted form's own attach-file control are the submission's attachments (a staged file has no
+  // part name).
+  const attachments = files.filter(
+    ({ field }) => field === undefined || field === `${descriptor?.ids.names}AttachFile`,
+  );
+  if (attachments.length)
+    submission.body.attachments = attachments.map(({ name, type, content, noteId, regarding, stored }) => ({
       name,
       type,
       content,
       // A staged note row of the runtime's own upload staging (server.mjs), never a posted value.
-      ...(noteId ? { noteId, regarding } : {}),
+      ...(noteId ? { noteId, regarding, stored } : {}),
     }));
+  const fileColumns = postedFileColumns(descriptor, posted, files);
+  if (fileColumns.length && submission.body.action === 'submit') submission.body.fileColumns = fileColumns;
   // Next/Previous of an auto-generated step form re-render the page on another tab without a save.
-  if (submission.body.action === 'tab') return { result: { outcome: { type: 'tab' } }, context: submission.context };
+  if (submission.body.action === 'tab') {
+    // The page's hidden state carries text values to the next tab, no file.
+    for (const { field, operation } of fileColumns)
+      options.diagnostic?.({
+        code: 'FORM_TAB_FILE_NOT_KEPT',
+        severity: 'warning',
+        message: `The ${operation === 'delete' ? 'deletion of the file' : 'file chosen'} in column '${field}' is not kept on another step of an auto-generated step form. Choose it on the last step.`,
+      });
+    return { result: { outcome: { type: 'tab' } }, context: submission.context };
+  }
   const definition = (submission.kind === 'webform' ? options.portal.advancedForms : options.portal.forms)?.find(
     (row) => row.id === submission.formId,
   );
-  const descriptor = rendered.find(
-    (item) => item.descriptor.kind === submission.kind && item.descriptor.formId === submission.formId,
-  )?.descriptor;
   // Request validation reads the whole post before the form handles it, for every form kind and without a known form.
-  validateNativeRequest(submission, options.portal);
+  validateNativeRequest(submission, options.portal, descriptor);
   if (!definition)
     return {
       result: await submitPortalForm(submission.kind, submission.formId, submission.body, options),
@@ -414,10 +486,22 @@ const nativeValidationCodes = new Set([
   'FormFieldTooLong',
   'FormAttachmentRequired',
   'FormAttachmentTooMany',
+  'FormAttachmentTooLarge',
+  'FormAttachmentType',
+  'FormConstantSumInvalid',
+  'FormMultipleChoiceInvalid',
+  'FormRankOrderTie',
+  'FormFileColumnInvalid',
   'CaptchaInvalid',
+  // A posted lookup names a record the visitor may not read: the save's own entry in the summary, of no field.
+  'PermissionDenied',
 ]);
 
-/** Only native field validators have an observed successful HTML response status. */
+/**
+ * Only native field validators have an observed successful HTML response status. The survey group rules and the file size
+ * and type of Attach File are validators of the same form, so their messages answer in the form's summary as well; the
+ * hosted answer to those is not recorded.
+ */
 export function nativePostbackResponse({ result, error, context, values, observed, portal }) {
   if (error) {
     // Request validation re-renders the form with its own error panel (hosted F2: `message alert error alert alert-danger`).
@@ -430,7 +514,7 @@ export function nativePostbackResponse({ result, error, context, values, observe
     if (presentation) return { status: 200, state: { ...context, values, outcome: presentation } };
     const errors = error.details?.validationErrors;
     if (
-      error.status !== 400 ||
+      ![400, 403].includes(error.status) ||
       !Array.isArray(errors) ||
       !errors.length ||
       errors.some((item) => !nativeValidationCodes.has(item.code))

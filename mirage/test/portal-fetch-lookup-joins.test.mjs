@@ -136,7 +136,7 @@ test('configured lookup display names follow the current related primary name un
       fetchTag('absentPhonetic', absentPhonetic, 'cardid', 'subjectidyominame'),
     ].join(''),
     webApi: {
-      card: 'categoryid,categoryidname,categoryidyominame,sortyominame,subjectidname,subjectidyominame,titlename',
+      card: 'cardid,categoryid,categoryidname,categoryidyominame,sortyominame,subjectidname,subjectidyominame,titlename',
     },
     mappings: {
       contact: {
@@ -198,7 +198,13 @@ test('configured lookup display names follow the current related primary name un
   const api = async (cond, column) => {
     const response = await fixture.fetchXml('cards', cardQuery(cond, column));
     assert.equal(response.status, 200, await response.clone().text());
-    return (await response.json()).value.map((row) => [row.cardid, row.categoryidname ?? null]).sort();
+    const { value } = await response.json();
+    // The portal Web API answers no name column, listed or not (recorded); Liquid does.
+    assert.equal(
+      value.some((row) => Object.hasOwn(row, column ?? 'categoryidname')),
+      false,
+    );
+    return value.map((row) => row.cardid).sort();
   };
   const page = async () => {
     const response = await fixture.get('/');
@@ -218,26 +224,29 @@ test('configured lookup display names follow the current related primary name un
     [nullName, null],
   ];
   assert.deepEqual(extract(initial, 'missing'), withoutDisplayNames);
-  assert.deepEqual(await api(condition), [[card, 'Entry Alpha']]);
-  assert.deepEqual(await api(rootCondition('categoryid', 'eq', selectedTarget)), [[card, 'Entry Alpha']]);
-  assert.deepEqual(await api(missing), withoutDisplayNames);
+  assert.deepEqual(await api(condition), [card]);
+  assert.deepEqual(await api(rootCondition('categoryid', 'eq', selectedTarget)), [card]);
+  assert.deepEqual(
+    await api(missing),
+    withoutDisplayNames.map(([key]) => key),
+  );
   const sorting = await fixture.fetchXml('cards', suffix);
   assert.equal(sorting.status, 200, await sorting.clone().text());
   assert.deepEqual(
-    (await sorting.json()).value.map((row) => [row.cardid, row.sortyominame]),
-    [[otherCard, 'Entry Alpha']],
+    (await sorting.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'sortyominame')]),
+    [[otherCard, false]],
   );
   const annotation = await fixture.fetchXml('cards', polymorphic);
   assert.equal(annotation.status, 200, await annotation.clone().text());
   assert.deepEqual(
-    (await annotation.json()).value.map((row) => [row.cardid, row.subjectidname]),
-    [[otherCard, 'Reference Label']],
+    (await annotation.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'subjectidname')]),
+    [[otherCard, false]],
   );
   const phoneticResponse = await fixture.fetchXml('cards', phonetic);
   assert.equal(phoneticResponse.status, 200, await phoneticResponse.clone().text());
   assert.deepEqual(
-    (await phoneticResponse.json()).value.map((row) => [row.cardid, row.categoryidyominame]),
-    [[card, 'Entry Phonetic']],
+    (await phoneticResponse.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'categoryidyominame')]),
+    [[card, false]],
   );
 
   await fixture.app.store.update('contact', selectedTarget, { fullname: 'Entry Updated' }, { admin: true });
@@ -245,7 +254,7 @@ test('configured lookup display names follow the current related primary name un
   assert.deepEqual(extract(after, 'selectedTarget'), []);
   assert.deepEqual(extract(after, 'renamed'), [[card, 'Entry Updated']]);
   assert.deepEqual(await api(condition), []);
-  assert.deepEqual(await api(renamed), [[card, 'Entry Updated']]);
+  assert.deepEqual(await api(renamed), [card]);
   assert.deepEqual(await api(rootCondition('cardid', 'eq', hidden)), []);
 
   // A column the table does not have fails the portal with 500 9004010A (dec17-portal r6-spare-fetch-a-1797654827444 and
@@ -268,7 +277,7 @@ test('configured lookup display names follow the current related primary name un
     body: JSON.stringify({ categoryidname: 'Invented override' }),
   });
   assert.equal(write.status, 400, await write.text());
-  assert.deepEqual(await api(renamed), [[card, 'Entry Updated']]);
+  assert.deepEqual(await api(renamed), [card]);
 });
 
 test('authored FetchXML resolves a declared lookup companion without changing scalar OData or ordinary text', async (t) => {
@@ -314,8 +323,8 @@ test('authored FetchXML resolves a declared lookup companion without changing sc
   const fetchXml = await fixture.fetchXml('cards', xml);
   assert.equal(fetchXml.status, 200, await fetchXml.clone().text());
   assert.deepEqual(
-    (await fetchXml.json()).value.map((row) => [row.cardid, row.categoryidname, row.regionidname]),
-    [[card, 'Visitor', 'Authored text']],
+    (await fetchXml.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'categoryidname'), row.regionidname]),
+    [[card, false, 'Authored text']],
   );
   assert.deepEqual(extract(await (await fixture.get('/')).text(), 'declared'), [[card, 'Visitor']]);
   const write = await fetch(`${fixture.app.url}/_api/cards(${card})`, {
@@ -362,8 +371,8 @@ test('an inferred lookup display does not change stored values in translated sca
   const fetchXml = await fixture.fetchXml('cards', xml);
   assert.equal(fetchXml.status, 200, await fetchXml.clone().text());
   assert.deepEqual(
-    (await fetchXml.json()).value.map((row) => [row.cardid, row.categoryidname]),
-    [[card, 'Visitor']],
+    (await fetchXml.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'categoryidname')]),
+    [[card, false]],
   );
 });
 
@@ -389,8 +398,8 @@ test('standard owner lookup display uses the system user primary name with a spa
   const response = await fixture.fetchXml('accounts', xml);
   assert.equal(response.status, 200, await response.clone().text());
   assert.deepEqual(
-    (await response.json()).value.map((row) => [row.accountid, row.owneridname]),
-    [[account, 'Current owner']],
+    (await response.json()).value.map((row) => [row.accountid, Object.hasOwn(row, 'owneridname')]),
+    [[account, false]],
   );
 });
 

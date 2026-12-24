@@ -17,6 +17,7 @@ import {
 import path from 'node:path';
 import { paqviloCommand, paqviloPrefix } from '../command-hint.mjs';
 import { keepIdleConnections } from '../../mirage/lib/idle-connections.mjs';
+import { windowsRefusal } from '../../mirage/lib/loopback-port.mjs';
 import { CONTENT_REQUEST_HEADER } from '../../mirage/lib/loopback-url.mjs';
 
 /** `count` local ports from 8787 upward that are free on this computer and not in `taken`, so addresses stay readable. */
@@ -50,7 +51,6 @@ const BROWSER_FILES = {
 };
 const TYPES = { mjs: 'text/javascript', css: 'text/css', html: 'text/html', svg: 'image/svg+xml' };
 const asset = (pathname) => (Object.hasOwn(BROWSER_FILES, pathname) ? BROWSER_FILES[pathname] : null);
-const quote = (value) => (/^[\w./:\\-]+$/.test(value) ? value : `"${String(value).replaceAll('"', '')}"`);
 // Commands that start a preview this page can be mounted in (the restart command repeats the one that ran).
 const COMMANDS = new Set(['mirage dev', 'mirage start', 'mirage serve', 'lense dev']);
 const SITE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
@@ -93,16 +93,28 @@ function runningRuntime(options, env = process.env) {
     command: command ?? defaultCommand(options),
   };
 }
-/** The command that restarts the running preview with the saved configuration, run from the configuration folder. */
-function commandArgs(runtime, store, value) {
-  const name = quote(store.file.split(/[\\/]/).pop());
-  if (store.kind === 'project') return { file: `--project ${name}`, site: '' };
+/** The option of the site whose commands the page shows; none for a standalone project. */
+function siteOption(runtime, store, value) {
+  if (store.kind === 'project') return [];
   const ids = (value?.sites ?? []).map((site) => site.id);
   const site =
     runtime?.site && (!ids.length || ids.includes(runtime.site))
       ? runtime.site
       : value?.settings?.defaultSite || ids[0];
-  return { file: `--config ${name}`, site: site ? `--site ${quote(site)}` : '' };
+  return site ? ['--site', site] : [];
+}
+/** The commands of the guide for the served file, run from its folder. */
+function guideCommands(runtime, store, value) {
+  const run = (...words) => paqviloCommand(words, { cwd: store.directory });
+  const project = store.kind === 'project';
+  const file = [project ? '--project' : '--config', store.file.split(/[\\/]/).pop()];
+  const selected = [...file, ...siteOption(runtime, store, value)];
+  return {
+    inspect: project ? run('mirage', 'inspect', ...file) : run('lense', 'doctor', ...file, '--all'),
+    data: run('mirage', 'data', 'scaffold', '--profile', 'smoke', '--state', '.paqvilo/smoke-state.json', ...selected),
+    preview: run('mirage', project ? 'serve' : 'dev', ...selected),
+    ...(project ? {} : { project: run('mirage', 'init', ...selected), live: run('lense', 'dev', ...selected) }),
+  };
 }
 /**
  * How the page writes commands for the folder this workspace serves (lense/command-hint.mjs): the words that start
@@ -118,16 +130,16 @@ function commandHints(store) {
     }),
   };
 }
-function restartCommand(prefix, runtime, store, value) {
-  const { site } = commandArgs(runtime, store, value);
+/** The command that restarts the running preview with the saved configuration, run from the configuration folder. */
+function restartCommand(runtime, store, value) {
   if (runtime.customOrigin) return null;
-  const siteArg = site && !runtime.implicitSite ? ` ${site}` : '';
+  const words = [...runtime.command.split(' '), store.kind === 'project' ? '--project' : '--config', store.file];
+  if (!runtime.implicitSite) words.push(...siteOption(runtime, store, value));
   const target = value?.sites?.find(({ id }) => id === runtime.site);
   if (runtime.env && runtime.env !== 'local' && !target?.environments?.[runtime.env]) return null;
-  const envArg = target?.environments?.[runtime.env] && SITE.test(runtime.env) ? ` --env ${runtime.env}` : '';
+  if (target?.environments?.[runtime.env] && SITE.test(runtime.env)) words.push('--env', runtime.env);
   const profile = runtime.explicitSourceProfile;
-  const profileArg = profile && SITE.test(profile) ? ` --source-profile ${profile}` : '';
-  let paths = '';
+  if (profile && SITE.test(profile)) words.push('--source-profile', profile);
   for (const [option, file] of [
     ['repo', runtime.explicitRepo],
     ['source', runtime.explicitSource],
@@ -135,15 +147,15 @@ function restartCommand(prefix, runtime, store, value) {
     if (!file) continue;
     // Do not generate a partial command or copy shell metacharacters from a path into one.
     if (!/^[\w./:\\ -]+$/.test(file)) return null;
-    paths += ` --${option} ${quote(file)}`;
+    words.push('--' + option, file);
   }
-  return `${prefix} ${runtime.command} ${store.kind === 'project' ? '--project' : '--config'} ${quote(store.file)}${siteArg}${envArg}${profileArg}${paths}`;
+  return paqviloCommand(words, { cwd: store.directory });
 }
 // What the restart comparison covers, named in the banner.
 const RESTART_SCOPE = {
   Mirage: 'Mirage runtime settings, sources, Solutions, packs, port and startup preset of the running target',
   Lense:
-    'the site environments, start page, scope, routes and browser settings Lense loaded, plus the Mirage runtime settings',
+    'the site settings (environments, start page, scope, routes), browser and panel settings Lense loaded, plus the Mirage runtime settings',
 };
 const loopback = (name) => ['127.0.0.1', 'localhost', '[::1]'].includes(name);
 // `mirage dev` serves setup on its own port: the page reads the preview's live views through these read-only GET routes.
@@ -280,7 +292,7 @@ export async function createSetupHandler(options = {}) {
           ...state,
           liveProxy: Boolean(live),
           restartScope: RESTART_SCOPE[runtime.product] ?? RESTART_SCOPE.Mirage,
-          restartCommand: restartCommand(commands.prefix, runtime, store, value),
+          restartCommand: restartCommand(runtime, store, value),
         }
       : null;
   const templates = setupTemplates(store.kind),
@@ -319,10 +331,24 @@ export async function createSetupHandler(options = {}) {
     if (useProjectRelay(name) && (runtime || !selected.owned || selected.probe !== 'answered')) return null;
     return liveOrigin({ product: 'Mirage', portalUrl: selected.url });
   };
+  // What a preview operation is compared with. A configuration that cannot be read has no identity.
+  const configuration = {
+    identity: (site) => store.runtimeIdentity(site).catch(() => null),
+    revision: () =>
+      store.files().then(
+        (files) => files.revision,
+        () => null,
+      ),
+  };
   const previewSelection = async (site, action, pid, origin) => {
     if (store.kind === 'project') return null;
     const choice = sites.find((item) => item.id === site)?.choice;
     const selected = { env: choice?.environment, profile: choice?.current ?? 'default' };
+    // A stop during a start ends that start; there is no preview of a source profile to choose yet.
+    if (action === 'stop') {
+      const current = await previewOperation(store.file, configuration);
+      if (current?.cancellable && current.site === site) return choice ? selected : null;
+    }
     if (action === 'start') return choice ? selected : null;
     const running = (await sessions(origin)).filter((item) => item.site === site);
     if (!choice && pid === undefined && !running.some((item) => item.sourceProfile)) return null;
@@ -353,7 +379,7 @@ export async function createSetupHandler(options = {}) {
         canEdit: true,
         csrf,
         runtime: current,
-        commandArgs: commandArgs(runtime, store, value),
+        guide: guideCommands(runtime, store, value),
         commands,
         stages: setupStages(value, current),
         topology: plannedTopology(value),
@@ -388,7 +414,7 @@ export async function createSetupHandler(options = {}) {
       });
       return {
         ...value,
-        commandArgs: commandArgs(runtime, store, value),
+        guide: guideCommands(runtime, store, value),
         commands,
         stages: setupStages(value, value.runtime),
         topology: plannedTopology(value),
@@ -461,7 +487,11 @@ export async function createSetupHandler(options = {}) {
           port: (
             await localPorts(
               1,
-              (value.sites ?? []).flatMap((site) => [site.mirage?.port, site.effectiveMirage?.dataverse?.port]),
+              (value.sites ?? []).flatMap((site) => [
+                site.mirage?.port,
+                site.projectPort,
+                site.effectiveMirage?.dataverse?.port,
+              ]),
             )
           )[0],
         });
@@ -479,7 +509,10 @@ export async function createSetupHandler(options = {}) {
           }),
         );
       } else if (pathname === '/_setup/api/preview' && req.method === 'GET')
-        respond(res, 200, { sessions: await sessions(origin), operation: await previewOperation(store.file) });
+        respond(res, 200, {
+          sessions: await sessions(origin),
+          operation: await previewOperation(store.file, configuration),
+        });
       else if (pathname === '/_setup/api/preview' && req.method === 'POST') {
         verified(req, origin);
         const { action, site = null, pid } = await body(req);
@@ -492,13 +525,14 @@ export async function createSetupHandler(options = {}) {
             file: store.file,
             site: store.kind === 'project' ? null : site,
             selection: await previewSelection(site, action, pid, origin),
+            configuration,
             action,
           }),
         });
       } else if (pathname === '/_setup/api/config' && req.method === 'POST') {
         verified(req, origin);
-        await store.save(await body(req));
-        respond(res, 200, await snapshot());
+        const { sharedChanges } = await store.save(await body(req));
+        respond(res, 200, { ...(await snapshot()), ...(sharedChanges ? { sharedChanges } : {}) });
       } else respond(res, 404, { error: { message: 'Unknown setup endpoint.' } });
     } catch (error) {
       respond(res, error.status ?? 400, { error: { message: error.message } });
@@ -528,6 +562,8 @@ export async function startSetupServer({ port = 0, ...options } = {}) {
     });
   } catch (error) {
     server.close();
+    const refused = windowsRefusal(port, error.code);
+    if (refused) error.message = `${refused} Choose another --port; 0 picks a free one.`;
     throw error;
   }
   return {

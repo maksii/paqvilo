@@ -4,6 +4,7 @@ Licensed under the GNU Affero General Public License v3.0 only (see LICENSE).
 Third-party material keeps its own license. License texts are in licenses/.
 
 - Bootstrap 3 Glyphicons Halflings fonts, mirage/lib/bootstrap-fonts/: MIT, licenses/bootstrap.txt
+- Bootstrap 5.2.2 stylesheet, mirage/lib/bootstrap-5-2-2.css: MIT, licenses/bootstrap.txt
 - xRM Portals Community Edition (Adxstudio) Liquid templates and resource strings,
   mirage/lib/liquid-builtins.mjs and mirage/lib/liquid-resx.mjs: MIT, licenses/xrm-portals-community-edition.txt
   https://github.com/amervitz/xRM-Portals-Community-Edition
@@ -20,5 +21,8 @@ Third-party material keeps its own license. License texts are in licenses/.
   licenses/cc-by-4.0.txt, https://creativecommons.org/licenses/by/4.0/
   Derived from MicrosoftDocs/powerapps-docs at commit c3a8c43bfabbbbf1b6dd018fbb37bce6f6b7cd59, path
   powerapps-docs/developer/data-platform/reference/entities/. Descriptions omitted and the facts reformatted into JSON.
+- Dataverse site map table reference data, mirage/lib/dataverse-standard-sitemap.json: CC-BY-4.0, licenses/cc-by-4.0.txt
+  Derived from https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/sitemap, read on
+  2026-12-24. Descriptions omitted and the facts reformatted into JSON.
 
 Paqvilo is independent of Microsoft. Power Pages, Power Apps and Dataverse are Microsoft products.

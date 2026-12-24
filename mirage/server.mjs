@@ -1,4 +1,8 @@
-import { requireRuntimeSources } from './lib/required-argument.mjs';
+import { requireRuntimeSources, selectsConfiguration } from './lib/required-argument.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
+import { assertPortalEntries, SIMULATOR_OPTIONS } from './lib/runtime-option-names.mjs';
+import { abortable, assertSignal, firstSignal, startSignal, throwIfAborted } from './lib/start-signal.mjs';
+import { recordStart } from './lib/start-writes.mjs';
 import { trailingParenthesized } from './lib/trailing-parenthesized.mjs';
 import {
   dataverseEnvironmentValue,
@@ -18,13 +22,21 @@ import {
   queryFlag,
   adminEndpointNotFound,
 } from './lib/runtime-admin.mjs';
+import { boundedFinding, createDiagnosticLog, withSeverity } from './lib/runtime-diagnostics.mjs';
+import { adminRefusal, adminVerdict, answerCode, createAdminApi, isAdminApi } from './lib/admin-api.mjs';
 import { hostnameOf } from './lib/dataverse-webhooks.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './lib/sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './lib/sim-pack-routes.mjs';
+import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './lib/pack-state.mjs';
+import { identityOf } from './lib/object-identity.mjs';
+import { recordPresetRules } from './lib/pack-rules.mjs';
+import { recordPresetVersion } from './lib/preset-version.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable as sharedEnvironmentVariableTable,
   applyEnvironmentOverrides,
+  NO_DEPLOYMENT_PROFILES,
+  profilesUnavailable,
   routes as ENVIRONMENT_ROUTES,
 } from './lib/sim-environment-routes.mjs';
 import { docsLinks } from './lib/docs-links.mjs';
@@ -32,11 +44,21 @@ import { simulationSettings, simulationReport } from './lib/simulation-settings.
 import { createSimulationPersistence } from './lib/simulation-persistence.mjs';
 import { dataverseOrganizationId } from './lib/dataverse-organization.mjs';
 import { isDatasetPermission } from './lib/dataset-permissions.mjs';
+import { DATASET_ERRORS } from './lib/dataset-error.mjs';
 import { forgetDatasetPlugin, resetDatasetSlices } from './lib/dataset-slices.mjs';
 import { datasetApplied } from './lib/startup-dataset.mjs';
-import { focusPersonas, profileDatasets, profileOperations } from './lib/startup-profiles.mjs';
+import { personaViews, profileDatasets } from './lib/startup-profiles.mjs';
+import { refusedPersona } from './lib/startup-persona.mjs';
+import { operationLayers, profileField } from './lib/operation-defaults.mjs';
+import { activeRuleSwitches, chooseRules, installRuleSwitches } from './lib/rule-switches.mjs';
+import { expectedKeys, nameChoices } from './lib/close-matches.mjs';
+import { blobAccountsOf } from './lib/azure-blob-store.mjs';
+import { companionOptions } from './lib/companion-options.mjs';
+import { assertKnownNames } from './lib/known-names.mjs';
 import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
-import { assertConfigurationIdentifier, editRuleBatch } from './lib/plugin-rule-batch.mjs';
+import { startupStop } from './lib/runtime-shutdown.mjs';
+import { underPlatformMessage } from './lib/plugin-operation-context.mjs';
+import { applyRuleBatch, assertConfigurationIdentifier } from './lib/plugin-rule-batch.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
 import { createModelDrivenRecordService, createModelDrivenWebApi } from './lib/dataverse-model-driven.mjs';
 import { createStaffSessions, createStaffSessionHandler } from './lib/staff-session.mjs';
@@ -59,10 +81,14 @@ import {
 import { identityProviderSettings, identityProviderAssets } from './lib/identity-provider-settings.mjs';
 import { createLocalAccounts, rememberedBrowserCookieName } from './lib/local-accounts.mjs';
 import { createLocalCaptcha } from './lib/local-captcha.mjs';
-import { closestPersonaKeys } from './lib/persona-search.mjs';
+import { personaGroupSwitchUrl, showsAllPersonaGroups } from './lib/persona-search.mjs';
 import { createPersonaContexts } from './lib/persona-contexts.mjs';
 import { personaContextSettings } from './lib/persona-context-settings.mjs';
+import { copyStateFiles, seedStateFile } from './lib/state-copy.mjs';
+import { carryOver, carryOverDigest } from './lib/reset-carryover.mjs';
 import { StateStorage } from './lib/state-storage.mjs';
+import { stateOutputFilter } from './lib/state-output.mjs';
+import { localStorageRoots } from './lib/storage-settings.mjs';
 import { nativeRichTextReady } from './lib/richtext-readiness.mjs';
 import { renderSettings } from './lib/render-settings.mjs';
 import { createSetupHandler } from '../lense/setup/server.mjs';
@@ -76,20 +102,39 @@ import {
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalFile } from '../lense/local-file.mjs';
-import { readWebFileSource, webFileBlobKey, webFileSourcePaths } from './lib/web-file-source.mjs';
-import { createWebFileCdn } from './lib/web-file-cdn.mjs';
+import {
+  hasWebFileSource,
+  readWebFileSource,
+  webFileBlobKey,
+  webFileSourceName,
+  webFileSourcePaths,
+} from './lib/web-file-source.mjs';
+import { createWebFileCdn, observedCdn } from './lib/web-file-cdn.mjs';
 import { onProjectCodeFault } from './lib/project-code-watch.mjs';
 import { packHandlerAnswer } from './lib/pack-handler-answer.mjs';
 import { collectPackExport } from './lib/pack-exports.mjs';
 import { portalSourceLoss } from './lib/portal-source-loss.mjs';
+import { PortalSourceCache } from './lib/portal-source-cache.mjs';
+import { SourceChanges } from './lib/source-changes.mjs';
+import { SourceIndexCache } from './lib/source-index-cache.mjs';
+import { changedProjections, contentReloadMetadata, isWithin, onlyPortalPaths } from './lib/portal-content-reload.mjs';
+import {
+  createSolutionFingerprint,
+  createSourcePublication,
+  suppliedFilesDigest,
+  suppliedWebFiles,
+} from './lib/source-publication.mjs';
+import { giveTurn } from './lib/cooperative.mjs';
 import { packChangeNotice, watchPackFiles } from './lib/pack-change-notice.mjs';
-import { deferredStateClaim, STATE_CLAIM } from './lib/state-file-claim.mjs';
+import { deferredStateClaim, OWN_STATE_FOLDER, STATE_CLAIM } from './lib/state-file-claim.mjs';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appInsightsAttributes } from './lib/app-insights.mjs';
 import { AuditLog, auditQuery, auditText } from './lib/audit-log.mjs';
 import { watchSources } from './lib/source-watcher.mjs';
+import { createSourceRetry, heldFileError, heldFiles } from '../lense/source-retry.mjs';
+import { spellings } from './lib/path-spellings.mjs';
 import {
   resolveDeploymentProfiles,
   loadDeploymentProfiles,
@@ -99,6 +144,7 @@ import {
 } from './lib/deployment-profiles.mjs';
 import {
   DataStore,
+  emptyState,
   parseFetchXml,
   resolvePreset,
   normalizeMockLiquidRecord,
@@ -106,6 +152,7 @@ import {
 } from './lib/data.mjs';
 import { DATA_MODELS, importPortal, normalizePortalPath, pageTemplateInactive, portalField } from './lib/importer.mjs';
 import {
+  emptyBootstrapFiles,
   choiceColumnsOf,
   choiceTextRow,
   createPortalRenderer,
@@ -119,10 +166,24 @@ import {
   headStartFragment,
 } from './lib/liquid.mjs';
 import { formContentStyles } from './lib/form-head.mjs';
+import { isReadLimit, unreportedFinding } from './lib/permission-limit.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
-import { observedPageQueryValidation } from './lib/page-query-validation.mjs';
+import { apiPathRefusal, pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
+import { longApiAddress, longApiAddressHeaders } from './lib/api-address-length.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
-import { initialState } from './lib/bootstrap.mjs';
+import { importedPermissions, initialState } from './lib/bootstrap.mjs';
+import { refreshReferencedTables } from './lib/referenced-tables.mjs';
+import { permissionCopyFinding } from './lib/permission-copies.mjs';
+import { assertLocalRoles } from './lib/local-permission-roles.mjs';
+import { applyRoleEdit } from './lib/permission-role-edit.mjs';
+import {
+  assertPermissionList,
+  assertPermissionShape,
+  assertStatePermissions,
+  statePermissionLists,
+} from './lib/permission-shape.mjs';
+import { configuredRules, permissionSections, restoreConfiguredRules } from './lib/permission-source.mjs';
+import { addWebsiteCopies, replaceWebsiteCopies, websitePermissionState } from './lib/website-permission-copies.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
 import { withFileSourceMap, identityMapUrl } from '../lense/source-map.mjs';
 import { runWithSourceDebugging } from './lib/source-debug.mjs';
@@ -138,16 +199,33 @@ import {
   scriptNonceInjectedAttribute,
   applyScriptNonces,
   withPlatformTags,
+  RENDER_INTERVAL_LIMIT,
 } from './lib/render-provenance.mjs';
 import { assetKind } from './lib/asset-type.mjs';
-import { listPresets, listRuntimePresets } from './lib/presets.mjs';
+import {
+  builtinPresets,
+  compactBuiltinPresets,
+  identifyPresetRows,
+  listPresets,
+  listRuntimePresets,
+  presetChoices,
+} from './lib/presets.mjs';
+import { cloneStateData, copyStateGraph } from './lib/state-clone.mjs';
 import {
   applyPortalOverrides,
   bindPortalEnvironment,
+  findPortalValue,
+  mergePortalValues,
   portalOverrideEntries,
+  removePortalValue,
   validatePortalOverrides,
 } from './lib/portal-overrides.mjs';
-import { platformSettingEntries, validatePlatformOverrides } from './lib/platform-settings.mjs';
+import {
+  attachmentExtension,
+  namesDefaultStream,
+  platformSettingEntries,
+  validatePlatformOverrides,
+} from './lib/platform-settings.mjs';
 import { configurationPresetDiagnostics, discoverPacks, packModules } from './lib/preset-registry.mjs';
 import {
   experimentPresets,
@@ -170,12 +248,14 @@ import {
   runtimeCompatibilityEdits,
 } from './lib/source-dependencies.mjs';
 import { resolveLocalOverrides, injectLocalHead } from './lib/local-overrides.mjs';
+import { createLocalResources, localResourceSettings } from './lib/local-resources.mjs';
 import { platformStylesStatus, formStyleDiagnostics } from './lib/platform-styles.mjs';
 import { LiveBridge, normalizeLiveRecord } from './lib/live.mjs';
 import { AssetCache } from './lib/asset-cache.mjs';
 import { capturePortalShell } from './lib/shell-capture.mjs';
 import {
   hostedLogicName,
+  hostedServerLogicResponse,
   hostedLogicQuery,
   hostedLogicText,
   serverLogicName,
@@ -184,6 +264,7 @@ import {
 import {
   assertOperationRole,
   assertServerLogicEnabled,
+  assertServerLogicRole,
   assertServerLogicTimeout,
   runExportedServerLogic,
   awaitPortalFlowResponse,
@@ -195,11 +276,15 @@ import {
   workflowAnswers,
 } from './lib/exported-operations.mjs';
 import { createPortalAuthorization, portalAuthorizationModel } from './lib/portal-authorization.mjs';
-import { changeOperationOverride, checkOperationOverrides } from './lib/operation-override-route.mjs';
+import {
+  changeOperationOverride,
+  changeOperationOverrides,
+  checkOperationOverrides,
+} from './lib/operation-override-route.mjs';
 import { createPortalDocumentService } from './lib/sharepoint-documents.mjs';
 import { renderPortalSearchPage } from './lib/portal-search.mjs';
 import { knowledgeArticleAccess } from './lib/content-access-levels.mjs';
-import { NATIVE_STATE_ACTIONS } from './lib/native-form-actions.mjs';
+import { NATIVE_STATE_ACTIONS, connectedCriterionFetchXml } from './lib/native-form-actions.mjs';
 import {
   PORTAL_SEARCH_SUMMARY,
   PORTAL_SEARCH_SUMMARY_STREAM,
@@ -212,6 +297,7 @@ import {
 import { CHART_BUILDER_PATH, chartBuilderAnswer } from './lib/portal-chart-builder.mjs';
 import {
   validateOperationOverrides,
+  withField,
   operationPlaceholder,
   importSolutionOperationSources,
   withSolutionOperations,
@@ -229,8 +315,10 @@ import { mergeShellProfile } from './lib/shell-profile.mjs';
 import { captureRichTextAssets } from './lib/richtext-assets.mjs';
 import { captureObservedSnippetComposition } from './lib/observed-snippet-composition.mjs';
 import { captureObservedStylesheets, resolveObservedStylesheet } from './lib/observed-stylesheets.mjs';
+import { richTextImageFindings } from './lib/richtext-images.mjs';
 import { resolveRichTextConfiguration, richTextConfigurationStatus } from './lib/richtext-config.mjs';
-import { pageAccess } from './lib/page-access.mjs';
+import { pageAccess, visitorAccess } from './lib/page-access.mjs';
+import { createVisibleCounter } from './lib/visible-counts.mjs';
 import { answerPageCors } from './lib/page-cors.mjs';
 import {
   CODE_SITE_MISSING_FILE_DOCUMENT,
@@ -238,7 +326,7 @@ import {
   codeSiteNavigation,
   resolveCompiledCodeSiteFile,
 } from './lib/code-site.mjs';
-import { CONTEXT_LANGUAGE_COOKIE, localizedPortalPage } from './lib/portal-languages.mjs';
+import { CONTEXT_LANGUAGE_COOKIE, localizedPortalPage, localizedSnippet } from './lib/portal-languages.mjs';
 import { cachedImplementationSourceFingerprint, observedEvidence, implementationEvidence } from './lib/evidence.mjs';
 import { verificationWitness, verificationTableSelection } from './lib/verification-witness.mjs';
 import { importSolutionMetadata, portalMetadataEntities } from './lib/solution-metadata.mjs';
@@ -252,7 +340,6 @@ import { powerPagesTables, managementOverlay } from './lib/model-driven/power-pa
 import {
   portalDeploymentPin,
   sharedProfileBindings,
-  websitePermissionState,
   sharedManagementTables,
   sharedOrganizationHost,
   sharedPortalOptions,
@@ -262,19 +349,32 @@ import {
   recordsOfWebsite,
 } from './lib/shared-organization.mjs';
 import { createModelDrivenStorage } from './lib/model-driven-storage.mjs';
-import { createMappedTables, createSolutionMetadataOverlay } from './lib/dataverse-solution-metadata.mjs';
-import { writeJsonChunks } from './lib/json-response.mjs';
+import {
+  createCommittedMetadata,
+  createMappedTables,
+  createSolutionMetadataOverlay,
+} from './lib/dataverse-solution-metadata.mjs';
+import { measuredChunks, writeJsonChunks } from './lib/json-response.mjs';
 import { createSourceSolutionComponentStorage } from './lib/dataverse-source-components.mjs';
-import { importSolutionData, applySolutionData, solutionEnvironmentState } from './lib/solution-data.mjs';
+import {
+  importSolutionData,
+  applySolutionData,
+  environmentVariableLayers,
+  solutionEnvironmentState,
+} from './lib/solution-data.mjs';
 import {
   scanSolutionSources,
   buildSolutionSchema,
   assertReloadableScan,
+  assertReadableRoots,
+  emptyRoots,
+  loaderFindings,
   uninstalledSources,
   withoutSolutions,
 } from './lib/solution-schema.mjs';
+import { currentInventory } from './lib/solution-inventory.mjs';
 import { solutionContentFingerprint, solutionSideFileHashes } from './lib/solution-content-fingerprint.mjs';
-import { SolutionFileCache, sourceDirectoryDigest } from './lib/solution-cache.mjs';
+import { SolutionFileCache, SourceBytes, sourceDirectoryDigest } from './lib/solution-cache.mjs';
 import {
   resolveUnmatchedRoute,
   platformRobotsResponse,
@@ -293,7 +393,7 @@ import {
 import { hostDirectoryOf, hostDirectoryResponse } from './lib/host-directories.mjs';
 import { isServicesAbout, registrationDisabledAnswer, SERVICES_ABOUT_DOCUMENT } from './lib/platform-fixed-answers.mjs';
 import { acceptsGzip } from './lib/http-content-encoding.mjs';
-import { assertStateSections, assertStateMapping } from './lib/state-import.mjs';
+import { STATE_COPY_ADVICE, STATE_IMPORT_LIMIT, assertStateSections, assertStateMapping } from './lib/state-import.mjs';
 import {
   authCookieName,
   createAuthSessions,
@@ -318,11 +418,11 @@ import {
   hostSurfaces,
   graphBindings,
   simApiRoutes,
-  traceMethods,
   modelDrivenAppsOf,
   appTraceSurface,
   staffActor,
 } from './lib/organization-host.mjs';
+import { handleMethods, traceMethods } from './lib/simulator-handle.mjs';
 import { createCanvasHandler } from './lib/canvas-http.mjs';
 import { createCanvasRuntime } from './lib/canvas-runtime.mjs';
 import { canvasPcfApps, PORTAL_PCF, servePcfResource } from './lib/canvas-pcf.mjs';
@@ -334,10 +434,12 @@ import { createMessagingRoutes, routes as MESSAGING_ROUTES } from './lib/sim-mes
 import { createFlowRoutes, routes as FLOW_ROUTES } from './lib/sim-flow-routes.mjs';
 import { createTraceChannel, createTraceRoutes, routes as TRACE_ROUTES } from './lib/sim-trace-routes.mjs';
 import { logPage, resolveRenderSources, writeActivityBundle } from './lib/sim-activity.mjs';
-import { LOG_RETAIN_DEFAULT } from './lib/config-keys.mjs';
+import { LOG_RETAIN_DEFAULT, withProfileProviders } from './lib/config-keys.mjs';
 import { recordHttpError, redactPayload, statusFromHttp, TRACE_HOSTS } from './lib/trace-store.mjs';
 import { browserProbe, setTraceHeaders, sseClients, traceSessionKey } from './lib/trace-hosts.mjs';
 import { buildSourceGraph } from './lib/source-graph.mjs';
+import { withStepVerdicts } from './lib/plugin-step-report.mjs';
+import { largestTables } from './lib/table-sizes.mjs';
 import { scenarioSettings } from './lib/capability-report.mjs';
 import { environmentVariablePayload } from './lib/secret-resolver.mjs';
 import {
@@ -349,8 +451,11 @@ import {
 } from './lib/external-login.mjs';
 import { dataverseHostStatus, dataverseSettings, managedIdentityStatusReader } from './lib/dataverse-settings.mjs';
 import { uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
+import { baseCurrency, recordMoneyFormat } from './lib/record-currency.mjs';
+import { withoutLinkTokens } from './lib/dataverse-security-messages2.mjs';
 import { portalApplicationUserName } from './lib/plugin-portal-caller.mjs';
 import { ensureCertificate } from './lib/dataverse-tls.mjs';
+import { changeWithBody, requestChunks } from './lib/http-body.mjs';
 // The RadCaptcha challenge resources (lib/platform.mjs captchaChallenge): a placeholder image and
 // half a second of silent 8 kHz audio. No readable challenge is simulated, so CAPTCHA saves fail closed.
 const CAPTCHA_IMAGE = Buffer.from(
@@ -442,8 +547,13 @@ import {
 } from './lib/response-headers.mjs';
 import { solutionWatchFilter } from './lib/solution-roots.mjs';
 import { observedConfig } from './lib/project-config.mjs';
+import { configEvidenceFindings } from './lib/config-evidence.mjs';
+import { withoutEvidence } from './lib/merge-settings.mjs';
+import { observedValue } from './lib/observed-settings.mjs';
 import { createEdgeAccess, edgeDiagnostics } from './lib/edge-access.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
+import { atOwnOrigin, OWN_ORIGIN } from './lib/runtime-origin.mjs';
+import { answerFooterOverlap, FOOTER_OVERLAP_LIMIT, FOOTER_OVERLAP_ROUTE } from './lib/footer-overlap.mjs';
 import { createFrameReadiness } from './lib/frame-readiness.mjs';
 import { formWriteError } from './lib/form-error-presentation.mjs';
 import { assertPortalSource, portalSourceDir } from './lib/source-dialect.mjs';
@@ -468,7 +578,8 @@ import {
   formAttachmentCount,
   formAttachmentLimit,
   formAttachmentScope,
-  formAttachmentFileProblem,
+  formAttachmentSizeProblem,
+  formAttachmentTypeProblem,
   stagedAttachmentNote,
 } from './lib/form-service.mjs';
 import {
@@ -482,6 +593,16 @@ import {
   decodeNativeViewState,
   nativeViewStateKey,
 } from './lib/native-postback.mjs';
+import { visitorZone, visitorZoneCookie } from './lib/portal-visitor-zone.mjs';
+import {
+  answeredWithoutAdmission,
+  answerMissingFavicon,
+  answerPrivateSiteScript,
+  answerStatusPage,
+  privateSiteChallenge,
+  recordedWithoutAdmission,
+  REFUSAL_HEADERS,
+} from './lib/private-site-challenge.mjs';
 import { readVisitor, newVisitor, visitorCookieName } from './lib/visitor-session.mjs';
 import { handleNativeService, antiForgeryCookie, portalNotes } from './lib/native-services.mjs';
 import { handlePublishingPreview } from './lib/publishing-preview.mjs';
@@ -493,6 +614,7 @@ import {
   platformShell,
   localizePlatformBundles,
   bootstrapVariant,
+  platformBootstrapPath,
   pwaFeatureStatus,
   LOCAL_SERVICE_WORKER,
 } from './lib/platform-manifest.mjs';
@@ -511,6 +633,8 @@ import {
   localServiceConnectOrigins,
   portalContentSecurityPolicy,
 } from './lib/content-policy.mjs';
+import { filledLookup, opensEveryRow } from './lib/permission-query.mjs';
+import { throughPath, throughService } from './lib/inactive-parent.mjs';
 import {
   buildPermissionModel,
   resolvePortalIdentity,
@@ -518,11 +642,13 @@ import {
   membershipsForRoles,
   portalWebRoles,
   portalDocumentAccess,
+  applyPermissionEdit,
 } from './lib/permissions.mjs';
 import {
   assertAntiForgeryToken,
   correlationHeaders,
   handleWebApi,
+  sendNotAcceptable,
   webApiErrorOptions,
   webApiErrorResponse,
 } from './lib/webapi-handler.mjs';
@@ -550,26 +676,13 @@ import {
   sameToken,
 } from './lib/admin-origin.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './lib/runtime-identity.mjs';
+import { RUNNING, runningSummary } from './lib/running-summary.mjs';
 
 // Organization.BlockedAttachments default ("Block files by extension":
 // https://learn.microsoft.com/power-apps/developer/data-platform/files-images-overview).
 const DATAVERSE_BLOCKED_ATTACHMENTS =
   'ade;adp;app;asa;ashx;asmx;asp;bas;bat;cdx;cer;chm;class;cmd;com;config;cpl;crt;csh;dll;exe;fxp;hlp;hta;htr;htw;ida;idc;idq;inf;ins;isp;its;jar;js;jse;ksh;lnk;mad;maf;mag;mam;maq;mar;mas;mat;mau;mav;maw;mda;mdb;mde;mdt;mdw;mdz;msc;msh;msh1;msh1xml;msh2;msh2xml;mshxml;msi;msp;mst;ops;pcd;pif;prf;prg;printer;pst;reg;rem;scf;scr;sct;shb;shs;shtm;shtml;soap;stm;tmp;url;vb;vbe;vbs;vsmacros;vss;vst;vsw;ws;wsc;wsf;wsh;svg';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-/**
- * A state file whose content cannot be parsed or fails its integrity check, as the runtime reports it at start: the
- * bare parser message names neither the file nor what to do. Any other failure (a lock, a permission) explains itself.
- */
-function unreadableStateFile(stateFile, cause) {
-  if (!(cause instanceof SyntaxError) && cause.code !== 'StateIntegrity') return cause;
-  const failure = new Error(
-    `The local state file ${stateFile} cannot be read: ${cause.message}. It is left as it is. Move it aside to start from the sources and the preset, or pass --state <other file>; put a good copy back to keep its data.`,
-    { cause },
-  );
-  if (cause.code) failure.code = cause.code;
-  if (cause.status) failure.status = failure.statusCode = cause.status;
-  return failure;
-}
 
 const toolkitPackage = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const DOCS = docsLinks(toolkitPackage.version, toolkitPackage.repository?.url ?? toolkitPackage.repository);
@@ -719,22 +832,25 @@ function applyContactRoleChange(portal, state, edit) {
 // A persona whose context is in the catalogue launches that context's runtime, so the picker links it to the administration.
 const personaNeedsAdministration = (persona, contexts = []) =>
   Boolean(persona.context) && contexts.some((context) => context.id === persona.context);
-// The attach-file shim percent-encodes a name outside printable ASCII and sends the uri-component marker; without the marker
-// the header is the name as sent. The stored name is the base name: a control character, a dot name or a name over 255
-// UTF-16 code units is refused, and a directory part before the last slash or backslash is removed.
+// The attach-file page sends the name percent-encoded (recorded 2026-12-24, two runs). A header that is no valid
+// percent-encoding is the name as sent, unless the uri-component marker says that it is encoded. The stored name is the
+// base name: a control character, a dot name or a name over 255 UTF-16 code units is refused, and a directory part before
+// the last slash or backslash is removed. `sent` keeps the blanks at its end.
 function uploadedFileName(headers) {
   const raw = String(headers['x-ms-file-name'] ?? '');
-  const name = (headers['x-ms-file-name-encoding'] === 'uri-component' ? decodeFileName(raw) : raw).trim();
+  const name = decodeFileName(raw, headers['x-ms-file-name-encoding'] === 'uri-component').trimStart();
   if ([...name].some(isControlCharacter)) throw error('The file name contains a control character.', 400);
-  const base = name.split(/[\\/]/).at(-1).trim();
+  const sent = name.split(/[\\/]/).at(-1);
+  const base = sent.trim();
   if (!base || base === '.' || base === '..' || base.length > 255)
     throw error('The file name is not a valid base name.', 400);
-  return base;
+  return { name: base, sent };
 }
-function decodeFileName(raw) {
+function decodeFileName(raw, encoded) {
   try {
     return decodeURIComponent(raw);
   } catch {
+    if (!encoded) return raw;
     throw error('The file name is not a valid percent-encoded value.', 400);
   }
 }
@@ -767,6 +883,7 @@ const portalTokenRefusal = (given, code) =>
 const assertPortalToken = (value, expected, code) => {
   if (!sameToken(value, expected)) throw portalTokenRefusal(Boolean(value), code);
 };
+const SERVER_LOGIC_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const isWrite = (method) => !['GET', 'HEAD', 'OPTIONS'].includes(method);
 // Every request reads every configured endpoint, so a list with another kind of entry never becomes state.
 function validateEndpointList(value) {
@@ -779,11 +896,24 @@ function assertConfigurationTarget(method, exists) {
   if (method === 'POST' && exists) throw error('Identifier already exists.', 409);
   if (method !== 'POST' && !exists) throw error('Configuration item not found.', 404);
 }
-function keyedConfigurationValue(target, { kind, key, method, body }, generatedPresets) {
+// A PATCH keeps every property it does not name; `$remove` lists the properties it takes away.
+function changedDefinition(previous, method, { $remove: removed = [], ...body }) {
+  if (!Array.isArray(removed) || removed.some((name) => typeof name !== 'string'))
+    throw error('$remove must be an array of property names.', 400, 'INVALID_REQUEST', '$remove');
+  if (removed.length && method !== 'PATCH')
+    throw error('$remove belongs to a PATCH.', 400, 'INVALID_REQUEST', '$remove');
+  const kept = Object.entries(previous ?? {}).filter(([name]) => !removed.includes(name));
+  return { ...Object.fromEntries(kept), ...body };
+}
+function keyedConfigurationValue(target, { kind, key, method, body }, { generatedPresets, webRoles }) {
   const previous =
     kind === 'presets' && method === 'PATCH' ? resolvePreset(target, key, generatedPresets) : target[kind][key];
-  const value = { ...previous, ...body };
-  if (kind === 'presets') value.userConfigured = true;
+  const value = changedDefinition(previous, method, body);
+  if (kind === 'presets') {
+    assertPermissionList(value.permissions, 'the preset');
+    assertLocalRoles(value.permissions, webRoles, 'the preset');
+    value.userConfigured = true;
+  }
   delete value.id;
   delete value.logicalName;
   if (kind === 'mappings') {
@@ -795,7 +925,7 @@ function keyedConfigurationValue(target, { kind, key, method, body }, generatedP
   return value;
 }
 // Mappings and presets are kept by identifier.
-function editKeyedConfiguration(target, request, generatedPresets) {
+function editKeyedConfiguration(target, request, sources) {
   const { kind, key, method } = request;
   target[kind] ??= {};
   assertConfigurationTarget(method, Object.hasOwn(target[kind], key));
@@ -803,19 +933,19 @@ function editKeyedConfiguration(target, request, generatedPresets) {
     delete target[kind][key];
     return;
   }
-  target[kind][key] = keyedConfigurationValue(target, request, generatedPresets);
+  target[kind][key] = keyedConfigurationValue(target, request, sources);
   if (kind === 'mappings') {
     target.tables ??= {};
     target.tables[key] ??= [];
   }
 }
-function assertPermissionEditable(target, item, key, portal) {
+function assertPermissionEditable(source, item, key, portal) {
   if (isDatasetPermission(item))
     throw error('Edit a dataset permission in its source slice.', 409, 'SOURCE_PERMISSION_READ_ONLY');
-  if ((target.simulator.permissionSource ?? 'configured') === 'configured') return;
+  if (source === 'configured') return;
   const imported =
     item?.imported || portal.records.some((record) => record.kind === 'tablepermission' && record.id === key);
-  if (target.simulator.permissionSource === 'exported' || imported)
+  if (source === 'exported' || imported)
     throw error(
       'Imported grants are source controlled. Select configured local rules to edit their local copies, or combined mode to add separate local grants.',
       409,
@@ -823,21 +953,33 @@ function assertPermissionEditable(target, item, key, portal) {
     );
 }
 // Plug-in rules, permissions and endpoints are lists of items with an id; endpoints belong to the simulator section.
-function editListedConfiguration(target, { kind, key, method, body }, portal) {
+// For a permission, `source` is the grant source in force, `portal` the website of the permission, and `portals` every
+// website of the organization, where a local permission counts.
+function editListedConfiguration(target, { kind, key, method, body }, { source, portal, portals } = {}) {
+  // The configured rules, as they were written, are the permissions while they change.
+  if (source) restoreConfiguredRules(target);
   const owner = kind === 'endpoints' ? target.simulator : target;
   owner[kind] ??= [];
   const index = owner[kind].findIndex((x) => x.id === key);
-  if (kind === 'permissions') assertPermissionEditable(target, owner[kind][index], key, portal);
+  if (kind === 'permissions') assertPermissionEditable(source, owner[kind][index], key, portal);
   assertConfigurationTarget(method, index >= 0);
   if (method === 'DELETE') {
     if (kind === 'plugins') forgetDatasetPlugin(target, key);
     owner[kind].splice(index, 1);
     return;
   }
-  const value = { ...owner[kind][index], ...body, id: key };
+  const value = { ...changedDefinition(owner[kind][index], method, body), id: key };
   if (kind === 'endpoints') validateEndpoint(value);
+  if (kind === 'permissions') {
+    assertPermissionShape(value);
+    const webRoles = (value.imported ? [portal] : portals).flatMap(portalWebRoles);
+    applyRoleEdit(value, owner[kind][index], body, webRoles);
+    applyPermissionEdit(value, owner[kind][index], body);
+  }
   if (index < 0) owner[kind].push(value);
   else owner[kind][index] = value;
+  if (kind === 'plugins' && (Object.hasOwn(body, 'enabled') || body.$remove?.includes('enabled')))
+    chooseRules(target, [key]);
 }
 function validateEndpoint(value) {
   if (
@@ -897,13 +1039,18 @@ function guardStalledBody(req, idleMs) {
   return stop;
 }
 const MAX_RAW_BODY = 8 * 1024 * 1024;
+// A form postback carries the files of its file and image columns, whose largest size the column sets: the bound of all
+// files of one hosted form post.
+const MAX_FORM_BODY = 128 * 1024 * 1024;
 async function rawBody(req, limit = MAX_RAW_BODY) {
+  // A request that is bound again to published sources reads the body it has already received.
+  if (req[requestBody]?.length <= limit) return req[requestBody];
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) {
-      const limitLabel = limit === MAX_RAW_BODY ? '8 MiB' : limit / 1024 + ' KiB';
+      const limitLabel = limit >= 1024 * 1024 ? limit / (1024 * 1024) + ' MiB' : limit / 1024 + ' KiB';
       throw error(`Request body exceeds ${limitLabel}.`, 413);
     }
     chunks.push(chunk);
@@ -911,8 +1058,8 @@ async function rawBody(req, limit = MAX_RAW_BODY) {
   req[requestBody] = Buffer.concat(chunks);
   return req[requestBody];
 }
-async function jsonBody(req, { allowEmpty = true, odataErrorDetails = false } = {}) {
-  const bytes = await rawBody(req);
+async function jsonBody(req, { allowEmpty = true, odataErrorDetails = false, limit = undefined } = {}) {
+  const bytes = await rawBody(req, limit);
   if (!bytes.length) {
     if (!allowEmpty)
       throw Object.assign(error('Passed entity object cannot be null or empty.'), {
@@ -971,7 +1118,19 @@ function dataverseInputSettings(option) {
   return { enabled: false };
 }
 
+// The Update that writes an Attach File upload into its note (recorded 2026-12-24, two runs): no PreValidation, and a Target
+// without the content but with the storage columns. Their values were not recorded, so they are null.
+const STAGED_FILE_UPDATE = {
+  portalRequest: true,
+  skipPreValidation: true,
+  fileChange: {
+    target: { filepointer: null, storagepointer: null, prefix: null },
+    hidden: ['documentbody', '__blobkey'],
+  },
+};
 const PORTAL_GROUP = Symbol('shared organization');
+// The sections a data preset replaces as a whole.
+const PRESET_SECTIONS = new Set(['mappings', 'tables', 'permissions', 'plugins', 'settings']);
 const RECORD_OWNERS = Symbol('owned record storage');
 // A persona runtime records into its parent's trace store (D-R2-18): one #trace view, one set of run-time settings.
 const SHARED_TRACES = Symbol('shared trace store');
@@ -987,7 +1146,7 @@ const ANTI_FORGERY_COOKIE = '__RequestVerificationToken';
 const SIM_API_PREFIX = '/__sim/api/';
 // The administration surface on the portal listener: the console page, its assets, its evidence images and the admin
 // API. The hosted edge model (lib/edge-access.mjs) does not apply to it; every other /__sim route is portal-facing.
-const ADMINISTRATION_PATH = /^\/__sim(?:\/?$|\/api(?:\/|$)|\/[^/]+\.(?:mjs|css|js)$|\/evidence\/)/;
+const ADMINISTRATION_PATH = /^\/__sim(?:\/?$|\/api(?:\/|$)|\/openapi\.json$|\/[^/]+\.(?:mjs|css|js)$|\/evidence\/)/;
 const SIM_ROOT_EXEMPT = [
   /^trace(?:\/|$)/,
   /^(?:flow-runs|session\/portal-ticket)$/,
@@ -1052,37 +1211,65 @@ function renderedSources(spans, index, fallback) {
 }
 
 // The SOURCES_RELOADED notice of one reload pass: a code-component-only pass keeps the portal and Solution metadata.
-function sourcesReloadedDiagnostic(revision, changed, controlsOnly) {
+function sourcesReloadedDiagnostic(revision, changed, scope, permissionSource) {
   const notice = { code: 'SOURCES_RELOADED', severity: 'info', revision, changed: changed.slice(0, 20) };
-  if (controlsOnly)
+  if (scope === 'portal-content')
     return {
       ...notice,
-      scope: 'code-components',
+      scope,
+      message: `Reloaded portal sources (${changed.length} changed path(s)); Solution metadata, permissions and local data were kept.`,
+    };
+  if (scope === 'code-components')
+    return {
+      ...notice,
+      scope,
       message: `Reloaded code component sources (${changed.length} changed path(s)); portal and Solution metadata were kept.`,
     };
   return {
     ...notice,
-    message: `Reloaded portal and solution sources (${changed.length} changed path(s)); mappings, schemas and the permission model were recompiled.`,
+    message: `Reloaded portal and solution sources (${changed.length} changed path(s)); ${
+      permissionSource === 'configured'
+        ? 'mappings and schemas were recompiled, and the local table permissions were kept'
+        : 'mappings, schemas and the permission model were recompiled'
+    }.`,
   };
 }
 
 function claimOrganizationState(options, level) {
-  if (!options.stateFile || options[PORTAL_GROUP]?.store || level === 'dry-run') return null;
-  return deferredStateClaim(options.stateFile);
+  const { stateFile, seedState } = options;
+  if (seedState !== undefined && (typeof seedState !== 'string' || !seedState || !stateFile))
+    throw new TypeError('seedState is the path of a state file to copy, and it needs a stateFile to copy it to.');
+  if (!stateFile || options[PORTAL_GROUP]?.store || level === 'dry-run') return null;
+  const seed = () =>
+    seedStateFile(seedState, stateFile, {
+      storageRoots: localStorageRoots(options.providers, path.dirname(path.resolve(stateFile))),
+    });
+  return deferredStateClaim(stateFile, { prepare: seedState && seed, ownFolder: options[OWN_STATE_FOLDER] });
 }
 
 async function createPortalGroup(options, runtime) {
   if (runtime.kind !== 'power-pages' || !Array.isArray(options.additionalPortals))
     throw new Error('additionalPortals requires a Power Pages runtime and an array of portal options.');
   const { additionalPortals, ...primary } = options;
-  if (!additionalPortals.length) return createSimulator(primary);
+  // Not a start of its own: what it writes belongs to the start of the caller.
+  if (!additionalPortals.length) return startSimulator(primary);
   primary.preset = sharedStartupPreset(primary, additionalPortals);
   if (primary.startupProfile) primary.presetMode ??= 'bootstrap';
   const group = sharedOrganizationHost();
-  const { operations, ...settings } = sharedStartupSettings(primary, additionalPortals);
-  group.startupOperations = operations;
+  const { operations, pluginRules, operationSetting, ...settings } = sharedStartupSettings(primary, additionalPortals);
+  group.operationSettings = { profile: operations, pluginRules, setting: operationSetting };
+  group.datasetIds = [primary, ...additionalPortals].flatMap(({ startupProfile }) =>
+    profileDatasets(startupProfile?.datasets).map(({ id }) => id),
+  );
+  group.companionServices = [primary, ...additionalPortals].flatMap(
+    ({ startupProfile }) => startupProfile?.companionServices ?? [],
+  );
   Object.assign(primary, settings);
   const members = [];
+  // The group starts until its services run: a shutdown request before that closes the owner, which ends the start.
+  const requested = primary.onShutdown;
+  let ready = false;
+  if (requested) primary.onShutdown = () => (ready ? requested() : owner.close());
   const owner = await createSimulator({ ...primary, [PORTAL_GROUP]: group });
   try {
     for (const portal of additionalPortals) {
@@ -1101,16 +1288,73 @@ async function createPortalGroup(options, runtime) {
       members.push(member);
     }
     // All listeners and scoped datasets must be ready before starting any service.
+    group.complete = true;
     await group.launchCompanions(group.companionPortals);
+    if (!options.signal?.aborted) group.organizationHost.resume();
+    ready = true;
     return Object.assign(owner, { additionalPortals: members });
   } catch (error_) {
-    await owner.close();
+    await owner.close().catch((cleanupError) => {
+      if (!Object.isExtensible(error_)) return;
+      error_.cleanupErrors = [...(error_.cleanupErrors ?? []), ...(cleanupError.errors ?? [cleanupError])];
+    });
+    // A member that attached while the owner was closing.
+    await Promise.allSettled(group.closeMembers.map((closeMember) => closeMember()));
     throw error_;
   }
 }
 
 export async function createSimulator(options) {
-  requireRuntimeSources('createSimulator(options)', options);
+  const call = 'createSimulator(options)';
+  assertKnownOptions(call, options, SIMULATOR_OPTIONS);
+  assertPortalEntries(call, options);
+  assertSignal(call, options?.signal);
+  // The portals of a group start one after another, then their services: the call for the group ends that start.
+  if (options?.[PORTAL_GROUP]) return startWith(options.signal, call, options);
+  const start = startSignal(options?.signal),
+    writes = recordStart();
+  try {
+    const simulator = await writes.run(() =>
+      startWith(start.signal, call, start.signal ? { ...options, signal: start.signal } : options),
+    );
+    // From here on the start has succeeded, and an abort has no effect.
+    start.release();
+    try {
+      await writes.keep();
+    } catch (error_) {
+      // Work that waited for the start failed: the caller gets no runtime to close.
+      await simulator.close();
+      throw error_;
+    }
+    return simulator;
+  } catch (error_) {
+    // The release of the state file has done this already; a start without one may have written pack data.
+    const undone = await Promise.allSettled([writes.undo()]);
+    const failures = undone.filter(({ status }) => status === 'rejected').map(({ reason }) => reason);
+    if (failures.length && Object.isExtensible(error_))
+      error_.cleanupErrors = [...(error_.cleanupErrors ?? []), ...failures];
+    start.release();
+    throw error_;
+  }
+}
+
+const startWith = (signal, call, options) =>
+  abortable(
+    signal,
+    () => startConfigured(call, options),
+    (simulator) => simulator.close(),
+  );
+
+async function startConfigured(call, options) {
+  // config and site, or projectFile: the options a started runtime of that configuration gets (configured-runtime.mjs).
+  const resolved = selectsConfiguration(options)
+    ? await (await import('./lib/configured-runtime.mjs')).expandConfiguredOptions(call, options)
+    : options;
+  requireRuntimeSources(call, resolved);
+  return atOwnOrigin(companionOptions(withProfileProviders(resolved)), startSimulator);
+}
+
+async function startSimulator(options) {
   const runtime = runtimeSettings(options.runtime);
   // A runtime that persists its state (every level but dry-run, organization-host.mjs) holds its state file for as
   // long as it runs (lib/state-file-claim.mjs): a second runtime on the same file is refused before it reads or
@@ -1130,7 +1374,6 @@ export async function createSimulator(options) {
     }
   }
   const owners = new Set();
-  if (stateClaim) owners.add({ closeRecordStorage: () => stateClaim.release() });
   try {
     const simulator = await createPowerPagesSimulator({
       ...options,
@@ -1153,7 +1396,9 @@ export async function createSimulator(options) {
     };
     for (const owner of owners) await attempt(() => owner.closeHost?.());
     for (const owner of owners) await attempt(() => owner.closeRecordStorage?.());
-    if (cleanupErrors.length && error && typeof error === 'object') error.cleanupErrors = cleanupErrors;
+    await attempt(() => stateClaim?.release());
+    if (cleanupErrors.length && Object.isExtensible(error))
+      error.cleanupErrors = [...(error.cleanupErrors ?? []), ...cleanupErrors];
     throw error;
   }
 }
@@ -1163,6 +1408,7 @@ export async function createSimulator(options) {
   [RECORD_OWNERS]: recordOwners,
   [STATE_CLAIM]: stateClaim = null,
   [SHARED_TRACES]: sharedTraces = null,
+  [OWN_ORIGIN]: ownOrigin = null,
   runtime: runtimeOption,
   modelDriven: modelDrivenOption,
   sourceDir,
@@ -1177,6 +1423,9 @@ export async function createSimulator(options) {
   preset,
   presetMode = 'always',
   presetConfiguration = 'data-only',
+  // Replace these applied startup datasets, or the rules of the state's preset, by what the loaded packs now provide.
+  refreshDatasets = [],
+  refreshRules = false,
   port = 0,
   host = '127.0.0.1',
   origin,
@@ -1205,17 +1454,26 @@ export async function createSimulator(options) {
   deploymentProfiles,
   onShutdown,
   onStartup,
+  // Whether the configuration files changed since the start (lib/configuration-watch.mjs); the CLI passes it.
+  configurationCheck = null,
+  // What the CLI found in the configuration files themselves (lib/settings-without-effect.mjs).
+  configurationFindings = [],
+  // Cancels the start (lib/start-signal.mjs). It has no effect on the running host.
+  signal,
   richTextCompatibility: richTextCompatibilityOverride,
-  // Per-site observed configuration ({ loginPath, evidence }; lib/project-config.mjs).
+  // Per-site observed configuration ({ loginPath }; lib/project-config.mjs).
   observed: observedOption = null,
   render: renderOption,
-  platform: platformOption = initial?.simulator?.platformDefaults ?? null,
+  platform: platformOption = withoutEvidence(initial?.simulator?.platformDefaults ?? null),
   // `serve` refuses a source with zero recognised pages, naming its layout
   // (lib/source-dialect.mjs); embedded uses (tests, tools) may serve page-less fixtures.
   requirePortalSource = false,
   // Whether this runtime may send any write to the live environment (CLI --allow-live-writes).
   // Without it every live create, update and delete is refused, whatever the /_sim switch says.
   allowLiveWrites = false,
+  // The toolkit's state directory (.paqvilo): companion services record their processes there, so that a later start or
+  // stop can end the ones a killed runtime left behind. Without it nothing is recorded.
+  stateDir,
   // Idle time without body bytes after which close() ends a request whose body stopped arriving (SHUTDOWN_BODY_IDLE_MS).
   shutdownBodyIdleMs = SHUTDOWN_BODY_IDLE_MS,
   // Local time limit (ms) of one exported server-logic run, default 5 s, at most ServerLogic/TimeoutInSeconds.
@@ -1235,6 +1493,8 @@ export async function createSimulator(options) {
   assertServerLogicTimeout(serverLogicTimeoutMs, 'serverLogicTimeoutMs');
   const startedAt = performance.now(),
     bootstrapTimings = {};
+  // When the sources in force began to be read: the watcher announces what changed after that.
+  let sourcesReadAt = Date.now();
   // The runtime log stream (D-M-4): every line goes to a bounded ring (mirage.logs.retain, default 2000; 0 keeps none) that
   // GET /_sim/api/logs reads, and is serialised only for /__sim/events?channels=logs subscribers. A line names the span it
   // was emitted in (traceId/spanId, null outside any span) unless its payload names them. ponytail: Array#shift ring, a
@@ -1281,6 +1541,8 @@ export async function createSimulator(options) {
     } catch {
       /* progress observer only */
     }
+    // A host that is ready closes through its handle: createSimulator does it for a signal that aborts this late.
+    if (phase !== 'listener-ready') throwIfAborted(signal);
   };
   startupPhase('configuration');
   const simulation = simulationSettings(simulationOption ?? project?.simulation);
@@ -1314,7 +1576,7 @@ export async function createSimulator(options) {
   });
   if (deploymentProfile && Object.keys(profileConfig.profiles).length)
     throw error('Use deploymentProfiles or the legacy deploymentProfile option, not both.');
-  const deploymentPin = portalDeploymentPin(portalGroup ? createHash('sha256').update(sourceDir).digest('hex') : null);
+  const deploymentPin = portalDeploymentPin(portalGroup ? sourceDir : null);
   let persistedPin = deploymentPin.read((sharedOrganization?.store.state ?? initial)?.simulator);
   let restoredState, restoredStorage;
   if (stateFile && !sharedOrganization) {
@@ -1331,14 +1593,18 @@ export async function createSimulator(options) {
         (restoredState ?? (await readStateFile(stateFile, { sections: ['simulator'] }))).simulator,
       );
     } catch (cause) {
-      if (cause.code !== 'ENOENT') throw unreadableStateFile(stateFile, cause);
+      if (cause.code !== 'ENOENT') throw cause;
     }
     bootstrapTimings.profilePinMs = Math.round(performance.now() - preloadStarted);
     bootstrapTimings.statePreloadMs = restoredState === undefined ? 0 : bootstrapTimings.profilePinMs;
   }
   const pinFromState = stateFile && personaInstance?.deploymentProfile === undefined && persistedPin !== null;
   if (personaInstance?.deploymentProfile !== undefined) persistedPin = personaInstance.deploymentProfile;
-  let activeProfiles = await loadDeploymentProfiles(profileConfig, persistedPin, {
+  const loadProfiles = async (pin, pinOptions) => {
+    const loaded = await loadDeploymentProfiles(profileConfig, pin, pinOptions);
+    return ownOrigin ? ownOrigin.profile(loaded) : loaded;
+  };
+  let activeProfiles = await loadProfiles(persistedPin, {
     pinStateFile: pinFromState ? path.resolve(stateFile) : null,
   });
   // Bootstrap : portal export + ordered solution layers -> mappings, schemas,
@@ -1357,7 +1623,10 @@ export async function createSimulator(options) {
     runtime: { product: 'Mirage', sourceDir },
   });
   bootstrapTimings.configurationMs = Math.round(performance.now() - startedAt);
-  const sourceDigest = sourceDirectoryDigest(sourceDir);
+  // The caches of the sources look at the files the watcher reports, instead of at every file (restartWatcher).
+  const sourceChanges = new SourceChanges(sourceDir);
+  const sourceBytes = new SourceBytes({ changes: sourceChanges.reader() });
+  const sourceDigest = sourceDirectoryDigest(sourceDir, { bytes: sourceBytes });
   // Awaited below; a bootstrap failure before then must not leave an unhandled rejection.
   sourceDigest.catch(() => {});
   // Portal imports keep duplicate-copy commit lookups beside the state file
@@ -1365,17 +1634,25 @@ export async function createSimulator(options) {
   const portalCacheFile = stateFile
     ? path.join(path.dirname(path.resolve(stateFile)), 'cache', 'portal-sources.json')
     : null;
+  // What earlier imports of this runtime read and parsed: an import reads only the files that changed since.
+  const portalSourceCache = new PortalSourceCache({
+    changes: sourceChanges.reader(),
+    from: importedSources?.portalSources,
+  });
+  const scriptSourceCache = new PortalSourceCache({ changes: sourceChanges.reader() });
+  const sourceIndexCache = new SourceIndexCache({ changes: sourceChanges.reader() });
   let sourcePortal;
-  const importSource = async (recordOverrides = {}) => {
+  const importSource = async (recordOverrides = {}, profiles = activeProfiles) => {
     startupPhase('portal-import');
     const started = performance.now();
     const cache = await SolutionFileCache.open(portalCacheFile);
     const imported = applyObserved(
       await importPortal(sourceDir, {
-        deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : deploymentProfile,
-        deploymentProfileFile: activeProfiles.pagesFile,
+        deploymentProfile: profiles.pagesFile ? profiles.profile : deploymentProfile,
+        deploymentProfileFile: profiles.pagesFile,
         dataModel,
         cache,
+        sources: portalSourceCache,
         recordOverrides:
           portalGroup && sourcePortal ? recordsOfWebsite(recordOverrides, sourcePortal.website) : recordOverrides,
       }),
@@ -1385,6 +1662,7 @@ export async function createSimulator(options) {
     cache.release();
     bootstrapTimings.portalCache = { ...cache.stats, file: portalCacheFile };
     bootstrapTimings.portalMs = Math.round(performance.now() - started);
+    bootstrapTimings.portalFiles = portalSourceCache.stats;
     return imported;
   };
   sourcePortal =
@@ -1435,64 +1713,75 @@ export async function createSimulator(options) {
     solutionScan = null;
   // The code component catalogue of a scan and the pcf.sources build outputs layered after it.
   async function loadCodeComponents(scan) {
-    pcfLayers = await pcfBuildLayers(settingOptionsRest.pcf, { diagnostic: (entry) => sourceDiagnostic(entry) });
-    pcfPlatform = await pcfPlatformLibraries(settingOptionsRest.pcf, {
+    const buildLayers = await pcfBuildLayers(settingOptionsRest.pcf, {
       diagnostic: (entry) => sourceDiagnostic(entry),
     });
-    codeComponents = await importCodeComponents([...scan.layers, ...pcfLayers], {
+    const platform = await pcfPlatformLibraries(settingOptionsRest.pcf, {
+      diagnostic: (entry) => sourceDiagnostic(entry),
+    });
+    const catalogue = await importCodeComponents([...scan.layers, ...buildLayers], {
       retainBytes: true,
       ...pcfImportOptions(settingOptionsRest.pcf),
     });
+    return { pcfLayers: buildLayers, pcfPlatform: platform, codeComponents: catalogue };
   }
-  const loadClientResources = (scan) =>
+  const loadClientResources = (scan, catalogue) =>
     importModelDrivenResources(scan.layers, {
-      codeComponents,
+      codeComponents: catalogue,
       clientSources: modelDrivenSettingsValue.clientSources,
       projectRoot,
       diagnostic: (entry) => sourceDiagnostic(entry),
     });
   // A change set inside control folders only (a Solution layer's Controls folder or a pcf.sources build output) reloads the
-  // code components alone; anything else, or a path spelled differently from its layer, takes the full reload.
+  // code components alone; anything else takes the full reload.
   // A manifest or identity file of a Solution layer is part of the Solution inventory (scan): its change takes the full
   // reload. pcf.sources build outputs are not in the inventory, so a rebuild (which rewrites its manifest) stays here.
   const controlSourcesOnly = (changed) => {
     if (!changed.length || !solutionScan) return false;
-    const key = (value) => path.resolve(value).toLowerCase();
-    const within = (file, tree) => key(file).startsWith(tree + path.sep);
+    // In every spelling: the watcher reports a linked folder as configured, a layer has its real path.
+    const below = (folder) => spellings(folder).map((name) => name + path.sep);
+    const within = (names, trees) => names.some((name) => trees.some((tree) => name.startsWith(tree)));
     const solutionTrees = solutionScan.layers
       .filter((layer) => layer.type === 'directory')
-      .map((layer) => key(path.join(layer.dir, 'controls')));
+      .flatMap((layer) => below(path.join(layer.dir, 'controls')));
     const buildTrees = [
-      ...(settingOptionsRest.pcf?.sources ?? []).map((source) => key(source.path)),
-      ...pcfLayers.map((layer) => key(layer.dir)),
-    ];
+      ...(settingOptionsRest.pcf?.sources ?? []).map((source) => source.path),
+      ...pcfLayers.map((layer) => layer.dir),
+    ].flatMap(below);
     const inventoried = /^controlmanifest\.xml(?:\.data\.xml)?$/i;
-    return changed.every(
-      (file) =>
-        buildTrees.some((tree) => within(file, tree)) ||
-        (solutionTrees.some((tree) => within(file, tree)) && !inventoried.test(path.basename(file))),
-    );
+    return changed.every((file) => {
+      const names = spellings(file);
+      return within(names, buildTrees) || (within(names, solutionTrees) && !inventoried.test(path.basename(file)));
+    });
   };
   // The whole reload of a change set inside control folders: the code component catalogue and the model-driven client
-  // resources are imported again; the PCF findings of the previous catalogue are replaced, never accumulated.
+  // resources are imported again; the PCF findings of the previous catalogue are replaced, never accumulated. False when
+  // the Solutions were read again meanwhile (a deployment profile switch): the full reload then reads everything.
   async function reloadCodeComponentSources() {
-    const stale = new Set(diagnostics.filter((entry) => /^(?:MODEL_)?PCF_/.test(entry.code ?? '')));
-    await loadCodeComponents(solutionScan);
-    clientResources = await loadClientResources(solutionScan);
-    solutionMetadata = {
-      ...solutionMetadata,
-      modelDrivenRibbonDocuments: clientResources.ribbonDocuments,
-      modelDrivenAppActions: clientResources.appActions,
-    };
-    fingerprint = await calculateFingerprint();
-    renderer = warmRenderer(buildRenderer());
-    for (let index = diagnostics.length - 1; index >= 0; index--)
-      if (stale.has(diagnostics[index])) diagnostics.splice(index, 1);
+    const stale = diagnostics.list().filter((entry) => /^(?:MODEL_)?PCF_/.test(entry.code ?? ''));
+    const scan = solutionScan;
+    const components = await loadCodeComponents(scan);
+    const resources = await loadClientResources(scan, components.codeComponents);
+    // Queued with configuration changes: the other sources are the ones in force when these are adopted.
+    return change(async () => {
+      if (scan !== solutionScan) return false;
+      const candidate = { ...currentSources(), ...components, clientResources: resources };
+      candidate.solutionMetadata = {
+        ...solutionMetadata,
+        modelDrivenRibbonDocuments: resources.ribbonDocuments,
+        modelDrivenAppActions: resources.appActions,
+      };
+      candidate.fingerprint = await calculateFingerprint(undefined, candidate);
+      candidate.renderer = await publishing.prepare(candidate, () => warmRendererInSteps(buildRenderer()));
+      adoptSources(candidate);
+      diagnostics.remove(stale);
+      return true;
+    });
   }
   // The Solution sources the organization uninstalled; none until the state is restored.
   let uninstalledSolutions = () => [];
   const loadSolutions = async (options) => (await readSolutions(options)).publish();
-  // Reads the Solution sources for a portal; only publish() puts them in force (the code component catalogue excepted).
+  // Reads the Solution sources for a portal; only publish() puts them in force. `sources` are what publish() assigns.
   async function readSolutions({ reuseImported = false, source = portal } = {}) {
     if (
       !solutionRoots.length &&
@@ -1501,7 +1790,7 @@ export async function createSimulator(options) {
       !settingOptionsRest.pcf?.sources?.length &&
       !settingOptionsRest.pcf?.platformLibraries?.length
     )
-      return { data: solutionData, publish() {} };
+      return { data: solutionData, sources: {}, publish() {} };
     startupPhase('solution-import');
     const started = performance.now();
     const cache = await SolutionFileCache.open(solutionCacheFile);
@@ -1518,6 +1807,7 @@ export async function createSimulator(options) {
     // Every re-scan (reload, deployment profile pin) is checked against the last accepted scan before anything is assigned;
     // a rejected scan never becomes the baseline.
     if (solutionScan) assertReloadableScan(solutionScan, scan);
+    else assertReadableRoots(scan);
     const lcid = project?.lcid ?? dataverseOption?.localeId ?? 1033;
     const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
     // An unchanged scan reuses the parsed schema and data. Side files sit outside the scan, so each reused object is copied
@@ -1532,7 +1822,7 @@ export async function createSimulator(options) {
     bootstrapTimings.solutionReuse = { scan: scan === previous, schema: reuse };
     const workflows = await importOperationWorkflows(scan.layers);
     const operations = await importSolutionOperationSources(scan.layers, source.website);
-    await loadCodeComponents(scan);
+    const components = await loadCodeComponents(scan);
     const [metadata, data] = await Promise.all([
       importSolutionMetadata(solutionRoots, {
         portal: source,
@@ -1551,9 +1841,12 @@ export async function createSimulator(options) {
         : importSolutionData(solutionRoots, { scan, schema, lcid }),
     ]);
     metadata.modelDrivenApps = solutionApps(scan, { lcid, projectRoot });
-    const resources = await loadClientResources(scan);
+    const resources = await loadClientResources(scan, components.codeComponents);
     metadata.modelDrivenRibbonDocuments = resources.ribbonDocuments;
     metadata.modelDrivenAppActions = resources.appActions;
+    // A context that scanned the Solutions before this runtime had no cache file: its parses fill this one, so the
+    // first reload (and the next start) reads no unchanged Solution file again.
+    if (previous) cache.adopt(previous.cache);
     await cache.save();
     cache.release();
     bootstrapTimings.solutionsMs = Math.round(performance.now() - started);
@@ -1561,9 +1854,20 @@ export async function createSimulator(options) {
     const publish = () => {
       [operationWorkflows, solutionOperations] = [workflows, operations];
       [solutionMetadata, solutionData] = [metadata, data];
-      [clientResources, solutionInventory, solutionScan] = [resources, scan.inventory ?? [], scan];
+      [clientResources, solutionInventory, solutionScan] = [resources, sources.solutionInventory, scan];
+      ({ pcfLayers, pcfPlatform, codeComponents } = components);
     };
-    return { data, publish };
+    const sources = {
+      ...components,
+      operationWorkflows: workflows,
+      solutionOperations: operations,
+      solutionMetadata: metadata,
+      solutionData: data,
+      clientResources: resources,
+      solutionInventory: currentInventory(scan.inventory ?? []),
+      solutionScan: scan,
+    };
+    return { data, sources, publish };
   }
   await loadSolutions({ reuseImported: true });
   activeProfiles = withDefinedVariables(activeProfiles, solutionData.environmentVariables);
@@ -1576,11 +1880,18 @@ export async function createSimulator(options) {
   // (lib/pack-change-notice.mjs). `packFileNotice` reports to the diagnostic sink once that exists.
   const changedPackFiles = new Set();
   let packFileNotice = null;
+  // A save of the state or of pack DATA in the folder of a pack module changes no pack.
+  const isStateOutput = stateOutputFilter({ stateFile });
+  let packData = null;
   const releasePackFiles = watchPackFiles(
     (await packModules({ project, explicit: dataPacks })).map((entry) => entry.module),
     (file) => {
       changedPackFiles.add(file);
       packFileNotice?.(file);
+    },
+    {
+      since: sourcesReadAt,
+      isOwn: async (file) => isStateOutput(file) || Boolean(await packData?.holdsOwnData(file)),
     },
   );
   recordOwners?.add({ closeHost: releasePackFiles });
@@ -1599,12 +1910,52 @@ export async function createSimulator(options) {
   const registeredWebApiErrorTemplates = collectWebApiErrorTemplates(projectPacks ?? []);
   const registeredDataverseErrorTemplates = collectDataverseErrorTemplates(projectPacks ?? []);
   const registeredDataverseMetadataDocument = collectDataverseMetadataDocument(projectPacks ?? []);
-  const operationPortal = () => withSolutionOperations(portal, solutionOperations);
+  // The sources in force, read through one object. While a reload composes the next state (publishSources), the functions
+  // that take part in it read the reload's candidate instead; every other request keeps the sources in force until the
+  // commit, which replaces state and sources in one step (source-publication.mjs).
+  const publishing = createSourcePublication({
+    get portal() {
+      return portal;
+    },
+    get generatedPresets() {
+      return generatedPresets;
+    },
+    get solutionMetadata() {
+      return solutionMetadata;
+    },
+    get solutionData() {
+      return solutionData;
+    },
+    get operationWorkflows() {
+      return operationWorkflows;
+    },
+    get solutionOperations() {
+      return solutionOperations;
+    },
+    get solutionInventory() {
+      return solutionInventory;
+    },
+    get codeComponents() {
+      return codeComponents;
+    },
+    get sourceDependencies() {
+      return sourceDependencies;
+    },
+    get activeProfiles() {
+      return activeProfiles;
+    },
+  });
+  const sources = publishing.sources;
+  const operationPortal = () => withSolutionOperations(sources().portal, sources().solutionOperations);
   if (siteScope) {
     siteScope.operations = operationPortal;
-    siteScope.source = () => portal;
+    siteScope.source = () => sources().portal;
   }
-  const bootstrapOptions = () => ({ origin, metadata: solutionData, ...(projectPacks ? { packs: projectPacks } : {}) });
+  const bootstrapOptions = (metadata = solutionData) => ({
+    origin,
+    metadata,
+    ...(projectPacks ? { packs: projectPacks } : {}),
+  });
   const presetLibraryStarted = performance.now();
   startupPhase('preset-library');
   const bootstrapState = initialState(portal, bootstrapOptions());
@@ -1612,27 +1963,35 @@ export async function createSimulator(options) {
   bootstrapTimings.presetLibraryMs = Math.round(performance.now() - presetLibraryStarted);
   const implementationFingerprint = await loadedImplementationFingerprint;
   const runtimeFingerprint = implementationFingerprint;
-  const calculateFingerprint = async (digest) =>
-    createHash('sha256')
+  const solutionFingerprint = createSolutionFingerprint();
+  const calculateFingerprint = async (digest, candidate = null) => {
+    const from = candidate ?? {
+      portal,
+      activeProfiles,
+      solutionMetadata,
+      solutionData,
+      operationWorkflows,
+      solutionOperations,
+      codeComponents,
+    };
+    const hash = createHash('sha256')
       .update(runtimeFingerprint)
-      .update(await (digest ?? sourceDirectoryDigest(sourceDir)))
-      .update(solutionMetadata.fingerprint ?? '')
-      .update(solutionData.fingerprint ?? JSON.stringify(solutionData))
-      .update(JSON.stringify([...operationWorkflows]))
-      .update(JSON.stringify(solutionOperations))
-      .update(JSON.stringify([...codeComponents.controls].map(([name, control]) => [name, control.fingerprint])))
-      .update(activeProfiles.fingerprint)
-      .digest('hex');
+      .update(await (digest ?? sourceDirectoryDigest(sourceDir, { inSteps: true, bytes: sourceBytes })));
+    for (const part of solutionFingerprint(from)) hash.update(part);
+    hash.update(from.activeProfiles.fingerprint);
+    // Web file bytes a deployment profile supplies can lie outside the export.
+    const supplied = await suppliedFilesDigest(suppliedWebFiles(from.portal));
+    if (supplied) hash.update(supplied);
+    // A pages module can compute other patches from the same text.
+    if (from.portal.computedProfileRevision) hash.update(from.portal.computedProfileRevision);
+    return hash.digest('hex');
+  };
   let fingerprint = await calculateFingerprint(sourceDigest);
   let appliedPermissionModel;
-  const webApiTables = () =>
-    Object.entries(portal.settings ?? {})
-      .filter(([name, value]) => /^Webapi\/[^/]+\/enabled$/i.test(name) && String(value).toLowerCase() === 'true')
-      .map(([name]) => name.split('/')[1].toLowerCase());
-  portalGroup?.apiTables.push(webApiTables);
-  portalGroup?.profiles.push(() => activeProfiles);
+  portalGroup?.profiles.push(() => sources().activeProfiles);
+  portalGroup?.portals.push(() => sources().portal);
   const solutionBindings = (state) => {
-    const bindings = portalGroup ? sharedProfileBindings(portalGroup.profiles) : activeProfiles;
+    const bindings = portalGroup ? sharedProfileBindings(portalGroup.profiles) : sources().activeProfiles;
     return {
       // Local values set in _sim (simulator.environmentVariables) win over project-level overrides.
       environmentVariables: Object.fromEntries(
@@ -1643,33 +2002,56 @@ export async function createSimulator(options) {
         }).map(([name, value]) => [name.toLowerCase(), value]),
       ),
       connectionReferences: bindings.connectionReferences,
+      variableLayers: environmentVariableLayers({
+        local: state.simulator?.environmentVariables,
+        startupProfile,
+        configured: environmentVariables,
+        deployments: portalGroup ? portalGroup.profiles.map((profile) => profile()) : [activeProfiles],
+      }),
     };
   };
-  const applySolutions = (state, { owned = false } = {}) =>
-    applySolutionData(state, solutionData, {
+  // The organization behind the site knows the columns of every Solution table, as a standalone one does: plug-ins, flows,
+  // staff apps and the Organization Web API use tables whose portal Web API is off.
+  const applySolutions = (state, { owned = false } = {}) => {
+    const { portal: site, solutionData: metadata, generatedPresets: presetLibrary } = sources();
+    const applied = applySolutionData(state, metadata, {
       owned,
-      presetLibrary: generatedPresets,
-      webApiTables: portalGroup ? portalGroup.apiTables.flatMap((tables) => tables()) : webApiTables(),
+      presetLibrary,
+      webApiTables: Object.keys(metadata.mappings),
       ...solutionBindings(state),
     });
+    return refreshReferencedTables(applied, portalGroup ? portalGroup.portals.map((read) => read()) : [site], metadata);
+  };
+  const startPermissionIds = new Set(importedPermissions(portal).map((rule) => rule.id));
+  const organizationPortals = () => portalGroup?.portals.map((read) => read()) ?? [portal];
+  const organizationWebRoles = () => organizationPortals().flatMap(portalWebRoles);
+  // While the portals of a group start, a web role can belong to one that is still missing.
+  const refuseContradictingRoles = (permissions, source) =>
+    assertLocalRoles(permissions, organizationWebRoles(), source, portalGroup?.complete ?? true);
+  // Several portals in one organization use the exported permissions and the local rules by default.
+  const permissionSourceOf = (state) => state.simulator?.permissionSource ?? (portalGroup ? 'combined' : 'configured');
+  // `state` holds the configured rules as its permissions (restoreConfiguredRules).
   const compilePermissions = (state) => {
     // Compile imported permissions from the requesting website even if a different site led a previous start.
     // The local rules (without imported: true) remain available across the organization.
-    const model = buildPermissionModel(portal, portalGroup ? websitePermissionState(portal, state) : state, {
-      relationships: solutionData.relationships,
-      ...(portalGroup ? { source: state.simulator?.permissionSource ?? 'combined', shared: true } : {}),
+    const source = sources();
+    const inForce = permissionSourceOf(state);
+    const visible = websitePermissionState(source.portal, state, { source: inForce, shared: Boolean(portalGroup) });
+    const model = buildPermissionModel(source.portal, visible, {
+      relationships: source.solutionData.relationships,
+      ...(portalGroup ? { source: inForce, shared: true, webRoles: organizationWebRoles() } : {}),
     });
-    return {
-      model,
-      state: {
-        ...state,
-        permissions: sharedOrganization ? state.permissions : model.permissions,
-        settings: { ...state.settings, ...model.settings },
-      },
-    };
+    if (model.source === 'configured') {
+      const finding = permissionCopyFinding(source.portal, visible, model.permissions, {
+        relationships: source.solutionData.relationships,
+        knownIds: startPermissionIds,
+      });
+      if (finding) model.diagnostics.push(finding);
+    }
+    return { model, state: { ...state, settings: { ...state.settings, ...model.settings } } };
   };
-  // A sibling can add a slice or replace the shared preset. Prepare each website's new grant list before
-  // committing, keeping the owner's compiled permissions in the shared checkpoint regardless of the caller.
+  // A sibling can add a slice, replace the shared preset or choose another grant source. Prepare each website's new grant
+  // list before committing, keeping the owner's compiled permissions in the shared checkpoint regardless of the caller.
   const permissionView = {
     compile: compilePermissions,
     publish(model) {
@@ -1677,30 +2059,43 @@ export async function createSimulator(options) {
     },
   };
   portalGroup?.permissionViews.push(permissionView);
-  const preparePermissionViews = (candidate) => {
-    const views = portalGroup?.permissionViews;
-    if (!views || (!store.state.datasetPermissions && !candidate.state.datasetPermissions))
-      return () => permissionView.publish(candidate.model);
-    const models = views.map((view) =>
-      view === permissionView ? candidate.model : view.compile(candidate.state).model,
-    );
-    candidate.state.permissions = models[0].permissions;
+  const preparePermissionViews = (candidate, configured) => {
+    const views = portalGroup?.permissionViews ?? [permissionView];
+    const models = views.map((view) => (view === permissionView ? candidate.model : view.compile(configured).model));
+    Object.assign(candidate.state, permissionSections(configured, models[0], models));
     return () => views.forEach((view, index) => view.publish(models[index]));
   };
   // Every replacement keeps solution-derived mappings, column metadata and seeded rows current.
   const replaceCompiledState = async (
     state,
-    { expectedRevision = store.snapshotRevision(state) ?? store.revision, nested = false } = {},
+    {
+      expectedRevision = store.snapshotRevision(state) ?? store.revision,
+      nested = false,
+      owned = false,
+      inPlace = false,
+    } = {},
   ) => {
-    const candidate = compilePermissions(
-      applySolutions(state, {
-        owned: store.isInitializing() || store.snapshotRevision(state) !== undefined,
-      }),
-    );
-    const publishModel = preparePermissionViews(candidate);
+    // `inPlace`: `state` is the private working copy of the isolated transaction this runs in, so it is composed without
+    // another copy, and other requests get a turn between the steps.
+    const turn = inPlace ? giveTurn : null;
+    const before = inPlace
+      ? { ...store.state, mappings: { ...store.state.mappings }, provenance: structuredClone(store.state.provenance) }
+      : store.state;
+    const rules = state.configuredPermissions === undefined ? state : restoreConfiguredRules({ ...state });
+    const applied = applySolutions(portalGroup ? addWebsiteCopies(rules, organizationPortals()) : rules, {
+      owned: owned || inPlace || store.isInitializing() || store.snapshotRevision(state) !== undefined,
+    });
+    (organization ?? sharedOrganization?.organization)?.seedMappings(applied);
+    if (turn) await turn();
+    const candidate = compilePermissions(applied);
+    const publishModel = preparePermissionViews(candidate, applied);
+    if (turn) await turn();
     sourceComponentStorage?.materialize(candidate.state);
+    if (turn) await turn();
     managementStorage?.materialize(candidate.state);
-    const keyDiagnostics = sharedOrganization || organization ? recheckSeededKeys(candidate.state, store.state) : [];
+    if (turn) await turn();
+    const keyDiagnostics = sharedOrganization || organization ? recheckSeededKeys(candidate.state, before) : [];
+    if (turn) await turn();
     // Source composition produced this private detached candidate; normalization
     // can adopt it without cloning the entire business graph again.
     await store.replaceState(candidate.state, {
@@ -1744,12 +2139,38 @@ export async function createSimulator(options) {
     mode: presetMode,
     applied: Boolean(preset && (presetMode === 'always' || !stateExisted)),
   };
+  const packState = createPackState({
+    state: () => store.state,
+    library: () => generatedPresets,
+    preset,
+    applying: startupPreset.applied,
+    stateFile,
+    datasets,
+    groupDatasets: portalGroup?.datasetIds,
+    owner: !sharedOrganization,
+    sources: () => ({
+      packs: projectPacks ?? [],
+      library: generatedPresets,
+      records: store.recordContext(),
+      portal,
+      metadata: solutionData,
+      refuseContradictingRoles,
+    }),
+    refreshDatasets,
+    refreshRules,
+    diagnostic: (entry) => sourceDiagnostic(entry),
+  });
+  // What status reports about the startup preset, with the pack changes the kept state does not have yet.
+  const startupPresetStatus = () => {
+    const drift = packState.drift();
+    return { ...startupPreset, ...(drift.length ? { drift } : {}) };
+  };
   // This is a receipt for the last completed switch in this process, not a claim about
   // the current contents of the tables or the preset that will run at the next start.
   let lastAppliedPreset = null;
   // Display labels from older runtimes may have leaked into persisted state.
   const policyOrigin = (value) =>
-    value === 'runtime state (project default differs)' || value?.startsWith('project defaults')
+    value === 'runtime state (project default differs)' || String(value ?? '').startsWith('project defaults')
       ? 'project defaults'
       : 'runtime state';
   const seededInitialState = () => {
@@ -1765,12 +2186,17 @@ export async function createSimulator(options) {
     };
     return state;
   };
-  const solutionMetadataOverlay = createSolutionMetadataOverlay({ appsOf: solutionApps });
+  const solutionMetadataOverlay = createSolutionMetadataOverlay({
+    appsOf: solutionApps,
+    tracker: () => store.stateTracker,
+  });
   const mappedTables = createMappedTables({
     revision: () => (store.inTransaction() && !store.isUnmodifiedRead() ? null : store.dataRevision()),
     readEpoch: () => solutionMetadataOverlay.readEpochToken(),
+    tracker: () => store.stateTracker,
   });
-  const modelMetadata = () => mappedTables(solutionMetadataOverlay(solutionMetadata, store.state), store.state);
+  const modelMetadata = () =>
+    mappedTables(solutionMetadataOverlay(sources().solutionMetadata, store.state), store.state);
   const storageAdapter = sharedOrganization
     ? sharedOrganization.storageAdapter
     : await createSimulationPersistence({
@@ -1779,6 +2205,7 @@ export async function createSimulator(options) {
         stateFile,
         diagnostic: (entry) => sourceDiagnostic(entry),
       });
+  packData = storageAdapter;
   const hostClock =
     typeof settingOptionsRest.clock === 'function'
       ? { now: settingOptionsRest.clock }
@@ -1795,6 +2222,7 @@ export async function createSimulator(options) {
       storageAdapter,
       // A reclaimed writer lock is a runtime finding (/_sim/api/diagnostics), reported from startup on.
       onLockRecovery: (entry) => sourceDiagnostic(entry),
+      onCompactionFailure: (entry) => sourceDiagnostic(entry),
       presetLibrary: generatedPresets,
       platform: platformOption,
       state: restoredState !== undefined ? { version: 1 } : applySolutions(seededInitialState()),
@@ -1813,7 +2241,18 @@ export async function createSimulator(options) {
   // The shared organization composition (lib/organization-host.mjs): handler maps, memoised catalogues, providers,
   // backend, Dataverse API, operation-mode selection and the one close order.
   const NO_OVERRIDES = Object.freeze({});
-  const effectiveOperations = profileOperations(portalGroup?.startupOperations ?? startupProfile?.operations);
+  const operationSetting = settingOptionsRest.operations;
+  const operationSettings = portalGroup?.operationSettings ?? {
+    profile: startupProfile?.operations,
+    profileName: startupProfile?.name,
+    pluginRules: startupProfile?.pluginRules,
+    setting: operationSetting,
+  };
+  const operationModes =
+    sharedOrganization?.operationModes ?? operationLayers({ packs: projectPacks ?? [], ...operationSettings });
+  if (portalGroup) portalGroup.operationModes = operationModes;
+  const effectiveOperations = operationModes.effective;
+  if (!sharedOrganization) installRuleSwitches(store, operationSettings.pluginRules);
   const organizationHost =
     sharedOrganization?.organizationHost ??
     (await composeOrganizationHost({
@@ -1827,12 +2266,13 @@ export async function createSimulator(options) {
           dataverseApi: dataverseConfig.enabled,
           modelDriven: modelDrivenSettingsValue.enabled !== false,
         }),
-      inventory: () => solutionInventory,
+      inventory: () => sources().solutionInventory,
       localOrigin: () => localOrigin ?? null,
       codeApps: () => codeAppRecords,
       projectRoot,
       config: {
         uploadedAssemblies: settingOptionsRest.uploadedAssemblies ?? 'clr',
+        pluginAssemblyBuilds: settingOptionsRest.pluginAssemblyBuilds,
         pluginOutbound: settingOptionsRest.pluginOutbound,
         pluginSandboxAssemblies: settingOptionsRest.pluginSandboxAssemblies ?? null,
         connections: settingOptionsRest.connections,
@@ -1847,17 +2287,16 @@ export async function createSimulator(options) {
       simulation,
       sources: {
         readMetadata: (fn, options) => solutionMetadataOverlay.withReadEpoch(fn, options),
-        plugins: () => solutionMetadata.plugins,
-        workflows: () => operationWorkflows,
-        layers: () => solutionData?.layers ?? [],
+        plugins: () => sources().solutionMetadata.plugins,
+        workflows: () => sources().operationWorkflows,
+        layers: () => sources().solutionData?.layers ?? [],
       },
-      sourcesKey: () => [
-        portalGroup?.current().source() ?? portal,
-        solutionMetadata,
-        operationWorkflows,
-        solutionOperations,
-      ],
+      sourcesKey: () => {
+        const { portal: site, solutionMetadata, operationWorkflows, solutionOperations } = sources();
+        return [portalGroup?.current().source() ?? site, solutionMetadata, operationWorkflows, solutionOperations];
+      },
       overrides: () => effectiveOperations(store.state.simulator?.operations ?? NO_OVERRIDES),
+      overrideSource: (key) => operationModes.source(key, store.state.simulator?.operations),
       portalOperations: () => portalGroup?.current().operations() ?? operationPortal(),
       workflowOverrides: () => store.state.dataverse?.workflowOverrides ?? {},
       // Provider composition reports before recordDiagnostic exists; sourceDiagnostic buffers those and then forwards.
@@ -1884,7 +2323,13 @@ export async function createSimulator(options) {
     );
   startupPhase('state-restore');
   bootstrapStageAt = performance.now();
-  if (!sharedOrganization) await store.init({ restoredState, restoredStorage });
+  if (!sharedOrganization)
+    await store.init({
+      restoredState,
+      restoredStorage,
+      prepare: packState.prepare,
+      importDiagnostics: (initial ?? bootstrapState).simulator?.importDiagnostics,
+    });
   // eslint-disable-next-line no-useless-assignment -- Release bootstrap snapshots before long-lived route closures.
   restoredState = restoredStorage = undefined; // NOSONAR: reviewed, a rewrite would not preserve behaviour
   bootstrapTimings.stateRestoreMs =
@@ -1920,7 +2365,7 @@ export async function createSimulator(options) {
     localeId: project?.lcid ?? dataverseInput?.localeId ?? 1033,
   });
   const managedIdentityMode = dataverseConfig.managedIdentity?.mode ?? 'appservice';
-  const siteProjection = () => powerPagesTables(portal, modelMetadata());
+  const siteProjection = () => powerPagesTables(sources().portal, modelMetadata());
   portalGroup?.projections.push(siteProjection);
   const managementStorage =
     sharedOrganization?.managementStorage ??
@@ -1935,7 +2380,8 @@ export async function createSimulator(options) {
     sharedOrganization?.sourceComponentStorage ??
     createSourceSolutionComponentStorage({
       store,
-      components: () => solutionMetadata.sourceComponents,
+      components: () => sources().solutionMetadata.sourceComponents,
+      layers: () => sources().solutionMetadata.layers,
       entityId: (logical, state) =>
         state.mappings[logical] ? uuidV5(dataverseOrganizationId(dataverseConfig), `entity:${logical}`) : null,
     });
@@ -1981,7 +2427,8 @@ export async function createSimulator(options) {
   // SYSTEM user. portalOverrides.settings still win over both.
   const environmentBound = (source, state, metadata = solutionData) => {
     if (!Object.keys(source.settingEnvironmentVariables ?? {}).length) return source;
-    const preview = solutionEnvironmentState(state, metadata, solutionBindings(state).environmentVariables);
+    const bindings = solutionBindings(state);
+    const preview = solutionEnvironmentState(state, metadata, bindings.environmentVariables, bindings.variableLayers);
     return bindPortalEnvironment(source, preview, {
       resolver: organizationHost.providers.secrets,
       principalId: uuidV5(dataverseOrganizationId(dataverseConfig), 'systemuser:SYSTEM'),
@@ -2001,7 +2448,7 @@ export async function createSimulator(options) {
       get: () => (config().observed ?? portal.observed)?.legacyJqueryUiScript,
     });
   let sourceDependencies = withObservedDependencies({
-    ...(await discoverSourceDependencies(portal)),
+    ...(await discoverSourceDependencies(portal, { sources: scriptSourceCache })),
     compat: localOverrides.compat,
   });
   bootstrapTimings.dependenciesMs = Math.round(performance.now() - bootstrapStageAt);
@@ -2009,19 +2456,15 @@ export async function createSimulator(options) {
   startupPhase('state-composition');
   if (sharedOrganization) {
     // Attach the website projection without seeding, importing the organization or registering events twice.
-    await store.transact(
-      async () => {
-        const state = store.snapshot(undefined, { forkTables: true });
-        for (const [logical, mapping] of Object.entries(bootstrapState.mappings)) {
-          state.mappings[logical] ??= mapping;
-          state.tables[logical] ??= [];
-        }
-        await replaceCompiledState(state, { nested: true });
-      },
-      { isolated: true },
-    );
+    const attach = () =>
+      store.transact(() => replaceCompiledState(store.snapshot(undefined, { forkTables: true }), { nested: true }), {
+        isolated: true,
+      });
+    // The first site's start has ended: at a simulation level this one's sources are a publication, as a reload's are.
+    await (storageAdapter ? storageAdapter.bootstrap(attach, () => store.state) : attach());
   } else {
-    await store.initialize(() => replaceCompiledState(store.state));
+    // The organization adds again what this stage resets; the last stage saves both.
+    await store.initialize(() => replaceCompiledState(store.state), { deferSave: true });
     await organizationHost.loadCanvas();
   }
   bootstrapTimings.stateCompositionMs = Math.round(performance.now() - bootstrapStageAt);
@@ -2048,6 +2491,8 @@ export async function createSimulator(options) {
     policy: confinementPolicy(),
     source: config().contentPolicySource ?? 'runtime state',
   });
+  // Measured once when the runtime is ready; the sizes of a running store are not re-read for a status request.
+  let startupTableSizes = null;
   const bootstrapStatus = () => ({
     // The source layout (lib/source-dialect.mjs): { dialect, label, imported, evidence }.
     sourceLayout: portal.source ?? null,
@@ -2066,6 +2511,7 @@ export async function createSimulator(options) {
       version,
     })),
     environmentVariables: (solutionData.environmentVariables ?? []).length,
+    tableSizes: startupTableSizes,
     timings: structuredClone(bootstrapTimings),
   });
   const live =
@@ -2079,6 +2525,11 @@ export async function createSimulator(options) {
   // The runtime flag governs every bridge, an injected one included: without it no write
   // leaves this runtime, whatever the bridge or the /_sim switch would allow.
   live.writesPermitted = allowLiveWrites === true;
+  const sendLive = live.request.bind(live);
+  live.request = (pathname, options) => {
+    reportLongAddress(pathname, { live: true });
+    return sendLive(pathname, options);
+  };
   if (!allowLiveWrites) {
     const request = live.request.bind(live);
     live.request = (pathname, options = {}) => {
@@ -2124,7 +2575,7 @@ export async function createSimulator(options) {
   // hosted portal does (session F2, attach and attachdel runs): the row takes an attach-file slot from then on (also when
   // the upload fails or the form is never saved), UploadFileBlock needs annotation Write on it, DELETE
   // /_api/file/delete/note removes it with annotation Delete. The last block writes the file into it (Dataverse storage), and the form
-  // save writes it again with the form's own checks.
+  // save checks the file and names the record on the note.
   // Staging is process-local, bounded to 50 files and one hour; a restart discards pending uploads. The bytes are provider
   // blocks of the annotations storage route under staged/<id>, committed by the last block and read when the form saves.
   // ponytail: an upload abandoned before its last block leaves its uncommitted blocks in the provider's staging area until
@@ -2148,6 +2599,56 @@ export async function createSimulator(options) {
     const chunks = [];
     for await (const chunk of body) chunks.push(Buffer.from(chunk));
     return Buffer.concat(chunks).toString('base64');
+  };
+  // The extensions the organization blocks for a file of a portal visitor. An unconfigured BlockedAttachments uses the
+  // Dataverse organization default list (DATAVERSE_BLOCKED_ATTACHMENTS); the organization row, a catalogue default or an
+  // instance override (even empty) replaces it.
+  const blockedExtensions = () => {
+    const entry = platformSettingEntries(store.state).find((item) => item.key === 'BlockedAttachments');
+    return String(entry.origin === 'Default / not configured' ? DATAVERSE_BLOCKED_ATTACHMENTS : (entry.value ?? ''))
+      .split(/[;,\s]+/)
+      .map((item) => item.toLowerCase().replace(/^\./, ''))
+      .filter(Boolean);
+  };
+  // The number of dots and blanks behind a blocked extension at the end of a name; 0 for every other name.
+  const endsBlockedName = (name) => {
+    if (!blockedExtensions().includes(attachmentExtension(name))) return 0;
+    let end = name.length;
+    while (end > 0 && '. '.includes(name[end - 1])) end--;
+    return name.length - end;
+  };
+  const INVALID_UPLOAD_NAME = {
+    ErrorCode: 'AU0009',
+    ErrorMessage:
+      'Header is missing or contains invalid value in the request headers: Header - x-ms-file-name contains an invalid file name',
+  };
+  /**
+   * The body of the refusal of a declared attach-file upload, null for a file the form and the organization take. Recorded
+   * 2026-12-24, two runs, on a basic form: the names `x.exe::$DATA` and `x.exe..`, and the order of an empty file, a type
+   * outside the form's, a file over its size and a blocked extension. Assumed: the same answer for another name of that
+   * kind, a name of that kind before the other reasons, and the same order for a multistep form, whose page sends this request
+   * too.
+   */
+  const attachmentRefusal = ({ name, sent, type, size }, scope) => {
+    if (config().mode !== 'live' && endsBlockedName(sent) > 1) return INVALID_UPLOAD_NAME;
+    if (namesDefaultStream(name)) return INVALID_UPLOAD_NAME;
+    if (!size) return { ErrorCode: 'AU00010', ErrorMessage: 'File is missing in the request.' };
+    const refusedType = { ErrorCode: 'AU00029', ErrorMessage: null };
+    const typeProblem = scope && formAttachmentTypeProblem(scope.component, { name, type }, (_own, reason) => reason);
+    if (typeProblem) {
+      // The answer has no text, so the finding names the types that the form accepts.
+      recordDiagnostic({
+        code: 'FORM_ATTACHMENT_TYPE_REFUSED',
+        entity: scope.entity,
+        message: `Attach File refused a file of type "${type}": ${typeProblem.message} The form has "Restrict files to accept" on.`,
+      });
+      return refusedType;
+    }
+    if (scope && formAttachmentSizeProblem(scope.component, { name, size }))
+      return { ErrorCode: 'AU00038', ErrorMessage: null };
+    if (config().mode !== 'live' && !endsBlockedName(sent) && blockedExtensions().includes(attachmentExtension(name)))
+      return refusedType;
+    return null;
   };
   const uploadOwner = () => {
     const visitor = trace.getStore()?.visitor;
@@ -2174,6 +2675,7 @@ export async function createSimulator(options) {
       const entry = stagedUploads.get(String(id).toLowerCase());
       if (
         !entry?.owner ||
+        entry.failed ||
         entry.owner !== uploadOwner() ||
         entry.received !== entry.size ||
         Date.now() - entry.created > 3600000
@@ -2191,10 +2693,27 @@ export async function createSimulator(options) {
           name: entry.name,
           type: entry.type,
           // A staged note row (InitializeFileUpload on a regarding record) receives the file instead of a new note.
-          ...(entry.note ? { noteId: String(id).toLowerCase(), regarding: entry.regarding } : {}),
+          ...(entry.note
+            ? { noteId: String(id).toLowerCase(), regarding: entry.regarding, stored: entry.noteHasFile === true }
+            : {}),
         },
       };
     });
+  };
+  const withStagedAttachments = async (staged, save) => {
+    for (const item of staged) item.attachment.content = await stagedContent(item.id, item.entry);
+    const result = await save(staged.map((item) => item.attachment));
+    for (const item of staged) if (stagedUploads.get(item.id) === item.entry) dropStaged(item.id);
+    return result;
+  };
+  // The JSON transport names its uploaded files as the postback's hidden field does.
+  const submitStagedJson = (body, save) => {
+    const ids = body?.action === 'submit' ? body.stagedAttachments : null;
+    const staged =
+      ids == null
+        ? []
+        : stagedAttachments(new URLSearchParams({ AttachFile_HiddenField_AnnotationIds: JSON.stringify(ids) }));
+    return withStagedAttachments(staged, save);
   };
   const submitStagedNativePostback = (entries, collected, options, files) =>
     change(async () => {
@@ -2204,13 +2723,9 @@ export async function createSimulator(options) {
       )?.descriptor.ids.names;
       const staged =
         submission.body.action === 'submit' ? stagedAttachments(new URLSearchParams(entries), { prefix }) : [];
-      for (const item of staged) item.attachment.content = await stagedContent(item.id, item.entry);
-      const result = await submitNativePostback(entries, collected, {
-        ...options,
-        attachments: [...files, ...staged.map((item) => item.attachment)],
-      });
-      for (const item of staged) if (stagedUploads.get(item.id) === item.entry) dropStaged(item.id);
-      return result;
+      return withStagedAttachments(staged, (attachments) =>
+        submitNativePostback(entries, collected, { ...options, attachments: [...files, ...attachments] }),
+      );
     });
   const retainStagedAttachments = (state, entries, collected) => {
     if (!state) return;
@@ -2298,10 +2813,19 @@ export async function createSimulator(options) {
   // GET observers may commit SDK writes too. Drain every accepted handler
   // before stopping its services; event-stream handlers finish on registration.
   const activeRequests = new Map();
-  let companions;
+  let companions,
+    ready = false;
+  // Paths the watcher reported and no reload has read yet, with the last event of each.
+  const changedPaths = new Map();
+  const sourceRetry = createSourceRetry({
+    run: () => reload({ watched: true }).catch(() => {}),
+    files: () => [...changedPaths.keys()],
+  });
+  const startup = startupStop();
   const close = () => {
     if (closePromise) return closePromise;
     closing = true;
+    startup.stop();
     releaseProjectCodeFaults();
     releasePackFiles();
     // The listener stays open until the end so new requests still get SIMULATOR_CLOSING. A body still arriving is
@@ -2314,6 +2838,7 @@ export async function createSimulator(options) {
       }
     clearTimeout(watcherTimer);
     watcherTimer = null;
+    sourceRetry.close();
     watcherReadyRelease?.();
     watcherReadyRelease = null;
     frameReadiness.close();
@@ -2340,11 +2865,13 @@ export async function createSimulator(options) {
       await attempt(() => closeModelDriven?.());
       // One close order (lib/organization-host.mjs): backend (settles committed work, closes CLR hosts), organization, API, managed identity.
       if (!sharedOrganization) {
+        await startup.settled();
         if (companions) {
           await attempt(() => organizationHost.settle());
           await attempt(() => companions.close());
         }
         await attempt(() => organizationHost.close());
+        await attempt(() => store.stopCompaction());
         await attempt(() => store.closeRecordStorage());
       }
       events.end();
@@ -2369,7 +2896,7 @@ export async function createSimulator(options) {
   };
   // /__sim/events clients (reload frames); trace-hosts.mjs sseClients drops closed and stalled ones.
   const events = sseClients(),
-    diagnostics = [],
+    diagnostics = createDiagnosticLog({ limit: 300 }),
     requests = [];
   // Portal requests since start; the ring above keeps the last 300 only. Kept out of store.counters so portal traffic never
   // invalidates the topology memo.
@@ -2554,6 +3081,77 @@ export async function createSimulator(options) {
     if (routed) routed.httpError = { code, message };
     return json(res, status, { error: { code, message } }, { 'cache-control': 'no-store' });
   };
+  // The headers of the site that every answer to a visitor without admission has (recorded 2026-12-24).
+  const unadmittedHeaders = (req, status) => ({
+    ...everyResponseHeaders(portal, { status }),
+    'x-frame-options': siteHeaders(portal)['x-frame-options'],
+    ...correlationHeaders(status, { method: req.method }),
+  });
+  // The hosted answer to a script without admission names the sign-in and does not send the browser there.
+  const challengePrivateSiteScript = (req, res, url) => {
+    const routed = trace.getStore();
+    const refusal = { code: 'PRIVATE_SITE_ACCESS_REQUIRED', message: 'Private site admission is required.' };
+    if (routed) routed.httpError = refusal;
+    // Recorded without a language code, unlike the address that signInAddress() (lib/redirects.mjs) writes.
+    const signIn = `${localOrigin}/SignIn?ReturnUrl=${encodeURIComponent(url.pathname + url.search)}`;
+    return answerPrivateSiteScript(res, url.pathname, signIn, (status) => unadmittedHeaders(req, status));
+  };
+  // The anti-forgery fragment (/_layout/tokenhtml). Native: a self-closing hidden input plus the anti-forgery cookie token,
+  // with the page headers the platform sends on it (lib/response-headers.mjs tokenHtmlHeaders).
+  const answerTokenHtml = (req, res, { renewSession = false } = {}) => {
+    const token = requestTokens.issue(req, res);
+    const paired = pairedPortalRequest(req);
+    if (paired && token) res.appendHeader('set-cookie', antiForgeryCookie(token));
+    // With the gateway's request id and Server-Timing of a GET (r4-spare-a-1797651277754 and r4-spare-b-1797651408711
+    // csrf-token-endpoint).
+    const headers = {
+      'content-type': 'text/html; charset=utf-8',
+      ...tokenHtmlHeaders(portal, { confinement: confinementPolicy() }),
+      ...correlationHeaders(200),
+      ...(paired ? {} : { 'set-cookie': antiForgeryCookie(token) }),
+    };
+    if (renewSession) appendApplicationSessionRenewal(req, res, headers);
+    res.writeHead(200, headers);
+    return res.end(`<input name="__RequestVerificationToken" type="hidden" value="${token}" />`);
+  };
+  const siteHasFavicon = async () => {
+    const entries = [...portal.webFiles, ...portal.pages];
+    if (entries.some((entry) => normalizePortalPath(entry.url) === '/favicon.ico')) return true;
+    if (!portal.codeSite?.entryFile) return false;
+    return Boolean((await resolveCompiledCodeSiteFile(portal.codeSite, '/favicon.ico'))?.file);
+  };
+  // A contact whose ordinary portal sign-in (not a remembered or local-account one: not recorded) holds Administrators.
+  const signedInAdministrator = (req) => {
+    const session = readPortalSession(req);
+    if (!session?.contactId || session.persistent || session.credentialStamp) return false;
+    return (identityFor(session).roles ?? []).some((role) => String(role).toLowerCase() === 'administrators');
+  };
+  const recordedUnadmitted = (req) =>
+    recordedWithoutAdmission(Object.keys(parseCookies(req.headers.cookie)), {
+      admission: privateSiteSessions.name,
+      session: authSessions.name,
+      cutShort: () => privateSiteSessions.isCutShort(req.headers.cookie),
+      administrator: () => signedInAdministrator(req),
+    });
+  // The three addresses that a private site answers without admission. They are answered here with their fixed content, so
+  // no pack, endpoint mock or page of the site speaks to such a visitor. True when the request was answered.
+  const answerWithoutAdmission = async (req, res, url) => {
+    const address = answeredWithoutAdmission(req, url.pathname, () => recordedUnadmitted(req));
+    if (address === 'token') {
+      answerTokenHtml(req, res);
+      return true;
+    }
+    if (address === 'about' && (config().observed ?? portal.observed)?.servicesAbout !== 'not-served') {
+      answerStatusPage(req, res, SERVICES_ABOUT_DOCUMENT, unadmittedHeaders(req, 200));
+      return true;
+    }
+    if (address === 'favicon' && !(await siteHasFavicon())) {
+      frontEndAnswers.add(res);
+      answerMissingFavicon(res);
+      return true;
+    }
+    return false;
+  };
   // Advanced form sessions of this runtime (lib/form-service.mjs) and the anonymous visitor
   // cookie that keeps an anonymous visitor's sessions to its browser session.
   const webFormSessions = createWebFormSessions({ store });
@@ -2643,14 +3241,35 @@ export async function createSimulator(options) {
   // The site's hosted portal id when observed (observed.portalId, hosted session F8 section 1), else null: Mirage then shows
   // the exported website id as Microsoft.Dynamic365.Portal.id and sends it as a cloud flow's siteId.
   const observedPortalId = () => (config().observed ?? portal.observed)?.portalId ?? null;
-  const portalAssets = (html) => (config().confinePortalPages === true ? localizePlatformBundles(html) : html);
+  const localResources = createLocalResources(
+    settingOptionsRest.localResources == null
+      ? undefined
+      : localResourceSettings(settingOptionsRest.localResources, 'localResources', projectRoot),
+    {
+      projectRoot,
+      mime,
+      diagnostics,
+      recordDiagnostic: (finding) => recordDiagnostic(finding),
+      // The loopback policy applies to portal pages only while confinement is on.
+      policy: config,
+    },
+  );
+  const portalAssets = (html, options) => {
+    const contentPolicy = config();
+    return localResources.localize(contentPolicy.confinePortalPages === true ? localizePlatformBundles(html) : html, {
+      ...options,
+      contentPolicy,
+    });
+  };
   // injectRuntime with the observed portal id as the page client object's Portal.id.
   const injectPageRuntime = (html, token, revision, identity, traceId, languages, options = {}) =>
-    injectRuntime(portalAssets(html), token, revision, identity, traceId, languages, {
+    injectRuntime(portalAssets(html, options), token, revision, identity, traceId, languages, {
       ...options,
       site: { ...options.site, ...(observedPortalId() ? { portalId: observedPortalId() } : {}) },
     });
-  const currentIdentity = () => {
+  /** The visitor of this request, marked when it comes through another part of the portal than /_api or a page. */
+  const currentIdentity = () => throughPath(trace.getStore()?.path, visitorIdentity());
+  const visitorIdentity = () => {
     // Read without copying the contact table on every call: identity resolution copies what it returns (the
     // configured identity in live mode and the matched contact are copied here).
     const state = store.projectionOf({
@@ -2668,7 +3287,7 @@ export async function createSimulator(options) {
     const contactId = selected.contactId ?? selected.id;
     if (!contactId || state.simulator?.mode === 'live') return selected;
     const found = contactRow(contactId);
-    const contact = found && structuredClone(found);
+    const contact = found && cloneStateData(found);
     // A membership session whose contact is gone or inactive is an anonymous visitor.
     const inactive = (row) =>
       Number((row?.statecode && typeof row.statecode === 'object' ? row.statecode.value : row?.statecode) ?? 0) !== 0;
@@ -2687,36 +3306,76 @@ export async function createSimulator(options) {
       roles: selected.roles ?? [],
     };
   };
-  const recordDiagnostic = (d) => {
+  const answersErrorPage = (observed) => observedValue(observed, 'pageErrorPresentation') === 'generic-error';
+  /** Answers a page request whose address a hosted site refuses (lib/page-request-validation.mjs): its own error page. */
+  const refusePageAddress = (req, res, url, refusal, sitePage) => {
+    // The site's recorded error page, with its snippet and server log.
+    if (sitePage) throw error(refusal.message, refusal.status, refusal.code);
+    recordDiagnostic({ code: refusal.code, path: url.pathname, message: refusal.message });
+    const routed = trace.getStore();
+    if (routed) routed.httpError = { code: refusal.code, message: refusal.message };
+    const body = platformErrorDocument();
+    res.writeHead(refusal.status, {
+      ...PAGE_HEADERS,
+      ...siteHeaders(portal, { confinement: confinementPolicy(), freshNonce: true }),
+      'content-type': 'text/html; charset=utf-8',
+      // HEAD names the length of the page it does not send.
+      'content-length': Buffer.byteLength(body),
+      'x-sim-route': 'request-validation',
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
+  };
+  /**
+   * Answers a portal Web API request whose path a hosted site refuses, before any handler reads it: the platform's error
+   * page, also on a site with an observed page error presentation. A live site answers it itself.
+   */
+  const refuseApiPath = (req, res, url) => {
+    if (!url.pathname.startsWith('/_api/') || config().mode === 'live') return false;
+    const observed = config().observed ?? portal.observed;
+    const refusal = apiPathRefusal(req.method, url, observed, () => headerTokenRefusal(req) === null);
+    if (refusal) refusePageAddress(req, res, url, refusal, false);
+    return Boolean(refusal);
+  };
+  const recordFinding = (d, options) => {
     if (d.preset && d.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
-      const previous = diagnostics.findIndex(
+      const previous = diagnostics.find(
         (item) => item.code === d.code && item.pack === d.pack && item.preset === d.preset,
       );
-      if (previous >= 0) {
+      if (previous) {
         if (
-          diagnostics[previous].descriptorConfigurationPreset === d.descriptorConfigurationPreset &&
-          diagnostics[previous].bodyConfigurationPreset === d.bodyConfigurationPreset
+          previous.descriptorConfigurationPreset === d.descriptorConfigurationPreset &&
+          previous.bodyConfigurationPreset === d.bodyConfigurationPreset
         )
           return;
-        diagnostics.splice(previous, 1);
+        diagnostics.remove([previous]);
       }
     }
     // A diagnostic raised in a span (a request, a job) names it; load and source findings name none (D-M-4).
     const span = d.traceId || !traces.enabled ? null : traces.current();
-    diagnostics.push({
-      ...d,
-      ...(span?.traceId ? { traceId: span.traceId, spanId: span.spanId } : {}),
-      time: new Date().toISOString(),
-    });
-    if (diagnostics.length > 300) diagnostics.shift();
-    const recorded = diagnostics.at(-1);
+    const recorded = boundedFinding(
+      withSeverity({
+        ...d,
+        ...(span?.traceId ? { traceId: span.traceId, spanId: span.spanId } : {}),
+        time: new Date().toISOString(),
+      }),
+    );
+    diagnostics.record(recorded, options);
+    // The log has a line for each occurrence, also of a finding the list keeps once.
     publishLog('diagnostic', {
-      level: /error|fail/i.test(`${d.severity ?? ''} ${d.code ?? ''}`) ? 'error' : 'warning',
+      level: recorded.severity,
       traceId: recorded.traceId ?? null,
       spanId: recorded.spanId ?? null,
       diagnostic: recorded,
     });
   };
+  const recordDiagnostic = (d) => recordFinding(d);
+  /** A finding about the project that every request to `path` raises again: one entry with a count. */
+  const recordPageFinding = (d, path) => recordFinding({ ...d, path }, { repeats: true });
+  function reportLongAddress(address, options) {
+    const finding = longApiAddress(address, options);
+    if (finding) recordDiagnostic(finding);
+    return finding;
+  }
   sourceDiagnostic = recordDiagnostic;
   earlySourceDiagnostics.splice(0).forEach(recordDiagnostic);
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
@@ -2732,7 +3391,13 @@ export async function createSimulator(options) {
     for (const file of changedPackFiles) packFileNotice(file);
   };
   // Findings of the project file (an unknown key of a version-1 project is ignored and reported) at startup.
-  for (const entry of project?.diagnostics ?? []) recordDiagnostic(entry);
+  for (const entry of [...(project?.diagnostics ?? []), ...configurationFindings]) recordDiagnostic(entry);
+  // The first portal of a shared organization reports the settings of the organization.
+  const organizationSettings = sharedOrganization
+    ? {}
+    : { platform: platformOption, connections: settingOptionsRest.connections };
+  for (const entry of configEvidenceFindings({ observed: observedOption, ...organizationSettings }))
+    recordDiagnostic(entry);
   if (!sharedOrganization) await organizationHost.createBackend();
   const challengeFixture = organizationHost.providers.serviceFixtures.resolve('captcha', 'challenge');
   const localCaptcha =
@@ -2777,6 +3442,15 @@ export async function createSimulator(options) {
     };
   };
   const localPortalGlobalChoices = () => (config().mode === 'live' ? undefined : portalGlobalChoices());
+  // What the definitions of a table's columns say about their creation, read once per table and request.
+  const portalColumnFacts = () => {
+    if (config().mode === 'live') return undefined;
+    const tables = new Map();
+    return (table) => {
+      if (!tables.has(table)) tables.set(table, organization.metadata.columnCreationFacts(table));
+      return tables.get(table);
+    };
+  };
   const liveJson = async (pathname) => {
     const response = await live.request(pathname, {
       prefer: 'odata.include-annotations="*"',
@@ -2861,21 +3535,34 @@ export async function createSimulator(options) {
       requireRenderSource();
       return execute();
     };
-    return store.inTransaction() ? read() : store.readOperation(read);
+    return store.inTransaction() ? read() : store.readOperation(read, { duringCommit: true });
+  };
+  // A read of a page or a service that a limit refuses reports that here, once, whatever its caller does with the error. A
+  // caller that asks for the findings of its query gets this one with them.
+  const reportLimit = (entry) => {
+    if (isReadLimit(entry)) recordDiagnostic({ ...entry, path: trace.getStore()?.path });
   };
   const localPortalFetch = (xml, identity, fetchOptions = {}) => {
     const metadata = solutionMetadata;
+    const { right, uncheckedRows } = fetchOptions;
     return readPortalData(async () =>
       normalizeMockLiquidFetchXml(
-        await store.withPortalReadSources(identity, { fetchXml: xml, right: fetchOptions.right }, () =>
+        await store.withPortalReadSources(identity, { fetchXml: xml, right, uncheckedRows }, () =>
           store.fetchXml(xml, identity, {
             platformLanguageCode: fetchOptions.language?.code ?? 'en-US',
             portalRequest: true,
-            right: fetchOptions.right,
+            right,
+            uncheckedRows,
             fetchCache: fetchOptions.fetchCache,
-            diagnostic: fetchOptions.diagnostic,
+            diagnostic: fetchOptions.diagnostic ?? reportLimit,
             liquidTag: fetchOptions.liquidTag,
             nativeGridIntersection: fetchOptions.nativeGridIntersection,
+            gridParent: fetchOptions.gridParent,
+            portalView: fetchOptions.portalView,
+            gridView: fetchOptions.gridView,
+            joinReads: fetchOptions.joinReads,
+            actionCriterion: fetchOptions.actionCriterion,
+            reportUncheckedRead: fetchOptions.reportUncheckedRead,
           }),
         ),
         xml,
@@ -2890,7 +3577,11 @@ export async function createSimulator(options) {
       requireRenderSource({ mutable: true });
       const entity = parseFetchXml(xml).children.find((n) => n.name === 'entity')?.attrs.name;
       if (!entity) throw error('FetchXML requires a root entity.');
-      return live.fetchXml(xml, liveMapping(entity));
+      const mapping = liveMapping(entity);
+      return live.fetchXml(
+        fetchOptions.actionCriterion ? connectedCriterionFetchXml(xml, mapping.idColumn) : xml,
+        mapping,
+      );
     },
     async get(entity, id, identity, readOptions = {}) {
       if (config().mode !== 'live')
@@ -2918,7 +3609,7 @@ export async function createSimulator(options) {
           const result = await store.withPortalReadSources(
             identity,
             { table: entity, expand: queryValue('$expand') },
-            () => store.query(entity, params, identity, undefined, { portalRequest: true }),
+            () => store.query(entity, params, identity, undefined, { portalRequest: true, diagnostic: reportLimit }),
           );
           const mappings = liquidMappings(solutionMetadata);
           return {
@@ -2955,6 +3646,35 @@ export async function createSimulator(options) {
       auditRead('entity-read', entity, { id }, identity, () => rawReadProvider.get(entity, id, identity, readOptions)),
     query: (entity, params, identity) =>
       auditRead('entity-query', entity, params, identity, () => rawReadProvider.query(entity, params, identity)),
+    /** The check of one row that the portal sends with a read by ID; over the limit of joins it fails for every row. */
+    assertRecordCheck(entity, id, identity) {
+      if (config().mode !== 'live') store.assertRecordCheckQuery(entity, id, identity, { diagnostic: reportLimit });
+    },
+  };
+  // A native service answers a failed read with its text and no page prints it, so the finding is recorded here, once. A
+  // refusal of the table permissions and a missing record are answers of the service.
+  const serviceReadProvider = (path) => {
+    const reported = async (read) => {
+      try {
+        return await read();
+      } catch (error_) {
+        if (![403, 404].includes(error_.status) && !error_.details?.findingReported) {
+          const finding = unreportedFinding(error_) ?? {
+            code: error_.code ?? 'RUNTIME_ERROR',
+            message: error_.message,
+          };
+          error_.details = { ...error_.details, permissionDiagnostic: finding, findingReported: true };
+          recordPageFinding(finding, path);
+        }
+        throw error_;
+      }
+    };
+    return {
+      sendsFormReadMessages: readProvider.sendsFormReadMessages,
+      fetchXml: (...args) => reported(() => readProvider.fetchXml(...args)),
+      get: (...args) => reported(() => readProvider.get(...args)),
+      query: (...args) => reported(() => readProvider.query(...args)),
+    };
   };
   const writeFormRecord = async (entity, id, values, identity) => {
     if (config().mode !== 'live')
@@ -3181,7 +3901,11 @@ export async function createSimulator(options) {
           .toLowerCase(),
       ),
       steps: item.configuration?.steps,
-      diagnostic: (entry) => recordDiagnostic({ ...entry, correlationId }),
+      diagnostic: (entry) =>
+        // Every run with the same input repeats it, so it is one entry for each flow and cause.
+        entry.code === 'FLOW_TRIGGER_SCHEMA_MISMATCH'
+          ? recordFinding({ ...entry, flow: flow.name }, { repeats: true })
+          : recordDiagnostic({ ...entry, correlationId }),
       connectors: organizationHost.connectors,
       context: { correlationId, boundedPortalInput: true, secrets: organizationHost.providers.secrets },
     };
@@ -3192,17 +3916,8 @@ export async function createSimulator(options) {
         body: Object.hasOwn(item.configuration, 'body') ? item.configuration.body : {},
       };
     if (item.mode === 'exported') {
-      let failure;
-      const value = await store.transact(async () => {
-        try {
-          return await runExportedCloudFlow(context);
-        } catch (error) {
-          failure = error;
-          return null;
-        }
-      });
-      if (failure) throw failure;
-      // A run that waited before its Response: the request waits for it outside the transaction.
+      const value = await runExportedCloudFlow(context);
+      // A run that waited before its Response: the request waits for it.
       return awaitPortalFlowResponse(store, value, { requestedAt });
     }
     return packHandlerAnswer(
@@ -3359,7 +4074,8 @@ export async function createSimulator(options) {
       requestedAt,
     });
     if (outcome.error)
-      // An anonymous caller's error answer is privately cacheable, as captured; a signed-in caller's is not stored.
+      // Every answer with an ErrorCode is privately cacheable for an anonymous caller and not stored for a signed-in one, also a
+      // 2xx (recorded 2026-12-24, two runs).
       return write(
         outcome.status,
         {
@@ -3390,7 +4106,9 @@ export async function createSimulator(options) {
     if (!record || config().mode === 'live') return null;
     assertServerLogicEnabled(portal, (entry) => recordDiagnostic({ ...entry, name: record.name }));
     const identity = currentIdentity();
-    assertOperationRole(record, identity);
+    assertServerLogicRole(record, identity);
+    // Only the Liquid tag passes an operation: without one it answers 400 and runs nothing (recorded, two runs).
+    if (operation === '') throw error('The serverlogic tag names no operation.', 400, 'SERVER_LOGIC_OPERATION_MISSING');
     const item = operations().find((item) => item.kind === 'server-logic' && item.id === record.id);
     if (item.mode === 'placeholder') operationPlaceholder(item);
     if (item.mode === 'disabled') throw error('This backend operation is explicitly disabled locally.', 503);
@@ -3429,7 +4147,7 @@ export async function createSimulator(options) {
     );
     return typeof answer === 'string' ? answer : JSON.stringify(answer ?? null);
   };
-  const formSubmissionOptions = (formIdentity, visitor, pageTarget) => {
+  const formSubmissionOptions = (formIdentity, visitor, pageTarget, req) => {
     const formLanguage = renderer.requestLanguage(pageTarget);
     const associateFormRecord = async (entity, id, navigation, targetId, _identity) => {
       const mapping = liveMapping(entity),
@@ -3442,14 +4160,28 @@ export async function createSimulator(options) {
       if (response.status >= 400)
         throw error(`Live form association returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
     };
+    // A request of its own before the record's: the live site has no transaction over both.
+    const writeFormFile = async (entity, id, column, { operation, name, content }) => {
+      const query = operation === 'upload' ? `?x-ms-file-name=${encodeURIComponent(name)}` : '';
+      const response = await live.request(
+        `/_api/${liveMapping(entity).entitySet}(${encodeURIComponent(id)})/${encodeURIComponent(column)}${query}`,
+        operation === 'upload'
+          ? { method: 'PUT', body: Buffer.from(content, 'base64'), contentType: 'application/octet-stream' }
+          : { method: 'DELETE' },
+      );
+      if (response.status >= 400)
+        throw error(`Live form file write returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
+    };
     return {
       portal,
       store,
       identity: formIdentity,
       now: () => new Date(store.clock.now()),
+      timeZone: visitorZone(req.headers.cookie),
       // FileStorage/CloudStorageAccount: attachment bytes go to storage route portalCloudAttachments (lib/form-service.mjs).
       cloudAttachments: () => organizationHost.providers.storage.forRoute('portalCloudAttachments'),
       diagnostic: recordDiagnostic,
+      observed: config().observed ?? portal.observed,
       verifyCaptcha: useLocalCaptcha()
         ? (scope, proof) =>
             useLocalCaptcha() &&
@@ -3484,12 +4216,8 @@ export async function createSimulator(options) {
           if (config().mode !== 'live')
             return store.transact(
               () =>
-                work({
-                  // A form write is a portal call of the signed-in contact (IsPortalsClientCall, PortalsContactId).
-                  ...portalRecordWrites(store, { portalRequest: true }),
-                  associate: (entity, id, navigation, targetId, identity) =>
-                    store.changeAssociationRecord(entity, id, navigation, targetId, identity, true),
-                }),
+                // A form write is a portal call of the signed-in contact (IsPortalsClientCall, PortalsContactId).
+                work(portalRecordWrites(store, { portalRequest: true })),
               { incremental: true },
             );
           const created = [];
@@ -3503,6 +4231,7 @@ export async function createSimulator(options) {
               },
               update: writeFormRecord,
               associate: associateFormRecord,
+              file: writeFormFile,
             });
           } catch (cause) {
             for (const row of created.toReversed()) {
@@ -3629,19 +4358,43 @@ export async function createSimulator(options) {
     permissions: mutableRenderInput(entityPermissions),
     related: mutableRenderInput(entityRelated),
   };
-  const buildRenderer = (source = portal) =>
+  /** The answer to a query of a table without a mapping, where the site is set to show it as empty; else null. */
+  const emptyUnmappedFetch = (xml, source) =>
+    config().mode === 'live'
+      ? null
+      : emptyUnmappedLiquidFetchXml(xml, {
+          observed: config().observed ?? source.observed,
+          resolveMapping: (name) => store.resolveMapping(name),
+        });
+  const buildRenderer = (source = sources().portal, metadata = modelMetadata()) =>
     createPortalRenderer(source, {
+      sourceIndexCache,
       clock: store.clock,
+      baseCurrency: mutableRenderInput(() => baseCurrency(store)),
+      moneyFormat: mutableRenderInput((record, column) =>
+        recordMoneyFormat(
+          {
+            store,
+            metadata: modelMetadata(),
+            read: config().mode === 'live' ? (table, id) => readProvider.get(table, id, currentIdentity()) : null,
+          },
+          record,
+          column,
+        ),
+      ),
       provenance: false,
       traces,
-      metadata: modelMetadata(),
-      codeCatalogue: codeComponents,
+      metadata,
+      codeCatalogue: sources().codeComponents,
       render,
       observed: config().observed ?? source.observed,
       serverLogic: mutableRenderInput(async ({ name, operation, input }) => {
         try {
           const raw = await executeServerLogic({ name, operation, input });
-          if (raw === null) return null;
+          if (raw === null && config().mode === 'live') return null;
+          // An unknown name and a deactivated server logic (recorded, two runs).
+          if (raw === null)
+            throw error(`The export has no active server logic named "${name}".`, 404, 'SERVER_LOGIC_NOT_FOUND');
           let data;
           try {
             data = JSON.parse(raw);
@@ -3655,23 +4408,25 @@ export async function createSimulator(options) {
         }
       }),
       observationOrigin: live.origin,
-      sourceDependencies,
+      sourceDependencies: sources().sourceDependencies,
       fetchXml: async (xml, _user, _request, fetchOptions) => {
         requireRenderSource();
-        const empty =
-          config().mode === 'live'
-            ? null
-            : emptyUnmappedLiquidFetchXml(xml, {
-                observed: config().observed ?? source.observed,
-                resolveMapping: (name) => store.resolveMapping(name),
-              });
         return (
-          empty ??
+          emptyUnmappedFetch(xml, source) ??
           readProvider.fetchXml(xml, currentIdentity(), {
             ...fetchOptions,
             diagnostic: (entry) => recordDiagnostic({ ...entry, path: _request?.path }),
           })
         );
+      },
+      // A live site writes its own table permissions into the query, so nothing here knows it before it runs.
+      previewFetchXml: async (xml, _user, _request, fetchOptions) => {
+        if (config().mode === 'live') return null;
+        const empty = emptyUnmappedFetch(xml, source);
+        if (empty) return { xml, permissionGranted: empty.permission_granted };
+        // It reads no rows, so it takes no turn among the reads of the store: only the query itself does.
+        requireRenderSource();
+        return store.previewPermissionFetchXml(xml, currentIdentity(), fetchOptions);
       },
       // knowledge.articles keeps the articles that share a content access level with the visitor when the site filters.
       knowledgeArticleAccess: () =>
@@ -3681,23 +4436,15 @@ export async function createSimulator(options) {
           identity: currentIdentity(),
           config: config(),
           readProvider,
-          diagnostic: recordDiagnostic,
+          diagnostic: (entry) => recordPageFinding(entry, trace.getStore()?.path),
         }),
-      previewFetchXml: mutableRenderInput((xml, _user, _request, fetchOptions) => {
-        if (config().mode === 'live')
-          throw error(
-            'A local permission preview cannot qualify remote Liquid execution.',
-            501,
-            'LocalFetchPreviewUnsupported',
-          );
-        return store.previewPermissionFetchXml(xml, currentIdentity(), fetchOptions);
-      }),
       entityMembers,
       entity: mutableRenderInput((entity, id, _user, readOptions) =>
-        observedLiquidEntityRead(
-          () => readProvider.get(entity, id, currentIdentity(), readOptions),
-          config().observed ?? source.observed,
-        ),
+        observedLiquidEntityRead(async () => {
+          const row = await readProvider.get(entity, id, currentIdentity(), readOptions);
+          if (row) readProvider.assertRecordCheck(entity, id, currentIdentity());
+          return row;
+        }, config().observed ?? source.observed),
       ),
       renderComponent: mutableRenderInput(async (kind, args, context) => {
         // Render provenance of the component's markup (lib/component-provenance.mjs): what the renderer reports it
@@ -3731,12 +4478,13 @@ export async function createSimulator(options) {
             portal,
             catalog: codeComponents,
             metadata: modelMetadata(),
+            columnFacts: portalColumnFacts(),
             language: context?.__language ?? portal.language,
             mappings: store.snapshot({ sections: ['mappings'] }).mappings,
             webApi,
             // Local-only explicit dataset binding of the Liquid tag (packet 04; default "none", as Power Pages).
             liquidDatasetBinding: settingOptionsRest.pcf?.liquidDatasetBinding,
-            diagnostic: (entry) => recordDiagnostic({ ...entry, path: context?.request?.path }),
+            diagnostic: (entry) => recordPageFinding(entry, context?.request?.path),
             onRendered: (binding) => bindings.push(binding),
           });
           return provenance(html);
@@ -3763,9 +4511,10 @@ export async function createSimulator(options) {
                 catalog: codeComponents,
                 platformLibraries: pcfPlatform.libraries,
                 metadata: modelMetadata(),
+                columnFacts: portalColumnFacts(),
                 language: context?.__language ?? portal.language,
                 mappings: store.snapshot({ sections: ['mappings'] }).mappings,
-                diagnostic: (entry) => recordDiagnostic({ ...entry, path: context?.request?.path }),
+                diagnostic: (entry) => recordPageFinding(entry, context?.request?.path),
               }),
             // Field hosts write the platform libraries before their first bundle, once per page render: the same page
             // state the Liquid codecomponent tag uses (lib/code-components.mjs pcfPlatformScripts).
@@ -3792,7 +4541,7 @@ export async function createSimulator(options) {
             onProgressRendered: (binding) => bindings.push(binding),
             onComponentRendered: (component) => components.push(component),
             // Component diagnostics name the page that rendered the component.
-            diagnostic: (entry) => recordDiagnostic({ ...entry, path: entry.path ?? context?.request?.path }),
+            diagnostic: (entry) => recordPageFinding(entry, entry.path ?? context?.request?.path),
           },
         );
         return provenance(renderedComponent);
@@ -3809,8 +4558,19 @@ export async function createSimulator(options) {
     if (deferSourceIndexWarm) return built;
     const started = performance.now();
     built.warmSourceIndex();
+    recordIndexWarm(started);
+    return built;
+  };
+  const recordIndexWarm = (started) => {
     bootstrapTimings.sourceIndexMs = Math.round(performance.now() - started);
     bootstrapTimings.sourceIndexWarmups = (bootstrapTimings.sourceIndexWarmups ?? 0) + 1;
+    bootstrapTimings.sourceIndexFiles = sourceIndexCache.opened;
+  };
+  // The same for a reload, in short steps: pages of the renderer in force are answered meanwhile.
+  const warmRendererInSteps = async (built) => {
+    const started = performance.now();
+    await built.warmSourceIndexInSteps();
+    recordIndexWarm(started);
     return built;
   };
   renderer = warmRenderer(buildRenderer());
@@ -3859,19 +4619,25 @@ export async function createSimulator(options) {
     recordCapabilities: recordCapabilitiesSummary({ reuse: reuseCapabilities }),
   });
   const exactJsonItem = (item) => (isExactNumeric(item) ? JSON.rawJSON(stringifyExactJson(item)) : item);
-  // Admin responses that return the whole state stream it: stored tables are read page by page instead of becoming one
-  // response string, and ?summary=1 answers with configuration, counts and no table rows.
-  const stateResponse = (req, res) => {
-    if (queryFlag(new URL(req.url, 'http://localhost').searchParams, 'summary'))
-      return json(res, 200, exposedState({ summary: true }));
+  // What an administration write that changes the runtime state answers unless it asks for the state.
+  const stateReceipt = (details) => {
+    const { mode, pageMode } = config();
+    const { permissionMode } = store.state.settings;
+    return { ok: true, revision, mode, pageMode, permissionMode, sourceFingerprint: fingerprint, ...details };
+  };
+  // The answer of a write is `receipt`; ?full=1 answers the whole state and ?summary=1 its configuration and counts. The
+  // whole state is streamed: stored tables are read page by page instead of becoming one response string.
+  const stateResponse = (req, res, receipt) => {
+    const { searchParams } = new URL(req.url, 'http://localhost');
+    if (queryFlag(searchParams, 'summary')) return json(res, 200, exposedState({ summary: true }));
+    if (receipt && !queryFlag(searchParams, 'full')) return json(res, 200, receipt);
     // The forks were taken under the caller's lock; streaming them need not hold it.
-    json(
-      res,
-      200,
-      {},
-      {},
-      { chunks: jsonChunks(exposedState({ pagedTables: true }), { project: exactJsonItem }) },
-    ).catch((error_) => res.destroy(error_));
+    const full = exposedState({ pagedTables: true });
+    // The counts are read from the store, not from the forks: under the lock, not when the stream reaches them.
+    full.status.permissionModel = { ...full.status.permissionModel };
+    json(res, 200, {}, {}, { chunks: jsonChunks(full, { project: exactJsonItem }) }).catch((error_) =>
+      res.destroy(error_),
+    );
   };
   // pagedTables keeps stored tables as private forks for a streamed response; callers of the public API still get
   // detached ordinary arrays.
@@ -3889,14 +4655,32 @@ export async function createSimulator(options) {
         summary: false,
       },
     ).config;
+  // The lists whose size follows the project; the summary answers their counts and routes (listedCounts).
+  const listedConfiguration = (state) => ({
+    mappings: Object.entries(state.mappings ?? {}).map(([logicalName, m]) => ({
+      id: logicalName,
+      logicalName,
+      ...m,
+    })),
+    operations: operations(),
+    portalSnippets: portalOverrideEntries(sourcePortal, config().portalOverrides, 'snippets'),
+  });
+  const listedCounts = (state) => ({
+    mappings: { count: Object.keys(state.mappings ?? {}).length, route: '/_sim/api/mappings' },
+    operations: { count: operations().length, route: '/_sim/api/operations' },
+    portalSnippets: {
+      count: portalOverrideEntries(sourcePortal, config().portalOverrides, 'snippets').length,
+      route: '/_sim/api/portal-snippets',
+    },
+  });
+  const visibleCounter = createVisibleCounter(store);
   const describeState = (state, { summary }) => {
     const cfg = config();
     const identityModel = buildPermissionModel(portal, state, {
       relationships: solutionData.relationships,
     });
     const permissionModel = appliedPermissionModel;
-    const effectiveIdentity = currentIdentity(),
-      visibleCounts = {};
+    const effectiveIdentity = currentIdentity();
     // The counts belong to the principal of the request's session (the signed-in visitor), else the configured persona; a /_sim
     // request carries no visitor identity of its own (requestAuth), so the session's is resolved here.
     const session = trace.getStore()?.auth?.session;
@@ -3904,17 +4688,14 @@ export async function createSimulator(options) {
       session && config().mode !== 'live'
         ? trace.run({ ...trace.getStore(), auth: { session, identity: sessionIdentity(session) } }, currentIdentity)
         : effectiveIdentity;
-    for (const entity of Object.keys(summary ? state.tableCounts : (state.tables ?? {}))) {
-      try {
-        // Through the visitor's enhanced-authorization mapping, previewed when no portal request has made it yet (/_sim never
-        // provisions it: portal-authorization.mjs filterRules).
-        visibleCounts[entity] = store.rowCount(entity, { ...countIdentity, mappingPreview: true });
-      } catch (err) {
-        visibleCounts[entity] = `Unavailable: ${err.code ?? err.message}`;
-      }
-    }
+    // Through the visitor's enhanced-authorization mapping, previewed when no portal request has made it yet (/_sim never
+    // provisions it: portal-authorization.mjs filterRules).
+    const countedTables = Object.keys(summary ? state.tableCounts : (state.tables ?? {}));
+    const countSources = [portal, portal.records, permissionModel, revision];
+    let visibleCounts;
     const configurations = experimentPresets(state, sourcePortal, packConfigurations.presets);
     const availablePresets = runtimePresets(configurations);
+    const readableBy = visitorAccess(portal, effectiveIdentity, { now: store.clock.now() });
     return {
       csrf: adminToken,
       ...runtimeState(),
@@ -3926,25 +4707,22 @@ export async function createSimulator(options) {
         confinePortalPages: cfg.confinePortalPages === true,
         contentPolicySource: cfg.contentPolicySource ?? 'runtime state',
         permissionMode: state.settings.permissionMode,
-        mappings: Object.entries(state.mappings ?? {}).map(([logicalName, m]) => ({
-          id: logicalName,
-          logicalName,
-          ...m,
-        })),
+        ...(summary ? { operations: undefined } : listedConfiguration(state)),
         plugins: state.plugins ?? [],
+        ruleSwitches: activeRuleSwitches(store, state.plugins ?? []),
         permissions: sharedOrganization ? permissionModel.permissions : (state.permissions ?? []),
         presets: availablePresets,
         endpoints: cfg.endpoints ?? [],
-        operations: operations(),
         portalSettings: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'settings'),
-        portalSnippets: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'snippets'),
         portalRoles: portalOverrideEntries(sourcePortal, cfg.portalOverrides, 'roles'),
         platformSettings: platformSettingEntries(state),
         experimentPresets: configurations,
       },
-      ...(!summary ? { data: state.tables } : {}),
+      ...(summary ? { listed: listedCounts(state) } : { data: state.tables }),
       status: {
         ...runtimeState(),
+        // Once in the summary, beside the status.
+        ...(summary ? { capabilityReport: undefined } : {}),
         richTextConfigurations: richTextConfigurationStatus(
           portal,
           cfg.shellProfile?.richTextConfigurations,
@@ -3956,7 +4734,12 @@ export async function createSimulator(options) {
         effectiveIdentity,
         permissionModel: {
           applied: true,
-          visibleCounts,
+          // Counting checks the permissions of every row, so the rows are counted when the counts are first read: a
+          // caller that reads only other parts of the state (the start report) counts none.
+          get visibleCounts() {
+            visibleCounts ??= visibleCounter(countedTables, { ...countIdentity, mappingPreview: true }, countSources);
+            return visibleCounts;
+          },
           source: permissionModel.source,
           tree: permissionModel.tree,
           webRoles: identityModel.webRoles,
@@ -3975,7 +4758,7 @@ export async function createSimulator(options) {
         confinement: confinementStatus(),
         platformStyles: platformStylesStatus(config().shellProfile),
         localOverrides,
-        startupPreset,
+        startupPreset: startupPresetStatus(),
         ...presetStatus(),
         activeConfigurationPreset: config().activeExperiment ?? null,
         profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
@@ -3987,7 +4770,7 @@ export async function createSimulator(options) {
           name: p.name,
           url: p.url,
           path: p.url,
-          access: pageAccess(portal, p, effectiveIdentity, { now: store.clock.now() }),
+          access: readableBy.target(p),
         })),
         pageCount: portal.pages.length,
         webRoles: portal.records
@@ -4014,8 +4797,8 @@ export async function createSimulator(options) {
         ...(activeProfiles.diagnostics ?? []),
         ...(cfg.importDiagnostics ?? []),
         ...permissionModel.diagnostics,
-        ...diagnostics,
-      ],
+        ...diagnostics.list(),
+      ].map((entry) => withSeverity(entry)),
       requests: [...requests],
     };
   };
@@ -4037,6 +4820,9 @@ export async function createSimulator(options) {
     if (portalGroup) portalGroup.mutation = mutation;
     return next;
   };
+  // An administration change with a JSON body; a DELETE has none (null).
+  const changeBody = (req, work) =>
+    changeWithBody(change, () => (req.method === 'DELETE' ? null : jsonObjectBody(req)), work);
   const notifyConfigurationReload = () => {
     revision++;
     publishLog('reload', { revision, message: `Runtime configuration reloaded (revision ${revision}).` });
@@ -4045,8 +4831,12 @@ export async function createSimulator(options) {
   // `rebase` (a configuration change) applies the change again to the live state at commit time: the configured state
   // is taken, compiled and replaced in one store transaction, which asynchronous jobs queue with, so a job that commits
   // while the change prepares keeps its rows and neither side conflicts. Without it the replacement expects the
-  // snapshot's revision and refuses (409) a state that changed meanwhile.
-  const persistStateCore = async (state, { reload = true, rebase = null, stampSeededRows } = {}) => {
+  // snapshot's revision and refuses (409) a state that changed meanwhile. `complete()` adds to the replaced state in the
+  // same commit. `owned`: nothing else refers to any part of `state`, so it is taken without a copy.
+  const persistStateCore = async (
+    state,
+    { reload = true, rebase = null, complete = null, precondition = null, owned = false } = {},
+  ) => {
     // Keep the snapshot's original revision across source/profile I/O. SDK
     // transactions can commit outside the host mutation queue during that work.
     const expectedRevision = store.snapshotRevision(state) ?? store.revision;
@@ -4075,14 +4865,14 @@ export async function createSimulator(options) {
         recordsChanged ||
         (managementStorage && !isDeepStrictEqual(state.simulator?.modelDriven?.records ?? {}, appliedManagementRecords))
       ) {
-        activeProfiles = await loadDeploymentProfiles(profileConfig, deploymentPin.read(state.simulator));
+        activeProfiles = await loadProfiles(deploymentPin.read(state.simulator));
         sourcePortal = await importSource(state.simulator?.modelDriven?.records);
         if (requirePortalSource) assertPortalSource(sourcePortal);
       }
       portal = applyPortalOverrides(await environmentBound(sourcePortal, state), state.simulator?.portalOverrides);
       if (pinChanged) {
         sourceDependencies = withObservedDependencies({
-          ...(await discoverSourceDependencies(portal)),
+          ...(await discoverSourceDependencies(portal, { sources: scriptSourceCache })),
           compat: localOverrides.compat,
         });
         await loadSolutions();
@@ -4104,17 +4894,22 @@ export async function createSimulator(options) {
           },
           { cloneResult: false, lazyReadSnapshot: true },
         );
-      else if (stampSeededRows)
-        // Both operations join this isolated transaction. Neither the replacement nor its
-        // Dataverse ownership stamps may reach readers or project DATA on their own.
+      else if (complete || precondition)
+        // `precondition` judges the state that is replaced, instead of its revision; nothing commits between the two.
+        // Both operations join this isolated transaction. Neither the replacement nor what completes it (Dataverse
+        // ownership stamps, seeded organization rows) may reach readers, project DATA or the state file on their own.
         await store.transact(
           async () => {
-            await replaceCompiledState(state, { expectedRevision });
-            await stampSeededRows();
+            precondition?.();
+            await replaceCompiledState(state, {
+              expectedRevision: precondition ? store.revision : expectedRevision,
+              owned,
+            });
+            await complete?.();
           },
-          { isolated: true, cloneResult: false },
+          { isolated: true, cloneResult: false, checkpoint: owned },
         );
-      else await replaceCompiledState(state, { expectedRevision });
+      else await replaceCompiledState(state, { expectedRevision, owned });
     } catch (cause) {
       ({
         portal,
@@ -4152,6 +4947,13 @@ export async function createSimulator(options) {
       : organizationHost.applyOperationOverrides(effectiveOperations(state.simulator?.operations), () =>
           persistState(state, options),
         );
+  // One changed item: `edit(state)` is checked on a snapshot and applied again to the live state when it commits.
+  const saveEdit = (edit, options) => {
+    const state = store.snapshot(undefined, { forkTables: true });
+    state.simulator ??= config();
+    edit(state);
+    return saveState(state, { ...options, rebase: edit });
+  };
   // Source import happens after the record transaction commits. The short
   // publication transaction checks its overlay snapshot again, so background
   // SDK writes during source I/O cannot be overwritten by rematerialization.
@@ -4165,7 +4967,7 @@ export async function createSimulator(options) {
       const imported = await importSource(records);
       const nextPortal = applyPortalOverrides(await environmentBound(imported, store.state), config().portalOverrides);
       const dependencies = withObservedDependencies({
-        ...(await discoverSourceDependencies(nextPortal)),
+        ...(await discoverSourceDependencies(nextPortal, { sources: scriptSourceCache })),
         compat: localOverrides.compat,
       });
       const previous = { portal, sourcePortal, sourceDependencies };
@@ -4228,30 +5030,21 @@ export async function createSimulator(options) {
     if (!configuration) throw error('Configuration preset not found: ' + id, 404);
     state.simulator = applyExperiment({ simulator: state.simulator }, configuration).simulator;
   };
-  const applySelectedPreset = async (
-    name,
-    adjust,
-    { applyConfiguration = false, returnState = true, via = 'manual' } = {},
-  ) => {
-    const preset = resolvePreset(store.state, name, generatedPresets, store.recordContext());
-    if (!preset) throw presetNotFound(name);
-    const replaced = ['mappings', 'tables', 'permissions', 'plugins', 'settings'].filter(
-      (key) => preset[key] !== undefined,
-    );
-    // Preserve all unspecified state, without copying business sections that
-    // this preset replaces. Organization-owned rows are retained explicitly.
-    // Paged tables fork their immutable pages instead of materializing rows.
-    const state = store.snapshot(
-      { sections: Object.keys(store.state).filter((key) => !replaced.includes(key)) },
-      { forkTables: true },
-    );
+  /**
+   * Lays a preset and the datasets of the startup profile over `state`, which becomes the composed state. `previous` holds
+   * the organization's sections the preset does not own. Answers what the status reports about it.
+   */
+  const composePreset = async (state, previous, preset, name, { applyConfiguration, via, adjust }) => {
     state.simulator ??= config();
     const organizationSections = {
-      mappings: store.state.mappings,
-      tables: store.state.tables,
-      dataverse: store.state.dataverse,
+      mappings: previous.mappings,
+      tables: previous.tables,
+      dataverse: previous.dataverse,
     };
-    for (const key of replaced)
+    assertPermissionList(preset.permissions, `the preset ${name}`);
+    refuseContradictingRoles(preset.permissions, `the preset ${name}`);
+    identifyPresetRows(name, preset, previous.mappings);
+    for (const key of PRESET_SECTIONS)
       // resolvePreset returned a detached graph owned by this operation.
       if (preset[key] !== undefined) state[key] = preset[key];
     preserveOrganizationPresetSections(organizationSections, preset, state);
@@ -4260,21 +5053,127 @@ export async function createSimulator(options) {
     if (via === 'startup' && storageAdapter)
       preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
     resetDatasetSlices(state, preset);
+    if (portalGroup && preset.permissions) replaceWebsiteCopies(state);
     applyPresetSections(state, preset, name);
+    recordPresetRules(state, name, preset, [generatedPresets, builtinPresets]);
+    recordPresetVersion(state, name, preset, [generatedPresets, builtinPresets]);
+    await addProfileDatasets(state);
     // Scenarios adjust persona/permissions in the same state replacement as their preset.
     if (adjust) await adjust(state);
     const linked = applyConfiguration && preset.configurationPreset;
     if (linked) applyConfigurationPreset(state, linked);
+    return { id: name, via, ...(linked ? { configurationPreset: linked } : {}) };
+  };
+  // Siblings apply against the same store, but role and grant lookups must use their own website.
+  const heldDatasets = (state) =>
+    new Set(datasets.filter((dataset) => datasetApplied(state, dataset, portal)).map(({ id }) => id));
+  let addedDatasets = [];
+  // Datasets of the startup profile that a state does not hold yet. In a shared organization every site adds its own, with
+  // its own website and packs; a preset or a reset replaces the rows of all of them.
+  const addOwnDatasets = async (state) => {
+    if (!datasets.length) return;
+    // A data preset may have replaced slices of the state before.
+    const present = heldDatasets(state);
+    addedDatasets = datasets.map(({ id }) => id).filter((id) => !present.has(id));
+    const { applyStartupDatasets } = await import('./lib/data-generation.mjs');
+    await applyStartupDatasets(state, datasets, {
+      packs: projectPacks ?? [],
+      library: generatedPresets,
+      records: store.recordContext(),
+      portal,
+      metadata: solutionData,
+      refuseContradictingRoles,
+    });
+  };
+  portalGroup?.datasetLayers.push(portalGroup.bind(addOwnDatasets));
+  const addProfileDatasets = async (state) => {
+    try {
+      for (const add of portalGroup?.datasetLayers ?? [addOwnDatasets]) await add(state);
+    } catch (error_) {
+      if (Object.values(DATASET_ERRORS).includes(error_.code)) error_.status ??= 422;
+      throw error_;
+    }
+  };
+  // The state a start without a state file makes: the sources, the startup preset and the datasets of the profile. What a
+  // reset keeps is carried over first, so a preset extends it as it extends a running state.
+  const startingState = async () => {
+    // Generated presets are only named: a copy that reads them would make the body of every one.
+    const seed = seededInitialState();
+    const next = copyStateGraph({ ...seed, presets: compactBuiltinPresets(seed.presets ?? {}, generatedPresets) });
+    // A data reset keeps no multistep form progress.
+    delete next.portalFormSessions;
+    // Saved scenarios, Dataverse registrations and users survive a reset; seedAgain() then restores the settings-level
+    // security rows.
+    const carried = carryOverDigest(store.state);
+    carryOver(store.state, next);
+    if (!preset) {
+      await addProfileDatasets(next);
+      return { state: next, carried, committed: () => (lastAppliedPreset = null) };
+    }
+    const base = { ...emptyState(), ...applySolutions(next, { owned: true }) };
+    const body = resolvePreset(base, preset, generatedPresets, store.recordContext());
+    if (!body) throw presetNotFound(preset);
+    const state = { ...base };
+    const applied = await composePreset(state, base, body, preset, {
+      applyConfiguration: presetConfiguration === 'apply',
+      via: 'reset',
+    });
+    return { state, carried, committed: () => (lastAppliedPreset = applied) };
+  };
+  // The first site of a shared organization applied its preset, so a reset on any site rebuilds from that one.
+  if (portalGroup && !sharedOrganization) portalGroup.startingState = portalGroup.bind(startingState);
+  const resetState = async () => {
+    for (let attempt = 1; ; attempt++) {
+      const { state, carried, committed } = await (portalGroup?.startingState ?? startingState)();
+      let changed = false;
+      // A client of the Organization Web API may add a user or a role assignment while the datasets are read. The reset
+      // then starts again from the state that has them. Every other write is dropped, as a reset is meant to.
+      const precondition = () => {
+        changed = carryOverDigest(store.state) !== carried;
+        if (changed)
+          throw error(
+            'Users, role assignments or registrations kept changing while the reset ran. Reset again when they are idle.',
+            409,
+            'StateConflict',
+          );
+      };
+      try {
+        await commitPackData(state, { owned: true, precondition, complete: organization?.seedAgain });
+        return committed();
+      } catch (error_) {
+        if (!changed || attempt === 3) throw error_;
+      }
+    }
+  };
+  const applySelectedPreset = async (
+    name,
+    adjust,
+    { applyConfiguration = false, returnState = true, via = 'manual' } = {},
+  ) => {
+    const preset = resolvePreset(store.state, name, generatedPresets, store.recordContext());
+    // Before the start completes there is no /_sim/ to list the presets.
+    if (!preset && via === 'startup')
+      throw error(
+        `Preset '${name}' not found. ${presetChoices(name, { state: store.state, library: generatedPresets })}`,
+        404,
+      );
+    if (!preset) throw presetNotFound(name);
+    // Preserve all unspecified state, without copying business sections that
+    // this preset replaces. Organization-owned rows are retained explicitly.
+    // Paged tables fork their immutable pages instead of materializing rows.
+    const kept = Object.keys(store.state).filter((key) => preset[key] === undefined || !PRESET_SECTIONS.has(key));
+    const state = store.snapshot({ sections: kept }, { forkTables: true });
+    const applied = await composePreset(state, store.state, preset, name, { applyConfiguration, via, adjust });
     // A preset's table mappings are declared schema, accepted at every simulation level (lib/simulation-persistence.mjs).
     // On a running organization the preset's rows get the creator and owner a create records, in the same preset
     // application (at startup, the organization's security seeding does this once it exists).
-    const commit = () => saveState(state, { stampSeededRows: organization?.stampSeededRows });
+    const commit = () => saveState(state, { complete: organization?.stampSeededRows });
     await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
-    lastAppliedPreset = { id: name, via, ...(linked ? { configurationPreset: linked } : {}) };
+    lastAppliedPreset = applied;
     return returnState ? exposedState() : undefined;
   };
-  const applyPresetRequest = async (req, res, url, id) => {
-    const { applyConfiguration, presetRevision: expected } = await jsonObjectBody(req);
+  const applyPresetRequest = async (req, res, url, { id, body }) => {
+    const { applyConfiguration, presetRevision: expected } = body;
     if (applyConfiguration !== undefined && typeof applyConfiguration !== 'boolean')
       throw error('applyConfiguration must be true or false.', 400, 'INVALID_REQUEST', 'applyConfiguration');
     const receipt = queryFlag(url.searchParams, 'receipt');
@@ -4285,7 +5184,7 @@ export async function createSimulator(options) {
       throw error('The local runtime or its data changed. Refresh and review the preset again.', 409, 'PresetChanged');
     await applySelectedPreset(id, undefined, { applyConfiguration, returnState: false });
     if (receipt && summary) return json(res, 200, presetReceipt());
-    return stateResponse(req, res);
+    return stateResponse(req, res, stateReceipt(presetReceipt()));
   };
   const validateContactRoles = (roles) => {
     if (
@@ -4336,8 +5235,15 @@ export async function createSimulator(options) {
     roleIds: identity.roleIds ?? [],
     roleSource: identity.roleSource ?? 'override',
   });
+  // The persona catalogues of the loaded packs and of the state, in the order they apply.
+  const declaredPersonaCatalogs = (stateCatalog) => [
+    ...(projectPacks ?? [])
+      .filter((pack) => pack.personaCatalog)
+      .map((pack) => ({ source: 'pack:' + pack.id, catalog: pack.personaCatalog })),
+    ...(stateCatalog ? [{ source: 'state', state: true, catalog: stateCatalog }] : []),
+  ];
   let personaCache;
-  const personaReport = () => {
+  const personaReports = () => {
     const key = revision + ':' + store.dataRevision();
     if (personaCache?.key === key && personaCache.portal === portal) return personaCache.value;
     const state = store.snapshot({
@@ -4362,11 +5268,8 @@ export async function createSimulator(options) {
       accountName: accounts.get(personaContactId(contact.accountId)) ?? null,
       email: rows.get(personaContactId(contact.contactId))?.emailaddress1 ?? '',
     }));
-    const catalogs = (projectPacks ?? [])
-      .filter((pack) => pack.personaCatalog)
-      .map((pack) => ({ source: 'pack:' + pack.id, catalog: pack.personaCatalog }));
-    if (state.personaCatalog) catalogs.push({ source: 'state', state: true, catalog: state.personaCatalog });
-    const catalog = focusPersonas(
+    const catalogs = declaredPersonaCatalogs(state.personaCatalog);
+    const { focused, full } = personaViews(
       resolvePersonaCatalog({
         contacts,
         defaultKey: startupProfile?.defaultPersona,
@@ -4377,7 +5280,7 @@ export async function createSimulator(options) {
     );
     let effective;
     for (const entry of [...catalogs].reverse()) effective = mergePersonaCatalogs(effective, entry.catalog);
-    const value = {
+    const report = (catalog) => ({
       ...catalog,
       scope: createHash('sha256').update(sourceDir).digest('hex').slice(0, 20),
       roleSource: state.simulator?.identity?.roleSource ?? 'override',
@@ -4409,34 +5312,37 @@ export async function createSimulator(options) {
             isolated: true,
           }
         : null,
-    };
+    });
+    const value = { focused: report(focused) };
+    value.full = full === focused ? value.focused : report(full);
     personaCache = { key, portal, value };
     return value;
   };
+  // A startup profile's personaGroups shorten the picker lists only: keys and scenarios resolve in the full report.
+  const personaReport = () => personaReports().focused;
+  const fullPersonaReport = () => personaReports().full;
+  const personaReportFor = (params) => (showsAllPersonaGroups(params) ? fullPersonaReport() : personaReport());
   // The administration's persona view; a context persona is opened there with its contact preselected.
   const personaAdministrationUrl = () => `${adminOrigin}/_sim/#access`;
-  const personasPayload = () => ({
-    ...personaReport(),
+  const personasPayload = (report = personaReport()) => ({
+    ...report,
     identity: identitySummary(),
     session: describeSession(trace.getStore()?.auth?.session),
     runtimes: personaRuntimes.list(),
   });
   // A browser-shaped request on the portal listener gets the context names without their values; the administration
   // and header-less clients get the full catalogue.
-  const personasFor = (req) =>
-    browserRequest(req) && !onAdmin(req) ? publicPersonaReport(personasPayload()) : personasPayload();
+  const personasFor = (req, params) => {
+    const payload = personasPayload(personaReportFor(params));
+    return browserRequest(req) && !onAdmin(req) ? publicPersonaReport(payload) : payload;
+  };
   const findPersona = (key) => {
-    const report = personaReport(),
+    const report = fullPersonaReport(),
       persona = report.personas.find((entry) => entry.key === key);
-    if (!report.enabled || !persona) {
-      const closest = closestPersonaKeys(key, report.personas);
-      throw error(
-        'Unknown persona "' + key + '".' + (closest.length ? ' Closest keys: ' + closest.join(', ') : ''),
-        404,
-        'PersonaNotFound',
-      );
-    }
-    return persona;
+    if (report.enabled && persona) return persona;
+    const catalogs = declaredPersonaCatalogs(report.stateCatalog);
+    const refusal = refusedPersona(key, { catalogs, contacts: report.contacts, personas: report.personas });
+    throw error(refusal, 404, 'PersonaNotFound');
   };
   const personaRuntimes = createPersonaContexts({
     directory: path.join(projectRoot, '.paqvilo', 'persona-runtimes'),
@@ -4445,23 +5351,11 @@ export async function createSimulator(options) {
       store.readOperation(async () => {
         if (store.file) {
           await store.storage.assertUnchanged();
-          await fs.copyFile(store.file, file);
-          await store.storage.assertUnchanged();
+          const source = path.resolve(store.file);
+          await copyStateFiles(source, file, {
+            storageRoots: localStorageRoots(settingOptionsRest.providers, path.dirname(source)),
+          });
         } else await new StateStorage(file).prepareCheckpoint(file, store.state);
-        if (stateFile)
-          for (const name of ['cache']) {
-            const from = path.join(path.dirname(path.resolve(stateFile)), name);
-            if (
-              await fs.stat(from).then(
-                () => true,
-                (e) => {
-                  if (e.code === 'ENOENT') return false;
-                  throw e;
-                },
-              )
-            )
-              await fs.cp(from, path.join(path.dirname(file), name), { recursive: true });
-          }
       }),
     // A persona instance inherits the parent's registered settings except its own listeners (dataverse) and kind (runtime).
     start: async ({ file, definition }) =>
@@ -4492,6 +5386,8 @@ export async function createSimulator(options) {
         localOverrides,
         identityProvider: identityProviderOption,
         environmentVariables,
+        // The instance has its own origin.
+        ...ownOrigin?.written,
         observed: observedOption,
         render: renderOption,
         platform: platformOption,
@@ -4505,14 +5401,15 @@ export async function createSimulator(options) {
       }),
   });
   const resolvePersonaLaunch = (body) => {
+    const fields = ['personaKey', 'scenario', 'instanceKey', 'returnUrl'];
     if (
       !body ||
       typeof body !== 'object' ||
       Array.isArray(body) ||
-      Object.keys(body).some((key) => !['personaKey', 'scenario', 'instanceKey', 'returnUrl'].includes(key)) ||
+      Object.keys(body).some((key) => !fields.includes(key)) ||
       Boolean(body.personaKey) === Boolean(body.scenario)
     )
-      throw error('Choose exactly one personaKey or scenario.', 400, 'PersonaLaunchInvalid');
+      throw error(`Choose exactly one personaKey or scenario${expectedKeys(fields)}.`, 400, 'PersonaLaunchInvalid');
     if (
       body.instanceKey !== undefined &&
       (typeof body.instanceKey !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(body.instanceKey))
@@ -4522,9 +5419,13 @@ export async function createSimulator(options) {
         400,
         'PersonaLaunchInvalid',
       );
-    const report = personaReport();
+    const report = fullPersonaReport();
     const scenario = body.scenario ? report.scenarios.find((entry) => entry.id === body.scenario) : null;
-    if (body.scenario && !scenario) throw error('Unknown persona scenario', 404, 'PersonaScenarioNotFound');
+    if (body.scenario && !scenario) {
+      const known = report.scenarios.map((entry) => entry.id);
+      const choices = nameChoices(body.scenario, known, 'persona scenarios');
+      throw error(`Unknown persona scenario "${body.scenario}". ${choices}`, 404, 'PersonaScenarioNotFound');
+    }
     const persona = findPersona(scenario?.persona ?? body.personaKey);
     const contextId = scenario?.context ?? persona.context;
     const definition = contextId ? report.contexts.find((entry) => entry.id === contextId) : null;
@@ -4609,6 +5510,14 @@ export async function createSimulator(options) {
     if (definition || preset) throw error('Open the administration on its own address.', 403, 'AdminOriginRequired');
   };
   const PERMISSION_OPERATIONS = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+  /** Which rows one scoped permission gives. Below an inactive permission only the lookup must be filled. */
+  const grantedRows = (rule) => {
+    const name = rule.name ?? rule.id;
+    const lookup = filledLookup(rule);
+    return lookup
+      ? `records with a filled ${lookup} lookup, whoever they belong to: ${name}`
+      : `related records: ${name} (${rule.scope} scope)`;
+  };
   /** Why the current persona may or may not use a table, from the applied grant ledger. */
   const tablePermissionSummary = (entity, identity, permissionMode) => {
     const applied = (appliedPermissionModel?.permissions ?? []).filter(
@@ -4641,17 +5550,17 @@ export async function createSimulator(options) {
         provenance: rule.provenance?.type ?? (rule.imported ? 'portal-export' : 'local-configuration'),
         inheritedRoles: Boolean(rule.inheritedRoles),
       }));
-      const global = grants.filter((grant) => grant.scope === 'global');
+      // A new row needs no filled lookup below an inactive permission.
+      const open = rules.filter((rule) => opensEveryRow(rule) || (operation === 'create' && filledLookup(rule)));
       const roles = (identity.roles ?? []).join(', ') || 'no web roles';
-      const relatedGrants = grants.map((grant) => `${grant.name} (${grant.scope} scope)`).join(', ');
       let reason = 'No enabled table permission exists for this table.';
-      if (global.length) reason = `Granted for all records by ${global.map((grant) => grant.name).join(', ')}.`;
-      else if (grants.length) reason = `Granted only for related records: ${relatedGrants}.`;
+      if (open.length) reason = `Granted for all records by ${open.map((rule) => rule.name ?? rule.id).join(', ')}.`;
+      else if (rules.length) reason = `Granted only for ${rules.map(grantedRows).join(', ')}.`;
       else if (applied.some((rule) => rule.enabled !== false))
         reason = `No enabled ${operation} grant on this table includes the current roles (${roles}).`;
       operations[operation] = {
         allowed: grants.length > 0,
-        scoped: grants.length > 0 && !global.length,
+        scoped: grants.length > 0 && !open.length,
         grants,
         reason,
       };
@@ -4687,7 +5596,10 @@ export async function createSimulator(options) {
   const recordWithheldScriptNonces = (scriptPolicy, pathname) => {
     const withheld = scriptPolicy?.withheld ?? [];
     if (!withheld.length) return;
-    if (diagnostics.some((entry) => entry.code === 'PORTAL_CSP_NONCE_WITHHELD' && entry.path === pathname)) return;
+    const limited = scriptPolicy.limited === true;
+    const reported = (entry) =>
+      entry.code === 'PORTAL_CSP_NONCE_WITHHELD' && entry.path === pathname && entry.limited === limited;
+    if (diagnostics.some(reported)) return;
     const scripts = withheld.filter((entry) => entry.kind === 'script').length;
     recordDiagnostic({
       code: 'PORTAL_CSP_NONCE_WITHHELD',
@@ -4695,12 +5607,18 @@ export async function createSimulator(options) {
       path: pathname,
       scripts,
       handlers: withheld.length - scripts,
+      limited,
       message:
-        'The page has script elements or inline event handlers that the exported source and the platform did not write ' +
-        '(data output, a script tag with Liquid inside it, or a part of a runtime-built document it cannot attribute): ' +
-        'the local nonce policy blocks them. Hosted sites give every script element the nonce and hash every inline ' +
-        'handler, also those that data writes (hosted session F3); a site observed doing so records ' +
-        'observed.scriptNonceScope: every-script.',
+        (limited
+          ? `Liquid wrote more than ${RENDER_INTERVAL_LIMIT.toLocaleString('en-US')} pieces of text into one part of the ` +
+            'page. Mirage does not follow who wrote the text after that, so the local nonce policy blocks the script ' +
+            'elements and inline event handlers there, also those of the exported source. Render fewer rows or outputs ' +
+            'on the page. '
+          : 'The page has script elements or inline event handlers that the exported source and the platform did not ' +
+            'write (data output, a script tag with Liquid inside it, or a part of a runtime-built document it cannot ' +
+            'attribute): the local nonce policy blocks them. ') +
+        'Hosted sites give every script element the nonce and hash every inline handler, also those that data writes ' +
+        '(hosted session F3); a site observed doing so records observed.scriptNonceScope: every-script.',
     });
   };
   // The script nonces of a document the runtime builds outside the page layout (modal form, quick view, search page,
@@ -4823,7 +5741,7 @@ export async function createSimulator(options) {
       sourcePortal,
       overrides: config().portalOverrides ?? {},
       identity,
-      access: (page) => pageAccess(portal, page, identity, { now: store.clock.now(), previewCookie, languageId }),
+      access: visitorAccess(portal, identity, { now: store.clock.now(), previewCookie, languageId }).target,
       mapping: (entity) => mappings[entity] ?? null,
       tablePermissions: (entity) => tablePermissionSummary(entity, identity, permissionMode),
     });
@@ -4977,35 +5895,75 @@ export async function createSimulator(options) {
       ),
     };
   };
-  const allDiagnostics = (cfg = config()) => [
-    ...packConfigurations.diagnostics,
-    ...configurationPresetCollisions(store.state, packConfigurations.presets),
-    ...(activeProfiles.diagnostics ?? []),
-    ...portal.diagnostics,
-    ...siteHttpPolicyDiagnostics(portal),
-    ...edgeDiagnostics(portal.observed),
-    ...(portal.observed?.siteVisibility === 'private' && !privateSiteAdmission()
-      ? [
-          {
-            code: 'PRIVATE_SITE_ADMISSION_UNCONFIGURED',
-            severity: 'warning',
-            message:
-              'The private-site observation renders the banner. Configure local identityProvider.privateSiteContactIds to exercise admission.',
-          },
-        ]
-      : []),
-    ...[privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null].filter(Boolean),
-    ...(cfg.importDiagnostics ?? []),
-    ...(appliedPermissionModel?.diagnostics ?? []),
-    ...(solutionMetadata.diagnostics ?? []),
-    // Source loader failures (unreadable roots, invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
-    ...(solutionScan?.diagnostics ?? []).filter((item) => item.severity === 'error' && !item.inventory),
-    ...diagnostics,
-  ];
-  /** Cheap runtime status for the toolkit panel and tools; no fingerprints are recomputed. */
-  const statusPayload = () => {
-    const state = store.snapshot({ sections: ['settings', 'simulator'] });
+  // The import keeps its findings in the state: a loader finding that is among them is listed once.
+  const isImported = (cfg, { code, source, message }) =>
+    (cfg.importDiagnostics ?? []).some((d) => d.code === code && d.source === source && d.message === message);
+  const allDiagnostics = (cfg = config(), options = {}) =>
+    [
+      ...packConfigurations.diagnostics,
+      ...configurationPresetCollisions(store.state, packConfigurations.presets),
+      ...(activeProfiles.diagnostics ?? []),
+      ...portal.diagnostics,
+      ...siteHttpPolicyDiagnostics(portal),
+      ...richTextImageFindings(portal, { ...solutionMetadata.componentSchemas, ...cfg.componentSchemas }),
+      ...edgeDiagnostics(portal.observed),
+      ...(portal.observed?.siteVisibility === 'private' && !privateSiteAdmission()
+        ? [
+            {
+              code: 'PRIVATE_SITE_ADMISSION_UNCONFIGURED',
+              severity: 'warning',
+              message:
+                'The private-site observation renders the banner. Configure local identityProvider.privateSiteContactIds to exercise admission.',
+            },
+          ]
+        : []),
+      ...[
+        privateSiteAdmission() ? admissionLifetimeDiagnostic(portal) : null,
+        privateSiteAdmission() ? externalSignIn?.admissionDiagnostic() : null,
+      ].filter(Boolean),
+      ...(cfg.importDiagnostics ?? []),
+      ...(appliedPermissionModel?.diagnostics ?? []),
+      ...withStepVerdicts(
+        organizationHost.sourceFindings(solutionMetadata.diagnostics ?? []),
+        organizationHost.operations(),
+      ),
+      // Source loader failures (invalid XML/YAML) stay visible in status; serve continues, preflight blocks.
+      ...loaderFindings(solutionScan).filter((item) => !isImported(cfg, item)),
+      ...packState.findings(),
+      ...diagnostics.list(options),
+    ].map((entry) => withSeverity(entry));
+  // The startup profile's persona (found once, at startup), else the configured visitor; all null when anonymous.
+  let startupPersona = null;
+  const defaultPersona = (cfg) => {
+    if (startupPersona) return startupPersona;
+    const { contactId, id } = cfg.identity ?? {};
+    const contact = contactId ?? id ?? null;
+    return { key: null, contactId: contact, name: contact ? (contactRow(contact)?.fullname ?? null) : null };
+  };
+  const running = (cfg = config()) =>
+    runningSummary({
+      instance: { ...runtimeIdentity.instance(), uptimeSeconds: runtimeIdentity.uptimeSeconds() },
+      stateFile,
+      startupPreset,
+      persona: defaultPersona(cfg),
+      uploadedAssemblies: settingOptionsRest.uploadedAssemblies,
+      operations: organizationHost.operations(),
+      services: startupProfile?.companionServices,
+      emptySolutionRoots: emptyRoots(solutionScan),
+      unsetSecrets: organization?.unsetSecrets(),
+    });
+  const statusSnapshot = () => store.snapshot({ sections: ['settings', 'simulator'] });
+  // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
+  const statusAnswer = async ({ summary } = {}) => {
+    const state = statusSnapshot();
     const cfg = config(state.simulator);
+    const payload = statusPayload(state, cfg);
+    if (summary) return payload;
+    const now = running(cfg);
+    return { ...payload, running: { ...now, configuration: (await configurationCheck?.()) ?? null } };
+  };
+  /** Cheap runtime status for the toolkit panel and tools; no fingerprints are recomputed. */
+  const statusPayload = (state = statusSnapshot(), cfg = config(state.simulator)) => {
     const all = allDiagnostics(cfg);
     return {
       csrf: adminToken,
@@ -5018,7 +5976,7 @@ export async function createSimulator(options) {
       stateFile,
       platformStyles: platformStylesStatus(cfg.shellProfile),
       localOverrides,
-      startupPreset,
+      startupPreset: startupPresetStatus(),
       ...presetStatus(),
       activeConfigurationPreset: cfg.activeExperiment ?? null,
       deploymentProfile: portal.deploymentProfile ?? null,
@@ -5036,6 +5994,7 @@ export async function createSimulator(options) {
       revision,
       reloading: Boolean(reloadPromise),
       pendingReload: watchNotified > watchCovered || (Boolean(reloadPromise) && reloadRequested),
+      failedReload: failedReloadStatus(),
       pageCount: portal.pages.length,
       diagnostics: { total: all.length, byCode: diagnosticsByCode(all) },
       audit: { retained: audit.entries.length, latestSequence: audit.sequence },
@@ -5058,6 +6017,8 @@ export async function createSimulator(options) {
       externalFrameOrigins: Array.isArray(state.simulator?.externalFrameOrigins)
         ? state.simulator.externalFrameOrigins.length
         : 0,
+      // Local files and stand-ins that replace external page resources (lib/local-resources.mjs).
+      localResources: localResources.status(cfg),
       presets: runtimePresets(experimentPresets(state, sourcePortal, packConfigurations.presets)),
       scenarios: Array.isArray(state.simulator?.scenarios) ? state.simulator.scenarios : [],
       activeScenario: state.simulator?.activeScenario ?? null,
@@ -5073,6 +6034,7 @@ export async function createSimulator(options) {
       routes: simApiRoutes(
         DASHBOARD_ROUTES,
         PACK_ROUTES,
+        PACK_STATE_ROUTES,
         MESSAGING_ROUTES,
         FLOW_ROUTES,
         TRACE_ROUTES,
@@ -5111,7 +6073,8 @@ export async function createSimulator(options) {
   };
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const validateScenario = (value) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw error('A scenario must be a JSON object.');
-    for (const key of Object.keys(value)) if (!SCENARIO_FIELDS.has(key)) throw error(`Unknown scenario field: ${key}`);
+    for (const key of Object.keys(value))
+      if (!SCENARIO_FIELDS.has(key)) throw error(`Unknown scenario field: ${key}${expectedKeys(SCENARIO_FIELDS)}`);
     if (typeof value.id !== 'string' || !/^[\w.-]{1,80}$/.test(value.id))
       throw error('Scenario id must have 1-80 letters, numbers, dots, underscores or hyphens.');
     if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 160)
@@ -5167,12 +6130,12 @@ export async function createSimulator(options) {
   /** Environment variable definitions joined with their current local values, when imported (sim-environment-routes.mjs). */
   const environmentVariableTable = () =>
     sharedEnvironmentVariableTable(store, { secrets: organization?.api?.secrets ?? null });
-  async function largeJsonBody(req, limit = 256 * 1024 * 1024) {
+  async function largeJsonBody(req, limit = STATE_IMPORT_LIMIT) {
     const chunks = [];
     let size = 0;
-    for await (const chunk of req) {
+    for await (const chunk of requestChunks(req)) {
       size += chunk.length;
-      if (size > limit) throw error('State import exceeds 256 MiB.', 413);
+      if (size > limit) throw error(`State import exceeds 256 MiB. ${STATE_COPY_ADVICE}`, 413);
       chunks.push(chunk);
     }
     try {
@@ -5276,6 +6239,7 @@ export async function createSimulator(options) {
         simulationLevel: simulationReport(simulation).level,
         revision,
         reloading: Boolean(reloadPromise),
+        failedReload: failedReloadStatus(),
         localOrigin,
         stateFile:
           simulation?.level === 'dry-run' || !stateFile
@@ -5576,6 +6540,23 @@ export async function createSimulator(options) {
     return flowRoutes(req, res, url);
   };
   const dashboardChoice = (condition, whenTrue, whenFalse) => (condition ? whenTrue : whenFalse);
+  // Pack rules and startup datasets of the state (lib/pack-state.mjs).
+  const commitPackData = (state, options) => {
+    const commit = () => saveState(state, options);
+    return storageAdapter ? storageAdapter.presetApplication(commit) : commit();
+  };
+  const packStateRoutes = createPackStateRoutes({
+    csrf: () => adminToken,
+    json,
+    packState,
+    edit: (run) =>
+      change(async () => {
+        const state = store.snapshot(undefined, { forkTables: true });
+        const result = await run(state);
+        await commitPackData(state);
+        return result;
+      }),
+  });
   // /_sim/api/environment (sim-environment-routes.mjs): variables, local overrides and the deployment profile pin.
   const environmentRoutes = createEnvironmentRoutes({
     csrf: () => adminToken,
@@ -5588,17 +6569,14 @@ export async function createSimulator(options) {
       profiles: () => deploymentProfilesSummary(profileConfig, activeProfiles),
       setOverrides: async (values) => {
         store.companionScope?.assertWritable('variables', Object.keys(values));
-        const state = store.snapshot(undefined, { forkTables: true });
-        const rebase = (latest) => applyEnvironmentOverrides(store, latest, values);
-        rebase(state);
-        await saveState(state, { rebase });
+        await saveEdit((state) => applyEnvironmentOverrides(store, state, values));
       },
       selectProfile: async (body) => {
+        // Removing a pin (null, or a null profile) stays possible: a kept state can still name a profile that is gone.
+        if (body !== null && body.profile !== null && !Object.keys(profileConfig.profiles).length)
+          throw profilesUnavailable(NO_DEPLOYMENT_PROFILES);
         profileSelection(profileConfig, body);
-        const state = store.snapshot(undefined, { forkTables: true });
-        const rebase = (latest) => deploymentPin.write(latest.simulator, body);
-        rebase(state);
-        await saveState(state, { rebase });
+        await saveEdit((state) => deploymentPin.write(state.simulator, body));
         return deploymentProfilesSummary(profileConfig, activeProfiles);
       },
       extra: async () => {
@@ -5632,7 +6610,11 @@ export async function createSimulator(options) {
       scenario,
       strict,
       portal,
-      diagnostics: activeProfiles.diagnostics ?? [],
+      diagnostics: [
+        ...(activeProfiles.diagnostics ?? []),
+        ...packState.findings(),
+        ...(organization?.unsetSecrets() ?? []),
+      ],
       graph: buildSourceGraph({
         scan: solutionScan,
         metadata: solutionMetadata,
@@ -5660,7 +6642,7 @@ export async function createSimulator(options) {
     jsonObjectBody,
     change,
     csrf: () => adminToken,
-    status: statusPayload,
+    status: statusAnswer,
     statusChunks: (value) => statusResponseChunks(value, recordCapabilitiesSummary),
     dataverseAdmin,
     staffSession,
@@ -5718,6 +6700,7 @@ export async function createSimulator(options) {
       '/persona-catalog',
       '/reference',
       '/environment',
+      ...PACK_STATE_ROUTES,
       '/experiments',
       '/portal-settings',
       '/portal-snippets',
@@ -5736,7 +6719,14 @@ export async function createSimulator(options) {
     ].map((prefix) => [prefix, portalAdmin]),
   ];
   if (localAccountsEnabled) PORTAL_ADMIN.push([localAccountMailboxPath, localAccountMailbox]);
-  const PORTAL_ADMIN_ROUTES = PORTAL_ADMIN.map(([prefix]) => prefix);
+  const PORTAL_ADMIN_ROUTES = ['/openapi.json', ...PORTAL_ADMIN.map(([prefix]) => prefix)];
+  const adminApi = createAdminApi({
+    host: 'power-pages',
+    version: toolkitPackage.version,
+    json,
+    tokens: () => [adminToken, appsToken],
+    localAccounts: localAccountsEnabled,
+  });
   // The /state payload with its verification evidence re-read (evidence/latest/report.json) and the implementation
   // fingerprints recomputed: browser adapters and admin assets are read on demand, so a startup-only digest cannot detect
   // their edits during a comparison against this process.
@@ -5766,7 +6756,7 @@ export async function createSimulator(options) {
       traces,
       audit,
       logs: () => logLines,
-      diagnostics: () => allDiagnostics(),
+      diagnostics: () => allDiagnostics(config(), { earlier: true }),
       evidence: async () => {
         const current = await evidenceState(true);
         return observedEvidence(evidence, current);
@@ -5863,25 +6853,43 @@ export async function createSimulator(options) {
     }
     if (method === 'GET' && relative === '/operations') return json(res, 200, { items: operations() });
     if (method === 'GET' && relative === '/persona-runtimes') return json(res, 200, personaRuntimes.list());
-    if (method === 'GET' && relative === '/personas') return json(res, 200, personasFor(req));
+    if (method === 'GET' && relative === '/personas') return json(res, 200, personasFor(req, url.searchParams));
     if (method === 'GET' && relative === '/scenarios')
       return json(res, 200, {
         scenarios: Array.isArray(config().scenarios) ? config().scenarios : [],
         activeScenario: config().activeScenario ?? null,
       });
     if (await environmentRoutes(req, res, url)) return;
+    if (await packStateRoutes(req, res, url)) return;
     if (method === 'GET' && relative === '/state/export') {
-      // Credential material never leaves the runtime: password hashes are dropped and secrets keep only hint and expiry.
+      // Credential material never leaves the runtime: password hashes and shared-link tokens are dropped and secrets keep
+      // only hint and expiry.
       // Plain table rows stream in place under a read lease rather than from a second full copy.
       return store.exportState(
         (chunks) =>
-          json(res, 200, {}, { 'content-disposition': 'attachment; filename="simulator-state.json"' }, { chunks }),
+          json(
+            res,
+            200,
+            {},
+            { 'content-disposition': 'attachment; filename="simulator-state.json"' },
+            {
+              chunks: measuredChunks(chunks, (bytes) => {
+                if (bytes > STATE_IMPORT_LIMIT)
+                  recordDiagnostic({
+                    severity: 'warning',
+                    code: 'STATE_EXPORT_TOO_LARGE',
+                    message: `The exported state has ${Math.ceil(bytes / 1048576)} MiB; an import takes at most 256 MiB. ${STATE_COPY_ADVICE}`,
+                  });
+              }),
+            },
+          ),
         {
           adjust: (snapshot) => {
             if (snapshot.dataverse)
               snapshot.dataverse = {
                 ...snapshot.dataverse,
                 passwords: undefined,
+                sharedLinks: withoutLinkTokens(snapshot.dataverse.sharedLinks),
                 applications: (snapshot.dataverse.applications ?? []).map(({ secrets, ...app }) => ({
                   ...app,
                   secrets: (secrets ?? []).map(({ id, hint, expiresOn }) => ({ id, hint, expiresOn })),
@@ -5889,6 +6897,8 @@ export async function createSimulator(options) {
               };
           },
           project: exactJsonItem,
+          // File, note and attachment bytes that a storage provider holds go inline: the file is complete by itself.
+          external: organization?.api.storageRouting?.openExport,
         },
       );
     }
@@ -5899,7 +6909,12 @@ export async function createSimulator(options) {
         data: solutionData.stats,
         roots: solutionRoots,
       };
-      current.diagnostics.push(...solutionMetadata.diagnostics);
+      current.diagnostics.push(
+        ...withStepVerdicts(
+          organizationHost.sourceFindings(solutionMetadata.diagnostics),
+          organizationHost.operations(),
+        ).map((entry) => withSeverity(entry)),
+      );
       const report = observedEvidence(evidence, current);
       return json(res, 200, {
         ...current,
@@ -5918,9 +6933,10 @@ export async function createSimulator(options) {
     }
     if (method === 'GET' && relative === '/diagnostics') {
       // traceId (optional): the findings and portal requests of one trace (D-M-4). The answer keeps its two fields.
+      const traceId = url.searchParams.get('traceId')?.trim();
       const answer = diagnosticsOfTrace(
-        { diagnostics: allDiagnostics(), requests },
-        url.searchParams.get('traceId')?.trim(),
+        { diagnostics: allDiagnostics(config(), { earlier: Boolean(traceId) }), requests },
+        traceId,
       );
       return json(res, 200, { diagnostics: answer.diagnostics, requests: answer.requests });
     }
@@ -5935,15 +6951,11 @@ export async function createSimulator(options) {
       });
     if (isWrite(method) && !sameToken(req.headers['x-sim-csrf'], adminToken))
       throw error('Missing simulator CSRF token.', 403);
-    const operationRoute = /^\/operations\/([^/]+)$/.exec(relative);
+    const operationRoute = /^\/operations(?:\/([^/]+))?$/.exec(relative);
     if (operationRoute && ['PATCH', 'DELETE'].includes(method))
-      return change(async () => {
-        const key = decodeAdminIdentifier(operationRoute[1]);
-        store.companionScope?.assertWritable('operations', [key]);
-        const items = await changeOperationOverride({
-          key,
-          method,
-          readBody: () => jsonObjectBody(req),
+      return changeBody(req, async (readBody) => {
+        const host = {
+          readBody,
           operations,
           store,
           initial: config,
@@ -5957,13 +6969,17 @@ export async function createSimulator(options) {
               await commit();
               notifyConfigurationReload();
             }),
-        });
-        return json(res, 200, items);
+        };
+        if (!operationRoute[1]) return json(res, 200, await changeOperationOverrides(host));
+        const key = decodeAdminIdentifier(operationRoute[1]);
+        store.companionScope?.assertWritable('operations', [key]);
+        return json(res, 200, await changeOperationOverride({ key, method, ...host }));
       });
     if (method === 'POST' && relative === '/shutdown') {
       void json(res, 202, { accepted: true, message: 'Mirage shutdown accepted.' });
       setImmediate(() => {
-        if (typeof onShutdown === 'function')
+        // Until the start has returned, its caller cannot stop the runtime: closing it ends the start.
+        if (ready && typeof onShutdown === 'function')
           Promise.resolve()
             .then(onShutdown)
             .catch(() => close());
@@ -6002,24 +7018,24 @@ export async function createSimulator(options) {
         await personaRuntimes.stop(decodeAdminIdentifier(relative.slice('/persona-runtimes/'.length))),
       );
     if (method === 'POST' && relative === '/personas/select')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         if (body.contactId !== null && (typeof body.contactId !== 'string' || !body.contactId.trim()))
           throw error('Select a local contact ID, or null for an anonymous visitor.');
         const contactId = body.contactId === null ? null : personaKey(body.contactId);
-        const state = store.snapshot(undefined, { forkTables: true });
-        if (contactId && !activePersona(state, contactId))
-          throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
-        state.simulator.identity = contactId
-          ? { id: contactId, contactId, roleSource: 'memberships', roles: [] }
-          : { id: null, roleSource: 'memberships', roles: [] };
-        validateConfig(state.simulator);
-        await saveState(state);
+        await saveEdit((state) => {
+          if (contactId && !activePersona(state, contactId))
+            throw error('The selected persona must be an active local contact.', 404, 'PERSONA_CONTACT_UNAVAILABLE');
+          state.simulator.identity = contactId
+            ? { id: contactId, contactId, roleSource: 'memberships', roles: [] }
+            : { id: null, roleSource: 'memberships', roles: [] };
+          validateConfig(state.simulator);
+        });
         return json(res, 200, personasPayload());
       });
     if (method === 'POST' && relative === '/personas')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const mapping = tableMapping('contact');
         if (!mapping) throw error('Map the contact table before creating personas.', 409, 'CONTACT_UNMAPPED');
         const text = (value, label, required = false) => {
@@ -6051,16 +7067,16 @@ export async function createSimulator(options) {
         };
         const created = await store.create(mapping.logicalName, values, { admin: true });
         try {
-          const state = store.snapshot(undefined, { forkTables: true });
-          grantContactRoles(
-            portal,
-            state,
-            roleIds.map((roleId) => ({ contactId, roleId })),
-          );
-          if (body.select === true)
-            state.simulator.identity = { id: contactId, contactId, roleSource: 'memberships', roles: [] };
-          validateConfig(state.simulator);
-          await saveState(state);
+          await saveEdit((state) => {
+            grantContactRoles(
+              portal,
+              state,
+              roleIds.map((roleId) => ({ contactId, roleId })),
+            );
+            if (body.select === true)
+              state.simulator.identity = { id: contactId, contactId, roleSource: 'memberships', roles: [] };
+            validateConfig(state.simulator);
+          });
         } catch (cause) {
           await store.remove(mapping.logicalName, contactId, { admin: true }).catch(() => {});
           throw cause;
@@ -6070,7 +7086,7 @@ export async function createSimulator(options) {
     const scenarioRoute = /^\/scenarios(?:\/([^/]+))?(?:\/(apply))?$/.exec(relative);
     if (scenarioRoute && method !== 'GET') {
       const id = scenarioRoute[1] && decodeAdminIdentifier(scenarioRoute[1]);
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
+      /* NOSONAR: one routine on shared state */ return changeBody(req, async (readBody) => {
         const scenarios = Array.isArray(config().scenarios) ? config().scenarios : [];
         if (scenarioRoute[2] === 'apply' && method === 'POST') {
           const scenario = scenarios.find((item) => item.id === id);
@@ -6080,11 +7096,7 @@ export async function createSimulator(options) {
               via: 'scenario',
               returnState: false,
             });
-          else {
-            const state = store.snapshot(undefined, { forkTables: true });
-            scenarioAdjustment(scenario)(state);
-            await saveState(state);
-          }
+          else await saveEdit(scenarioAdjustment(scenario));
           return json(res, 200, statusPayload());
         }
         if (
@@ -6100,7 +7112,7 @@ export async function createSimulator(options) {
           if (index < 0) throw error('Scenario not found.', 404);
           next.splice(index, 1);
         } else {
-          const body = await jsonObjectBody(req);
+          const body = readBody();
           const value = validateScenario(method === 'PATCH' ? { ...scenarios[index], ...body, id } : body);
           if (method === 'POST' && scenarios.some((item) => item.id === value.id))
             throw error('Scenario already exists.', 409);
@@ -6115,24 +7127,26 @@ export async function createSimulator(options) {
           if (method === 'POST') next.push(value);
           else next[index] = value;
         }
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.scenarios = next;
-        // Scenario definitions do not change rendered output: persist without reloading pages.
-        await replaceCompiledState(state);
+        // Scenario definitions do not change rendered output: persist without reloading pages. Only administration
+        // changes write them, and those wait for each other in the change queue.
+        await store.transact(() => {
+          store.state.simulator ??= config();
+          store.state.simulator.scenarios = next;
+        });
         return json(res, method === 'POST' ? 201 : 200, {
           scenarios: next,
-          activeScenario: state.simulator.activeScenario ?? null,
+          activeScenario: config().activeScenario ?? null,
         });
       });
     }
     if (method === 'POST' && relative === '/environment/reference')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
-        if (typeof body.origin !== 'string') throw error('Provide the reference origin to use for live routing.');
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.live = { ...state.simulator.live, origin: body.origin };
-        validateConfig(state.simulator);
-        await saveState(state);
+      return changeBody(req, async (readBody) => {
+        const { origin } = readBody();
+        if (typeof origin !== 'string') throw error('Provide the reference origin to use for live routing.');
+        await saveEdit((state) => {
+          state.simulator.live = { ...state.simulator.live, origin };
+          validateConfig(state.simulator);
+        });
         return json(res, 200, { live: live.status() });
       });
     if (method === 'POST' && (relative === '/reference/enrich/validate' || relative === '/reference/enrich')) {
@@ -6209,12 +7223,20 @@ export async function createSimulator(options) {
         return json(res, 200, report);
       });
     }
-    if (method === 'POST' && relative === '/state/import')
-      return change(async () => {
-        const imported = await largeJsonBody(req);
+    if (method === 'POST' && relative === '/state/import') {
+      const read = async () => {
+        const body = await largeJsonBody(req);
+        // Objects that an earlier reset or import no longer needs go first, so the answer counts what is missing.
+        await organization?.api.storageRouting?.settle();
+        return body;
+      };
+      return changeWithBody(change, read, async (readBody) => {
+        const imported = readBody();
         if (!imported || typeof imported !== 'object' || Array.isArray(imported))
           throw error('State import must be a simulator state object.');
         assertStateSections(imported);
+        assertStatePermissions(imported);
+        for (const permissions of statePermissionLists(imported)) refuseContradictingRoles(permissions, 'the state');
         // Saved scenario definitions are workspace tooling and survive a state import.
         const scenarios = config().scenarios;
         const next = imported;
@@ -6225,40 +7247,25 @@ export async function createSimulator(options) {
           endpoints: [],
           ...next.simulator,
         };
-        if (Array.isArray(scenarios) && !Array.isArray(next.simulator.scenarios)) next.simulator.scenarios = scenarios;
+        if (Array.isArray(scenarios) && !Array.isArray(next.simulator.scenarios))
+          next.simulator.scenarios = structuredClone(scenarios);
         validateConfig(next.simulator);
-        await saveState(next);
-        // As in /reset: an imported state may lack the Dataverse section, and the security rows must be re-seeded.
-        if (dataverse) {
-          store.state.dataverse ??= { applications: [] };
-          store.state.dataverse.applications ??= [];
-          await organization.reseed();
-        }
-        return json(res, 200, { imported: true, revision, tableCounts: store.summary().tableCounts });
+        // As in /reset: an imported state may lack the Dataverse section or a part of it, whether the Dataverse API is on
+        // or not, and the security rows must be seeded again.
+        await saveState(next, { owned: true, complete: organization?.seedAgain });
+        const storageRouting = organization?.api.storageRouting;
+        if (dataverse) await organization.expireChanges();
+        else await storageRouting?.verify();
+        // Keys of an export made without the bytes (an earlier release) whose objects this runtime does not have.
+        const missingObjects = storageRouting?.missingObjects();
+        return json(res, 200, {
+          imported: true,
+          revision,
+          tableCounts: store.summary().tableCounts,
+          ...(missingObjects ? { missingObjects } : {}),
+        });
       });
-    const platformState = () => store.snapshot({ sections: ['simulator', 'settings'], tables: ['organization'] });
-    if (relative === '/platform-settings' && method === 'GET')
-      return json(res, 200, platformSettingEntries(platformState()));
-    if (relative === '/platform-settings' && method === 'PATCH')
-      return change(async () => {
-        const patch = validatePlatformOverrides(await jsonObjectBody(req)),
-          state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.platformOverrides = { ...state.simulator.platformOverrides, ...patch };
-        delete state.simulator.activeExperiment;
-        await saveState(state);
-        return json(res, 200, platformSettingEntries(platformState()));
-      });
-    if (relative.startsWith('/platform-settings/') && method === 'DELETE')
-      return change(async () => {
-        const key = decodeAdminIdentifier(relative.slice('/platform-settings/'.length));
-        if (!platformSettingEntries(platformState()).some((x) => x.key === key))
-          throw error('Unknown platform setting.', 404);
-        const state = store.snapshot(undefined, { forkTables: true });
-        delete state.simulator.platformOverrides?.[key];
-        delete state.simulator.activeExperiment;
-        await saveState(state);
-        return json(res, 200, { reset: key });
-      });
+    }
     const experimentRoute = /^\/experiments(?:\/([^/]+)(\/apply)?)?$/.exec(relative);
     if (experimentRoute) {
       const id = experimentRoute[1] && experimentId(decodeAdminIdentifier(experimentRoute[1]));
@@ -6272,43 +7279,54 @@ export async function createSimulator(options) {
         if (!item) throw error('Experiment not found.', 404);
         return json(res, 200, item);
       }
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
-        const state = store.snapshot(undefined, { forkTables: true }),
-          presets = experimentPresets(state, sourcePortal, packConfigurations.presets),
-          existing = presets.find((p) => p.id === id);
+      const presetsOf = (state) => experimentPresets(state, sourcePortal, packConfigurations.presets);
+      return changeBody(req, async (readBody) => {
         if (method === 'POST' && experimentRoute[2]) {
-          if (!existing) throw error('Experiment not found.', 404);
-          const next = applyExperiment(state, existing);
-          const settings = (value) => {
-            const overrides = value.simulator.portalOverrides ?? {};
-            return [
-              value.simulator.platformOverrides ?? {},
+          const settings = ({ simulator }) => {
+            const overrides = simulator?.portalOverrides ?? {};
+            return structuredClone([
+              simulator?.platformOverrides ?? {},
               { ...overrides, settings: overrides.settings ?? {}, snippets: overrides.snippets ?? {} },
-            ];
+            ]);
           };
-          const reload = !isDeepStrictEqual(settings(state), settings(next));
-          await saveState(next, { reload });
+          const apply = (state) => {
+            const existing = presetsOf(state).find((preset) => preset.id === id);
+            if (!existing) throw error('Experiment not found.', 404);
+            state.simulator = applyExperiment({ simulator: state.simulator }, existing).simulator;
+          };
+          const next = { simulator: config() };
+          apply(next);
+          await saveEdit(apply, { reload: !isDeepStrictEqual(settings(store.state), settings(next)) });
           return json(res, 200, { applied: id });
         }
         if (method === 'POST' && !id) {
-          const p = validateExperiment(await jsonObjectBody(req));
-          if (presets.some((x) => x.id === p.id)) throw error('Experiment ID already exists.', 409);
-          state.simulator.experimentPresets ??= {};
-          if (Object.keys(state.simulator.experimentPresets).length >= 100)
-            throw error('Experiment preset limit reached.', 413);
-          state.simulator.experimentPresets[p.id] = structuredClone(p);
-          await saveState(state, { reload: false });
+          const p = validateExperiment(readBody());
+          await saveEdit(
+            (state) => {
+              if (presetsOf(state).some((preset) => preset.id === p.id))
+                throw error('Experiment ID already exists.', 409);
+              state.simulator.experimentPresets ??= {};
+              if (Object.keys(state.simulator.experimentPresets).length >= 100)
+                throw error('Experiment preset limit reached.', 413);
+              state.simulator.experimentPresets[p.id] = structuredClone(p);
+            },
+            { reload: false },
+          );
           return json(res, 201, p);
         }
         if (method === 'DELETE' && id && !experimentRoute[2]) {
-          const saved = Object.hasOwn(state.simulator.experimentPresets ?? {}, id);
-          if (!saved) {
-            if (!existing) throw error('Experiment not found.', 404);
-            if (existing.builtin || existing.readOnly)
-              throw error('Built-in and pack configuration presets cannot be deleted.', 403);
-          }
-          delete state.simulator.experimentPresets[id];
-          await saveState(state, { reload: false });
+          await saveEdit(
+            (state) => {
+              if (!Object.hasOwn(state.simulator.experimentPresets ?? {}, id)) {
+                const existing = presetsOf(state).find((preset) => preset.id === id);
+                if (!existing) throw error('Experiment not found.', 404);
+                if (existing.builtin || existing.readOnly)
+                  throw error('Built-in and pack configuration presets cannot be deleted.', 403);
+              }
+              delete state.simulator.experimentPresets?.[id];
+            },
+            { reload: false },
+          );
           return json(res, 200, { deleted: id });
         }
         throw error('Unsupported experiment operation.', 405);
@@ -6324,21 +7342,27 @@ export async function createSimulator(options) {
         ] ?? 'snippets';
       const rawName = portalEntry[2] && decodeAdminIdentifier(portalEntry[2]);
       const name = section === 'accessRules' && rawName ? personaKey(rawName) : rawName;
-      const items = () => portalOverrideEntries(sourcePortal, config().portalOverrides, section);
+      const items = (overrides = config().portalOverrides) => portalOverrideEntries(sourcePortal, overrides, section);
+      // Site settings and content snippets are one value in every letter case; roles and rules are found by their ID.
+      const anyCase = ['settings', 'snippets'].includes(section);
+      const itemOf = (id, overrides) =>
+        anyCase ? findPortalValue(items(overrides), id) : items(overrides).find((entry) => entry.id === id);
       if (method === 'GET') {
-        const item = name ? items().find((entry) => entry.id === name) : items();
+        const item = name ? itemOf(name) : items();
         if (!item) throw error('Portal value not found.', 404);
         return json(res, 200, item);
       }
       if (!['POST', 'PATCH', 'DELETE'].includes(method)) throw error('Unsupported portal value operation.', 405);
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
-        const body = method === 'DELETE' ? null : await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const generatedKey = () => {
           if (section === 'roles') return body?.id ?? randomUUID();
           if (section === 'accessRules') return personaKey(body?.id ?? randomUUID());
           return body?.name;
         };
-        const key = name ?? generatedKey();
+        const requested = name ?? generatedKey();
+        const existing = itemOf(requested);
+        const key = existing?.id ?? requested;
         if (section === 'accessRules' && body?.value) {
           // Rules must target exported pages and effective web roles of this portal.
           const value = body.value;
@@ -6352,42 +7376,45 @@ export async function createSimulator(options) {
           const unknown = (value.roleIds ?? []).filter((roleId) => !roleIds.has(roleId));
           if (unknown.length) throw error(`Unknown web-role IDs: ${unknown.join(', ')}`);
         }
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator.portalOverrides ??= {};
-        delete state.simulator.activeExperiment;
-        const entries = (state.simulator.portalOverrides[section] ??= {});
-        if (method === 'DELETE') {
-          if (!Object.hasOwn(entries, key)) throw error('Local override not found.', 404);
-          delete entries[key];
-        } else {
-          if (method === 'POST' && items().some((entry) => entry.id === key && !entry.deleted))
-            throw error('Portal value already exists.', 409);
-          if (method === 'PATCH' && !items().some((entry) => entry.id === key))
-            throw error('Portal value not found.', 404);
+        await saveEdit((state) => {
+          state.simulator.portalOverrides ??= {};
+          delete state.simulator.activeExperiment;
+          const entries = (state.simulator.portalOverrides[section] ??= {});
+          if (method === 'DELETE') {
+            const removed = anyCase
+              ? removePortalValue(entries, key)
+              : Object.hasOwn(entries, key) && delete entries[key];
+            if (!removed) throw error('Local override not found.', 404);
+            return;
+          }
+          const current = itemOf(key, state.simulator.portalOverrides);
+          if (method === 'POST' && current && !current.deleted) throw error('Portal value already exists.', 409);
+          if (method === 'PATCH' && !current) throw error('Portal value not found.', 404);
           if (typeof key !== 'string') throw error('Portal values require a name.');
           // Validate on a fresh dictionary before assigning untrusted identifiers.
           validatePortalOverrides({ [section]: Object.fromEntries([[key, body?.value]]) });
+          if (anyCase) removePortalValue(entries, key);
           Object.defineProperty(entries, key, {
-            value: body.value,
+            value: structuredClone(body.value),
             enumerable: true,
             writable: true,
             configurable: true,
           });
-        }
-        await saveState(state);
-        return json(res, method === 'POST' ? 201 : 200, items().find((entry) => entry.id === key) ?? { reset: key });
+        });
+        return json(res, method === 'POST' ? 201 : 200, itemOf(key) ?? { reset: key });
       });
     }
     if (relative === '/config' && method === 'PATCH')
-      return change(async () => {
-        const patch = await jsonObjectBody(req);
-        store.companionScope?.assertWritable('config', Object.keys(patch));
+      return changeBody(req, async (readBody) => {
+        const patch = readBody();
+        const applied = Object.keys(patch);
+        store.companionScope?.assertWritable('config', applied);
         const applyOutbound = organizationHost.stagePluginOutbound(patch, error);
         if (applyOutbound) {
           delete patch.pluginOutbound;
           if (!Object.keys(patch).length) {
             applyOutbound();
-            return stateResponse(req, res);
+            return stateResponse(req, res, stateReceipt({ applied }));
           }
         }
         const roleEdit = contactRoleChange(patch);
@@ -6409,7 +7436,8 @@ export async function createSimulator(options) {
           'platformOverrides',
           'operations',
         ]);
-        for (const key of Object.keys(patch)) if (!allowed.has(key)) throw error(`Unknown configuration field: ${key}`);
+        for (const key of Object.keys(patch))
+          if (!allowed.has(key)) throw error(`Unknown configuration field: ${key}${expectedKeys(allowed)}`);
         // Live writes need the runtime flag; the /_sim switch alone never enables them.
         if (patch.live?.allowWrites === true && !allowLiveWrites)
           throw error(
@@ -6458,7 +7486,7 @@ export async function createSimulator(options) {
         if (Object.hasOwn(patch, 'operations')) checkOperationOverrides(patch.operations, operations, error);
         await saveState(state, { rebase: configure });
         applyOutbound?.();
-        void stateResponse(req, res);
+        void stateResponse(req, res, stateReceipt({ applied }));
       });
     if (relative === '/assets/capture' && method === 'POST') {
       if (!cache) throw error('Asset capture requires a persisted simulator state directory.', 409);
@@ -6487,8 +7515,8 @@ export async function createSimulator(options) {
       });
     }
     if (relative === '/assets/capture-snippet-composition' && method === 'POST')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         if ([body.path, body.parentName, body.childName].some((value) => typeof value !== 'string' || !value.trim()))
           throw error('Provide a portal page path and both exported snippet names.');
         const report = await captureObservedSnippetComposition(live, {
@@ -6497,45 +7525,45 @@ export async function createSimulator(options) {
           parentName: body.parentName,
           childName: body.childName,
         });
-        const state = store.snapshot(undefined, { forkTables: true }),
-          profile = { ...config().shellProfile };
-        profile.snippetCompositions = [
-          ...(Array.isArray(profile.snippetCompositions) ? profile.snippetCompositions : []).filter(
-            (item) => item.parentName !== report.profile.parentName,
-          ),
-          report.profile,
-        ];
-        state.simulator = { ...state.simulator, shellProfile: profile };
-        await saveState(state);
+        await saveEdit((state) => {
+          const profile = { ...state.simulator.shellProfile };
+          profile.snippetCompositions = [
+            ...(Array.isArray(profile.snippetCompositions) ? profile.snippetCompositions : []).filter(
+              (item) => item.parentName !== report.profile.parentName,
+            ),
+            report.profile,
+          ];
+          state.simulator = { ...state.simulator, shellProfile: profile };
+        });
         for (const diagnostic of report.diagnostics) recordDiagnostic(diagnostic);
         return json(res, 200, { ...report, applied: true });
       });
     if (relative === '/assets/capture-stylesheets' && method === 'POST')
-      return change(async () => {
-        const body = await jsonObjectBody(req);
+      return changeBody(req, async (readBody) => {
+        const body = readBody();
         const report = await captureObservedStylesheets(cache, live, {
           portal,
           paths: body.paths,
         });
         if (!report.complete) return json(res, 409, { ...report, applied: false });
-        const state = store.snapshot(undefined, { forkTables: true });
-        const profile = { ...config().shellProfile };
         const selected = new Set(report.baselines.map((item) => item.path));
-        profile.observedStylesheets = [
-          ...(Array.isArray(profile.observedStylesheets) ? profile.observedStylesheets : []).filter(
-            (item) => !selected.has(item.path),
-          ),
-          ...report.baselines,
-        ];
-        state.simulator = { ...state.simulator, shellProfile: profile };
-        await saveState(state);
+        await saveEdit((state) => {
+          const profile = { ...state.simulator.shellProfile };
+          profile.observedStylesheets = [
+            ...(Array.isArray(profile.observedStylesheets) ? profile.observedStylesheets : []).filter(
+              (item) => !selected.has(item.path),
+            ),
+            ...report.baselines,
+          ];
+          state.simulator = { ...state.simulator, shellProfile: profile };
+        });
         for (const diagnostic of report.diagnostics) recordDiagnostic(diagnostic);
         return json(res, 200, { ...report, applied: true });
       });
     if (relative === '/assets/capture-shell' && method === 'POST')
-      return change(async () => {
+      return changeBody(req, async (readBody) => {
         if (!cache) throw error('Asset capture requires a persisted simulator state directory.', 409);
-        const body = await jsonObjectBody(req);
+        const body = readBody();
         if (typeof body.path !== 'string') throw error('Provide the portal page path to capture.');
         if (body.managedControlPath !== undefined && typeof body.managedControlPath !== 'string')
           throw error('Managed control page path must be a string.');
@@ -6592,11 +7620,10 @@ export async function createSimulator(options) {
           },
           {
             accept: (report) => report.ready,
-            publish: async (report) => {
-              const state = store.snapshot(undefined, { forkTables: true });
-              state.simulator = { ...state.simulator, shellProfile: report.shellProfile };
-              await saveState(state);
-            },
+            publish: (report) =>
+              saveEdit((state) => {
+                state.simulator = { ...state.simulator, shellProfile: structuredClone(report.shellProfile) };
+              }),
           },
         );
         if (!report.ready) return json(res, 409, { ...report, applied: false });
@@ -6615,29 +7642,17 @@ export async function createSimulator(options) {
     }
     if (relative === '/reset' && method === 'POST')
       return change(async () => {
-        // replaceCompiledState applies the current Solution data to the replacement.
-        const next = structuredClone(seededInitialState());
-        // A data reset keeps no multistep form progress.
-        delete next.portalFormSessions;
-        // Saved scenario definitions are workspace tooling and survive a reset.
-        const scenarios = config().scenarios;
-        if (Array.isArray(scenarios)) next.simulator = { ...next.simulator, scenarios };
-        // Dataverse registrations survive a reset. Application users are created by the admin API, not by the settings,
-        // so their rows and role links are carried over too; reseed() then restores the settings-level security rows.
-        if (store.state.dataverse) {
-          next.dataverse = store.state.dataverse;
-          for (const table of ['systemuser', 'systemuserroles'])
-            if (store.state.tables?.[table]) next.tables[table] = store.state.tables[table];
-        }
-        await saveState(next);
+        const blobAccounts = blobAccountsOf(store.state);
+        await resetState();
         localCaptcha?.clear();
         localAccounts.clear();
-        await organization?.reseed();
-        void stateResponse(req, res);
+        await organization?.expireChanges();
+        await organizationHost.providers.resetBlobs(blobAccounts);
+        void stateResponse(req, res, stateReceipt());
       });
     if (relative === '/reload' && method === 'POST') {
       await reload();
-      return stateResponse(req, res);
+      return stateResponse(req, res, stateReceipt());
     }
     const collection = /^\/(mappings|plugins|permissions|endpoints|presets)(?:\/([^/]+))?(?:\/(apply))?$/.exec(
       relative,
@@ -6656,26 +7671,16 @@ export async function createSimulator(options) {
         if (!item) throw error('Configuration item not found.', 404);
         return json(res, 200, item);
       }
-      /* NOSONAR: single-pass routine, splitting it would change shared state */ return change(async () => {
-        if (action === 'apply' && kind === 'presets' && method === 'POST') return applyPresetRequest(req, res, url, id);
-        const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? await jsonObjectBody(req) : null;
+      /* NOSONAR: one routine on shared state */ return changeBody(req, async (readBody) => {
+        if (action === 'apply' && kind === 'presets' && method === 'POST')
+          return applyPresetRequest(req, res, url, { id, body: readBody() });
+        const pluginPatch = kind === 'plugins' && !id && method === 'PATCH' ? readBody() : null;
         if (pluginPatch && (Object.hasOwn(pluginPatch, 'rules') || Object.hasOwn(pluginPatch, 'undo'))) {
-          store.companionScope?.assertWritable(
-            'plugins',
-            Object.keys(
-              (Object.hasOwn(pluginPatch, 'undo') ? store.state.pluginBatchUndo?.rules : pluginPatch.rules) ?? {},
-            ),
-          );
-          const result = await store.transact(() => editRuleBatch(store.state, pluginPatch, error), {
-            incremental: true,
-            isolated: true,
-          });
+          const result = await applyRuleBatch(store, pluginPatch, error);
           notifyConfigurationReload();
           return json(res, 200, result);
         }
-        const state = store.snapshot(undefined, { forkTables: true });
-        state.simulator ??= config();
-        const body = method === 'DELETE' ? null : (pluginPatch ?? (await jsonObjectBody(req)));
+        const body = readBody();
         const key = id ?? body?.id ?? body?.logicalName ?? randomUUID();
         assertConfigurationIdentifier(key, error);
         if (kind === 'plugins') store.companionScope?.assertWritable('plugins', [key]);
@@ -6685,22 +7690,48 @@ export async function createSimulator(options) {
         const edit = (target) => {
           target.simulator ??= config();
           const request = { kind, key, method, body };
-          if (kind === 'mappings' || kind === 'presets') editKeyedConfiguration(target, request, generatedPresets);
-          else editListedConfiguration(target, request, portal);
+          if (kind === 'mappings' || kind === 'presets')
+            editKeyedConfiguration(target, request, { generatedPresets, webRoles: organizationWebRoles() });
+          else if (kind === 'permissions')
+            editListedConfiguration(target, request, {
+              source: permissionSourceOf(target),
+              portal: permissionPortal(key),
+              portals: organizationPortals(),
+            });
+          else editListedConfiguration(target, request);
         };
-        edit(state);
-        await saveState(state, { rebase: edit });
+        if (kind === 'permissions') assertPermissionTable(body);
+        await saveEdit(edit);
         void json(
           res,
           method === 'POST' ? 201 : 200,
-          exposedConfig()[kind].find((x) => x.id === key) ?? {
-            deleted: key,
-          },
+          exposedConfig()[kind].find((x) => x.id === key) ?? otherWebsiteCopy(kind, key) ?? { deleted: key },
         );
       });
     }
     throw adminEndpointNotFound();
   }
+  // The page shows the permissions of its own website, and an edit can name a copy of another one.
+  const otherWebsiteCopy = (kind, key) =>
+    kind === 'permissions' ? configuredRules(store.state).find((rule) => rule.id === key) : undefined;
+  // The website whose export has the table permission: several portals of one organization share the local copies.
+  const permissionPortal = (key) =>
+    organizationPortals().find((site) =>
+      site.records.some((record) => record.kind === 'tablepermission' && record.id === key),
+    ) ?? portal;
+  // A local table permission names a table of this runtime, or * for every table.
+  const assertPermissionTable = (body) => {
+    const entity = body?.entity;
+    if (entity === undefined || entity === '*') return;
+    try {
+      store.resolveMapping(entity);
+    } catch (error_) {
+      throw Object.assign(error(`Unknown permission table ${JSON.stringify(entity)}.`, 400, 'UnknownEntity'), {
+        parameter: 'entity',
+        cause: error_,
+      });
+    }
+  };
   // Site tables (lib/site-tables.mjs): read-only site components and web
   // role memberships derived from the export and local personas, rebuilt whenever
   // the portal or the store state object is replaced.
@@ -6713,18 +7744,20 @@ export async function createSimulator(options) {
   // A permitted portal association stores the derived memberships (data.mjs storeSiteMembership): the intersect then
   // leaves the site tables, so whether local data holds it is part of the key.
   function siteTables() {
+    const { portal } = sources();
     const cache = siteTables.cache,
+      state = identityOf(store.state),
       stored = Object.hasOwn(store.state.tables ?? {}, contactRoleIntersection(portal).table);
-    if (cache?.portal !== portal || cache?.state !== store.state || cache?.stored !== stored)
-      siteTables.cache = { portal, state: store.state, stored, value: buildSiteTables(portal, store.state) };
+    if (cache?.portal !== portal || cache?.state !== state || cache?.stored !== stored)
+      siteTables.cache = { portal, state, stored, value: buildSiteTables(portal, store.state) };
     return siteTables.cache.value;
   }
-  // observed.serverLogicResponse "hosted" (dec17-portal serverlogic-*, demo runs a and b): the hosted envelope is
+  // observed.serverLogicResponse "hosted", the default (dec17-portal serverlogic-*, demo runs a and b): the hosted envelope is
   // { requestId, success: true, data, serverLogicName } on success; a failure carries error as a string: 404 "Server Logic
   // not found in Dataverse" for an unknown name, 400 "Exception occurred while processing this request" when the code
   // has no function for the method or throws, and a refused token sends the Web API's own 401 envelope as that string
   // without a requestId.
-  const hostedServerLogic = () => (config().observed ?? portal.observed)?.serverLogicResponse === 'hosted';
+  const hostedServerLogic = () => hostedServerLogicResponse(config().observed ?? portal.observed);
   // A hosted envelope also carries the site's X-Frame-Options and the gateway's request id, the envelope's requestId, and
   // Server-Timing, the response code alone for a write and with the correlation id for a GET (dec17-portal serverlogic-*,
   // demo runs a and b).
@@ -6742,6 +7775,22 @@ export async function createSimulator(options) {
         wireText: hostedLogicText(body),
       },
     );
+  // The hosted envelope does not say why a call failed, so the reason is a finding with the name of the server logic.
+  const reportServerLogicFailure = (cause, name, url) =>
+    recordDiagnostic({
+      code: cause.code ?? 'SERVER_LOGIC_FAILED',
+      name,
+      path: url.pathname,
+      message: cause.message,
+    });
+  // A call without a name, for a server logic that the export does not have or has deactivated, or in live mode.
+  const reportServerLogicMissing = (name, req, url) =>
+    recordDiagnostic({
+      ...(name
+        ? serverLogicUnsupported(operationPortal(), name, req.method).diagnostic
+        : { code: 'SERVER_LOGIC_NAME_MISSING', message: 'The request names no server logic.' }),
+      path: url.pathname,
+    });
   const hostedServerLogicCall = async (req, res, url, name) => {
     // Every hosted envelope was sent with these cache headers (dec17-portal serverlogic-*, demo runs a and b).
     const headers = {
@@ -6758,12 +7807,29 @@ export async function createSimulator(options) {
         { requestId: randomUUID(), success: false, serverLogicName: name || undefined, error: text, ...extra },
         headers,
       );
-    if (!name) return failure(400, 'Exception occurred while processing this request');
-    if (!record || config().mode === 'live') return failure(404, 'Server Logic not found in Dataverse');
+    if (!name || !record) {
+      reportServerLogicMissing(name, req, url);
+      return name
+        ? failure(404, 'Server Logic not found in Dataverse')
+        : failure(400, 'Exception occurred while processing this request');
+    }
+    // A local limit, no answer of a hosted site: in live mode the call is neither run nor forwarded.
+    if (config().mode === 'live') {
+      const { status, body } = serverLogicUnsupported(operationPortal(), name, req.method);
+      reportServerLogicMissing(name, req, url);
+      return failure(status, body.error.message);
+    }
+    // Not recorded for another method: Mirage refuses it, as in the local mode.
+    if (!SERVER_LOGIC_METHODS.has(req.method)) {
+      const cause = error('This method cannot execute server logic.', 405);
+      reportServerLogicFailure(cause, record.name, url);
+      return failure(cause.status, cause.message);
+    }
     if (isWrite(req.method)) {
       try {
         assertAntiForgeryToken(req.headers.__requestverificationtoken, headerToken(req), () => headerTokenRefusal(req));
       } catch (cause) {
+        reportServerLogicFailure(cause, record.name, url);
         const deps = { ...webApiReadDeps(currentIdentity()), webApiErrorTemplates: registeredWebApiErrorTemplates };
         const answer = webApiErrorResponse(cause, webApiErrorOptions(req, url, deps));
         return hostedEnvelope(
@@ -6785,16 +7851,13 @@ export async function createSimulator(options) {
         requestHeaders: redactPayload(req.headers).value,
       });
     } catch (cause) {
-      recordDiagnostic({
-        code: cause.code ?? 'SERVER_LOGIC_FAILED',
-        name: record.name,
-        path: url.pathname,
-        message: cause.message,
-      });
-      // A local placeholder, a disabled operation and a web role refusal keep their own answer (no native capture of a
-      // role refusal yet): they are no exception of the code.
+      reportServerLogicFailure(cause, record.name, url);
+      // A web role refusal has the recorded text (assertServerLogicRole). A local placeholder, a disabled operation and a
+      // site with server logic turned off keep their own answer: they are no exception of the code.
       if (cause.code === 'ServerLogicTimeout') return failure(400, cause.message);
-      if ([403, 501, 503].includes(cause.status)) return failure(cause.status, cause.message);
+      // So does the failure of a mock, whose status is configured.
+      if ([403, 501, 503].includes(cause.status) || cause.code === 'LocalOperationMockFailure')
+        return failure(cause.status, cause.message);
       return failure(400, 'Exception occurred while processing this request');
     }
     return hostedEnvelope(
@@ -6829,7 +7892,7 @@ export async function createSimulator(options) {
     const read = readPortalData(() => {
       if (config().mode === 'live') throw error('The data summarization provider requires local data.', 501);
       const session = trace.getStore()?.auth?.session;
-      const identity = session?.contactId ? currentIdentity() : identityFor(null);
+      const identity = session?.contactId ? currentIdentity() : throughService(identityFor(null));
       // A recommendation continuation is bound to this browser: the sign-in session, else the anonymous visitor cookie.
       const visitor = session?.contactId
         ? `contact:${session.contactId}:${session.sessionId ?? ''}`
@@ -6856,11 +7919,31 @@ export async function createSimulator(options) {
       context.provider = forceLocal ? 'local' : config().mode;
     }
     if (!forceLocal && config().mode === 'live') return forward(req, res, url);
-    // Local portals Web API : routes, query options, annotations,
-    // writes and the documented error envelope live in lib/webapi-handler.mjs.
-    const identity = currentIdentity();
+    // A request that waited while a reload published reads the site settings again: the old ones never answer under the
+    // new table permissions. The check runs before the request reads or writes data.
+    for (let attempt = 0; ; attempt++)
+      try {
+        return await localApi(req, res, url, context);
+      } catch (error_) {
+        if (error_?.code !== 'SourceRefreshConflict' || res.headersSent || attempt >= PAGE_SOURCE_RETRIES) throw error_;
+      }
+  }
+  // Local portals Web API : routes, query options, annotations,
+  // writes and the documented error envelope live in lib/webapi-handler.mjs.
+  function localApi(req, res, url, context) {
+    const identity = currentIdentity(),
+      sourceEpoch = portalSourceEpoch;
+    const requireSources = () => {
+      if (sourceEpoch !== portalSourceEpoch)
+        throw error('Portal sources changed while this request waited.', 409, 'SourceRefreshConflict');
+    };
+    const changeFromSources = (fn) => () => {
+      requireSources();
+      return fn();
+    };
     return handleWebApi(req, res, url, {
       ...webApiReadDeps(identity),
+      requireSources,
       attachmentBody: portalAttachmentReader(identity, organizationHost.attachmentBody),
       captureAttachmentBody: portalAttachmentReader(identity, organizationHost.captureAttachmentBody),
       webApiErrorTemplates: registeredWebApiErrorTemplates,
@@ -6877,7 +7960,9 @@ export async function createSimulator(options) {
         return json(target, status, value, answered, options);
       },
       jsonBody,
-      change,
+      // A visitor's write commits beside a write whose CLR step waits for a service, as an organization request does.
+      change: (fn) => store.runPluginCallback(changeFromSources(fn)) ?? change(changeFromSources(fn)),
+      reportUncheckedRead: (entry) => recordDiagnostic({ path: url.pathname, ...entry }),
       onError: (cause, response) => {
         if (context) context.error = cause;
         recordDiagnostic({
@@ -6934,10 +8019,15 @@ export async function createSimulator(options) {
     root.setActor({ kind: 'contact', id, name: contactDisplayName(who) ?? who?.name ?? null, roles: who?.roles });
     root.event('signIn', { message: `Signed in as ${id} (${provider})`, attributes: { provider, contactId: id } });
   };
+  // The persona the runtime is configured with (runtime.signIn configuredPersona).
+  const configuredIdentity = () => {
+    const { contactId, id, roles, roleSource } = config().identity ?? {};
+    return { contactId: contactId ?? id ?? null, roles, roleSource };
+  };
   const describeSession = (session, extra = {}) => {
     const identity = identityFor(session);
     const configured = startupProfile?.defaultPersona
-      ? (personaReport().personas.find((entry) => entry.default) ?? {})
+      ? (fullPersonaReport().personas.find((entry) => entry.default) ?? {})
       : (config().identity ?? {});
     return {
       signedIn: Boolean(identity.contactId),
@@ -6948,6 +8038,7 @@ export async function createSimulator(options) {
       roleSource: identity.roleSource ?? 'memberships',
       accountId: identity.accountId ?? null,
       defaultPersona: { contactId: configured.contactId ?? configured.id ?? null },
+      configuredIdentity: configuredIdentity(),
       // The external provider that established this session (null for local sign-in).
       provider: identity.contactId ? (externalSignIn?.sessionProvider(session?.provider) ?? null) : null,
       identityProvider: externalSignIn?.status() ?? {
@@ -7000,7 +8091,7 @@ export async function createSimulator(options) {
     if (req.method !== 'POST' || !['/sign-in', '/sign-out', '/roles', '/portal-ticket'].includes(relative))
       throw error('Unknown session endpoint.', 404);
     if (!sameToken(req.headers['x-sim-csrf'], adminToken)) throw error('Missing simulator CSRF token.', 403);
-    const body = await jsonBody(req);
+    const body = await jsonObjectBody(req);
     // A manual web-role override for this browser's signed-in session ({ roles: null } clears
     // it); it never creates a session.
     if (relative === '/roles') return sessionRolesResponse(res, auth, body);
@@ -7143,6 +8234,28 @@ export async function createSimulator(options) {
   // copy is the Account/SignIn/PageCopy content snippet (hosted sign-in page, observed).
   const SIGN_IN_MARKER = '<!--paqvilo-mirage-sign-in-content-->';
   const SIGN_IN_COPY_SNIPPET = 'account/signin/pagecopy';
+  const signInCopy = (copy) => {
+    const html = (copy ?? '') + SIGN_IN_MARKER;
+    return { html, metadata: { adx_copy: html } };
+  };
+  // What each website language replaces of the default title, copy and styles, as for every page; a language without its
+  // own copy keeps the default one.
+  const signInTranslations = (exported, copySnippet, home) => {
+    const translation = (id) => {
+      const variant = exported ? exported.translations?.[id] : home?.translations?.[id];
+      const copy = exported ? variant?.html : copySnippet && localizedSnippet(portal, copySnippet[0], id);
+      return {
+        ...(variant?.title ? { title: variant.title, ownTitle: variant.ownTitle } : {}),
+        ...(typeof copy === 'string' ? signInCopy(copy) : {}),
+        ...(exported && variant ? { css: variant.css ?? '' } : {}),
+      };
+    };
+    return Object.fromEntries(
+      (portal.websiteLanguages ?? [])
+        .map(({ id }) => [id, translation(id)])
+        .filter(([, fields]) => Object.keys(fields).length),
+    );
+  };
   let signInShell = null;
   const signInRenderer = () => {
     if (signInShell?.renderer === renderer) return signInShell;
@@ -7156,31 +8269,33 @@ export async function createSimulator(options) {
       : Object.entries(portal.snippets ?? {}).find(
           ([name, value]) => name.toLowerCase() === SIGN_IN_COPY_SNIPPET && typeof value === 'string',
         );
-    const html = (exported?.html ?? copySnippet?.[1] ?? '') + SIGN_IN_MARKER;
+    const home = servicePages(portal).home;
     const page = {
       id: 'paqvilo-mirage-sign-in',
       // The platform's account pages are not site map nodes (live sign-in: data-sitemap-state "/").
       outsideSitemap: true,
       name: exported?.name ?? 'Sign in',
       // Outside the site map the layout title is the home page's (live sign-in: "Home").
-      title: exported?.title ?? servicePages(portal).home?.title ?? 'Sign in',
+      title: exported?.title ?? home?.title ?? 'Sign in',
+      ownTitle: (exported ?? home)?.ownTitle,
       url: '/SignIn/',
-      parentId: exported?.parentId ?? servicePages(portal).home?.id ?? null,
+      parentId: exported?.parentId ?? home?.id ?? null,
       pageTemplateId: null,
-      html,
+      ...signInCopy(exported?.html ?? copySnippet?.[1]),
       css: exported?.css ?? '',
       js: '',
       summary: '',
       formId: null,
       advancedFormId: null,
       listId: null,
-      metadata: { adx_copy: html },
+      translations: signInTranslations(exported, copySnippet, home),
     };
     const value = buildRenderer({ ...portal, pages: [page, ...portal.pages] });
     // The exported sign-in page copy or copy snippet the account layout embeds (render provenance: derived from it).
-    let copySourceRefId = null;
-    if (exported) copySourceRefId = renderer.sourceIndex().source(exported.metadata, 'copy')?.id ?? null;
-    else if (copySnippet) copySourceRefId = renderer.sourceIndex().snippet(copySnippet[0])?.id ?? null;
+    const copySourceRefId = (index, languageId) => {
+      if (exported) return index.source(localizedPortalPage(exported, languageId).metadata, 'copy')?.id ?? null;
+      return copySnippet ? (index.snippet(copySnippet[0])?.id ?? null) : null;
+    };
     signInShell = { renderer, page, value, copySourceRefId };
     return signInShell;
   };
@@ -7192,9 +8307,9 @@ export async function createSimulator(options) {
   // The account page content edits (lib/liquid.mjs accountPageEdits): the content is the platform sign-in page's, each
   // part of it (a provider tile, local sign-in, registration, invitation) named with the authentication site settings
   // that configure that part (lib/sign-in-provenance.mjs).
-  const applyAccountPageContent = (html, content, shell) => {
-    const index = renderer.sourceIndex();
-    const copySourceRefId = shell?.copySourceRefId ?? null;
+  const applyAccountPageContent = (html, content, shell, languageId) => {
+    const index = renderer.sourceIndex(languageId);
+    const copySourceRefId = shell.copySourceRefId(index, languageId);
     const edits = accountPageEdits(html, content, {
       marker: SIGN_IN_MARKER,
       contentPlatform: signInPartTags({ portal, index, providers: externalSignIn?.signInProviders() ?? [] }),
@@ -7204,18 +8319,22 @@ export async function createSimulator(options) {
     });
     return { html: applyMarkupEdits(html, edits), edits };
   };
-  /** A platform account page (sign-in, invitation redemption) inside the site's shell. */
+  // An account page's language: the request's own address still has the language code that the page route removed.
+  const accountPageLanguage = (req) => requestLocale(req, requestTargetUrl(req.url, localOrigin));
+  /** A platform account page (sign-in, invitation redemption) inside the site's shell, in the request's language. */
   async function renderAccountPage(req, res, url, { status = 200, content, route = 'sign-in-page' }) {
     const shell = signInRenderer();
     const renderedRevision = revision;
     const identity = currentIdentity();
+    const language = accountPageLanguage(req);
     const rendered = await shell.value.renderPage(shell.page.url, {
       user: identity,
+      languageCode: language?.code ?? null,
       previewCookie: requestPublishingPreview(req),
       request: { url: url.href, path: url.pathname, params: requestParams(req, url, {}), method: req.method },
     });
-    for (const diagnostic of rendered.diagnostics ?? []) recordDiagnostic({ ...diagnostic, path: url.pathname });
-    const applied = applyAccountPageContent(String(rendered.html ?? ''), content, shell);
+    for (const diagnostic of rendered.diagnostics ?? []) recordPageFinding(diagnostic, url.pathname);
+    const applied = applyAccountPageContent(String(rendered.html ?? ''), content, shell, language?.id ?? null);
     let html = applied.html;
     // A browser document gets the render provenance of the composed page: the exported header, footer and copy keep
     // their sources, the account content is the sign-in page's (platform-shell:sign-in).
@@ -7291,7 +8410,13 @@ export async function createSimulator(options) {
         registerTab: flags.registration && (flags.openRegistration || localAccounts.registrationAvailable()),
         redeemTab: flags.registration && flags.invitation && !invitationCode,
         personas: showPersonas ? signInPersonas() : [],
-        personaCatalog: showPersonas ? { ...personaReport(), administrationUrl: personaAdministrationUrl() } : null,
+        personaCatalog: showPersonas
+          ? {
+              ...personaReportFor(url.searchParams),
+              administrationUrl: personaAdministrationUrl(),
+              groupSwitchUrl: personaGroupSwitchUrl(url),
+            }
+          : null,
         personaReturnUrl: returnUrlParameter(url.searchParams) || status >= 400 ? returnUrl : null,
         providers,
         showPersonas,
@@ -7302,7 +8427,7 @@ export async function createSimulator(options) {
         invitationCode,
         redeemInvitation: providers.length > 0 && !invitationCode && flags.registration && flags.invitation,
         error: problem,
-        title: signInRenderer().page.title,
+        title: localizedPortalPage(signInRenderer().page, accountPageLanguage(req)?.id).title,
       }) + localAccounts.signInLink(returnUrl);
     return renderAccountPage(req, res, url, { status, content, route: 'sign-in-page' });
   }
@@ -7416,7 +8541,7 @@ export async function createSimulator(options) {
           }
         : null,
     personas: signInPersonas,
-    personaCatalog: personaReport,
+    personaCatalog: personaReportFor,
     identityProvider: { settings: providerSettings, assets: providerAssets },
     privateSiteSession: (contactId) =>
       allowedPrivateSiteIdentity(contactId) ? privateSiteSessions.cookie({ contactId }) : null,
@@ -7565,7 +8690,6 @@ export async function createSimulator(options) {
       enabled: organizationHost.canvas.codeComponents,
       platformLibraries: clientResources.pcf?.platformLibraries,
       display: config().observed?.canvasDisplay,
-      displayEvidence: config().observed?.evidence,
       watch,
     });
   const canvasRuntime = createCanvasRuntime({
@@ -7696,7 +8820,9 @@ export async function createSimulator(options) {
     if (!query) return json(res, 500, unansweredSummary(), portalAiCacheHeaders());
     const sources = await readPortalData(() => {
       if (config().mode === 'live') throw error('The search summary provider requires local data.', 501);
-      const identity = trace.getStore()?.auth?.session?.contactId ? currentIdentity() : identityFor(null);
+      const identity = trace.getStore()?.auth?.session?.contactId
+        ? currentIdentity()
+        : throughService(identityFor(null));
       // observed.searchUnpublishedPages listed: a found web page's publishing state stops counting for its citation, as
       // it does for the search that found it (portal-search.mjs admitWebPages); its access rules still apply.
       const listed = (config().observed ?? portal.observed)?.searchUnpublishedPages === 'listed';
@@ -7715,7 +8841,7 @@ export async function createSimulator(options) {
         readProvider: { fetchXml: localPortalFetch },
         metadata: modelMetadata(),
         config: config(),
-        diagnostic: recordDiagnostic,
+        diagnostic: (entry) => recordPageFinding(entry, stream ? PORTAL_SEARCH_SUMMARY_STREAM : PORTAL_SEARCH_SUMMARY),
         canReadPage(citation, { found = false } = {}) {
           const route = languageRoute(portal, citation, 'GET');
           const target = route?.kind === 'rewrite' ? route.pathname : citation.pathname;
@@ -7756,6 +8882,30 @@ export async function createSimulator(options) {
     res.end(body);
     return true;
   };
+  // A hosted site refuses a /_api address over its length limit before the application reads it (api-address-length.mjs).
+  // A request for the connected site is left to that site (live.request reports it). The local Liquid dataset binding
+  // is Mirage's own: a hosted site gets no such request, so its address has no limit.
+  // The length comes first: reading the configuration copies the simulator state, and nearly every address is short.
+  const refuseLongAddress = (req, res, url) => {
+    if (!longApiAddress(req.url)) return false;
+    if (config().mode === 'live' || portalEndpoint(req.method, url.pathname)?.mode === 'live') return false;
+    if (req.headers['x-paqvilo-local-binding'] === 'dataset') return false;
+    const finding = reportLongAddress(req.url);
+    if (!finding) return false;
+    const routed = trace.getStore();
+    if (routed) routed.httpError = { code: finding.code, message: finding.message };
+    res.removeHeader('set-cookie');
+    res.writeHead(404, longApiAddressHeaders(req.method));
+    res.end();
+    return true;
+  };
+  const portalEndpoint = (method, pathname) =>
+    (config().endpoints ?? []).find(
+      (e) =>
+        e.enabled !== false &&
+        e.path === pathname &&
+        (!e.method || e.method === '*' || e.method.toUpperCase() === method),
+    );
   // Adds everyResponseHeaders to the response when it is written, for each header the response does not set itself.
   const sendEveryResponseHeaders = (res) => {
     const writeHead = res.writeHead;
@@ -7774,12 +8924,11 @@ export async function createSimulator(options) {
           res.setHeader(name, value);
         } catch (error_) {
           // A value Node refuses (ERR_INVALID_CHAR) never fails the response: the header is dropped and reported.
-          recordDiagnostic({
-            code: 'PORTAL_HTTP_HEADER_INVALID',
-            severity: 'warning',
-            header: name,
-            message: `The ${name} header could not be sent (${error_.code ?? 'invalid value'}) and was dropped.`,
-          });
+          const message = `The ${name} header could not be sent (${error_.code ?? 'invalid value'}) and was dropped.`;
+          recordFinding(
+            { code: 'PORTAL_HTTP_HEADER_INVALID', severity: 'warning', header: name, message },
+            { repeats: true },
+          );
         }
       }
       return writeHead.call(this, status, ...rest);
@@ -7825,19 +8974,38 @@ export async function createSimulator(options) {
         })
       )
         return;
+      // The refusal starts no session, as at the edge.
+      res.removeHeader('set-cookie');
       throw error('Cross-origin requests are not allowed.', 403);
     }
-    if (req.headers['sec-fetch-site'] === 'cross-site' && isWrite(req.method))
+    if (req.headers['sec-fetch-site'] === 'cross-site' && isWrite(req.method)) {
+      res.removeHeader('set-cookie');
       throw error('Cross-site writes are not allowed.', 403);
+    }
+    if (!onAdmin(req) && !onApps(req) && refuseLongAddress(req, res, url)) return;
     // The headers hosted sites send on every response (lib/response-headers.mjs everyResponseHeaders), on the portal's
     // own responses past the origin boundary; the administration keeps its own headers.
     if (!onAdmin(req) && !onApps(req) && !url.pathname.startsWith('/__sim')) sendEveryResponseHeaders(res);
     if (!onAdmin(req) && !onApps(req) && privateSiteAdmission() && !hasPrivateSiteSession(req)) {
-      if (await externalSignIn.route(req, res, url, { privateSiteOnly: true })) return;
-      const wantsDocument =
-        documentNavigation(req) ||
-        (['GET', 'HEAD'].includes(req.method) && /\btext\/html\b/i.test(req.headers.accept ?? ''));
-      if (wantsDocument && (await externalSignIn.beginSiteAdmission(res, safeReturnUrl(url.pathname + url.search))))
+      // A private site refuses such a path before it asks for the sign-in, and a query only after it.
+      const pathRefusal =
+        ['GET', 'HEAD'].includes(req.method) && !url.pathname.startsWith('/_')
+          ? pagePathRefusal(url, portal.observed)
+          : null;
+      if (!pathRefusal && (await externalSignIn.route(req, res, url, { privateSiteOnly: true }))) return;
+      // A refusal starts no session: the cookie of an anonymous visitor's first page is dropped.
+      res.removeHeader('set-cookie');
+      if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, answersErrorPage(portal.observed));
+      // A site that nobody can enter keeps the refusal that names its reason, for every address.
+      if (!externalSignIn.canAdmitSite()) return refusePrivateSite(res);
+      if (await answerWithoutAdmission(req, res, url)) return;
+      const challenge = privateSiteChallenge(req, url.pathname);
+      if (challenge === 'script') return challengePrivateSiteScript(req, res, url);
+      // The hosted site's redirect to the sign-in already carries timeZoneCode (lib/portal-visitor-zone.mjs).
+      const cookies = [visitorZoneCookie(req.headers.cookie) ?? []];
+      const returnUrl = safeReturnUrl(url.pathname + url.search);
+      const headers = { ...unadmittedHeaders(req, 302), ...REFUSAL_HEADERS };
+      if (challenge === 'redirect' && (await externalSignIn.beginSiteAdmission(res, returnUrl, { cookies, headers })))
         return;
       return refusePrivateSite(res);
     }
@@ -7856,6 +9024,7 @@ export async function createSimulator(options) {
       appsToken,
     });
     if (hasPendingManagementSource()) await change(async () => {});
+    if (refuseApiPath(req, res, url)) return;
     // Power Pages document control (sharepoint-documents.mjs createPortalDocumentService): the /_services/sharepoint-* services
     // and the local download route under /_apps/ (before the model-driven handler, which refuses other /_apps paths).
     if (organization?.api?.sharepoint) {
@@ -7866,17 +9035,7 @@ export async function createSimulator(options) {
         access: portalDocumentAccess,
         // An unexpected failure's detail stays local; the visitor gets a generic message.
         diagnostic: recordDiagnostic,
-        // An unconfigured BlockedAttachments uses the Dataverse organization default list
-        // (DATAVERSE_BLOCKED_ATTACHMENTS); the organization row, a catalogue default or an instance override (even empty) replaces it.
-        blockedExtensions: () => {
-          const entry = platformSettingEntries(store.state).find((item) => item.key === 'BlockedAttachments');
-          return String(
-            entry.origin === 'Default / not configured' ? DATAVERSE_BLOCKED_ATTACHMENTS : (entry.value ?? ''),
-          )
-            .split(/[;,\s]+/)
-            .map((item) => item.toLowerCase().replace(/^\./, ''))
-            .filter(Boolean);
-        },
+        blockedExtensions,
       });
       if (
         await portalDocuments.handle(req, res, url, {
@@ -7900,6 +9059,14 @@ export async function createSimulator(options) {
     )
       throw error('This visitor requires local Mirage execution.', 409, 'LocalRuntimeRequired');
     if (frameReadiness.handle(req, res, url)) return;
+    if (url.pathname === FOOTER_OVERLAP_ROUTE)
+      return answerFooterOverlap(req, res, {
+        origin: url.origin,
+        accepts: (token) => requestTokens.refusal(req, token) === null,
+        body: () => jsonBody(req, { limit: FOOTER_OVERLAP_LIMIT }),
+        listed: () => diagnostics.list(),
+        record: recordDiagnostic,
+      });
     // Mirage responses only; portal responses carry the HTTP/* site-setting headers.
     if (url.pathname === '/__sim' || url.pathname.startsWith('/__sim/') || url.pathname.startsWith('/__sim-'))
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -7958,7 +9125,7 @@ export async function createSimulator(options) {
       if (req.method !== 'POST') throw error('Native form submission requires POST.', 405);
       assertPortalToken(req.headers.__requestverificationtoken, headerToken(req));
       const sourceEpoch = portalSourcePublications ? null : portalSourceEpoch;
-      const body = await jsonBody(req);
+      const body = await jsonBody(req, { limit: MAX_FORM_BODY });
       const formIdentity = currentIdentity();
       // An anonymous visitor's advanced form session belongs to its browser session: the
       // first submission without a visitor cookie starts one (lib/visitor-session.mjs).
@@ -7983,14 +9150,17 @@ export async function createSimulator(options) {
             ? () => requirePortalSourceEpoch(sourceEpoch)
             : null;
         ensureActionSource?.();
-        const result = await submitPortalForm(formRoute[1], formRoute[2], body, {
-          ...formSubmissionOptions(formIdentity, visitor, pageTarget),
-          ensureActionSource,
-          runFormWorkflow: workflowAction ? runFormWorkflow : null,
-          runFormMessage: messageAction && config().mode !== 'live' ? runFormMessage : null,
-          hostChange: change,
-          workflowIdentity: workflowAction ? currentIdentity : null,
-        });
+        const result = await submitStagedJson(body, (staged) =>
+          submitPortalForm(formRoute[1], formRoute[2], body, {
+            ...formSubmissionOptions(formIdentity, visitor, pageTarget, req),
+            stagedAttachments: staged,
+            ensureActionSource,
+            runFormWorkflow: workflowAction ? runFormWorkflow : null,
+            runFormMessage: messageAction && config().mode !== 'live' ? runFormMessage : null,
+            hostChange: change,
+            workflowIdentity: workflowAction ? currentIdentity : null,
+          }),
+        );
         return json(
           res,
           result.operation === 'create' ? 201 : 200,
@@ -8009,7 +9179,7 @@ export async function createSimulator(options) {
       // The workflow runner and a record action's Dataverse messages own their host changes and store transactions.
       return workflowAction || messageAction ? submit() : change(submit);
     }
-    if (url.pathname.startsWith('/__sim/api')) mirrorHead(req);
+    if (await adminApi.admit(req, res, url)) return;
     // This browser's classic publishing preview cookie (lib/publishing-preview.mjs).
     if (/^\/__sim\/api\/session\/preview\/?$/.test(url.pathname))
       return handlePublishingPreview(req, res, {
@@ -8069,7 +9239,7 @@ export async function createSimulator(options) {
       const personaKey = url.searchParams.get('persona')?.trim();
       if (!personaKey) throw error('The persona parameter is required.', 400, 'PersonaParameterRequired', 'persona');
       const persona = findPersona(personaKey);
-      const report = personaReport();
+      const report = fullPersonaReport();
       const returnUrl = personaStartPath(
         url.searchParams.get('returnUrl') ??
           persona.startPath ??
@@ -8141,31 +9311,11 @@ export async function createSimulator(options) {
         res.writeHead(404, { ...headers, 'content-length': 0 });
         return res.end();
       }
-      // Native: a self-closing hidden input plus the anti-forgery cookie token, with the page
-      // headers the platform sends on it (lib/response-headers.mjs tokenHtmlHeaders).
-      const token = requestTokens.issue(req, res);
-      const paired = pairedPortalRequest(req);
-      if (paired && token) res.appendHeader('set-cookie', antiForgeryCookie(token));
-      // With the gateway's request id and Server-Timing of a GET (r4-spare-a-1797651277754 and r4-spare-b-1797651408711
-      // csrf-token-endpoint).
-      const headers = {
-        'content-type': 'text/html; charset=utf-8',
-        ...tokenHtmlHeaders(portal, { confinement: confinementPolicy() }),
-        ...correlationHeaders(200),
-        ...(paired ? {} : { 'set-cookie': antiForgeryCookie(token) }),
-      };
-      if (req.method === 'GET') appendApplicationSessionRenewal(req, res, headers);
-      res.writeHead(200, headers);
-      return res.end(`<input name="__RequestVerificationToken" type="hidden" value="${token}" />`);
+      return answerTokenHtml(req, res, { renewSession: true });
     }
     if (summaryProvider && [PORTAL_SEARCH_SUMMARY, PORTAL_SEARCH_SUMMARY_STREAM].includes(url.pathname))
       return handleSearchSummary(req, res, ownOrigin, url.pathname === PORTAL_SEARCH_SUMMARY_STREAM);
-    const endpoint = (config().endpoints ?? []).find(
-      (e) =>
-        e.enabled !== false &&
-        e.path === url.pathname &&
-        (!e.method || e.method === '*' || e.method.toUpperCase() === req.method),
-    );
+    const endpoint = portalEndpoint(req.method, url.pathname);
     if (endpoint) {
       if (endpoint.mode === 'live') return forward(req, res, url);
       if (isWrite(req.method)) assertPortalToken(req.headers.__requestverificationtoken, headerToken(req));
@@ -8235,6 +9385,12 @@ export async function createSimulator(options) {
         fail: (status, message) => error(message, status),
       });
     const hostedName = hostedLogicName(url.pathname);
+    // HEAD and OPTIONS answer 406 before the name, the web role and the code are looked at (recorded, two runs).
+    if (
+      ['HEAD', 'OPTIONS'].includes(req.method) &&
+      (serverLogicName(url.pathname) !== null || (hostedName && hostedServerLogic()))
+    )
+      return sendNotAcceptable(res, portal);
     if (hostedName !== null && hostedServerLogic()) return await hostedServerLogicCall(req, res, url, hostedName);
     const serverLogic = serverLogicName(url.pathname);
     if (serverLogic !== null) {
@@ -8243,8 +9399,7 @@ export async function createSimulator(options) {
         config().mode !== 'live'
       ) {
         try {
-          if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method))
-            throw error('This method cannot execute server logic.', 405);
+          if (!SERVER_LOGIC_METHODS.has(req.method)) throw error('This method cannot execute server logic.', 405);
           if (isWrite(req.method))
             assertPortalToken(req.headers.__requestverificationtoken, headerToken(req), 'Forbidden');
           const raw = await executeServerLogic({
@@ -8263,12 +9418,7 @@ export async function createSimulator(options) {
               { 'x-sim-route': 'server-logic-local', 'cache-control': 'no-store' },
             );
         } catch (cause) {
-          recordDiagnostic({
-            code: cause.code ?? 'SERVER_LOGIC_FAILED',
-            name: serverLogic,
-            path: url.pathname,
-            message: cause.message,
-          });
+          reportServerLogicFailure(cause, serverLogic, url);
           return json(
             res,
             cause.status ?? 500,
@@ -8307,8 +9457,9 @@ export async function createSimulator(options) {
         attachmentBody: portalAttachmentReader(currentIdentity(), organizationHost.attachmentBody),
         params: url.searchParams,
         languageCode: locale?.code,
+        languageId: locale?.id,
         action: searchLanguage?.kind === 'rewrite' ? `/${encodeURIComponent(searchLanguage.code)}/search/` : '/search/',
-        diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+        diagnostic: (entry) => recordPageFinding(entry, url.pathname),
       });
       // The same page response headers as every portal page: site HTTP/* settings, the confinement CSP, nosniff.
       // The default search page is the platform's (platform-shell:search-page), configured by the Search/* settings.
@@ -8464,7 +9615,7 @@ export async function createSimulator(options) {
           language: quickLanguage,
           schemas: { ...solutionMetadata.componentSchemas, ...config().componentSchemas },
           onComponentRendered: (item) => quickComponents.push(item),
-          diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+          diagnostic: (entry) => recordPageFinding(entry, url.pathname),
         });
         const quickRequest = {
           url: url.href,
@@ -8481,19 +9632,19 @@ export async function createSimulator(options) {
         const bootstrapFile = portal.webFiles.find((f) => /\/bootstrap\.min\.css$/i.test(f.url ?? ''));
         const home = servicePages(portal).home ?? { id: null, url: '/', name: '', metadata: {} };
         const sourceStyles = await renderer.contentStylesheets(home, layout.context);
+        const variant = bootstrapVariant(portal.settings);
         const quickPlatform = platformShell({
-          variant: bootstrapVariant(portal.settings),
+          variant,
           profile: config().shellProfile ?? null,
           websiteId: quickSite,
           languageCode: layout.languageCode,
-          bootstrap: sourceStyles.bootstrap || resource(bootstrapFile?.url ?? '/css/bootstrap.min.css'),
+          bootstrap: sourceStyles.bootstrap || resource(bootstrapFile?.url ?? platformBootstrapPath(variant)),
           renderStyles: (paths) => paths.map(resource).join(''),
         });
         const quickStyles =
           quickPlatform.remaining.stylesheets.map(resource).join('') +
           formContentStyles(sourceStyles.content, config().shellProfile);
-        for (const item of formStyleDiagnostics(body, config().shellProfile))
-          recordDiagnostic({ ...item, path: url.pathname });
+        for (const item of formStyleDiagnostics(body, config().shellProfile)) recordPageFinding(item, url.pathname);
         // The form posts back to the document's own path (./{websiteId}?query); only the entity form view script loads.
         const quickAntiForgeryPath = `/_portal/${quickSite}/Layout/GetAntiForgeryToken`;
         let quickContent = null;
@@ -8599,10 +9750,10 @@ export async function createSimulator(options) {
     }
     const previewCookie = requestPublishingPreview(req);
     // The modern list's configuration (lib/platform.mjs listViewConfiguration), read by its grid with a GET.
-    const listConfiguration = /^\/_services\/portal\/GetListViewConfiguration\/([0-9a-f-]{36})\/?$/i.exec(url.pathname);
+    const listConfiguration = /^\/_services\/portal\/GetListViewConfiguration\/([^/]+)\/?$/i.exec(url.pathname);
     if (listConfiguration && req.method === 'GET' && config().pageMode !== 'live') {
       const home = servicePages(portal).home ?? { id: 'service', url: '/', name: '', title: '', metadata: {} };
-      const body = listViewConfiguration(
+      const { status, body } = listViewConfiguration(
         listConfiguration[1],
         renderer.contextForPage(home, url, { user: currentIdentity(), previewCookie }),
         {
@@ -8614,19 +9765,23 @@ export async function createSimulator(options) {
           schemas: { ...solutionMetadata.componentSchemas, ...config().componentSchemas },
         },
       );
-      // Inferred refusals (not captured): an unknown or unincluded list answers 404 with an empty object, a visitor who
-      // may not read the list's table 403 with the grid service's AccessDenied body.
-      if (!body || body.AccessDenied) {
-        res.writeHead(body ? 403 : 404, { ...PAGE_HEADERS, 'content-type': 'application/json; charset=utf-8' });
-        return res.end(JSON.stringify(body ?? {}));
-      }
-      res.writeHead(200, { ...PAGE_HEADERS, 'content-type': 'application/json; charset=utf-8' });
-      // The platform indents the configuration with CRLF line breaks (captured).
-      return res.end(JSON.stringify(body, null, 2).replaceAll('\n', '\r\n'));
+      res.writeHead(status, {
+        ...PAGE_HEADERS,
+        'cache-control': 'private',
+        'content-type': 'application/json; charset=utf-8',
+      });
+      // The platform indents the configuration with CRLF line breaks (captured) and writes the apostrophe of a refusal as
+      // an escape (recorded 2026-12-24, two runs).
+      return res.end(
+        status === 200
+          ? JSON.stringify(body, null, 2).replaceAll('\n', '\r\n')
+          : JSON.stringify(body).replaceAll("'", String.raw`\u0027`),
+      );
     }
     // The chart tag's data service (lib/portal-chart-builder.mjs), read by the platform chart script.
     if (url.pathname.toLowerCase() === CHART_BUILDER_PATH && req.method === 'GET' && config().mode !== 'live') {
       const identity = currentIdentity();
+      const lcid = requestLocale(req, url)?.lcid ?? 1033;
       const answer = await chartBuilderAnswer({
         chartId: url.searchParams.get('chartId'),
         viewId: url.searchParams.get('viewId'),
@@ -8637,10 +9792,11 @@ export async function createSimulator(options) {
           Boolean(identity?.admin) ||
           store.state.settings.permissionMode === 'permissive' ||
           store.rules(table, 'read', identity).length > 0,
-        fetchXml: (xml) => localPortalFetch(xml, identity),
+        fetchXml: (xml) => localPortalFetch(xml, identity, { language: { lcid } }),
+        lcid,
         entityMetadata: (table) =>
           organization?.metadata?.retrieveEntityResponse(table, 'Attributes Relationships')?.EntityMetadata ?? null,
-        diagnostic: recordDiagnostic,
+        diagnostic: (entry) => recordPageFinding(entry, url.pathname),
       });
       return json(res, answer.status, answer.body);
     }
@@ -8651,12 +9807,17 @@ export async function createSimulator(options) {
       await handleNativeService(req, res, url, {
         portal,
         store,
-        readProvider,
+        readProvider: serviceReadProvider(url.pathname),
         globalChoices: localPortalGlobalChoices(),
+        columnFacts: portalColumnFacts(),
+        // The id that Dataverse names in a refused condition; a live runtime knows none.
+        attributeId: (table, column) =>
+          config().mode === 'live' ? null : organization.metadata.metadataId('attribute', table, column),
         identity: nativeIdentity,
         // The browser's visitor id, resolved for this request (lib/visitor-session.mjs); null without a visitor cookie.
         visitor: trace.getStore()?.visitor ?? null,
         csrf: headerToken(req),
+        tokenRefusal: () => headerTokenRefusal(req),
         issueCsrf: () => requestTokens.issue(req, res),
         expectedBodyCsrf: (supplied) => requestTokens.expected(req, supplied),
         pairedTokenCookie: pairedPortalRequest(req),
@@ -8693,6 +9854,7 @@ export async function createSimulator(options) {
           config().mode === 'local' && config().pageMode !== 'live' && !richTextCompatibility(),
         recordDiagnostic,
         implicitGrant: settingOptionsRest.implicitGrant,
+        tenantId: organization?.tenantId,
         decorateDocument: (html) =>
           frameReadiness.decorate(injectLocalHead(html, localOverrides), {
             path: url.pathname,
@@ -8779,7 +9941,7 @@ export async function createSimulator(options) {
       if (/^InitializeFileUpload$/i.test(fileApi[1])) {
         if (req.method !== 'POST') throw error('File upload initialisation requires POST.', 405);
         await rawBody(req);
-        const name = uploadedFileName(req.headers);
+        const { name, sent } = uploadedFileName(req.headers);
         const size = Number(req.headers['x-ms-file-size']);
         if (!name || !Number.isSafeInteger(size) || size < 0 || size > 8 * 1024 * 1024)
           throw error('The file name and size are required (at most 8 MiB).', 400);
@@ -8803,17 +9965,10 @@ export async function createSimulator(options) {
                 formId: url.searchParams.get('formId'),
               })
             : null;
-        // The form's size and type limits are checked on the declared file before anything is staged or written, so no
-        // file outside them is ever stored (fail closed: hosted refuses such files in the browser; its server answer was
-        // not captured). The answer takes the hosted AU shape with the form service's own code and message (inferred).
-        const problem = scope
-          ? formAttachmentFileProblem(scope.component, {
-              name,
-              type: String(req.headers['x-ms-file-type'] ?? req.headers['content-type'] ?? ''),
-              size,
-            })
-          : null;
-        if (problem) return answer(400, { ErrorCode: problem.code, ErrorMessage: problem.message }, { varies: false });
+        // The declared file is checked before anything is staged or written, so no refused file is ever stored.
+        const type = String(req.headers['x-ms-file-type'] ?? req.headers['content-type'] ?? '');
+        const refusal = attachmentRefusal({ name, sent, type, size }, scope);
+        if (refusal) return answer(400, refusal, { varies: false });
         // Only a record the visitor can read binds the upload; any other upload stays staged until the form saves it.
         const regarding =
           scope &&
@@ -8846,7 +10001,14 @@ export async function createSimulator(options) {
           if (store.allowed('annotation', 'create', draft, currentIdentity())) {
             const created = await change(() =>
               store.transact(
-                () => portalRecordWrites(store, { portalRequest: true }).create('annotation', values, { admin: true }),
+                () =>
+                  portalRecordWrites(store, {
+                    portalRequest: true,
+                    // The Target names the size from PreOperation on (recorded 2026-12-24, two runs).
+                    afterPreValidation: (_entity, _operation, target) => {
+                      target.filesize = 0;
+                    },
+                  }).create('annotation', values, { admin: true }),
                 { incremental: true },
               ),
             );
@@ -8854,6 +10016,14 @@ export async function createSimulator(options) {
             note = true;
           }
         }
+        // One dot or blank behind a blocked extension fails after the note is made, and the note stays without a file
+        // (recorded 2026-12-24, two runs, for `x.exe.` and `x.exe `).
+        if (config().mode !== 'live' && endsBlockedName(sent))
+          return answer(
+            500,
+            { ErrorCode: 'AU00016', ErrorMessage: 'Failed to create note record.' },
+            { varies: false },
+          );
         const token = randomBytes(24).toString('base64');
         if (!trace.getStore().visitor) {
           const visitor = newVisitor(visitorName());
@@ -8887,8 +10057,13 @@ export async function createSimulator(options) {
       }
       if (req.method !== 'PUT') throw error('File block upload requires PUT.', 405);
       const entry = stagedUploads.get(String(url.searchParams.get('noteId') ?? '').toLowerCase());
-      if (!entry || entry?.owner !== uploadOwner() || req.headers['x-ms-file-continuation-token'] !== entry.token)
-        throw error('Unknown file upload.', 404);
+      if (!entry || entry.failed || entry.owner !== uploadOwner()) throw error('Unknown file upload.', 404);
+      // Recorded 2026-12-24, two runs: another continuation token on the visitor's own upload. The block is not stored and
+      // the staged note stays empty. The upload of someone else looks like an unknown one, above.
+      if (req.headers['x-ms-file-continuation-token'] !== entry.token) {
+        await rawBody(req);
+        return answer(400, { ErrorCode: 'AU00036', ErrorMessage: null }, { varies: false });
+      }
       if (Number(url.searchParams.get('offset')) !== entry.received)
         throw error('The file block offset does not continue the upload.', 400);
       const block = await rawBody(req);
@@ -8932,7 +10107,9 @@ export async function createSimulator(options) {
       try {
         await entry.writing;
       } catch (error_) {
-        if (stagedUploads.get(noteId) === entry) stagedUploads.delete(noteId);
+        // The upload has ended, but its staged note is still the visitor's to delete.
+        entry.failed = true;
+        entry.blocks = [];
         throw error_;
       }
       // Hosted session F2 (attach runs k and l, max1-none:one-file): the upload writes its file into the staged note
@@ -8942,21 +10119,24 @@ export async function createSimulator(options) {
         await change(() =>
           store.transact(
             () =>
-              portalRecordWrites(store, { portalRequest: true }).update(
-                'annotation',
-                noteId,
-                {
-                  filename: entry.name.slice(0, 255),
-                  mimetype: String(entry.type || 'application/octet-stream').slice(0, 255),
-                  documentbody,
-                  filesize: entry.size,
-                  isdocument: true,
-                },
-                { admin: true },
+              underPlatformMessage(store, 'CommitAnnotationBlocksUpload', () =>
+                portalRecordWrites(store, STAGED_FILE_UPDATE).update(
+                  'annotation',
+                  noteId,
+                  {
+                    filename: entry.name.slice(0, 255),
+                    mimetype: String(entry.type || 'application/octet-stream').slice(0, 255),
+                    documentbody,
+                    filesize: entry.size,
+                    isdocument: true,
+                  },
+                  { admin: true },
+                ),
               ),
             { incremental: true },
           ),
         );
+        entry.noteHasFile = true;
       }
       trace.getStore()?.traceSpan?.set({
         transfer: 'upload-block',
@@ -8992,7 +10172,8 @@ export async function createSimulator(options) {
         storage: () => organizationHost.providers.storage.forRoute('portalCloudAttachments'),
         change,
         json,
-        recordDiagnostic,
+        // An unusable setting is met by every transfer that reads it: listed once for each message.
+        recordDiagnostic: (entry) => recordFinding(entry, { repeats: entry.code === 'FILE_API_SETTING_INVALID' }),
       }))
     )
       return;
@@ -9019,10 +10200,10 @@ export async function createSimulator(options) {
     const richTextImage = ['GET', 'HEAD'].includes(req.method) && portalRichTextImagePath(url.pathname);
     if (richTextImage) return api(req, res, new URL(richTextImage + url.search, url.origin));
     if (url.pathname.startsWith('/_api/')) return api(req, res, url);
-    // A JSON.NET portal (observed webApiReadResponse=jsonnet-indented) answers /_api without its slash and an /_API/ prefix
+    // A JSON.NET portal (the default webApiReadResponse, jsonnet-indented) answers /_api without its slash and an /_API/ prefix
     // in other casing from the Web API, not with a page (dec17-portal route-service-root, route-entity-set-casing).
     if (
-      (config().observed ?? portal.observed)?.webApiReadResponse === 'jsonnet-indented' &&
+      observedValue(config().observed ?? portal.observed, 'webApiReadResponse') === 'jsonnet-indented' &&
       (url.pathname === '/_api' || /^\/_api\//i.test(url.pathname))
     )
       return api(req, res, url);
@@ -9051,6 +10232,8 @@ export async function createSimulator(options) {
     const originalPagePath = url.pathname;
     const language = languageRoute(portal, url, req.method);
     rememberLocale(req, res, language?.code);
+    const zoneCookie = visitorZoneCookie(req.headers.cookie);
+    if (zoneCookie) res.appendHeader('set-cookie', zoneCookie);
     if (language?.kind === 'redirect') {
       // The platform's language redirect carries its page caching headers (live 302 to /SignIn).
       const { vary: _languageVary, ...languageHeaders } = PAGE_HEADERS; // NOSONAR: binding is excluded from the rest object or is a placeholder
@@ -9093,7 +10276,8 @@ export async function createSimulator(options) {
     }
     // External sign-in: ExternalLogin, the provider's response at the reply URL,
     // ExternalLoginCallback, RedeemInvitation, LogOff and the default-provider redirect.
-    if (await externalSignIn.route(req, res, url, { language: selectedLanguage?.code ?? null })) return;
+    const requestLanguage = { language: selectedLanguage?.code ?? null, languageId: selectedLanguage?.id ?? null };
+    if (await externalSignIn.route(req, res, url, requestLanguage)) return;
     const signInRoute = authRoute(url.pathname, req.method, { loginPath: loginPath(portal) });
     if (signInRoute) return authenticate(req, res, url, signInRoute);
     let formParams = {};
@@ -9111,11 +10295,14 @@ export async function createSimulator(options) {
     // Exported Liquid AJAX pages often use POST for DataTables filters. Rendering
     // those pages is a read operation; record mutations remain on the Web API.
     if (postedPage && (postedTemplate?.useHeaderFooter === false || nativePostbackEnabled)) {
-      const bytes = await rawBody(req);
       const contentType = (req.headers['content-type'] ?? 'application/x-www-form-urlencoded')
         .split(';')[0]
         .trim()
         .toLowerCase();
+      const bytes = await rawBody(
+        req,
+        nativePostbackEnabled && contentType === 'multipart/form-data' ? MAX_FORM_BODY : undefined,
+      );
       // A WebForms page whose form carries a file input posts multipart/form-data (live
       // item-edit captures); its text controls decode like the URL-encoded postback.
       const multipart =
@@ -9163,7 +10350,7 @@ export async function createSimulator(options) {
           if (context && !context.visitor && !webFormSessionOwner(currentIdentity())) {
             const started = newVisitor(visitorName());
             context.visitor = started.id;
-            res.setHeader('set-cookie', started.cookie);
+            res.appendHeader('set-cookie', started.cookie);
           }
         } else formParams = Object.fromEntries(controls);
       } else if (contentType === 'application/json') {
@@ -9180,16 +10367,26 @@ export async function createSimulator(options) {
         )
           throw error('Liquid request parameters must be scalar values.');
       } else throw error('Liquid page POST requires URL-encoded or JSON parameters.', 415);
-      if (nativePostbackEnabled && postedTemplate?.useHeaderFooter !== false && !nativeEntries)
+      // A URL-encoded post that names no form control renders the page, like a page without header and footer (recorded live
+      // 2026-12-22, two equal runs). It changes no data: only a postback with its token reaches a form. The other content
+      // types were not recorded.
+      const rendered = nativeEntries || contentType === 'application/x-www-form-urlencoded';
+      if (nativePostbackEnabled && postedTemplate?.useHeaderFooter !== false && !rendered)
         throw error('Native form postback target required.', 400, 'InvalidNativePostback');
     } else if (
       nativePostbackEnabled &&
       req.method === 'POST' &&
       /^\/_portal\/modal-form-template-path(?:\/[^/]+)?\/?$/i.test(url.pathname)
     ) {
-      if (!String(req.headers['content-type']).startsWith('application/x-www-form-urlencoded'))
-        throw error('Native form postback requires URLencoded controls.', 415);
-      const controls = new URLSearchParams((await rawBody(req)).toString('utf8'));
+      const contentType = String(req.headers['content-type']);
+      // The dialog's form posts multipart controls once it holds a file input, as a page's form does.
+      const multipart = /^multipart\/form-data\s*;/i.test(contentType);
+      if (!multipart && !contentType.startsWith('application/x-www-form-urlencoded'))
+        throw error('Native form postback requires URLencoded or multipart controls.', 415);
+      const controls = multipart
+        ? await multipartControls(await rawBody(req, MAX_FORM_BODY), contentType)
+        : new URLSearchParams((await rawBody(req)).toString('utf8'));
+      nativeFiles = controls.files ?? [];
       // The same rule as a page postback: a body token, or the document's own __VIEWSTATE key.
       const tokens = controls.getAll('__RequestVerificationToken');
       const verified = tokens.length
@@ -9209,34 +10406,20 @@ export async function createSimulator(options) {
       } catch {
         throw error('Malformed modal website identifier.');
       }
-      const websiteId = normalizeId(websiteSegment);
-      const zeroWebsiteId = '00000000-0000-0000-0000-000000000000';
-      const exportedWebsiteId = normalizeId(
-        portal.website.id ?? portal.website.adx_websiteid ?? portal.website.mspp_websiteid,
-      );
       const modalConfig = config();
-      // observed.modalFormWebsite: any-segment — the platform ignores the website segment's value but needs one.
-      const anyWebsiteSegment = modalConfig.observed?.modalFormWebsite === 'any-segment';
-      if (anyWebsiteSegment && !websiteSegment) throw error('The modal route needs a website segment.', 404);
-      if (!anyWebsiteSegment && websiteId && websiteId !== zeroWebsiteId && websiteId !== exportedWebsiteId)
-        throw error('The modal website is not exported by this portal.', 404);
+      // The platform ignores the website segment's value but needs one.
+      if (!websiteSegment) throw error('The modal route needs a website segment.', 404);
       const requestedForm = url.searchParams.get('entityformid') ?? url.searchParams.get('entityform');
       const definition = portal.forms.find((form) => normalizeId(form.id) === normalizeId(requestedForm));
       const formIdentity = currentIdentity();
-      const shellMode = modalConfig.observed?.modalFormShell;
-      const zeroWebsite = websiteSegment === zeroWebsiteId || anyWebsiteSegment;
-      const shellWebsiteAllowed =
-        shellMode === 'signed-in-zero-website'
-          ? zeroWebsite && url.searchParams.size > 0
-          : shellMode === 'signed-in-exported-or-zero-website' &&
-            (zeroWebsite || (exportedWebsiteId && websiteSegment.toLowerCase() === exportedWebsiteId));
+      // Without a form the route answers an empty document with the platform's assets and no record: signed in, and signed
+      // out for an address without a query (both recorded; a query signed out is not, so it keeps the 404). A configured
+      // identity without a session is no visitor.
       const emptyModal =
         requestedForm === null &&
-        shellWebsiteAllowed &&
+        (formIdentity.contactId ? Boolean(trace.getStore()?.auth?.session?.contactId) : url.searchParams.size === 0) &&
         ['GET', 'HEAD'].includes(req.method) &&
         modalConfig.mode === 'local' &&
-        formIdentity.contactId &&
-        trace.getStore()?.auth?.session?.contactId &&
         ![...url.searchParams.keys()].some((key) => key !== 'pageid' && /^(?:entityform(?:id)?|pageid)$/i.test(key));
       if ((!requestedForm || !definition) && !emptyModal) throw error('An exported entityformid is required.', 404);
       const requestedPage = url.searchParams.get('pageid');
@@ -9249,8 +10432,8 @@ export async function createSimulator(options) {
         if (!access.allowed)
           throw error(access.diagnostics?.[0]?.message || 'Page access denied.', access.status ?? 403, access.code);
       }
-      if (emptyModal && req.method === 'GET') {
-        const queryValidation = observedPageQueryValidation(url, modalConfig.observed);
+      if (emptyModal && ['GET', 'HEAD'].includes(req.method)) {
+        const queryValidation = pageQueryRefusal(url, modalConfig.observed);
         if (queryValidation) throw error(queryValidation.message, queryValidation.status, queryValidation.code);
       }
       const page = explicitPage ?? {
@@ -9308,13 +10491,14 @@ export async function createSimulator(options) {
               catalog: codeComponents,
               platformLibraries: pcfPlatform.libraries,
               metadata: modelMetadata(),
+              columnFacts: portalColumnFacts(),
               language: context?.__language ?? portal.language,
               mappings: store.snapshot({ sections: ['mappings'] }).mappings,
-              diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+              diagnostic: (entry) => recordPageFinding(entry, url.pathname),
             }),
           // The modal form is its own document: its field hosts write the platform libraries once for it.
           pcfPlatformScripts: (pageState) => pcfPlatformScripts(pcfPlatform.libraries, pageState),
-          diagnostic: (entry) => recordDiagnostic({ ...entry, path: url.pathname }),
+          diagnostic: (entry) => recordPageFinding(entry, url.pathname),
           sourceDependencies,
           richTextCompatibility: richTextCompatibility(),
           managedControls: config().managedControls ?? config().shellProfile?.managedControls,
@@ -9334,7 +10518,7 @@ export async function createSimulator(options) {
           const { result, context } = await submitStagedNativePostback(
             nativeEntries,
             collected,
-            formSubmissionOptions(formIdentity, trace.getStore()?.visitor, url),
+            formSubmissionOptions(formIdentity, trace.getStore()?.visitor, url, req),
             nativeFiles,
           );
           response = nativePostbackResponse({ result, context, values: submission.body.values });
@@ -9348,7 +10532,7 @@ export async function createSimulator(options) {
           });
           trace.getStore().error = error_;
           recordDiagnostic({
-            ...(error_.details?.permissionDiagnostic ?? {
+            ...(unreportedFinding(error_) ?? {
               code: error_.code ?? 'FORM_SAVE_FAILED',
               message: error_.message,
             }),
@@ -9380,18 +10564,19 @@ export async function createSimulator(options) {
       // Native modal document: the platform bundles in the layout's order with
       // the WebForms resources inside content_form (lib/platform-manifest.mjs). Without a
       // capture the Bootstrap slot is the site's bootstrap.min.css web file, else the
-      // platform's /css/bootstrap.min.css.
+      // platform's own (platformBootstrapPath).
       const bootstrapFile = portal.webFiles.find((f) => /\/bootstrap\.min\.css$/i.test(f.url));
       const sourceStyles = await modalRenderer.contentStylesheets(
         explicitPage ?? servicePages(portal).home ?? page,
         context,
       );
+      const variant = bootstrapVariant(portal.settings);
       const modalPlatform = platformShell({
-        variant: bootstrapVariant(portal.settings),
+        variant,
         profile: config().shellProfile ?? null,
         websiteId: portal.website.id ?? portal.website.adx_websiteid ?? portal.website.mspp_websiteid,
         languageCode: context.website?.selected_language?.code ?? 'en-US',
-        bootstrap: sourceStyles.bootstrap || resource(bootstrapFile?.url ?? '/css/bootstrap.min.css', 'css'),
+        bootstrap: sourceStyles.bootstrap || resource(bootstrapFile?.url ?? platformBootstrapPath(variant), 'css'),
         renderStyles: (paths) => paths.map((p) => resource(p, 'css')).join(''),
       });
       const remaining = modalPlatform.remaining;
@@ -9525,7 +10710,7 @@ export async function createSimulator(options) {
       const modalToken = requestTokens.issue(req, res);
       res.writeHead(200, headers);
       for (const item of formStyleDiagnostics(modalDocument, config().shellProfile))
-        recordDiagnostic({ ...item, path: url.pathname });
+        recordPageFinding(item, url.pathname);
       // The local head goes in here, once, with its proof. The statement that answers below keeps the text its
       // reviewed CodeQL disposition is matched by: its own injectLocalHead call finds every asset already there, and
       // the proof is shown the document through `sent`.
@@ -9558,6 +10743,22 @@ export async function createSimulator(options) {
         ),
       );
     }
+    const localResource = ['GET', 'HEAD'].includes(req.method) && (await localResources.answer(url.pathname));
+    if (localResource) {
+      const { status, contentType, body } = localResource;
+      const isDocument = /^text\/html\b/i.test(contentType);
+      const policy = confinementPolicy();
+      res.writeHead(status, {
+        'content-type': contentType,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-sim-local-only': 'resource',
+        // A framed local document is confined as the page around it is.
+        ...(policy ? { 'content-security-policy': policy } : {}),
+      });
+      if (req.method === 'HEAD') return res.end();
+      return res.end(isDocument ? portalAssets(body.toString('utf8')) : body);
+    }
     const localHeadAsset = localOverrides.assets.find((asset) => asset.url === url.pathname);
     if (localHeadAsset && ['GET', 'HEAD'].includes(req.method)) {
       const body = await readLocalFile(localHeadAsset.file, { root: localHeadAsset.root, maxBytes: 8 * 1024 * 1024 });
@@ -9581,6 +10782,7 @@ export async function createSimulator(options) {
       ['/__sim-static/jqueryui-dialog-compat.css', new URL('./lib/jqueryui-dialog-compat.css', import.meta.url)],
       ['/__sim-static/vendor/date-format-compat.js', new URL('./lib/date-format-compat.js', import.meta.url)],
       ['/__sim-static/vendor/footer-spacing-compat.js', new URL('./lib/footer-spacing-compat.js', import.meta.url)],
+      ['/__sim-static/vendor/footer-overlap-check.js', new URL('./lib/footer-overlap-check.js', import.meta.url)],
       [PAGES_CLIENT_API_SCRIPT, PAGES_CLIENT_API_FILE],
     ]);
     const fontName = /^\/fonts\/(glyphicons-halflings-regular\.(?:eot|svg|ttf|woff2?))$/i.exec(url.pathname)?.[1];
@@ -9654,6 +10856,11 @@ export async function createSimulator(options) {
     const hostDirectoryDenied = hostDirectory
       ? deniedPageRoute(portal, url, hostDirectoryIdentity, { code: 'HOST_DIRECTORY' }, routeOptions)
       : null;
+    // Before any web file: the rule is about the path, whatever answers there. HEAD takes the answer of GET.
+    const pageObserved = config().observed ?? portal.observed;
+    const readsAddress = ['GET', 'HEAD'].includes(req.method);
+    const pathRefusal = readsAddress ? pagePathRefusal(url, pageObserved) : null;
+    if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, answersErrorPage(pageObserved));
     const key = normalizePortalPath(url.pathname);
     // A page bound to an inactive page template is not found (importer.mjs pageTemplateInactive).
     const knownPage = portal.pages.find(
@@ -9672,7 +10879,9 @@ export async function createSimulator(options) {
     // A path ending with "/" is looked up as a page first (legacy slash rule); a web file
     // answers only when no page has that URL.
     const pageFirst = url.pathname.endsWith('/') && knownPage;
-    const webFile = pageFirst ? null : portal.webFiles.find((f) => normalizePortalPath(f.url) === key);
+    const isRequested = (file) => normalizePortalPath(file.url) === key;
+    const emptyBootstrap = pageFirst ? null : emptyBootstrapFiles(portal).find(isRequested);
+    const webFile = pageFirst ? null : (portal.webFiles.find(isRequested) ?? emptyBootstrap);
     const webFileIdentity = webFile ? currentIdentity() : null;
     const webFileAccess = webFile ? pageAccess(portal, webFile, webFileIdentity, pageAccessOptions) : null;
     // A web file outside its release or expiration dates is not visible (Learn, web files): it is absent, as an unknown path is.
@@ -9730,9 +10939,21 @@ export async function createSimulator(options) {
       res.writeHead(status, headers);
       return res.end(req.method === 'HEAD' || status === 304 ? undefined : body);
     }
+    if (asset && asset === emptyBootstrap && !deniedRoute) {
+      // The recorded answer; later requests of the recording had a fixed text of 86 bytes as body.
+      res.writeHead(404, {
+        ...siteHeaders(portal, { confinement: confinementPolicy(), kind: 'webFile', freshNonce: true }),
+        'cache-control': 'no-cache, no-store, must-revalidate',
+        expires: '-1',
+        'content-length': 0,
+      });
+      return res.end();
+    }
     if (asset && !deniedRoute) {
       const name = String(
-        asset.metadata?.filename ?? asset.metadata?._attachment?.name ?? path.basename(asset.file ?? asset.url),
+        asset.metadata?.filename ??
+          asset.metadata?._attachment?.name ??
+          path.basename(webFileSourceName(asset) || asset.url),
       );
       const cdn = webFileCdn(portal, asset, name, {
         req,
@@ -9758,7 +10979,7 @@ export async function createSimulator(options) {
                 ? 'revalidate'
                 : 'platform',
             disposition: webFileDisposition(asset.metadata),
-            mimeCharset: portal.observed?.webFileMimeCharset,
+            mimeCharset: observedValue(portal.observed, 'webFileMimeCharset'),
           }),
           ...extra,
           ...(webFileAccess.previewOnly || cdn.private ? { 'cache-control': 'private, no-store' } : {}),
@@ -9777,16 +10998,19 @@ export async function createSimulator(options) {
         const source = await cdn.read(() => cloudWebFile(asset, name, url.pathname));
         return sendFile(source.body, asset.mimeType || mime(name), source.headers);
       }
-      if (!asset.file) throw error('Web file has no exported attachment.', 404, 'WEB_FILE_SOURCE_MISSING');
-      const { root, file } = await webFileSourcePaths(asset.root ?? portal.sourceDir, asset.file, url.pathname);
-      const relative = path.relative(root, file);
+      if (!hasWebFileSource(asset)) throw error('Web file has no exported attachment.', 404, 'WEB_FILE_SOURCE_MISSING');
+      // Bytes from a deployment profile need no file; `file` is then null.
+      const { root, file } = asset.content
+        ? { root: null, file: null }
+        : await webFileSourcePaths(asset.root ?? portal.sourceDir, asset.file, url.pathname);
+      const relative = file === null ? '' : path.relative(root, file);
       if (relative.startsWith('..') || path.isAbsolute(relative))
         throw error('Asset escaped the export directory.', 403);
       const stylesheet = await resolveObservedStylesheet(portal, asset, config().shellProfile?.observedStylesheets, {
         cache,
         origin: live.origin,
       });
-      if (stylesheet.diagnostic) recordDiagnostic(stylesheet.diagnostic);
+      if (stylesheet.diagnostic) recordPageFinding(stylesheet.diagnostic, asset.url);
       if (stylesheet.body)
         return sendFile(stylesheet.body, stylesheet.contentType, {
           'x-sim-resource-provider': 'observed-stylesheet',
@@ -9799,7 +11023,7 @@ export async function createSimulator(options) {
         config().shellProfile?.richTextConfigurations,
         { cache, origin: live.origin },
       );
-      if (observed.diagnostic) recordDiagnostic({ ...observed.diagnostic, path: asset.url });
+      if (observed.diagnostic) recordPageFinding(observed.diagnostic, asset.url);
       if (observed.body)
         return sendFile(observed.body, 'application/json', {
           'content-type': 'application/json',
@@ -9807,12 +11031,13 @@ export async function createSimulator(options) {
           'x-sim-source-sha256': observed.baseline.sourceSha256,
           'x-sim-observed-sha256': observed.baseline.sha256,
         });
-      const sourceBytes = await cdn.read(() => readWebFileSource(file, root, url.pathname));
+      const sourceBytes = await cdn.read(() => asset.content ?? readWebFileSource(file, root, url.pathname));
       const originalBody = sourceBytes.body;
       let body = originalBody;
       let generatedDebugUrl = null;
-      const contentType = asset.mimeType || mime(file),
-        kind = assetKind(contentType, file);
+      const typeName = file ?? asset.fileName;
+      const contentType = asset.mimeType || mime(typeName),
+        kind = assetKind(contentType, typeName);
       let jsonPayload = false;
       if (kind === 'script') {
         try {
@@ -9822,7 +11047,9 @@ export async function createSimulator(options) {
           /* Non-JSON content follows the ordinary response or script path below. */
         }
       }
-      const scriptDebugging = sourceMaps && kind === 'script' && !jsonPayload;
+      // The maps name the file a debugger can open.
+      const mapped = sourceMaps && file !== null;
+      const scriptDebugging = mapped && kind === 'script' && !jsonPayload;
       // The browser compares installed worker script bytes during updates. Keep that request on the authored variant.
       if (scriptDebugging && req.headers['service-worker'] !== 'script') {
         body = withFileSourceMap(body, file);
@@ -9830,7 +11057,7 @@ export async function createSimulator(options) {
           generatedDebugUrl = pathToFileURL(file).href;
           body = Buffer.concat([body, Buffer.from('\n//# sourceURL=' + pathToFileURL(file).href + '\n')]);
         }
-      } else if (sourceMaps && kind === 'stylesheet' && !body.toString('utf8').includes('sourceMappingURL=')) {
+      } else if (mapped && kind === 'stylesheet' && !body.toString('utf8').includes('sourceMappingURL=')) {
         const text = body.toString('utf8');
         body = Buffer.concat([
           body,
@@ -10039,7 +11266,10 @@ export async function createSimulator(options) {
       });
       return res.end(req.method === 'HEAD' ? undefined : body);
     }
-    if (route?.kind === 'error') throw error(route.message, route.status, route.code);
+    if (route?.kind === 'error')
+      throw Object.assign(error(route.message, route.status, route.code), {
+        details: { permissionDiagnostic: route.finding },
+      });
     if (route) {
       const message = `${route.message ? route.message + ' ' : ''}Rendered the ${route.page.name} page with HTTP ${route.status}.`;
       const code = route.code ?? 'PAGE_NOT_FOUND';
@@ -10051,11 +11281,9 @@ export async function createSimulator(options) {
       const routed = trace.getStore();
       if (routed) routed.httpError = { code: route.code ?? 'PAGE_NOT_FOUND', message };
     }
-    // Native evidence covers GET page-query validation. Other request methods
-    // retain their existing handlers until their validation order is observed.
-    const queryValidation =
-      req.method === 'GET' ? observedPageQueryValidation(url, config().observed ?? portal.observed) : null;
-    if (queryValidation) throw error(queryValidation.message, queryValidation.status, queryValidation.code);
+    // A form post is not checked.
+    const queryRefusal = readsAddress ? pageQueryRefusal(url, pageObserved) : null;
+    if (queryRefusal) return refusePageAddress(req, res, url, queryRefusal, answersErrorPage(pageObserved));
     const nativeContext = trace.getStore();
     if (nativeEntries && (route || !routedPage || !access?.allowed))
       throw error('Native form page is not accessible.', 403);
@@ -10115,7 +11343,7 @@ export async function createSimulator(options) {
         const { result, context } = await submitStagedNativePostback(
           nativeEntries,
           collected,
-          formSubmissionOptions(pageIdentity, nativeContext?.visitor, url),
+          formSubmissionOptions(pageIdentity, nativeContext?.visitor, url, req),
           nativeFiles,
         );
         response = nativePostbackResponse({ result, context, values: submission.body.values });
@@ -10129,7 +11357,7 @@ export async function createSimulator(options) {
         });
         nativeContext.error = error_;
         recordDiagnostic({
-          ...(error_.details?.permissionDiagnostic ?? {
+          ...(unreportedFinding(error_) ?? {
             code: error_.code ?? 'FORM_SAVE_FAILED',
             message: error_.message,
           }),
@@ -10143,7 +11371,7 @@ export async function createSimulator(options) {
       rendered = await renderCurrentPage();
     }
     let html = typeof rendered === 'string' ? rendered : rendered.html;
-    for (const diagnostic of rendered.diagnostics ?? []) recordDiagnostic({ ...diagnostic, path: url.pathname });
+    for (const diagnostic of rendered.diagnostics ?? []) recordPageFinding(diagnostic, url.pathname);
     // A page whose render failed with a server exception answers the site's observed error page (hosted session F3).
     if (rendered.failure) {
       const presentation = observedPageErrorResponse({
@@ -10155,7 +11383,7 @@ export async function createSimulator(options) {
         requestPath: url.pathname,
         now: store.clock.now(),
       });
-      if (presentation) return writeErrorPresentation(presentation, req, res);
+      if (presentation) return writeErrorPresentation(presentation, req, res, rendered.failure.code);
     }
     // A component that sends the visitor elsewhere (an advanced form that requires
     // authentication sends an anonymous visitor to sign in) answers for the whole page.
@@ -10204,16 +11432,17 @@ export async function createSimulator(options) {
         rendered.provenance ?? null,
         injected,
       );
-      for (const item of formStyleDiagnostics(html, renderedSource.shellProfile))
-        recordDiagnostic({ ...item, path: url.pathname });
+      for (const item of formStyleDiagnostics(html, renderedSource.shellProfile)) recordPageFinding(item, url.pathname);
       if (localOverrides.assets.length || Object.keys(localOverrides.compat).length)
-        recordDiagnostic({
-          code: 'LOCAL_ONLY_OVERRIDES',
-          severity: 'info',
-          path: url.pathname,
-          message: 'Project compat switches and local head additions are active.',
-          localOverrides,
-        });
+        recordPageFinding(
+          {
+            code: 'LOCAL_ONLY_OVERRIDES',
+            severity: 'info',
+            message: 'Project compat switches and local head additions are active.',
+            localOverrides,
+          },
+          url.pathname,
+        );
     } else if (browserDocument) html = portalAssets(html);
     // Page headers: no-cache, no-store, must-revalidate and only the HTTP/* site-setting
     // headers; the loopback policy only with config.confinePortalPages (lib/response-headers.mjs).
@@ -10309,12 +11538,14 @@ export async function createSimulator(options) {
       requestDiagnostic(
         err.details?.configurationPresetDiagnostic ?? { code, severity: 'error', message: requestErrorMessage(err) },
       );
-    if (err?.details?.permissionDiagnostic)
-      requestDiagnostic({ ...err.details.permissionDiagnostic, path: req.url?.split('?')[0] });
+    const finding = unreportedFinding(err);
+    if (finding) requestDiagnostic({ ...finding, path: req.url?.split('?')[0] });
     // Administration API errors are answered to their caller; they are not portal runtime observations.
     if (!req.url?.startsWith('/__sim/api') && !err?.details?.permissionDiagnostic)
       requestDiagnostic({
         code: code ?? 'RUNTIME_ERROR',
+        // A refused request is expected behaviour of a site; a server fault is not.
+        severity: requestErrorStatus(err) >= 500 ? 'error' : 'warning',
         message: requestErrorMessage(err),
         path: req.url?.split('?')[0],
       });
@@ -10334,7 +11565,8 @@ export async function createSimulator(options) {
   // An observed error presentation. The custom error page carries the site's headers: under a nonce policy, the policy
   // with a nonce that none of its scripts gets (the error snippet's markup is the snippet with its Liquid removed, not
   // provable source).
-  const writeErrorPresentation = (presentation, req, res) => {
+  // The hosted page names no reason: the finding and the trace do, and a local header names the code of the finding.
+  const writeErrorPresentation = (presentation, req, res, code) => {
     const scriptNonce = presentation.custom ? pageScriptNonce(portal) : null;
     const traced = errorDocumentProof(req, presentation.body, scriptNonce);
     const nonced = traced?.scriptPolicy ? traced : null;
@@ -10349,7 +11581,7 @@ export async function createSimulator(options) {
           }),
         }
       : {};
-    const headers = { ...site, ...presentation.headers };
+    const headers = { ...site, ...presentation.headers, ...(code ? { 'x-sim-error-code': String(code) } : {}) };
     const refreshProof = publishRenderProof(headers, traced?.provenance);
     res.writeHead(presentation.status, headers);
     if (nonced) return res.end(refreshProof(nonceInjectedScripts(nonced.html, scriptNonce)));
@@ -10357,6 +11589,8 @@ export async function createSimulator(options) {
   };
   const writePageRequestError = (err, req, res, status) => {
     const siteObserved = config().observed ?? portal.observed;
+    // Mirage's own pages have no hosted counterpart: they name their error.
+    const ownPage = /^\/__?sim(?:\/|$)/.test(req.url?.split('?')[0]);
     // The error snippet's language; a request whose language cannot be read keeps the import language's snippet.
     const errorLanguageId = () => {
       try {
@@ -10366,23 +11600,31 @@ export async function createSimulator(options) {
       }
     };
     // Every server exception of a page request answers the observed error page (hosted session F3), with the answered status.
-    const presentation = observedPageErrorResponse({
-      method: req.method,
-      error: { status, code: err?.code, message: err?.message, dataverse: Boolean(err?.dataverse) },
-      observed: siteObserved,
-      portal,
-      languageId: siteObserved?.pageErrorPresentation === 'generic-error' ? errorLanguageId() : undefined,
-      requestPath: req.url?.split('?')[0],
-      now: store.clock.now(),
-    });
+    const presentation =
+      !ownPage &&
+      observedPageErrorResponse({
+        method: req.method,
+        error: {
+          status,
+          code: err?.code,
+          message: err?.message,
+          dataverse: Boolean(err?.dataverse),
+          errorPage: err?.errorPage,
+        },
+        observed: siteObserved,
+        portal,
+        languageId: answersErrorPage(siteObserved) || err?.errorPage ? errorLanguageId() : undefined,
+        requestPath: req.url?.split('?')[0],
+        now: store.clock.now(),
+      });
     const errorProof = (body) => errorDocumentProof(req, body);
-    if (presentation) return writeErrorPresentation(presentation, req, res);
-    const headers = {
-      'content-type': 'text/html; charset=utf-8',
-      ...(err.code === 'REDIRECT_SITE_MARKER_NULL_REFERENCE' && observed.siteMarkerRedirect === 'null-reference'
-        ? { 'cache-control': PAGE_CACHE_CONTROL }
-        : {}),
-    };
+    // The recorded headers of a redirect whose site marker cannot be read.
+    const recorded = err?.code === 'REDIRECT_SITE_MARKER_NULL_REFERENCE' ? { 'cache-control': PAGE_CACHE_CONTROL } : {};
+    if (presentation) {
+      Object.assign(presentation.headers, recorded);
+      return writeErrorPresentation(presentation, req, res, err?.code);
+    }
+    const headers = { 'content-type': 'text/html; charset=utf-8', ...recorded };
     const invalidReturnUrl = err.code === 'InvalidPersonaCatalog' && err.invalidParameter === 'returnUrl';
     let requestTitle = null;
     if (invalidReturnUrl) requestTitle = 'Invalid returnUrl';
@@ -10399,9 +11641,10 @@ export async function createSimulator(options) {
   };
   // A request that takes a JSON error envelope: the portal and administration APIs, native form posts, a pack endpoint,
   // and any request whose Accept names JSON and not HTML (a script's fetch, a client library).
+  const adminRequest = (req) => req.url.startsWith('/__sim/api') || isAdminApi(req);
   const jsonErrorRequest = (req, pathname) =>
     req.url.startsWith('/_api/') ||
-    req.url.startsWith('/__sim/api') ||
+    adminRequest(req) ||
     req.url.startsWith('/__sim/forms/') ||
     isPackEndpoint(pathname) ||
     (/\bapplication\/(?:[\w.+-]*\+)?json\b/i.test(req.headers.accept ?? '') &&
@@ -10423,12 +11666,11 @@ export async function createSimulator(options) {
         status,
         {
           error: {
-            code: requestErrorCode(err) ?? 'SIMULATOR_ERROR',
+            code: answerCode(req, requestErrorCode(err) ?? 'SIMULATOR_ERROR', status),
             message: requestErrorMessage(err),
             // The admin API's error shape names the refused query parameter (sim-administration.md); so does the local
             // sign-in shortcut's (`persona`).
-            ...((req.url.startsWith('/__sim/api') || /^\/__?sim\/sign-in(?:\?|$)/.test(req.url)) &&
-            typeof err.parameter === 'string'
+            ...((adminRequest(req) || /^\/__?sim\/sign-in(?:\?|$)/.test(req.url)) && typeof err.parameter === 'string'
               ? { parameter: err.parameter }
               : {}),
             ...(req.url.startsWith('/__sim/forms/') && Array.isArray(err.details?.validationErrors)
@@ -10446,7 +11688,9 @@ export async function createSimulator(options) {
   // A failure while answering a failed request must not reject the request: the caller still gets a 500.
   const answerRequestFailure = (err, req, res, context) => {
     try {
+      // A finding keeps its own code; the answer, the trace root and the audit entry carry the administration API's.
       recordRequestErrorDiagnostics(err, req, context);
+      adminRefusal(err, req);
       if (res.headersSent) {
         res.end();
         return;
@@ -10458,7 +11702,9 @@ export async function createSimulator(options) {
         res.end();
         return;
       }
-      void json(res, 500, { error: { code: 'SIMULATOR_ERROR', message: 'Simulator request failed.' } });
+      void json(res, 500, {
+        error: { code: answerCode(req, 'SIMULATOR_ERROR'), message: 'Simulator request failed.' },
+      });
     }
   };
   const classifyPortalRequest = (method, url, cfg) => {
@@ -10485,7 +11731,8 @@ export async function createSimulator(options) {
     return { endpoint, kind, tracked, staticPath };
   };
   // request.params in ASP.NET order: the request's cookies, then form values, then query values, so the later source wins.
-  // The runtime's own session, visitor and anti-forgery cookies are never a parameter.
+  // The runtime's own session, visitor and anti-forgery cookies are never a parameter. The others are not enumerable: a
+  // page reads one by its name, and no output of the whole collection prints them.
   const requestParams = (req, url, form) => {
     const own = new Set([
       authSessions.name,
@@ -10498,7 +11745,11 @@ export async function createSimulator(options) {
     const cookies = Object.entries(parseCookies(req.headers.cookie)).filter(
       ([name]) => !own.has(name) && !isPortalBindingCookie(name) && !isCookieChunk(name, authSessions.name),
     );
-    return { ...Object.fromEntries(cookies), ...form, ...Object.fromEntries(url.searchParams) };
+    const params = { ...form, ...Object.fromEntries(url.searchParams) };
+    for (const [name, value] of cookies)
+      if (!Object.hasOwn(params, name))
+        Object.defineProperty(params, name, { value, configurable: true, writable: true });
+    return params;
   };
   // The identity document of the listener that received the request (lib/runtime-identity.mjs).
   const identityDocument = (listener) =>
@@ -10529,12 +11780,13 @@ export async function createSimulator(options) {
       return json(
         res,
         503,
-        { error: { code: 'SIMULATOR_CLOSING', message: 'The local runtime is shutting down.' } },
+        { error: { code: answerCode(req, 'SIMULATOR_CLOSING', 503), message: 'The local runtime is shutting down.' } },
         { connection: 'close' },
       );
     // Which Mirage this is, on every listener of its own address: answered before any route, and never traced.
     if (identityRequest(req)) {
-      if (req.headers.host !== new URL(ownListenerOrigin(req)).host) return answerVerdict(res, hostRefusal());
+      if (req.headers.host !== new URL(ownListenerOrigin(req)).host)
+        return answerVerdict(res, adminVerdict(hostRefusal(), req));
       let listener = 'portal';
       if (onAdmin(req)) listener = 'administration';
       else if (onApps(req)) listener = 'apps';
@@ -10543,7 +11795,7 @@ export async function createSimulator(options) {
     }
     // The listener's gate (admin-origin.mjs) answers before any route, /_setup included.
     const verdict = listenerVerdictOf(req);
-    if (verdict) return answerVerdict(res, verdict);
+    if (verdict) return answerVerdict(res, adminVerdict(verdict, req));
     if (/^\/_setup(?:\/|$)/.test(req.url?.split('?')[0] ?? '')) {
       setupHandler(req, res).catch(() => {
         if (!res.headersSent)
@@ -10878,46 +12130,43 @@ export async function createSimulator(options) {
   recordOwners?.add({ closeHost: closeAppsListener });
   bootstrapStageAt = performance.now();
   startupPhase('preset');
-  // Siblings apply against the same store, but role and grant lookups must use their own website.
-  const previousSlices = (state) =>
-    new Set(datasets.filter((dataset) => datasetApplied(state, dataset, portal)).map(({ id }) => id));
-  let priorSlices = startupPreset.applied ? new Set() : previousSlices(store.state);
-  const addDatasets = async (state) => {
-    const { applyStartupDatasets } = await import('./lib/data-generation.mjs');
-    // A data preset may replace prior slices. Inspect the adjusted snapshot before generation.
-    if (startupPreset.applied) priorSlices = previousSlices(state);
-    await applyStartupDatasets(state, datasets, {
-      packs: projectPacks ?? [],
-      library: generatedPresets,
-      records: store.recordContext(),
-      portal,
-    });
-  };
-  if (startupProfile?.operations) validateOperationOverrides(startupProfile.operations);
+  const priorSlices = startupPreset.applied ? new Set() : heldDatasets(store.state);
+  const refreshing = await packState.requestedItems(store.state);
   if (startupPreset.applied)
     await store.initialize(
       () =>
-        applySelectedPreset(preset, datasets.length ? addDatasets : undefined, {
+        applySelectedPreset(preset, undefined, {
           applyConfiguration: presetConfiguration === 'apply',
           returnState: false,
           via: 'startup',
         }),
-      { publishFirstCheckpoint: true },
+      // An existing file changes when the whole start is accepted (the last stage, below).
+      { publishFirstCheckpoint: true, deferSave: stateExisted },
     );
-  else if (datasets.some(({ id }) => !priorSlices.has(id))) {
-    const state = store.snapshot(undefined, { forkTables: true });
-    await addDatasets(state);
-    const commit = () => saveState(state);
-    await (storageAdapter ? storageAdapter.presetApplication(commit) : commit());
+  else if (refreshing.length || datasets.some(({ id }) => !priorSlices.has(id))) {
+    const applyPackData = async () => {
+      const state = store.snapshot(undefined, { forkTables: true });
+      await packState.refreshOn(state, refreshing);
+      await addOwnDatasets(state);
+      await commitPackData(state);
+    };
+    await (sharedOrganization ? applyPackData() : store.initialize(applyPackData, { deferSave: true }));
   }
+  if (refreshing.length) startupPreset.refreshedDatasets = refreshing.map(({ id }) => id);
+  if (!startupPreset.applied)
+    await packState.compare(new Set([...priorSlices].filter((id) => !refreshing.some((item) => item.id === id))));
   if (startupProfile) {
     const installed = new Set(store.state.provenance?.datasetSlices);
     for (const { id } of datasets)
       if (!installed.has(id)) throw new Error('Missing receipt for startup dataset ' + id + '.');
     startupPreset.datasets = datasets.map(({ id }) => id);
-    startupPreset.appliedDatasets = startupPreset.datasets.filter((id) => !priorSlices.has(id));
+    startupPreset.appliedDatasets = addedDatasets;
   }
-  if (startupProfile?.defaultPersona) findPersona(startupProfile.defaultPersona);
+  if (startupProfile?.defaultPersona) {
+    const field = profileField(startupProfile.name, 'defaultPersona');
+    const { key, contactId = null, name = null } = withField(field, () => findPersona(startupProfile.defaultPersona));
+    startupPersona = { key, contactId, name };
+  }
   bootstrapTimings.presetMs = Math.round(performance.now() - bootstrapStageAt);
   if (personaInstance) {
     const state = store.snapshot(undefined, { forkTables: true });
@@ -10933,8 +12182,8 @@ export async function createSimulator(options) {
     state.simulator.environmentVariables = variables;
     state.simulator.portalOverrides = {
       ...state.simulator.portalOverrides,
-      settings: { ...state.simulator.portalOverrides?.settings, ...personaInstance.portalOverrides?.settings },
-      snippets: { ...state.simulator.portalOverrides?.snippets, ...personaInstance.portalOverrides?.snippets },
+      settings: mergePortalValues(state.simulator.portalOverrides?.settings, personaInstance.portalOverrides?.settings),
+      snippets: mergePortalValues(state.simulator.portalOverrides?.snippets, personaInstance.portalOverrides?.snippets),
     };
     state.simulator.mode = 'local';
     state.simulator.pageMode = 'local';
@@ -10943,7 +12192,10 @@ export async function createSimulator(options) {
   }
   // Closes everything the startup opened so far, then rethrows the startup error.
   const closeAfterStartupFailure = async (cause) => {
-    await close().catch((error_) => recordDiagnostic({ code: 'STARTUP_CLEANUP_FAILED', message: error_.message }));
+    await close().catch((error_) => {
+      recordDiagnostic({ code: 'STARTUP_CLEANUP_FAILED', message: error_.message });
+      if (Object.isExtensible(cause)) cause.cleanupErrors = error_.errors ?? [error_];
+    });
     throw cause;
   };
   try {
@@ -10953,6 +12205,7 @@ export async function createSimulator(options) {
       sharedOrganization?.organization ??
       (await organizationHost.createOrganization({
         initializing: true,
+        deferSave: true,
         change,
         settings: liveDataverseSettings,
         schema: () => solutionData?.schema ?? null,
@@ -10961,7 +12214,31 @@ export async function createSimulator(options) {
         reloadSources: (options) => reload(options),
       }));
     // Uploaded CLR registrations become visible only once the organization has imported its assemblies.
-    if (startupProfile?.operations) checkOperationOverrides(startupProfile.operations, operations, error);
+    const inProfile = (setting) => profileField(startupProfile?.name, setting);
+    assertKnownNames(startupProfile?.operations, {
+      at: inProfile('operations'),
+      kind: 'operation',
+      known: () => operations().map((item) => item.key),
+      error,
+    });
+    if (startupProfile?.operations)
+      checkOperationOverrides(startupProfile.operations, operations, error, { at: inProfile('operations') });
+    operationModes.check({
+      setting: operationSetting,
+      packs: !sharedOrganization,
+      otherSites: Boolean(portalGroup),
+      operations,
+      error,
+      diagnostic: recordDiagnostic,
+    });
+    assertKnownNames(startupProfile?.pluginRules, {
+      at: inProfile('pluginRules'),
+      kind: 'rule',
+      known: () => (store.state.plugins ?? []).map((rule) => rule.id),
+      error,
+    });
+    // The stages above left their save to this one: a start that they or the checks refuse keeps the file as it was.
+    if (!sharedOrganization) await store.initialize(() => {});
     organizationRecords = createModelDrivenRecordService({ organization, origin: () => localOrigin });
     // The site's authorization model (portal-authorization.mjs), reported once per start.
     store.setPortalAuthorization(
@@ -11002,8 +12279,11 @@ export async function createSimulator(options) {
     // The site's host application user exists with the site on the platform: a local one is created at start, so no
     // portal request (a rejected write, a Liquid POST) is the one that adds it. Idempotent; live mode creates none.
     if (config().mode !== 'live' && portal.website) await portalApplicationUser();
+    if (!sharedOrganization) store.declarePlatformTables();
     if (dataverseConfig.enabled && !sharedOrganization) {
-      dataverseCertificate = dataverseConfig.tls ? await ensureCertificate(dataverseCertificatePath) : null;
+      dataverseCertificate = dataverseConfig.tls
+        ? await ensureCertificate(dataverseCertificatePath, { shared: dataverseCertificateFile != null })
+        : null;
       // The Arc challenge's secret files sit beside the project state (.paqvilo/mirage/); other shapes need no secret directory.
       dataverse = await organizationHost.startApi({
         host,
@@ -11045,8 +12325,9 @@ export async function createSimulator(options) {
     deferSourceIndexWarm = false;
     renderer = warmRenderer(renderer);
     startupPhase('listener');
-    await listenOn(server, { host, port }, 'portal');
+    await listenOn(server, ownOrigin?.listenOptions?.() ?? { host, port }, 'portal');
     localOrigin = `http://${host === '::1' ? '[::1]' : host}:${server.address().port}`;
+    ownOrigin?.bound?.(localOrigin);
     // The administration listens on its own ephemeral port of the same host; its origin is announced once it listens.
     await listenOn(adminServer, { host, port: 0 }, 'admin');
     adminOrigin = `http://${host === '::1' ? '[::1]' : host}:${adminServer.address().port}`;
@@ -11056,27 +12337,32 @@ export async function createSimulator(options) {
     // The local identity provider: its own loopback port on the runtime's host, started with
     // the runtime and closed by close() (Ctrl+C, mirage stop, POST /_sim/api/shutdown).
     await externalSignIn.start({ host });
+    if (!sharedOrganization) await organizationHost.providers.azureEndpoints?.start();
     const companionPortal = {
       services: startupProfile?.companionServices ?? [],
+      site: setup?.site,
       portal: localOrigin,
       admin: adminOrigin,
       csrf: adminToken,
       startupPreset,
     };
-    const launchCompanions = async (portals) => {
-      companions = await launchRuntimeCompanions(portals, {
-        dataverse,
-        applications: dataverseConfig.applications,
-        store,
-        host: organizationHost,
-        saveState,
-        error,
-        change,
-        diagnostic: recordDiagnostic,
-        onShutdown,
-        startupPhase,
+    const launchCompanions = (portals) =>
+      startup.launch(async (stopped) => {
+        companions = await launchRuntimeCompanions(portals, {
+          dataverse,
+          applications: dataverseConfig.applications,
+          store,
+          host: organizationHost,
+          saveState,
+          error,
+          change,
+          diagnostic: recordDiagnostic,
+          onShutdown,
+          startupPhase,
+          stateDir,
+          signal: firstSignal(stopped, signal),
+        });
       });
-    };
     if (portalGroup) {
       portalGroup.companionPortals.push(companionPortal);
       if (!sharedOrganization) portalGroup.launchCompanions = portalGroup.bind(launchCompanions);
@@ -11091,69 +12377,252 @@ export async function createSimulator(options) {
   // reads a reload as pending from the first notification on, through the debounce and the host settle before reload().
   let watchNotified = 0,
     watchCovered = 0;
-  const changedPaths = new Set();
   let watchedLayers = '';
   const layerSignature = () =>
     JSON.stringify([
-      (solutionData.layers ?? []).map((layer) => layer.dir),
+      (solutionData.layers ?? []).map((layer) => [layer.dir, layer.looseFolders]),
       pcfLayers.map((layer) => layer.dir),
       solutionMetadata.plugins?.sourceFiles ?? [],
       portal.codeSite?.compiledDir ?? null,
+      suppliedWebFiles(portal).map((entry) => entry.file),
     ]);
-  // A full reload pass: deployment profiles, the portal export, Solutions and the recompiled state.
-  async function reloadPortalAndSolutionSources() {
-    activeProfiles = await loadDeploymentProfiles(profileConfig, config().deploymentProfilePin ?? null);
-    const imported = await importSource(config().modelDriven?.records);
+  const currentSources = () => ({
+    portal,
+    sourcePortal,
+    sourceDependencies,
+    generatedPresets,
+    solutionMetadata,
+    solutionData,
+    operationWorkflows,
+    solutionOperations,
+    codeComponents,
+    pcfLayers,
+    pcfPlatform,
+    fingerprint,
+    renderer,
+    activeProfiles,
+    solutionScan,
+    solutionInventory,
+    clientResources,
+  });
+  // Puts a reload's candidate in force in one synchronous step. A page render admitted before it is dispatched again
+  // (requirePortalSourceEpoch), so its response comes from one version of the sources.
+  function adoptSources(candidate) {
+    ({
+      portal,
+      sourcePortal,
+      sourceDependencies,
+      generatedPresets,
+      solutionMetadata,
+      solutionData,
+      operationWorkflows,
+      solutionOperations,
+      codeComponents,
+      pcfLayers,
+      pcfPlatform,
+      fingerprint,
+      renderer,
+      activeProfiles,
+      solutionScan,
+      solutionInventory,
+      clientResources,
+    } = candidate);
+    store.presetLibrary = generatedPresets;
+    portalSourceEpoch++;
+  }
+  const configuredPortal = async (source, metadata) =>
+    applyPortalOverrides(await environmentBound(source, store.state, metadata), config().portalOverrides);
+  // What a reload reads whatever its scope: the deployment profile, the portal export and what its scripts depend on.
+  async function importReloadSources() {
+    const replaced = sourcePortal,
+      pin = structuredClone(config().deploymentProfilePin ?? null),
+      records = structuredClone(config().modelDriven?.records);
+    const profiles = await loadProfiles(pin);
+    const imported = await importSource(records, profiles);
     if (requirePortalSource) assertPortalSource(imported);
-    const replaced = sourcePortal;
-    const configured = async (source, metadata) =>
-      applyPortalOverrides(await environmentBound(source, store.state, metadata), config().portalOverrides);
-    // Requests are answered from the previous sources until every check that can refuse the new ones has passed.
-    const candidate = await configured(imported);
-    const dependencies = withObservedDependencies({
-      ...(await discoverSourceDependencies(candidate)),
-      compat: localOverrides.compat,
+    const candidate = { ...currentSources(), activeProfiles: profiles, sourcePortal: imported };
+    return publishing.prepare(candidate, async () => {
+      candidate.portal = await configuredPortal(imported);
+      const dependencies = withObservedDependencies({
+        ...(await discoverSourceDependencies(candidate.portal, { sources: scriptSourceCache })),
+        compat: localOverrides.compat,
+      });
+      return { replaced, pin, records, imported, profiles, dependencies, portal: candidate.portal };
     });
-    const solutions = await readSolutions({ source: candidate });
+  }
+  // False when a configuration change replaced or selected other sources after `loaded` was read: a deployment profile
+  // switch that finished meanwhile, or one that had set the portal but not yet its pin when the import began. Asked in
+  // the change queue, where no switch is halfway.
+  const stillSelected = (loaded) =>
+    sourcePortal === loaded.replaced &&
+    isDeepStrictEqual(config().deploymentProfilePin ?? null, loaded.pin) &&
+    isDeepStrictEqual(config().modelDriven?.records, loaded.records);
+  // The findings of the last full load. A content reload keeps them: it does not repeat the steps that raised them.
+  let loadFindings = new Set();
+  // A finding that a content reload raises again replaces the kept one.
+  const repeatedFindings = (raised) => {
+    const text = ({ time: _time, traceId: _trace, spanId: _span, ...finding }) => JSON.stringify(finding);
+    const again = new Set(raised.map(text));
+    return new Set([...loadFindings].filter((finding) => again.has(text(finding))));
+  };
+  const contentMetadata = createCommittedMetadata({ store, read: modelMetadata });
+  /**
+   * The short reload: only what pages read changed (portal-content-reload.mjs), so the Solutions, the permissions and
+   * the rest of the state are kept, and nothing is saved. False when the change needs the full reload.
+   */
+  async function reloadPortalContent(loaded) {
+    const previousFindings = new Set(diagnostics.list());
+    const reloaded = await change(async () => {
+      if (!stillSelected(loaded)) return false;
+      const candidate = {
+        ...currentSources(),
+        activeProfiles: withDefinedVariables(loaded.profiles, solutionData.environmentVariables),
+        sourcePortal: loaded.imported,
+        sourceDependencies: loaded.dependencies,
+      };
+      return publishing.prepare(candidate, async () => {
+        candidate.portal = await configuredPortal(loaded.imported);
+        candidate.generatedPresets = initialState(candidate.portal, bootstrapOptions()).presets;
+        const metadata = contentReloadMetadata(currentSources(), candidate, { savedPresets: store.state.presets });
+        if (!metadata) return false;
+        candidate.solutionMetadata = metadata;
+        const effective = contentMetadata.current(metadata);
+        const tables = changedProjections(
+          projectedTables(portal, effective),
+          projectedTables(candidate.portal, effective),
+          store.state.mappings,
+        );
+        if (!tables) return false;
+        candidate.fingerprint = await calculateFingerprint(undefined, candidate);
+        // Read again: a request can have changed the metadata since.
+        candidate.renderer = await warmRendererInSteps(
+          buildRenderer(candidate.portal, contentMetadata.current(metadata)),
+        );
+        await publishContent(tables, candidate);
+        return true;
+      });
+    });
+    if (reloaded) {
+      const raised = diagnostics.list().filter((finding) => !previousFindings.has(finding));
+      // What this pass raised is not kept by the next one, which raises it again unless it was fixed.
+      loadFindings = loadFindings.difference(repeatedFindings(raised));
+      diagnostics.remove(previousFindings.difference(loadFindings));
+    }
+    return reloaded;
+  }
+  async function publishContent(tables, candidate) {
+    const publish = () => publishProjectedRows(tables, () => adoptSources(candidate));
+    if (!storageAdapter) return publish();
+    return storageAdapter.bootstrap(publish, () => store.state, { tables: new Set(Object.keys(tables)) });
+  }
+  // The projected portal tables with `site` as this portal. A shared organization holds the rows of all its portals.
+  let lastProjection = null;
+  const projectedTables = (site, metadata) => {
+    if (portalGroup)
+      return sharedManagementTables(
+        portalGroup.projections.map((projection) =>
+          projection === siteProjection ? () => powerPagesTables(site, metadata) : projection,
+        ),
+      );
+    // A reload compares the tables it prepares with those of the portal in force: the ones the last reload prepared.
+    // The merge above changes what it gets, so it always takes new ones.
+    if (lastProjection?.site !== site || lastProjection.metadata !== metadata)
+      lastProjection = { site, metadata, tables: powerPagesTables(site, metadata) };
+    return lastProjection.tables;
+  };
+  // The rows of the projected portal tables follow the export in memory: a start derives them from the export again, and
+  // what a visitor changed in them is kept as an overlay (model-driven-storage.mjs), which its own write has saved. Added,
+  // removed or moved rows take a row transaction, which can be undone, and are written with the next save.
+  async function publishProjectedRows(tables, adopt) {
+    const sameRows = () =>
+      Object.entries(tables).every(([entity, { idColumn, rows }]) =>
+        isDeepStrictEqual(
+          rows.map((row) => row[idColumn]),
+          (store.state.tables[entity] ?? []).map((row) => row[idColumn]),
+        ),
+      );
+    const inMemory = sameRows();
+    const published = await store.transact(
+      () => {
+        // A write that was queued before this transaction changed the rows: choose again.
+        if (inMemory && !sameRows()) return false;
+        // The projected portal tables hold no form, view, app or site map.
+        const carry = contentMetadata.carrier();
+        managementStorage.materializeRows(tables);
+        if (inMemory && Object.keys(tables).length) store.committed(Object.keys(tables));
+        store.onCommit(() => {
+          adopt();
+          carry();
+        });
+        return true;
+      },
+      inMemory
+        ? { lazyReadSnapshot: true, skipSaveIfUnchanged: true }
+        : { incremental: true, derivedTables: new Set(Object.keys(tables)) },
+    );
+    if (!published) await publishProjectedRows(tables, adopt);
+  }
+  /**
+   * The full reload: the Solutions are read and the whole state is composed again. Everything is prepared beside the
+   * sources in force, which answer requests until the state commits; a failure leaves them as they are. False when
+   * `loaded` is no longer what the configuration selects.
+   */
+  async function reloadPortalAndSolutionSources(loaded) {
+    const solutions = await publishing.prepare({ ...currentSources(), activeProfiles: loaded.profiles }, () =>
+      readSolutions({ source: loaded.portal }),
+    );
     organizationHost.checkSources(solutions.data.layers);
     // Include preliminary checks in the old findings. The final binding below can report a denied or missing
     // secret before the state transaction starts. Keep those findings and the ones raised during publication.
-    const previousFindings = new Set(diagnostics);
-    // The switch queues with configuration changes and takes the overrides in force now. It comes before the publication
-    // below, so a request that read the previous settings is not answered with the new table permissions.
-    await change(async () => {
-      // A deployment profile switch that finished meanwhile keeps its own import.
-      const source = sourcePortal === replaced ? imported : sourcePortal;
-      const next = await configured(source, solutions.data);
-      const { presets } = initialState(next, { ...bootstrapOptions(), metadata: solutions.data });
-      if (source === imported) sourceDependencies = dependencies;
-      [sourcePortal, portal, generatedPresets] = [source, next, presets];
-      solutions.publish();
-      activeProfiles = withDefinedVariables(activeProfiles, solutionData.environmentVariables);
-      store.presetLibrary = generatedPresets;
+    const previousFindings = diagnostics.list();
+    // The switch queues with configuration changes and takes the overrides in force now.
+    const published = await change(async () => {
+      if (!stillSelected(loaded)) return false;
+      const candidate = {
+        ...currentSources(),
+        ...solutions.sources,
+        sourcePortal: loaded.imported,
+        sourceDependencies: loaded.dependencies,
+      };
+      candidate.activeProfiles = withDefinedVariables(loaded.profiles, candidate.solutionData.environmentVariables);
+      await publishing.prepare(candidate, () => publishCandidate(candidate));
+      return true;
     });
-    // Publish the new source fingerprint and renderer before the recompiled
-    // state, so no status read pairs reloaded data with the old fingerprint.
-    fingerprint = await calculateFingerprint();
-    renderer = warmRenderer(buildRenderer());
+    if (!published) return false;
+    // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
+    diagnostics.remove(previousFindings);
+    localResources.check();
+    loadFindings = new Set(diagnostics.list());
+    return true;
+  }
+  async function publishCandidate(candidate) {
+    candidate.portal = await configuredPortal(candidate.sourcePortal, candidate.solutionData);
+    candidate.generatedPresets = initialState(candidate.portal, bootstrapOptions(candidate.solutionData)).presets;
+    candidate.fingerprint = await calculateFingerprint(undefined, candidate);
     // One isolated transaction, as in standalone-runtime.mjs: the recompiled state (the new table permissions among it) and
     // the re-registered Solution source modules (custom APIs, duplicate rules, workflows, plug-in registrations) commit
-    // together or not at all.
+    // together or not at all, and the sources that produced them come into force with that commit.
     const publish = () =>
       store.transact(
         async () => {
-          await replaceCompiledState(store.snapshot(undefined, { forkTables: true }));
+          const library = store.presetLibrary;
+          store.onRollback(() => (store.presetLibrary = library));
+          store.presetLibrary = candidate.generatedPresets;
+          await replaceCompiledState(store.state, { expectedRevision: store.revision, inPlace: true });
           if (!sharedOrganization) {
-            await organizationHost.refreshSources();
-            await organizationHost.loadCanvas();
+            await organizationHost.refreshSources(candidate.solutionData?.schema);
+            await organizationHost.loadCanvas({ publish: (use) => store.onCommit(use) });
           }
+          candidate.renderer = await warmRendererInSteps(buildRenderer());
+          store.onCommit(() => {
+            adoptSources(candidate);
+            // Sources that leave the state as it is are not saved, but what is read from them is read again.
+            store.committed();
+          });
         },
-        { isolated: true },
+        { isolated: true, concurrentReads: true, skipSaveIfUnchanged: true },
       );
-    // A full list drops its oldest entries meanwhile, so the previous findings are known by identity.
-    await change(() => (storageAdapter ? storageAdapter.bootstrap(publish, () => store.state) : publish()));
-    for (let index = diagnostics.length - 1; index >= 0; index--)
-      if (previousFindings.has(diagnostics[index])) diagnostics.splice(index, 1);
+    await (storageAdapter ? storageAdapter.bootstrap(publish, () => store.state) : publish());
   }
   // A pass that changed the set of layers restarts the watcher with the new list.
   async function restartWatcherForLayers(notified) {
@@ -11163,8 +12632,43 @@ export async function createSimulator(options) {
     // report it again: one more pass reads those paths.
     if (watchNotified > notified) reloadRequested = true;
   }
-  async function reload({ settle = true } = {}) {
+  // The last failed reload with its finding, null once a reload succeeds. Letting go of a locked file raises no file event,
+  // so a pass that failed is asked for again while a notification of the watcher is still unread.
+  let failedReload = null,
+    readNotifications = 0;
+  const failedReloadStatus = () =>
+    failedReload && {
+      message: failedReload.finding.message,
+      at: failedReload.at,
+      files: [...changedPaths.keys()].sort(compareText).slice(0, 50),
+      retrying: sourceRetry.pending,
+    };
+  function reloadRecovered() {
+    if (failedReload) diagnostics.remove([failedReload.finding]);
+    failedReload = null;
+  }
+  function reloadFailed(error) {
+    // The same failure of a further attempt is one finding.
+    if (failedReload?.finding.message === error.message) return;
+    reloadRecovered();
+    recordDiagnostic({ code: 'RELOAD_FAILED', message: error.message });
+    failedReload = {
+      finding: diagnostics.list().findLast((entry) => entry.code === 'RELOAD_FAILED'),
+      at: new Date().toISOString(),
+    };
+  }
+  const retryUnread = (held) => {
+    if (watch && !closing && watchNotified > readNotifications) void sourceRetry.failed(held);
+  };
+  // A call always reads everything again. The watcher knows which files changed: it asks for the short reload when it can.
+  let fullReloadRequested = false,
+    changesLost = false;
+  async function reload({ settle = true, watched = false } = {}) {
     if (closing) return;
+    if (!watched) {
+      fullReloadRequested = true;
+      sourceChanges.unknown();
+    }
     // Settled outside the host change queue (as standalone-runtime.mjs does): a job's api.change would wait on a held queue.
     // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
     try {
@@ -11172,92 +12676,141 @@ export async function createSimulator(options) {
     } catch (error) {
       // No pass runs for the notifications seen so far: they fail as a failed pass does, and status returns to idle.
       watchCovered = watchNotified;
-      recordDiagnostic({ code: 'RELOAD_FAILED', message: error.message });
+      reloadFailed(error);
+      retryUnread();
       throw error;
     }
     if (closing) return;
     reloadRequested = true;
     if (reloadPromise) return reloadPromise;
-    reloadPromise = publishPortalSource(async () => {
+    reloadPromise = (async () => {
       while (reloadRequested && !closing) {
         reloadRequested = false;
         // The notifications this pass reads; a later one is covered by the next pass.
         const notified = watchNotified;
-        const previous = {
-          portal,
-          sourcePortal,
-          sourceDependencies,
-          generatedPresets,
-          solutionMetadata,
-          solutionData,
-          operationWorkflows,
-          solutionOperations,
-          codeComponents,
-          pcfLayers,
-          pcfPlatform,
-          fingerprint,
-          renderer,
-          activeProfiles,
-          solutionScan,
-          solutionInventory,
-          clientResources,
-          canvasRecords: organizationHost.canvas.records,
-          canvasDiagnostics: organizationHost.canvas.diagnostics,
+        const taken = new Map(changedPaths);
+        const changed = [...taken.keys()].sort(compareText);
+        changedPaths.clear();
+        sourceRetry.started();
+        // What was reported since then is newer.
+        const putBack = (files) => {
+          for (const file of files) if (!changedPaths.has(file)) changedPaths.set(file, taken.get(file));
         };
+        const readAll = fullReloadRequested || changesLost;
+        const portalOnly = !readAll && portalPathsOnly(changed);
+        const controlsOnly = !readAll && controlSourcesOnly(changed);
+        fullReloadRequested = false;
+        let held = [];
         try {
-          const started = performance.now();
-          const changed = [...changedPaths].sort(compareText);
-          changedPaths.clear();
-          const controlsOnly = controlSourcesOnly(changed);
-          if (controlsOnly) await reloadCodeComponentSources();
-          else await reloadPortalAndSolutionSources();
-          revision++;
-          bootstrapTimings.lastReload = {
-            at: new Date().toISOString(),
-            durationMs: Math.round(performance.now() - started),
-            changed: changed.slice(0, 50),
-            changedCount: changed.length,
-          };
-          recordDiagnostic(sourcesReloadedDiagnostic(revision, changed, controlsOnly));
-          recordReloadNotices(previous.sourcePortal, sourcePortal, revision);
-          await restartWatcherForLayers(notified);
-          watchCovered = Math.max(watchCovered, notified);
-          publishLog('reload', {
-            revision,
-            message: `Sources reloaded (revision ${revision}, ${changed.length} changed path(s)).`,
-          });
-          events.send(`event: reload\ndata: ${revision}\n\n`);
+          held = await heldFiles(changed);
+          if (held.length && sourceRetry.waits) throw heldFileError(held);
+          await reloadPass({ changed, portalOnly, controlsOnly, notified });
+          reloadRecovered();
+          putBack(held.map(({ file }) => file));
+          if (held.length) void sourceRetry.failed(held);
+          else {
+            readNotifications = notified;
+            sourceRetry.succeeded();
+          }
         } catch (err) {
-          portal = previous.portal;
-          sourcePortal = previous.sourcePortal;
-          sourceDependencies = previous.sourceDependencies;
-          generatedPresets = previous.generatedPresets;
-          store.presetLibrary = generatedPresets;
-          solutionMetadata = previous.solutionMetadata;
-          solutionData = previous.solutionData;
-          operationWorkflows = previous.operationWorkflows;
-          solutionOperations = previous.solutionOperations;
-          codeComponents = previous.codeComponents;
-          pcfLayers = previous.pcfLayers;
-          pcfPlatform = previous.pcfPlatform;
-          fingerprint = previous.fingerprint;
-          renderer = previous.renderer;
-          activeProfiles = previous.activeProfiles;
-          ({ solutionScan, solutionInventory, clientResources } = previous);
-          organizationHost.canvas.records = previous.canvasRecords;
-          organizationHost.canvas.diagnostics = previous.canvasDiagnostics;
           watchCovered = Math.max(watchCovered, notified);
-          recordDiagnostic({ code: 'RELOAD_FAILED', message: err.message });
+          putBack(changed);
+          reloadFailed(err);
+          // What this pass was to read outside the portal export is still unread, whatever changes next.
+          fullReloadRequested ||= !portalOnly;
           // A change reported while this pass read the sources (a checkout still writing, a folder put back) was not
           // read by it: it gets its own pass, as after a pass that published. Only the last pass's failure is thrown.
           reloadRequested ||= watchNotified > notified;
-          if (!reloadRequested || closing) throw err;
+          if (!reloadRequested || closing) {
+            retryUnread(held);
+            throw err;
+          }
         }
       }
-    }).finally(() => {
+    })().finally(() => {
       reloadPromise = null;
     });
     return reloadPromise;
+  }
+  async function reloadPass({ changed, portalOnly, controlsOnly, notified }) {
+    const started = performance.now(),
+      previousPortal = sourcePortal;
+    sourcesReadAt = Date.now();
+    let scope = controlsOnly && (await reloadCodeComponentSources()) ? 'code-components' : null;
+    // Sources that a configuration change replaced while they were read are read again, for what it selected.
+    /* NOSONAR: close() sets it while the sources are read */ while (!scope && !closing) {
+      const loaded = await importReloadSources();
+      if (portalOnly && (await reloadPortalContent(loaded))) scope = 'portal-content';
+      else if (await reloadPortalAndSolutionSources(loaded)) scope = 'full';
+    }
+    if (!scope) return;
+    // A web file edit was announced when it was saved (announceWebFiles): nothing else changed since.
+    const announced = scope === 'portal-content' && fingerprint === announcedFingerprint;
+    announcedFingerprint = null;
+    if (!announced) revision++;
+    bootstrapTimings.lastReload = {
+      at: new Date().toISOString(),
+      durationMs: Math.round(performance.now() - started),
+      scope,
+      changed: changed.slice(0, 50),
+      changedCount: changed.length,
+    };
+    recordDiagnostic(sourcesReloadedDiagnostic(revision, changed, scope, appliedPermissionModel?.source));
+    recordReloadNotices(previousPortal, sourcePortal, revision);
+    await restartWatcherForLayers(notified);
+    watchCovered = Math.max(watchCovered, notified);
+    if (announced) return;
+    publishLog('reload', {
+      revision,
+      message: `Sources reloaded (revision ${revision}, ${changed.length} changed path(s)).`,
+    });
+    events.send(`event: reload\ndata: ${revision}\n\n`);
+  }
+  // Files outside the export that the active deployment profile's `pages` section reads.
+  const pagesProfileFiles = () => [
+    ...[activeProfiles.pagesFile ?? []].flat(),
+    ...suppliedWebFiles(portal).map((entry) => entry.file),
+  ];
+  const portalPathsOnly = (changed) =>
+    onlyPortalPaths(changed, {
+      sourceDir,
+      pagesFiles: pagesProfileFiles(),
+      otherSources: [
+        ...(solutionData.layers ?? []).map((layer) => layer.dir),
+        ...solutionRoots.filter((root) => !isWithin(sourceDir, root)),
+        ...(modelDrivenSettingsValue.clientSources ?? []),
+        ...(solutionMetadata.plugins?.sourceFiles ?? []),
+        ...canvasSourceWatch(settingOptionsRest.canvas?.sources, projectRoot).roots,
+        ...(settingOptionsRest.pcf?.sources ?? []).map((source) => source.path),
+        ...(settingOptionsRest.pcf?.platformLibraries ?? []),
+        ...pcfLayers.map((layer) => layer.dir),
+        ...[portal.codeSite?.configFile, portal.codeSite?.compiledDir].filter(Boolean),
+        ...['environmentVariables', 'connectionReferences'].flatMap((section) =>
+          [activeProfiles.enabled[section] ? activeProfiles.sources[section] : []].flat(),
+        ),
+      ],
+    });
+  // The bytes of a web file are read for each request, so the browser is told as soon as the file is saved. The pass that
+  // follows refreshes the source index and the script dependencies. With the content delivery network model the bytes are
+  // kept until that pass publishes, so its event is the first after which a page gets the new file.
+  let announcedFingerprint = null;
+  async function announceWebFiles(changed) {
+    if (observedCdn(portal)) return;
+    const served = new Set(portal.webFiles.map((entry) => entry.file && path.resolve(entry.file)));
+    // `add` too: the comparison after the start does not know that the file was there before.
+    const edited = changed.filter(([file, event]) => event !== 'unlink' && served.has(path.resolve(file)));
+    if (!edited.length) return;
+    // With another change in the same save, the fingerprint and that change's own event follow with the pass.
+    if (edited.length === changed.length) {
+      const epoch = portalSourcePublications ? null : portalSourceEpoch;
+      const next = await calculateFingerprint();
+      // Sources published meanwhile have their own event, and a fingerprint that is newer than this one.
+      if (closing || next === fingerprint || epoch !== portalSourceEpoch) return;
+      announcedFingerprint = fingerprint = next;
+    }
+    revision++;
+    publishLog('reload', { revision, message: `Web files changed (revision ${revision}).` });
+    events.send(`event: reload\ndata: ${revision}\n\n`);
   }
   // Watch : the portal export plus only the table-metadata parts of each
   // solution layer (Entities, Other, OptionSets, environment variables); a change in
@@ -11265,12 +12818,14 @@ export async function createSimulator(options) {
   async function restartWatcher() {
     if (closing) return;
     const previousWatcher = watcher;
+    sourceChanges.listen(null);
     const layers = solutionData.layers ?? [];
     watchedLayers = layerSignature();
     clearTimeout(watcherTimer);
     const pluginSources = [
       ...(solutionMetadata.plugins?.sourceFiles ?? []),
       ...Object.values(profileConfig.profiles).flatMap((sources) => Object.values(sources).flat()),
+      ...suppliedWebFiles(portal).map((entry) => entry.file),
     ];
     const pluginSourceKeys = new Set(pluginSources.map((file) => path.resolve(file).toLowerCase()));
     const clientSources = modelDrivenSettingsValue.clientSources ?? [];
@@ -11284,6 +12839,20 @@ export async function createSimulator(options) {
       ...(settingOptionsRest.pcf?.platformLibraries ?? []),
       ...pcfLayers.map((layer) => layer.dir),
     ];
+    // Every file of a canvas app source and of a compiled code site is a source.
+    const isWholeSource = (file) =>
+      canvasWatch.contains(file) ||
+      (codeSite?.compiledDir && (file === codeSite.compiledDir || file.startsWith(codeSite.compiledDir + path.sep)));
+    const isOutput = stateOutputFilter({
+      stateFile,
+      files: storageAdapter?.dataFiles,
+      storageRoots: stateFile
+        ? localStorageRoots(settingOptionsRest.providers, path.dirname(path.resolve(stateFile)))
+        : [],
+      stateDir,
+      // The services of all portals of an organization keep their logs in one state directory.
+      services: portalGroup?.companionServices ?? startupProfile?.companionServices,
+    });
     const ignoreSource = solutionWatchFilter({
       sourceDir,
       roots: [...solutionRoots, ...clientSources],
@@ -11292,8 +12861,14 @@ export async function createSimulator(options) {
         ...layers,
         ...clientSources.filter((source) => !/[.]js$/i.test(source)).map((dir) => ({ type: 'directory', dir })),
       ],
-      exclude: stateFile ? [path.dirname(path.resolve(stateFile))] : [],
+      exclude: [isOutput],
     });
+    const ignored = (file, stats) =>
+      pluginSourceKeys.has(path.resolve(file).toLowerCase()) ||
+      file === codeSite?.configFile ||
+      (isWholeSource(file) && !isOutput(file))
+        ? false
+        : ignoreSource(file, stats);
     watcher = sourceWatcher(
       [
         sourceDir,
@@ -11306,16 +12881,10 @@ export async function createSimulator(options) {
       ],
       {
         ignoreInitial: true,
-        ignored: (file, stats) =>
-          pluginSourceKeys.has(path.resolve(file).toLowerCase()) ||
-          canvasWatch.contains(file) ||
-          file === codeSite?.configFile ||
-          (codeSite?.compiledDir && (file === codeSite.compiledDir || file.startsWith(codeSite.compiledDir + path.sep)))
-            ? false
-            : ignoreSource(file, stats),
+        ignored,
         awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
       },
-      { server },
+      { server, since: sourcesReadAt, previous: previousWatcher },
     );
     const watched = watcher;
     const watchReady = new Promise((resolve) => {
@@ -11329,17 +12898,39 @@ export async function createSimulator(options) {
       watched.once('ready', settled);
       watched.once('error', settled);
     });
-    watcher.on('all', (_event, file) => {
-      if (closing) return;
+    const scheduleReload = () => {
       watchNotified++;
-      if (file) changedPaths.add(file);
       clearTimeout(watcherTimer);
       watcherTimer = setTimeout(() => {
-        if (!closing) reload().catch(() => {});
+        if (closing) return;
+        announceWebFiles([...changedPaths]).catch(() => {});
+        reload({ watched: true }).catch(() => {});
       }, 250);
+    };
+    watcher.on('all', (event, file) => {
+      if (closing || isOutput.parentFolder(event, file ?? '')) return;
+      if (file) changedPaths.set(file, event);
+      sourceChanges.note(event, file ?? '');
+      scheduleReload();
     });
-    watcher.on('error', (err) => recordDiagnostic({ code: 'WATCH_ERROR', message: err.message }));
+    // Changes were lost, in the export or outside it. The watcher now compares the files and reports those that changed,
+    // which can be none (a late notice of what the start has read). Until then a pass reads everything.
+    watcher.on('lost', () => {
+      if (closing) return;
+      sourceChanges.unknown();
+      changesLost = true;
+      // A pass that runs now has relied on the reported files.
+      if (reloadPromise) scheduleReload();
+    });
+    watcher.on('compared', () => {
+      changesLost = false;
+    });
+    watcher.on('error', (err) => {
+      sourceChanges.unknown();
+      recordDiagnostic({ code: 'WATCH_ERROR', message: err.message });
+    });
     await watchReady;
+    sourceChanges.listen(ignored);
     bootstrapTimings.watcher =
       watched.nativeWatchCount?.() > 0
         ? { backend: 'windows-recursive', handles: watched.nativeWatchCount() }
@@ -11348,7 +12939,16 @@ export async function createSimulator(options) {
   }
   // The watcher starts after the listeners and shares the startup cleanup: a failure closes what the startup opened.
   if (watch) await restartWatcher().catch(closeAfterStartupFailure);
+  try {
+    startup.throwIfStopped();
+  } catch (error_) {
+    await closeAfterStartupFailure(error_);
+  }
+  ready = true;
+  startupTableSizes = largestTables(store.state.tables);
   bootstrapTimings.startupMs = bootstrapTimings.listenerMs = Math.round(performance.now() - startedAt);
+  localResources.check();
+  loadFindings = new Set(diagnostics.list());
   startupPhase('listener-ready');
   const simulator = {
     server,
@@ -11363,6 +12963,7 @@ export async function createSimulator(options) {
     // This runtime's instance (id, name, start, host, container) and its identity document (GET /.well-known/paqvilo).
     instance: runtimeIdentity.instance(),
     identity: () => identityDocument('portal'),
+    [RUNNING]: running,
     ...(settingOptionsRest.selectedPluginRoot
       ? { selectedPluginBuilds: () => structuredClone(solutionMetadata.plugins.selectedBuilds) }
       : {}),
@@ -11376,6 +12977,8 @@ export async function createSimulator(options) {
     get identityProvider() {
       return externalSignIn.status();
     },
+    // The loopback Azure endpoints (null when off): connectionStrings() for tools and tests.
+    azureEndpoints: organizationHost.providers.azureEndpoints,
     // The simulated Dataverse API listener (null when disabled), for tools and tests.
     get dataverse() {
       return dataverse
@@ -11390,22 +12993,27 @@ export async function createSimulator(options) {
           }
         : null;
     },
-    state: exposedState,
+    ...handleMethods({ state: exposedState, preflight, reload: ({ settle } = {}) => reload({ settle }) }),
     // The administration token (x-sim-csrf on /_sim); constant for the life of the server. The portal's page token is portalToken.
     csrf: adminToken,
     portalToken: csrf,
-    // The preflight report of this running simulator (GET /_sim/api/preflight): { scenario, strict }.
-    preflight,
     // Resolves once every committed-event job (asynchronous plug-in steps, web hooks, row-triggered flows, due scheduled
     // jobs) has run: the durable job queue runs on the scheduler, so awaiting the store queue alone is not enough.
     settle: () => organizationHost.settle(),
+    // What close() still waits for, by kind; an organization's shared work is counted by the portal that closes it.
+    pendingWork: () => ({
+      requests: activeRequests.size,
+      companions: companions?.running() ?? 0,
+      ...(sharedOrganization ? {} : organizationHost.pendingWork()),
+    }),
     applyPreset: (name) => change(() => applySelectedPreset(name)),
     // Sign-in for tools and tests that render portal routes as a persona :
     // { cookieHeader: "paqvilo-mirage-auth-<port>=…" for a Cookie request header, identity }.
     // browserSession: true issues the session as a browser sign-in (lifetime, security stamp) with its Set-Cookie
     // header in setCookie; without it the cookie value is a programmatic session for tools and tests.
-    signIn: (contactId, { browserSession = false, ...options } = {}) => {
-      const session = signInSession(contactId, options);
+    signIn: (contactId, { browserSession = false, roles, ...unknown } = {}) => {
+      assertKnownOptions('simulator.signIn(contactId, options)', unknown, ['roles', 'browserSession']);
+      const session = signInSession(contactId, { roles });
       if (browserSession) {
         const setCookie = authSessions.cookie(session);
         return { cookieHeader: cookieRequestHeader(setCookie), setCookie, identity: describeSession(session) };
@@ -11417,11 +13025,13 @@ export async function createSimulator(options) {
     },
     // The trace store's read and settings methods (docs/design/tracing.md), as the testing client exposes them.
     trace: traceMethods(traces),
-    reload,
     close,
   };
   if (portalGroup)
-    for (const method of ['state', 'applyPreset', 'preflight', 'signIn', 'reload', 'close'])
+    for (const method of ['state', 'applyPreset', 'preflight', 'signIn', 'reload', 'close', RUNNING])
       simulator[method] = portalGroup.bind(simulator[method]);
+  // The sites of a shared organization resume its saved work together, once every site is ready (createPortalGroup).
+  // A start aborted this late is closed again and its files are put back, so nothing of it may run.
+  else if (!signal?.aborted) organizationHost.resume();
   return simulator;
 }

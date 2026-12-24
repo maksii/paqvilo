@@ -18,6 +18,7 @@ import {
   businessUnitOf,
   dataverseIdentity,
   grantAccess,
+  grantNewRole,
   ownerColumns,
   ownershipOf,
   parseAccessMask,
@@ -27,6 +28,7 @@ import {
 } from './dataverse-security.mjs';
 import { relationshipsOf, standardFields } from './dataverse-standard.mjs';
 import {
+  authorizeTarget,
   body,
   callerWriteOptions,
   csdlOf,
@@ -39,6 +41,7 @@ import {
   notFound,
   refId,
   roleIdsOfUser,
+  roleUpdateDenied,
   sameId,
   systemuserByAad,
   systemuserOf,
@@ -107,18 +110,69 @@ const teamOf = (store, id) => {
   if (!found) throw notFound('team', id);
   return found;
 };
-// A shared link is a team row whose sharelinkqualifier holds the rights. Its id is a random uuid, one per record and rights, so a
-// token cannot be computed from the record id. ponytail: the team table stands in for a link table, which is not in the standard set.
+// A shared link is a team row that shows the rights in sharelinkqualifier, and an entry in state.dataverse.sharedLinks keyed by
+// that row's id: { token, logical, id, mask, grantees }. The token is random and lives in the entry only, so no read of the
+// team table (which most users may read) gives what GrantAccessUsingSharedLink needs; the entry also decides the record and the
+// rights, whatever the row says later. ponytail: the team table stands in for a link table, which is not in the standard set.
 const isLink = (team) => team.sharelinkqualifier != null;
-// The shared link that GenerateSharedLink stored for a record and rights, or undefined.
-const linkOf = (store, { logical, id, mask }) =>
-  tableOf(store, 'team').find(
-    (team) =>
-      isLink(team) &&
-      sameId(refId(team.regardingobjectid), id) &&
-      team.regardingobjecttypecode === logical &&
-      String(team.sharelinkqualifier) === String(mask),
+const sharedLinks = (store) => {
+  store.state.dataverse ??= {};
+  store.state.dataverse.sharedLinks ??= {};
+  return store.state.dataverse.sharedLinks;
+};
+// Link rows of an earlier version have no entry and list their grantees on the row. They get an entry without a token: the old
+// link is refused, and the next GenerateSharedLink gives a new one.
+function adoptLinkRows(store) {
+  for (const team of store.state.tables.team ?? []) {
+    if (!isLink(team) || store.state.dataverse?.sharedLinks?.[key(team.teamid)]) continue;
+    sharedLinks(store)[key(team.teamid)] = {
+      token: null,
+      logical: team.regardingobjecttypecode,
+      id: refId(team.regardingobjectid),
+      mask: Number(team.sharelinkqualifier),
+      grantees: team.grantees ?? [],
+    };
+    delete team.grantees;
+  }
+}
+const linkRowExists = (store, teamId) =>
+  (store.state.tables.team ?? []).some((team) => isLink(team) && sameId(team.teamid, teamId));
+// A reset and a state import replace the team rows but keep state.dataverse: an entry whose row is gone is no link any more.
+function settleLinks(store) {
+  adoptLinkRows(store);
+  for (const teamId of Object.keys(store.state.dataverse?.sharedLinks ?? {}))
+    if (!linkRowExists(store, teamId)) delete store.state.dataverse.sharedLinks[teamId];
+}
+/** The stored links as a state export shows them: without their tokens. An imported link needs GenerateSharedLink again. */
+export const withoutLinkTokens = (links) =>
+  links && Object.fromEntries(Object.entries(links).map(([id, link]) => [id, { ...link, token: null }]));
+// The stored links of a record ([team id, entry]), for one set of rights when `mask` is given.
+const linksOf = (store, { logical, id, mask = null }) =>
+  Object.entries(store.state.dataverse?.sharedLinks ?? {}).filter(
+    ([teamId, link]) =>
+      sameId(link.id, id) &&
+      link.logical === logical &&
+      (mask === null || link.mask === mask) &&
+      linkRowExists(store, teamId),
   );
+// The refusal for a URL without a live shared link is a guess.
+const noSharedLink = () => invalid('The URL does not carry a shared link.');
+// The link a record URL carries, as [team id, entry]: the token names it. A record named in the URL must be the link's record.
+const LINK_PARAMETERS = new Set(['sharelink', 'sharedlink']);
+function linkOfUrl(store, value) {
+  if (!URL.canParse(String(value ?? ''))) return undefined;
+  const query = [...new URL(String(value)).searchParams].map(([name, text]) => [name.toLowerCase(), text]);
+  const token = query.find(([name]) => LINK_PARAMETERS.has(name))?.[1];
+  const named = Object.fromEntries(query);
+  if (!token) return undefined;
+  return Object.entries(store.state.dataverse?.sharedLinks ?? {}).find(
+    ([teamId, link]) =>
+      link.token === token &&
+      (named.etn == null || named.etn === link.logical) &&
+      (named.id == null || sameId(named.id.replace(/[{}]/g, ''), link.id)) &&
+      linkRowExists(store, teamId),
+  );
+}
 const ownsRows = (store, id) =>
   Object.entries(store.state.mappings).some(
     ([logical, mapping]) =>
@@ -185,17 +239,16 @@ function moveTeamOwnedRecords(store, teamId, unitRef, identity, options) {
 }
 
 // A shared-link row. The target's business unit and the organization are copied as the other team rows carry them.
-function linkRow(store, { token, logical, id, mask, row }) {
+function linkRow(store, { teamId, logical, id, mask, row }) {
   const org = organizationRecord(store);
   return {
-    teamid: token,
+    teamid: teamId,
     name: 'Shared link',
     teamtype: OWNER_TEAM,
     systemmanaged: false,
     sharelinkqualifier: String(mask),
     regardingobjectid: lookup(logical, id),
     regardingobjecttypecode: logical,
-    grantees: [],
     businessunitid: lookup('businessunit', businessUnitOf(store, row) || null),
     organizationid: lookup('organization', org?.organizationid ?? null),
   };
@@ -204,11 +257,11 @@ function linkRow(store, { token, logical, id, mask, row }) {
 const SHARE_QUERY_REFUSAL = 'The FetchXml query must select principalobjectaccess.';
 // The FetchXml that selects the share rows to reset. A missing query or one on another table is the usual bad-parameter refusal;
 // malformed XML fails in the parser with its own 400.
-function shareFetchOf(c) {
+function shareFetchOf(c, store) {
   const xml = String(c.params?.FetchXml ?? '');
   if (!xml.trim()) throw invalid(SHARE_QUERY_REFUSAL);
   const fetch = parseXmlDocument(xml, { root: 'fetch' });
-  planFetch(fetch, { profile: 'webapi' });
+  planFetch(fetch, { profile: 'webapi', limits: store.querySettings().fetchLimits });
   if (fetch.children?.find((node) => node.name === 'entity')?.attrs?.name !== 'principalobjectaccess')
     throw invalid(SHARE_QUERY_REFUSAL);
   return xml;
@@ -295,7 +348,7 @@ export function install(api) {
       teamtype: 1,
       systemmanaged: true,
       delegatedauthorizationid: lookup('delegatedauthorization', daId),
-      businessunitid: lookup('businessunit', businessUnitOf(store, c.user)),
+      businessunitid: lookup('businessunit', refId(c.user.businessunitid)),
       organizationid: lookup('organization', orgId()),
     };
     teams.push(team);
@@ -422,6 +475,7 @@ export function install(api) {
         need(c, 'prvWriteTeam', 'team');
         const teamId = c.target.id,
           team = teamOf(store, teamId);
+        authorizeTarget(api, c, 'team', teamId);
         // Both refusals' wording and code are guesses.
         if (Number(team.teamtype ?? 0) !== OWNER_TEAM) throw invalid(`Team with Id = ${teamId} is not an owner team.`);
         if (ownsRows(store, teamId))
@@ -482,7 +536,9 @@ export function install(api) {
         needAdministratorOrCustomizer(c);
         // The share rows the FetchXml selects, by principalobjectaccessid.
         const selected = new Set(
-          store.fetchXml(shareFetchOf(c), c.identity).entities.map((share) => key(share.principalobjectaccessid)),
+          store
+            .fetchXml(shareFetchOf(c, store), c.identity)
+            .entities.map((share) => key(share.principalobjectaccessid)),
         );
         await write(() => {
           const shares = tableOf(store, 'principalobjectaccess');
@@ -512,12 +568,16 @@ export function install(api) {
         const mask = parseAccessMask(args.SharedRights);
         let token = null;
         await write(() => {
-          let link = linkOf(store, { logical: mapping.logicalName, id, mask });
+          adoptLinkRows(store);
+          let [, link] = linksOf(store, { logical: mapping.logicalName, id, mask })[0] ?? [];
           if (!link) {
-            link = linkRow(store, { token: store.ids.uuid(), logical: mapping.logicalName, id, mask, row });
-            tableOf(store, 'team').push(link);
+            const teamId = store.ids.uuid();
+            tableOf(store, 'team').push(linkRow(store, { teamId, logical: mapping.logicalName, id, mask, row }));
+            link = { token: null, logical: mapping.logicalName, id, mask, grantees: [] };
+            sharedLinks(store)[key(teamId)] = link;
           }
-          token = link.teamid;
+          link.token ??= randomUUID();
+          token = link.token;
         });
         // The link's URL shape is a guess; the loopback form carries the record and the token.
         const url = `${c.origin}/main.aspx?etn=${mapping.logicalName}&id=${id}&sharedlink=${token}`;
@@ -536,28 +596,22 @@ export function install(api) {
       kind: 'action',
       binding: 'unbound',
       handle: async (c) => {
-        let token = null;
-        try {
-          token = new URL(String(body(c).RecordUrlWithSharedLink ?? '')).searchParams.get('sharedlink');
-        } catch {
-          token = null;
-        }
-        const link = token ? tableOf(store, 'team').find((t) => sameId(t.teamid, token) && isLink(t)) : null;
-        // The refusal for a URL without a live shared link is a guess.
-        if (!link) throw invalid('The URL does not carry a shared link.');
-        const logical = link.regardingobjecttypecode,
-          id = refId(link.regardingobjectid);
+        const [, link] = linkOfUrl(store, body(c).RecordUrlWithSharedLink) ?? [];
+        if (!link) throw noSharedLink();
+        const { logical, id, mask } = link;
         const row = store.get(logical, id, c.identity);
         if (!row) throw notFound(logical, id);
         // The caller gains the link's rights on the record; the caller is recorded as a grantee for RevokeSharedLink.
         await write(() => {
+          // A revocation that ran before this write has ended the link.
+          const [, live] = linkOfUrl(store, body(c).RecordUrlWithSharedLink) ?? [];
+          if (!live) throw noSharedLink();
           grantAccess(store, {
             target: { id, logical },
             principal: { id: c.user.systemuserid, logical_name: 'systemuser' },
-            mask: Number(link.sharelinkqualifier),
+            mask,
           });
-          const live = teamOf(store, token);
-          live.grantees = [...new Set([...(live.grantees ?? []), key(c.user.systemuserid)])];
+          live.grantees = [...new Set([...live.grantees, key(c.user.systemuserid)])];
         });
         return { status: 204 };
       },
@@ -569,13 +623,11 @@ export function install(api) {
       binding: 'unbound',
       handle: async (c) => {
         const { mapping, id } = sharedTarget(c, c.params?.Target, 'read');
-        const ids = tableOf(store, 'team')
-          .filter(
-            (t) =>
-              isLink(t) && sameId(refId(t.regardingobjectid), id) && t.regardingobjecttypecode === mapping.logicalName,
-          )
-          .map((t) => t.teamid);
-        return collectionOf(c, 'team', ids);
+        return collectionOf(
+          c,
+          'team',
+          linksOf(store, { logical: mapping.logicalName, id }).map(([teamId]) => teamId),
+        );
       },
       csdl: csdlOf('function', 'RetrieveSharedLinks', {
         params: [['Target', 'mscrm.crmbaseentity']],
@@ -591,17 +643,22 @@ export function install(api) {
         const { mapping, id } = sharedTarget(c, args.Target, 'share');
         const mask = parseAccessMask(args.SharedRights);
         await write(() => {
-          const teams = tableOf(store, 'team'),
-            link = linkOf(store, { logical: mapping.logicalName, id, mask });
+          adoptLinkRows(store);
+          const [teamId, link] = linksOf(store, { logical: mapping.logicalName, id, mask })[0] ?? [];
           if (!link) return;
           // ponytail: a grantee loses the whole share on the record, not only the rights the link carried.
-          for (const grantee of link.grantees ?? []) {
+          for (const grantee of link.grantees) {
             revokeAccess(store, {
               target: { id, logical: mapping.logicalName },
               principal: { id: grantee, logical_name: 'systemuser' },
             });
           }
-          teams.splice(teams.indexOf(link), 1);
+          const teams = tableOf(store, 'team');
+          teams.splice(
+            teams.findIndex((team) => sameId(team.teamid, teamId)),
+            1,
+          );
+          delete sharedLinks(store)[teamId];
         });
         return { status: 204 };
       },
@@ -699,6 +756,7 @@ export function install(api) {
       handle: async (c) => {
         need(c, 'prvReadUser', 'systemuser');
         const user = systemuserOf(store, c.target.id);
+        authorizeTarget(api, c, 'systemuser', user.systemuserid, 'read');
         // ponytail: ExcludeOrgDisabledPrivileges and IncludeSetupUserFiltering are not applied. Team grants report Basic, as in
         // RetrieveUserPrivileges.
         const teams = new Set(teamsOfUser(store, user.systemuserid));
@@ -755,13 +813,7 @@ export function install(api) {
         need(c, 'prvWriteTeam', 'team');
         const args = body(c),
           teamId = c.target.id;
-        api.principals.authorize({
-          user: c.user,
-          entity: 'team',
-          operation: 'write',
-          row: teamOf(store, teamId),
-          mapping: store.resolveMapping('team'),
-        });
+        authorizeTarget(api, c, 'team', teamId);
         const unitId = targetRef(api, args.BusinessUnit).id;
         const unit = tableOf(store, 'businessunit').find((b) => sameId(b.businessunitid, unitId));
         if (!unit) throw notFound('businessunit', unitId);
@@ -793,6 +845,7 @@ export function install(api) {
         need(c, 'prvWriteTeam', 'team');
         const teamId = c.target.id,
           team = teamOf(store, teamId);
+        authorizeTarget(api, c, 'team', teamId);
         // The refusal for a team that is not an Entra group team is a guess.
         if (Number(team.teamtype ?? 0) < 2 || !team.azureactivedirectoryobjectid)
           throw invalid(`Team with Id = ${teamId} is not a Microsoft Entra group team.`);
@@ -944,6 +997,7 @@ export function install(api) {
         if (!sameId(args.PrivilegeCheckerRunId, runId))
           throw invalid('PrivilegeCheckerRunId must be the bound privilegecheckerrun.');
         if (!args.RoleName) throw invalid('RoleName is required.');
+        authorizeTarget(api, c, 'privilegecheckerrun', runId, 'read');
         // Privilege checks (checktype 1) of the run, one mask per privilege; the highest depth wins for a repeated privilege.
         const masks = new Map();
         for (const log of tableOf(store, 'privilegecheckerlog')) {
@@ -961,12 +1015,26 @@ export function install(api) {
             mask: Math.max(masks.get(key(privilegeId))?.mask ?? 0, mask),
           });
         }
+        // A new role takes only what the caller holds, as a role update does (AddPrivilegesRole).
+        const unit = refId(c.user.businessunitid);
+        const names = new Map(tableOf(store, 'privilege').map((row) => [key(row.privilegeid), row.name]));
+        const missing = api.principals.missingGrants(
+          c.user,
+          [...masks].map(([id, { mask }]) => ({
+            id,
+            name: names.get(id),
+            mask,
+            recordFilterId: null,
+            unit: key(unit),
+          })),
+        );
+        if (missing.length) throw roleUpdateDenied(c.user, 'AddPrivileges', missing);
         const roleId = randomUUID();
         await write(() => {
           tableOf(store, 'role').push({
             roleid: roleId,
             name: args.RoleName,
-            businessunitid: lookup('businessunit', businessUnitOf(store, c.user)),
+            businessunitid: lookup('businessunit', unit),
             organizationid: lookup('organization', orgId()),
             isinherited: 1,
           });
@@ -978,6 +1046,7 @@ export function install(api) {
               privilegedepthmask: mask,
             });
           }
+          grantNewRole(store, key(roleId));
         });
         return respond(c, 'CreateRoleWithPrivilegeCheckerRun', { RoleId: roleId });
       },
@@ -1041,6 +1110,16 @@ export function install(api) {
     },
   ];
   for (const op of operations) api.registry.register(op);
+  settleLinks(store);
+  // The rights of a link are read-only on its team row (team.sharelinkqualifier), and a deleted row ends its link.
+  api.recordHooks.add('beforeWrite', (c, mapping, { operation, data }) => {
+    if (mapping.logicalName === 'team' && data && ['create', 'update'].includes(operation))
+      delete data.sharelinkqualifier;
+  });
+  api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
+    if (mapping.logicalName === 'team' && operation === 'delete' && store.state.dataverse?.sharedLinks)
+      delete store.state.dataverse.sharedLinks[key(id)];
+  });
 
   // Internal-only messages (dataverse-addon-common.mjs): each keeps its native signature and answers 501 unless a pack
   // handles it.
@@ -1119,6 +1198,9 @@ export function install(api) {
     });
   }
 }
+
+/** Runs on every reseed (a reset, a state import) inside the change queue. */
+export const reset = (api) => settleLinks(api.store);
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */
 export function describe() {

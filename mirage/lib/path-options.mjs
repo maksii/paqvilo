@@ -1,5 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { savedText } from '../../lense/local-file.mjs';
 
 const lineColumn = (text, index) => {
   const before = text.slice(0, index).split('\n');
@@ -8,14 +9,14 @@ const lineColumn = (text, index) => {
 const endOfInput = (error) => /Unexpected end of JSON input/.test(error.message);
 
 /**
- * Where JSON text stops parsing ("line L, column C" or "unexpected end of input"), never quoting the text: parser
- * messages repeat the start of the content, which may be a token. When the message names no position, the first
- * prefix that fails for a reason other than its end is found by bisection (a failing prefix only grows).
+ * Where JSON text stops parsing ("line L, column C" or "unexpected end of input at line L, column C"), never quoting the
+ * text: parser messages repeat the start of the content, which may be a token. When the message names no position, the
+ * first prefix that fails for a reason other than its end is found by bisection (a failing prefix only grows).
  */
 export function jsonErrorPosition(text, error) {
   const position = /at position (\d+)/.exec(error.message)?.[1];
   if (position !== undefined) return lineColumn(text, Number(position));
-  if (endOfInput(error)) return 'unexpected end of input';
+  if (endOfInput(error)) return `unexpected end of input at ${lineColumn(text, text.length)}`;
   const fails = (length) => {
     try {
       JSON.parse(text.slice(0, length));
@@ -48,7 +49,8 @@ export async function readJsonOption(option, file) {
   const resolved = path.resolve(file);
   let text;
   try {
-    text = await fsp.readFile(resolved, 'utf8');
+    // Windows PowerShell 5.1 and some editors write a byte order mark.
+    text = (await fsp.readFile(resolved, 'utf8')).replace(/^\uFEFF/, '');
   } catch (error) {
     if (error.code === 'ENOENT')
       throw new Error(`--${option} file not found: ${resolved}. Pass an existing file.`, { cause: error });
@@ -56,6 +58,7 @@ export async function readJsonOption(option, file) {
       cause: error,
     });
   }
+  text = savedText(text, resolved);
   try {
     return JSON.parse(text);
   } catch (error) {

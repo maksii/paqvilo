@@ -170,6 +170,8 @@ export function observedHeaderNotifications(html, { headerSource, origin, path =
     ...(itemTemplates.length ? { itemTemplates } : {}),
   };
 }
+// The most notifications a page lists; the count badge states all of them.
+const MAX_SHOWN = 100;
 export function reconcileHeaderNotifications(rendered, source, profile, { notifications = [], origin } = {}) {
   if (!profile) return { html: rendered };
   if (origin !== undefined && profile.origin !== origin)
@@ -198,8 +200,7 @@ export function reconcileHeaderNotifications(rendered, source, profile, { notifi
   });
   if (!validated || validated.markup !== profile.markup)
     throw fail('Observed notification presentation has an invalid static shape.');
-  if (!Array.isArray(notifications) || notifications.length > 100)
-    throw fail('Local notifications exceed the bounded header limit.');
+  if (!Array.isArray(notifications)) throw fail('Local notifications are not a list.');
   const slots = find(rendered, (n) => n.tagName === 'li' && hasClass(n, 'userProfileHolder'));
   if (
     slots.some((n) => {
@@ -238,7 +239,9 @@ export function reconcileHeaderNotifications(rendered, source, profile, { notifi
       throw fail('Observed notification item failed its integrity check.');
     templates.set(template.severity, validateItem(template.markup));
   }
+  const omitted = visibleNotifications.length - MAX_SHOWN;
   const items = visibleNotifications
+    .slice(0, MAX_SHOWN)
     .map((n) => {
       const markup =
         templates.get(String(n.severity)) ??
@@ -271,5 +274,14 @@ export function reconcileHeaderNotifications(rendered, source, profile, { notifi
   const offset = slot.sourceCodeLocation.startOffset;
   return {
     html: rendered.slice(0, offset) + serialize(fragment) + rendered.slice(offset),
+    ...(omitted > 0
+      ? {
+          diagnostic: {
+            code: 'HEADER_NOTIFICATION_LIMIT',
+            message: `The header lists the first ${MAX_SHOWN} visible notifications; ${omitted} more are counted but not listed.`,
+            count: omitted,
+          },
+        }
+      : {}),
   };
 }

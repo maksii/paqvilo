@@ -20,6 +20,7 @@ import { runWrapper } from '../lense/code-app-dev-wrapper.mjs';
 import { childStdioGate, assertChildStdioDrain } from '../test-browser/helpers/child-stdio-gate.mjs';
 import { ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
 import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
+import { isRunning } from './helpers/process-state.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -410,6 +411,82 @@ async function startWrappedFake(message) {
   return { child, starting };
 }
 
+test('a dev server gets no shared .NET build server unless the shell or the configuration asks for one', async () => {
+  const names = ['MSBUILDDISABLENODEREUSE', 'DOTNET_CLI_USE_MSBUILD_SERVER', 'UseSharedCompilation'];
+  const launched = async (inheritedEnv, env, platform) => {
+    let options;
+    const app = {
+      name: 'ctso-net',
+      dir: os.tmpdir(),
+      localAppUrl: 'http://127.0.0.1:5390/',
+      devServer: { command: ['dotnet', 'run'], env },
+    };
+    const notStarted = new Error('not started');
+    const spawnChild = (file, args, given) => {
+      options = given;
+      throw notStarted;
+    };
+    await assert.rejects(
+      startCodeAppDevServers([app], { output: () => {}, connect: refuseAll, inheritedEnv, spawnChild, platform }),
+      notStarted,
+    );
+    return names.map((name) => options.env[name]);
+  };
+  assert.deepEqual(await launched({}, {}), ['1', '0', 'false']);
+  assert.deepEqual(await launched({ MSBUILDDISABLENODEREUSE: '0' }, { UseSharedCompilation: 'true' }), [
+    '0',
+    '0',
+    'true',
+  ]);
+  // Only Windows reads both spellings as one name.
+  const otherSpelling = [{ msbuildDisableNodeReuse: '0' }, { useSharedCompilation: 'true' }];
+  assert.deepEqual(await launched(...otherSpelling, 'linux'), ['1', '0', 'false']);
+  assert.deepEqual(await launched(...otherSpelling, 'win32'), [undefined, '0', undefined]);
+});
+
+test(
+  'a Windows dev server reads the setting that takes precedence, however each one spells its name (win32 only)',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'code-app-names-')));
+    ownedFixture(t).remove(() => removeFixtureDirectory(root));
+    const written = path.join(root, 'environment.json');
+    await fs.writeFile(
+      path.join(root, 'server.cjs'),
+      ECHO_SCRIPT.replace('process.argv.slice(2)', '{ ...process.env }'),
+    );
+    const env = {
+      ECHO_OUT: written,
+      path: 'contoso-tools',
+      useSharedCompilation: 'true',
+      paqvilo_code_app: 'another-app',
+    };
+    const session = await startCodeAppDevServers(
+      [
+        {
+          name: 'ctso-names',
+          dir: root,
+          localAppUrl: 'http://127.0.0.1:5389/',
+          devServer: { command: [process.execPath, 'server.cjs'], env },
+        },
+      ],
+      {
+        output: () => {},
+        connect: probeAfterFile(written),
+        inheritedEnv: { SystemRoot: process.env.SystemRoot, PATH: 'inherited-tools', msbuildDisableNodeReuse: '0' },
+      },
+    );
+    await session.close();
+    const received = Object.entries(JSON.parse(await fs.readFile(written, 'utf8')));
+    const valuesOf = (wanted) => received.filter(([name]) => name.toUpperCase() === wanted).map(([, value]) => value);
+    assert.deepEqual(valuesOf('PATH'), ['contoso-tools'], 'the app replaces an inherited value');
+    assert.deepEqual(valuesOf('USESHAREDCOMPILATION'), ['true'], 'the app replaces a default');
+    assert.deepEqual(valuesOf('MSBUILDDISABLENODEREUSE'), ['0'], 'the shell replaces a default');
+    assert.deepEqual(valuesOf('DOTNET_CLI_USE_MSBUILD_SERVER'), ['0'], 'a default nobody sets stays');
+    assert.deepEqual(valuesOf('PAQVILO_CODE_APP'), ['ctso-names'], 'the names Paqvilo supplies stay its own');
+  },
+);
+
 test('a wrapped launch reports its exit as the startup failure and sends the command once', async () => {
   const { child, starting } = await startWrappedFake({ type: 'exit', code: 3 });
   await assert.rejects(starting, (error) => error.message.startsWith('Code app wrapped dev server exited (3)'));
@@ -688,6 +765,18 @@ test('a .cmd shim command line names the resolved file and escapes every verbati
   });
 });
 
+// @test-kind contract: Windows ignores the case of a variable name, so a copied environment that says Path finds the same shim.
+test('a .cmd shim is found through an environment that spells PATH, PATHEXT and ComSpec in its own way', () => {
+  const shim = path.join('bin', 'tool.CTSO.CMD');
+  const comSpec = String.raw`C:\invented\cmd.exe`;
+  const launch = launchOf(['tool'], os.tmpdir(), {
+    platform: 'win32',
+    env: { Path: 'bin', PathExt: '.CTSO.CMD', COMSPEC: comSpec },
+    isFile: (file) => file === shim,
+  });
+  assert.deepEqual(launch.message, { command: [comSpec, '/d', '/s', '/c', `"${shim}"`], verbatim: true });
+});
+
 // @test-kind security: a control character is only a shim hazard, so a plain executable keeps its arguments exactly as given.
 test('a non-shim executable keeps a newline argument unchanged in its launch descriptor', () => {
   const command = [process.execPath, 'a\nb'];
@@ -925,6 +1014,30 @@ test('the Windows stop ends the child tree through the injected killer and waits
   assert.deepEqual(killed, [2147483646]);
 });
 
+// @test-kind contract: once Windows has ended every process of the tree, an output still open is held by another program (a CLR plug-in host inherits it), and the stop does not wait for that program.
+test('the Windows stop closes an output that a process outside the ended tree holds', async () => {
+  for (const [ended, released] of [
+    [0, ['stdout', 'stderr']],
+    [128, []],
+  ]) {
+    const destroyed = [];
+    const { promise: closed, resolve: close } = Promise.withResolvers();
+    const pipe = (name) => ({ destroy: () => destroyed.push(name) === 2 && close() });
+    const child = { pid: 2147483646, exitCode: null, signalCode: null, stdout: pipe('stdout'), stderr: pipe('stderr') };
+    const timers = graceTimers();
+    const options = { platform: 'win32', killTree: async () => ended, schedule: timers.schedule };
+    const outcome = stopCodeAppDevServer(child, closed, options).then(
+      () => 'stopped',
+      (error) => error.message,
+    );
+    await timers.armed(1);
+    assert.deepEqual(destroyed, [], 'the output gets its time to end');
+    timers.fire();
+    assert.match(await outcome, ended === 0 ? /^stopped$/ : /did not close its output streams/);
+    assert.deepEqual(destroyed, released);
+  }
+});
+
 test(
   'stop ends a real child that ignores SIGTERM (skipped on win32: POSIX process groups)',
   { skip: process.platform === 'win32' },
@@ -943,6 +1056,40 @@ test(
     timers.fire();
     await stopping;
     assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+  },
+);
+
+// @test-kind contract: a descendant that holds no output stream is still part of the tree the stop has to end.
+test(
+  'stop ends a grandchild that ignores SIGTERM and has no stream (skipped on win32: POSIX process groups)',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const stubborn = "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 1000);";
+    const leader = `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stubborn)}],
+      { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    child.once('message', () => { child.disconnect(); process.stdout.write(child.pid + '\\n'); });
+    process.on('SIGTERM', () => process.exit(0));`;
+    const child = spawn(process.execPath, ['-e', leader], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    ownedFixture(t).add(() => {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        /* the stop has ended the group */
+      }
+    });
+    const closed = once(child, 'close');
+    const [line] = await once(child.stdout, 'data');
+    const grandchild = Number(line);
+    const timers = graceTimers();
+    const stopping = stopCodeAppDevServer(child, closed, { schedule: timers.schedule });
+    // The leader closes its stream in the first grace period; the second one waits for its group.
+    await timers.armed(2);
+    assert.equal(process.kill(grandchild, 0), true, 'the grandchild outlived the SIGTERM');
+    timers.fire(); // the first grace period, already over
+    timers.fire();
+    await stopping;
+    // The system collects an orphan at some later moment, and until then it answers signal 0.
+    assert.equal(await isRunning(grandchild), false);
   },
 );
 
@@ -987,6 +1134,88 @@ test('an interrupt during startup is reported as a cancellation with its own cod
   assert.equal(error.cause, interrupt);
   await closed;
   assert.ok(child.exitCode !== null || child.signalCode !== null, 'the owned child has exited');
+});
+
+test('a cancelled start of companion services is not called one of a Code App', async () => {
+  const interrupt = new Error('Invented reason to stop');
+  for (const [options, message] of [
+    [{}, 'Code App dev server startup was cancelled.'],
+    [{ kind: 'Companion service' }, 'Companion service startup was cancelled.'],
+  ])
+    await assert.rejects(
+      startCodeAppDevServers(
+        [{ name: 'x', dir: os.tmpdir(), localAppUrl: 'http://127.0.0.1:5389/', devServer: { command: ['x'] } }],
+        {
+          ...options,
+          signal: AbortSignal.abort(interrupt),
+          connect: refuseAll,
+          spawnChild: () => assert.fail('no start'),
+        },
+      ),
+      { message, code: CODE_APP_STARTUP_CANCELLED, cause: interrupt },
+    );
+});
+
+test('every start error names the kind of the process and the settings its owner has', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'code-app-kinds-')));
+  ownedFixture(t).remove(() => removeFixtureDirectory(root));
+  const service = {
+    name: 'worker',
+    dir: root,
+    localAppUrl: 'http://127.0.0.1:5389/',
+    devServer: { command: [process.execPath, '-e', 'process.exit(3)'], timeoutMs: 1000 },
+  };
+  const nextStep = (app) => `See the log of ${app.name}.`;
+  const failure = (apps, options) =>
+    startCodeAppDevServers(apps, { output: null, connect: refuseAll, ...options }).then(
+      () => assert.fail('the start must fail'),
+      (error) => error.message,
+    );
+  const expired = {
+    schedule: (callback) => {
+      callback();
+      return () => {};
+    },
+  };
+  const noProgram = { ...service, devServer: { command: [path.join(root, 'no-such-program')] } };
+  const answers = {
+    connect: (options, onResponse) =>
+      Object.assign(new EventEmitter(), { end: () => onResponse({ statusCode: 200, destroy() {} }) }),
+    reuse: false,
+  };
+  const messages = async (kind) => [
+    await failure([service], { ...kind, ...expired }),
+    await failure([service], kind),
+    await failure([noProgram], kind),
+    await failure([service, { ...service, name: 'other' }], kind),
+    await failure([{ ...service, devServer: { ...service.devServer, cwd: '..' } }], kind),
+    await failure([{ ...service, localAppUrl: 'https://outside.example.test/' }], kind),
+    await failure([service], { ...kind, ...answers }),
+  ];
+  const [late, exited, missing, shared, folder, address, taken] = await messages({
+    kind: 'Companion service',
+    nextStep,
+  });
+  assert.equal(
+    late,
+    'Companion service worker was not ready at http://127.0.0.1:5389 after waiting 1000ms. This is the start-up hang ' +
+      'guard (companionServices[].timeoutMs), which stops a server that never answers. See the log of worker.',
+  );
+  assert.equal(exited, 'Companion service worker exited (3). See the log of worker.');
+  assert.match(missing, /^Companion service worker could not start: /);
+  assert.match(shared, /^Companion services worker and other share the address .* give each service its own port\.$/);
+  assert.match(folder, /^Companion service worker cwd must stay inside the default folder of the service\.$/);
+  assert.match(address, /^Companion service worker requires a loopback http\(s\) readinessUrl /);
+  assert.equal(taken, 'Companion service worker already has a listener at http://127.0.0.1:5389.');
+  const codeApp = await messages({});
+  assert.match(
+    codeApp[0],
+    /^Code app worker dev server was not ready .* \(devServer\.timeoutMs\), .* never answers\.$/,
+  );
+  for (const message of codeApp) {
+    assert.match(message, /^Code apps? worker /);
+    assert.doesNotMatch(message, /companion/i);
+  }
 });
 
 test('startup ends on readiness however late the server answers', async (t) => {

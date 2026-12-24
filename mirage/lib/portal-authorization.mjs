@@ -32,7 +32,7 @@ import {
   uuidV5,
 } from './dataverse-security.mjs';
 import { portalWebRoles } from './permissions.mjs';
-import { SYSTEM_ADMINISTRATOR_STAND_IN } from './dataverse-fls.mjs';
+import { SYSTEM_ADMINISTRATOR_STAND_IN, denied } from './dataverse-fls.mjs';
 import { ENHANCED_AUTHORIZATION_ENABLED, ENHANCED_AUTHORIZATION_STATES } from './platform-changes.mjs';
 import { CUSTOM_ACCESS_ENABLED_STATE } from './custom-table-permission.mjs';
 import { RECORD_FILTER_DEPTH } from './record-filter.mjs';
@@ -578,6 +578,8 @@ export function createPortalAuthorization({
   return {
     describe,
     customAccessEnabled: () => describe().state === CUSTOM_ACCESS_ENABLED_STATE,
+    /** Whether the visitor's last sync failed, which denies it everything; kept in memory, so no data revision tells it. */
+    mappingFailed: (identity = {}) => enhanced(identity) && unusable.has(userIdOf(identity)),
     /** The table permissions of `granted` that the mapped user's Dataverse privileges keep (data.mjs rules()). */
     filterRules(granted, entity, operation, identity = {}) {
       if (!enhanced(identity) || !granted.length || !RIGHT[operation]) return granted;
@@ -682,6 +684,21 @@ export function createPortalAuthorization({
       if (!(enhanced(identity) || portalRequest)) return false;
       return Boolean(fieldSecurity()?.maskedFor?.(reader(identity), logical, column));
     },
+    /**
+     * null, or (table, column) => whether maskRow keeps the stored value of the column from that reader. A visitor's own column
+     * security empties a hidden column before the read (rowMasker), so only its masked columns count there.
+     */
+    concealedColumn(identity, { portalRequest = false } = {}) {
+      const fls = fieldSecurity();
+      if (!fls?.resultMask || !(enhanced(identity) || portalRequest)) return null;
+      let user, emptied;
+      return (logical, column) => {
+        user ??= reader(identity);
+        emptied ??= enhanced(identity) && mappedUser(identity) != null;
+        if (fls.resultMask(user, logical, column, { unmask: false, single: true })) return true;
+        return !emptied && (fls.hiddenFrom(user, logical, column) || !fls.canRead(user, logical, column));
+      };
+    },
     /** Whether a portal reader may restore or stream the bytes of a raw attachment column. */
     canReadRawColumn(identity, logical, column, recordId) {
       const fls = fieldSecurity();
@@ -711,6 +728,27 @@ export function createPortalAuthorization({
           'PermissionDenied',
         );
       return { user, caller: (applicationUserId && principals.byId(applicationUserId)) || user };
+    },
+    /** Refuses a column the visitor's mapped user may not write, for a value the portal write itself leaves out. */
+    assertColumnWrite(identity, logical, column, operation, id) {
+      const { user } = this.principal(identity);
+      const fls = fieldSecurity();
+      if (user && fls && !fls.canWrite(user, logical, column, operation, id))
+        throw denied(operation, user, column, logical);
+    },
+    /**
+     * Standard model: the first of the columns that column security keeps the site's application user from writing, as
+     * { column, user }, else null. A column with a masking rule is not asked: what a form answers there is not recorded.
+     */
+    refusedColumn(identity, logical, columns, operation, id) {
+      const fls = fieldSecurity();
+      if (enhanced(identity) || !fls?.hasSecuredColumn(logical)) return null;
+      const user = reader(identity);
+      // refusesCondition: the column has a masking rule that this user does not unmask for every record.
+      const column = columns.find(
+        (name) => !fls.canWrite(user, logical, name, operation, id) && !fls.refusesCondition(user, logical, name),
+      );
+      return column === undefined ? null : { column, user };
     },
     /** The systemuser row a portal read runs as (reader above); a read never creates the application user. */
     readerUser(identity = {}) {

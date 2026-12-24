@@ -78,10 +78,10 @@ Unknown keys are refused.
 | `organizationId`, `uniqueName`, `friendlyName`                   | Organization identity returned by `WhoAmI` and `RetrieveCurrentOrganization`. `uniqueName` defaults to `orgsim`, `friendlyName` to `Simulated environment`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `organizationUniqueName`, `environmentId`, `datacenterId`, `geo` | Facts `RetrieveCurrentOrganization` reports: `UniqueName` (defaults to `uniqueName`), `EnvironmentId` (`Default-<tenantId>`), `DatacenterId` (the empty GUID) and `Geo` (`NA`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `version`                                                        | Four-part version reported by `RetrieveVersion` and the SOAP organization detail. Default `9.2.25041.00000`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `managedIdentity`                                                | `{ mode }`: `appservice` (default), `imds` or `arc`. See [managed identity](#managed-identity-and-federated-credentials).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `managedIdentity`                                                | `{ mode, resourceAliases? }`: `appservice` (default), `imds` or `arc`, and other URLs of this organization. See [managed identity](#managed-identity-and-federated-credentials).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `managedIdentities`                                              | `{ clientId, principalId?, resourceId?, displayName, roles }`; `roles` defaults to `Basic User`. Each becomes an application user.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `federatedIssuers`                                               | `{ issuer, jwks: { keys } }`, public keys only. They verify the RS256 client assertions of `applications[].federatedCredentials`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `auditing`                                                       | Sets `organization.isauditenabled`. Tables and columns are audited by their own flags. Default `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `auditing`                                                       | Sets `organization.isauditenabled`; the platform setting `IsAuditEnabled` wins over it. Tables and columns are audited by their own flags. Default `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `duplicateDetection`                                             | Sets `organization.isduplicatedetectionenabled`. Default `true`. See [duplicate detection](#duplicate-detection).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `tds`                                                            | `{ enabled, port }`. Default `{ enabled: true, port: 0 }`. Port `1433` or `5558` is opt-in. See [SQL endpoint](#sql-tds-endpoint).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `pluginTimeoutSeconds`                                           | Execution limit of a custom API's trusted handler ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); past it the call fails with 400 `0x80040224` and its writes roll back. 1 to 3600, default `120` (the platform's 2-minute sandbox limit).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -97,7 +97,11 @@ Unknown keys are refused.
 | `applications[].federatedCredentials`                            | `[{ issuer, subject, audiences }]`: trusts a client assertion from `issuer` with that `subject`. Exactly one audience; default `api://AzureADTokenExchange`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `users`                                                          | Interactive users `{ domainname, fullname, objectId?, roles? }`. `objectId` is the Entra object id (`azureactivedirectoryobjectid`); without it a deterministic id is derived from `domainname`. `roles` defaults to `Basic User`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
-Secrets come only from named environment variables; Administration can also generate a secret and show it once. Secrets
+Secrets come only from named environment variables; Administration can also generate a secret and show it once. Set the
+variable in the shell that starts Mirage, before the start (`export SIM_CLIENT_SECRET=…`, or `$env:SIM_CLIENT_SECRET = '…'`
+in PowerShell), and give the client the same value. While it is not set and the application has no other credential, the
+start output, `mirage status`, `mirage preflight` and `GET /_sim/api/diagnostics` warn with
+`DATAVERSE_APPLICATION_SECRET_UNSET` and the name of the variable, and its token requests answer `AADSTS7000215`. Secrets
 and user passwords are stored hashed, with private control-plane persistence selected by the
 [simulation level](simulation-levels.md); dry run keeps control-plane changes in memory.
 
@@ -113,9 +117,25 @@ Three values connect an SDK:
 - **Org URL**: the `origin` from `GET /_sim/api/dataverse`, for example `http://127.0.0.1:53124`; with `tls: true`,
   `tlsOrigin`.
 - **Authority**: `<origin>/<tenantId>`.
-- **Scope**: `<origin>/.default`.
+- **Scope**: `<origin>/.default`. A client that calls [an HTTP flow of the tenant](operations.md#who-can-trigger-an-http-flow)
+  asks for `https://service.flow.microsoft.com//.default`.
 
-Request a token with `client_credentials` (the secret goes in the form body, not the URL), then call `WhoAmI`:
+Request a token with `client_credentials` (the secret goes in the form body, not the URL), then call `WhoAmI`. `ORIGIN` is
+the org URL, `TENANT_ID` the tenant in the authority. In PowerShell, with the secret in `SIM_CLIENT_SECRET`:
+
+```powershell
+$ORIGIN = 'http://127.0.0.1:53124'
+$TENANT_ID = '11111111-1111-1111-1111-111111111111'
+$token = Invoke-RestMethod -Method Post "$ORIGIN/$TENANT_ID/oauth2/v2.0/token" -Body @{
+  grant_type = 'client_credentials'
+  client_id = '22222222-2222-2222-2222-222222222222'
+  client_secret = $env:SIM_CLIENT_SECRET
+  scope = "$ORIGIN/.default"
+}
+Invoke-RestMethod "$ORIGIN/api/data/v9.2/WhoAmI" -Headers @{ Authorization = "Bearer $($token.access_token)" }
+```
+
+In Bash, also Git Bash on Windows:
 
 ```sh
 curl -s -X POST "$ORIGIN/$TENANT_ID/oauth2/v2.0/token" \
@@ -139,7 +159,14 @@ Client notes:
   then also sends the application's other `http://` requests there, except to hosts in `no_proxy`. .NET Framework
   ignores `http_proxy`: set `port: 80` for it, which must be free and on macOS and Linux needs administrator rights. Use
   the constructor that takes a token provider. `IOrganizationService` calls go to the
-  [SOAP endpoint](#soap-organization-service).
+  [SOAP endpoint](#soap-organization-service). The supported form is the token-provider constructor,
+  `new ServiceClient(new Uri(origin), url => GetTokenAsync(), useUniqueInstance: true)`. A connection string
+  (`AuthType=ClientSecret;...`) cannot use the local authority in the usual setup: MSAL refuses an http authority, and
+  the connection string takes no certificate authority of its own and no `WithInstanceDiscovery(false)`. It connects
+  only with `tls: true`, a certificate that the operating system trusts, and port 443 or a CONNECT proxy
+  (`https_proxy`) that leads port 443 to Mirage, because the client drops the port over https too. It then also calls
+  `login.microsoftonline.com`; the connection works when that call is blocked, and the call leaves your machine when
+  nothing blocks it.
 - **`Microsoft.CrmSdk.XrmTooling.CoreAssembly`** (`CrmServiceClient`, .NET Framework, used by XrmToolBox) lets Entra
   validate the authority of its own authentication types, so it cannot use the local authority. Set `port: 80`, register
   an `IOverrideAuthHookWrapper` in `CrmServiceClient.AuthOverrideHook` and construct
@@ -165,7 +192,8 @@ the bare token, without `Bearer`.
 application is unknown: the token request answered `AADSTS700016` and `GET /_sim/api/diagnostics` lists a
 `DATAVERSE_API` diagnostic `dataverse token refused: unknown application` with the `clientId`, the `grant` and a
 `hint`. In dry run, applications registered in `/_sim/` live only in memory; declare the application in
-`dataverse.applications` or register it again. Every failed request is listed the same way as
+`dataverse.applications` or register it again. Any other refused token request is listed as `dataverse token refused` with
+the `clientId`, the `grant` and the `error` code. Every failed request is listed the same way as
 `dataverse request failed` with its `requestId`, `requestPath` (no query string), `status` and `reason` (the error message, which may quote a query's filter text); tokens and secrets are
 never listed.
 
@@ -220,13 +248,78 @@ Solution role by its name. Profiles are assigned through `systemuserprofiles` an
 **Solution roles and profiles.** Roles are read from `Roles/*.xml`, `<Roles>` and the YAML layout's `roles/*.yml`
 (privilege names with depths `Basic`, `Local`, `Deep`, `Global`); field security profiles from `<FieldSecurityProfiles>`
 and `fieldsecurityprofiles/*.yml` (`canread`, `cancreate`, `canupdate`, `canreadunmasked`). A later Solution layer
-replaces a role's privileges and a profile's permissions. A privilege the organization does not have is not granted and
-is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDiagnostics`. `ImportSolution` imports
-roles and profiles the same way. Roles and profiles share one layer table: a managed import pushes a layer, the next
-managed import replaces it unless the role or profile was changed after its last import (`AddPrivilegesRole`,
-`ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits), which stays on top. Uninstalling a managed solution
+replaces a role's privileges and a profile's permissions. The `description` of both and the `isinherited` of a role are read
+too, as an attribute or an element; a role that states no `isinherited` gets the default, 1. A privilege the organization does not have is not granted and
+is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDiagnostics`. A role or profile is known by its
+id, and by its name only where a file states no id. Two of one name with different ids stay two and are reported there as
+`SOLUTION_SECURITY_NAME_CONFLICT`. Give them different names, or the same id if they are one.
+
+A role or profile that you changed (`AddPrivilegesRole`, `ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits,
+another name, description or `isinherited`) is treated differently by a start and by an import:
+
+- **At a start or a reload of a Solution source** it stays as a whole. This is a rule of Mirage: Dataverse has no sources.
+  One that you did not change takes from the source only the parts that the source changed since the last start: the
+  privileges or permissions, the name, the description, `isinherited`, or a column of a masking rule. So what
+  `ImportSolution` wrote over a source stays after a restart, until the source itself changes that part. When you undo
+  your change, the next start or reload brings what the source changed in the meantime.
+- **`ImportSolution` of an unmanaged role** takes back what its ZIP names: the privileges with their depths, the name and
+  a description. `isinherited`, and a description that the ZIP does not hold, stay as you changed them.
+  `OverwriteUnmanagedCustomizations` makes no difference. This is recorded, except for the name, which was not tried.
+- **`ImportSolution` of a managed role over an unmanaged one** does the same. This is recorded.
+- **`ImportSolution` of a profile or a masking rule, or of a managed role that a managed solution already has**, leaves
+  the changed one as it is. How Dataverse does this is not recorded.
+
+A role or profile that you delete comes back with its privileges or permissions at the next start, when a Solution source
+has it, and with the next import. A role from a ZIP then has `isinherited` 1.
+
+`prvCreateSharePointData`, `prvReadSharePointData` and `prvWriteSharePointData` are privileges without a table: no request
+in Mirage needs one of them. `ReplacePrivilegesRole` keeps them and `prvReadSharePointDocument` on a role, as recorded;
+`RemovePrivilegeRole` takes them out. System Customizer holds them here as every other privilege without a table; that is
+not recorded.
+
+Each new role has nine Global privileges, as recorded: these four, and read on plug-in assemblies, plug-in types, SDK
+messages, steps and step images. It makes no difference whether a request, a plug-in or `CreateRoleWithPrivilegeCheckerRun`
+creates the role; only the request is recorded. `ImportSolution` puts the four for SharePoint into every role of its ZIP.
+An export lists them as every other privilege.
+
+A start is no import: a role of a Solution source has the privileges of its file and no others, and a role in the state of
+an earlier version gets none added. Import the role, or grant the four yourself, where a test needs them.
+
+`prvReadSharePointDocument` opens the table `sharepointdocument`, but no document by itself. The caller also needs read
+access to the record and to its `sharepointdocumentlocation`. Without SharePoint there are no documents to read.
+
+Roles and profiles share one layer table: a managed import pushes a layer, and the next managed import replaces it.
+Uninstalling a managed solution
 restores the layer below; uninstalling the last solution that carries a role or profile removes it with its privileges
-or field permissions and its user and team associations.
+or field permissions and its user and team associations. Masking rules and their links share this layer table
+([masking rules of a Solution](#security-messages-and-field-security)).
+
+**A role in a managed and in an unmanaged solution** follows the last import, in both orders. `ismanaged` becomes true
+with the managed import and stays true. Deleting or uninstalling the managed solution then deletes the role, although the
+unmanaged solution still has it; that solution stays without the role. This is recorded for a role. For a column security
+profile only the order unmanaged first, then managed is recorded. The other order and masking rules follow the same rule
+in Mirage.
+
+The roles and profiles of a Solution are in its `solutioncomponents` and in those of `Default`, from a source at each
+start and from `ImportSolution`. `RemoveSolutionComponent` takes one out of the Solution and its export, also after a restart; the role
+or profile itself stays. One that the source no longer has leaves the Solution at the next start. Masking rules get no
+row yet.
+
+`ExportSolution` writes the present names, descriptions, privileges and permissions and leaves out deleted roles and
+profiles. A role has the recorded layout, with its privileges sorted by name and a `<Description>` only where it has one. All of them are in `customizations.xml`, also the ones that the source has in files of their own
+(`Roles/*.xml`, `roles/*.yml`, `fieldsecurityprofiles/*.yml`). Where Dataverse writes the description of a profile is not
+recorded: Mirage writes it where the source has it, or else as the attribute `description`. Spaces around a description
+stay in the export and in the import (recorded for roles; profiles follow). A create or
+update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds the role or profile to it, as do
+`AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` with that header, and `AddSolutionComponent` with
+type 20 (role) or 70 (profile). A privilege with a record filter is not written: how Dataverse exports it is not
+recorded, and without its filter it would give more access.
+
+> **An export never holds `isinherited`.** This is recorded for a hosted environment. A new role from the ZIP has the
+> default 1, so a role with team privileges only (0) then also gives its members access to their own rows. Set
+> `isinherited` to 0 again after the import. Mirage reports such a role with the finding
+> `SOLUTION_ROLE_INHERITANCE_NOT_EXPORTED`. A source that states `isinherited`, as an earlier Mirage export can, is
+> still read.
 
 **Caller resolution.** A delegated token (`idtyp` `user` or an `scp` claim: authorization code, device code, password,
 on-behalf-of and refresh grants) resolves the user whose `azureactivedirectoryobjectid` is the token's `oid`, never the
@@ -248,15 +341,99 @@ create-only `importsequencenumber`, PATCH ignores that field and applies the oth
 **Depth.** A user-owned row is evaluated against its owner's business unit; a user-owned row without an owner is visible
 only at Global depth.
 
-| Depth  | Rows the caller can access                                       |
-| ------ | ---------------------------------------------------------------- |
-| Basic  | Rows the caller owns, or owned by a team the caller belongs to.  |
-| Local  | Rows in the caller's business unit.                              |
-| Deep   | Rows in the caller's business unit and its child business units. |
-| Global | All rows in the organization.                                    |
+| Depth  | Rows the caller can access                                      |
+| ------ | --------------------------------------------------------------- |
+| Basic  | Rows the caller owns, or owned by a team the caller belongs to. |
+| Local  | The rows of Basic, and rows in the caller's business unit.      |
+| Deep   | The rows of Local, and rows in the child business units.        |
+| Global | All rows in the organization.                                   |
 
-Team privileges apply as if the team were the caller: Basic covers team-owned rows, and Local, Deep and Global are
-evaluated against the team's business unit. `RetrieveUserPrivileges` reports team grants as Basic.
+A row that the caller or one of its teams owns is accessible at every depth, whatever business unit it belongs to. One
+exception is recorded: a list read with a Local role leaves out the caller's own rows that still have the unit the caller
+left (see the next paragraph), while a read by id returns them. Deep is treated alike.
+
+**Moving a user to another business unit.** `SetBusinessSystemUser` takes away every role assigned to the user directly
+and replaces the default team of the old unit by that of the new one, where the store has these teams (`isdefault` true;
+Mirage creates one for the root unit only). Other teams stay. Assign a role of the new unit afterwards: a role of another
+unit is refused with 400 `0x80041409`, unless `EnableOwnershipAcrossBusinessUnits` is true in the organization's
+`orgdborgsettings`. A role created in the root unit has no copy in the units below it, so create the role in the user's
+unit. With `DoNotMoveAllRecords` true the rows of the user keep the old unit until a system job (`operationtype` 95,
+"Update business unit for all records to Owner Business Unit") sets the new one. The job changes `versionnumber` and not
+`modifiedon`, and runs for a user without a role too. A job that a stop interrupted runs after the restart. The platform took 6 to 30 seconds for it; Mirage runs it right after
+the answer. To see the state in between, start the [organization](standalone-organization.md) with a manual `scheduler`
+(`createScheduler({ manual: true })`) and call `runDue()` when the job should run. An ordinary update of
+`businessunitid` starts the same job and leaves the roles. With `EnableOwnershipAcrossBusinessUnits` true and
+`AlwaysMoveRecordToOwnerBusinessUnit` false the job does not run.
+
+A role that a team holds covers rows by its depth and the business unit **of the team**, not that of the member (recorded
+2026-12-23, two runs, for Read in lists, for single rows and in `RetrievePrincipalAccess`):
+
+| Depth  | `isinherited` 1 (Direct User access level and Team privileges, the default) | `isinherited` 0 (Team privileges only) |
+| ------ | --------------------------------------------------------------------------- | -------------------------------------- |
+| Basic  | The rows of the team and the member's own rows                              | The rows of the team                   |
+| Local  | Every row of the team's unit, rows of users included                        | The same                               |
+| Deep   | Every row of that unit and the units below it                               | The same                               |
+| Global | Every row                                                                   | The same                               |
+
+A member in another unit therefore does not read its own row through a Local or Deep role of the team. This is recorded for a
+member of one team. The rows of the member's other teams are not recorded: the role does not reach them at Basic, only a role
+of that other team or of the user does. The other rights were not recorded at
+Local and Deep, because the role gave Read only; they follow the same rule. `RetrieveUserPrivileges` reports the grants of the first kind as Basic and leaves out those of the second at every
+depth. The four `RetrieveUserPrivilegeBy...` and `RetrieveUserSetOfPrivilegesBy...` functions list both; with
+`ExcludeTeamBasic=true` they list the first kind and the Global grants of the second. `RetrieveUsersPrivilegesThroughTeams`
+and `RetrieveTeamPrivileges` list both.
+
+**Create and assign.** A create is tested against the owner of the new row: the named one, or the caller without one. A
+member of a team whose role gives Basic team privileges only creates rows owned by that team and must name it in `ownerid`; a
+create without an owner is refused and stores nothing. It is the same for upsert, bulk and batch requests, nested rows,
+SOAP, the service of a plug-in, portal writes under enhanced authorization, the rows of a data import, notes uploaded in
+blocks, `Book` and an email sent from a template.
+
+Naming an owner in the Dataverse API needs neither Append on the table nor AppendTo on the user or team. A new row needs
+Create alone for it. On an existing row a change of the owner needs Assign, and naming the present owner needs nothing more.
+Every other lookup needs AppendTo on the table it points to and Append on the written table; without either the refusal
+names AppendTo. The service of a plug-in that runs as a user asks for both as well. A `Restore` whose Target names an owner
+needs Assign on the table and AppendTo on the user or team.
+
+A synchronous step on Create may set `ownerid` in its Target. The owner is checked after the PreValidation steps and once
+more in the operation, after the PreOperation steps, each time against the calling user. So a PreValidation step can
+correct an owner that the caller may not name, and a PreOperation step cannot.
+
+An assignment needs Assign and Write on the row; SOAP `Assign` also needs Read and names it first. The caller may lose the
+row by it. On the platform such an assignment fails with 403 `0x80048306` (ReadAccess) and is rolled back when a custom
+synchronous step runs on the Update, because the image retrieval for the steps reads the row as the caller. Mirage takes
+images from the stored row without such a read, so there the assignment passes.
+
+The new owner has to read the table, whoever writes. The refusal names the owner, and the caller only after
+`context.Caller=`:
+
+| Owner                                   | Web API          | SOAP code     |
+| --------------------------------------- | ---------------- | ------------- |
+| user without Read on the table          | 403 `0x80040299` | `-2147220839` |
+| team with roles, none of them with Read | 403 `0x80040299` | `-2147220839` |
+| team without a role                     | 400 `0x80042f0a` | `-2147209462` |
+
+For a new row the text starts with "Read Privilege Check For Owner failed with exception:" and names the business unit of the
+owner. An owner who is the caller itself, an unchanged owner and portal writes are not checked.
+
+A refused row answers 403 `0x80048306` with the platform's text: the user, the missing right, the record id (an empty GUID
+for a create), the level to assign, the table's display name and a link to the record. The level is `BusinessUnitLevel` for a
+row of the user's own unit and `ParentBusinesUnitLevel` (the platform's spelling) for a row of another one. Of the JSON after `More details:` only the members that
+Mirage has a value for are given.
+
+**Manager hierarchy.** Set `ishierarchicalsecuritymodelenabled` to true on the organization row to turn it on, and
+`maxdepthforhierarchicalsecuritymodel` for the number of levels (3 without a value). A manager
+(`systemuser.parentsystemuserid`) with at least Basic Read on the table reaches the rows that a direct report owns for
+Read, Write, Append and AppendTo; reports further down give Read only. The hierarchy widens the rows of a privilege and
+gives none: a manager without
+Write on the table updates nothing, and a role of team privileges only does not count. The report must be in the
+manager's business unit or below it. The position hierarchy is not simulated: with `usepositionhierarchy` true neither
+model applies. Tables excluded from hierarchy security are not simulated either.
+
+The manager hierarchy is built from the Microsoft documentation and is not recorded. The documentation also gives a manager
+the rows that a team of the report owns, and the rows shared with the report or its teams. Mirage refuses these rows until a
+recording confirms them, and says so once with the finding `MANAGER_HIERARCHY_OWN_ROWS_ONLY`. If a test needs such a row,
+share it with the manager.
 
 **Sharing** adds to depth: a row shared with the caller or one of its teams is accessible for the rights in the share's
 mask, but the table privilege is still required. `GrantAccess` and `ModifyAccess` take
@@ -265,8 +442,10 @@ mask, but the table privilege is still required. `GrantAccess` and `ModifyAccess
 `{ "widgetid": "<guid>", "@odata.type": "Microsoft.Dynamics.CRM.widget" }`, and `AccessMask` is a list such as
 `ReadAccess, WriteAccess`. The caller needs Share on the target. Only `systemuser` and `team` principals are supported;
 an `organization` principal answers 400 `0x80040203` ("Invalid argument."). `RetrievePrincipalAccess` reports shared and
-role rights together and takes the target as a reference, not an entity:
+role rights on that row together (`CreateAccess` included, so `None` for a row out of reach), needs Read on the row from the
+caller, and takes the target as a reference, not an entity:
 `systemusers(<id>)/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t={"@odata.id":"widgets(<guid>)"}`.
+An empty record id answers 400 `0x80040203` ("objectId=Guid.Empty for entity=widget"), an unknown one 404 `0x80040217`.
 Cascading shares are described under [cascade](dataverse-contract-modules.md#cascade).
 
 ## Request handling
@@ -316,9 +495,10 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
 - `MSCRM.BypassCustomPluginExecution` needs `prvBypassCustomPlugins`; `MSCRM.BypassBusinessLogicExecution` and
   `MSCRM.BypassBusinessLogicExecutionStepIds` need `prvBypassCustomBusinessLogic`. Both privileges are System
   Administrator only. See [bypass](dataverse-plugins.md#bypass-and-business-logic-ownership).
-- `MSCRM.SuppressDuplicateDetection: false` turns the duplicate check on. `MSCRM.SolutionUniqueName` records metadata
-  writes as solution components. `MSCRM.MergeLabels: true` keeps the label languages a metadata write does not name;
-  without it the write replaces them. `Consistency` is accepted as a no-op.
+- `MSCRM.SuppressDuplicateDetection: false` turns the duplicate check on. `MSCRM.SolutionUniqueName` adds
+  the component that a request writes to that solution, see
+  [components of a request](#components-that-a-request-adds). `MSCRM.MergeLabels: true` keeps the label languages a
+  metadata write does not name; without it the write replaces them. `Consistency` is accepted as a no-op.
 - An update or upsert by key repeats the key text of the request in `Location` and `OData-EntityId`, also when the row now
   holds another key value.
 - A 200 JSON response uses Brotli for `Accept-Encoding: gzip, deflate, br`. If both `br` and `gzip` have weights
@@ -332,11 +512,13 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
 ### Impersonation
 
 `CallerObjectId` and `MSCRMCallerID` require `prvActOnBehalfOfAnotherUser` (403 `0x80040220` without it). A disabled
-target answers 401 `0x80040225`; an unknown `MSCRMCallerID` answers 404 `0x80040217` in the legacy `_error` body
+target answers 400 `0x80040225`, as `RetrievePrincipalAccess` does for a disabled user; an unknown `MSCRMCallerID` answers 404 `0x80040217` in the legacy `_error` body
 (`Code`, `Description`, `ErrorCode`, ...), not the envelope. Metadata writes and metadata messages (table, column,
 relationship, option set and key definitions, publish, solution import, export and component messages) check the
 privilege against the intersection of the caller's and the impersonated user's privileges: an administrator
-impersonating a user without it gets 403 `0x80040220` naming the impersonated principal.
+impersonating a user without it gets 403 `0x80040220` naming the impersonated principal. A row needs both users as
+well, each by a privilege or by a share with that user or one of its teams: a row shared with only one of them is not
+reachable unless the other reaches it by a privilege.
 
 ### Creating related rows
 
@@ -391,6 +573,18 @@ Mirage queues these operations locally so reads never see a partly applied chang
 `…/$deletedEntity` entry per deleted row (`id`, `reason: "deleted"`) and a new delta link. The change log is in memory,
 keeps the last 10,000 changes, and is reset by a restart and, on the Power Pages host, by `POST /_sim/api/reset`.
 
+Rows may be written while a client follows the pages of a tracked read or of a delta: every page resumes after the last
+row it delivered, whatever page size each request asks for. A row changed or deleted after the first page comes with the
+delta link of the last page. The first read can also show such a row again on a later page.
+
+An elastic table tracks the row of each partition on its own, as recorded. One id can be both changed and deleted in one
+answer, in the order it happened. A `$deletedEntity` entry has only the id, so two partitions' deletes are two equal
+entries, and a client cannot tell from the entry which partition's row is gone. A row that was changed and then deleted
+has one entry, deleted. A changed row carries every column that has a value, whatever `$select` names, except the owning
+user and team. Dataverse delivers changes of an elastic table about 15 to 30 seconds late. Mirage does not simulate that
+delay: a change is in the next delta at once. A read of an elastic table with `$select` also answers `versionnumber`;
+this is recorded for a filtered list.
+
 | Case                                                                                   | Answer                                                                                              |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Token from before a restart or reset, trimmed from the log, or not issued by this host | 400 `0x80044352` (ExpiredVersionStamp), "Please perform a full sync."                               |
@@ -412,18 +606,19 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
 - Query options `$select`, `$filter`, `$orderby`, `$top`, `$expand`, `$count`, annotations and `$apply` (run by the
   local query engine). Paging with `odata.maxpagesize` and `$skiptoken`. Navigation properties and `$ref`.
   Direct HTTP choice ordering uses numeric option values. For sites where a captured continuation compares
-  choice labels, set `observed.dataverseChoiceCursor` to `label` with evidence. This can skip or repeat rows
+  choice labels, set `observed.dataverseChoiceCursor` to `label`. This can skip or repeat rows
   when label order differs from numeric order. The default `value` compares numeric values throughout.
-- By default a collection query can expand up to 15 root lookups. Nine lookups each expanding one parent
-  use nine root links in this compatibility mode (`root`). You can request all nine projections in a single
-  GET or batch part. A sixteenth root lookup returns 400 `0x80040203`. The separate ten-collection limit and
-  restrictions on nesting many-to-many relationships still apply.
-- Check the target organization before relying on wide queries. A developer organization tested with v9.2
-  counted **all joined lookup links** on collection reads. Seven lookups with a nested parent each plus
+- A collection query can expand up to 15 root lookups. A sixteenth returns 400 `0x80040203`. The separate ten-collection
+  limit still applies.
+- A collection query can expand a many-to-many navigation at its root, also beside a lookup that expands another
+  lookup. It answers 400 `0x80060888` when the many-to-many navigation has a nested `$expand`, sits below another
+  expansion, or stands beside a collection that has a nested `$expand`. The message names the nested navigation. A
+  read of one row by its key accepts these queries.
+- A collection query counts **all joined lookup links**, as the recorded v9.2 organization does. Seven lookups with a nested parent each plus
   one more root lookup succeeded. Eight with a parent each returned 400 `0x8004430d`, even in a batch.
-  A keyed row read accepted sixteen. To reproduce that behavior, set `observed.dataverseExpandLimit`
-  to `joined` and supply `observed.evidence` describing the capture in the site's Mirage configuration
-  or standalone project.
+  A keyed row read accepted sixteen. Split a wider query. The limit is `QueryLinkEntityLimit` under `platform`, as for
+  FetchXML: 15 by default. Only the default is recorded. `observed.dataverseExpandLimit: root`, the
+  default of earlier versions, counts only the lookups at the root.
 - `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (a many-to-many navigation in a
   predefined query answers 501).
 - Collation: grouping and distinct compare under the organization collation (`settings.collation`, default `CI_AI`, as
@@ -440,7 +635,8 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   `OrganizationDetail`, `RolePrivilege` and `RetrieveMetadataChanges` and a single `ownerid` navigation typed
   `principal`. `ownerid` and customer columns are `LookupAttributeMetadata` with `AttributeType` `Owner` or `Customer`.
   The default HTTP `$metadata` response includes alternate keys declared by the model. A lookup in a key uses
-  its `_<column>_value` property path. File and image properties use `Edm.Binary`. A user-local timestamp
+  its `_<column>_value` property path. A `uniqueidentifier` column with a relationship, such as `seriesid` or `stageid`,
+  is a plain `Edm.Guid` property and keeps its name in every read, also in the portal Web API. File and image properties use `Edm.Binary`. A user-local timestamp
   displayed as a date still uses `Edm.DateTimeOffset`.
   `OwnershipType` is `UserOwned`, `OrganizationOwned` or `BusinessOwned` (the security tables).
 - `EntityDefinitions` carries `Privileges` (`SecurityPrivilegeMetadata`: the table's rights as the seeded `privilege`
@@ -467,6 +663,16 @@ empty error code; an unknown function call (`Name()`) answers 404 `0x80060888` (
 supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloademailasattachment`,
 `_InvokeHideReserveEntities`, `_SyncKnowledgeManagementSettings` and `cascadeAsync_SuccessAPI`.
 
+A standard operation Mirage has no handler for, such as `CloseIncident`, answers 501 "The standard operation
+'CloseIncident' is not simulated by Mirage.", at the service root or bound to a row or a table. These are the actions
+and functions in Microsoft's Web API reference for Dataverse and in the table reference of Dynamics 365. A custom API or a
+registered operation of such a name answers as usual. Any other name keeps the 404, also a message that only the SDK or the
+platform itself uses. This was recorded for `Send`, `Import`, `UtcTimeFromLocalTime`, `ExecuteFetch` and
+`RetrieveMembersTeam`. Mirage runs `ExecuteFetch` over SOAP.
+
+When such a 404 names a platform message that Mirage does not run on the Web API, the diagnostics list
+(`/_sim/api/diagnostics`) has one `OPERATION_NOT_SIMULATED` warning with the name in `operation`. A mistyped name has none.
+
 ### Records and bulk
 
 - Create, read, update, delete and upsert. Upsert by alternate key (`PATCH /<set>(<key>=<value>)` without `If-Match`,
@@ -477,9 +683,12 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
   By default (`required`), a row with data but no type, an unresolved type or an unexpected action parameter
   returns 400 `0x80048d19` before any target is written. An empty object in `UpdateMultiple` returns 400 `0x80040216`.
   For legacy local clients that omit the type, set [`observed.dataverseBulkTargetType`](../../docs/configuration.md)
-  to `inferred` with evidence. This setting leaves SDK calls and elastic tables unchanged.
-- When `UpsertMultiple` repeats a primary ID on a standard table, the first update to an existing record wins.
-  Repeating a new primary ID fails the request with 412 `0x80040237` and leaves all records unchanged.
+  to `inferred`. This setting leaves SDK calls and elastic tables unchanged.
+- When `UpdateMultiple` or `UpsertMultiple` repeats an existing row on a standard table, the columns of its entries are
+  merged and the first value of a column stays. `statecode` and `statuscode` follow
+  [their own steps](dataverse-plugins.md#bulk-messages). Repeating a new primary ID in `UpsertMultiple` fails the request
+  with 412 `0x80040237` and leaves all records unchanged.
+- The bulk messages of an elastic table have [steps of their own](dataverse-plugins.md#bulk-messages-of-an-elastic-table).
 - `DeleteMultiple` deletes on elastic tables. On a standard table it validates `Targets` (an empty array returns
   400 `0x80040800`), runs bulk and per-record PreValidation, then answers 405 `0x8004023b` "DeleteMultiple has
   not yet been implemented" and deletes nothing.
@@ -502,15 +711,50 @@ supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloade
 answers a SOAP fault (HTTP 500):
 
 - Body operations: `Create`, `Retrieve`, `RetrieveMultiple`, `Update`, `Delete`, `Associate`, `Disassociate`.
-- Execute messages: `Upsert`, `UpdateMultiple`, `Assign`, `SetState`, `WhoAmI`, `RetrieveVersion`,
-  `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`, `RetrieveUserPrivileges`, `ExecuteFetch`,
-  `ExecuteMultiple`, `ExecuteTransaction`.
+- Execute messages: `Upsert`, `CreateMultiple`, `UpdateMultiple`, `UpsertMultiple`, `DeleteMultiple`, `Assign`,
+  `SetState`, `WhoAmI`, `RetrieveVersion`, `RetrieveCurrentOrganization`, `RetrieveTotalRecordCount`,
+  `RetrieveUserPrivileges`, `RetrievePrincipalAccess`, `GrantAccess`, `ModifyAccess`, `RevokeAccess`, `ExecuteFetch`,
+  `ExecuteMultiple`, `ExecuteTransaction`. The
+  `*Multiple` messages run the Web API actions of the same names: `DeleteMultiple` works on elastic tables only, and
+  `UpsertMultiple` answers one `UpsertResponse` (`RecordCreated`, `Target`) for each target. On a standard
+  table `DeleteMultiple` faults with -2147220933 (`0x8004023b`) and deletes nothing, as recorded. `CreateMultiple` and
+  `UpsertMultiple` were recorded on standard and elastic tables. On an elastic table these three messages answer no
+  `x-ms-session-token`, as recorded; a write of one row does.
 - Queries: `QueryExpression`, `QueryByAttribute` and `FetchExpression`, run as FetchXML.
 - Metadata: `RetrieveEntity`, `RetrieveAttribute`, `RetrieveAllEntities`, `RetrieveOptionSet`,
   `RetrieveAllOptionSets`, `RetrieveRelationship` and `RetrieveMetadataChanges` (typed nested metadata queries and
   deletion stamps).
 - Any registered Web API action or function, named by `RequestName` on a generic `OrganizationRequest`
-  (`ExecuteWorkflowRequest` among them).
+  (`ExecuteWorkflowRequest` among them). A generic request without `i:type`, as WCF sends it, is read the same way. The
+  `ExecuteResult` of a generic request names no type, as recorded, so the SDK reads it as an `OrganizationResponse`. A
+  typed request gets its typed response. The same holds for each response in `ExecuteMultiple` and `ExecuteTransaction`.
+  An `Entity` argument names its row by `Entity.Id` or its key column, and may
+  hold party lists (`EntityCollection` values such as `requiredattendees` or `to`). `Create` and `Update` still refuse a
+  party list.
+  Parameters are read as the type the operation declares, so a custom API takes `decimal`, `Money` and `OptionSetValue`
+  values. SDK requests that name the bound row in a parameter of their own (`AddMembersTeam`, `RemoveMembersTeam`,
+  `AddToQueue`, `AddPrivilegesRole` and the other team, role and record team requests) run the bound action.
+- Values carry the SDK type of their column, also a whole number: a decimal column answers `decimal`, a float column
+  `double`, a `bigint` column `long`. A column without a value is not part of `Entity.Attributes`. A retrieved `Entity`
+  can be sent back whole: the columns the platform derives (`exchangerate`, `<money>_base`, the parts of a file or image
+  column) are left out of the write.
+- `FormattedValues` holds the label of a number, amount, date, choice and yes/no column and the row's name for a lookup;
+  text and ids have none. An amount brings `transactioncurrencyid`, and the key column always comes back, both unasked.
+- `KeyAttributes` take text, number, choice, date and lookup (`EntityReference`) columns.
+- `Upsert` finds the row by `KeyAttributes` when the target has them. When the target also has an `Id`, the answer on a
+  standard table depends on which rows exist, as recorded; an `IOrganizationService` call of a plug-in answers the same:
+
+  | `Id`    | Key value | Answer                                                                                     |
+  | ------- | --------- | ------------------------------------------------------------------------------------------ |
+  | exists  | exists    | The row of the key is updated, `RecordCreated` false                                       |
+  | exists  | unknown   | `0x80060891` "A record with the specified key values does not exist in <table> entity"     |
+  | unknown | exists    | `0x80060892` "Entity Key <key> violated. …", with the display names of the key and columns |
+  | unknown | unknown   | A row is created with that `Id`                                                            |
+
+- A value for a file column in `Create`, `Update`, `Upsert` or a `*Multiple` message is ignored without an error, whether
+  it is `null`, another row's file id or an unknown id, as recorded. Use the file upload messages and `DeleteFile`.
+- A failing request in `ExecuteTransaction` answers HTTP 500 with an `ExecuteTransactionFault`. In `ExecuteMultiple` the
+  fault is in its item, and `IsFaulted` is true.
 
 ### Metadata writes
 
@@ -518,14 +762,18 @@ Metadata writes need the message's metadata privilege (`prv*Entity` or `prv*Attr
 System Customizer hold, and a [simulation level](simulation-levels.md) that allows schema changes: in dry run they
 answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 
-- Tables: `EntityDefinitions` POST, PUT, DELETE. A created table is user-configured and `dataverseOnly`; seeded and
-  Solution tables are read-only at table level. `IsAuditEnabled` (`{ "Value": true }`) in a POST or PUT turns table
-  auditing on or off; without it a new table is not audited.
+- Tables: `EntityDefinitions` POST, PUT, DELETE. A created table is user-configured and `dataverseOnly`. A PUT of a
+  standard or Solution table changes its labels only (`DisplayName`, `DisplayCollectionName`, `Description`); a change
+  of its other settings answers 400. `IsAuditEnabled` (`{ "Value": true }`) in a POST or PUT turns table auditing on or
+  off; without it a new table is not audited.
 - Columns: `Attributes` POST, PUT, DELETE; they are kept with the table across Solution refreshes. PUT and DELETE
   address the column as `Attributes(<MetadataId>)` or `Attributes(LogicalName='…')`. `IsSecured` and `IsAuditEnabled`
   in a POST or PUT turn column security and column auditing on or off. A file or image column's `MaxSizeInKB` (a
   positive integer on PUT), and an image column's `CanStoreFullImage`, are stored on POST and PUT, and every upload
-  route enforces the stored `MaxSizeInKB`.
+  route enforces the stored `MaxSizeInKB`. A column that a Solution or the platform defines cannot be changed or
+  deleted here (400 `0x80060888`); change it in the Solution. A POST with the name of a custom column, the
+  primary name, the key or a lookup of the table, in any letter case and with any type, answers 400 `0x80047013` with the
+  name as it was sent. A name without a customization prefix, such as `createdon`, answers 400 `0x80044366`.
 - Alternate keys: `Keys` POST and DELETE (`Keys(<MetadataId>)` or `Keys(LogicalName='…')`). A new key is `Pending`
   with a system job `Create index for {key} for table {table}` that checks its non-empty values under the record
   pipeline's collation: unique values make it `Active`, duplicates make it `Failed` and fail the job naming them.
@@ -544,7 +792,29 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   by `ImportSolution` accepts only its options and writes its formatted value from them or from its global option set.
 - A table created here or imported has `statecode` and `statuscode` (Active and Inactive, or the imported lists); an
   elastic table has neither.
-- `PublishXml` and `PublishAllXml` are accepted (writes already apply) and run the plug-in steps registered on the
+- A new app is hidden from a plain read until `PublishXml` or `PublishAllXml` publishes it. `RetrieveUnpublished` and
+  `RetrieveUnpublishedMultiple` show it before that, with `componentstate` 1. A GET by id answers 404 `0x80040217`.
+  `PublishXml` refuses a new app without a site map with 400 `0x80050114`: give it one with `AddAppComponents`. Not recorded:
+  `PublishAllXml` with such an app. Mirage publishes it. A new view or form is published from the start.
+- A change of a published app, view or form waits for a publish. Until then a plain read, `?savedQuery=`, SOAP, SQL,
+  `ExportSolution` and the pages of an app keep the former values. `RetrieveUnpublished`, `RetrieveUnpublishedMultiple` and
+  the answer of the change have the new ones, with `componentstate` 1. `PublishXml` publishes an app and a dashboard by its
+  id, and views and forms by their `<entity>`; `PublishAllXml` publishes all. A change that waits stays through a restart
+  and goes with its row, a reset, or an import that writes the same columns. A changed source file shows at once, and so
+  does an import. Online an unmanaged import over a view with a pending change waits for a publish itself.
+  - `versionnumber` and `modifiedon` of the plain read move with the change. `RetrieveUnpublished` has the next version and
+    the same time. The publish gives both one new version and keeps `modifiedon`.
+  - `statecode` and `statuscode` count at once, without a publish.
+  - A change back to the published values waits too: `componentstate` stays 1 until the publish.
+  - Not recorded, because it is outside the purpose of a local development tool: the images of a step, and the version
+    that `If-Match` takes while a change waits. Mirage takes both.
+  - An edit in `/_sim/` shows at once and replaces what waits for the same columns. Column security hides a value that
+    waits as it hides the stored one.
+- `CopySystemForm` always makes a new form, which is published at once. `Target` gives its `formid` and `name`; other
+  columns of `Target` are not recorded and not read. Without a name the copy is called like its source with a `1` at the
+  end. The `formid` of a form that exists is refused with 412 `0x80040237`, and an `@odata.id` in `Target` is ignored. In
+  SOAP the source is `SourceId`; the refusal is a fault with the same code, but online its text is the one of SQL Server.
+- `PublishXml` and `PublishAllXml` are accepted (other writes already apply) and run the plug-in steps registered on the
   `Publish` and `PublishAll` messages; `PublishAllXmlAsync` is a type 204 system job.
 
 ### Files and images
@@ -556,36 +826,117 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   to update the note. A successful commit returns the original `AnnotationId` and the new `FileSizeInBytes`.
 - Download: `$value` (ranged reads included), `InitializeFileBlocksDownload` and `DownloadBlock`. `DeleteFile` clears
   the column.
+- A value for a file column in a create, update, upsert, deep insert or `*Multiple` message is ignored without an error,
+  whether it is `null`, another row's file id or an unknown id, as recorded over the Web API and
+  [SOAP](#soap-organization-service). The other columns are written, and the row keeps its file. The file id of a
+  finished temporary upload is ignored too; this is not recorded. A text that is no id answers 400 `0x80060888`, and so
+  does the token of an upload that has not finished. A `PreOperation` step cannot set a file column either. An upsert
+  that replaces an elastic row removes its files. Use an upload, the file messages, `DELETE` of the column or
+  `DeleteFile` to change a file.
+- A `PUT` or `PATCH` of a file column with an empty body answers 400 `0x80060888` "Validate the request.", and the row
+  keeps its file.
+- The same request to an image column answers 204 and **removes the image**, as `null` or `DELETE` does, with any content
+  type or none. The row takes a new version even when it had no image. Check in your code that there are bytes before you
+  send them. One byte that is no image answers 400 `0x80072553`, `{"value":""}` answers 400 `0x80040216`, and both keep
+  the image (recorded 2026-12-24, two runs).
+- These Web API requests run the `Update` plug-in steps at depth 1, at `PreOperation` and `PostOperation` alike (recorded
+  2026-12-24, two runs, on an image column, whether it keeps the full image or a thumbnail only, and on a file column):
+
+  | Request                                          | `Target`, besides the modification columns             | Step filtered on the column |
+  | ------------------------------------------------ | ------------------------------------------------------ | --------------------------- |
+  | `DELETE` of an image                             | `<column>` null, `<column>id` null                     | runs                        |
+  | `DELETE` of an empty image column                | `<column>` null                                        | runs                        |
+  | `PUT` of an image column without a byte          | `<column>` an empty `byte[]`, `<column>id` null        | runs                        |
+  | `PUT` of an image into an **empty** column       | only `<column>id`                                      | **does not run**            |
+  | `PUT` of an image over **another image**         | no message; the row version and `modifiedon` stay      | does not run                |
+  | `PUT` or `PATCH` of a file into an empty column  | `<column>` the file id                                 | runs                        |
+  | `PUT` or `PATCH` of a file over **another file** | **two** updates: `<column>` null, then the new file id | runs **twice**              |
+  | `DELETE` of a file                               | `<column>` null                                        | runs                        |
+  | `DELETE` of an empty file column                 | no message; the row version and `modifiedon` stay      | does not run                |
+  | `CommitFileBlocksUpload` of a file column        | `<column>` the file id                                 | runs                        |
+  | `InitializeFileBlocksUpload`, `UploadBlock`      | no message                                             | does not run                |
+
+  `<column>_name` is never in the `Target`, and a step filtered on another column does not run. The parent context of the
+  updates of a `PUT` or `PATCH` of a file is `CommitFileBlocksUpload`, and that of a `DELETE` is `DeleteFile`. A new image
+  has `CommitFileBlocksUpload` too, and the `DELETE` of an image is an `Update` of its own (recorded for the portal).
+
+  An image that replaces another one keeps the `ETag` of the row and shows no change in change tracking. Do not wait for a
+  step there: clear the column first, or write the row too. A step on a file column can see null first when a file is
+  replaced: do not take that for a removal.
+
+  **A step at `PreValidation` cannot refuse a file.** It never runs for a `PUT` or `DELETE` of a file column, so register it at
+  `PreOperation`. The finding `PLUGIN_STEP_FILE_COLUMN_NOT_RUN` names such a step once. A step at `PreOperation` or
+  `PostOperation` that refuses answers 400 `0x80040265` with its text, and the old file and the row stay. When a file is
+  replaced, the first update is refused, so the step does not see the new file (recorded 2026-12-24, two runs).
+
+  The portal's `PUT` and `DELETE` of a file run the steps too. A step at `PreOperation` that refuses answers 400 `9004010D`
+  with `cdscode` `0x80040265` and without its text, and the old file and the row stay; the finding `PLUGIN_STEP_REJECTED`
+  has the text. The messages, their parent and the `Target` values are those of the Dataverse request (recorded 2026-12-24,
+  two runs).
+
+  The portal's `PUT` and `DELETE` of an image run the steps of the table above, too. This was recorded on a column that keeps
+  the thumbnail only (2026-12-24, two runs). Mirage does the same for a column that keeps the full image.
+
+  Not recorded, and local choices: `PreValidation` steps of an image column and of `CommitFileBlocksUpload` run; asynchronous
+  steps, cloud flows, workflows and auditing get the same messages; a refusing step on an image column, and one that refuses
+  only the second update of a replaced file, leave the file and the row as they were; a `PATCH` of an image is treated as the
+  `PUT`; an empty `PUT` of a thumbnail-only column and a column that is not the primary image follow the table; a
+  `CommitFileBlocksUpload` over another file sends one update. These requests run no steps in Mirage and take a new row
+  version, because no recording exists: a chunked upload of an image, a file sent in ranges, `DeleteFile`, elastic tables, the
+  portal's `PATCH` of a file or an image, and the file calls of a plug-in handler.
+
+- A note whose `filename` has a blocked extension answers 400 `0x80043e09`, also as `.exe`, `x.exe.`, `x.exe..` or with
+  a blank at the end. The note `x.exe::$DATA` is accepted and **stored as `x.exe$DATA`** (recorded 2026-12-24, two runs).
+  Mirage removes the colons of every note name; only this name was recorded. It refuses `x.exe::$DATA` for a file column
+  and for the attachment of an activity, which was not recorded.
+- `<column>_name` of an elastic row is null, although the row has a file. Mirage still names the file in
+  a download; that was not recorded.
+- [The name of a file in a read](dataverse-parity.md#file-names-in-the-dataverse-web-api) depends on the first row.
+- `null` in an image column of a Web API write removes the image.
+- The portal Web API (`/_api`) ignores a value for a file column too ([recorded answers](dataverse-parity.md)). Forms
+  keep a local choice, because no recording exists yet: `null` removes the file, and the file id of another row answers
+  400 `0x80040203`.
 - Downloads answer `Content-Disposition` with `filename=<name>` when the name is an HTTP token, else a quoted ASCII
   fallback and `filename*=UTF-8''<name>`. `x-ms-file-name` on
   a download is the name when printable ASCII, else its UTF-8 percent-encoding; an upload header in raw UTF-8 bytes is
   decoded. A file's MIME type comes from its extension.
-- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`. The size limit is the
-  column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
+- File and image columns come from the table mapping's `fields` and its Solution `fieldMetadata`, which every Solution
+  table has: a Power Pages site does not need `Webapi/<table>/enabled` for it. A standard table also
+  keeps its own file and image columns, such as `contact.entityimage`, when a Solution customises other columns of it.
+  The size limit is the column's `MaxSizeInKB`: a project mapping's `MaxSizeInKB`, the value a metadata POST or PUT stored, or the exported
   `MaxValue` of a Solution file or image column; without one, the file and image defaults apply. An upload over it
   answers 400 ("Attachment file size is too big." for a file; "Error occured when processing image. Reason: File size
-  is too big. …" for an image), for a single `PATCH` and for each `UploadBlock` alike. An image whose blob is missing
-  reads null and records `STORAGE_OBJECT_MISSING` (see [storage providers](storage-providers.md#routing)).
+  is too big. …" for an image). A single `PATCH` is checked when it is sent. A chunked upload is checked at
+  `CommitFileBlocksUpload`, so `UploadBlock` accepts blocks that exceed the column's limit together. Each `UploadBlock`
+  has its own limit of 4 MB. Only note and email attachments are also checked against the organization's attachment
+  limit as each block arrives. An image whose blob is missing reads null and records `STORAGE_OBJECT_MISSING` (see
+  [storage providers](storage-providers.md#routing)).
 
 ### Solutions
 
+Mirage follows only the main rules of Dataverse Solutions. Test the details of layers, patches and upgrades in Dataverse.
+
 - Each Solution source with a manifest is listed at start as a `solution` row (unique and display name, version,
-  managed flag, `isvisible`) with its `publisher` row and a `solutioncomponent` row per root table. Solution and
-  publisher ids derive from the organization and the unique names, so a restart lists the same solutions; a component
-  row gets a new id each time it is written (each dry-run start). As in Dataverse, each table is also a component of
-  the `Default` solution (`Default Solution`, its fixed id). Rows follow a changed source at the next start, except
-  values changed through the API, root tables removed from the solution and solutions an import created.
+  managed flag, `isvisible`) with its `publisher` row and a `solutioncomponent` row per root table, role and column
+  security profile. Solution and publisher ids derive from the organization and the unique names, so a restart lists
+  the same solutions; a component row gets a new id each time it is written (each dry-run start). As in Dataverse, each
+  table is also a component of the `Default` solution (`Default Solution`, its fixed id). Rows follow a changed source at the next start, except
+  values changed through the API, components removed from the solution and solutions an import created.
   Other root component types are not listed.
-- Deleting an unmanaged source solution leaves its tables; uninstalling a managed one (`UninstallSolutionAsync`, or a
-  `DELETE` of its row) removes its tables and global choices that no other source holds, and is refused while another
-  table depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
+- Deleting an unmanaged solution leaves its components: tables, roles, column security profiles, masking rules, and what
+  they give to users and teams. Uninstalling a managed one (`UninstallSolutionAsync`, or a
+  `DELETE` of its row) [deletes its components with their data](#uninstalling-a-managed-solution), and is refused while
+  another component depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
   new state, brings it back.
 - `ExportSolution` (`prvExportCustomization`) returns the zip as `ExportSolutionFile`, including metadata written with
   `MSCRM.SolutionUniqueName`. A solution listed from a source exports what the source holds (tables with their forms and
   views, choices, relationships, workflows, plug-ins, web resources, apps and its other components) with the changes
-  made through the API since; one that several sources hold exports the files of all. A YAML file that is no component
-  is exported as it is. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
+  made through the API since, also without that header. An imported solution does the same. One that several sources hold
+  exports the files of all. A YAML file that is no component is exported as it is. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
   `ExportSolutionAsync`. A base solution with child patches cannot be exported until they are removed or rolled up.
+  A patch is exported by its own unique name. The ZIP holds only what was added to the patch, and its `solution.xml` names
+  the parent in `<ParentUniqueName>`. `ImportSolution` does not read that element: it lists the patch as a solution
+  without a parent.
   `ExportSolutionAsync` and `DownloadSolutionExportData` expose the job and download.
 - `ImportSolution` (`prvImportCustomization`) requires `CustomizationFile`, `OverwriteUnmanagedCustomizations`,
   `PublishWorkflows` and `ImportJobId`, as every non-nullable value parameter of an action is required. It reads
@@ -594,9 +945,25 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   and opaque asset bytes. A failed import rolls everything back and keeps the failure in its `importjob` row; a file
   that is not a solution archive answers 400 `0x80060888` before any `importjob` row exists.
   `ImportSolutionAsync` answers `AsyncOperationId` and `ImportJobKey` and imports on a later tick.
+- An export states, and an import applies, the settings of a table and its columns: descriptions, `AutoNumberFormat`, the
+  default of a choice and a Yes/No column, column security, auditing and search settings, option colours and
+  descriptions, the precision source of a money column, the size limit of a file or image column, whether an image column stores the full image, the labels and
+  requirement level of a lookup, and the definition of a calculated, rollup or formula column. A setting that an
+  archive leaves out keeps its default; a secured column that an import replaces stays secured unless the archive says
+  `<IsSecured>0</IsSecured>`.
 - Layers: each managed import adds a layer to the component's stack. The incoming definition becomes active when its
   layer is the top managed layer and no unmanaged customization is on top; `OverwriteUnmanagedCustomizations` only
-  decides whether such a customization is replaced. An unmanaged import always overwrites the definitions it brings.
+  decides whether such a customization is replaced. A component that no managed solution has yet is
+  [taken over](#uninstalling-a-managed-solution) without that option. What a request changed in a
+  view, form, app, web resource, process, site map, connection reference, environment variable or its value counts as such a
+  customization, published or not: an update leaves all columns of that component as they are, and a component that
+  nobody changed gets the new version. Learn describes this
+  [for solution components](https://learn.microsoft.com/troubleshoot/power-platform/dataverse/working-with-solutions/changes-not-effective-solution-import);
+  it is recorded only for a plug-in step.
+  Switching a process on or off does not count (a local choice).
+  A web resource or flow of which you changed only other columns gets the content of the new file (a local choice). An unmanaged import always overwrites the definitions it brings,
+  the names, collection name and description of a table included ([documented](https://learn.microsoft.com/power-apps/maker/data-platform/import-update-export-solutions),
+  not recorded). A name, description or language that the archive leaves out stays (a local choice).
   Managed tables, keys, relationships and global choices report `IsManaged: true`, and so does every column of a managed
   table, its primary name and system columns included. A metadata `DELETE` of one answers `0x8004F013` ("Deletion cannot
   be performed when … is managed (solution …)"; the 400 status is a local choice), and a `PUT` is accepted (as an
@@ -619,31 +986,263 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   uninterpreted), dependency queries and async component additions share one membership model. A metadata component's
   id is its `MetadataId`, the one the metadata endpoints return; a relationship's derives from its lower-cased schema
   name.
+  They take the unique name of a patch as well. A new patch has no components. A base solution with patches is refused
+  with `0x80048538`, and the message names the ids of the patches.
+- An import adds the environment variable definitions and values of the zip as rows. A definition that the organization
+  has under the same schema name keeps its row and id, and has one value. An import with
+  `OverwriteUnmanagedCustomizations` replaces what such a row holds; without it, a definition or value that you changed
+  since the last import stays, as for forms and apps; the first managed solution
+  [takes it over](#uninstalling-a-managed-solution). An uninstall removes the rows
+  the solution brought or took over. A
+  Secret variable with a plain value is refused. The id of a new definition is a local one, because its file has none.
+  What an unmanaged import does in Dataverse with a value that is already there is not recorded.
+- An import also adds the connection references of the zip as rows. One that the organization has keeps its row and its
+  connection.
+- `ComponentParameters` of `ImportSolution`, `ImportSolutionAsync`, `StageAndUpgrade` and `StageAndUpgradeAsync` gives
+  environment variables and connection references of the zip or of the organization their values
+  ([documented](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/importsolution)):
+  `environmentvariablevalue` entities with `schemaname` and `value`, and `connectionreference` entities with
+  `connectionreferencelogicalname`, `connectionid` and, if you want to change them, `connectorid` and
+  `connectionreferencedisplayname`. Such a value replaces the one of the zip and the one that is there. A value that the
+  zip does not hold is no part of the solution: it stays with an upgrade and goes with its definition. As
+  recorded for `ImportSolution`, a value for a `schemaname` that nobody has answers 400 `0x80072032`, a value without
+  `schemaname` 405 `0x8004023b`, and nothing is imported. A connection reference that nobody has and a row of another table
+  are ignored. A connection reference without its name is refused with 400 (a local choice).
+- An export has the changed names, collection names and descriptions of a table, also of a standard table.
 - Model-driven apps come from selected Solution sources or imported archives and share the API store: app, form and view
   edits, sitemap association, membership and deletion tombstones survive restart and export/re-import.
-- Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; persisted import layers to
-  256 and 256 MiB. Imported scripts, assemblies, controls and workflow XAML are retained and exported again but never
-  executed by the import, and an imported assembly or step adds no `pluginassembly` or `sdkmessageprocessingstep` row;
-  `PublishWorkflows` does not activate imported workflows; export-settings flags are not modelled.
+- Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; the files of the
+  imports, which are kept for later exports, to 256 imports and 256 MiB. The files of a former import go once the next
+  import of the same solution has everything that they have. An import runs no script, assembly, control or workflow XAML;
+  it keeps them and an export writes them again. An imported custom API adds no `customapi` row. `PublishWorkflows` does not activate imported workflows;
+  it decides the state of plug-in steps only. Export-settings flags are not modelled.
+- The rows of a Solution source have `ismanaged` as those of an import have it: true when a managed solution among the
+  sources has the component, else false. This goes for forms, views, web resources, apps, site maps, processes, plug-in
+  registrations, custom APIs, duplicate rules, environment variables with their values and connection references, and
+  for `IsManaged` of a global choice. You can still change and delete the rows of a managed source. The tables,
+  columns, keys and relationships of a managed source still answer `IsManaged` false.
+- An import adds the plug-in assemblies, types, steps and images of the zip as rows, as a Solution source does. The
+  enabled steps then [run](dataverse-plugins.md#uploaded-assemblies-run-by-default) when they are called.
+  [`PublishWorkflows` decides](dataverse-plugins.md#plug-in-steps-of-an-import) which steps are enabled. An assembly in
+  another isolation than Sandbox or above 16 MB is refused with the answer of an upload, and nothing is imported (a
+  local choice; the answer of an import is outside the purpose of a local development tool and not recorded).
+- `ImportSolution` and `ImportSolutionAsync` refuse a custom API whose plug-in type is neither in the organization nor in
+  the zip, and leave nothing behind, as recorded: 400 `0x80040216` for an unknown export key, 404
+  `0x80040217` for an unknown id, and 500 `0x80048033` when `solution.xml` lists the type in `MissingDependencies`. An
+  asynchronous import ends Failed (31) with the same code and text. Its `message` leaves out the fault detail Dataverse
+  adds. Other entries of `MissingDependencies` are not checked.
+  Nothing is refused when this or an earlier zip holds a plug-in package, whose types the zip does not list.
+
+#### Uninstalling a managed solution
+
+**Uninstalling a managed solution deletes its components, and its tables and columns with their data.** This also covers
+components that you had before: the import of a managed solution takes over every unmanaged component of the same name or
+id. It replaces its values, also with `OverwriteUnmanagedCustomizations` false, and `ismanaged` becomes true. The uninstall
+then deletes it, although an unmanaged solution has it too. That solution stays, without the component. Make a copy of the
+state before you try this with data that you need.
+
+- Recorded in Dataverse: a column security profile with its permissions and assignments, a role, a web resource, a view, a
+  column, a global choice (an option that you added stays until the uninstall), and an environment variable with its value.
+- The same rule in Mirage, not recorded: whole tables, alternate keys, relationships, forms, workflows, apps, site maps,
+  connection references and masking rules. An upgrade follows it too: it deletes what the new version no longer has.
+- A component stays while another managed solution has it. What the platform itself has stays too, such as the table
+  `account` and its own columns.
+- A table is taken over only when `solution.xml` lists it with all its parts (`behavior="0"`). A ZIP also names a table for a
+  view, a form or a column of it: with `behavior="1"` or `"2"`, or without a root component. Such a table stays unmanaged,
+  with its rows, its key and its primary name (recorded for `behavior="2"`).
+- Columns, keys, relationships and choices that a ZIP lists without a root component for their table, or for the choice, stay
+  too. This is Mirage's own safeguard.
+- A view, form, app, web resource, process, site map, connection reference or environment variable that stays keeps what
+  you changed in it since the import. One that you did not change gets the definition of the layer below. This follows
+  the [documented layers](https://learn.microsoft.com/power-platform/alm/removing-dependencies) and is not recorded. An
+  environment variable that a Solution source defines gets the default and value of its files again.
+- A component that a configured Solution source defines cannot go while its files are there. It gets the definition of the
+  source back (a role or profile at the next start at the latest), and a column loses its data. A whole table of a source keeps its rows. Dataverse has no sources, so this is
+  a rule of Mirage.
+
+`RetrieveDependenciesForUninstall` lists what blocks an uninstall. After `UninstallSolutionAsync` the `message` of the job
+says how many components were deleted, and which tables and columns with their data. This text is Mirage's own.
+
+A managed solution in a state of an earlier version did not take over tables, columns and the other components that you had
+before, so its uninstall leaves them. Uninstall it and import it again if you want the new rule.
+
+#### Components that a request adds
+
+A create or update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds what it writes to that solution,
+and `ExportSolution` then writes it. The Organization Service takes the same name as the `SolutionUniqueName` parameter
+of `Create`, `Update`, `Upsert`, the table, column, relationship and choice requests, `CopySystemForm` and the role
+privilege requests. The service of a .NET plug-in takes it on `Create`, `Update` and `Upsert`.
+`InsertOptionValue`, `UpdateOptionValue`, `InsertStatusValue` and `OrderOption` take it as their own parameter.
+
+- These join: tables, columns, choices, relationships, web resources, forms, views, workflows and cloud flows, app
+  modules, site maps, plug-in assemblies and steps, environment variable definitions and values, connection references,
+  custom APIs with their parameters and response properties, roles, column security profiles, masking rules and their
+  links. A plug-in type is written with its assembly, and a step image with its step.
+- A managed solution is ignored. A name that no solution has refuses every create and update, also of an ordinary row:
+  404 `0x80040217` "The given solution unique name (NoSuch) is not valid". Nothing is stored. An ordinary row with the name
+  of an existing solution is stored and adds no component.
+- A deleted part leaves every solution at once, without a publish. The setting of an app, the value of an environment
+  variable and the parameters of a custom API go with it. The site map of a deleted app stays, and so does the table that
+  came with a deleted view. A DELETE does not check the solution name in its header.
+- Each part has a `solutioncomponent` row of its own, with `rootcomponentbehavior` 0. An app module also adds one of type
+  `AppSetting`; Mirage has no setting row behind it. A form has no `rootcomponentbehavior`. The Default solution lists all
+  parts but views and the forms of a table.
+- A column of a table that is not in the solution brings that table with only this column (behavior 1). A view brings its
+  table too, with behavior 1. When the table is then added with all its parts, it has behavior 0, the row of the view goes,
+  and the export has all views of the table. Rows of its forms and columns stay; what Dataverse does with them is not
+  recorded.
+- `<RootComponents>` in `solution.xml` names a web resource (61), a site map (62) and an app (80) by `schemaName`, a
+  plug-in assembly by its id and full name, and roles (20), column security profiles (70), forms, flows and steps by `id`.
+  A view, an environment variable definition or value, a custom API and its parts, a connection reference, a masking rule
+  and its link have no line there. An import still reads such lines.
+- An app has its line and its `<AppModule>` only when it is published, with `PublishXml` or `PublishAllXml`.
+- A description, label or other text that you empty is written empty, so an import does not bring the former text back.
+  A text that was never set adds no element. Where an app, form, view or workflow has its description in an export is
+  not recorded: Mirage writes `<Descriptions>`.
+- Descriptions of web resources, forms, views, apps, processes, plug-in assemblies, steps and connection references are
+  read from a Solution source at each start. `ImportSolution` reads the ones of web resources, forms, views, apps and
+  processes. An unmanaged ZIP wins over a change; a ZIP without the element leaves the description as it is. A source brings the
+  processes of its `Workflows/*.data.xml` files and the ones that only `customizations.xml` holds, as in a Solution ZIP.
+  Where both hold a process, its own file counts.
+- You can change a row that comes from a source: a web resource, form, view, app, site map, process, plug-in assembly,
+  type, step, step image or connection reference. Your value stays at a start, column by column, until the source changes
+  that column. Then the source wins, and your other changes stay. A column that you did not change always follows the
+  source, also while Mirage runs. The content of a web resource follows its file. A change of an app, view or form
+  that waits for a publish counts from its publish on. A deleted web resource, form, view, app or process stays deleted,
+  also when the source changes it later. A [reset](bootstrap-and-sources.md) brings it back.
+- A deleted process does not run: a cloud flow leaves the list of flows, and its trigger, schedule and HTTP address no
+  longer start it. `ExportSolution` leaves the process, its file and its root component out. `ImportSolution` with
+  the process brings it back. A process whose row is missing for another reason, such as a preset or an imported state,
+  comes from its source at the next start.
+- Some columns go together: the state with its status, the message with its filter, the handler with its plug-in type, and
+  the content of an assembly with its version, culture and key. A changed step or classic workflow runs with its changed
+  values. A cloud flow follows a changed state, but its steps always run from the JSON file of the source, also when you
+  change `clientdata`.
+- This is a rule of Mirage: Dataverse has no sources. A reload counts as a start. A
+  [reset](bootstrap-and-sources.md) puts the source's values back. A state of an earlier version does not say what the
+  source said before. At its first start, a changed web resource, form, view or app stays; for the other kinds the source
+  wins, except where it leaves a column empty.
+- A site map can be created without a source that has one: its table is a [standard table](#standard-tables).
+- Component types above 10000 differ between organizations: custom APIs with their parts, connection references and app
+  settings. `solutioncomponentdefinitions` gives the `solutioncomponenttype` for each `name`. The numbers in Mirage are its
+  own, so a client must read them from there. Only the name `AppSetting` is recorded; Mirage names the others after the
+  schema name of their table.
+- The places of these files follow recorded exports: `customapis/<name>/`,
+  `environmentvariabledefinitions/<name>/` with `environmentvariablevalues.json`, and `maskingrules/<name>/`. Web resources,
+  apps, site maps, connection references, forms, views, flows, plug-in assemblies and steps are recorded too. The secure
+  configuration of a step and the connection of a connection reference are not exported.
 
 ### Custom APIs
 
 Custom APIs come from the Solution's `customapi` rows. Unbound, entity-bound and collection-bound functions answer GET,
-actions POST. Without a handler, response properties take their defaults. A trusted pack can supply a handler
-([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); a Dataverse Function or an uploaded or
-trusted plug-in can be the main operation ([plug-ins](dataverse-plugins.md#custom-apis-and-dataverse-functions)).
+actions POST. A custom API that names no implementation answers the defaults of its response properties. A trusted pack
+can supply a handler ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); a Dataverse Function
+or an uploaded or trusted plug-in can be the main operation
+([plug-ins](dataverse-plugins.md#custom-apis-and-dataverse-functions)). `plugintypeid` in `customapi.xml` names that
+plug-in; when nothing local can run it, a call answers 501.
+
+The Web API has no `EntityReference`. An output of that type answers the row it names with only its key column. The row
+is not looked up, so an id without a row answers the same. This holds for a custom API and a custom process action:
+
+| Outputs                                 | Answer                                                                                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Only the reference                      | 200, `{"@odata.context":"…/$metadata#x_rows/$entity","x_rowid":"<id>"}`                                                               |
+| Only the reference, no table declared   | The same, with `"@odata.type":"#Microsoft.Dynamics.CRM.x_row"` before the key                                                         |
+| Only the reference, without a value     | 204 without a body                                                                                                                    |
+| The reference `Row` and a string `Text` | 200, `{"@odata.context":"…#Microsoft.Dynamics.CRM.x_NameResponse","Text":"…","Row":{"x_rowid":"<id>"}}`; `"Row":null` without a value |
+
+With `odata.metadata=full`, a lone reference also has `@odata.type`, `@odata.id` and `@odata.editLink`, both without the
+service root, and the type of its key. A reference beside another output answers 500 `0x0` "Unable to cast object of type
+'Microsoft.OData.Edm.EdmUnknownEntitySet' to type 'Microsoft.OData.Edm.IEdmEntitySet'.", as Dataverse does. The
+operation has run by then.
+
+The response has no `id`, `logical_name` or `name`. Read the key column, for example `body.x_rowid`; a flow reads
+`outputs('<action>')?['body/x_rowid']`. SOAP and the SDK answer an `EntityReference` under the output's name.
+
+An `Entity` or `EntityCollection` output answers rows as a read writes them (recorded 2026-12-24, two runs):
+
+| Outputs                              | Answer                                                                                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Only an entity                       | 200, `{"@odata.context":"…/$metadata#x_rows/$entity", …}` with the columns that the plug-in set; `@odata.type` with the table when the output declares none or another one |
+| Only a collection                    | 200, `{"@odata.context":"…/$metadata#x_rows","value":[…]}`, each row with its `@odata.type`                                                                                |
+| An entity `Item` and a string `Text` | 200, `{"@odata.context":"…#Microsoft.Dynamics.CRM.x_NameResponse","Text":"…","Item":{…}}`                                                                                  |
+| `new Entity()` without a table       | The set `expando` in the context, and the type of each decimal, date, id and list in front of it. A null is left out                                                       |
+| Only one of them, without a value    | 204 without a body; beside other outputs an entity is `null`, and a collection or string array `[]`                                                                        |
+
+- A lookup is `_x_parentid_value`, not an object. A date keeps its milliseconds. A column that the table does not have is
+  left out.
+- `Entity.Id` alone is not in the answer. Set the id column too (`row["x_rowid"] = row.Id`) when a caller needs it.
+- Beside other outputs, an entity of another table than the declared one answers 400 `0x80060888` "… is not compatible with
+  the element type …". Mirage keeps what the operation did; what Dataverse does with it is not recorded.
+- With `odata.metadata=full`, a lone entity or a row of a lone collection needs its id column, else the answer is 400
+  `0x80060888`. A row beside other outputs answers 500 `0x0`.
+- Server logic (`InvokeCustomApi`), a flow action and the handler of a pack give the same rows. That is not recorded.
+
+A background operation (`Prefer: respond-async`) keeps every output under its name, in the order of the outputs, a lone
+one too. The status monitor and the column `outputparameters` hold the same value (recorded 2026-12-23, two runs):
+
+| Output                             | Stored value                                                                                    |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A reference, table declared or not | `"Row":{"@odata.type":"#Microsoft.Dynamics.CRM.x_row","x_rowid":"<id>"}`                        |
+| An entity                          | `"Item":{"@odata.type":"#Microsoft.Dynamics.CRM.x_row","x_name":"…"}`, its type and its columns |
+| Without a value                    | `"Row":null`                                                                                    |
+
+A lone entity follows the same rule, but was recorded only beside other outputs. An entity collection was not recorded.
 
 ### Add-on messages
 
 Messages of other Power Platform services are registered with their platform signatures and are stand-ins: a trusted
 pack's `dataverseMessages` handler for the message name wins, then a local store-backed behaviour where one exists,
-else the default refusal. Several response shapes and error codes are local choices, not captured native answers.
+else the default refusal.
 
-- AI Builder, AI functions and Copilot (`Predict` and others): refused with 403 `0x80048d06` unless a fixture answers;
-  see [service fixtures](service-fixtures.md).
-- Power Automate work queues (`EnqueueWorkQueueItem`, `Dequeue`, `ClearWorkQueue` and others): store-backed.
+These answers are as recorded on 2026-12-23 (two runs) in an organization without the sales apps:
+
+- A missing required parameter is refused before the message runs, with 400 `0x80048d19` and one text for all messages.
+- A bound message on a row that does not exist answers in one of these ways:
+
+  | Message                                                                                                                                                                                                          | Answer                                                        |
+  | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+  | AI models, bots, `GetPublicKey`, `LeaveGroup`, `InitializeModernFlowFromAsyncWorkflow` and others                                                                                                                | 404 `0x80040217`                                              |
+  | `CancelAllCloudFlowRuns`, `CancelDesktopFlowRun`, `DeleteFlowMachineGroup`, `Dequeue`, `RestartHostedMachine`, `TriggerDesktopFlowRunCallback`, `AddRequiredUIElementCollectionComponentsToSolutions` and others | 404 `0x80048d02`, a JSON text with `RecordNotFound`           |
+  | `UpdateFlowMachineNetwork`                                                                                                                                                                                       | 404 `0x80048d02`, the same JSON with the text of `0x80040217` |
+  | `RotateGroupKey`                                                                                                                                                                                                 | 500 `0x80048d0a`, a JSON text with `CdsError`                 |
+  | `ClearWorkQueue`                                                                                                                                                                                                 | 200 with `isDeletionGoingAsync` false                         |
+  | `ComputeSlaWorkQueueItem`, `AddRequiredDesktopFlowComponentsToSolutions`                                                                                                                                         | 204                                                           |
+
+- `WinQuote`, `ConvertQuoteToSalesOrder`, `ConvertSalesOrderToInvoice`, `GenerateQuoteFromOpportunity`,
+  `CalculateActualValueOpportunity` and `QualifyLead` answer 404 `0x80060888` "Resource not found for the segment
+  '<name>'." when the project has no table for them and no pack handler. `CreateProcessWithWfomJson`,
+  `RetrieveProcessWithWfomJson` and `UpdateProcessWithWfomJson` always do, unless a pack handler answers. `$metadata`
+  declares none of them then.
+- Blank and unknown values get the refusal of the message itself, such as "Text can not be empty".
+
+Not recorded, so a local choice: calls that would create, start or change something in a connected service, and calls on
+rows that exist. They keep the answers below. A feature that Mirage does not have answers 400 `0x80061113`, and a
+message for internal use 501. The live organization gave neither answer. `RefreshRpaLicensingCapacity`, and
+`DisconnectFromGit` without a solution, were not sent, because they act on the whole organization. `CardGetFullJson` was
+recorded only for a card that does not exist: 400 `0x80040224`, because the service cannot load its library. The end of
+that text and the stack trace in the text of `AISummarizeRecord` are left out.
+
+- AI Builder, AI functions and Copilot (`Predict` and others): no model runs. A call that needs none answers as recorded,
+  any other is refused with 403 `0x80048d06` unless a pack handler answers; see [service fixtures](service-fixtures.md).
+- Power Automate work queues (`EnqueueWorkQueueItem`, `Dequeue`, `ClearWorkQueue` and others): store-backed. `Dequeue`
+  serves the lowest `priority` number first, 200 for an item without one, and answers 204 for an empty queue.
+  `EnqueueWorkQueueItem` answers `workQueueItemRecord` null unless `returnCreated` is true. An `expando` as the item of
+  `AddWorkQueueItemProcessingHistoryEntry` answers 400 `0x80040224`; send a `workqueueitem`.
 - Git source control (`ConnectToGit`, `CommitToGit`, `PullChangesFromGit` and others): against the local directory in
   `gitRemoteDirectory`, without network or a git binary.
+  A solution that does not exist answers 404 `0x80040217` "The given solution unique name (<name>) is not valid"; only
+  `ExportSolutionFromGit` and `ExportSolutionFromGitAsync` answer 400 `0x80040216`. `ValidateSourceControlConnection`
+  answers `IsValid` true without a connection.
+- `RunDesktopFlow` stores the handler's outputs as the file of `flowsession.outputs`; read them with
+  `flowsessions(<id>)/outputs/$value`, as
+  [Learn](https://learn.microsoft.com/power-automate/developer/desktop-flow-public-apis) describes. A run whose outputs
+  cannot be stored ends as Failed. `SaveAsDesktopFlow` and `SaveAsDesktopFlowModule` give the copy files of its own.
+- `ExportRetainedData` stores its workbook as a file; read it with `retaineddataexcels(<id>)/excelcontent/$value`. The
+  FetchXML must name `datasource="retained"`, else the answer is 400 `0x80040265` "Only FetchXml with datasource
+  retained, i.e retained data is allowed for export.". A state without retained rows (`dataverse.retained`) has no
+  retention store: the export then answers 400 `0x80040265` and a read with `datasource="retained"` 400 `0x80097528`,
+  both "Insights store database is not provisioned for this organization.".
 - Power Automate desktop flows, Copilot Studio bots, Dynamics 365 application messages, feature controls and
   ALM/analytics probes: partly store-backed; the rest answer a feature-not-enabled or internal-only refusal.
 - Dynamics 365 Sales conversions, store-backed over the tables the project defines: `WinQuote` (an active quote
@@ -663,8 +1262,107 @@ else the default refusal. Several response shapes and error codes are local choi
   `qualifyingopportunityid`. The answer is the created records' references as a
   `Collection(Microsoft.Dynamics.CRM.crmbaseentity)`. A closed lead is refused. Local choices: the copied columns
   (every column the new table also has, the account name from `companyname`, the opportunity name from `subject`), no
-  account for a lead without a company name, no duplicate detection and the refusal texts. An organization without a lead table gets an insert-only stand-in (entity set `leads`, key `leadid`, the columns
-  QualifyLead uses and the documented lead states and status reasons), so `$metadata` declares the bound type.
+  account for a lead without a company name, no duplicate detection and the refusal texts. An organization without a
+  lead table gets an insert-only stand-in (entity set `leads`, key `leadid`, the columns QualifyLead uses and the
+  documented lead states and status reasons), so `$metadata` declares the bound type. The message exists there once the
+  stand-in has a row.
+
+### Scheduling
+
+`Book`, `Reschedule`, `Validate`, `AddRecurrence`, `CreateInstance`, `CreateException`, `DeleteOpenInstances`,
+`QuerySchedule`, `Search` and `ExpandCalendar` work on the stored appointments, series and calendars.
+
+These answers are as recorded on an organization without the Dynamics 365 scheduling apps:
+
+- `Book` answers `ValidationSuccess` true, the ID and a null `TraceInfo`. An appointment without times is refused with
+  400 `0x80040275`, one that ends before it starts with 400 `0x80040203`. Without an end it ends at its start.
+- `Book`, `Reschedule` and `Validate` find no conflicts, not even for a required, optional or organizing attendee who is
+  busy at that time. `TraceInfo` is null, and in `Validate` an object with an empty `ErrorInfoList`.
+- `Reschedule` of an appointment stores what the `Target` names; a time that is not sent stays. An end before the start
+  answers 400 `0x80040203`, and a missing row 404 `0x80040217`.
+- `Validate` reads the time of an appointment from the request, not from the stored row. It answers 400 `0x80040203`
+  without `activityid` or `scheduledstart`, or with an end before the start, and 400 `0x80040800` for an empty list and
+  for a table other than appointments and series.
+- `Reschedule` of a series with new times or a new pattern makes its instances again, with new IDs:
+  - When the whole series lies ahead, every instance is deleted, moved, completed and canceled ones too.
+  - When the series has begun, its finished instances keep their ID, times and state and move to a second series, which
+    is canceled. Every other instance is deleted. The original series then gets instances from its first day, past days
+    included.
+- `Reschedule` of a series with only a new subject or other text writes it to the series and its plain instances. An
+  exception, such as an instance that was moved on its own, keeps its own.
+- `DeleteOpenInstances` keeps an instance only when it ends at or before `SeriesEndDate` and deletes every other one,
+  whatever its state. `StateOfPastInstances` 1 completes the open and Busy instances that stay, 2 cancels them, and any
+  other number leaves them as they are. The series is canceled, and its `effectiveenddate` is the end of the last
+  instance that stays.
+- A new series gets instances at once: its first `recurrenceexpansionsynchcreatemax` occurrences (15), counted from
+  `pastexpansionwindow` months ago (3). A system job makes the others, up to the first occurrence at or after
+  `futureexpansionwindow` months ahead (12). The numbers in brackets apply when the organization row has none.
+- `expansionstatecode` of the series is 0 while instances are still to be made, 2 when all exist and 1 when a series goes
+  on after the window.
+- `CreateInstance` makes the next `Count` instances (1 to 15). `SeriesCanBeExpanded` is false when the window is full.
+  It is refused for:
+
+  | Case                       | Answer           |
+  | -------------------------- | ---------------- |
+  | `Count` 0                  | 400 `0x80040216` |
+  | `Count` below 0 or over 15 | 400 `0x80040203` |
+  | All instances exist        | 400 `0x8004e10b` |
+  | A canceled series          | 405 `0x8004023b` |
+  | No such series             | 404 `0x80040217` |
+
+- A deleted instance, by `DELETE` or by `CreateException` with `IsDeleted` true, leaves its start in the series'
+  `deletedexceptionslist` and is not made again. Deleting it a second time with `CreateException` answers 400
+  `0x8004e106`. `Reschedule` with new times makes all instances again, the deleted one too, and keeps the mark.
+- `Reschedule` of a canceled series with new times answers 200 and makes its first 15 instances again, all canceled
+  (2/4); the series stays canceled. That is two of three recorded runs. The third answered 404 `0x80040217` for a system
+  job; the cause is not known, so Mirage does not do that.
+- `CreateException` finds the instance by the `seriesid` of the `Target` and `OriginalStartDate`, and answers its `id`.
+  With `IsDeleted` false the instance takes the columns of the `Target` and becomes an exception
+  (`instancetypecode` 3); a time that is not sent stays. A date without an occurrence answers 500 `0x8004e109`.
+
+These rules are local choices, because the platform's answers are not recorded:
+
+- A person is busy at each open or scheduled appointment and series that names them as attendee, organizer or resource.
+  The owner and the regarding record of an appointment do not attend it. A series is checked at its first occurrence.
+- An organization with the `commitment` table (the scheduling apps) has conflicts: `Book` and `Reschedule` then answer
+  200 with `ValidationSuccess` false and write nothing, and `Validate` reports them. The recording was made without these
+  apps, where there is no `commitment` and no `equipment` table and so no resource to be busy.
+- `Book` and `Reschedule` read the `Target`: its columns, its times and its parties (`appointment_activity_parties`).
+  `Book` with an ID in use answers 412. Over SOAP the parties are the SDK's party lists (`requiredattendees`,
+  `optionalattendees`, `organizer`, `resources`); a list replaces the parties of its own type only.
+- The recorded series were created with `POST recurringappointmentmasters`. A series that `Book`, `AddRecurrence` or
+  `Reschedule` writes gets its instances by the same rule.
+- The job is named `Recurring Series Expansion` and has `operationtype` 35. Its row was not read in the recording.
+- `CreateException` for an occurrence that the job has not reached yet makes the instance first. It also takes the
+  `activityid` of an instance in the `Target` instead of `seriesid`.
+- A message changes only rows its caller could change directly. One refused instance leaves the whole series unchanged.
+- A plug-in cannot send these messages through `IOrganizationService.Execute`; the call fails with an explicit error.
+- Calendar rules repeat daily or weekly. Their hours follow the clock of the rule's time zone, and a night shift that
+  began before the requested window is included.
+
+### Queues and email
+
+- A record has one active queue item. `AddToQueue` moves it to the destination queue and answers the same `QueueItemId`
+  each time, with or without `SourceQueue`. A source queue that does not hold the record answers 400 `0x80040524` and
+  moves nothing. `AddToQueueRequest` (`DestinationQueueId`, `SourceQueueId`) answers the same over SOAP and in plug-ins.
+  Creating a second `queueitem` for the record answers 400 `0x80040526`. A received email may be in
+  several queues, once in each, as [Learn](https://learn.microsoft.com/dotnet/api/microsoft.crm.sdk.messages.addtoqueuerequest)
+  describes.
+- The `subject` and `description` of a completed, canceled or sent email cannot be changed (405 `0x8004023b`). Other
+  columns can, the email can be deleted, and after it is reopened its text can be changed again.
+- `SendEmail` with `IssueSend` false completes the email as Sent and sets `senton`. An email that is already sent stays
+  as it is.
+- `SendEmail` ends the subject with the `TrackingToken` of the request, any text, and stores its first 50 characters in
+  `trackingtoken`. A subject that already ends with the token stays. Without a token, with null or an empty text, and for
+  an email without a subject, it makes a new one, `CRM:` and seven digits: `Your order CRM:0000001`. The response's
+  `Subject` holds it too. A long subject is cut, so that subject, space and token have 255 characters. The tokens are
+  recorded with `IssueSend` false; `IssueSend` true follows them. The number the service starts at is its own, so Mirage
+  starts at 1.
+- The service was seen to refuse an email whose recipient is a queue without an address. That was recorded only once, so
+  Mirage sends it.
+- A Web API read that selects the `description` of an email also answers `isunsafe` and `safedescription`, the
+  description inside an HTML document. For a description with markup `safedescription` is null, because Mirage does not
+  reproduce the service's sanitizer.
 
 ### Duplicate detection
 
@@ -675,7 +1373,8 @@ Rules come from `duplicaterule` rows and their `duplicaterulecondition` rows (a 
 and time, picklist label and value); matching ignores case unless the rule sets `iscasesensitive`.
 `PublishDuplicateRule` (bound to the rule) and `UnpublishDuplicateRule` (unbound, `{ "DuplicateRuleId": "<id>" }`)
 switch a rule on and off, `RetrieveDuplicates` returns the rows the published rules match for a `BusinessEntity`, and
-`BulkDetectDuplicates` runs the rules over a table as a system job.
+`BulkDetectDuplicates` runs the rules as a system job over the rows its `Query` selects, a `QueryExpression` or a
+`FetchExpression` read as the caller, and compares each with every row of the matching table.
 
 ### Auditing
 
@@ -709,12 +1408,78 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   later as the submitter through the record handlers; an empty `QuerySet` answers 400. `StartDateTime` is kept in
   whole seconds as the job's `postponeuntil` and the operation row's `nextrun`, also when it is now or past; a later
   one keeps both rows Suspended (1) / Waiting (10) until that time, then Ready, and the operation row reports the
-  job's `statecode` and `statuscode` throughout. `RecurrencePattern` accepts `FREQ=HOURLY`, `DAILY`, `WEEKLY` or `MONTHLY` with an optional `INTERVAL`, and any other
-  form answers 501 `0x80040216` ("Only FREQ=HOURLY, DAILY, WEEKLY or MONTHLY with an INTERVAL is simulated for
-  RecurrencePattern."). Each run writes a
+  job's `statecode` and `statuscode` throughout. Each run writes a
   `bulkdeleteoperation` row and two `bulkdeletefailure` rows per row it could not delete: one with the row's own error
   number and `1 record(s) failed to be deleted. Error: <message>`, one with `-2147187659` and the platform's "One or
   more records consistently failed to be deleted" text; `failurecount` counts the row once. Jobs resume after a restart.
+  A row that several queries or a link select more than once is one target, counted once, for the first query. A row
+  that the cascade of an earlier delete removed counts as a success when the same query found it, and is not counted
+  by a later query of the job; it is never a failure, as recorded.
+- A bulk delete recurs by days only (recorded 2026-12-22, two runs). `RecurrencePattern` takes `FREQ=DAILY` with an
+  optional `INTERVAL` and `COUNT`, or nothing. `FREQ` `MINUTELY`, `HOURLY`, `WEEKLY`, `MONTHLY` and `YEARLY` answer
+  400 `0x8004d2a0` ("Bulk Delete and Duplicate Detection recurrence must be specified as daily."). Another rule part
+  such as `UNTIL` or `BYMONTHDAY`, a part name in lower case, `BYDAY`, a missing or unknown `FREQ` and an `INTERVAL`
+  outside 1 to 2147483647 answer 400 `0x80040246` with the recorded text. Runs that were missed are skipped: a daily
+  job from 20 December that runs on 22 December runs next on 23 December. `BulkDetectDuplicates` ignores its
+  `RecurrencePattern` and runs once.
+- Each run of a recurring bulk delete is a system job of its own, which ends Completed (3/30) with the counts and the
+  failures of that run. The job that `BulkDelete` answered goes on (recorded 2026-12-23, two runs):
+
+  | Pattern                    | The job after a run                                                                       |
+  | -------------------------- | ----------------------------------------------------------------------------------------- |
+  | Without `COUNT`            | Waiting (1/10); `postponeuntil` is the next date from the start of the pattern            |
+  | `COUNT`, more runs to come | In Progress (2/20) without a new date; a new `postponeuntil` is stored and starts nothing |
+  | `COUNT`, the last run      | Completed (3/30); the pattern and `postponeuntil` stay                                    |
+
+  A cancel of a job that its `COUNT` holds In Progress is 204 and leaves it Canceling (2/22); a waiting job (1/10) is
+  Canceled (3/32) at once. A job at 2/22 refuses a pause with 400 `0x80044167`, a second cancel with 400 `0x80044165`
+  and a delete, also after its pattern was cleared, with 400 `0x8004416a` (recorded 2026-12-24, seen on one or two
+  jobs). Other refused state changes are not recorded; they answer the code that Learn gives for the target state:
+  `0x80044166` for Ready, `0x80044167` for Suspended, `0x80044165` for Completed and `0x80044162` for Locked. Whether
+  the next run of a job with a `COUNT` comes on the natural day was not recorded, because the recording did not last a
+  day; here it does, and the job is Completed after as many runs as `COUNT` says. It does not run again once it is
+  canceled or its pattern is cleared.
+
+  A pause (1/10) of a waiting recurring job is 204; the state, the dates and the pattern stay. A resume (0/0) starts
+  the job at once, although its date is still to come; after the run it waits for the next date of its pattern, not
+  for a date that was set by hand, or stays In Progress with a `COUNT` (recorded 2026-12-24, two jobs that had not run
+  before; after the run one job each). Paused again while it waits, it does not change (one job).
+
+  Not recorded, because no further jobs ran in the recorded environment: whether a paused job starts on its date, and
+  a pause of a job at 2/20 or at 0/0. Here a paused job does not start until it is resumed, and a pause at 0/0 answers
+  400 `0x80044167`. A job that its `COUNT` holds waits at once when it is paused (1/10), with its next date in
+  `postponeuntil`; without its pattern the pause answers 400 `0x80044168`. A resume that also sends a new
+  `postponeuntil` waits for that time. A bulk delete that does not recur follows the same rules; the recording covers
+  daily ones only, and no other system job recurs here.
+
+- A waiting bulk delete that recurs takes a PATCH of its schedule (recorded). `postponeuntil` is stored as sent and the
+  job runs at that time. `recurrencepattern` with `recurrencestarttime` stores both and moves `postponeuntil` to the
+  start; `recurrencestarttime` alone moves the job and clears the pattern, so it runs once more. `null` for
+  `postponeuntil`, and `null` or an empty text for the pattern, change nothing. A pattern on a job without one answers
+  400 `0x80044168`.
+- The recurrence pattern of a bulk delete job decides whether the job can be deleted (recorded 2026-12-23 and 2026-12-24,
+  two jobs each):
+
+  | Job                                                  | `DELETE`                             |
+  | ---------------------------------------------------- | ------------------------------------ |
+  | Without a recurrence: waiting, completed or canceled | 204                                  |
+  | With a pattern: waiting or running                   | 400 `0x8004416a`                     |
+  | With a pattern: completed or canceled, however long  | 400 `0x80044f02`                     |
+  | Waiting, after its pattern was cleared               | 400 `0x80044168`; 204 after a cancel |
+  | Completed or canceled, after its pattern was cleared | 204                                  |
+
+  To delete a recurring job, cancel it (`statecode` 3), send a PATCH with `recurrencestarttime` alone, which clears the
+  pattern, and delete it. A bulk delete that names a job with a pattern skips it; whether it is counted as a failure
+  was not recorded, and here it is not counted. The operation row of a waiting job can be deleted, and the job stays.
+
+- A job that an earlier release saved with an hourly, weekly or monthly pattern goes on with it. Its date moves month by
+  month, is cut to the end of a short month and keeps the shorter day (31 January, 28 February, 28 March), as recorded
+  for a yearly job. A next run after the year 9999 is not queued. Flow Recurrence triggers and the hourly rollup
+  calculation have their own schedules, and none of these rules applies to them.
+- `ParseImport`, `TransformImport` and `ImportRecordsImport` create rows from the CSV text of an `importfile`. Without an
+  import map a header names its column by logical name, in any case. A lookup or owner column takes the id of a row; any
+  other text needs a lookup or owner mapping. A header without a column is written to `importlog`; when no header has a
+  column, every line counts as failed and no row is created (a local choice).
 - A custom API call with `Prefer: respond-async` answers 202 and runs as a background operation; its status monitor is
   `GET` or `DELETE` on `/api/backgroundoperation/<id>`, outside `/api/data`.
 
@@ -754,8 +1519,10 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   with or without the trailing attribute type), an EntityReference whose row id is a variable, Add (a text join),
   RetrieveCurrentTime, SelectFirstNonNull and ConvertCrmXrmTypes; variables with defaults of their own type (GUID text,
   numbers, `[Nothing]`) in sequences, composites and `mxswa:Workflow.Variables`; GetEntityProperty from the primary
-  row and N:1 related rows (`related_<lookup>#<table>`), SetEntityProperty on created entities, UpdateEntity,
-  CreateEntity and SetState; TerminateWorkflow is Stop workflow with Succeeded or Canceled, in the designer's form (the
+  row, N:1 related rows (`related_<lookup>#<table>`) and the row an argument of a process action names
+  (`<argument>#<table>`), SetEntityProperty on created entities, UpdateEntity, CreateEntity and SetState; Assign of an
+  output argument from a variable by `ToString()`, `CBool`, `CInt`, `CDate` or a `DirectCast` to `System.Decimal` or
+  `Microsoft.Xrm.Sdk.EntityReference`; TerminateWorkflow is Stop workflow with Succeeded or Canceled, in the designer's form (the
   status in a one-argument exception, the message in `Reason="[DirectCast(…, System.String)]"`) or with the message in
   the exception. VB expressions are never evaluated beyond these literal forms, and XAML is bounded in length, element
   count and nesting. XAML outside the subset keeps the placeholder and also records `WORKFLOW_XAML_UNSUPPORTED` naming the
@@ -784,23 +1551,33 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   - Real-time: the steps run after the operation, inside it. Stop Canceled refuses the write with 400 `0x80040265` and
     the Stop message, and a failing step with 400 `0x80040265` and the step's own message; either rolls back. A
     successful real-time run leaves no workflow log row.
-  - Run-as: a real-time run with run-as owner writes as the workflow owner; with run-as calling user it writes as the
-    request's user, on behalf of the principal that called (an impersonating application, `createdonbehalfby`). An
-    event-started background run writes as the owner whatever run-as says. Its system job is owned by the workflow owner
-    and created by SYSTEM. An on-demand run writes as the user who started it (Learn; not hosted-checked).
+  - Run-as: a real-time run that a write starts writes as the workflow owner with run-as owner; with run-as calling user
+    it writes as the request's user, on behalf of the principal that called (an impersonating application,
+    `createdonbehalfby`). An event-started background run writes as the owner whatever run-as says; `InitiatingUserId` in
+    its custom activities is the user of the write. Its system job is owned by the workflow owner and created by SYSTEM.
+  - Run-as on demand: an `ExecuteWorkflow` run, background or real-time, acts as the user who starts it, also when
+    another user owns the workflow and when run-as says owner. The job of a background run is owned by the starting user
+    and created by SYSTEM. When an application impersonates that user, only rows of a real-time run have
+    `createdonbehalfby`. Recorded 2026-12-23, two runs, with a user that has Read on `workflow` and
+    `prvWorkflowExecution`.
   - A calling-user run started by a portal write runs as the identity the portal writes as (Learn "Power Pages
     connectivity to a Microsoft Dataverse": the site's application user, an older site SYSTEM): under enhanced
     authorization the visitor's mapped user; in the standard model the observed application user
     (`observed.portalApplicationUserId`) when that user exists, else SYSTEM. It never falls back to the workflow owner:
     a calling-user run without a calling user fails.
-  - Background: a run completes 3/30; Stop Succeeded 3/30 and Stop Canceled 3/32, without a message. A failing step
-    suspends the job 1/10 (Waiting) with error code -2147204303 (`0x80044331`), the step's message as `friendlymessage`
-    and in a plug-in trace `message`, and wait-until 9999-12-30; the writes of earlier steps stay. A Resume runs the
+  - Background: a run completes 3/30; Stop Succeeded 3/30 and Stop Canceled 3/32, without a message. A step that the
+    platform refuses (a text longer than its column) does not complete the job: it stays 1/10 (Waiting) with error code
+    -2147204303 (`0x80044331`), the step's message as `friendlymessage` and in a plug-in trace `message`, and wait-until
+    9999-12-30. It is no pending work: Mirage does not run it again, `settle()` ends, and the trace shows its run as an
+    error. The exception of a plug-in ends the job Failed (3/31) with -2147220891 (`0x80040265`) and the plug-in's text;
+    only `InvalidPluginExecutionException` is recorded, another exception ends it too, with its own code (local model). In
+    both cases the writes of earlier steps stay and those of the failing step are undone. A Resume of a waiting job runs the
     failing step again (local model): the failing designer step, else the innermost activity or condition evaluation
     that failed, never the steps before it.
   - Logs: one `workflowlog` row per executed designer step, `Step_<number>` with activity `<step>_step`: a condition
     when it is evaluated, a branch when the body it ran completed, any other step when it completed; status 2, message
-    `''` for conditions, branches and Stop, null otherwise. A failing step and the conditions around it get status 3,
+    `''` for conditions, branches and Stop, null otherwise. While a run waits, its wait has status 5 and the conditions
+    around it 1; they become 2 when it continues and 4 when the job is canceled. A failing step and the conditions around it get status 3,
     its error code and message; a Stop is logged status 2 even when it cancels.
 - Waits (Learn: a wait condition pauses a background workflow until its criteria are met, and it starts again
   automatically; real-time workflows cannot use wait conditions). A ConditionSequence with `Wait` True holds wait
@@ -810,8 +1587,13 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   wake when that time passed), inside the committing transaction; the run continues at the wait, which reads the
   record again and suspends once more when no branch holds. A write that comes while the run still holds the job is
   not lost: the job is woken once that run ends. A Web API Resume (`statecode` 0) runs it the same way; a Cancel ends
-  it. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
-  system job to the same runner. Waiting jobs survive a restart. A real-time definition that waits is not interpreted
+  it 3/32 with the `friendlymessage` "This system job was canceled as a result of a user action."; its error code and
+  `message` stay. A new `postponeuntil` runs it at that time, and it waits again when no branch holds. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
+  system job to the same runner. Waiting jobs survive a restart. A suspended job (waiting, or stopped at a failed step)
+  continues with the steps its run started with, also when the workflow was edited, deactivated or deleted meanwhile
+  (hosted); a run that starts after the edit uses the new steps. A job that an earlier version of Mirage suspended holds no
+  steps: it continues in the current ones, and ends Canceled ("The workflow definition is no longer available.") when the
+  workflow was deleted. A real-time definition that waits is not interpreted
   ("A real-time workflow cannot use wait conditions or Postpone.").
 - Timeout waits, as the process designer saves them and a hosted environment runs them: the branch condition
   "Process Timeout equals {Due}" or "{N Minutes After Due}" (RetrieveLastExecutionTime, the date column, an optional
@@ -824,16 +1606,36 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   observed running.
   Postpone with `BlockExecution` True and `PostponeUntil` a DateTime variable suspends the run until that time on the
   runtime clock (`postponeuntil`); BlockExecution False, or a time already passed, does not suspend.
+- Definitions (hosted): an active definition is neither edited (400 `0x80045002`) nor deleted (400 `0x8004500f`, "Cannot
+  delete an active workflow definition."). Each activation creates a record of its own (type 2), which
+  `_activeworkflowid_value` names; a deactivation sets it to 0/1 and it stays, also after the definition is deleted. A
+  job's `_workflowactivationid_value` is the record it started with.
+- Depth (hosted): a run that a request or a user started has Depth 1, a child workflow 2, and what a run writes is one
+  deeper: a step below them sees 2 and 3. The job row and `IWorkflowContext` of a custom activity show the Depth of the
+  run. One CorrelationId goes through jobs, children and nested steps. `MessageName` is the message that triggered the
+  run, and ExecuteWorkflow in a child or on-demand run. A step on a write of a real-time workflow has the operation that
+  started the workflow among its parents; below a background workflow it has none.
+- Loops (hosted): a chain of real-time workflows and plug-ins ends at [Depth 12](dataverse-plugins.md#pipeline). The request
+  is refused with 400 `0x80040265` and rolls back. Inside a background job Depth 16 is the last; the job that passes it
+  ends Failed (3/31) with -2147204734 (`0x80044182`) and what earlier jobs wrote stays. The text is "This workflow job was
+  canceled because the workflow that started it included an infinite loop. …".
+  In a background loop of workflows without a plug-in, the job at Depth 16 ends Canceled (3/32) instead, without an
+  `errorcode`, a message or `workflowlog` rows, and the writes of the 15 jobs before it stay (recorded 2026-12-23, two
+  runs). Not recorded: a loop with a plug-in that ends at a write of the workflow. Mirage cancels that job too.
+- ExecuteWorkflow answers 200 with the job for a background workflow and 204 for a real-time one (hosted).
 - Interpreted runs write through the records pipeline as the run-as user, in one transaction under the depth limit. The
   first-branch choice when several wait branches hold, string comparison without case, and the Resume of a failed step
   are a local model.
 - Handler and mock runs write one `workflowlog` row (a handler's `{ message }` is the
   job's and the log's `message`); a real-time failure with `syncworkflowlogonfailure` writes a `processsession` row. A
   failed real-time run, from a handler's error or a mock set to status 31, answers 400 `0x80040265` with its message
-  (a handler's own Dataverse error keeps its code). A chain of runs that start one another runs 16 times; the 17th is
+  (a handler's own Dataverse error keeps its code). A chain of handler or mock runs that start one another runs 16 times; the 17th is
   cancelled (job status 32, `errorcode` `0x80044182`, which the Web API returns as the signed integer -2147204734,
   "This workflow job was canceled because the workflow that started it included an infinite loop. …"). Background runs
-  are committed jobs ([asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs)).
+  are committed jobs ([asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs)). The job of a
+  succeeded background run is removed with its logs when the workflow has `asyncautodelete` ("Automatically delete
+  completed workflow jobs"). Mirage removes it at once; the platform shows it as 3/30 first and removes it seconds to
+  many minutes later, so a test must not rely on either. A failed, canceled or waiting job stays (hosted).
   Preflight lists active definitions as `classic-workflow:<workflowid>` requirements. A trusted handler
   (`resolution.by: 'pack'`) or interpreted XAML (`resolution.by: 'xaml'`) satisfies the requirement and is reported as
   registered. Placeholder, mock and disabled choices remain visible to a scenario that requires the workflow.
@@ -849,7 +1651,10 @@ implemented.
 
 Elastic records have partition-aware identity and expiry (`ttlinseconds`); the same primary id can exist in distinct
 partitions, and bulk operations keep each target's partition. `ExecuteCosmosSqlQuery` evaluates a Cosmos SQL subset
-locally and returns an `expando` result with scoped paging cookies; unsupported SQL fails explicitly.
+locally and returns an `expando` result with scoped paging cookies; unsupported SQL fails explicitly. A table with a
+secured column refuses every query, also for a System Administrator and also when the query names only other columns:
+400 `0x8009724b` "ExecuteCosmosSqlQuery is not supported for entities with secured attributes." Read such a table with
+`$select` and `$filter`.
 
 Dataverse search actions and `/api/search/v1.0` and `v2.0` apply the caller's security and field security. Search is a
 local token matcher: no distributed index, Lucene, fuzzy matching, boosting or proximity.
@@ -860,8 +1665,27 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   `RetrieveUserPrivilegeByPrivilegeName`, `RetrieveUserPrivilegeByPrivilegeId`, `RetrieveUserSetOfPrivilegesByNames`,
   `RetrieveUserSetOfPrivilegesByIds`, `RetrieveTeamPrivileges`.
 - Teams and hierarchy: `AddMembersTeam`, `RemoveMembersTeam`, `AddUserToRecordTeam`, `RemoveUserFromRecordTeam`,
-  `SetBusinessSystemUser`, `SetParentSystemUser`, `RetrieveBusinessHierarchyBusinessUnit`. Access-team lifecycle is
+  `SetBusinessSystemUser` ([what a move changes](#users-roles-and-privileges)), `SetParentSystemUser`, `RetrieveBusinessHierarchyBusinessUnit`. Access-team lifecycle is
   described in [Dataverse queries](dataverse-parity.md#access-team-membership).
+- A message that changes a user, a team or a role needs write access to that row, as an ordinary update does. A caller
+  gives or takes a role only with `prvAssignRole` (else 403 `0x80040220`) and only when it holds every privilege of that
+  role at the same depth ([Assign a security role](https://learn.microsoft.com/power-platform/admin/assign-security-roles));
+  otherwise the answer is 403 with code `0x80048d3b`, and the text names the attempted action and the missing privileges.
+  Adding a member to a team with roles follows the second rule. Recorded 2026-12-23, two runs.
+- A caller changes only privileges of a role that it holds itself; otherwise the answer is 403 with code `0x80048d3c`
+  (recorded for `AddPrivilegesRole` and `RemovePrivilegeRole`). `AddPrivilegesRole` also needs `prvReadSolution` and
+  `prvWriteSolution` (else 403 `0x80040220`) when the organization lists these privileges.
+- Not recorded for these refusals: giving a role to another user (the caller gave roles to itself and to teams), more than
+  one missing privilege (each tried role had one), `RemoveMembersTeam` on a team with other privileges, and
+  `ReplacePrivilegesRole`. Mirage follows the same rules there. The action names `PreRemoveUserRoleChecks`,
+  `PreRemoveMembersChecks`, `RemovePrivilege` and `ReplacePrivileges` in the text are named after the recorded ones.
+- A business unit, account, contact or user cannot become its own ancestor: the answer is 400 with code `0x80041d21`,
+  `0x80040507`, `0x8004050a` or `0x80041d25`, as recorded. A new account that names itself as its parent answers 404
+  `0x80040217`. An update that empties the parent of a business unit answers 204 and the parent stays. A longer
+  chain of managers is refused in the same way; the recording tried only a user as their own manager.
+- Shared links: only the answer of `GenerateSharedLink` holds the token that `GrantAccessUsingSharedLink` takes. Table
+  reads do not show it, and a state export leaves it out. A reset of the state, `RevokeSharedLink` and the deletion of the
+  link's `team` row each end the link.
 - Entra users: `RetrieveAadUserRoles`, `RetrieveAadUserPrivileges`. Sharing: `RetrieveSharedPrincipalsAndAccess`,
   `RetrieveAccessOrigin`.
 - Field security: profiles, field permissions, field sharing and masking rules; `RetrievePrincipalAttributePrivileges`.
@@ -871,27 +1695,71 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     `api.records.projectRow(context, logical, row, { select, unmask, single })` applies the same projection outside the
     Web API.
   - **Masking.** A secured column with an `attributemaskingrule` reads masked for every principal, System Administrators
-    included: each match of the rule's regular expression becomes one `maskedcharacter`. The case-sensitive
+    included: each match of the rule's regular expression becomes one `maskedcharacter`. A masked whole number is a JSON
+    string, also when the rule matches nothing, and the Web API gives the same text as its formatted value (`1234` is
+    `"****"`, `-12` is `"-**"`). Null stays null. The case-sensitive
     `UnMaskedData=true` query option (SOAP: the `UnMaskedData` parameter) returns clear values when `CanReadUnmasked`
     allows it: All Records (3) on every read, One Record (1) on single-record reads. Other casings answer 400
     `0x80060888`; without the permission the read answers 200 masked. Rules run as JavaScript regular expressions; one
     that cannot compile reads null with `MASKING_RULE_UNSUPPORTED`. Audit details show masked values; unmasked reads
     write no audit row.
-  - **Unreadable columns in queries** evaluate as null in every operand (`$filter` with navigation paths and lambdas,
-    `$orderby`, `$expand` options, `$apply`, FetchXML conditions, orders and link-entities), so a right and a wrong
-    guess answer alike. An aggregate or `groupby` over one answers 403 `0x8004f508`. Lookups cannot be secured, so joins
-    keep working.
-  - **Masked columns in queries.** A masked column the read does not unmask cannot be a filter, order, `groupby`,
-    `distinct` or aggregate operand (FetchXML `count`/`countcolumn` excepted) on any route: Web API, FetchXML, the local
-    organization service (`query()`, `fetch()`, connector List rows), `ExportRetainedData` and `ExecuteCosmosSqlQuery`
-    on `c.props.<column>`. These answer 400 `0x80041155` "Filtering on masked attributes without the read unmasked
-    column permission is not allowed." TDS applies the same rule and answers error 50000 with that message for a masked
-    column in `WHERE`, `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`,
-    `UNION` without `ALL`, or as an aggregate argument (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not).
-    The select list and `UNION ALL` show the masked value. A scalar subquery that returns a masked column compares the
-    masked text, so a guess of the clear value matches no row.
-  - `ExecuteCosmosSqlQuery` documents, `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden
-    columns as null and masked columns masked.
+  - **Linking a rule.** Text, multi-line text and whole number columns take a masking rule. A link to a money, decimal or
+    float column, or to another type, answers 400 `0x80040203`. A link of that kind that comes with data keeps the column
+    masked and is reported as `MASKING_RULE_COLUMN_TYPE`. In Dataverse, masking needs a
+    [managed environment](https://learn.microsoft.com/power-platform/admin/managed-environment-overview); any other
+    environment refuses every link with 400 `0x80048076`. Mirage does not simulate whether an environment is managed, so
+    check that before you deploy.
+  - **Masking rules of a Solution.** Mirage imports them from a folder, a ZIP and `ImportSolution`, in the layout two
+    exports had (2026-12-23, one unmanaged and one managed): `maskingrules/<rule>/maskingrule.xml` and, for each column
+    of that rule, `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`. Only the folder says which
+    rule a link belongs to. A rule changed after its import, also in its name or labels only, stays as it is, as a
+    changed role does. An export writes the present rules and links into the same folders, and an emptied label empty: the import then
+    leaves the display name empty. Without a `<displayname>` it is the name of the rule. Spaces in the expression and the
+    mask character count and stay, so a rule can mask with a space. The files hold no ids: `ImportSolution` updates a rule or link by
+    its name, and gives a new one a new id. A second rule of the same name answers 400 `0x80072013`. A rule or link that you create through the Web API is in the export when the request names the Solution in
+    `MSCRM.SolutionUniqueName`; it then has a `solutioncomponent` row (type 74, a link 9820). The next
+    start reads a deleted rule or link from the source again, as it does a deleted role. When the rule of a link is missing or has no expression, the column reads null.
+  - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
+    `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.
+  - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`
+    with lambdas, `$expand` options, `$apply`, FetchXML conditions). In the Web API, a negated condition through a lookup
+    matches every row instead, whatever the value. Orders and joins read it as
+    null, so a right and a wrong guess answer alike, with one exception that Dataverse has too: the related rows of an
+    `$expand` with `$orderby` in a collection read come in the true order of the hidden values. Groups and aggregates
+    read the column as null; SOAP and plug-in queries do so for whole numbers and texts
+    ([hidden columns](dataverse-parity.md#hidden-columns-in-the-dataverse-web-api)). The base amount of a hidden money column is hidden with it.
+  - **Unreadable lookups.** A lookup column can be secured. For a caller who cannot read it, the lookup is null in every
+    join, condition, order, group and expansion, also when the related row is readable
+    ([secured lookups](dataverse-parity.md#secured-lookup-columns)).
+  - **Masked whole numbers in lists.** A list, a subgrid, a dialog and their downloads show the masked text, for example
+    `****50`. How a hosted list shows it is not recorded.
+  - **Masked columns in queries.** Only a condition written on a masked column of a table in the query is refused, and only
+    without `CanReadUnmasked` All Records: 400 `0x80041155` "Filtering on masked attributes without the read unmasked
+    column permission is not allowed." Everything else runs on the stored values, and the result is masked. The Web API,
+    SOAP and plug-ins answer alike ([masked columns](dataverse-parity.md#masked-columns-in-the-dataverse-web-api)).
+  - **A mask does not stop guessing.** A condition through a relationship compares the stored value, so a masked reader can
+    find it by trying values. Where that matters, take the read permission on the column away from the reader.
+  - Still refused with `0x80041155`, because the answer of Dataverse is not recorded: a condition in `all(...)`, in
+    `$apply=filter(...)` through a lookup, and through a relationship inside an `$expand`; `sum` and `avg` of a masked text
+    in a `link-entity`; and every condition, order, group, aggregate and `distinct` of `ExportRetainedData`.
+    The last cannot be recorded: the recorded organization has no store for retained data, and Dataverse answers 400
+    "Insights store database is not provisioned for this organization.".
+  - The flow action List rows follows the Web API. How Dataverse answers it to a caller who reads the column masked is not
+    recorded: it needs a connection signed in as that caller and is outside the purpose of a local development tool.
+  - **Masked columns in SQL (TDS).** An application user with the role and the column security profile System
+    Administrator reads stored values with the columns' own types. Recorded on 22 December 2026 in two runs: the select
+    list, `WHERE` with `=` and `>`, `ORDER BY`, `GROUP BY` with `COUNT(*)`, `SUM`, `MAX`, multiplication and `CAST`, for
+    whole numbers and text in single `SELECT` statements on one table. Joins, `DISTINCT`, window functions, subqueries
+    and rules on other column types are not recorded; Mirage uses the stored values there too. How Dataverse answers
+    other callers is not recorded. Mirage shows them the masked value, as text
+    (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,
+    `JOIN ... ON`, `GROUP BY`, `HAVING`, `ORDER BY` (expression, name or ordinal), `DISTINCT`, `UNION` without `ALL`,
+    `INTERSECT`, `EXCEPT`, `OVER (...)`, `PIVOT` (which groups by every column it does not name), or as an aggregate
+    argument, with or without `OVER` (`COUNT(column)` is allowed, `COUNT(DISTINCT column)` is not). A scalar subquery
+    that returns a masked column compares the masked text, so a guess of the clear value matches no row. `FIRST_VALUE`,
+    `LAST_VALUE`, `LAG`, `LEAD`, `UNPIVOT` and a checksum in the select list work on the masked text, so they tell no
+    more than it does; the column they give counts as masked too.
+  - `InitializeFrom` answers and the `ExportRetainedData` workbook carry hidden columns as null and masked columns masked.
 
 **Record hooks** (extension authors). Write hooks run in three stages: `beforeWrite` (pre-operation, before the store
 write), `external` (the main operation, after the store write passed every check, inside its transaction; virtual-table
@@ -907,15 +1775,40 @@ columns are normalized to lower case.
 
 - `appservice`: `/msi/token` with the identity header secret (shown on the first `GET /_sim/api/dataverse` only).
 - `imds`: `/metadata/identity/oauth2/token` with the `Metadata` header.
-- `arc`: the Arc challenge on the IMDS path; each challenge secret is a single-use file under `.paqvilo/mirage`.
+- `arc`: the Arc challenge on the IMDS path; each challenge secret is a single-use file under `.paqvilo/mirage`. The
+  challenge names the file in a header, which carries only ASCII. When the project path has other characters, the files
+  are in a private folder of your account instead: `/tmp/paqvilo-<uid>` on macOS and Linux, the temporary or local
+  application data folder of your profile on Windows. If that folder cannot be used either, the diagnostic
+  `MANAGED_IDENTITY_KEY_FOLDER` says so at the start and token requests answer 500 with the reason. Read the file name
+  from the `WWW-Authenticate` header; do not build it from the project path.
 
 The optional `resourceId` on a configured or locally registered identity selects that identity by its Azure Resource
 Manager path. Use an invented path such as
 `/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/demo/providers/Microsoft.ManagedIdentity/userAssignedIdentities/demo-worker`.
 Supply just one selector per request. [App Service](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity)
 calls it `mi_res_id` and [IMDS](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/how-to-use-vm-token)
-calls it `msi_res_id`. Mirage accepts both spellings and compares identifiers case-insensitively. The separate
-`resource` parameter still names the local Dataverse audience. No Azure lookup occurs.
+calls it `msi_res_id`. Mirage accepts both spellings and compares identifiers case-insensitively. No Azure lookup
+occurs.
+
+The separate `resource` parameter names what the token is for:
+
+- The organization's origin. The token's audience is that origin.
+- The API of a registered application, as `api://<appId>` or `<appId>`. The token carries that audience and the
+  identity's `appid`, as a client credentials token does. Your own local API can accept it; the Web API answers 401.
+- A loopback URL without a port, such as `http://127.0.0.1/`, or an entry of `managedIdentity.resourceAliases`. Azure
+  libraries drop the port when they go through `http_proxy`. Both name this organization, so the audience is its
+  origin. Aliases are `http` or `https` URLs. Host casing and a trailing slash do not matter.
+
+Any other resource answers 400 `invalid_resource`.
+
+```yaml
+dataverse:
+  managedIdentity:
+    mode: appservice
+    resourceAliases: ['https://contoso.example.test']
+```
+
+A [companion service](data-packs.md#companion-services) with `managedIdentity` gets the matching variables from Mirage.
 
 The other mode's path is refused, and these
 endpoints send no CORS headers, so a page on another origin cannot read a token. Managed identities are application
@@ -939,31 +1832,136 @@ federation or token issuance.
 ### SQL (TDS) endpoint
 
 The read-only SQL endpoint ("Enable TDS endpoint") listens on loopback, on an ephemeral port unless `tds.port` is set,
-reported as `tdsPort` in the API status and `/_sim/`. With `tds.enabled: false` (or `tdsEnabled: false` at runtime) the
-listener stays up and refuses every login with "TDS protocol endpoint is disabled for this organization.". The error
-numbers and texts of TDS refusals are local choices, not captured answers.
+reported as `tdsPort` in the API status and `/_sim/`. Its refusals and accepted forms follow a live organization,
+recorded as an administrator (two agreeing runs). What is not recorded is marked below.
 
-- Login takes an Entra access token (FEDAUTH); SQL and Windows logins are refused ("Sign-in failed: Request is not
-  authenticated."). Each table read runs as the caller through the record handlers, so table, field and row security
-  apply. A write answers error 102 with a "read-only" message, every refused construct answers error 102 naming it, and
-  an unsupported aggregate such as `CHECKSUM_AGG` answers error 195.
-  Service-protection rejections answer 40501.
+- **Switched off.** `tds.enabled: false`, `tdsEnabled: false` at runtime, or
+  `<EnableTDSEndpoint>false</EnableTDSEndpoint>` in `orgdborgsettings` of the organization row each switch the endpoint
+  off. A login still succeeds. Every query answers 40000 "TDS protocol endpoint is disabled for this organization. For
+  more information, please visit http://aka.ms/EnableSQLForCDS", also on a connection that is already open. That
+  connection works again once the endpoint is on. A `PATCH` of `orgdborgsettings` keeps the elements it leaves out.
+- **Writing `orgdborgsettings`.** The text is read as XML. The stored text has no CDATA sections and no space between the
+  elements. A comment is refused with 400 `0x80048514` "Invalid Organization Setting passed in: #comment. Please check the
+  datatype and pass in an appropriate value.", and nothing is stored. Remove comments from the text before you send it.
+  This is recorded for a comment between two settings; here it holds for a comment anywhere in the text.
+- **Not recorded for such a write:** a wrong value and an unknown name. Here a value that is no number in the range of
+  `BypassBusinessLogicExecutionStepIdsLimit` gets the same refusal with the name of the setting. Any other element is
+  stored as it is. Entities keep their text, a prefix does not make another setting, and `null` or an empty text clears
+  all settings.
+- **A text that is no well-formed `<OrgSettings>` document** is refused with a local 400 (over SOAP a fault) that says what
+  is wrong, and nothing is stored. How Dataverse answers is not recorded, on purpose: such a write goes to the settings of
+  a whole organization, and nobody can show beforehand that it can be undone. Do not try it on a real organization.
+- **Reading `orgdborgsettings`.** Everything that depends on the text reads it the same way, also in seeded or imported
+  state. A stored text that cannot be read gives the default of each setting, without an error.
+- **Login** takes an Entra access token (FEDAUTH). A SQL login answers 18456 "Login failed: Request is not
+  authenticated.", text that is no token 18456 "Login failed: IDX12729: Unable to decode the header ...". Both end with
+  the two lines shown below. The answers to other bad tokens, a user outside the organization and a disabled user are
+  not recorded: they are 18456 with a local text.
+- **Permissions.** Each table read runs as the caller through the record handlers, so table, field and row security
+  apply to every statement form. How Dataverse answers a limited user over SQL is not recorded. Each query reads the
+  user anew: on an open connection a move to another business unit takes effect, and a user who is disabled meanwhile
+  gets error 18456 (not recorded). Service-protection rejections answer 40501 (not recorded).
+- **A refused statement** answers error 40000, class 16, state 1. The message is a JSON object and two lines; the
+  connection stays usable. A zero-width space (U+200B) follows the word "statement", so compare the number or a part of
+  the text:
+
+  ```text
+  {"Message":"'INSERT' statement<U+200B> is not supported. Line:1, Position:1"}
+  RequestId: TDS;<guid>;<n>
+  Time: <iso time>
+  ```
+
+  An unknown function answers "Unsupported sql function x_none.", an unknown table "Invalid table name x_none.", both
+  with the line and position. The whole batch is checked first, so an unknown name is refused also in a branch that does
+  not run. `<guid>` stands for the connection. `<n>` counts its requests: the login is 1, the first batch 2, and each
+  batch adds 1, also one that succeeds.
+
+- **An error of a running query**, such as a division by zero, a failed conversion or an overflow, answers 40001. The
+  first line is plain text, not JSON, and the same two lines follow.
 - Query time limit: 2 minutes when the batch has a JOIN or APPLY, a nested FROM or a `*` column, else 5 minutes; it also
   applies between `GO <count>` repeats (at most 1,000).
-- Statements: `SELECT` with `DISTINCT`, `TOP n [PERCENT]`, aliases, `*` and `alias.*`, `SELECT @v = expr`, `DECLARE`
-  and `SET`, separated by `;` or a line break; `GO` ends a batch. Output column names must be unique and every
-  expression column needs an alias (`SELECT COUNT(*) AS n`). Parameterized client queries arrive as `sp_executesql` RPC
-  calls, the only procedure accepted; `EXEC` in batch text is refused.
-- Sources: `dbo` tables and derived tables (alias required). Joins: `INNER`, `LEFT`, `RIGHT`, `FULL` (optional
-  `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived table.
-- Clauses: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY` (expressions or ordinals), `UNION`, `UNION ALL`. Predicates:
-  comparisons, `LIKE` (see [Dataverse queries](dataverse-parity.md)), `BETWEEN`, `IN`, `IS NULL`, `EXISTS`, `CASE`,
-  scalar and derived subqueries, `ANY`, `SOME`, `ALL`.
-- Aggregates: `AVG`, `COUNT`, `COUNT_BIG`, `MAX`, `MIN`, `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`.
-  Scalar functions model T-SQL semantics (string, date, math, null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the
-  `tds-sql` parity cases compare their results with Microsoft SQL Server.
-- Refused: `CHECKSUM_AGG`, `GROUPING`, window functions (`OVER`), CTEs (`WITH`), `OFFSET`/`FETCH`, `EXCEPT`,
-  `INTERSECT`, `INTO`, `PIVOT`, `UNPIVOT`, `ROLLUP`, `CUBE`, `GROUPING SETS`, non-`dbo` schemas, DML, DDL and `EXEC`.
+- Statements: `SELECT` with `DISTINCT`, `TOP n [PERCENT]`, aliases, `*` and `alias.*`, `SELECT @v = expr`, `DECLARE` and
+  `SET`, separated by `;` or a line break; `GO` on its own line ends a batch. `IF ... ELSE`, `BEGIN ... END`,
+  `BEGIN TRY ... BEGIN CATCH` (an error 40001 runs the `CATCH` block, not recorded),
+  `DECLARE @t TABLE (...)` (always empty, because `INSERT` is refused) and `DECLARE c CURSOR FOR ...` (no effect).
+  Output columns may repeat a name or have none, except in a derived table (40000). Parameterized client queries arrive
+  as `sp_executesql` RPC calls, the only procedure accepted; `EXEC` in batch text is refused. A parameter keeps the type
+  it was sent as, so a decimal compares as a number and a date as a point in time.
+- `SELECT @v = expr` follows `ORDER BY` and `TOP`: the last of the ordered and limited rows decides the value, and each
+  row reads what the row before it assigned.
+- `SET` options hold until the end of the batch; the next batch of the connection starts with the defaults. `DATEFIRST`,
+  `DATEFORMAT`, `LANGUAGE`, `ROWCOUNT`, `FMTONLY` (columns without rows), `NOEXEC` and `PARSEONLY` (no result set) have
+  an effect. The others are accepted without one: `ANSI_NULLS`, `ANSI_PADDING`, `ANSI_WARNINGS`, `ARITHABORT`,
+  `DEADLOCK_PRIORITY`, `LOCK_TIMEOUT`, `NOCOUNT`, `QUOTED_IDENTIFIER`, `SHOWPLAN_ALL`, `STATISTICS IO`, `TEXTSIZE`,
+  `TRANSACTION ISOLATION LEVEL`, `XACT_ABORT` and the like. `CONTEXT_INFO`, `IDENTITY_INSERT` and unknown names are
+  refused.
+- `SET LANGUAGE` takes nine languages by their own or their English name: `us_english`, `British`, `Deutsch`, `Français`,
+  `Español`, `Italiano`, `Nederlands`, `Português` and `polski`. `@@LANGUAGE` answers the own name. The week starts on
+  Sunday (`@@DATEFIRST` 7) for `us_english` and `Português`, else on Monday. `03/04/2026` is a day in March for
+  `us_english` and in April for the others. Any other name answers 40000; SQL Server's further languages are not recorded.
+- Types: column values, literals and parameters convert by T-SQL data type precedence, so text beside a number, date or
+  bit converts to that type (error 40001 when it cannot) and `CASE`, `COALESCE`, `ISNULL` and `UNION` give one type for
+  all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`.
+- Types on the wire: every column is nullable. A text of any type arrives as `nvarchar(max)`, a date or date and time as
+  `datetime2(7)`, also after `CAST(... AS date)`, and a money or decimal as `decimal(38,17)`. A `datetimeoffset` arrives
+  as text (`1/2/2026 12:00:00 AM +00:00`), a `time` as `bigint` ticks and `versionnumber` as text. A number with 22 or
+  more digits before the point does not fit and answers 40001 "Arithmetic Overflow.". One with 20 or 21 digits is
+  accepted; its value is not recorded.
+- Sources: `dbo` tables, derived tables (alias required), `(VALUES ...) AS q(a)`, `OPENJSON(text)`,
+  `STRING_SPLIT(text, separator)`, `PIVOT`, `UNPIVOT`, and the names in `sys.databases` (`name`), `sys.tables` (`name`) and
+  `INFORMATION_SCHEMA.TABLES` (`TABLE_NAME`). Table hints (`NOLOCK`, `READPAST`, `INDEX(1)`, `FORCESEEK` and others),
+  join hints (`INNER HASH JOIN`) and `OPTION (...)` (`MAXDOP 1`, `RECOMPILE`, `USE HINT (...)` and others) are read and
+  ignored; an unknown hint is refused. Joins:
+  `INNER`, `LEFT`, `RIGHT`, `FULL` (optional `OUTER`), `CROSS JOIN`, `CROSS APPLY` and `OUTER APPLY` over a derived
+  table. One statement may build 1,000,000 intermediate rows (error 40000 past that, a local limit): a join whose `ON`
+  clause compares columns for equality counts only the pairs that are equal, any other join every pair. A subquery that
+  reads nothing of the outer row runs once.
+- Clauses: `WHERE`, `GROUP BY`, `HAVING`, `GROUP BY ... WITH ROLLUP`, `ORDER BY` (expressions or ordinals),
+  `OFFSET ... FETCH`, `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`. Predicates: comparisons, `LIKE` (see [Dataverse
+  queries](dataverse-parity.md)), `BETWEEN`, `IN`, `IS NULL`, `EXISTS`, `CASE`, scalar and derived subqueries, `ANY`,
+  `SOME`, `ALL`.
+- Window functions: `ROW_NUMBER`, `PERCENT_RANK`, `CUME_DIST`, `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE` and the
+  aggregates with `OVER ([PARTITION BY ...] [ORDER BY ...])`, with a frame in `ROWS`, or in `RANGE` between `UNBOUNDED`
+  and `CURRENT ROW`. Refused, as recorded: `RANK`, `DENSE_RANK`, `NTILE`, `COUNT(DISTINCT ...) OVER`, a frame without
+  `ORDER BY`, `RANGE` with a number, a named window (`WINDOW w AS`) and `PERCENTILE_CONT`.
+  `STDEV`, `STDEVP`, `VAR`, `VARP` and sums of `float` values cost more on large moving frames, because each frame is added
+  up again to keep the values exact.
+- Aggregates: `APPROX_COUNT_DISTINCT`, `AVG`, `CHECKSUM_AGG`, `COUNT`, `COUNT_BIG`, `GROUPING`, `MAX`, `MIN`,
+  `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`. `DATEADD`, `DATEDIFF`, `DATEPART` and `DATENAME` take the
+  datepart as a bare name or an abbreviation (`day`, `dd`). Scalar functions model T-SQL semantics (string, date, math,
+  null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the `tds-sql` parity cases compare their results with Microsoft SQL
+  Server.
+- `CHECKSUM`, `CHECKSUM(*)`, `CHECKSUM_AGG` and `BINARY_CHECKSUM` give the recorded values. `CHECKSUM` ignores case,
+  accents, hyphens, apostrophes and trailing spaces, and `ß` counts as `ss`. A null counts as 2147483647, and so does a
+  column the caller may not see. `CHECKSUM(NULL)` and `BINARY_CHECKSUM(NULL)` are refused.
+- Recorded for a checksum are letters, digits, spaces, a tab, a line feed, `_ / @ # & ( , : + . €` and one value of each
+  type. Not recorded, so do not compare them with Dataverse: other characters, decimals other than 1.5, negative `bigint`
+  values and dates with a time of day.
+- `CURRENT_USER` is the user ID in braces, `DB_NAME()` the organization's unique name and `OBJECT_ID(...)` NULL.
+- Refused, as recorded: DML, `MERGE`, DDL, `TRUNCATE`, `GRANT`, `EXEC` (also a misspelt first word), `WITH`,
+  `SELECT INTO`, `FOR XML` and `FOR JSON`, `GROUP BY ROLLUP(...)`, `CUBE(...)` and `GROUPING SETS`, `BEGIN TRANSACTION`,
+  `USE`, `PRINT`, `RAISERROR`, `THROW`, `WAITFOR`, `WHILE`, `TABLESAMPLE`, other databases and schemas. `COMMIT` and the
+  other statement words follow the same pattern (not recorded).
+- Refused here with a local text, because how live answers is not recorded: `FREETEXT`, `AT TIME ZONE`, `OUTPUT`, `APPLY`
+  over anything but a derived table, and the `SET` options, table hints and query hints of SQL Server that are not
+  recorded.
+- `SELECT *` returns the columns Mirage knows by logical name, compared in upper case, so `_` follows the letters. The
+  primary key stands in its alphabetical place. A choice, yes/no or state column has a `<column>name`, a lookup a
+  `<lookup>name`. A lookup to a user, a team, an account or a contact also has a `<lookup>yominame`, `ownerid` an
+  `owneridtype` (the object type code) and an `owneriddsc`, and many lookups of the standard tables a `<lookup>dsc`. A
+  column that no read returns is left out. `isprivate` and `iscompressed` keep their `isprivatename` and
+  `iscompressedname`.
+- `crm_moneyformatstring` and `crm_priceformatstring` stand at the very end of own tables and of standard tables with
+  money columns.
+- `activitytypecode`, `objecttypecode`, `objectidtypecode` and `regardingobjecttypecode` are object type codes (`int`),
+  not table names. Compare the first two by `activitytypecodename` and `objecttypecodename`.
+- Values of the added columns: a `<lookup>dsc` is 0 in every row, also without a lookup value. A `<lookup>yominame`
+  repeats the name of a user or a contact and is NULL for an account. `isprivatename` is `No`. The two format strings give
+  the currency of the row, for the euro `"€"###,###,###,##0.00;("€"###,###,###,##0.00);"€"0.00` with a zero-width space
+  (U+200B) after each `"€"`.
+- Not recorded: the values of `entityimage` (NULL here), `iscompressedname` and the type codes of a task or a note, and
+  the format strings of a row without a currency (NULL here) or of a currency without two decimals. The columns are
+  recorded for `account`, `contact`, `systemuser`, `task`, `annotation` and own tables; other tables follow the same rules.
 
 ## Administration
 
@@ -979,33 +1977,34 @@ Under the administration API (`/_sim/`). Every write needs the `X-Sim-CSRF` head
 responses; reads show `hint` and `expiresOn`. A `password` is 8 to 256 characters, stored hashed, never returned (reads
 show `passwordSet`).
 
-| Method and path                                                             | Effect                                                                                                                                                                                                                                                                                                                                                                            |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /_sim/api/dataverse`                                                   | Status: `enabled`, `organizationAvailable`, `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `uniqueName`, `version`, `tdsPort`, `managedIdentity`, `grantTypes`, applications, managed identities, `environment`, users (`passwordSet`), roles, workflows, recent requests, `certificateFile`, `trustCertificateFile` and `certificateFingerprint`.             |
-| `GET /_sim/api/dataverse/certificate`                                       | The https listener's CA certificate (`application/x-pem-file`), never its key; the only copy in dry run. 404 `DATAVERSE_TLS_DISABLED` without `tls`.                                                                                                                                                                                                                              |
-| `GET /_sim/api/dataverse/requests`                                          | The newest 500 Web API requests. Tokens, secrets and bodies are never recorded.                                                                                                                                                                                                                                                                                                   |
-| `GET /_sim/api/dataverse/session`                                           | Current model-driven staff principal with roles, eligible users and the local-administrator option; `current.kind: "unavailable"` with a `message` when this runtime cannot verify the selection (data requests then answer 401).                                                                                                                                                 |
-| `POST /_sim/api/dataverse/session`                                          | `{ userId }`: select an enabled interactive user in this browser's signed, runtime-specific HttpOnly session cookie.                                                                                                                                                                                                                                                              |
-| `DELETE /_sim/api/dataverse/session`                                        | Reset this browser to local administrator. An invalid, deleted, disabled or expired selection otherwise fails without escalating.                                                                                                                                                                                                                                                 |
-| `POST /_sim/api/dataverse/applications`                                     | `{ displayName, appId?, roles?, publicClient?, redirectUris?, spaRedirectUris?, allowedGrants? }`, checked as in settings; `roles` defaults to System Administrator and `allowedGrants` to `client_credentials`. 201 `{ appId, systemuserid, secret }`. An `appId` that already has an application user (managed identities included) answers 409 `DATAVERSE_APPLICATION_EXISTS`. |
-| `PATCH /_sim/api/dataverse/applications/<appId>`                            | `{ displayName?, publicClient?, redirectUris?, spaRedirectUris?, allowedGrants? }`, checked as at registration; a new `displayName` renames the application user. 200. 404 `DATAVERSE_APPLICATION_NOT_FOUND`.                                                                                                                                                                     |
-| `DELETE /_sim/api/dataverse/applications/<appId>`                           | Removes the registration and its application user. 204.                                                                                                                                                                                                                                                                                                                           |
-| `POST /_sim/api/dataverse/applications/<appId>/secrets`                     | 201 `{ id, secret, hint, expiresOn }`.                                                                                                                                                                                                                                                                                                                                            |
-| `DELETE /_sim/api/dataverse/applications/<appId>/secrets/<id>`              | 204.                                                                                                                                                                                                                                                                                                                                                                              |
-| `POST /_sim/api/dataverse/applications/<appId>/certificates`                | `{ certificatePem }` (SHA-1 and SHA-256 fingerprints become `x5t` / `x5t#S256`) or `{ publicKeyPem }` (digests of its DER SPKI). 201 `{ thumbprint, thumbprint256 }`.                                                                                                                                                                                                             |
-| `DELETE /_sim/api/dataverse/applications/<appId>/certificates/<thumbprint>` | By SHA-1 or SHA-256 thumbprint. 204. 404 `DATAVERSE_CERTIFICATE_NOT_FOUND`.                                                                                                                                                                                                                                                                                                       |
-| `POST /_sim/api/dataverse/applications/<appId>/federated-credentials`       | `{ issuer, subject, audiences?, jwks }`: adds a credential and its issuer's public keys. 201. A duplicate issuer and subject answers 409.                                                                                                                                                                                                                                         |
-| `DELETE /_sim/api/dataverse/applications/<appId>/federated-credentials`     | `{ issuer, subject }`; the issuer's keys stay. 204. 404 `DATAVERSE_FEDERATED_CREDENTIAL_NOT_FOUND`.                                                                                                                                                                                                                                                                               |
-| `POST /_sim/api/dataverse/users`                                            | `{ fullname, domainname, objectId?, roles?, accessmode?, businessUnitId?, password? }`. 201 `{ systemuserid, azureactivedirectoryobjectid }`. A `domainname` already in use (any casing) answers 409 `DATAVERSE_USER_EXISTS`.                                                                                                                                                     |
-| `PATCH /_sim/api/dataverse/users/<systemuserid>`                            | `{ roles?, isdisabled?, accessmode?, password? }`. 200.                                                                                                                                                                                                                                                                                                                           |
-| `POST /_sim/api/dataverse/managed-identities`                               | `{ displayName, clientId?, principalId?, resourceId?, roles? }` (new GUIDs and `Basic User` by default). 201 `{ clientId, systemuserid }`. 409 `DATAVERSE_MANAGED_IDENTITY_EXISTS`.                                                                                                                                                                                               |
-| `DELETE /_sim/api/dataverse/managed-identities/<clientId>`                  | Removes an identity added here with its application user. 204. 409 `DATAVERSE_MANAGED_IDENTITY_CONFIGURED` for one from settings, 404 `DATAVERSE_MANAGED_IDENTITY_NOT_FOUND`.                                                                                                                                                                                                     |
-| `PATCH /_sim/api/dataverse/workflows/<id>`                                  | `{ mode, mock? }`: `handler`, `placeholder`, `mock` (`{ status: 30 or 31, message? }`) or `disabled`. Trigger rules are not editable. 200. 404 `DATAVERSE_WORKFLOW_NOT_FOUND`.                                                                                                                                                                                                    |
-| `PATCH /_sim/api/dataverse/environment`                                     | Any of `auditing`, `duplicateDetection` (booleans on the organization row; 404 `DATAVERSE_ORGANIZATION_NOT_FOUND` without it), `tdsEnabled`, `pluginTimeoutSeconds` (1 to 3600), `requestsPer300s` (positive, or `null` for no limit). Applies on the next request. 200.                                                                                                          |
-| `POST /_sim/api/dataverse/token`                                            | 501 `NOT_AVAILABLE`: create a secret and use the token endpoint.                                                                                                                                                                                                                                                                                                                  |
+| Method and path                                                             | Effect                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /_sim/api/dataverse`                                                   | Status: `enabled`, `organizationAvailable`, `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `uniqueName`, `version`, `tdsPort`, `managedIdentity`, `grantTypes`, applications, managed identities, `environment`, users (`passwordSet`), roles, workflows, recent requests, `certificateFile`, `trustCertificateFile` and `certificateFingerprint`.           |
+| `GET /_sim/api/dataverse/certificate`                                       | The https listener's CA certificate (`application/x-pem-file`), never its key; the only copy in dry run. 404 `DataverseTlsDisabled` without `tls`.                                                                                                                                                                                                                              |
+| `GET /_sim/api/dataverse/requests`                                          | The newest 500 Web API requests. Tokens, secrets and bodies are never recorded.                                                                                                                                                                                                                                                                                                 |
+| `GET /_sim/api/dataverse/session`                                           | Current model-driven staff principal with roles, eligible users and the local-administrator option; `current.kind: "unavailable"` with a `message` when this runtime cannot verify the selection (data requests then answer 401).                                                                                                                                               |
+| `POST /_sim/api/dataverse/session`                                          | `{ userId }`: select an enabled interactive user in this browser's signed, runtime-specific HttpOnly session cookie.                                                                                                                                                                                                                                                            |
+| `DELETE /_sim/api/dataverse/session`                                        | Reset this browser to local administrator. An invalid, deleted, disabled or expired selection otherwise fails without escalating.                                                                                                                                                                                                                                               |
+| `POST /_sim/api/dataverse/applications`                                     | `{ displayName, appId?, roles?, publicClient?, redirectUris?, spaRedirectUris?, allowedGrants? }`, checked as in settings; `roles` defaults to System Administrator and `allowedGrants` to `client_credentials`. 201 `{ appId, systemuserid, secret }`. An `appId` that already has an application user (managed identities included) answers 409 `DataverseApplicationExists`. |
+| `PATCH /_sim/api/dataverse/applications/<appId>`                            | `{ displayName?, publicClient?, redirectUris?, spaRedirectUris?, allowedGrants? }`, checked as at registration; a new `displayName` renames the application user. 200. 404 `DataverseApplicationNotFound`.                                                                                                                                                                      |
+| `DELETE /_sim/api/dataverse/applications/<appId>`                           | Removes the registration and its application user. 204.                                                                                                                                                                                                                                                                                                                         |
+| `POST /_sim/api/dataverse/applications/<appId>/secrets`                     | 201 `{ id, secret, hint, expiresOn }`.                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /_sim/api/dataverse/applications/<appId>/secrets/<id>`              | 204.                                                                                                                                                                                                                                                                                                                                                                            |
+| `POST /_sim/api/dataverse/applications/<appId>/certificates`                | `{ certificatePem }` (SHA-1 and SHA-256 fingerprints become `x5t` / `x5t#S256`) or `{ publicKeyPem }` (digests of its DER SPKI). 201 `{ thumbprint, thumbprint256 }`.                                                                                                                                                                                                           |
+| `DELETE /_sim/api/dataverse/applications/<appId>/certificates/<thumbprint>` | By SHA-1 or SHA-256 thumbprint. 204. 404 `DataverseCertificateNotFound`.                                                                                                                                                                                                                                                                                                        |
+| `POST /_sim/api/dataverse/applications/<appId>/federated-credentials`       | `{ issuer, subject, audiences?, jwks }`: adds a credential and its issuer's public keys. 201. A duplicate issuer and subject answers 409.                                                                                                                                                                                                                                       |
+| `DELETE /_sim/api/dataverse/applications/<appId>/federated-credentials`     | `{ issuer, subject }`; the issuer's keys stay. 204. 404 `DataverseFederatedCredentialNotFound`.                                                                                                                                                                                                                                                                                 |
+| `POST /_sim/api/dataverse/users`                                            | `{ fullname, domainname, objectId?, roles?, accessmode?, businessUnitId?, password? }`. 201 `{ systemuserid, azureactivedirectoryobjectid }`. A `domainname` already in use (any casing) answers 409 `DataverseUserExists`.                                                                                                                                                     |
+| `PATCH /_sim/api/dataverse/users/<systemuserid>`                            | `{ roles?, isdisabled?, accessmode?, password? }`. 200.                                                                                                                                                                                                                                                                                                                         |
+| `POST /_sim/api/dataverse/managed-identities`                               | `{ displayName, clientId?, principalId?, resourceId?, roles? }` (new GUIDs and `Basic User` by default). 201 `{ clientId, systemuserid }`. 409 `DataverseManagedIdentityExists`.                                                                                                                                                                                                |
+| `DELETE /_sim/api/dataverse/managed-identities/<clientId>`                  | Removes an identity added here with its application user. 204. 409 `DataverseManagedIdentityConfigured` for one from settings, 404 `DataverseManagedIdentityNotFound`.                                                                                                                                                                                                          |
+| `PATCH /_sim/api/dataverse/workflows/<id>`                                  | `{ mode, mock? }`: `handler`, `placeholder`, `mock` (`{ status: 30 or 31, message? }`) or `disabled`. Trigger rules are not editable. 200. 404 `DataverseWorkflowNotFound`.                                                                                                                                                                                                     |
+| `PATCH /_sim/api/dataverse/environment`                                     | Any of `auditing`, `duplicateDetection` (booleans on the organization row; 404 `DataverseOrganizationNotFound` without it; `auditing` also sets the platform override `IsAuditEnabled` where the project gives that value), `tdsEnabled`, `pluginTimeoutSeconds` (1 to 3600), `requestsPer300s` (positive, or `null` for no limit). Applies on the next request. 200.           |
+| `POST /_sim/api/dataverse/token`                                            | 501 `NotAvailable`: create a secret and use the token endpoint.                                                                                                                                                                                                                                                                                                                 |
 
 On the Power Pages host, `POST /_sim/api/reset` keeps registrations, passwords, users and their role assignments,
-re-seeds the other security tables and expires change-tracking tokens. A standalone runtime has no reset route (404).
+rebuilds the startup preset and the datasets of the startup profile, re-seeds the other security tables and expires
+change-tracking tokens. A standalone runtime has no reset route (404).
 The seeded tables are ordinary tables to the portal: `/_api/systemusers` answers 404 `9004010C` until
 `Webapi/systemuser/enabled` is true, then follows table permissions (403 `90040120` without read);
 Liquid and FetchXML read them under the same permissions.
@@ -1018,6 +2017,8 @@ generated from a pinned revision of its source into `mirage/lib/dataverse-standa
 labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](../../NOTICE)). Seven are elastic
 (`backgroundoperation`, `appnotification`, `flowrun` and the four `sourcecontrol*` tables). Columns prefixed `adx_`,
 `msa_`, `msdyn_`, `mspp_`, `msdynce_`, `msft_` or `msfp_` are left out, except in six allow-listed `msdyn_` tables.
+The [site map table](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/sitemap)
+is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator does not write that file.
 
 - They are seeded when the API starts, as empty `dataverseOnly` stand-ins. A Solution table with the same name replaces
   the stand-in; nothing writes into a Solution mapping.
@@ -1026,8 +2027,10 @@ labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](..
 - A contact or lead write composes `fullname` from `firstname`, `middlename` and `lastname` in the organization's
   `fullnameconventioncode` order (default 1: first and last name); a supplied `fullname` is replaced, and `yomifullname`
   is composed from the yomi parts, or is the `fullname` when there are none.
-- Regenerate with `node scripts/dataverse-standard-tables.mjs`; the first run caches the pinned pages in
-  `.paqvilo/standard-tables-cache/`. `--check` exits 1 when the committed file differs, `--out <path>` writes elsewhere,
+- Regenerate with `node scripts/dataverse-standard-tables.mjs`. Microsoft's public repository of the pages is gone, so the
+  script reads the pinned revision from the [Software Heritage](https://archive.softwareheritage.org/) archive and
+  checks the hash of each page. The archive answers 120 requests an hour and there are 167 pages: the first run stops at
+  the limit, and a second run an hour later goes on. The pages stay in `.paqvilo/standard-tables-cache/`. `--check` exits 1 when the committed file differs, `--out <path>` writes elsewhere,
   `--commit <sha>` reads another revision and `--allow <table>,...` accepts parse problems for the named tables.
 
 ## Not simulated
@@ -1046,18 +2049,19 @@ labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](..
 Real clients from `mirage/test-sdk/` run against a local organization. `toolkit-client` runs in the first Mirage unit
 lane of `npm run validate`. `npm run ci:sdk:prepare` prepares the other clients (a pinned Python environment and a clone
 of Microsoft's samples under `.paqvilo/sdk-gates/`), and `npm run ci:sdk` runs all gates and fails when a client is
-missing; full validation runs it. `npm run test:sdk` runs the gates directly and skips one whose
-client is not prepared.
+missing; full validation runs it. It also runs the [Azure Functions](azure-functions.md) gate, `functions-worker`.
+`npm run test:sdk` runs the gates directly and skips one whose client is not prepared.
 
-| Gate               | Client                                                    | Exercises                                                                                                                       |
-| ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                                             |
-| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes                        |
-| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`    | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details                    |
-| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)          | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                                            |
-| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)           | port 80 or `http_proxy`, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults |
-| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)   | certificate client authentication over the TLS authority                                                                        |
-| `tds`              | `tedious` (Node)                                          | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                                       |
+| Gate               | Client                                                                                                   | Exercises                                                                                                                       |
+| ------------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader                                                | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                                             |
+| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                                                               | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes                        |
+| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`                                                   | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details                    |
+| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)                                                         | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                                            |
+| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)                                                          | port 80 or `http_proxy`, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults |
+| `azure-clients`    | `Azure.Storage.Blobs`, `Azure.Storage.Queues`, `Azure.Data.Tables` and `Azure.Messaging.ServiceBus` (C#) | the [Azure SDK endpoints](azure-sdk-endpoints.md), including a restart                                                          |
+| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)                                                  | certificate client authentication over the TLS authority                                                                        |
+| `tds`              | `tedious` (Node)                                                                                         | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                                       |
 
 A passing gate shows that the client authenticates and receives the documented shapes, not that every live environment
 behaves identically.

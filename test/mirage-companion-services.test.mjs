@@ -292,6 +292,15 @@ async function verifyUnexpectedExit({ url, origins }) {
   assert.equal(env.find((item) => item.schemaName === 'sample_Worker').effectiveValue, 'existing');
   assert.equal(env.find((item) => item.schemaName === 'sample_Relay').effectiveValue, 'fallback');
   for (const origin of origins) await assert.rejects(fetch(origin + '/ready'), /fetch failed/);
+  // Which of the services stopped, how, and where to look; never its command, its settings or its output.
+  const exits = (await read(url, 'diagnostics')).diagnostics.filter(({ code }) => code === 'COMPANION_SERVICE_EXITED');
+  assert.deepEqual(
+    exits.map(({ message }) => message),
+    [
+      'A companion service stopped unexpectedly. Companion service worker exited (1). Set logFile: true on the service ' +
+        'to keep its output, or captureStderr: true to see its last error lines when a start fails.',
+    ],
+  );
 }
 
 test('two parallel CLI starts each own two ephemeral services, authenticate locally and restore the prior checkpoint', async (t) => {

@@ -72,7 +72,8 @@ test('a POST to a single-valued navigation $ref sets the lookup as PUT does', as
   assert.notEqual(keyed.status, 204);
 });
 
-test('the Web API field listing matches a bind navigation exactly when the site observes it', async (t) => {
+// @test-kind observation: dec17-portal item-probe-lookup-ab-1797637184112 on the site that observes it; without the setting recorded 2026-12-22, two runs: with only x_region listed, a correct x_Region@odata.bind answered 403 90040101
+test('the Web API field listing matches a bind navigation exactly, with and without the observed setting', async (t) => {
   const bind = { 'x_Owner@odata.bind': `/x_crews(${G(11)})` };
   const exact = await startPortalSite(t, {
     settings: SETTINGS,
@@ -84,9 +85,11 @@ test('the Web API field listing matches a bind navigation exactly when the site 
   assert.equal(refused.status, 403);
   assert.equal(refused.json?.error?.code, '90040101');
   assert.equal(refused.json?.error?.message, 'Attribute x_Owner in table x_task is not enabled for Web Api.');
-  // By default a name listed in another case reaches the navigation check.
   const fallback = await startPortalSite(t, { settings: SETTINGS, initial: state(), name: 'list-case-default' });
   const navigation = await fallback(`/_api/x_tasks(${G(1)})`, { method: 'PATCH', body: bind });
-  assert.equal(navigation.status, 400);
+  assert.equal(navigation.status, 403);
+  assert.equal(navigation.json?.error?.code, '90040101');
+  assert.equal(navigation.json?.error?.message, 'Attribute x_Owner in table x_task is not enabled for Web Api.');
   assert.equal(owner(exact), undefined);
+  assert.equal(owner(fallback), undefined);
 });

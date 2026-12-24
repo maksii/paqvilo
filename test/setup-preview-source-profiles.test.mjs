@@ -1,6 +1,6 @@
 // @test-kind security+contract: Setup can only control the current owned preview when profiles share a site and source path.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import { startSetupServer } from '../lense/setup/server.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { alive, workspace } from './mirage-stop-workspace.mjs';
 
+/** One site whose `linked` source profile is the checkout that its own source path names as well. */
 async function sharedCheckout(t) {
   const work = await workspace(t);
   const repo = path.join(work.defaults, 'portal');
@@ -27,20 +28,18 @@ async function sharedCheckout(t) {
     mirage: { port: 0 },
   };
   await fs.writeFile(config, JSON.stringify({ sourceRoot, sites: { sample } }));
-  const target = ['--config', config, '--site', 'sample'];
-  const ordinary = await work.start(target);
-  const linked = await work.start([...target, '--source-profile', 'linked']);
+  return { work, repo, target: ['--config', config, '--site', 'sample'] };
+}
+
+async function startPreviews({ work, target }) {
+  const [ordinary, linked] = await Promise.all([
+    work.start(target),
+    work.start([...target, '--source-profile', 'linked']),
+  ]);
   assert.notEqual(ordinary.pid, linked.pid);
   assert.equal(await fs.realpath(ordinary.sourceDir), await fs.realpath(linked.sourceDir));
   assert.notEqual(ordinary.stateFile, linked.stateFile);
-  const override = ['--source', repo, '--source-profile', 'linked'];
-  return {
-    directory: work.directory,
-    ordinary,
-    linked,
-    startOther: () => work.start([...target, ...override]),
-    stopOther: () => work.run(['mirage', 'stop', ...target, ...override, '--json']),
-  };
+  return { ordinary, linked };
 }
 
 async function setup(t, directory) {
@@ -111,8 +110,9 @@ async function checkSelected(page, selected, sibling) {
 }
 
 test('Setup rejects a stale preview and scopes restart, stop and the live relay to a single source profile', async (t) => {
-  const { directory, ordinary, linked, startOther, stopOther } = await sharedCheckout(t);
-  const page = await setup(t, directory);
+  const checkout = await sharedCheckout(t);
+  const { ordinary, linked } = await startPreviews(checkout);
+  const page = await setup(t, checkout.work.directory);
   const initial = await page.sessions();
   const firstRelay = await page.relay();
   await page.choose('linked');
@@ -144,16 +144,62 @@ test('Setup rejects a stale preview and scopes restart, stop and the live relay 
   await page.choose('linked');
   await page.control('stop', next.pid);
   assert.deepEqual(await page.sessions(), []);
+});
 
-  // A matching profile name alone must not attach a preview with an explicit alternate source.
-  const other = await startOther();
+test('Setup does not attach a preview with an explicit alternate source by its profile name alone', async (t) => {
+  const { work, repo, target } = await sharedCheckout(t);
+  const override = ['--source', repo, '--source-profile', 'linked'];
+  const other = await work.start([...target, ...override]);
+  const page = await setup(t, work.directory);
+  await page.choose('linked');
   await page.noRelay();
   await page.control('stop', other.pid, 409);
   await alive(other);
-  const stopped = await stopOther();
+  const stopped = await work.run(['mirage', 'stop', ...target, ...override, '--json']);
   assert.equal(stopped.status, 0, stopped.stderr);
   assert.deepEqual(
     JSON.parse(stopped.stdout).stopped.map((item) => item.pid),
     [other.pid],
   );
+});
+
+test('a stop during a start also ends the preview that the start has just finished, and no earlier one', async (t) => {
+  const checkout = await sharedCheckout(t);
+  const { ordinary, linked } = await startPreviews(checkout);
+  const { directory } = checkout.work;
+  const page = await setup(t, directory);
+  await page.sessions();
+  // The runner of that start has gone; its number now belongs to a program that must be left alone.
+  const program = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  ownedFixture(t).add(() => program.kill());
+  const file = path.join(directory, '.paqvilo', 'setup', 'preview-operation.json');
+  const starting = (began) =>
+    fs.mkdir(path.dirname(file), { recursive: true }).then(() =>
+      fs.writeFile(
+        file,
+        JSON.stringify({
+          action: 'start',
+          site: 'sample',
+          state: 'running',
+          step: 'start',
+          pid: program.pid,
+          process: `token:${'0'.repeat(32)}`,
+          began,
+          at: new Date().toISOString(),
+        }),
+      ),
+    );
+  await starting(new Date().toISOString());
+  await page.control('stop');
+  await alive(ordinary);
+  await starting(new Date(0).toISOString());
+  await page.control('stop');
+  assert.deepEqual(
+    (await page.sessions()).map((item) => item.pid),
+    [linked.pid],
+  );
+  assert.equal(program.exitCode ?? program.signalCode, null);
 });

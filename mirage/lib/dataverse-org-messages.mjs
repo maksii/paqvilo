@@ -7,6 +7,9 @@ import { organizationRecord } from './organization-context.mjs';
 // SetFeatureStatus is an internal-only message: registered with its native signature.
 // Not registered here: Validate (no documented contract).
 import { DataError } from './data-error.mjs';
+import { invalidOrganizationSetting, settingsOf, writtenSettings } from './organization-settings.mjs';
+import { wrongOrganizationSetting } from './platform-settings.mjs';
+import { serializeXml } from './solution-xml.mjs';
 import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { ACCESS_MODE, isInteractiveUser, ownerColumns, uuidV5 } from './dataverse-security.mjs';
@@ -15,6 +18,8 @@ import { webServerPage } from './dataverse-request-path.mjs';
 import { parseEntityReference } from './data.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
+import { payloadFault } from './dataverse-payload-reader.mjs';
+import { fxExpressionResult } from './fx-expression-answer.mjs';
 
 const TIMELINE_ROLLUP = new Set(['account', 'contact', 'opportunity', 'lead']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
@@ -43,6 +48,18 @@ const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const notFound = (logical, id) =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode: '0x80040217' });
+// One text for a secret that is disabled, missing or not readable for the caller, and for a variable without a value.
+const unreadableSecret = () =>
+  invalid('Error occurred while reading secret. See server logs for details.', '0x80040216');
+const secretVariableName = (name) => {
+  if (name === '') throw invalid('Expected non-empty string.');
+  if (name === null)
+    throw payloadFault(
+      "Microsoft.OData.ODataException: A null value was found for the property named 'EnvironmentVariableName', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.",
+      { position: 'operation', reason: 'null-value' },
+    );
+  return requiredText(name, 'EnvironmentVariableName');
+};
 const requiredText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw invalid(`${name} is required.`);
   return value;
@@ -135,8 +152,22 @@ function referenceOf(store, value, name) {
   return { logical: store.resolveMapping(ref.set).logicalName, id: String(ref.id) };
 }
 
-// Keyword wildcards: * and % match any text; everything else is literal (case-insensitive by the caller).
-const escapeText = (text) => text.replace(/[.+?^${}()|[\]\\]/g, String.raw`\$&`);
+/**
+ * Whether a text contains the keyword in any case; * and % match any text. Each part is looked for once, from the end of the
+ * one before it, so no wildcard backtracks.
+ */
+function keywordMatcher(keyword) {
+  const parts = String(keyword).toLowerCase().split(/[*%]/).filter(Boolean);
+  return (value) => {
+    const text = String(value ?? '').toLowerCase();
+    let end = 0;
+    return parts.every((part) => {
+      const found = text.indexOf(part, end);
+      end = found + part.length;
+      return found >= 0;
+    });
+  };
+}
 const WALL_PARAMS = [
   ['PageNumber', 'Edm.Int32'],
   ['PageSize', 'Edm.Int32'],
@@ -473,9 +504,7 @@ function operations(api) {
     const start = given(args.StartDate) ? TIME(args.StartDate) : null;
     const end = given(args.EndDate) ? TIME(args.EndDate) : null;
     const source = given(args.Source) ? integerOf(args.Source, 'Source') : null;
-    const pattern = given(args.Keyword)
-      ? new RegExp(String(args.Keyword).split(/[*%]/).map(escapeText).join('.*'), 'i')
-      : null;
+    const matches = given(args.Keyword) ? keywordMatcher(args.Keyword) : null;
     const ascending = args.SortDirection === true || args.SortDirection === 'true';
     const candidates = tableOf(store, 'post').filter((p) => {
       const regarding = refId(p.regardingobjectid);
@@ -503,7 +532,7 @@ function operations(api) {
       if (start !== null && at < start) return false;
       if (end !== null && at > end) return false;
       if (source !== null && Number(p.source) !== source) return false;
-      return !pattern || pattern.test(p.text ?? '');
+      return !matches || matches(p.text);
     });
     // Equal createdon (whole seconds) follows the table's insertion order: the earlier inserted first ascending, the later
     // inserted first otherwise.
@@ -670,19 +699,27 @@ function operations(api) {
       name: 'RetrieveEnvironmentVariableSecretValue',
       kind: 'action',
       binding: 'unbound',
-      // Natively callable from a Power Automate flow only. Key Vault is never called: the value row holds the Key Vault reference
+      // Only the Dataverse connector of a flow gets a value. Every other call is refused, whoever calls and whatever the variable
+      // is, also from a plug-in (recorded 2026-12-23, two runs). Key Vault is never called: the value row holds the Key Vault reference
       // and api.secrets (secret-resolver.mjs, from the project `secrets` config) resolves it for the caller. Without a
       // `secrets` config the secret is refused with the not-simulated code the other messages use.
+      // The answers to a flow are recorded (2026-12-24, two runs): an expired secret is read, and every refusal has status 400.
+      // The resolver's diagnostic names the reason that the answer leaves out.
       handle: async (c) => {
-        const name = requiredText(argsOf(c).EnvironmentVariableName, 'EnvironmentVariableName');
+        if (!c.connectorCall)
+          throw new DataError('Access Denied.', 403, 'PrivilegeDenied', { innerCode: '0x80040256' });
+        const name = secretVariableName(argsOf(c).EnvironmentVariableName);
         need(c, ENV_DEFINITION, 'Read');
         const definition = definitionNamed(store, name);
         if (!definition)
-          throw new DataError(`${ENV_DEFINITION} With SchemaName = ${name} Does Not Exist`, 404, 'NotFound', {
-            innerCode: '0x80040217',
-          });
+          throw invalid(`No environment variable definition was found with schema name '${name}'`, '0x80040216');
         authorizeRead(c, ENV_DEFINITION, definition);
         const reference = singleValue(c, definition);
+        if (Number(definition.type) !== 100000005)
+          throw invalid(`Unsupported secret type '${definition.type}' found.`, '0x80040216');
+        if (Number(definition.secretstore ?? KEY_VAULT) !== KEY_VAULT)
+          throw invalid(`${name} is not a Key Vault Secret environment variable.`); // code and wording are guesses
+        if (!reference) throw unreadableSecret();
         const secrets = api.secrets ?? null;
         if (!secrets)
           throw new DataError(
@@ -691,20 +728,13 @@ function operations(api) {
             'NotImplemented',
             { innerCode: '0x80040216' },
           );
-        if (Number(definition.type) !== 100000005 || Number(definition.secretstore ?? KEY_VAULT) !== KEY_VAULT)
-          throw invalid(`${name} is not a Key Vault Secret environment variable.`); // code and wording are guesses
         const answer = await secrets.resolve(reference, {
           principalId: (c.caller ?? c.user)?.systemuserid,
           purpose: 'RetrieveEnvironmentVariableSecretValue',
+          expired: true,
         });
-        if (answer.status === 'resolved')
-          return respond(c, 'RetrieveEnvironmentVariableSecretValue', { EnvironmentVariableSecretValue: answer.value });
-        // The native status and code per refusal are guesses: denied 403, missing/unbound 404, expired/disabled 400.
-        if (answer.status === 'denied')
-          throw new DataError(answer.reason, 403, 'PrivilegeDenied', { innerCode: '0x80040220' });
-        if (answer.status === 'missing' || answer.status === 'unbound')
-          throw new DataError(answer.reason, 404, 'NotFound', { innerCode: '0x80040217' });
-        throw invalid(answer.reason);
+        if (answer.status !== 'resolved') throw unreadableSecret();
+        return respond(c, 'RetrieveEnvironmentVariableSecretValue', { EnvironmentVariableSecretValue: answer.value });
       },
       csdl: csdlOf('action', 'RetrieveEnvironmentVariableSecretValue', {
         params: [['EnvironmentVariableName', 'Edm.String']],
@@ -988,6 +1018,12 @@ function operations(api) {
           authorizeRead(c, 'socialprofile', existing);
         } else {
           need(c, 'socialprofile', 'Create');
+          api.principals.authorize({
+            user: c.user,
+            entity: 'socialprofile',
+            operation: 'create',
+            mapping: store.resolveMapping('socialprofile'),
+          });
           await write(async () => {
             const owner = ownerColumns(store, { id: c.user.systemuserid, logical_name: 'systemuser' });
             id = (
@@ -1104,20 +1140,15 @@ function operations(api) {
       kind: 'action',
       binding: 'unbound',
       // api.fxEvaluator (a function) wins; else the host's Power Fx provider (canvas-power-fx.mjs, a pack `powerFx` adapter) through
-      // its synchronous path. Neither present answers 501. The response property name Result is a guess.
+      // its synchronous path. Neither present answers 501. The result and the faults are those of fx-expression-answer.mjs; an
+      // api.fxEvaluator gives the members of its answer itself.
       handle: async (c) => {
         const args = argsOf(c);
         const expression = requiredText(args.expression, 'expression');
         const powerFx = api.providers?.powerFx;
         let evaluate;
         if (typeof api.fxEvaluator === 'function') evaluate = api.fxEvaluator;
-        else if (typeof powerFx?.evaluateSync === 'function')
-          evaluate = (input) => ({
-            Result: powerFx.evaluateSync(input.expression, {
-              values: input.inputparameters ?? {},
-              principal: input.user?.systemuserid ?? null,
-            }).value,
-          });
+        else if (typeof powerFx?.evaluateSync === 'function') evaluate = (input) => fxExpressionResult(powerFx, input);
         if (!evaluate)
           throw new DataError(
             'Power Fx expressions are not simulated: no evaluator is installed.',
@@ -1155,7 +1186,29 @@ function operations(api) {
   ];
 }
 
+// A write of orgdborgsettings merges: an element it leaves out keeps its value, and the stored text has no CDATA sections
+// and no space between elements (recorded). A value that the setting does not take is refused in the form recorded for a
+// comment; for a value that form is not recorded, nor is the answer to an element of an unknown name, which is stored here.
+// null and an empty text clear the column (not recorded either).
+function mergedSettings(before, after) {
+  const written = writtenSettings(after);
+  const wrong = wrongOrganizationSetting(written.settings);
+  if (wrong) throw invalidOrganizationSetting(wrong);
+  const kept = settingsOf(before);
+  return serializeXml({
+    name: 'OrgSettings',
+    attrs: { ...kept?.attrs, ...written.attrs },
+    text: '',
+    children: [...new Map([...(kept?.settings ?? []), ...written.settings]).values()],
+  });
+}
+function mergeOrganizationSettings(c, mapping, { operation, data, existing }) {
+  if (mapping.logicalName !== 'organization' || operation !== 'update' || !data.orgdborgsettings) return;
+  data.orgdborgsettings = mergedSettings(existing?.orgdborgsettings, data.orgdborgsettings);
+}
+
 export function install(api) {
+  api.recordHooks?.add('beforeWrite', mergeOrganizationSettings);
   for (const op of operations(api)) api.registry.register(op);
   // Internal-only message: https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/setfeaturestatus
   registerInternalMessage(api, {

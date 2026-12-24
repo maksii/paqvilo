@@ -1,8 +1,11 @@
 // @test-kind unproven: local model of the Dataverse asynchronous service (BulkDelete jobs, background operations, recurrence); no native capture cited
 // Simulated Dataverse asynchronous service: BulkDelete jobs, background operations, their state transitions and the
 // system-table write rules. Jobs are run by a test scheduler on a test clock, so no timers are needed.
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -22,7 +25,11 @@ import { createChangeLog } from '../lib/dataverse-changes.mjs';
 import { BULK_DUPLICATE_TYPE, install, reset, runInBackground } from '../lib/dataverse-async.mjs';
 import * as asyncModule from '../lib/dataverse-async.mjs';
 import { DataError } from '../lib/data-error.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 import { install as installDataMessages } from '../lib/dataverse-data-messages.mjs';
+import { accessApplication, startOrderAccess } from './support/order-access.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -66,8 +73,10 @@ function fixtureState() {
 
 // The api object the extension sees, built from the real store, record handlers and principals. Scheduled tasks are
 // queued with their due time; flush() runs the ones due on the test clock (time.now), as the next ticks would.
-async function setup({ pageSize, state, retained = false } = {}) {
-  const store = new DataStore({ state: state ?? fixtureState() });
+async function setup({ pageSize, state, retained = false, savedWork, file } = {}) {
+  const saved = file && { file, persistence: { journalThresholdBytes: 0 } };
+  const store = new DataStore({ state: state ?? fixtureState(), ...saved });
+  if (file) await store.init();
   const time = { now: START };
   const tasks = [];
   const posts = [];
@@ -82,6 +91,7 @@ async function setup({ pageSize, state, retained = false } = {}) {
     principals: null,
     records: null,
     addRoute: (match, handler) => routes.push({ match, handler }),
+    ...(savedWork ? { savedWork } : {}),
   };
   await install(api, {
     schedule: (task, delayMs = 0) => tasks.push({ task, due: time.now + delayMs }),
@@ -261,15 +271,6 @@ test('unsupported submissions are refused before any job exists', async () => {
   const t = await setup();
   assert.equal((await failure(t.submit({ QuerySet: [] }))).status, 400);
   assert.equal((await failure(t.submit({ QuerySet: [{ ...retire(2), Bogus: 1 }] }))).status, 400);
-  assert.equal((await failure(t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=YEARLY' }))).status, 501);
-  assert.equal(
-    (await failure(t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=DAILY;COUNT=3' }))).status,
-    501,
-  );
-  assert.equal(
-    (await failure(t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=WEEKLY;BYDAY=MO' }))).status,
-    501,
-  );
   assert.equal((await failure(t.submit({ QuerySet: [{ ...retire(2), DataSource: 'archive' }] }))).status, 400);
   assert.equal(t.store.state.tables.asyncoperation.length, 0);
 });
@@ -305,6 +306,22 @@ test('cancel ends a queued job before it runs, and a completed job cannot change
   await t.flush();
   assert.equal(widgetNames(t).length, 1, 'a cancelled job deletes nothing');
   assert.equal((await failure(t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 0 } }))).status, 400);
+});
+
+// @test-kind contract: a journaled state file holds what a commit did (mirage/docs/state-storage.md)
+test('a canceled job and its bulk delete operation are saved together in a journal', async (context) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'dataverse-async-'));
+  ownedFixture(context).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'state.json');
+  const t = await setup({ file });
+  ownedFixture(context).add(() => t.store.close());
+  await t.widget('Kept', 2);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  assert.equal((await t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 3 } })).status, 204);
+  const { tables } = await readStateFile(file);
+  const states = (rows) => rows.map(({ statecode, statuscode }) => [statecode, statuscode]);
+  assert.deepEqual(states(tables.asyncoperation), [[3, 32]]);
+  assert.deepEqual(states(tables.bulkdeleteoperation), [[3, 32]]);
 });
 
 test('pause and resume: a suspended job waits, then runs to completion when resumed', async () => {
@@ -379,21 +396,23 @@ test('StartDateTime postpones a job until that time', async () => {
   assert.deepEqual(widgetNames(t), []);
 });
 
-test('RecurrencePattern queues the next occurrence after each run', async () => {
+// The other jobs of a recurring one: its finished runs.
+const runsOf = (t, JobId) => t.store.state.tables.asyncoperation.filter((row) => row.asyncoperationid !== JobId);
+test('RecurrencePattern: the job waits for its next date after each run', async () => {
   const t = await setup();
   await t.widget('Old A', 2);
   const { JobId } = (await t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=DAILY;INTERVAL=2' })).body;
   await t.flush();
-  assert.equal(job(t, JobId).statecode, 3);
+  const [ran] = runsOf(t, JobId);
+  assert.equal(ran.statecode, 3);
   assert.equal(operation(t, JobId).isrecurring, true);
-  const nextId = t.store.state.tables.asyncoperation.find((row) => row.asyncoperationid !== JobId).asyncoperationid;
-  assert.equal(job(t, nextId).statecode, 0);
-  assert.equal(job(t, nextId).postponeuntil, new Date(t.time.now + 2 * DAY).toISOString());
+  assert.deepEqual([job(t, JobId).statecode, job(t, JobId).statuscode], [1, 10]);
+  assert.equal(job(t, JobId).postponeuntil, new Date(t.time.now + 2 * DAY).toISOString());
   await t.widget('Old B', 2);
   t.time.now += 2 * DAY;
   await t.flush();
   assert.deepEqual(widgetNames(t), []);
-  assert.equal(job(t, nextId).statecode, 3, 'the occurrence ran on its day');
+  assert.equal(runsOf(t, JobId).length, 2, 'the occurrence ran on its day');
 });
 
 // @test-kind observation: one hosted Dataverse environment, 2026-12-05, two runs of a plug-in step sending BulkDeleteRequest over three rows of which a Delete plug-in refused one: the job ended statecode 3 / statuscode 30 with successcount 2 and failurecount 1, and bulkdeletefailure held two rows for the refused record, both with its regardingobjectid, the job, the operation and orderedqueryindex 0: one with errordescription "1 record(s) failed to be deleted. Error: <the plug-in message>" and errornumber -2147220891, one with the fixed "One or more records consistently failed to be deleted" text and errornumber -2147187659; read without an order, so the order of the two rows is not established, and only one failed record per job was measured; here a record hook refuses the delete, so the first row's error number is the hook's
@@ -435,6 +454,22 @@ test('after a restart, install resumes a Ready and a Locked job from their rows'
   await restarted.flush();
   assert.equal(job(restarted, ready).statecode, 3);
   assert.equal(job(restarted, locked).statecode, 3);
+  assert.deepEqual(widgetNames(restarted), []);
+});
+
+// @test-kind contract: a starting host queues the bulk deletes of an earlier process once its plug-in steps are ready
+test('an organization queues saved bulk deletes when it resumes its saved work, not at install', async () => {
+  const t = await setup();
+  await t.widget('Old A', 2);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  const savedWork = [];
+  const restarted = await setup({ state: t.store.state, savedWork });
+  await restarted.flush();
+  assert.equal(job(restarted, JobId).statecode, 0);
+  assert.equal(widgetNames(restarted).length, 1);
+  for (const start of savedWork) start();
+  await restarted.flush();
+  assert.equal(job(restarted, JobId).statecode, 3);
   assert.deepEqual(widgetNames(restarted), []);
 });
 
@@ -666,13 +701,35 @@ test('a failure row carries the Dataverse error number, the operation, the query
   assert.equal(failed.orderedqueryindex, 1, 'the second query of the QuerySet');
 });
 
+// @test-kind contract: Paqvilo's own cost of a job: it does not grow with the rows the job does not touch. Counted, never timed.
+test('a bulk delete job and a background operation copy no state', async () => {
+  const t = await setup();
+  await t.widget('Old A', 2);
+  await t.widget('Kept', 1);
+  const op = echoApi(t);
+  const before = workOf(t.store).stateCopies;
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  const id = (await runInBackground(t.api, t.callOf(op), op)).headers['x-ms-dyn-backgroundoperationid'];
+  await t.flush();
+  assert.equal(job(t, JobId).statuscode, 30);
+  assert.equal(bgRow(t, id).backgroundoperationstatuscode, 30);
+  assert.deepEqual(
+    t.store.state.tables.widget.map((row) => row.name),
+    ['Kept'],
+  );
+  assert.equal(workOf(t.store).stateCopies, before);
+});
+
 test('a job that fails stores the Dataverse error number in errorcode', async () => {
   const t = await setup();
   await t.widget('Old A', 2);
   const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
-  t.store.state.tables.systemuser = t.store.state.tables.systemuser.filter(
-    (row) => row.systemuserid !== t.admin.systemuserid,
-  );
+  // Written in a transaction, as every write of the runtime is: one beside it is not seen by the principal index.
+  await t.store.transact(() => {
+    t.store.state.tables.systemuser = t.store.state.tables.systemuser.filter(
+      (row) => row.systemuserid !== t.admin.systemuserid,
+    );
+  });
   await t.flush();
   assert.equal(job(t, JobId).statuscode, 31);
   assert.equal(
@@ -820,23 +877,21 @@ test('a recurring run paused mid-run stops at its next row, queues no occurrence
   assert.equal(widgetNames(t).length, 1, 'the row the paused run had not reached is kept');
   assert.equal((await t.send('PATCH', PATCH_JOB(JobId), { body: { statecode: 0 } })).status, 204);
   await t.flush();
-  assert.equal(job(t, JobId).statecode, 3);
-  assert.equal(
-    t.store.state.tables.asyncoperation.filter((row) => row.statecode === 0).length,
-    1,
-    'exactly one follow-up occurrence',
+  assert.deepEqual([job(t, JobId).statecode, job(t, JobId).postponeuntil], [1, new Date(START + DAY).toISOString()]);
+  assert.deepEqual(
+    runsOf(t, JobId).map((row) => row.statecode),
+    [3],
+    'exactly one run',
   );
 });
 
-test('RecurrencePattern: FREQ=HOURLY repeats by INTERVAL hours, and RecurrenceStartTime is the submission time when there is no StartDateTime', async () => {
+test('RecurrencePattern: FREQ=DAILY repeats by INTERVAL days, and RecurrenceStartTime is the submission time when there is no StartDateTime', async () => {
   const t = await setup();
   await t.widget('Old A', 2);
-  const { JobId } = (await t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=HOURLY;INTERVAL=3' })).body;
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)], RecurrencePattern: 'FREQ=DAILY;INTERVAL=3' })).body;
   assert.equal(job(t, JobId).recurrencestarttime, new Date(START).toISOString());
   await t.flush();
-  const next = t.store.state.tables.asyncoperation.find((row) => row.asyncoperationid !== JobId);
-  assert.equal(next.postponeuntil, new Date(START + 3 * 3600e3).toISOString());
-  assert.equal(next.recurrencestarttime, next.postponeuntil);
+  assert.equal(job(t, JobId).postponeuntil, new Date(START + 3 * DAY).toISOString());
 });
 
 test('RecurrenceStartTime is the StartDateTime when given, and a late run skips the occurrences already past', async () => {
@@ -848,11 +903,725 @@ test('RecurrenceStartTime is the StartDateTime when given, and a late run skips 
   assert.equal(job(t, JobId).recurrencestarttime, startAt);
   t.time.now += 2 * DAY + 5 * 3600e3; // two occurrences have passed before the job first runs
   await t.flush();
-  assert.equal(job(t, JobId).statecode, 3);
-  const next = t.store.state.tables.asyncoperation.find((row) => row.asyncoperationid !== JobId);
+  assert.equal(runsOf(t, JobId).length, 1);
   // stepped from its own start (START+1h), not from the completion time: the first occurrence still after now is day 3
-  assert.equal(next.postponeuntil, new Date(START + 3 * DAY + 3600e3).toISOString());
-  assert.equal(next.recurrencestarttime, next.postponeuntil);
+  assert.equal(job(t, JobId).postponeuntil, new Date(START + 3 * DAY + 3600e3).toISOString());
+});
+
+const codeOf = (error) => [error.status, dataverseError(error, {}).body.error.code, error.message];
+const recurring = async (t, RecurrencePattern, more = {}) =>
+  (await t.submit({ QuerySet: [retire(1)], RecurrencePattern, ...more })).body.JobId;
+const waitingDaily = (t, more) =>
+  recurring(t, 'FREQ=DAILY', { StartDateTime: new Date(t.time.now + DAY).toISOString(), ...more });
+const NOT_DAILY = [400, '0x8004d2a0', 'Bulk Delete and Duplicate Detection recurrence must be specified as daily.'];
+const badRule = (message) => [400, '0x80040246', message];
+const BAD_INTERVAL = badRule('INTERVAL part must be an integer between 1 and 2147483647.');
+
+// @test-kind observation: BulkDelete requests with these recurrence patterns, recorded 2026-12-22, two runs
+test('BulkDelete takes a daily pattern and refuses every other one before any job exists', async () => {
+  const t = await setup();
+  for (const pattern of [
+    '',
+    'FREQ=DAILY',
+    'FREQ=DAILY;',
+    'FREQ=DAILY;INTERVAL=1',
+    'FREQ=DAILY;INTERVAL=3',
+    'FREQ=DAILY;COUNT=2',
+  ])
+    assert.equal(job(t, await recurring(t, pattern)).recurrencepattern, pattern || null, pattern);
+  const jobs = t.store.state.tables.asyncoperation.length;
+  for (const [pattern, expected] of [
+    ...['MINUTELY', 'HOURLY', 'WEEKLY', 'MONTHLY', 'YEARLY'].map((frequency) => [`FREQ=${frequency}`, NOT_DAILY]),
+    ['FREQ=MONTHLY;BYMONTHDAY=1', badRule("'BYMONTHDAY' is not a supported rule part")],
+    ['FREQ=DAILY;UNTIL=20271231T000000Z', badRule("'UNTIL' is not a supported rule part")],
+    ['FREQ=DAILY;BYHOUR=3', badRule("'BYHOUR' is not a supported rule part")],
+    ['freq=DAILY', badRule("'freq' is not a supported rule part")],
+    [
+      'FREQ=DAILY;BYDAY=MO',
+      badRule('BYDAY must be used in conjunction with FREQ=WEEKLY. Actual pattern.Frequency: Daily'),
+    ],
+    ...['0', '-1', 'x'].map((interval) => [`FREQ=DAILY;INTERVAL=${interval}`, BAD_INTERVAL]),
+    ['INTERVAL=1', badRule('Recurrence rule must have FREQ part. Actual value pattern.Frequency: None')],
+    ['FREQ=SOMETIMES', badRule("'SOMETIMES' is not a supported frequency")],
+    ['nonsense', badRule("Each rule part must be a name-value pair separated by '='. Actual number of fragments: 1")],
+  ])
+    assert.deepEqual(codeOf(await failure(recurring(t, pattern))), expected, pattern);
+  assert.equal(t.store.state.tables.asyncoperation.length, jobs);
+});
+
+// @test-kind observation: PATCH of the schedule columns of a waiting daily bulk delete job, recorded 2026-12-22, two runs
+test('a PATCH moves the next run of a waiting recurring job, or ends its recurrence', async () => {
+  const t = await setup();
+  const patch = (id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const schedule = (id) => {
+    const row = job(t, id);
+    return [row.recurrencepattern, Date.parse(row.recurrencestarttime), Date.parse(row.postponeuntil)];
+  };
+  const id = await waitingDaily(t);
+  const due = t.time.now + DAY;
+  const at = (days) => new Date(t.time.now + days * DAY).toISOString();
+  assert.equal((await patch(id, { postponeuntil: at(5) })).status, 204);
+  assert.deepEqual(schedule(id), ['FREQ=DAILY', due, t.time.now + 5 * DAY]);
+  for (const body of [{ postponeuntil: null }, { recurrencepattern: null }, { recurrencepattern: '' }]) {
+    assert.equal((await patch(id, body)).status, 204);
+    assert.deepEqual(schedule(id), ['FREQ=DAILY', due, t.time.now + 5 * DAY], JSON.stringify(body));
+  }
+  const both = { recurrencepattern: 'FREQ=DAILY;INTERVAL=3', recurrencestarttime: at(2) };
+  assert.equal((await patch(id, both)).status, 204);
+  assert.deepEqual(schedule(id), ['FREQ=DAILY;INTERVAL=3', t.time.now + 2 * DAY, t.time.now + 2 * DAY]);
+  for (const frequency of ['WEEKLY', 'MONTHLY'])
+    assert.deepEqual(codeOf(await failure(patch(id, { recurrencepattern: `FREQ=${frequency}` }))), NOT_DAILY);
+  assert.equal((await patch(id, { recurrencestarttime: at(3) })).status, 204);
+  assert.deepEqual(schedule(id), [null, t.time.now + 3 * DAY, t.time.now + 3 * DAY]);
+  const single = await recurring(t, '');
+  assert.deepEqual(codeOf(await failure(patch(single, { recurrencepattern: 'FREQ=DAILY' }))), [
+    400,
+    '0x80044168',
+    'Cannot update job because it is not a recurring job.',
+  ]);
+});
+
+test('a job whose next run was moved runs once, at the new time', async () => {
+  const t = await setup();
+  await t.widget('Old', 1);
+  const id = await waitingDaily(t);
+  const patch = (body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const at = (hours) => new Date(t.time.now + hours * 3600e3).toISOString();
+  await patch({ postponeuntil: at(48) });
+  await patch({ recurrencepattern: 'FREQ=DAILY;INTERVAL=2', recurrencestarttime: at(1) });
+  t.time.now += 3600e3;
+  await t.flush();
+  assert.equal(runsOf(t, id).length, 1, 'an earlier time does not wait for the first one');
+  assert.equal(job(t, id).postponeuntil, at(48));
+  t.time.now += DAY;
+  await t.flush();
+  assert.equal(t.store.state.tables.asyncoperation.length, 2, 'the times it had before start nothing');
+});
+
+test('COUNT ends the recurrence after that many runs', async () => {
+  const t = await setup();
+  await recurring(t, 'FREQ=DAILY;COUNT=2');
+  for (let day = 0; day < 4; day++) {
+    await t.flush();
+    t.time.now += DAY;
+  }
+  assert.deepEqual(
+    t.store.state.tables.asyncoperation.map((row) => row.statecode),
+    [3, 3],
+  );
+});
+
+test('a job that its COUNT holds keeps its state after a restart and runs on its next day', async () => {
+  const t = await setup();
+  const id = await recurring(t, 'FREQ=DAILY;COUNT=2');
+  await t.flush();
+  const restarted = await setup({ state: t.store.state });
+  await restarted.flush();
+  assert.deepEqual([job(restarted, id).statuscode, runsOf(restarted, id).length], [20, 1]);
+  restarted.time.now += DAY;
+  await restarted.flush();
+  assert.deepEqual([job(restarted, id).statuscode, runsOf(restarted, id).length], [30, 1]);
+});
+
+describe('a waiting recurring job', () => {
+  const PAUSE = { statecode: 1, statuscode: 10 };
+  const RESUME = { statecode: 0, statuscode: 0 };
+  const patch = async (t, id, body) =>
+    assert.equal((await t.send('PATCH', PATCH_JOB(id), { body })).status, 204, JSON.stringify(body));
+  // What a client sees of the job, the state of its operation row and the number of its finished runs.
+  const seen = (t, id) => {
+    const row = job(t, id);
+    const { statecode, statuscode } = operation(t, id);
+    const times = [row.postponeuntil, row.recurrencestarttime].map((time) => (Date.parse(time) - START) / DAY);
+    return [
+      row.statecode,
+      row.statuscode,
+      ...times,
+      row.recurrencepattern,
+      statecode,
+      statuscode,
+      runsOf(t, id).length,
+    ];
+  };
+  const DAILY = 'FREQ=DAILY;INTERVAL=1';
+  // A job that is due now; its next run is moved one day ahead before it has run.
+  const moved = async (pattern = DAILY) => {
+    const t = await setup();
+    const id = await recurring(t, pattern, { StartDateTime: new Date(START + 60e3).toISOString() });
+    job(t, id).recurrencestarttime = new Date(START).toISOString();
+    await patch(t, id, { postponeuntil: new Date(START + 1.5 * DAY).toISOString() });
+    return { t, id };
+  };
+
+  // @test-kind observation: pause and resume of waiting daily bulk deletes that had not run, recorded 2026-12-24: the pause and the resume on two jobs, the state after the run on one job with and one without a COUNT, the second pause on the one without
+  test('shows no change when it is paused, and starts at once when it is resumed', async () => {
+    for (const [pattern, after] of [
+      [DAILY, [1, 10, 1, 0, DAILY, 1, 10, 1]],
+      [`${DAILY};COUNT=3`, [2, 20, 1.5, 0, `${DAILY};COUNT=3`, 2, 20, 1]],
+    ]) {
+      const { t, id } = await moved(pattern);
+      const waiting = [1, 10, 1.5, 0, pattern, 1, 10, 0];
+      assert.deepEqual(seen(t, id), waiting);
+      await patch(t, id, PAUSE);
+      assert.deepEqual(seen(t, id), waiting);
+      t.time.now += 10 * 60e3;
+      await t.flush();
+      assert.deepEqual(seen(t, id), waiting);
+      await patch(t, id, RESUME);
+      assert.deepEqual(seen(t, id), [0, 0, 1.5, 0, pattern, 0, 0, 0]);
+      await t.flush();
+      assert.deepEqual(seen(t, id), after);
+      if (pattern !== DAILY) continue;
+      await patch(t, id, PAUSE);
+      await t.flush();
+      assert.deepEqual(seen(t, id), after);
+    }
+  });
+
+  test('does not start on its date while it is paused, also after a restart or a move', async () => {
+    const { t, id } = await moved();
+    await patch(t, id, PAUSE);
+    await patch(t, id, { postponeuntil: new Date(START + DAY).toISOString() });
+    t.time.now += 3 * DAY;
+    await t.flush();
+    assert.equal(runsOf(t, id).length, 0);
+    const restarted = await setup({ state: t.store.state });
+    restarted.time.now = t.time.now;
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [1, 10, 1, 0, DAILY, 1, 10, 0]);
+    await patch(restarted, id, RESUME);
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [1, 10, 4, 0, DAILY, 1, 10, 1], 'one run for all missed days');
+    restarted.time.now += DAY;
+    await restarted.flush();
+    assert.equal(runsOf(restarted, id).length, 2, 'it runs on its dates again');
+  });
+
+  test('that was resumed starts at once after a restart', async () => {
+    const { t, id } = await moved();
+    await patch(t, id, RESUME);
+    const restarted = await setup({ state: t.store.state });
+    await restarted.flush();
+    assert.equal(runsOf(restarted, id).length, 1);
+  });
+});
+
+// @test-kind contract: the stored request of a bulk delete is Paqvilo's own column, also in a state of an earlier version
+test('a bulk delete job shows its stored request to no client, and a pause changes only the stamps of a write', async (t) => {
+  const admin = accessApplication(1, 'admin', ['System Administrator']);
+  const earlier = await startOrderAccess([admin], {}, { manual: true });
+  const QuerySet = [{ EntityName: 'x_order', ColumnSet: { AllColumns: false, Columns: ['x_name'] } }];
+  const StartDateTime = new Date(Date.now() + DAY).toISOString();
+  const { body } = await earlier.call('admin', 'POST', 'BulkDelete', {
+    ...{ QuerySet, JobName: 'Old orders', RecurrencePattern: 'FREQ=DAILY', StartDateTime },
+    ...{ SendEmailNotification: false, ToRecipients: [], CCRecipients: [] },
+  });
+  const saved = structuredClone(earlier.store.snapshot());
+  await earlier.close();
+  saved.mappings.asyncoperation.fields.submission = { dataverseType: 'nvarchar' };
+  const org = await startOrderAccess([admin], {}, { manual: true, saved });
+  t.after(() => org.close());
+  const path = `asyncoperations(${body.JobId})`;
+  const read = async () => {
+    const { body: columns } = await org.call('admin', 'GET', path);
+    for (const name of ['@odata.etag', 'versionnumber', 'modifiedon', '_modifiedby_value']) delete columns[name];
+    return columns;
+  };
+  const shown = await read();
+  assert.deepEqual([shown.statecode, shown.recurrencepattern], [1, 'FREQ=DAILY']);
+  assert.equal('submission' in shown, false);
+  assert.equal((await org.call('admin', 'GET', `${path}?$select=submission`)).status, 400);
+  assert.equal((await org.call('admin', 'PATCH', path, { statecode: 1, statuscode: 10 })).status, 200);
+  assert.deepEqual(await read(), shown);
+  assert.equal((await org.call('admin', 'PATCH', path, { submission: '{}' })).status, 400);
+});
+
+describe('a job that its COUNT holds', () => {
+  const PAUSE = { statecode: 1, statuscode: 10 };
+  const RESUME = { statecode: 0, statuscode: 0 };
+  const patch = (t, id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const state = (t, id) => [job(t, id).statecode, job(t, id).statuscode];
+  // The state of the job and the number of its finished runs.
+  const seen = (t, id) => [...state(t, id), runsOf(t, id).length];
+  const held = async (pattern = 'FREQ=DAILY;COUNT=3') => {
+    const t = await setup();
+    const id = await recurring(t, pattern);
+    await t.flush();
+    assert.deepEqual(seen(t, id), [2, 20, 1]);
+    return { t, id };
+  };
+
+  test('waits at once when it is paused, and a resume starts its next run', async () => {
+    const { t, id } = await held();
+    await patch(t, id, PAUSE);
+    assert.deepEqual(state(t, id), [1, 10]);
+    assert.deepEqual([operation(t, id).statecode, operation(t, id).statuscode], [1, 10]);
+    assert.equal(Date.parse(job(t, id).postponeuntil), START + DAY);
+    await patch(t, id, RESUME);
+    await t.flush();
+    assert.deepEqual(seen(t, id), [2, 20, 2], 'as the resume of a waiting job');
+    t.time.now += DAY;
+    await t.flush();
+    assert.deepEqual(seen(t, id), [3, 30, 2], 'the third run is the last one');
+  });
+
+  test('runs once after a pause over several days, also over restarts', async () => {
+    const { t, id } = await held();
+    await patch(t, id, PAUSE);
+    t.time.now += 4 * DAY;
+    await t.flush();
+    assert.deepEqual(seen(t, id), [1, 10, 1], 'no run while it is paused');
+    const restarted = await setup({ state: t.store.state });
+    restarted.time.now = t.time.now + 3600e3;
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [1, 10, 1], 'a restart resumes nothing');
+    await patch(restarted, id, RESUME);
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [2, 20, 2]);
+    restarted.time.now = START + 5 * DAY - 1;
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [2, 20, 2], 'the missed days are skipped');
+    restarted.time.now += 1;
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [3, 30, 2]);
+  });
+
+  test('is canceled while it is paused, and a resume that names a time waits for it', async () => {
+    const { t, id } = await held();
+    await patch(t, id, PAUSE);
+    await patch(t, id, { ...RESUME, postponeuntil: new Date(START + 3600e3).toISOString() });
+    await t.flush();
+    assert.deepEqual(seen(t, id), [0, 0, 1]);
+    t.time.now += 3600e3;
+    await t.flush();
+    assert.deepEqual(seen(t, id), [2, 20, 2]);
+    await patch(t, id, PAUSE);
+    await patch(t, id, { statecode: 3, statuscode: 32 });
+    t.time.now += 5 * DAY;
+    await t.flush();
+    assert.deepEqual(seen(t, id), [3, 32, 2]);
+  });
+
+  test('is not paused once it is canceled or its pattern is cleared', async () => {
+    const canceled = await held();
+    await patch(canceled.t, canceled.id, { statecode: 3, statuscode: 32 });
+    assert.deepEqual(codeOf(await failure(patch(canceled.t, canceled.id, PAUSE))).slice(0, 2), [400, '0x80044167']);
+    const cleared = await held();
+    const start = { recurrencestarttime: new Date(START).toISOString() };
+    assert.deepEqual(codeOf(await failure(patch(cleared.t, cleared.id, { ...PAUSE, ...start }))).slice(0, 2), [
+      400,
+      '0x80044168',
+    ]);
+    await patch(cleared.t, cleared.id, start);
+    assert.deepEqual(codeOf(await failure(patch(cleared.t, cleared.id, PAUSE))).slice(0, 2), [400, '0x80044168']);
+    for (const [{ t, id }, status] of [
+      [canceled, 22],
+      [cleared, 20],
+    ]) {
+      t.time.now += 5 * DAY;
+      await t.flush();
+      assert.deepEqual(seen(t, id), [2, status, 1]);
+    }
+  });
+
+  test('that an earlier version left at Pausing waits after a restart, and can be resumed', async () => {
+    const { t, id } = await held();
+    const cleared = await recurring(t, 'FREQ=DAILY;COUNT=3');
+    await t.flush();
+    for (const paused of [id, cleared]) job(t, paused).statuscode = 21;
+    job(t, cleared).recurrencepattern = null;
+    const restarted = await setup({ state: t.store.state });
+    await restarted.flush();
+    assert.deepEqual(state(restarted, id), [1, 10]);
+    assert.equal(operation(restarted, id).statuscode, 10);
+    await patch(restarted, id, RESUME);
+    await restarted.flush();
+    assert.deepEqual(state(restarted, id), [2, 20]);
+    assert.equal(JSON.parse(job(restarted, id).submission).runs, 3);
+    assert.deepEqual(state(restarted, cleared), [2, 20], 'without a pattern it does not run again');
+    assert.equal(JSON.parse(job(restarted, cleared).submission).runs, 2);
+  });
+});
+
+// @test-kind contract: an imported state can hold job rows whose stored text is not what Paqvilo writes; they fail alone
+test('a job whose stored request cannot be read fails, and the other jobs start', async () => {
+  const t = await setup();
+  await t.widget('Old', 1);
+  const good = await recurring(t, 'FREQ=DAILY');
+  const jobs = {};
+  for (const text of ['{broken', 'null', '[]', '{}', '"text"']) {
+    jobs[text] = await recurring(t, 'FREQ=DAILY;COUNT=2');
+    Object.assign(job(t, jobs[text]), { statecode: 2, statuscode: 20, submission: text });
+  }
+  const waiting = await waitingDaily(t);
+  job(t, waiting).submission = '{broken';
+  const saved = { asyncoperationid: '99999999-0000-4000-8000-000000000001', statecode: 0, statuscode: 0 };
+  t.store.state.tables.asyncoperation.push({ ...saved, savedwork: '{broken' });
+  const restarted = await setup({ state: t.store.state });
+  await restarted.flush();
+  assert.deepEqual(widgetNames(restarted), []);
+  assert.equal(job(restarted, good).statuscode, 10);
+  for (const [text, id] of Object.entries(jobs)) {
+    assert.deepEqual([job(restarted, id).statecode, job(restarted, id).statuscode], [3, 31], text);
+    assert.equal(job(restarted, id).message, 'The stored request of this bulk delete cannot be read.');
+  }
+  assert.equal(job(restarted, saved.asyncoperationid).statuscode, 31);
+  const moved = { recurrencepattern: 'FREQ=DAILY', recurrencestarttime: new Date(START + 3600e3).toISOString() };
+  assert.equal((await restarted.send('PATCH', PATCH_JOB(waiting), { body: moved })).status, 204);
+  restarted.time.now += 3600e3;
+  await restarted.flush();
+  assert.equal(job(restarted, waiting).statuscode, 31);
+});
+
+// A job whose saved row has `pattern` and starts at `start` runs at `now`: the days of its next `runs` occurrences.
+async function savedRuns(pattern, start, now, runs = 1) {
+  const t = await setup();
+  t.time.now = Date.parse(now);
+  const id = await recurring(t, 'FREQ=DAILY');
+  Object.assign(job(t, id), { recurrencepattern: pattern, recurrencestarttime: start });
+  const days = [];
+  for (let run = 0; run < runs; run++) {
+    await t.flush();
+    const { postponeuntil } = job(t, id);
+    days.push(postponeuntil.slice(0, 10));
+    t.time.now = Date.parse(postponeuntil);
+  }
+  return days;
+}
+// @test-kind observation: the next run of a hosted recurring job (yearly patterns on a rollup job, daily), recorded 2026-12-22, two runs; here a saved job row carries the pattern
+test('the next run moves period by period, skips missed periods and keeps the day of a short month', async () => {
+  const leapDay = '2024-02-29T10:00:00.000Z',
+    now = '2026-12-22T12:00:00Z';
+  assert.deepEqual(await savedRuns('FREQ=YEARLY', leapDay, now), ['2027-02-28']);
+  assert.deepEqual(await savedRuns('FREQ=YEARLY;INTERVAL=2', leapDay, now), ['2028-02-28']);
+  assert.deepEqual(await savedRuns('FREQ=YEARLY;INTERVAL=4', leapDay, now), ['2028-02-29']);
+  assert.deepEqual(await savedRuns('FREQ=DAILY', '2026-12-20T10:00:00.000Z', now), ['2026-12-23']);
+});
+
+test('a job that an earlier release saved with another pattern goes on with it', async () => {
+  const start = '2027-01-31T10:00:00.000Z';
+  assert.deepEqual(await savedRuns('FREQ=MONTHLY', start, start, 3), ['2027-02-28', '2027-03-28', '2027-04-28']);
+  assert.deepEqual(await savedRuns('freq=weekly;interval=2', start, start, 2), ['2027-02-14', '2027-02-28']);
+  assert.deepEqual(await savedRuns('FREQ=HOURLY;INTERVAL=36', start, start, 2), ['2027-02-01', '2027-02-03']);
+});
+
+// @test-kind observation: a daily bulk delete with and without a COUNT, its next run moved to now after each run, recorded 2026-12-23, two runs
+test('a run is a job of its own, and only without a COUNT does the job wait for its next date', async () => {
+  const t = await setup();
+  const patch = (id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const now = () => new Date(t.time.now).toISOString();
+  const started = t.time.now;
+  const start = (pattern) => recurring(t, pattern, { StartDateTime: now(), JobName: pattern });
+  const seen = (id) => {
+    const { statecode, statuscode, completedon, postponeuntil } = job(t, id);
+    const own = operation(t, id);
+    const due = new Date(postponeuntil).toISOString();
+    return [statecode, statuscode, completedon ?? null, due, own.statecode, own.statuscode];
+  };
+  const finished = (name) =>
+    t.store.state.tables.asyncoperation.filter((row) => row.name === name && row.statuscode === 30).length;
+  const [ONE, TWO, EVERY] = ['FREQ=DAILY;COUNT=1', 'FREQ=DAILY;COUNT=2', 'FREQ=DAILY'];
+  const [one, two, every] = [await start(ONE), await start(TWO), await start(EVERY)];
+  await t.flush();
+  const first = new Date(started).toISOString();
+  assert.deepEqual(seen(one), [3, 30, job(t, one).completedon, first, 3, 30]);
+  assert.equal(job(t, one).recurrencepattern, ONE);
+  assert.deepEqual(seen(two), [2, 20, null, first, 2, 20]);
+  assert.deepEqual([finished(TWO), finished(EVERY)], [1, 1]);
+  const next = new Date(started + DAY).toISOString();
+  assert.deepEqual(seen(every), [1, 10, null, next, 1, 10]);
+  for (const runs of [2, 3, 4]) {
+    t.time.now += 15 * 60e3;
+    for (const id of [two, every]) assert.equal((await patch(id, { postponeuntil: now() })).status, 204);
+    await t.flush();
+    assert.deepEqual(seen(two), [2, 20, null, now(), 2, 20]);
+    assert.deepEqual(seen(every), [1, 10, null, next, 1, 10]);
+    assert.deepEqual([finished(TWO), finished(EVERY)], [1, runs]);
+  }
+
+  const NOT_COMPLETED = [400, '0x8004416a', 'Cannot delete async operation unless it is in Completed state.'];
+  const remove = () => failure(t.send('DELETE', PATCH_JOB(two)));
+  assert.equal((await patch(two, { recurrencestarttime: now() })).status, 204);
+  assert.equal(job(t, two).recurrencepattern, null);
+  assert.deepEqual(codeOf(await remove()), NOT_COMPLETED);
+  const cancel = { statecode: 3, statuscode: 32 };
+  assert.equal((await patch(two, cancel)).status, 204);
+  await t.flush();
+  assert.deepEqual(seen(two).slice(0, 2), [2, 22]);
+  assert.equal(operation(t, two).statuscode, 22);
+  assert.deepEqual(codeOf(await remove()), NOT_COMPLETED);
+  assert.deepEqual(codeOf(await failure(patch(two, cancel))), [
+    400,
+    '0x80044165',
+    'The state transition requested is not valid for the current state. Current state: 2, current status: 22, target state: 3.',
+  ]);
+});
+
+// @test-kind observation: a recurring bulk delete at 2/22 refused these requests, the pause and the DELETE seen on two jobs and the second cancel on one; a cancel at 2/20 gave 2/22 and one of a waiting job 3/32; recorded 2026-12-24
+test('a job that is being canceled refuses a pause, a cancel and a delete, and a waiting job is canceled at once', async () => {
+  const t = await setup();
+  const patch = (id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const state = (id) => [job(t, id).statecode, job(t, id).statuscode];
+  const cancel = { statecode: 3, statuscode: 32 };
+  const waiting = await waitingDaily(t);
+  assert.deepEqual(state(waiting), [1, 10]);
+  assert.equal((await patch(waiting, cancel)).status, 204);
+  assert.deepEqual(state(waiting), [3, 32]);
+
+  const id = await recurring(t, 'FREQ=DAILY;COUNT=2');
+  await t.flush();
+  assert.deepEqual(state(id), [2, 20]);
+  assert.equal((await patch(id, cancel)).status, 204);
+  assert.deepEqual(state(id), [2, 22]);
+  const refused = (to) =>
+    `The state transition requested is not valid for the current state. Current state: 2, current status: 22, target state: ${to}.`;
+  for (const [request, code, message] of [
+    [() => patch(id, { statecode: 1, statuscode: 10 }), '0x80044167', refused(1)],
+    [() => patch(id, cancel), '0x80044165', refused(3)],
+    [
+      () => t.send('DELETE', PATCH_JOB(id)),
+      '0x8004416a',
+      'Cannot delete async operation unless it is in Completed state.',
+    ],
+  ]) {
+    assert.deepEqual(codeOf(await failure(request())), [400, code, message]);
+    assert.deepEqual(state(id), [2, 22]);
+  }
+});
+
+// The recording holds a job without a live run; one whose run is still ending is at 2/22 too.
+test('a pause does not undo the cancel of a job whose run is still ending', async () => {
+  const t = await setup();
+  await t.widget('Old', 2);
+  const held = holdDelete(t, 1);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  const running = t.flush();
+  await held.reached;
+  const patch = (body) => t.send('PATCH', PATCH_JOB(JobId), { body });
+  await patch({ statecode: 3, statuscode: 32 });
+  assert.equal(codeOf(await failure(patch({ statecode: 1, statuscode: 10 })))[1], '0x80044167');
+  held.release();
+  await running;
+  assert.deepEqual([job(t, JobId).statecode, job(t, JobId).statuscode], [3, 32]);
+});
+
+// @test-kind compatibility: Microsoft Learn, Web service error codes (AsyncOperationInvalidStateChangeToReady, ToSuspended, ToComplete and AsyncOperationInvalidStateChange): the code names the refused target state
+test('another refused state change of a job answers the code of its target state', async () => {
+  const t = await setup();
+  const id = await recurring(t, '');
+  const refused = async (statecode) => codeOf(await failure(t.send('PATCH', PATCH_JOB(id), { body: { statecode } })));
+  assert.equal((await refused(1))[1], '0x80044167');
+  assert.equal((await refused(2))[1], '0x80044162');
+  await t.flush();
+  assert.deepEqual([job(t, id).statecode, job(t, id).statuscode], [3, 30]);
+  assert.equal((await refused(0))[1], '0x80044166');
+  assert.equal((await refused(1))[1], '0x80044167');
+});
+
+test('the run of a recurring job keeps its counts and failures, and the job starts again at zero', async () => {
+  const t = await setup();
+  await t.widget('Kept', 1);
+  await t.widget('Old', 1);
+  t.api.recordHooks.add('beforeWrite', (c, mapping, { operation: kind, existing }) => {
+    if (mapping.logicalName === 'widget' && kind === 'delete' && existing.name === 'Kept') throw new Error('Kept here');
+  });
+  const id = await recurring(t, 'FREQ=DAILY');
+  await t.flush();
+  const [{ asyncoperationid: run }] = runsOf(t, id);
+  const own = operation(t, run);
+  assert.deepEqual([own.successcount, own.failurecount, own.isrecurring], [1, 1, false]);
+  assert.deepEqual([operation(t, id).successcount, operation(t, id).failurecount], [0, 0]);
+  const failures = t.store.state.tables.bulkdeletefailure;
+  assert.equal(failures.length, 2);
+  for (const row of failures)
+    assert.deepEqual([row.asyncoperationid, row.bulkdeleteoperationid], [run, own.bulkdeleteoperationid]);
+  assert.equal((await t.send('DELETE', PATCH_JOB(run))).status, 204, 'a run has no pattern that holds it');
+});
+
+// @test-kind observation: DELETE of a waiting bulk delete job, and of one after its cancel was sent, answered these codes, recorded 2026-12-22, once; the texts are those of Learn (Web service error codes)
+test('a waiting bulk delete job is not deleted, also not after its cancel', async () => {
+  const t = await setup();
+  const remove = (id) => t.send('DELETE', PATCH_JOB(id));
+  const id = await waitingDaily(t);
+  assert.deepEqual(codeOf(await failure(remove(id))).slice(0, 2), [400, '0x8004416a']);
+  assert.equal((await t.send('PATCH', PATCH_JOB(id), { body: { statecode: 3 } })).status, 204);
+  assert.deepEqual(codeOf(await failure(remove(id))).slice(0, 2), [400, '0x80044f02']);
+  assert.equal(job(t, id).statuscode, 32);
+});
+
+// @test-kind observation: DELETE of bulk delete jobs, and a PATCH of recurrencestarttime alone, recorded 2026-12-23 and 2026-12-24, two jobs each
+test('the recurrence pattern holds a bulk delete job, and not its state', async () => {
+  const t = await setup();
+  const patch = (id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const remove = (id) => t.send('DELETE', PATCH_JOB(id));
+  const at = (days) => new Date(t.time.now + days * DAY).toISOString();
+  const waiting = (pattern) => recurring(t, pattern, { StartDateTime: at(1) });
+  const cancel = async (id) => assert.equal((await patch(id, { statecode: 3, statuscode: 32 })).status, 204);
+  const gone = async (id) => {
+    assert.equal((await remove(id)).status, 204);
+    assert.equal(job(t, id), undefined);
+  };
+  const HELD = [
+    400,
+    '0x80044f02',
+    "You can't cancel or delete this system job because it's required by the system. You can only pause, resume, or postpone this job.",
+  ];
+  const [single, canceled] = [await waiting(''), await waiting('')];
+  assert.equal(job(t, single).statuscode, 10);
+  await gone(single);
+  await cancel(canceled);
+  await gone(canceled);
+
+  const daily = await waiting('FREQ=DAILY');
+  assert.deepEqual(codeOf(await failure(remove(daily))), [
+    400,
+    '0x8004416a',
+    'Cannot delete async operation unless it is in Completed state.',
+  ]);
+  await cancel(daily);
+  assert.deepEqual([operation(t, daily).statecode, operation(t, daily).statuscode], [3, 32]);
+  const last = await recurring(t, 'FREQ=DAILY;COUNT=1');
+  await t.flush();
+  assert.equal(job(t, last).statuscode, 30);
+  for (const id of [daily, last]) {
+    const { statuscode } = job(t, id);
+    assert.deepEqual(codeOf(await failure(remove(id))), HELD);
+    t.time.now += 2 * 3600e3;
+    assert.deepEqual(codeOf(await failure(remove(id))), HELD);
+    assert.equal((await patch(id, { recurrencestarttime: at(9) })).status, 204);
+    assert.deepEqual([job(t, id).recurrencepattern, job(t, id).statuscode], [null, statuscode]);
+    await gone(id);
+  }
+
+  const cleared = await waiting('FREQ=DAILY');
+  assert.equal((await patch(cleared, { recurrencestarttime: at(9) })).status, 204);
+  assert.deepEqual(codeOf(await failure(remove(cleared))), [
+    400,
+    '0x80044168',
+    'Cannot update job because it is not a recurring job.',
+  ]);
+  await cancel(cleared);
+  await gone(cleared);
+});
+
+// @test-kind observation: recorded 2026-12-23: a bulk delete that named a job with a pattern left it, and the operation row of a waiting job was deleted without the job; the counts of the skipped job were not recorded
+test('a bulk delete skips a job that its pattern holds, and an operation row is deleted without its job', async () => {
+  const t = await setup();
+  const StartDateTime = new Date(t.time.now + DAY).toISOString();
+  const held = await recurring(t, 'FREQ=DAILY', { StartDateTime, JobName: 'Invented job' });
+  await t.send('PATCH', PATCH_JOB(held), { body: { statecode: 3 } });
+  const single = await recurring(t, '', { StartDateTime, JobName: 'Invented job' });
+  const row = operation(t, single);
+  assert.equal(
+    (await t.send('DELETE', `/api/data/${VERSION}/bulkdeleteoperations(${row.bulkdeleteoperationid})`)).status,
+    204,
+  );
+  assert.deepEqual([job(t, single).statecode, job(t, single).statuscode], [1, 10]);
+  const byName = {
+    EntityName: 'asyncoperation',
+    Criteria: {
+      Conditions: [
+        { AttributeName: 'name', Operator: 'Equal', Values: [{ Type: 'System.String', Value: 'Invented job' }] },
+      ],
+    },
+  };
+  const sweep = (await t.submit({ QuerySet: [byName] })).body.JobId;
+  await t.flush();
+  assert.equal(job(t, single), undefined);
+  assert.equal(job(t, held).statuscode, 32);
+  assert.deepEqual([job(t, sweep).statuscode, operation(t, sweep).successcount], [30, 1]);
+});
+
+test('a bulk delete job that ran is deleted once it has completed, also a canceled one', async () => {
+  const t = await setup();
+  const remove = (id) => t.send('DELETE', PATCH_JOB(id));
+  const finished = await recurring(t, '');
+  await t.flush();
+  await t.widget('Old', 1);
+  const held = holdDelete(t, 1);
+  const running = await recurring(t, '');
+  const run = t.flush();
+  await held.reached;
+  await t.send('PATCH', PATCH_JOB(running), { body: { statecode: 3 } });
+  assert.equal(job(t, running).statuscode, 22);
+  assert.deepEqual(codeOf(await failure(remove(running))).slice(0, 2), [400, '0x8004416a']);
+  held.release();
+  await run;
+  assert.equal(job(t, running).statuscode, 32);
+  for (const done of [running, finished]) {
+    assert.equal((await remove(done)).status, 204);
+    assert.equal(job(t, done), undefined);
+  }
+});
+
+test('a recurrence whose next occurrence lies beyond the last date runs once', async () => {
+  const t = await setup();
+  const logged = [];
+  t.api.log = (...entry) => logged.push(entry);
+  for (const pattern of ['FREQ=MONTHLY;INTERVAL=2147483647', 'FREQ=DAILY;INTERVAL=2147483647']) {
+    const jobs = t.store.state.tables.asyncoperation.length;
+    const JobId = await recurring(t, 'FREQ=DAILY');
+    job(t, JobId).recurrencepattern = pattern;
+    await t.flush();
+    assert.equal(job(t, JobId).statuscode, 30);
+    assert.equal(t.store.state.tables.asyncoperation.length, jobs + 1);
+  }
+  assert.deepEqual(logged, [], 'the run ends without an error');
+});
+
+test('a row that several queries of a job select is deleted and counted once, for the first query', async () => {
+  const t = await setup({ pageSize: 2 });
+  for (const name of ['a', 'b', 'c']) await t.widget(name, 2);
+  await t.widget('kept', 1);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2), retire(2)] })).body;
+  await t.flush();
+  assert.deepEqual(widgetNames(t), ['kept']);
+  assert.deepEqual([operation(t, JobId).successcount, operation(t, JobId).failurecount], [3, 0]);
+
+  // A row that must stay fails once, for the first query.
+  const kept = await t.widget('locked', 3);
+  t.api.recordHooks.add('beforeWrite', (_c, _mapping, { operation: kind, existing }) => {
+    if (kind === 'delete' && existing.widgetid === kept) throw new Error('This row must stay.');
+  });
+  const second = (await t.submit({ QuerySet: [retire(1), retire(3), retire(3)] })).body.JobId;
+  await t.flush();
+  assert.deepEqual([operation(t, second).successcount, operation(t, second).failurecount], [1, 1]);
+  const failures = t.store.state.tables.bulkdeletefailure.filter((row) => row.asyncoperationid === second);
+  assert.deepEqual(
+    failures.map((row) => row.orderedqueryindex),
+    [1, 1],
+  );
+});
+
+test('the count of a deleted row commits and rolls back with its delete', async () => {
+  const t = await setup();
+  const { transact } = t.store;
+  // A transaction that is not incremental copies what it may roll back: one for each row makes a job quadratic.
+  const copying = async (rows) => {
+    for (let index = 0; index < rows; index++) await t.widget(`w${index}`, 2);
+    let count = 0;
+    t.store.transact = function (fn, options) {
+      if (!options?.incremental) count++;
+      return transact.call(this, fn, options);
+    };
+    const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+    await t.flush();
+    delete t.store.transact;
+    assert.equal(operation(t, JobId).successcount, rows);
+    return count;
+  };
+  assert.equal(await copying(2), await copying(9));
+
+  const undone = await t.widget('undone', 2);
+  await t.widget('deleted', 2);
+  t.api.recordHooks.add('afterWrite', (_c, mapping, { operation: kind, id }) => {
+    if (kind === 'delete' && mapping.logicalName === 'widget' && id === undone)
+      throw new Error('Refused after the write.');
+  });
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  await t.flush();
+  assert.deepEqual(widgetNames(t), ['undone']);
+  assert.deepEqual([operation(t, JobId).successcount, operation(t, JobId).failurecount], [1, 1]);
 });
 
 test('BulkDelete retained filters and pages only retained snapshots; default targets only active records', async () => {

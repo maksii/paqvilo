@@ -23,7 +23,7 @@ async function site(t) {
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const settings = [
     ['Webapi/x_card/enabled', 'true'],
-    ['Webapi/x_card/fields', 'x_title,x_note,x_badge,x_price,transactioncurrencyid,x_holder'],
+    ['Webapi/x_card/fields', 'x_title,x_note,x_badge,x_price,transactioncurrencyid,x_holder,x_holder_account'],
   ];
   await fs.writeFile(path.join(dir, 'website.yml'), `adx_websiteid: ${SITE}\nadx_name: Example`);
   await fs.writeFile(

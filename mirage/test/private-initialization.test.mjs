@@ -124,7 +124,7 @@ test('journal initialization persists only changed sections/tables and keeps all
     throw new Error('Unexpected full checkpoint');
   };
   store.storage.appendChanges = async (entries) => {
-    const operations = [...entries];
+    const operations = await Array.fromAsync(entries);
     observed.push(...operations);
     return append(operations);
   };
@@ -160,7 +160,7 @@ test('journal initialization records row-level changes of a large plain table an
   const append = store.storage.appendChanges.bind(store.storage);
   let observed;
   store.storage.appendChanges = async (entries, options) => {
-    observed = [...entries];
+    observed = await Array.fromAsync(entries);
     return append(observed, options);
   };
   const stage = async (change) => {
@@ -281,7 +281,7 @@ test('successive private journal stages compare against the durable receipt and 
   } finally {
     JSON.stringify = stringify;
   }
-  assert.equal(encoded, 1, 'The preceding committed fingerprint is reused before the next stage.');
+  assert.equal(encoded, 0, 'A row no stage takes is neither hashed nor written.');
   store.state.tables.widget[0].name = 'Changed between stages';
   await store.initialize(() => {});
   assert.equal((await new DataStore({ file }).init()).state.tables.widget[0].name, 'Changed between stages');

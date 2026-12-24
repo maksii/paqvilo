@@ -114,6 +114,7 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
     globalChoiceTemplate +
       `
 {% include 'entity_list' key: 'Choice list' %}
+{% include 'entity_list' key: 'Tags list' %}
 {% if request.params.variant == 'override' %}
 {% entityform name: 'Override form' %}
 {% elsif request.params.variant == 'tags' %}
@@ -135,36 +136,34 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
       path.join(root, 'site', `${name}.basicform.yml`),
       `adx_entityformid: ${id}\nadx_name: ${name}\nadx_entityname: locale_item\nadx_mode: 100000001`,
     );
-  const choiceFilter = {
-    entity: {
-      name: 'locale_item',
-      filters: [
-        {
-          'adx.id': 'shared',
-          'adx.attribute': 'new_status_choice',
-          'adx.filtertype': 'dynamicpicklistset',
-          'adx.uiselectionmode': 'Dropdown',
-        },
-        {
-          'adx.id': 'tags',
-          'adx.attribute': 'new_status_tags',
-          'adx.filtertype': 'dynamicpicklistset',
-          'adx.uiselectionmode': 'Dropdown',
-        },
-      ],
-    },
-  };
-  await fs.writeFile(
-    path.join(root, 'site', 'Choice.list.yml'),
-    [
-      'adx_entitylistid: ac000000-0000-4000-8000-000000000001',
-      'adx_name: Choice list',
-      'adx_entityname: locale_item',
-      'adx_filter_enabled: true',
-      'adx_filter_definition: |-',
-      `  ${JSON.stringify(choiceFilter)}`,
-    ].join('\n'),
-  );
+  // One dynamic filter on each list: the one of the choices column would remove the panel of the other.
+  for (const [index, name, filterId, column] of [
+    [1, 'Choice', 'shared', 'new_status_choice'],
+    [5, 'Tags', 'tags', 'new_status_tags'],
+  ])
+    await fs.writeFile(
+      path.join(root, 'site', `${name}.list.yml`),
+      [
+        `adx_entitylistid: ac000000-0000-4000-8000-00000000000${index}`,
+        `adx_name: ${name} list`,
+        'adx_entityname: locale_item',
+        'adx_filter_enabled: true',
+        'adx_filter_definition: |-',
+        `  ${JSON.stringify({
+          entity: {
+            name: 'locale_item',
+            filters: [
+              {
+                'adx.id': filterId,
+                'adx.attribute': column,
+                'adx.filtertype': 'dynamicpicklistset',
+                'adx.uiselectionmode': 'Dropdown',
+              },
+            ],
+          },
+        })}`,
+      ].join('\n'),
+    );
 
   const appId = 'ab000000-0000-4000-8000-000000000004';
   const secretVariable = `LIQUID_GLOBAL_CHOICE_${process.pid}`;
@@ -296,10 +295,11 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
   await assertLabels('en-US', 100000001, 'Accepted');
   await assertLabels('fr-FR', 100000001, 'Accepté');
   const localizedPage = await (await fetch(`${app.url}/fr-FR/`)).text();
-  const encoded = /data-view-layouts="([^"]+)"/.exec(localizedPage)?.[1];
-  assert.ok(encoded, 'French page rendered the grid');
-  const [layout] = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-  const gridRows = async (metaFilter) => {
+  const layouts = [...localizedPage.matchAll(/data-view-layouts="([^"]+)"/g)].map(
+    ([, encoded]) => JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))[0],
+  );
+  assert.equal(layouts.length, 2, 'French page rendered the grids');
+  const gridRows = async (metaFilter, layout = layouts[0]) => {
     const response = await fetch(`${app.url}/_services/entity-grid-data.json/site`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', __RequestVerificationToken: app.portalToken },
@@ -449,22 +449,19 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
     );
   });
 
-  // @test-kind unproven: local model of a dynamic list filter on a choices (multi-select) column: Learn documents contain-values as the operator for one of the selected values; the hosted filter's operator is not captured
-  await t.test('dynamic list filter on a choices column matches rows holding the selected option', async () => {
-    const tagged = 'ab000000-0000-4000-8000-000000000006';
-    await write('POST', '/locale_items', { locale_itemid: tagged, new_status_tags: '100000001,100000002' });
-    const html = await (await fetch(`${app.url}/fr-FR/?mf=${encodeURIComponent('tags=100000001')}`)).text();
-    const select = /<select[^>]*name="tags"[^>]*>([\s\S]*?)<\/select>/.exec(html)?.[1];
-    assert.ok(select, 'authored dynamic choices filter is present');
-    assert.match(select, /value="100000001"[^>]*selected[^>]*>Confirmé<\/option>/);
-    assert.deepEqual(
-      (await gridRows('tags=100000001')).map(({ Id }) => Id),
-      [tagged],
-    );
-    assert.deepEqual((await gridRows('tags=100000002')).map(({ Id }) => Id).sort(), [ITEM, tagged].sort());
-    assert.deepEqual(
-      (await gridRows('tags=100000099')).map(({ Id }) => Id),
-      [],
-    );
-  });
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a dynamic list filter on a choices (multi-select) column is not drawn, and the grid request compares the column with eq; the value that a row holds beside another was asked in one run
+  await t.test(
+    'dynamic list filter on a choices column is not drawn and matches rows with exactly the option',
+    async () => {
+      const tagged = 'ab000000-0000-4000-8000-000000000006';
+      await write('POST', '/locale_items', { locale_itemid: tagged, new_status_tags: '100000001,100000002' });
+      const html = await (await fetch(`${app.url}/fr-FR/?mf=${encodeURIComponent('tags=100000002')}`)).text();
+      assert.equal(/<select[^>]*name="shared"/.test(html), true, 'the panel of the choice column stays');
+      assert.equal(/<select[^>]*name="tags"/.test(html), false);
+      const tagRows = async (value) => (await gridRows(`tags=${value}`, layouts[1])).map(({ Id }) => Id);
+      assert.deepEqual(await tagRows(100000001), []);
+      assert.deepEqual(await tagRows(100000002), [ITEM]);
+      assert.deepEqual(await tagRows(100000099), []);
+    },
+  );
 });

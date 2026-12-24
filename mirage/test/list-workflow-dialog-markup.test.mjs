@@ -114,19 +114,24 @@ const itemLinks = (html) =>
     .ItemActionLinks;
 
 // The captured list workflow dialog (paqvilo-developer hosted-f2 summary-F2 LIST-01d, lists.json and lists-bs3.json):
-// whatever the configured workflow actions and WorkflowDialog, the list draws no workflow link and one default dialog.
+// whatever the configured workflow actions and WorkflowDialog, the list draws one default dialog.
 const DEFAULT_DIALOG = {
   bs5: '<div aria-hidden="true" class="modal fade modal-run-workflow " role="dialog" tabindex="-1"><div class="modal-dialog "><div class="modal-content"><div class="modal-header"><h4 class="modal-title "> Run workflow</h4><button class="btn-close" data-bs-dismiss="modal" type="button"><span aria-hidden="true">&times;</span><span class="visually-hidden">Close</span></button></div><div class="modal-body">&lt;p&gt;Are you sure you want to run this workflow?&lt;/p&gt;</div><div class="modal-footer"><button class="primary btn btn-primary " type="button">Run workflow</button><button class="cancel btn btn-default " data-bs-dismiss="modal" type="button">Cancel</button></div></div></div></div>',
   bs3: '<div aria-hidden="true" class="modal fade modal-run-workflow " role="dialog" tabindex="-1"><div class="modal-dialog "><div class="modal-content"><div class="modal-header"><button class="close" data-dismiss="modal" type="button"><span aria-hidden="true">&times;</span><span class="sr-only">Close</span></button><h4 class="modal-title "> Run workflow</h4></div><div class="modal-body">&lt;p&gt;Are you sure you want to run this workflow?&lt;/p&gt;</div><div class="modal-footer"><button class="primary btn btn-primary " type="button">Run workflow</button><button class="cancel btn btn-default " data-dismiss="modal" type="button">Cancel</button></div></div></div></div>',
 };
 
-// @test-kind observation: paqvilo-developer hosted-f2 summary-F2 LIST-01d (lists.json and lists-bs3.json, runs a and b, 2026-11-26): workflow actions in ItemActions and ExtendedItemActions draw no item action link, and the default modal-run-workflow dialog is drawn with its body HTML-escaped, the grid WorkflowDialog and the actions' dialog texts ignored, in the Bootstrap 5 and the Bootstrap 3 list markup
-test('a list draws no workflow link and the default workflow dialog whatever its workflow settings', async () => {
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a classic Bootstrap 5 list describes a link for a workflow action with WorkflowId (the actions captured before, hosted-f2 summary-F2 LIST-01d, held no WorkflowId; a Bootstrap 3 list with it is not recorded). LIST-01d, runs a and b: the default modal-run-workflow dialog is drawn with its body HTML-escaped, the grid WorkflowDialog and the actions' dialog texts ignored
+test('a Bootstrap 5 list draws its workflow links, and every list the default workflow dialog', async () => {
   for (const v5 of [true, false])
     for (const lcid of [1033, 1036]) {
       const html = await render(configured, { v5, lcid });
       assert.equal(workflowDialog(html), DEFAULT_DIALOG[v5 ? 'bs5' : 'bs3'], `v5 ${v5}, lcid ${lcid}`);
-      assert.deepEqual(itemLinks(html), [], `v5 ${v5}, lcid ${lcid}`);
+      const labels = lcid === 1036 ? ['Approuver', 'Plus tard'] : ['Approve', 'Later'];
+      assert.deepEqual(
+        itemLinks(html).map((link) => [link.Type, link.Label]),
+        v5 ? labels.map((text) => [7, text]) : [],
+        `v5 ${v5}, lcid ${lcid}`,
+      );
       assert.doesNotMatch(html, /gadget-run|Approuver|Approve|Gadget process/);
     }
 });

@@ -10,6 +10,7 @@ import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { hashSecret } from '../lib/dataverse-auth.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { NS } from '../lib/dataverse-soap-xml.mjs';
+import { execute, pair, refValue, str, valueEl } from './support/soap-requests.mjs';
 
 const APP_ID = '22222222-2222-2222-2222-222222222222';
 const PUBLIC_APP_ID = '44444444-4444-4444-4444-444444444444';
@@ -160,7 +161,12 @@ describe('activity, email and queue messages', () => {
     emailId = await draft('Quarterly figures');
     pendingEmailId = await draft('Pending one');
     assert.equal(
-      (await act(`emails(${pendingEmailId})/Microsoft.Dynamics.CRM.SendEmail`, { IssueSend: true })).status,
+      (
+        await act(`emails(${pendingEmailId})/Microsoft.Dynamics.CRM.SendEmail`, {
+          IssueSend: true,
+          TrackingToken: 'CRM:0000001',
+        })
+      ).status,
       200,
     );
     faxId = idIn(await act('faxes', { subject: 'Invoice fax' }));
@@ -229,10 +235,128 @@ describe('activity, email and queue messages', () => {
       TrackingToken: 'CRM:1234',
     });
     assert.equal(response.status, 200, response.text);
-    assert.equal(response.json.Subject, 'Draft to send');
+    assert.equal(response.json.Subject, 'Draft to send CRM:1234');
     const row = rowOf('email', 'activityid', id);
     assert.equal(row.statuscode, PENDING);
     assert.equal(row.trackingtoken, 'CRM:1234');
+  });
+
+  // @test-kind observation: recorded 2026-12-22, two runs: completed, canceled and sent emails
+  describe('a closed email', () => {
+    const REFUSED = ['0x8004023b', 'Cannot update subject or description unless email is in draft status'];
+    const patch = (id, body) => request('PATCH', `emails(${id})`, appToken, body);
+    const sendNow = (id) => act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, { IssueSend: false });
+    const stateOf = (id) => {
+      const row = rowOf('email', 'activityid', id);
+      return [row.statecode, row.statuscode];
+    };
+    const closed = {
+      completed: (id) => patch(id, { statecode: 1, statuscode: 2 }),
+      canceled: (id) => patch(id, { statecode: 2, statuscode: 5 }),
+      sent: sendNow,
+    };
+    for (const [name, close] of Object.entries(closed))
+      it(`${name}: keeps its subject and description until it is reopened, and can be sent and deleted`, async () => {
+        const id = await draft(`Closed ${name}`);
+        assert.ok((await close(id)).status < 300);
+        assert.notEqual(stateOf(id)[0], 0);
+        for (const body of [{ subject: 'Changed' }, { description: 'Changed' }]) {
+          const response = await patch(id, body);
+          refused(response, 405);
+          assert.deepEqual([response.json.error.code, response.json.error.message], REFUSED);
+        }
+        assert.equal((await patch(id, { prioritycode: 2 })).status, 204);
+        const before = structuredClone(rowOf('email', 'activityid', id));
+        // The send of an email without a token ends the subject with a new one.
+        const tracked = (row) => assert.equal(row.subject, `Closed ${name} ${row.trackingtoken}`);
+        if (name === 'sent') tracked(before);
+        else assert.equal(before.subject, `Closed ${name}`);
+        assert.equal(before.description, 'Draft body');
+        const answer = await sendNow(id);
+        assert.equal(answer.status, 200);
+        assert.deepEqual(stateOf(id), [1, 3]);
+        const row = rowOf('email', 'activityid', id);
+        assert.ok(row.senton);
+        assert.match(row.trackingtoken, /^CRM:\d{7}$/);
+        tracked(row);
+        assert.equal(answer.json.Subject, row.subject);
+        if (name === 'sent') assert.deepEqual(row, before);
+        assert.equal((await patch(id, { statecode: 0, statuscode: 1 })).status, 204);
+        assert.equal((await patch(id, { subject: 'Changed', description: 'Changed' })).status, 204);
+        assert.equal(rowOf('email', 'activityid', id).subject, 'Changed');
+        assert.ok((await close(id)).status < 300);
+        assert.equal((await request('DELETE', `emails(${id})`, appToken)).status, 204);
+      });
+    it('a read that selects the description answers the safe copy too', async () => {
+      const id = await draft('Read');
+      const read = async (select) => {
+        const { json } = await request('GET', `emails(${id})?$select=${select}`, appToken);
+        return Object.fromEntries(Object.entries(json).filter(([key]) => !key.includes('@') && key !== 'activityid'));
+      };
+      const safe = (text) =>
+        `<html>\r\n<head>\r\n<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\r\n</head>\r\n<body>\r\n${text}\r\n</body>\r\n</html>\r\n`;
+      const expected = (text) => ({ description: text, isunsafe: 0, safedescription: safe(text) });
+      assert.deepEqual(await read('description'), expected('Draft body'));
+      assert.deepEqual(await read('subject'), { subject: 'Read' });
+      assert.equal((await patch(id, { description: 'Other' })).status, 204);
+      assert.deepEqual(await read('description'), expected('Other'));
+    });
+    it('an email sent again after it was reopened keeps its token', async () => {
+      const id = await draft('Twice');
+      const { Subject } = (await sendNow(id)).json;
+      assert.equal((await patch(id, { statecode: 0, statuscode: 1 })).status, 204);
+      assert.equal((await sendNow(id)).json.Subject, Subject);
+    });
+    // @test-kind observation: recorded 2026-12-23, two runs, with a sent token: subject, space and token are 255 long
+    it('an email with the longest subject is sent, and its subject makes room for the token', async () => {
+      const answer = await sendNow(await draft('s'.repeat(800)));
+      assert.equal(answer.status, 200, JSON.stringify(answer.json));
+      assert.match(answer.json.Subject, /^s{243} CRM:\d{7}$/);
+      assert.equal(answer.json.Subject.length, 255);
+    });
+    describe('the TrackingToken of the request', () => {
+      const long = 't'.repeat(200);
+      const sendWith = async (subject, TrackingToken) => {
+        const id = await draft(subject);
+        const body = { IssueSend: false, TrackingToken };
+        const answer = await act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, body);
+        assert.equal(answer.status, 200, answer.text);
+        const row = rowOf('email', 'activityid', id);
+        assert.equal(answer.json.Subject, row.subject);
+        return [row.subject, row.trackingtoken];
+      };
+      // @test-kind observation: recorded 2026-12-23, two runs, for IssueSend false
+      for (const [name, subject, token, expected, stored = token] of [
+        ['ends the subject', 'Your order', 'CRM:7654321', 'Your order CRM:7654321'],
+        ['may be any text', 'Your order', 'abc', 'Your order abc'],
+        ['may be two spaces', 'Your order', '  ', 'Your order   '],
+        ['is not added twice', 'Your order CRM:7654321', 'CRM:7654321', 'Your order CRM:7654321'],
+        ['is stored up to 50 characters', 'Your order', long, `Your order ${long}`, long.slice(0, 50)],
+        ['cuts a long subject', 's'.repeat(400), 'CRM:7654321', `${'s'.repeat(243)} CRM:7654321`],
+      ])
+        it(name, async () => assert.deepEqual(await sendWith(subject, token), [expected, stored]));
+      // @test-kind observation: recorded 2026-12-23, two runs, for IssueSend false
+      for (const [name, subject, token] of [
+        ['null gives a new one', 'Your order', null],
+        ['an empty text gives a new one', 'Your order', ''],
+        ['is not used for an email without a subject', null, 'CRM:7654321'],
+      ])
+        it(name, async () => {
+          const [sent, stored] = await sendWith(subject, token);
+          assert.match(stored, /^CRM:\d{7}$/);
+          assert.notEqual(stored, token);
+          assert.equal(sent, `${subject ?? ''} ${stored}`);
+        });
+    });
+    it('a token is not used twice after the last number was given', async () => {
+      const id = await draft('Last');
+      const last = { IssueSend: false, TrackingToken: 'CRM:9999999' };
+      assert.equal((await act(`emails(${id})/Microsoft.Dynamics.CRM.SendEmail`, last)).status, 200);
+      const tokens = [];
+      for (const name of ['One', 'Two']) tokens.push((await sendNow(await draft(name))).json.Subject.split(' ')[1]);
+      assert.notEqual(tokens[0], tokens[1]);
+      assert.equal((await request('DELETE', `emails(${id})`, appToken)).status, 204);
+    });
   });
 
   it('BackgroundSendEmail returns the pending emails and changes none', async () => {
@@ -252,7 +376,7 @@ describe('activity, email and queue messages', () => {
         Criteria: {
           FilterOperator: 'Or',
           Conditions: [
-            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one'] },
+            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one CRM:0000001'] },
             { AttributeName: 'subject', Operator: 'Equal', Values: ['Quarterly figures'] },
           ],
         },
@@ -274,7 +398,7 @@ describe('activity, email and queue messages', () => {
         Criteria: {
           FilterOperator: 'Or',
           Conditions: [
-            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one'] },
+            { AttributeName: 'subject', Operator: 'Equal', Values: ['Pending one CRM:0000001'] },
             { AttributeName: 'subject', Operator: 'Equal', Values: ['Quarterly figures'] },
           ],
         },
@@ -285,7 +409,7 @@ describe('activity, email and queue messages', () => {
       response.json.EntityCollection.map((row) => row.activityid),
       [pendingEmailId],
     );
-    assert.equal(response.json.EntityCollection[0].subject, 'Pending one');
+    assert.equal(response.json.EntityCollection[0].subject, 'Pending one CRM:0000001');
     assert.equal(Object.hasOwn(response.json.EntityCollection[0], 'statuscode'), false);
     assert.equal(rowOf('email', 'activityid', pendingEmailId).statuscode, PENDING);
   });
@@ -295,7 +419,7 @@ describe('activity, email and queue messages', () => {
       Query: {
         '@odata.type': 'Microsoft.Dynamics.CRM.FetchExpression',
         Query:
-          '<fetch><entity name="email"><attribute name="subject"/><filter type="or"><condition attribute="subject" operator="eq" value="Pending one"/><condition attribute="subject" operator="eq" value="Quarterly figures"/></filter></entity></fetch>',
+          '<fetch><entity name="email"><attribute name="subject"/><filter type="or"><condition attribute="subject" operator="eq" value="Pending one CRM:0000001"/><condition attribute="subject" operator="eq" value="Quarterly figures"/></filter></entity></fetch>',
       },
     });
     assert.equal(response.status, 200, response.text);
@@ -429,7 +553,7 @@ describe('activity, email and queue messages', () => {
       return response.json.TrackingToken;
     };
     const first = await token('Quarterly figures');
-    assert.match(first, /^CRM:\d{4}$/);
+    assert.match(first, /^CRM:\d{7}$/);
     assert.equal(await token('Quarterly figures'), first);
   });
 
@@ -470,6 +594,112 @@ describe('activity, email and queue messages', () => {
     assert.equal(response.status, 200, response.text);
     assert.equal(response.json.torecipients, 'ops@contoso.test');
     assert.equal(response.json.statuscode, PENDING);
+  });
+
+  describe('SendEmailFromTemplate with an email as its Target', () => {
+    const EMAIL_TYPE = { '@odata.type': 'Microsoft.Dynamics.CRM.email' };
+    const send = (Target, extra = {}, token = undefined) =>
+      act(
+        'SendEmailFromTemplate',
+        { TemplateId: templateId, Regarding: ref('accounts', accountId), Target, ...extra },
+        token,
+      );
+    const parties = (id) =>
+      rows('activityparty')
+        .filter((row) => same(refIdOf(row.activityid), id) && row.participationtypemask <= 2)
+        .map((row) => [row.participationtypemask, refIdOf(row.partyid)])
+        .sort(([a], [b]) => a - b);
+    const sent = (id) => {
+      const email = rowOf('email', 'activityid', id);
+      return [
+        email.subject,
+        email.description,
+        email.statuscode,
+        refIdOf(email.regardingobjectid),
+        refIdOf(email.templateid),
+      ];
+    };
+    const expected = () => ['Welcome Contoso Ltd', 'Dear Contoso Ltd, thanks.', PENDING, accountId, templateId];
+
+    it('sends a new email with the parties, columns and text it is given', async () => {
+      const count = rows('email').length;
+      const response = await send({
+        ...EMAIL_TYPE,
+        subject: 'Replaced',
+        prioritycode: 2,
+        email_activity_parties: [
+          { 'partyid_systemuser@odata.bind': `/systemusers(${appUserId})`, participationtypemask: 1 },
+          { 'partyid_account@odata.bind': `/accounts(${accountId})`, participationtypemask: 2 },
+        ],
+      });
+      assert.equal(response.status, 200, response.text);
+      const { activityid } = response.json;
+      assert.equal(rows('email').length, count + 1);
+      assert.deepEqual(sent(activityid), expected());
+      assert.equal(rowOf('email', 'activityid', activityid).prioritycode, 2);
+      assert.deepEqual(parties(activityid), [
+        [1, appUserId],
+        [2, accountId],
+      ]);
+    });
+
+    it('sends a stored draft itself, once', async () => {
+      for (const target of [
+        (id) => ref('emails', id),
+        (id) => ({ ...EMAIL_TYPE, activityid: id }),
+        (id) => ({ ...EMAIL_TYPE, activityid: id, prioritycode: 2 }),
+      ]) {
+        const id = await draft('Stored draft');
+        const count = rows('email').length;
+        const response = await send(target(id));
+        assert.equal(response.status, 200, response.text);
+        assert.ok(same(response.json.activityid, id));
+        assert.equal(rows('email').length, count);
+        assert.deepEqual(sent(id), expected());
+        assert.equal(rowOf('email', 'activityid', id).prioritycode, target(id).prioritycode ?? 1);
+        refused(await send(target(id)), 405, /Cannot update subject or description unless email is in draft status/);
+      }
+    });
+
+    it('refuses a foreign draft, an absent email and a template that is absent or of another table, and leaves no email', async () => {
+      const id = await draft('Administrator draft');
+      const ownAccount = idIn(await act('accounts', { name: 'Own' }, basicToken));
+      const ownTemplate = idIn(
+        await act(
+          'templates',
+          { title: 'Own', subject: 'Own {name}', body: '', templatetypecode: 'account' },
+          basicToken,
+        ),
+      );
+      const contactTemplate = idIn(
+        await act('templates', { title: 'Contact', subject: 'x', body: '', templatetypecode: 'contact' }),
+      );
+      const own = { TemplateId: ownTemplate, Regarding: ref('accounts', ownAccount) };
+      const before = JSON.stringify(rows('email'));
+      refused(await send(ref('emails', id), own, basicToken), 403);
+      refused(await send({ ...EMAIL_TYPE, activityid: templateId }), 404);
+      refused(await send({ ...EMAIL_TYPE, subject: 'New' }, { TemplateId: accountId }), 404);
+      refused(
+        await send({ ...EMAIL_TYPE, subject: 'New' }, { TemplateId: contactTemplate }),
+        400,
+        /not for the account table/,
+      );
+      refused(await send({ '@odata.type': 'Microsoft.Dynamics.CRM.contact' }), 400);
+      // The email is created and then refused inside one transaction: nothing of it stays.
+      const { updateInternal } = store.recordPipeline;
+      store.recordPipeline.updateInternal = async () => {
+        throw new Error('refused after the create');
+      };
+      try {
+        assert.equal((await send({ ...EMAIL_TYPE, subject: 'New' })).status, 500);
+      } finally {
+        store.recordPipeline.updateInternal = updateInternal;
+      }
+      assert.equal(JSON.stringify(rows('email')), before);
+      const response = await send({ ...EMAIL_TYPE, subject: 'New' }, own, basicToken);
+      assert.equal(response.status, 200, response.text);
+      assert.ok(same(refIdOf(rowOf('email', 'activityid', response.json.activityid).ownerid), basicId));
+    });
   });
 
   it('SendFax marks the fax Sent', async () => {
@@ -586,6 +816,149 @@ describe('activity, email and queue messages', () => {
     assert.equal(refIdOf(item.queueid), queueId);
     assert.equal(refIdOf(item.objectid), accountId);
     assert.equal(item.title, 'Renewal call');
+  });
+
+  describe('AddToQueue moves a record between queues', () => {
+    let first, second;
+    const add = (queue, target, extra = {}, token = undefined) =>
+      act(`queues(${queue})/Microsoft.Dynamics.CRM.AddToQueue`, { Target: target, ...extra }, token);
+    const queuesOf = (id) =>
+      rows('queueitem')
+        .filter((row) => same(refIdOf(row.objectid), id) && (row.statecode ?? 0) === 0)
+        .map((row) => [row.queueitemid, refIdOf(row.queueid)]);
+    const added = async (...args) => {
+      const response = await add(...args);
+      assert.equal(response.status, 200, response.text);
+      return response.json.QueueItemId;
+    };
+    before(async () => {
+      first = idIn(await act('queues', { name: 'First' }));
+      second = idIn(await act('queues', { name: 'Second' }));
+    });
+
+    // @test-kind observation: recorded 2026-12-22, two runs: every add moves the one queue item of a record
+    it('a record is in one queue at a time, with or without SourceQueue', async () => {
+      const id = await draft('Queued');
+      const email = ref('emails', id);
+      const only = await added(first, email);
+      for (const [queue, extra] of [
+        [first, {}],
+        [first, {}],
+        [second, {}],
+        [first, { SourceQueue: ref('queues', second) }],
+        [second, { SourceQueue: ref('queues', first) }],
+        [first, { QueueItemProperties: { title: 'Again' } }],
+      ]) {
+        assert.equal(await added(queue, email, extra), only);
+        assert.deepEqual(queuesOf(id), [[only, queue]]);
+      }
+      assert.equal(rowOf('queueitem', 'queueitemid', queuesOf(id)[0][0]).title, 'Again');
+      // SourceQueue does not hold the record: nothing moves.
+      const wrong = await add(second, email, { SourceQueue: ref('queues', queueId) });
+      refused(wrong, 400);
+      assert.deepEqual(
+        [wrong.json.error.code, wrong.json.error.message],
+        [
+          '0x80040524',
+          `Could not find any queue item associated with the Target with id: ${id} in the specified SourceQueueId: ${queueId}. Either the SourceQueueId or Target is invalid or the queue item does not exist.`,
+        ],
+      );
+      assert.deepEqual(queuesOf(id), [[only, first]]);
+      // A picked item is unassigned when it moves; an inactive one stays as history.
+      const [[picked]] = queuesOf(id);
+      const pick = { SystemUser: ref('systemusers', basicId), RemoveQueueItem: false };
+      assert.equal((await act(`queueitems(${picked})/Microsoft.Dynamics.CRM.PickFromQueue`, pick)).status, 204);
+      const item = await added(second, email);
+      assert.deepEqual(queuesOf(id), [[item, second]]);
+      assert.equal(rowOf('queueitem', 'queueitemid', item).workerid ?? null, null);
+      await store.transact(() => {
+        rowOf('queueitem', 'queueitemid', item).statecode = 1;
+      });
+      await added(first, email);
+      assert.ok(rowOf('queueitem', 'queueitemid', item));
+      const parallel = await Promise.all([added(first, email), added(second, email)]);
+      assert.equal(queuesOf(id).length, 1);
+      assert.ok(parallel.includes(queuesOf(id)[0][0]));
+    });
+
+    // @test-kind observation: recorded 2026-12-22, two runs: a second active queue item of a record is refused on create
+    it('a record with an active queue item takes no second one by create', async () => {
+      const id = await draft('Queued by create');
+      const body = { 'queueid@odata.bind': `/queues(${first})`, 'objectid_email@odata.bind': `/emails(${id})` };
+      assert.equal((await act('queueitems', body)).status, 204);
+      const kept = queuesOf(id);
+      assert.equal(kept.length, 1);
+      for (const queue of [first, second]) {
+        const refusal = await act('queueitems', { ...body, 'queueid@odata.bind': `/queues(${queue})` });
+        refused(refusal, 400);
+        assert.deepEqual(
+          [refusal.json.error.code, refusal.json.error.message],
+          [
+            '0x80040526',
+            `An active Queue Item already exists for the object with objectId = ${id} and objectidtypecode = 4202`,
+          ],
+        );
+      }
+      assert.deepEqual(queuesOf(id), kept);
+      assert.equal(await added(second, ref('emails', id)), kept[0][0]);
+    });
+
+    // @test-kind contract: a record has one active queue item, also when one request creates the items of it
+    it('one bulk create makes no two queue items of a record', async () => {
+      const id = await draft('Queued twice');
+      const Targets = [first, second].map((queue) => ({
+        '@odata.type': 'Microsoft.Dynamics.CRM.queueitem',
+        'queueid@odata.bind': `/queues(${queue})`,
+        'objectid_email@odata.bind': `/emails(${id})`,
+      }));
+      const create = (targets) => act('queueitems/Microsoft.Dynamics.CRM.CreateMultiple', { Targets: targets });
+      refused(await create(Targets), 400, /0x80040526/);
+      assert.deepEqual(queuesOf(id), []);
+      assert.equal((await create(Targets.slice(0, 1))).status, 200);
+      assert.equal(queuesOf(id).length, 1);
+    });
+
+    it('a received email can be in several queues, once in each', async () => {
+      const id = await draft('Received');
+      await store.transact(() => {
+        Object.assign(rowOf('email', 'activityid', id), { statecode: 1, statuscode: 4 });
+      });
+      const email = ref('emails', id);
+      await added(first, email);
+      const a = await added(first, email);
+      const b = await added(second, email);
+      assert.deepEqual(queuesOf(id), [
+        [a, first],
+        [b, second],
+      ]);
+      const c = await added(queueId, email, { SourceQueue: ref('queues', first) });
+      assert.equal(c, a);
+      assert.deepEqual(
+        new Set(queuesOf(id).map(String)),
+        new Set(
+          [
+            [b, second],
+            [c, queueId],
+          ].map(String),
+        ),
+      );
+    });
+
+    it('a refused call leaves the record in its queue', async () => {
+      const id = await draft('Kept');
+      const item = await added(first, ref('emails', id));
+      const { updateInternal } = store.recordPipeline;
+      store.recordPipeline.updateInternal = async () => {
+        throw new Error('refused before the move');
+      };
+      try {
+        assert.equal((await add(second, ref('emails', id))).status, 500);
+      } finally {
+        store.recordPipeline.updateInternal = updateInternal;
+      }
+      refused(await add(second, ref('emails', id), { SourceQueue: ref('queues', accountId) }), 404);
+      assert.deepEqual(queuesOf(id), [[item, first]]);
+    });
   });
 
   it('AddPrincipalToQueue adds a systemuser as a queuemembership row that RetrieveUserQueues and $expand then report', async () => {
@@ -890,5 +1263,63 @@ describe('activity, email and queue messages', () => {
     assert.equal(response.status, 200, text);
     const webToken = (await act('GetTrackingTokenEmail', { Subject: 'Quarterly figures' })).json.TrackingToken;
     assert.match(text, new RegExp(`<b:key>TrackingToken</b:key><b:value[^>]*>${webToken}<`));
+  });
+
+  it('SendEmailFromTemplate over SOAP takes the party lists and the regarding id of an SDK request', async () => {
+    const rowOfParty = (table, id) =>
+      `<a:Entity><a:Attributes>${pair('partyid', refValue(table, id))}</a:Attributes><a:LogicalName>activityparty</a:LogicalName></a:Entity>`;
+    const list = (...items) => valueEl('a:EntityCollection', `<a:Entities>${items.join('')}</a:Entities>`);
+    const send = async (id, columns) => {
+      const target = valueEl(
+        'a:Entity',
+        `<a:Attributes>${columns.join('')}</a:Attributes><a:Id>${id}</a:Id><a:LogicalName>email</a:LogicalName>`,
+      );
+      const response = await fetch(`${origin}${SOAP_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${appToken}`, 'content-type': 'text/xml; charset=utf-8' },
+        body: execute('SendEmailFromTemplateRequest', 'SendEmailFromTemplate', [
+          pair('TemplateId', valueEl('e:guid', templateId)),
+          pair('RegardingId', valueEl('e:guid', accountId)),
+          pair('RegardingType', str('account')),
+          pair('Target', target),
+        ]),
+      });
+      const text = await response.text();
+      assert.equal(response.status, 200, text);
+    };
+    const parties = (id) =>
+      rows('activityparty')
+        .filter((row) => same(refIdOf(row.activityid), id) && row.participationtypemask <= 3)
+        .map((row) => [row.participationtypemask, refIdOf(row.partyid)])
+        .sort(([a], [b]) => a - b);
+    const contactId = idIn(await act('contacts', { lastname: 'Reader' }));
+
+    await send('00000000-0000-0000-0000-000000000000', [
+      pair('from', list(rowOfParty('systemuser', appUserId))),
+      pair('to', list(rowOfParty('account', accountId))),
+    ]);
+    const created = rows('email').at(-1);
+    assert.deepEqual([created.subject, created.statuscode], ['Welcome Contoso Ltd', PENDING]);
+    assert.deepEqual(parties(created.activityid), [
+      [1, appUserId],
+      [2, accountId],
+    ]);
+
+    // A stored draft is named by the Entity's Id alone; the list it gives replaces that list only.
+    const stored = await act('emails', {
+      subject: 'Stored',
+      email_activity_parties: [
+        { 'partyid_account@odata.bind': `/accounts(${accountId})`, participationtypemask: 2 },
+        { 'partyid_account@odata.bind': `/accounts(${accountId})`, participationtypemask: 3 },
+      ],
+    });
+    const count = rows('email').length;
+    await send(idIn(stored), [pair('to', list(rowOfParty('contact', contactId)))]);
+    assert.equal(rows('email').length, count);
+    assert.equal(rowOf('email', 'activityid', idIn(stored)).statuscode, PENDING);
+    assert.deepEqual(parties(idIn(stored)), [
+      [2, contactId],
+      [3, accountId],
+    ]);
   });
 });

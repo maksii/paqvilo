@@ -65,10 +65,11 @@
     for(const [name,set] of [['parentaccountid','accounts'],['primarycontactid','contacts'],['transactioncurrencyid','transactioncurrencies']]){
       const value=field(name)?.value;
       if(value)body[name+'@odata.bind']='/'+set+'('+value+')';
-      else if(account?.['_'+name+'_value'])body[name+'@odata.bind']=null;
     }
     return body;
   }
+  // The portal Web API does not read a bind of null: a DELETE of the reference empties a lookup.
+  const emptiedLookups = () => Object.keys(lookupDefinitions).filter(name=>account?.['_'+name+'_value']&&!field(name)?.value);
   const lookupDefinitions = {
     parentaccountid:{set:'accounts',key:'accountid',label:'name',title:'Parent account'},
     primarycontactid:{set:'contacts',key:'contactid',label:'fullname',title:'Primary contact'},
@@ -189,7 +190,7 @@
   window.addEventListener('popstate',()=>{if(find('[data-account-query]')){restoreAccountQuery();busy(null,()=>listAccounts());}});
   find('[data-next]')?.addEventListener('click',event=>{pageHistory.push(currentPage);busy(event.currentTarget,()=>listAccounts(nextPage));});
   find('[data-previous]')?.addEventListener('click',event=>busy(event.currentTarget,()=>listAccounts(pageHistory.pop())));
-  function saveAccount(button){return busy(button,async()=>{const body=readValues();const saved=await api('accounts'+(account?'('+account.accountid+')':''),{method:account?'PATCH':'POST',body});const id=account?.accountid||saved.id||saved.result?.accountid;if(!guid(id))throw new Error('The account was saved, but the portal did not return its identifier.');window.location.assign(base+'account/?id='+id);});}
+  function saveAccount(button){return busy(button,async()=>{const body=readValues();const saved=await api('accounts'+(account?'('+account.accountid+')':''),{method:account?'PATCH':'POST',body});const id=account?.accountid||saved.id||saved.result?.accountid;if(!guid(id))throw new Error('The account was saved, but the portal did not return its identifier.');for(const name of emptiedLookups())await api('accounts('+id+')/'+name+'/$ref',{method:'DELETE'});window.location.assign(base+'account/?id='+id);});}
   find('[data-account-form]')?.addEventListener('submit',event=>{event.preventDefault();saveAccount(event.submitter||find('[data-save-account]'));});
   if(initialForm?.tagName==='DIV'){find('[data-save-account]').addEventListener('click',event=>saveAccount(event.currentTarget));initialForm.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.tagName==='INPUT'){event.preventDefault();find('[data-save-account]').click();}});}
   find('[data-toggle-state]')?.addEventListener('click',event=>busy(event.currentTarget,async()=>{const statecode=account.statecode?0:1;await api('accounts('+account.accountid+')',{method:'PATCH',body:{statecode,statuscode:statecode?2:1}});account.statecode=statecode;find('[data-toggle-state]').textContent=statecode?'Activate account':'Deactivate account';find('[data-record-meta]').textContent=find('[data-record-meta]').textContent.replace(/ · (Active|Inactive)$/,' · '+(statecode?'Inactive':'Active'));message('Account status updated.');}));

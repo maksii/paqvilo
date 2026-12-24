@@ -62,6 +62,7 @@ test('a version 2 Dataverse identity stays bound across reseed and simulator reg
     pluginassemblyid: ASSEMBLY,
     name: 'Fixture.Assembly',
     version: '1.0.0.0',
+    isolationmode: 2,
   });
   assert.equal(created.status, 201);
   const assembly = `pluginassemblies(${ASSEMBLY})`;

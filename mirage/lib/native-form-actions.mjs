@@ -2,7 +2,7 @@ import { portalField } from './importer.mjs';
 import { settingsJson } from './native-services.mjs';
 import { DataError, parseFetchXml } from './data.mjs';
 import { planFetch } from './fetchxml-engine.mjs';
-import { serializePermissionFetchXml } from './permission-query.mjs';
+import { isAnonymous, serializePermissionFetchXml } from './permission-query.mjs';
 import { contextualViewFetchXml, readLookupView } from './platform.mjs';
 import { escapeXmlAttribute } from './paging-validation.mjs';
 
@@ -33,18 +33,26 @@ const filterUnsupported = () =>
     501,
     'FormActionFilterUnsupported',
   );
-// A criterion that cannot be evaluated hides the action and refuses its request (403): fail closed, with the reason.
+// A criterion that cannot be evaluated refuses the request of the action (403), with the reason. Delete, Deactivate and
+// Activate still show their button (nativeFormActionShown); the request of the first two asks no criterion.
 const criterionRefused = (reason) =>
   new DataError(
-    `The action's filter criteria cannot be evaluated: ${reason} The action is not offered.`,
+    `The action's filter criteria cannot be evaluated: ${reason} The request of the action is refused.`,
     403,
     'FormActionFilterUnsupported',
   );
 
+// These plans only look at the query. The read that follows applies the link and condition limits of the platform settings.
+const READ_LIMITS = Object.freeze({
+  links: Infinity,
+  linksAndFilters: Infinity,
+  conditionsAndLinks: Infinity,
+  linkDepth: Infinity,
+});
+
 /*
- * The criterion as a FetchXML document: a full <fetch>, or a bare <filter> fragment (a filter on the form table, as the
- * filter designer's criterion reads; LOCAL MODEL: the hosted evaluation of a fragment is not captured, and the legacy
- * FormConfiguration.DisableActionsBasedOnFilterCriteria parsed only a full fetch).
+ * The criterion as the request of the action reads it: a full <fetch>, or a bare <filter> fragment as a filter on the
+ * form table. LOCAL MODEL: the answer of the hosted request is not recorded, only the button (nativeFormActionShown).
  */
 function criterionFetchXml(filter, entity) {
   const text = filter.trim();
@@ -58,7 +66,7 @@ function nativeFormActionQuery(filter, { entity, idColumn, recordId, identity, c
   let plan;
   try {
     const bound = contextualViewFetchXml(criterionFetchXml(filter, entity), { ...context, identity });
-    plan = planFetch(parseFetchXml(bound));
+    plan = planFetch(parseFetchXml(bound), { limits: READ_LIMITS });
   } catch (error) {
     throw criterionRefused(`it is not a valid FetchXML query or filter (${error.message}).`);
   }
@@ -69,14 +77,19 @@ function nativeFormActionQuery(filter, { entity, idColumn, recordId, identity, c
         name === 'attribute' && (attrs.aggregate || attrs.rowaggregate || attrs.dategrouping || attrs.groupby),
     ),
   );
-  // An aggregate criterion has no per-record answer locally: the hosted evaluation of one is not captured, and the legacy
-  // evaluator dropped its attributes but kept the aggregate query (LOCAL MODEL: refused).
+  // LOCAL MODEL: the hosted request under an aggregate criterion is not recorded, so it is refused.
   if (aggregate || aggregates)
-    throw criterionRefused('an aggregate or grouped FetchXML criterion has no per-record result (not captured).');
+    throw criterionRefused('an aggregate or grouped FetchXML criterion has no per-record result (not recorded).');
   if (root.attrs.name.toLowerCase() !== entity.toLowerCase())
     throw criterionRefused(`it queries ${root.attrs.name}, not the form table ${entity}.`);
   return formRecordQuery(fetch, root, idColumn, recordId);
 }
+
+const recordFilter = (idColumn, recordId) => ({
+  name: 'filter',
+  attrs: { type: 'and' },
+  children: [{ name: 'condition', attrs: { attribute: idColumn, operator: 'eq', value: recordId }, children: [] }],
+});
 
 function formRecordQuery(fetch, root, idColumn, recordId, limited = false) {
   const fields = root.children.filter((node) => node.name === 'attribute');
@@ -87,12 +100,7 @@ function formRecordQuery(fetch, root, idColumn, recordId, limited = false) {
   // The match reads the record key from each row. A portal read is distinct by default (the permission compiler
   // qualifies it, lib/permission-query.mjs) and a distinct row carries only its selected columns, so select the key.
   if (!projectsId) root.children.push({ name: 'attribute', attrs: { name: idColumn }, children: [] });
-  if (!limited)
-    root.children.push({
-      name: 'filter',
-      attrs: { type: 'and' },
-      children: [{ name: 'condition', attrs: { attribute: idColumn, operator: 'eq', value: recordId }, children: [] }],
-    });
+  if (!limited) root.children.push(recordFilter(idColumn, recordId));
   return serializePermissionFetchXml(fetch, 0, false);
 }
 
@@ -104,7 +112,7 @@ const recordKey = (value) =>
 /** Check the selected key against the exported view under the same visitor as the rendered lookup. */
 export async function lookupViewContains(view, { entity, idColumn, recordId, website, identity, readProvider }) {
   const xml = contextualViewFetchXml(view.fetchXml, { identity, website });
-  const { fetch, root, aggregate } = planFetch(parseFetchXml(xml));
+  const { fetch, root, aggregate } = planFetch(parseFetchXml(xml), { limits: READ_LIMITS });
   if (aggregate || root.attrs.name.toLowerCase() !== entity) return false;
   // Adding an ID filter before TOP or an explicit later page would change the eligible records.
   const limited = fetch.attrs.top != null || Number(fetch.attrs.page) > 1 || fetch.attrs['paging-cookie'] != null;
@@ -113,17 +121,166 @@ export async function lookupViewContains(view, { entity, idColumn, recordId, web
   return rows.some((row) => recordKey(row[idColumn]) === recordKey(recordId));
 }
 
+/**
+ * The actions whose button posts to a service of the portal that knows no form: the criterion hides the button and never
+ * refuses the request (recorded 2026-12-24, two runs). Table permissions alone decide who may send it.
+ */
+const SERVICE_ACTIONS = new Set(['DeleteAction', 'DeactivateAction', 'ActivateAction']);
+export const isServiceAction = (action) => SERVICE_ACTIONS.has(action.Type);
+const isRecordAction = (action) =>
+  nativeFormWorkflowId(action) || Object.values(NATIVE_STATE_ACTIONS).some(({ type }) => type === action.Type);
+
+const COLUMN_NODES = new Set(['attribute', 'all-attributes', 'no-attrs']);
+const withoutColumns = (node) => ({
+  ...node,
+  children: node.children.filter(({ name }) => !COLUMN_NODES.has(name)).map(withoutColumns),
+});
+
+/**
+ * The query the portal sends for a criterion (recorded 2026-12-24, two runs): the authored fetch with its attributes,
+ * without columns, and with the row as its last filter. A criterion the portal does not ask gives the `reason` instead.
+ */
+function shownCriterion(filter, { entity, identity, context }, rows) {
+  if (typeof filter !== 'string') return { reason: 'it is not a FetchXML string' };
+  if (/^\s*<filter[\s/>]/i.test(filter)) return { reason: 'it is a filter without a fetch' };
+  let fetch;
+  try {
+    fetch = parseFetchXml(contextualViewFetchXml(filter.trim(), { ...context, identity }));
+  } catch (error) {
+    return { reason: `it is not a valid FetchXML query (${error.message})` };
+  }
+  const root = fetch.children.find((node) => node.name === 'entity');
+  const table = root?.attrs.name ?? '';
+  if (table.toLowerCase() !== entity.toLowerCase())
+    return { reason: `it queries ${table || 'no table'}, not the table ${entity}` };
+  const asked = withoutColumns(root);
+  asked.children.unshift({ name: 'no-attrs', attrs: {}, children: [] });
+  asked.children.push(rows);
+  return {
+    query: serializePermissionFetchXml({ ...fetch, children: [asked] }, 0, false),
+    aggregate: fetch.attrs.aggregate === 'true',
+  };
+}
+
+/**
+ * The query the portal sends for the criterion of a list's or subgrid's row action: as that of a form button, but for all
+ * rows of a page, with their ids as its last filter (recorded 2026-12-24, one run).
+ */
+export function rowActionCriterion(filter, scope, recordIds) {
+  const values = recordIds.map((id) => ({ name: 'value', attrs: {}, children: [], text: id }));
+  const condition = { name: 'condition', attrs: { attribute: scope.idColumn, operator: 'in' }, children: values };
+  return shownCriterion(filter, scope, { name: 'filter', attrs: { type: 'and' }, children: [condition] });
+}
+
+/**
+ * The criterion query for a connected portal, which is asked through its Web API: the same rows with the key as the only
+ * column. Whether that API takes the recorded query is not recorded.
+ */
+export function connectedCriterionFetchXml(xml, idColumn) {
+  const fetch = parseFetchXml(xml);
+  delete fetch.attrs.aggregate;
+  const root = fetch.children[0];
+  root.children[0] = { name: 'attribute', attrs: { name: idColumn }, children: [] };
+  return serializePermissionFetchXml(fetch, 0, false);
+}
+
+/**
+ * The rows that a criterion query answers. The table permission does not limit it: it was checked before, when the form or
+ * the grid read its rows (recorded 2026-12-24, two runs). Only that is lifted. A caller tells the visitor only which buttons
+ * are offered, never a row or a value of the answer.
+ */
+export async function criterionRows(query, { readProvider, identity }) {
+  const result = await readProvider.fetchXml(query, identity, { actionCriterion: true, uncheckedRows: true });
+  return result.entities ?? result.value ?? [];
+}
+
+const matchesRow = async (query, scope) => (await criterionRows(query, scope)).length > 0;
+
+/** Asks a criterion once per render: actions with the same criterion share the answer (`scope.asked`). */
+function askCriterion(query, scope) {
+  const asked = scope.asked ?? new Map();
+  if (!asked.has(query)) asked.set(query, matchesRow(query, scope));
+  return asked.get(query);
+}
+
+/**
+ * Whether the button of an action is shown. For Delete, Deactivate and Activate only a criterion that was asked and
+ * answered with no row hides it; one that is not asked, or whose query fails, hides nothing (recorded 2026-12-24, two
+ * runs). Every other action, Close Case for example, is not recorded: its button follows its request
+ * (nativeFormActionApplies), which throws for a criterion that cannot be evaluated.
+ * `scope.report(message)` tells the developer about a criterion without effect.
+ */
+export async function nativeFormActionShown(action, scope) {
+  if (!isServiceAction(action)) return nativeFormActionApplies(action, scope);
+  const filter = action.FilterCriteria;
+  if (!filter) return true;
+  const { query, reason } = shownCriterion(filter, scope, recordFilter(scope.idColumn, scope.recordId));
+  const without = (cause) => {
+    scope.report?.(`The action's filter criteria has no effect on its button: ${cause}. The button is always shown.`);
+    return true;
+  };
+  if (reason) return without(reason);
+  if (typeof scope.readProvider?.fetchXml !== 'function') throw filterUnsupported();
+  try {
+    return await askCriterion(query, scope);
+  } catch (error) {
+    // A query that cannot run is the recorded failure. Any other error (no right, no connection) is not the criterion's.
+    if (error?.status !== 400 && error?.code !== 'UnknownEntity') throw error;
+    return without(`its query fails (${error.message})`);
+  }
+}
+
+const REFUSED_FORM_ACTIONS = Object.freeze({ DeleteAction: 'delete', DeactivateAction: 'update' });
+
+/**
+ * A form that is refused for one row still asks the criteria of its buttons for that row, as for a row in reach, and
+ * drops the answers. Recorded 2026-12-24, two runs: a signed-in contact with Read, Write and Delete under a Contact
+ * permission, Delete and Deactivate. Nothing is asked in any other case. `grants(operation)` are the visitor's permissions
+ * for that right on the table.
+ */
+export async function askCriteriaOfRefusedForm(actions, { grants, ...scope }) {
+  const holds = (operation) => {
+    const held = grants(operation);
+    return held.length > 0 && held.every((grant) => grant.scope === 'contact');
+  };
+  if (isAnonymous(scope.identity) || !holds('read')) return;
+  const asked = new Map();
+  for (const action of actions)
+    if (
+      action.FilterCriteria &&
+      Object.hasOwn(REFUSED_FORM_ACTIONS, action.Type) &&
+      holds(REFUSED_FORM_ACTIONS[action.Type])
+    )
+      // The form is not drawn: neither the answer nor a failure of the query reaches the page.
+      await nativeFormActionShown(action, { ...scope, asked }).catch(() => {});
+}
+
+/**
+ * Whether the request of a configured state action may run, checked again inside its write. Deactivate runs whatever its
+ * criterion answers, as its service does. LOCAL MODEL for the others: they need a criterion that can be evaluated and that
+ * matches the record. This is Mirage's own form endpoint; the button of Activate posts to its service, which asks nothing.
+ */
+export async function nativeFormActionAllowed(action, scope) {
+  const asksNothing = isServiceAction(action) && action.Type !== 'ActivateAction';
+  return asksNothing || nativeFormActionApplies(action, scope);
+}
+
 /** Evaluate the selected record against an exported action criterion using regular table permissions. */
 export async function nativeFormActionApplies(action, scope) {
-  if (!nativeFormWorkflowId(action) && !Object.values(NATIVE_STATE_ACTIONS).some(({ type }) => type === action.Type))
-    throw filterUnsupported();
+  if (!isRecordAction(action)) throw filterUnsupported();
   const filter = action.FilterCriteria;
   if (!filter) return true;
   if (typeof filter !== 'string') throw criterionRefused('it is not a FetchXML string.');
   // Live mode evaluates through the live read provider (the connected portal's Web API), as local mode through the store.
   if (scope.available === false || typeof scope.readProvider?.fetchXml !== 'function') throw filterUnsupported();
   const query = nativeFormActionQuery(filter, scope);
-  const result = await scope.readProvider.fetchXml(query, scope.identity);
+  let result;
+  try {
+    result = await scope.readProvider.fetchXml(query, scope.identity);
+  } catch (error) {
+    if (error?.code !== 'UnsupportedQuery') throw error;
+    throw criterionRefused(`its query cannot be read (${error.message}).`);
+  }
   return (result.entities ?? result.value ?? []).some(
     (row) => recordKey(row[scope.idColumn]) === recordKey(scope.recordId),
   );

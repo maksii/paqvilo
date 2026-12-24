@@ -8,6 +8,7 @@ import { consoleLocation } from './console-location.mjs';
 import { discoveryOwner, sweepStaleDiscovery, writeOwnedDiscovery } from './agent-discovery.mjs';
 import { piercedSnapshot, SNAPSHOT_ATTRIBUTES, SNAPSHOT_PANEL_IDS, SNAPSHOT_TEXT_BLOCKED } from './dom-pierce.mjs';
 import { identitySummary } from './mirage-identity.mjs';
+import { expectedKeys } from '../mirage/lib/close-matches.mjs';
 
 const MAX_EVENTS = 500;
 const MAX_BODY = 32 * 1024;
@@ -66,15 +67,21 @@ export function redactSnapshotElement(element, pageBase) {
   return element;
 }
 
-/** Best-effort secret redaction; arbitrary application text can still contain business data. */
+/**
+ * Best-effort secret redaction; arbitrary application text can still contain business data. A Digest value is a list
+ * and is redacted to the end of its line, a cookie list with every entry, and a quoted value that never ends (a text
+ * cut short) to the end of the text.
+ */
 export function redactText(value, limit = MAX_TEXT) {
   return String(value ?? '')
     .slice(0, 16_000)
     .replace(/https?:\/\/[^\s<>"']+/gi, redactUrl)
     .replace(/\bBearer\s+[\w.+/=-]+/gi, 'Bearer [redacted]')
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, '[redacted JWT]')
+    .replace(/\bDigest +[\w-]+=.*/gi, 'Digest [redacted]')
+    .replace(/(\bcookie\s*[:=]\s*)[^\s,;"'\\=]+=[^\s,;"'\\]*(?:;\s*[^\s,;"'\\=]+=[^\s,;"'\\]*)*/gi, '$1[redacted]')
     .replace(
-      /((?:["']?)(?:password|passwd|secret|token|access_token|refresh_token|id_token|authorization|cookie|api[_-]?key)(?:["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, // NOSONAR: regex kept: a rewrite would change matches or captures
+      /((?:["']?)(?:password|passwd|secret|token|access_token|refresh_token|id_token|authorization|cookie|api[_-]?key)(?:\\*["']?)\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|\\"(?:[^"\\]|\\\\(?:\\.|[^\\]))*\\"|\\+"[^"]*(?:"|$)|\\+'[^']*(?:'|$)|(?:Basic|Digest|Negotiate|NTLM)\s+[^\s,;]+|[^\s,;]+)/gi, // NOSONAR: regex kept: a rewrite would change matches or captures
       '$1[redacted]',
     )
     .slice(0, limit);
@@ -103,7 +110,7 @@ const fields = (body, allowed) => {
   if (!body || typeof body !== 'object' || Array.isArray(body))
     throw fault(400, 'invalid_argument', 'Expected a JSON object');
   for (const key of Object.keys(body))
-    if (!allowed.includes(key)) throw fault(400, 'invalid_argument', `Unknown field: ${key}`);
+    if (!allowed.includes(key)) throw fault(400, 'invalid_argument', `Unknown field: ${key}${expectedKeys(allowed)}`);
 };
 
 function json(response, status, body) {
@@ -484,7 +491,8 @@ export async function startAgentServer({
       (request) => {
         if (pendingNavigations.get(page)?.request === request) {
           pendingNavigations.delete(page);
-          documents.delete(page);
+          // A download, a 204 answer or a stopped navigation leaves the document it was asked from in place.
+          if (request.failure?.()?.errorText !== 'net::ERR_ABORTED') documents.delete(page);
         }
         finishRequest(request, true);
       },

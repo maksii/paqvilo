@@ -1,4 +1,12 @@
-import { CONFIGURATION_ERROR_CODES, loadCatalogue, loadConfig, mirageOnlySite } from '../config.mjs';
+import {
+  CONFIGURATION_ERROR_CODES,
+  catalogueOptions,
+  loadCatalogue,
+  loadConfig,
+  mirageOnlySite,
+  noEnvironments,
+  unknownSiteError,
+} from '../config.mjs';
 import { analyzeProject, validateAnalysisPolicy } from '../analysis/index.mjs';
 import { analysisLabelPath, analysisLabelRoots } from '../analysis/inventory.mjs';
 import {
@@ -11,6 +19,18 @@ import { analysisSiteName, configuredAnalysisSources } from '../analysis/project
 import { standaloneCatalogueConfiguration } from '../standalone-mirage.mjs';
 import path from 'node:path';
 import { paqviloCommand } from '../command-hint.mjs';
+import { assertPathOptions } from '../../mirage/tool-options.mjs';
+import {
+  atLeast,
+  checkFindingOptions,
+  countsByName,
+  hiddenLines,
+  plural,
+  summarizedErrors,
+  summarizeSites,
+  summaryLines,
+  totalLines,
+} from '../findings.mjs';
 
 const displayPath = (value) =>
   JSON.stringify(value)
@@ -19,8 +39,6 @@ const displayPath = (value) =>
       /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
       (character) => String.raw`\u${character.codePointAt(0).toString(16).padStart(4, '0')}`,
     );
-
-const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 /**
  * The analysis budget of one run: the site's catalogue `analysis.limits`, then --analysis-limit, each ceiling with where
@@ -87,51 +105,86 @@ function skipHint(skip, limits = {}) {
   return ` (the ${ceiling} ceiling; raise it with --analysis-limit ${ceiling}=<n> up to ${maximum}, or sites.<id>.analysis.limits)`;
 }
 
-function skipReporter(shown, limits) {
+function skipReporter(shown, limits, print) {
   const reported = new Set();
   return (skip) => {
     const key = JSON.stringify([skip.file, skip.reason]);
     if (reported.has(key)) return;
     reported.add(key);
     const raise = skipHint(skip, limits);
-    console.log(`  SKIPPED: ${shown(skip.file)}: ${skip.reason}${raise}`);
+    print(`  SKIPPED: ${shown(skip.file)}: ${skip.reason}${raise}`);
   };
 }
 
-function printFinding(finding, shown) {
+/** Analysis findings with their files as paths from the working directory, for a text report. */
+export const shownFindings = (findings, labelRoots) =>
+  findings.map((finding) => ({ ...finding, file: fileText(labelRoots)(finding.file) }));
+
+/** The lines of one analysis finding, with its file as a path from the working directory. */
+export function analysisFindingLines(finding, labelRoots) {
   const field = finding.field ? ` (${finding.field})` : '';
-  console.log(
-    `  ${finding.severity.toUpperCase()} [${finding.ruleId}] ${shown(finding.file)}:${finding.line}:${finding.column}${field}: ${finding.message}\n    ${finding.remediation}`,
-  );
+  const file = fileText(labelRoots)(finding.file);
+  return [
+    `  ${finding.severity.toUpperCase()} [${finding.ruleId}] ${file}:${finding.line}:${finding.column}${field}: ${finding.message}`,
+    `    ${finding.remediation}`,
+  ];
 }
 
-function printDomain(domain, shown, skipLine) {
+function printDomain(domain, shown, skipLine, print) {
   if (domain.recognized > 0 || domain.files > 0)
-    console.log(`  ${domain.domain}: ${domain.status} (${domain.recognized} recognized inputs)`);
+    print(`  ${domain.domain}: ${domain.status} (${domain.recognized} recognized inputs)`);
   for (const skip of domain.skipped ?? []) skipLine(skip);
   for (const item of domain.superseded ?? []) {
     const source = item.source === '.' ? '.' : shown(item.source);
-    console.log(`  NOT INSPECTED: ${shown(item.file)}: packed copy of ${source}, whose source is analysed`);
+    print(`  NOT INSPECTED: ${shown(item.file)}: packed copy of ${source}, whose source is analysed`);
   }
 }
 
-export function printAnalysis(analysis, labelRoots) {
-  console.log(
+/** Prints the verdict and counts of an analysis; its findings and its coverage follow in the report. */
+export function printAnalysisHeading(analysis, print = console.log) {
+  print(
     `  analysis: ${analysis.complete ? 'inventory complete' : 'INCOMPLETE'}, ${plural(analysis.counts.error, 'error')}, ${plural(analysis.counts.warning, 'warning')}, ${plural(analysis.counts.hint, 'hint')} (fail on ${analysis.failOn})`,
   );
   for (const override of analysis.coverage.limitOverrides ?? [])
-    console.log(
-      `  budget: ${override.limit} ${override.value} (default ${override.default}; set by ${override.source})`,
-    );
+    print(`  budget: ${override.limit} ${override.value} (default ${override.default}; set by ${override.source})`);
+}
+
+/** Prints what an analysis inspected and skipped. */
+export function printAnalysisCoverage(analysis, labelRoots, print = console.log) {
   const shown = fileText(labelRoots);
-  for (const finding of analysis.findings) printFinding(finding, shown);
-  const skipLine = skipReporter(shown, analysis.coverage.limits);
+  const skipLine = skipReporter(shown, analysis.coverage.limits, print);
   for (const skip of analysis.coverage.skipped) skipLine(skip);
-  if (analysis.coverage.findingsTruncated) console.log('  SKIPPED: finding limit reached; results are truncated.');
-  for (const domain of analysis.coverage.domains) printDomain(domain, shown, skipLine);
-  console.log(
+  if (analysis.coverage.findingsTruncated) print('  SKIPPED: finding limit reached; results are truncated.');
+  for (const domain of analysis.coverage.domains) printDomain(domain, shown, skipLine, print);
+  print(
     '  Native builds, host/device tests, connector authorization and tenant/process evidence are separate checks; use --json for operation requirements.',
   );
+}
+
+/** How many reasons for skipped inputs a summary tells apart. */
+const SKIP_REASONS = 10;
+
+/** An analysis without its findings, capabilities and coverage lists: the verdict, the counts and what was skipped. */
+export function analysisOverview(analysis) {
+  const { coverage } = analysis;
+  const skipped = [...coverage.skipped, ...coverage.domains.flatMap((domain) => domain.skipped ?? [])];
+  const reasons = new Map(skipped.map(({ file, reason }) => [JSON.stringify([file, reason]), reason]));
+  return {
+    failOn: analysis.failOn,
+    ready: analysis.ready,
+    verdict: analysis.verdict,
+    complete: analysis.complete,
+    counts: analysis.counts,
+    coverage: {
+      files: coverage.files,
+      records: coverage.records,
+      contentUnits: coverage.contentUnits,
+      findingsTruncated: coverage.findingsTruncated,
+      exhaustedLimits: coverage.exhaustedLimits,
+      limitOverrides: coverage.limitOverrides,
+      skippedInputs: countsByName(reasons.values(), SKIP_REASONS),
+    },
+  };
 }
 
 export function analysisFailure(analysis) {
@@ -143,7 +196,7 @@ export function analysisFailure(analysis) {
 
 function analysisSiteArgs(catalogue, site, args) {
   return {
-    ...args,
+    ...catalogueOptions(args),
     site,
     ...(args.all
       ? { env: catalogue.sites[site].defaultEnv ?? Object.keys(catalogue.sites[site].environments)[0] }
@@ -182,13 +235,66 @@ async function analyzeSiteReport(catalogue, site, args, failOn) {
   }
 }
 
-function printAnalyzeReport(reports) {
-  console.log('Offline Power Platform source analysis (no native build, live, rendered or authorization verification)');
+function printSiteFindings({ analysis, labelRoots }, severity) {
+  for (const finding of atLeast(analysis.findings, severity))
+    for (const line of analysisFindingLines(finding, labelRoots)) console.log(line);
+  for (const line of hiddenLines(analysis.findings, severity)) console.log(line);
+}
+
+const analysisFindings = ({ analysis, errors }) =>
+  analysis?.findings ?? errors.map((error) => ({ ...error, severity: 'error' }));
+
+/** What --summary keeps of the sites: verdicts, counts and errors. The text shows paths from the working directory. */
+const summarizedReports = (reports, json) =>
+  summarizeSites(
+    reports,
+    (item) => (json ? analysisFindings(item) : shownFindings(analysisFindings(item), item.labelRoots)),
+    ({ site, ready, analysis, errors }, found) => ({
+      site,
+      ready,
+      errors: summarizedErrors(errors),
+      ...(analysis ? { analysis: analysisOverview(analysis) } : {}),
+      findingSummary: found,
+    }),
+  );
+
+function printAnalyzeSummary(reports) {
+  const { reports: entries, totals } = summarizedReports(reports, false);
+  console.log(ANALYZE_HEADING);
+  for (const { site, analysis, errors, findingSummary: found } of entries) {
+    console.log(`\n${site}: ${analysis ? analysis.verdict.toUpperCase() : 'ERROR'}`);
+    if (analysis) {
+      printAnalysisHeading(analysis);
+      for (const line of summaryLines(found)) console.log(`  ${line}`);
+    } else for (const error of errors) console.log(`  ERROR: ${error.message}`);
+  }
+  for (const line of totalLines(totals)) console.log(line);
+}
+
+const ANALYZE_HEADING =
+  'Offline Power Platform source analysis (no native build, live, rendered or authorization verification)';
+
+function printAnalyzeReport(reports, args) {
+  if (args.summary) return printAnalyzeSummary(reports);
+  console.log(ANALYZE_HEADING);
   for (const item of reports) {
     console.log(`\n${item.site}: ${item.analysis ? item.analysis.verdict.toUpperCase() : 'ERROR'}`);
-    if (item.analysis) printAnalysis(item.analysis, item.labelRoots);
+    if (item.analysis) printAnalysisHeading(item.analysis);
     for (const error of item.errors) console.log(`  ERROR: ${error.message}`);
+    if (!item.analysis) continue;
+    printSiteFindings(item, args['min-severity']);
+    printAnalysisCoverage(item.analysis, item.labelRoots);
   }
+}
+
+/** The sites of the JSON report: --summary shortens them, --min-severity leaves out the findings below it. */
+function analyzeDocument(reports, { summary, 'min-severity': severity }) {
+  const errors = reports.flatMap((item) => item.errors);
+  if (summary) return { errors: summarizedErrors(errors), ...summarizedReports(reports, true) };
+  if (!severity) return { errors, reports };
+  const filtered = ({ analysis, ...rest }) =>
+    analysis ? { ...rest, analysis: { ...analysis, findings: atLeast(analysis.findings, severity) } } : rest;
+  return { minSeverity: severity, errors, reports: reports.map(filtered) };
 }
 
 function localAnalysisReport(args, failOn) {
@@ -221,7 +327,9 @@ function checkEnvironmentOption(catalogue, args) {
   if (environments.includes(args.env)) return;
   throw Object.assign(
     new Error(
-      `Unknown environment "${args.env}" for site "${name}". Known: ${environments.join(', ') || '(none)'}. Run "${paqviloCommand(['lense', 'list'], { script: 'list', config: catalogue.configFile })}" to see them.`,
+      !environments.length
+        ? noEnvironments(name, catalogue.configFile)
+        : `Unknown environment "${args.env}" for site "${name}". Known: ${environments.join(', ')}. Run "${paqviloCommand(['lense', 'list'], { script: 'list', config: catalogue.configFile })}" to see them.`,
     ),
     { code: 'invalid_argument' },
   );
@@ -229,9 +337,8 @@ function checkEnvironmentOption(catalogue, args) {
 
 async function catalogueAnalysisReports(args, failOn) {
   const reports = [];
-  const catalogue = loadCatalogue(args);
-  if (args.site && !Object.hasOwn(catalogue.sites, args.site))
-    throw Object.assign(new Error('Unknown site selected for static analysis.'), { code: 'invalid_argument' });
+  const catalogue = loadCatalogue(catalogueOptions(args));
+  if (args.site && !Object.hasOwn(catalogue.sites, args.site)) throw unknownSiteError(args.site, catalogue, args);
   checkEnvironmentOption(catalogue, args);
   for (const site of args.all ? Object.keys(catalogue.sites) : [args.site])
     reports.push(await analyzeSiteReport(catalogue, site, args, failOn));
@@ -270,8 +377,10 @@ function refuseStandaloneCombinations(args) {
 export default async function analyze(_cfg, args) {
   refuseStandaloneCombinations(args);
   const failOn = validateAnalysisPolicy(args['fail-on'] ?? 'error');
+  checkFindingOptions(args);
   // Checked before any source is read.
   parseAnalysisLimitOptions(args['analysis-limit']);
+  assertPathOptions(args, { project: 'file' }, 'invalid_argument');
   const local = (args.source || args.project) && !args.config && !args.site && !args.all;
   const reports = local ? [localAnalysisReport(args, failOn)] : await catalogueAnalysisReports(args, failOn);
   const ok = reports.length > 0 && reports.every((report) => report.ready);
@@ -281,10 +390,8 @@ export default async function analyze(_cfg, args) {
     ok,
     offline: true,
     writesFiles: [],
-    errors: reports.flatMap((item) => item.errors),
-    reports,
   };
-  if (args.json) console.log(JSON.stringify(report, null, 2));
-  else printAnalyzeReport(reports);
+  if (args.json) console.log(JSON.stringify({ ...report, ...analyzeDocument(reports, args) }, null, 2));
+  else printAnalyzeReport(reports, args);
   return ok ? 0 : 1;
 }

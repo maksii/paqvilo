@@ -12,6 +12,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText } from './solution-xml.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // Learn, pac pcf push --publisher-prefix: 2 to 8 alphanumerics, starting with a letter, not starting with mscrm.
@@ -61,9 +62,9 @@ function liquidDatasetBinding(value, label) {
 export function pcfSettings(value, label = 'pcf', base = process.cwd()) {
   if (value == null) return { sources: [] };
   if (!isPlainObject(value)) throw new Error(`${label} must be an object`);
+  const keys = ['sources', 'maxResourceBytes', 'platformLibraries', 'liquidDatasetBinding'];
   for (const key of Object.keys(value))
-    if (!['sources', 'maxResourceBytes', 'platformLibraries', 'liquidDatasetBinding'].includes(key))
-      throw new Error(`Unknown ${label} key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(keys)}`);
   const result = { sources: [] };
   if (value.liquidDatasetBinding !== undefined)
     result.liquidDatasetBinding = liquidDatasetBinding(value.liquidDatasetBinding, label);
@@ -92,8 +93,9 @@ export function pcfSettings(value, label = 'pcf', base = process.cwd()) {
   result.sources = value.sources.map((entry, index) => {
     const at = `${label}.sources[${index}]`;
     if (!isPlainObject(entry)) throw new Error(`${at} must be a mapping`);
+    const known = ['path', 'publisherPrefix', 'solution'];
     for (const key of Object.keys(entry))
-      if (!['path', 'publisherPrefix', 'solution'].includes(key)) throw new Error(`Unknown setting ${at}.${key}`);
+      if (!known.includes(key)) throw new Error(`Unknown setting ${at}.${key}${expectedKeys(known)}`);
     localPath(entry.path, `${at}.path`);
     if ((entry.publisherPrefix === undefined) === (entry.solution === undefined))
       throw new Error(`${at} needs exactly one of publisherPrefix and solution to name its controls`);

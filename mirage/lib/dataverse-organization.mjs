@@ -1,19 +1,30 @@
 // Organization services independent of HTTP, portal rendering and transport authentication.
 import { randomUUID } from 'node:crypto';
-import { createPrincipals, ensureSecurityModel, stampSeededOwnership, uuidV5 } from './dataverse-security.mjs';
+import {
+  createPrincipals,
+  ensureSecurityModel,
+  refreshSolutionSecurity,
+  seedMappings as seedSecurityMappings,
+  stampSeededOwnership,
+  uuidV5,
+} from './dataverse-security.mjs';
+import { apiRelationships, applyCustomColumns, restoreApiRelationships } from './dataverse-custom-columns.mjs';
+import { isRemovedMapping } from './solution-data.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch, globalMetadataVersion } from './metadata-version.mjs';
 import { createChangeLog } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
-import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
+import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
+import { identityOf } from './object-identity.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
 import { createServiceProtection } from './dataverse-limits.mjs';
 import { mergedGlobalOptionSets, fieldsWithStandard } from './dataverse-standard.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { DataError } from './data-error.mjs';
 import { EXTENSIONS } from './dataverse-extensions.mjs';
-import { ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
+import { besideWaitingStep, ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
 import { clockFunction, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { currentMetadataDocument } from './dataverse-metadata-document.mjs';
@@ -24,16 +35,15 @@ import {
   QUEUE_SEQUENCE_MAPPING,
   QUEUE_SEQUENCE_TABLE,
 } from './message-bus.mjs';
+import {
+  QUEUE_RULE_MAPPING,
+  QUEUE_RULE_TABLE,
+  QUEUE_SESSION_MAPPING,
+  QUEUE_SESSION_TABLE,
+} from './message-bus-sessions.mjs';
 import { OUTBOX_MAPPING, OUTBOX_TABLE } from './outbox.mjs';
 import { FLOW_RUN_TABLE } from './flow-runs.mjs';
 
-// A stable number per state object: a replaced state (restore, reset) never reuses a cached derivation.
-const stateIds = new WeakMap();
-let nextStateId = 0;
-const stateKey = (state) => {
-  if (!stateIds.has(state)) stateIds.set(state, ++nextStateId);
-  return stateIds.get(state);
-};
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 // The organization's internal tables (the one registration seam): table -> its own mapping, or null for a standard table
 // whose mapping the standard metadata supplies. The organization composes them in its startup transaction, before any
@@ -42,6 +52,8 @@ const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const INTERNAL_TABLE_MAPPINGS = Object.freeze({
   [QUEUE_MESSAGE_TABLE]: QUEUE_MESSAGE_MAPPING,
   [QUEUE_SEQUENCE_TABLE]: QUEUE_SEQUENCE_MAPPING,
+  [QUEUE_SESSION_TABLE]: QUEUE_SESSION_MAPPING,
+  [QUEUE_RULE_TABLE]: QUEUE_RULE_MAPPING,
   [OUTBOX_TABLE]: OUTBOX_MAPPING,
   [FLOW_RUN_TABLE]: null,
 });
@@ -109,10 +121,36 @@ function seedRegistrations(store, settings, ids, clock) {
   }
 }
 
+/**
+ * The configured applications that no client can sign in with: the environment variable that holds their secret is not set,
+ * and they have no other credential (a stored secret or certificate, a federated credential, a public client). Each item
+ * names the application and the variable, never a value.
+ */
+export function unsetApplicationSecrets(settings, dataverse) {
+  if (!settings.enabled) return [];
+  return (settings.applications ?? [])
+    .filter((app) => {
+      const variable = app.secretEnvironmentVariable;
+      if (!variable || process.env[variable] || app.publicClient) return false;
+      const stored = (dataverse?.applications ?? []).find((item) => String(item.appId).toLowerCase() === app.appId);
+      return ![app.federatedCredentials, stored?.federatedCredentials, stored?.secrets, stored?.certificates].some(
+        (credentials) => credentials?.length,
+      );
+    })
+    .map(({ appId, displayName, secretEnvironmentVariable }) => ({
+      code: 'DATAVERSE_APPLICATION_SECRET_UNSET',
+      severity: 'warning',
+      appId,
+      secretEnvironmentVariable,
+      message: `Dataverse application '${displayName}' (${appId}) has no client secret: the environment variable ${secretEnvironmentVariable} is not set. Set it before the start, or its token requests are refused.`,
+    }));
+}
+
 // The providers object: every key present, each a provider or null.
 const PROVIDER_KEYS = [
   'storage',
   'messaging',
+  'azureEndpoints',
   'outbox',
   'connectors',
   'secrets',
@@ -163,7 +201,7 @@ function extensionDiagnostics(forward) {
 
 function maxRowVersion(state) {
   let max = 0;
-  for (const rows of Object.values(state.tables ?? {})) {
+  for (const [, rows] of untrackedEntries(state.tables ?? {})) {
     const stored = pagedRecordsOf(rows);
     if (stored) {
       max = Math.max(max, stored.maximumVersion());
@@ -177,6 +215,24 @@ function maxRowVersion(state) {
   return max;
 }
 
+// A table that the Solutions no longer define is the platform's again. Takes the mappings their removal left out of the
+// state while the platform seeds its own. Answers what ends that: a table the platform has none for gets its mapping back.
+function setRemovedMappingsAside(state) {
+  const removed = Object.entries(state.mappings ?? {}).filter(([, mapping]) => isRemovedMapping(mapping));
+  const created = removed.length ? apiRelationships(state.mappings) : [];
+  for (const [logical] of removed) delete state.mappings[logical];
+  return () => {
+    for (const [logical, mapping] of removed) {
+      state.mappings[logical] ??= mapping;
+      // A column that a data pack declared stays with the platform's own ones.
+      if (mapping.fields) state.mappings[logical].fields = { ...mapping.fields, ...state.mappings[logical].fields };
+    }
+    // The columns and relationships the metadata API added to such a table belong to the mapping it has now.
+    if (removed.length) applyCustomColumns(state);
+    restoreApiRelationships(state.mappings, created);
+  };
+}
+
 export async function createOrganizationRuntime(options) {
   let organization;
   try {
@@ -185,12 +241,13 @@ export async function createOrganizationRuntime(options) {
     // business dataset, even during an unchanged-state restart. No listener is
     // published until this commits; failed composition restores the old state.
     const compose = async () => (organization = await composeOrganizationRuntime(options));
-    if (options.initializing) return await options.store.initialize(compose);
-    return await options.store.transact(compose, {
-      isolated: true,
-      cloneResult: false,
-      skipSaveIfUnchanged: true,
-    });
+    const composed = options.initializing
+      ? await options.store.initialize(compose, { deferSave: options.deferSave })
+      : await options.store.transact(compose, { isolated: true, cloneResult: false, skipSaveIfUnchanged: true });
+    // Saved work never starts inside the composition: its save lets jobs run before the caller's steps and runners exist.
+    // A runtime host passes `resume: false` and resumes at the end of its own start.
+    if (options.resume !== false) composed.resume();
+    return composed;
   } catch (error) {
     if (organization) await organization.close().catch(() => {});
     else {
@@ -265,13 +322,21 @@ async function composeOrganizationRuntime({
     await stampSeededRows();
     return seeded;
   };
+  const restoreRemovedMappings = setRemovedMappingsAside(store.state);
   await change(registerApplications);
+  const unsetSecrets = () => unsetApplicationSecrets(settings, store.state.dataverse);
+  for (const finding of unsetSecrets()) diagnostic(finding);
   await change(() => store.transact(() => composeInternalTables(store)));
   await change(seedSecurity);
   // Record writes from inside a $batch skip `change` (see inBatch); other record writes use the caller's change.
   // The slot owner is marked (runOwned), so a nested recordChange from inside the slot (a message handler called by a flow
   // run, a plug-in writing through the SDK) joins it instead of waiting on itself.
-  const recordChange = (fn) => (ownsChange() ? fn() : change(() => runOwned(fn)));
+  // A request that arrives while a CLR step waits for its service does not take the slot: the step's write holds it.
+  const recordChange = (fn) => {
+    if (ownsChange()) return fn();
+    const owned = () => runOwned(fn);
+    return besideWaitingStep(store, owned) ?? change(owned);
+  };
 
   // The exported type code of a table, else the stable local one.
   const tableTypeCode = (logical) =>
@@ -303,7 +368,8 @@ async function composeOrganizationRuntime({
     changeLog: () => store.state.dataverse?.metadataLog ?? [],
     extraCsdl: () => operations.csdlFragments(),
     // Commits advance dataRevision; a replaced state or a table added outside a commit changes the other parts.
-    revision: () => `${store.dataRevision()}|${stateKey(store.state)}|${Object.keys(store.state.mappings).length}`,
+    // A replaced state (restore, reset) never reuses a cached derivation: its object has another number.
+    revision: () => `${store.dataRevision()}|${identityOf(store.state)}|${Object.keys(store.state.mappings).length}`,
   });
   // One change log per API: the record handlers read it, a rolled-back changeset rewinds it and a reset expires its tokens.
   const changes = createChangeLog(store, { clock });
@@ -349,6 +415,8 @@ async function composeOrganizationRuntime({
     ids,
     scheduler,
     limits,
+    // What the extensions start again after a restart (resume below).
+    savedWork: [],
     tdsPort: null,
     log,
     addRoute: (match, handler, { anonymous = false } = {}) => {
@@ -468,6 +536,17 @@ async function composeOrganizationRuntime({
       const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
       if (failures.length) throw new AggregateError(failures, 'Organization extension cleanup failed.');
     })());
+  // What the organization and its extensions add to the mappings that an import of the Solutions replaced or removed.
+  // `state` can be a state that is not in force yet.
+  const seedMappings = (state) => {
+    const store = { state };
+    const restore = setRemovedMappingsAside(state);
+    seedManagedIdentityMapping(store);
+    seedSecurityMappings(store);
+    const view = Object.create(api, { store: { value: store } });
+    for (const extension of extensions) extension.seedMappings?.(view);
+    restore();
+  };
   try {
     api.diagnostic.hold();
     for (const extension of extensions) {
@@ -480,6 +559,7 @@ async function composeOrganizationRuntime({
       await extension.install(api, { diagnostic: api.diagnostic });
     }
     api.diagnostic.flush();
+    restoreRemovedMappings();
     if (extensions.length) await change(seedSecurity);
   } catch (error) {
     await close().catch((error_) => log('organization-cleanup', error_));
@@ -490,11 +570,13 @@ async function composeOrganizationRuntime({
     .tableRows('organization')
     .find((row) => String(row.organizationid).toLowerCase() === organizationId);
   api.settings = { ...settings, organizationId: organizationRow?.organizationid ?? organizationId };
+  // Some facts name components by the organization's id (the managed flags of dataverse-metadata-tables.mjs).
+  seedMappings(store.state);
   // Query hierarchy operators resolve through the hierarchy module when it is installed: Dataverse callers through their
   // principal context (dataverse-principal-context.mjs), every other caller through the host query scope
   // (dataverse-conditions.mjs runWithQueryResolvers); the module then reports its query operators at behaviour.
   if (api.hierarchy?.resolve) {
-    store.hierarchyResolver = (table, id, mode) => api.hierarchy.resolve(table, id, mode);
+    store.hierarchyResolver = (table, id, mode, trees) => api.hierarchy.resolve(table, id, mode, trees);
     api.hierarchyQueryWired = true;
   }
   // Plug-in SDK values type the platform columns a Solution export omits (createdon, transactioncurrencyid,
@@ -511,13 +593,34 @@ async function composeOrganizationRuntime({
   store.objectTypeCode = (logical) => metadata.objectTypeCode(logical);
   // The organization's row-version counter starts above every stored row version, so the first write through the pipeline
   // (nextRowVersion) never stamps a row with a version at or below the one it carries (a seeded or restored state).
+  // The change log goes on from there: a delete that finds the counter moved since the log began takes no version of its own,
+  // and a token issued before it would hide it.
+  await store.flushCommittedEvents?.();
   store.state.rowVersion = Math.max(Number(store.state.rowVersion ?? 0), maxRowVersion(store.state));
+  changes.rewind?.(store.state.rowVersion);
   metadata.captureObservedVersion();
   bindGlobalMetadataEpoch(store, () =>
     store.observed?.webApiGlobalMetadataVersion == null ? undefined : metadata.etag().slice(1, -1),
   );
-  // Ready committed-event jobs saved before a restart run once the organization (and its registrations) exists.
-  store.committedJobs?.resume();
+  const seedAgain = async () => {
+    await registerApplications();
+    await store.transact(() => composeInternalTables(store), { cloneResult: false });
+    // As at a start: the extensions derive the ids of their rows from the organization row.
+    await seedSecurity();
+    api.diagnostic.hold();
+    try {
+      for (const extension of extensions) await extension.reset?.(api);
+    } finally {
+      api.diagnostic.flush();
+    }
+    await seedSecurity();
+    store.state.rowVersion = maxRowVersion(store.state);
+  };
+  // The rows seeded again are no changes, and a token issued before them no longer names anything.
+  const expireChanges = async () => {
+    await store.flushCommittedEvents?.();
+    changes.reset();
+  };
   pendingSchedulers.delete(store);
 
   return {
@@ -542,27 +645,28 @@ async function composeOrganizationRuntime({
     organizationId,
     environmentId,
     requests: () => [],
+    unsetSecrets,
+    /** Starts the jobs an earlier process saved: committed jobs, then the asynchronous service's own. */
+    resume() {
+      store.committedJobs?.resume();
+      for (const start of api.savedWork.splice(0)) start();
+    },
     runOwned,
     runAtomic: (fn, options) => runAtomic(api, fn, options),
     read: (fn) =>
       store.transact(fn, { nested: true, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true }),
     // A preset applied to a running organization (its rows bypass the create pipeline).
     stampSeededRows,
+    // Every host calls it after it applied the Solution data, before that state is compared or saved.
+    seedMappings,
+    // The security parts of the Solution sources that a reload brings into force, in its transaction.
+    refreshSecurity: (source) => refreshSolutionSecurity(store, organizationId, source),
+    // What a replaced state lacks, for a caller that replaces it in the same transaction and calls expireChanges() after.
+    seedAgain,
+    expireChanges,
     reseed: async () => {
-      await registerApplications();
-      await store.transact(() => composeInternalTables(store));
-      api.diagnostic.hold();
-      try {
-        for (const extension of extensions) await extension.reset?.(api);
-      } finally {
-        api.diagnostic.flush();
-      }
-      await seedSecurity();
-      await store.transact(() => {
-        store.state.rowVersion = maxRowVersion(store.state);
-      });
-      await store.flushCommittedEvents?.();
-      changes.reset();
+      await store.transact(seedAgain, { isolated: true, cloneResult: false });
+      await expireChanges();
     },
     close,
   };

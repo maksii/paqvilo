@@ -1,7 +1,12 @@
 // One set of transaction, persistence and organization services. Each portal owns its request-facing
 // providers. A request may suspend during an SDK call and resume after another site served a request.
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { combinedLaunchSettings } from './launch-settings.mjs';
+import { PORTAL_ENTRY_OPTIONS } from './runtime-option-names.mjs';
+import { OWN_ORIGIN } from './runtime-origin.mjs';
+import { mergeProviders } from './startup-profiles.mjs';
 
 export function sharedOrganizationHost() {
   const scopes = new AsyncLocalStorage();
@@ -37,8 +42,11 @@ export function sharedOrganizationHost() {
     bindStore,
     current,
     projections,
+    // Every portal is loaded.
+    complete: false,
     companionPortals: [],
-    apiTables: [],
+    datasetLayers: [],
+    portals: [],
     permissionViews: [],
     profiles: [],
     refreshers: [],
@@ -75,6 +83,11 @@ export function sharedManagementTables(providers) {
   return tables;
 }
 
+/** The part of a sibling's settings that createSimulator takes: the first site supplies those of the organization. */
+export const portalEntryOptions = (settings) =>
+  Object.fromEntries(Object.entries(settings).filter(([name]) => PORTAL_ENTRY_OPTIONS.includes(name)));
+
+/** Every setting of the sibling sites. A start compares all of them with those of the running group. */
 export async function additionalPortalOptions(cfg, args, cwd) {
   const members = cfg?.site?.organization?.portals;
   if (!members) return [];
@@ -107,28 +120,74 @@ export async function additionalPortalOptions(cfg, args, cwd) {
   );
 }
 
-function sharedProfileValues(portals, field) {
+/** The launch settings (launchChoices) of a start, combined over the sites of its shared organization. */
+export async function launchSettingsOf(cfg, args, project = null) {
+  const { launchChoices } = await import('./config-keys.mjs');
+  const own = launchChoices(args, { project, catalogue: cfg.mirageConfig });
+  const members = project ? null : cfg.site?.organization?.portals;
+  if (!members) return own;
+  const { catalogueFolders, loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
+  const catalogue = loadCatalogue({ config: cfg.configFile, repo: args.repo });
+  return combinedLaunchSettings(
+    members.map((site) =>
+      site === cfg.siteName
+        ? own
+        : launchChoices(args, {
+            catalogue: resolveMirageConfig(catalogue.sites[site].mirage, catalogueFolders(catalogue)),
+          }),
+    ),
+  );
+}
+
+function sharedValues(maps, field, kind) {
   const values = new Map();
-  for (const { startupProfile } of portals) {
-    for (const [name, value] of Object.entries(startupProfile?.[field] ?? {})) {
+  for (const map of maps) {
+    for (const [name, value] of Object.entries(map ?? {})) {
       const key = field === 'environmentVariables' ? name.toLowerCase() : name;
       if (values.has(key) && !isDeepStrictEqual(values.get(key)[1], value))
-        throw new Error('Conflicting shared startup profile setting ' + field + '.' + name + '.');
+        throw new Error('Conflicting shared ' + kind + ' ' + field + '.' + name + '.');
       values.set(key, [name, value]);
     }
   }
   return values.size ? Object.fromEntries(values.values()) : undefined;
 }
+const sharedProfileValues = (portals, field) =>
+  sharedValues(
+    portals.map(({ startupProfile }) => startupProfile?.[field]),
+    field,
+    'startup profile setting',
+  );
 
-// One Dataverse listener, operation catalogue and set of environment values serve all sites.
+/** The `providers` of the startup profiles of all sites. Two profiles agree when it does not matter which one comes last. */
+function sharedProfileProviders(portals) {
+  const profiles = portals.map(({ startupProfile }) => startupProfile?.providers).filter(Boolean);
+  return profiles.reduce((shared, providers) => {
+    const merged = mergeProviders(shared, providers),
+      reversed = mergeProviders(providers, shared);
+    const conflict = Object.keys(merged).find((name) => !isDeepStrictEqual(merged[name], reversed[name]));
+    if (conflict) throw new Error('Conflicting shared startup profile setting providers.' + conflict + '.');
+    return merged;
+  }, {});
+}
+
+// One Dataverse listener, operation catalogue, rule list and set of environment values serve all sites.
 export function sharedStartupSettings(primary, siblings) {
   const portals = [primary, ...siblings];
+  const providers = sharedProfileProviders(portals);
   const dataverse = sharedProfileValues(portals, 'dataverse');
   const environmentVariables = sharedProfileValues(portals, 'environmentVariables');
   return {
+    ...(Object.keys(providers).length && { providers: mergeProviders(primary.providers, providers) }),
     ...(dataverse && { dataverse: { ...primary.dataverse, ...dataverse } }),
     ...(environmentVariables && { environmentVariables: { ...primary.environmentVariables, ...environmentVariables } }),
+    // `operations` and `pluginRules` of the startup profiles, then the `operations` setting of the sites.
     operations: sharedProfileValues(portals, 'operations'),
+    pluginRules: sharedProfileValues(portals, 'pluginRules'),
+    operationSetting: sharedValues(
+      portals.map(({ operations }) => operations),
+      'operations',
+      'setting',
+    ),
   };
 }
 
@@ -146,31 +205,12 @@ export function sharedStartupPreset(primary, siblings) {
 // In particular an omitted setting must not inherit another listener's identity provider or observed behavior.
 export function sharedPortalOptions(primary, portal) {
   const options = { ...primary };
-  for (const key of [
-    'sourceDir',
-    'origin',
-    'setup',
-    'configuredSettings',
-    'startupProfile',
-    'personaContexts',
-    'identityProvider',
-    'liveBridge',
-    'localOverrides',
-    'compat',
-    'head',
-    'deploymentProfile',
-    'deploymentProfiles',
-    'dataModel',
-    'observed',
-    'render',
-    'pcf',
-    'implicitGrant',
-    'logs',
-    'contentPolicyDefaults',
-    'richTextCompatibility',
-    'importedSources',
-  ])
-    options[key] = portal[key];
+  for (const key of PORTAL_ENTRY_OPTIONS) options[key] = portal[key];
+  // The socket belongs to the first portal, whose origin the shared settings name.
+  if (options[OWN_ORIGIN]) {
+    const { written, profile } = options[OWN_ORIGIN];
+    options[OWN_ORIGIN] = { written, profile };
+  }
   return { ...options, port: portal.port ?? 0, preset: null, initial: undefined };
 }
 
@@ -191,8 +231,9 @@ export function recordsOfWebsite(records, website) {
 }
 
 // A deployment profile references the files of one export. Persist the selection independently of
-// which listener starts first, while preserving the original state layout for a single portal.
-export function portalDeploymentPin(key) {
+// which listener starts first, while preserving the original state layout for a single portal (sourceDir null).
+export function portalDeploymentPin(sourceDir) {
+  const key = sourceDir === null ? null : createHash('sha256').update(sourceDir).digest('hex');
   const name = key ?? 'deploymentProfilePin';
   return {
     read(simulator) {
@@ -230,11 +271,4 @@ export function sharedProfileBindings(providers) {
     }
   }
   return { environmentVariables: Object.fromEntries(variables), connectionReferences: [...references.values()] };
-}
-
-// Configured rules may include grants imported by a previously selected site.
-export function websitePermissionState(portal, state) {
-  if (state.simulator?.permissionSource !== 'configured') return state;
-  const ids = new Set(portal.records.filter((row) => row.kind === 'tablepermission').map((row) => row.id));
-  return { ...state, permissions: (state.permissions ?? []).filter((rule) => !rule.imported || ids.has(rule.id)) };
 }

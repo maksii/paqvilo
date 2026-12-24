@@ -1,6 +1,7 @@
 // Stat-keyed caches never reuse a file changed within the racy window (lense/file-cache.mjs): a same-size rewrite in
 // one file-time tick keeps every stat field. These helpers control that window in tests.
 import fs from 'node:fs';
+import path from 'node:path';
 
 // Well past the 2 s racy window of lense/file-cache.mjs (kept private there), with room for slow test hosts.
 const SETTLED_OFFSET_MS = 60_000;
@@ -13,6 +14,19 @@ const SETTLED_OFFSET_MS = 60_000;
 export function settleFileTimes(t) {
   const now = Date.now;
   return t.mock.method(Date, 'now', () => now() + SETTLED_OFFSET_MS).mock;
+}
+
+/**
+ * Waits until the process clock has passed the times of the files below `dir`. On Windows it can be up to one clock tick
+ * behind the clock of the file system: a file written just before a watcher starts then counts as changed after it.
+ */
+export function passFileTimes(dir) {
+  const entries = fs.readdirSync(dir, { recursive: true, withFileTypes: true });
+  const times = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => fs.statSync(path.join(entry.parentPath, entry.name)).ctimeMs);
+  const newest = Math.max(0, ...times);
+  while (Date.now() < newest);
 }
 
 /** The same for child Node processes, including ones they start: the environment with an --import of a shifted clock. */
@@ -48,3 +62,19 @@ export function freezeFileTimes(t, timeMs = Date.now()) {
 
 /** freezeFileTimes at a time older than the racy window. */
 export const freezeSettledFileTimes = (t) => freezeFileTimes(t, Date.now() - SETTLED_OFFSET_MS);
+
+/** Rewrites `file` in place with as many bytes, which `change` edits, and keeps its times. Answers the bytes it had. */
+export async function rewriteWithSameTimes(file, change) {
+  const handle = await fs.promises.open(file, 'r+');
+  try {
+    const { atime, mtime } = await handle.stat();
+    const original = await handle.readFile();
+    const changed = Buffer.from(original);
+    change(changed);
+    await handle.write(changed, 0, changed.length, 0);
+    await handle.utimes(atime, mtime);
+    return original;
+  } finally {
+    await handle.close();
+  }
+}

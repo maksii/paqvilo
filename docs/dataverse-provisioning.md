@@ -21,6 +21,9 @@ paqvilo dataverse inspect --connection .paqvilo/dataverse/connection.json
 paqvilo dataverse verify --connection .paqvilo/dataverse/connection.json
 ```
 
+`inspect` prints a connection, or the recovery file of a registration that did not finish, without its secret; a file
+without an `environmentUrl` is refused.
+
 `register` runs `pac admin create-service-principal` against the active PAC environment (or `--environment`). PAC
 creates the Entra application and service principal and attempts the Power Platform/Dataverse registration; this
 wrapper's default role is System Customizer instead of PAC's System Administrator. Tenant permissions are separate from

@@ -57,10 +57,12 @@ function runCli(...args) {
 const json = (result) => JSON.parse(result.stdout);
 /** The arguments after `mirage stop` of a readable single-line stop hint whose arguments need no quoting. */
 function readableStopArguments(hint) {
-  assert.doesNotMatch(hint, /^node -e |[\r\n'"]/, hint);
+  assert.doesNotMatch(hint, /^node -e |[\r\n']/, hint);
   const at = hint.indexOf(' mirage stop ');
   assert.ok(at > 0, hint);
-  return hint.slice(at + ' mirage stop '.length).split(' ');
+  // Windows paths are in double quotes, which every Windows shell reads alike.
+  const words = hint.slice(at + ' mirage stop '.length).match(/"[^"]*"|\S+/g);
+  return words.map((word) => word.replaceAll('"', ''));
 }
 
 /**
@@ -168,7 +170,7 @@ test('mirage with portals=all refuses misplaced options and shared ports without
   assert.equal(conflict.status, 1);
   assert.match(
     json(conflict).error.message,
-    /--portal applies to a single runtime\. \(--profile, --dataverse-enabled, --dataverse-port, --port, --state, --preset, --preset-mode, --solution-root apply to the selected site\.\)/,
+    /--portal applies to a single runtime\. \(--profile, --dataverse-enabled, --dataverse-port, --port, --state, --preset, --preset-mode, --refresh-dataset, --refresh-rules, --solution-root apply to the selected site\.\)/,
   );
   assert.equal(misplaced.status, 1);
   assert.match(json(misplaced).error.message, /--allow-live-writes applies only to mirage dev and start/);

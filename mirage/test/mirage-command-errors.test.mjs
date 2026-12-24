@@ -144,6 +144,28 @@ test('a malformed JSON or YAML input file is refused without quoting its content
   }
 });
 
+// @test-kind contract: the JSON file of an option and a project file are read as an editor saved them, or refused by name
+test('a JSON option file and a JSON project file accept a byte order mark and are refused by name as UTF-16', async (t) => {
+  const { readJsonOption } = await import('../lib/path-options.mjs');
+  const { loadProjectConfig } = await import('../lib/project-config.mjs');
+  const { readInputJson } = await import('../../lense/dataverse/input-file.mjs');
+  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-json-encoding-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'mirage.project.json');
+  const text = JSON.stringify({ version: 2, runtime: { kind: 'dataverse-api' } });
+  await fs.writeFile(file, '\uFEFF' + text);
+  assert.deepEqual(await readJsonOption('plan', file), JSON.parse(text));
+  assert.deepEqual(await readInputJson(file, 'manifest'), JSON.parse(text));
+  assert.equal((await loadProjectConfig(file, { checkSources: false })).runtime.kind, 'dataverse-api');
+  await fs.writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+  for (const read of [
+    () => readJsonOption('plan', file),
+    () => readInputJson(file, 'manifest'),
+    () => loadProjectConfig(file, { checkSources: false }),
+  ])
+    await assert.rejects(read(), { message: `${file} is saved as UTF-16. Save it as UTF-8.` });
+});
+
 test('a negative number after a numeric option gets the option validation, not the parser text', async () => {
   for (const args of [
     ['data', 'scaffold', '--rows', '-1', '--source', 'x', '--state', 'y'],
@@ -183,7 +205,7 @@ test('inspect refuses a dataverse-api runtime with its HTTP API switched off, as
   const result = await mirage(['inspect', '--project', 'project.yml', '--json'], dir);
   assert.equal(result.code, 1);
   assert.deepEqual(JSON.parse(result.stdout).error, {
-    code: 'MIRAGE_FAILED',
+    code: 'command_failed',
     message: 'A dataverse-api runtime requires its HTTP API to be enabled: remove dataverse.enabled: false.',
   });
 });
@@ -249,34 +271,26 @@ test('a persona catalogue that is not an object is named without a stray dot', a
   assert.throws(() => validatePersonaCatalog(null), { message: 'State: personaCatalog must be an object' });
 });
 
-test('serve accepts forwarded single values, keeps repeatable roots and protects the ownership argument', () => {
-  const { values } = parseMirageOptions([
-    'serve',
-    '--preset',
-    'a',
-    '--state',
-    'one.json',
-    '--solution-root',
-    'core',
-    '--preset',
-    'b',
-    '--state=two.json',
-    '--solution-root',
-    'extension',
-  ]);
-  assert.equal(values.preset, 'b');
-  assert.equal(values.state, 'two.json');
+test('serve refuses a repeated single value, keeps repeatable roots and protects the ownership argument', () => {
+  const { values } = parseMirageOptions(['serve', '--solution-root', 'core', '--solution-root', 'extension']);
   assert.deepEqual(values['solution-root'], ['core', 'extension']);
-  assert.throws(() => parseMirageOptions(['serve', '--start-token', 'one', '--start-token', 'two']), {
-    code: 'invalid_argument',
-    message: '--start-token may be given only once',
-  });
+  for (const [name, first, second] of [
+    ['--preset', ['--preset', 'a'], ['--preset', 'b']],
+    ['--state', ['--state', 'one.json'], ['--state=two.json']],
+    ['--start-token', ['--start-token', 'one'], ['--start-token', 'two']],
+  ])
+    for (const command of [['serve'], []])
+      assert.throws(() => parseMirageOptions([...command, ...first, ...second]), {
+        code: 'invalid_argument',
+        message: `${name} may be given only once`,
+      });
 });
 
-test('outside startup a repeated single-value option is refused in one line; repeatable options stay repeatable', async (t) => {
+test('a repeated single-value option is refused in one line; repeatable options stay repeatable', async (t) => {
   const dir = await workspace(t);
   for (const [args, code] of [
     [['inspect', '--project', 'a.yml', '--project', 'b.yml'], 1],
+    [['serve', '--source', 'portal', '--port', '0', '--port', '1'], 1],
     [['data', 'scaffold', '--state', 'a.json', '--state', 'b.json', '--profile', 'smoke'], 1],
     [['preflight', '--source', 'portal', '--runtime', 'power-pages', '--runtime', 'dataverse-api'], 2],
   ]) {

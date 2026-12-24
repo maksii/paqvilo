@@ -77,12 +77,17 @@ async function setup() {
 
 // Calls a registered operation the way the router does: parameters for functions, the body for actions, the target when bound.
 // Async, so a refusal the handler throws synchronously arrives as a rejection, as it does through the router.
-async function invoke(api, name, { kind = 'function', binding = 'unbound', entity, user, target, params, body } = {}) {
+async function invoke(
+  api,
+  name,
+  { kind = 'function', binding = 'unbound', entity, user, target, params, body, connectorCall } = {},
+) {
   const op = api.registry.find({ name, kind, binding, entity });
   assert.ok(op, `${name} is registered`);
   return op.handle({
     user,
     caller: null,
+    connectorCall,
     target,
     params,
     body,
@@ -291,10 +296,16 @@ test('UpsertEnvironmentVariable is refused to a user without the write privilege
 
 test('RetrieveEnvironmentVariableSecretValue refuses an unknown name and answers a known Key Vault variable as not simulated', async () => {
   const t = await setup();
-  await upsert(t, { SchemaName: 'new_Vault', Type: 100000000, SecretStore: 0 });
+  await upsert(t, {
+    SchemaName: 'new_Vault',
+    Type: 100000005,
+    SecretStore: 0,
+    Value: 'https://fx-vault.vault.azure.net/secrets/key',
+  });
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.admin,
+      connectorCall: true,
       body: { EnvironmentVariableName: 'new_Vault' },
     }),
     (e) => e.status === 501 && e.details?.innerCode === '0x80040216',
@@ -302,9 +313,11 @@ test('RetrieveEnvironmentVariableSecretValue refuses an unknown name and answers
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.admin,
+      connectorCall: true,
       body: { EnvironmentVariableName: UNKNOWN },
     }),
-    notFound,
+    // Recorded for a flow (flow-secret-value.test.mjs).
+    (e) => e.status === 400 && e.details?.innerCode === '0x80040216',
   );
 });
 
@@ -320,9 +333,11 @@ test('RetrieveEnvironmentVariableSecretValue refuses a caller that reads the def
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.basic,
+      connectorCall: true,
       body: { EnvironmentVariableName: 'new_Kv' },
     }),
-    (e) => e.status === 403,
+    // Not the refusal that every direct call gets.
+    (e) => e.status === 403 && e.details?.innerCode !== '0x80040256',
   );
 });
 
@@ -778,6 +793,55 @@ test('RetrievePersonalWall returns followed and own posts newest first, paged, w
   );
   await assert.rejects(personal({ PageNumber: 0 }), refused);
   await assert.rejects(record({ Entity: { '@odata.id': `systemusers(${UNKNOWN})` } }), notFound);
+});
+
+test('a Keyword finds its parts in order, in any case, and each part is looked for once', async (test) => {
+  const t = await setup();
+  const other = t.basic.systemuserid;
+  const texts = ['a'.repeat(4000), 'Order (12) shipped', 'shipped order', 'first line\nlast line'];
+  await t.store.transact(() => {
+    t.store.state.tables.post = texts.map((text, index) => ({
+      postid: `88888888-aaaa-4aaa-8aaa-00000000000${index}`,
+      regardingobjectid: { id: other, logical_name: 'systemuser' },
+      text,
+      createdon: `2026-10-0${index + 1}T10:00:00Z`,
+      source: 2,
+    }));
+  });
+  const found = async (Keyword) => {
+    const params = {
+      Entity: { '@odata.id': `systemusers(${other})` },
+      PageNumber: 1,
+      PageSize: 10,
+      CommentsPerPost: 0,
+    };
+    const call = { binding: 'collection', entity: 'post', user: t.admin, params: { ...params, Keyword } };
+    const { body } = await invoke(t.api, 'RetrieveRecordWall', call);
+    return body.value.map((post) => texts.indexOf(post.text)).sort((a, b) => a - b);
+  };
+  const cases = [
+    ['order', [1, 2]],
+    ['ORDER*shipped', [1]],
+    ['%order%', [1, 2]],
+    ['order (12)', [1]],
+    ['o.der', []],
+    ['shipped**order', [2]],
+    ['order*order', []],
+    ['aa*aa', [0]],
+    ['first%last', [3]],
+    ['*', [0, 1, 2, 3]],
+  ];
+  for (const [keyword, expected] of cases) assert.deepEqual(await found(keyword), expected, keyword);
+  // With one expression for the whole keyword, every wildcard multiplied the work by the length of the text.
+  let looked = 0;
+  const { indexOf } = String.prototype;
+  test.mock.method(String.prototype, 'indexOf', function (...args) {
+    if (this.length === texts[0].length) looked += 1;
+    return indexOf.apply(this, args);
+  });
+  const wildcards = 40;
+  assert.deepEqual(await found('*a'.repeat(wildcards) + '*z'), []);
+  assert.equal(looked, wildcards + 1);
 });
 
 // A wall clock stepped back between two writes (lab night medium-20261119 saw ~1 s steps on WSL) never stamps the later

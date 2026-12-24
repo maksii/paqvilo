@@ -71,6 +71,15 @@ for (const kind of ['power-pages', 'dataverse-api']) {
     for (const item of overridden) assert.equal(item.effectiveValue, 'old');
     const before = await revision(),
       commit = app.store.revision;
+    const unknown = await call(route, 'PATCH', { values: { sample_value1: 'invented', x_Nothing: 'invented' } });
+    assert.equal(unknown.status, 404);
+    assert.match(
+      unknown.json.error.message,
+      /not found: 'sample_value1' \(close matches: sample_Value1, .*\), 'x_Nothing'\. The selected Solutions/,
+    );
+    const plain = await call(route, 'PATCH', { values: { sample_Secret: 'invented' } });
+    assert.equal(plain.status, 400);
+    assert.match(plain.json.error.message, /^The Secret environment variable 'sample_Secret' takes a Key Vault/);
     const updated = await call(route, 'PATCH', { values });
     assert.equal(updated.status, 200);
     assert.equal(app.store.revision, commit + 1);

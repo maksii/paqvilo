@@ -152,8 +152,8 @@ test('default, SDK errors, disabled innererror, unsupported descriptors and read
       false,
     );
 });
-test('explicit site mode retains evidence requirement', () => {
-  assert.throws(() => observedConfig({ webApiErrorStacks: 'response-template' }), /evidence/);
+test('explicit site mode needs a known value', () => {
+  assert.doesNotThrow(() => observedConfig({ webApiErrorStacks: 'response-template' }));
   assert.equal(
     observedConfig({ webApiErrorStacks: 'response-template', evidence: 'Invented capture' }).webApiErrorStacks,
     'response-template',

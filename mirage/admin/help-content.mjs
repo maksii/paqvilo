@@ -207,7 +207,7 @@ const HELP = {
   },
   'activity.findings': {
     intro:
-      'Findings (diagnostics) grouped by code. A finding raised during an activity links to it; one raised while loading sources says startup / outside any request. The guide of each area explains its codes, for example PROVIDER_* in storage providers, SERVICE_ENDPOINT_* in messaging, FLOW_* in operations and PACK_EXPORT_* in data packs.',
+      'Findings (diagnostics) grouped by code. A finding that every request to a page repeats is listed once, with how often it occurred; it links to its latest activity. A finding raised during an activity links to it; one raised while loading sources says startup / outside any request. The guide of each area explains its codes, for example PROVIDER_* in storage providers, SERVICE_ENDPOINT_* in messaging, FLOW_* in operations and PACK_EXPORT_* in data packs.',
     doc: STACK,
   },
   'activity.pages': {
@@ -322,6 +322,11 @@ const HELP = {
       'One row per registered pack: whether it matched this portal and what it adds. Details lists its exports, presets, persona catalogue counts, DATA files and PACK_EXPORT_* diagnostics.',
     doc: `${PACKS}#recognized-exports`,
   },
+  'packs.state': {
+    intro:
+      'The startup datasets and preset rules that this state keeps. Rules follow the loaded pack unless you edited them. Data stays as it was applied: a changed version or option is shown here until you refresh the dataset. A refresh replaces the dataset with what the running pack provides; restart first after editing a pack file.',
+    doc: `${PACKS}#changed-packs-and-kept-state`,
+  },
   'packs.presets': {
     intro:
       'Every data preset this runtime can apply, with where it comes from: a pack, a built-in generic preset (empty-local, open-sandbox, strict-permissions, contact-demo) or one saved in this runtime. Apply them under Plugins & presets; applying changes local data.',
@@ -340,7 +345,7 @@ const HELP = {
   },
   'packs.diagnostics': {
     intro:
-      'Problems found in this pack’s exports. PACK_EXPORT_UNKNOWN flags an unrecognized export name (often a typo); the pack still loads. PACK_EXPORT_PENDING flags an export whose owning module has not loaded, so only its shape was checked.',
+      'Problems found in this pack’s exports and rules. PACK_EXPORT_UNKNOWN flags an unrecognized export name (often a typo); the pack still loads. PACK_EXPORT_PENDING flags an export whose owning module has not loaded, so only its shape was checked. RULE_KEY_UNKNOWN names a key of a declarative rule that nothing reads, and the key it was probably meant to be.',
     doc: `${PACKS}#recognized-exports`,
   },
 
@@ -364,7 +369,7 @@ const HELP = {
   },
   'plugins.apply': {
     intro:
-      'Applying a preset replaces the records and rules it supplies in local data. A portal business-data preset keeps the organization-owned tables it omits, staff grants, credentials and imported schema. Its linked configuration preset is applied only when you tick the box.',
+      'Applying a preset replaces the records and rules it supplies in local data. A portal business-data preset keeps the organization-owned tables it omits, staff grants, credentials and imported schema. The datasets of the startup profile are then added again. Its linked configuration preset is applied only when you tick the box.',
     doc: `${PACKS}#pack-configuration-presets`,
     fields: {
       preset: 'The data preset to apply: it replaces the records and rules it supplies in local data.',
@@ -722,7 +727,7 @@ const HELP = {
       'What the signed-in person can reach, grant by grant: table, scope, operations, roles and how many local records each grant opens. A child grant needs an accessible parent record; unresolved relationships, parent cycles and missing roles stay disabled. Apply grant source also switches enforcement on.',
     fields: {
       source:
-        'Which table permission grants count: your local rules, the grants imported from the portal export, or imported grants plus local additions.',
+        'Which table permission grants count: your local rules, the grants imported from the portal export, or imported grants plus local additions. Rules that do not count are kept with your changes.',
     },
   },
   'access.raw-permissions': {
@@ -799,7 +804,7 @@ const HELP = {
   },
   'dataverse.reset': {
     intro:
-      'Restores the imported defaults: registrations and user passwords are kept, the security tables are seeded again, so users created here are removed.',
+      'Rebuilds the imported sources, the startup preset and the datasets of the startup profile: registrations, users with their passwords and role assignments are kept, the other security tables are seeded again.',
     doc: `${DATAVERSE}#endpoints`,
   },
   'dataverse.connect': {
@@ -838,7 +843,7 @@ const HELP = {
   },
   'scenarios.reset': {
     intro:
-      'Restores the imported records, configuration, identity and permissions of this workspace. Saved scenarios are kept.',
+      'Rebuilds this workspace as a new start makes it: the imported sources, the startup preset and the datasets of the startup profile. Local changes are replaced. Saved scenarios are kept.',
   },
 
   // ---- Runtime
@@ -915,7 +920,7 @@ const HELP = {
   },
   'setup.project.layers': {
     intro:
-      'Settings resolve, highest first: CLI options, shell PAQVILO_* variables, .env beside the catalogue, paqvilo.config.local.yml (personal layer), the shared catalogue. Use the shared layer for team configuration and the personal layer for local overrides; deleting a personal override reveals the shared value.',
+      'Settings resolve, highest first: CLI options, shell PAQVILO_* variables, .env beside the catalogue, paqvilo.config.local.yml (personal layer), the shared catalogue. Use the shared layer for team configuration and the personal layer for local overrides; deleting a personal override reveals the shared value. A Mirage project file takes personal values from <name>.local.yml beside it.',
     doc: `${CONFIG}#personal-settings-and-worktrees`,
   },
   'setup.runtime': {
@@ -993,6 +998,11 @@ const HELP = {
     intro:
       'messaging.<id>.kind is local-queue, servicebus-emulator or pack:<packId>/<name>; endpoints map service endpoints to <provider>/<entity>.',
     doc: `${MESSAGING}#configuration-keys`,
+  },
+  'setup.providers.azureEndpoints': {
+    intro:
+      'azureEndpoints: true opens loopback Blob, Queue, Table and Service Bus endpoints for Azure SDK clients; the keys are generated locally and never shown. A startup profile can set it for its own starts.',
+    doc: 'mirage/docs/azure-sdk-endpoints.md',
   },
   'setup.providers.connections': {
     intro: 'connections.<id> names connector, provider, principal and settings; entries never hold credentials.',

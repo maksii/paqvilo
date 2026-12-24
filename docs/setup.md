@@ -1,20 +1,22 @@
 # Local setup workspace
 
 ```sh
-npx --no-install paqvilo setup --open     # or `npm run configure` in a generated project or the demo
+npx --no-install paqvilo setup --open
 ```
+
+In a generated project or the demo, `npm run configure` does the same.
 
 `paqvilo setup` serves the local `/_setup/` workspace: a browser editor for the [configuration](configuration.md). It
 works before exports exist and with missing or invalid configuration, and never falls back to the toolkit's bundled
 catalogue. `paqvilo lense setup` and `paqvilo mirage setup` are aliases.
 
-| Option             | Effect                                                        |
-| ------------------ | ------------------------------------------------------------- |
-| `--config <file>`  | Shared catalogue to edit (default `./paqvilo.config.yml`)     |
-| `--project <file>` | Standalone Mirage project file instead of a catalogue         |
-| `--port <n>`       | Loopback port; a free port is chosen when omitted             |
-| `--open`           | Open the workspace in the browser                             |
-| `--json`           | Print `url` and `config` as JSON (`project` with `--project`) |
+| Option             | Effect                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `--config <file>`  | Shared catalogue to edit (default `./paqvilo.config.yml`)                            |
+| `--project <file>` | Standalone Mirage project file instead of a catalogue                                |
+| `--port <n>`       | Loopback port; a free port is chosen when omitted                                    |
+| `--open`           | Open the workspace in the browser                                                    |
+| `--json`           | Print `schemaVersion`, `ok`, `url` and `config` as JSON (`project` with `--project`) |
 
 `--config` and `--project` are alternatives: giving both fails and names them. Commands the page shows are built for the
 folder it serves: an npm script only when the project's `package.json` defines that same command, otherwise
@@ -60,8 +62,8 @@ The preview can execute their code.
   `defaultPortal`, initially the first website. The Solution list is shared. Use **All settings → Exported files**
   to edit other websites or put the Solution folders in a particular order.
 - In both formats, Quick setup keeps the order of existing Solution folders and appends new choices.
-  [Layer order](../mirage/docs/bootstrap-and-sources.md) defaults to dependency order. Set
-  `solutionOrder: explicit` to use the listed order at runtime.
+  [Layer order](../mirage/docs/bootstrap-and-sources.md) defaults to dependency order, with independent
+  Solutions in the listed order. Set `solutionOrder: explicit` to use only the listed order at runtime.
 
 To save record changes to project files, check that a data module provides a writable file for each table you
 intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).
@@ -70,6 +72,16 @@ Preview controls use the saved settings. You can check a preview while editing, 
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
 with the command to restart it there. A Lense preview is never started, stopped or contacted from setup.
+A start can take as long as its `preStart` commands need; the
+[time limit of a start](configuration.md#start-commands-and-limits) does not count them. **Cancel start** ends a running
+start, its `preStart` command and the runtime it began. A stop that takes longer than three minutes is shown as failed,
+while the preview still finishes its work and ends.
+One operation runs at a time for all projects and settings files in a folder. The page of another project names the one
+that is starting and waits for it; only the page of its own project and settings file offers **Cancel start**.
+
+On Windows, you can paste a folder from **Copy as path** into the folder fields; its quotes are removed.
+
+When a setting that the preview loaded is changed later, in any layer, the page asks for a restart.
 
 ## Journey
 
@@ -100,7 +112,8 @@ are redacted in the guided view. The document editor edits every setting and can
 - **Layers.** The shared layer is the team catalogue; the personal layer is the ignored `paqvilo.config.local.yml`.
   Precedence is unchanged ([configuration](configuration.md#select-a-catalogue)). The page shows effective shell and
   `.env` choices without exposing `.env` contents or discovery records, and does not edit them. In a catalogue session,
-  each `sites.<id>.mirage.project` file inside the catalogue folder is a further layer, `project:<site>`.
+  each `sites.<id>.mirage.project` file inside the catalogue folder is a further layer, `project:<site>`. A project
+  file's [local file](configuration.md#personal-project-settings) is applied and named, but edited outside the page.
 - **Paths.** Catalogue website exports and Solution folders resolve from `sourceRoot`. Canvas app folders and
   model-driven script folders resolve from the settings folder. Use **All settings > Exported files** to add
   these folders. Setting [model-driven client sources](../mirage/docs/model-driven-customizations.md) replaces
@@ -111,24 +124,28 @@ are redacted in the guided view. The document editor edits every setting and can
   files in **Settings file**.
 - **Live environments.** Enter an HTTP(S) origin without credentials, a path or a query string.
   Renaming an environment keeps its deployment profile. Rename an inherited environment in its source file.
-- **Saves.** Guided edits preserve unrelated fields and comments; replacing a whole document is an explicit action; JSON
-  project files stay JSON; schema errors reject the save. Missing folders and placeholder origins are findings, not
-  errors, so configuration can be completed step by step. When another process edited the file, reload before saving;
-  unsaved form edits stay visible. If a save elsewhere in Setup changes a form you're editing, copy your edits,
-  choose **Load saved values** and reapply them. This reloads only that form and keeps other drafts open.
+- **Saves.** Guided edits preserve unrelated fields, comments, indentation, line endings and the permissions of the
+  file; replacing a whole document is an explicit action; JSON project files stay JSON; schema errors reject the save.
+  Missing folders and placeholder origins are findings, not errors, so configuration can be completed step by step.
+  When another process edited the file, reload before saving; unsaved form edits stay visible. If a save elsewhere in
+  Setup changes a form you're editing, copy your edits, choose **Load saved values** and reapply them. This reloads
+  only that form and keeps other drafts open.
+- **YAML anchors.** A setting that comes from a merge key (`<<: *portal`) or an alias becomes the site's own when you edit
+  it; the anchored part stays as it is. Editing the anchored part changes every site that uses it, and the save notice
+  names those settings. An edit that cannot keep the other settings is refused: change it in **Settings file**.
 - **A valid configuration is not proof** of navigation, browser application or a deployed commit.
 
 ### API
 
-| Route                                                        | Purpose                                                                         |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `GET /_setup/api/status`                                     | Findings, stages, planned topology and `settingsCatalogue` (every editable key) |
-| `GET /_setup/api/quick`                                      | Exports found in the folder                                                     |
-| `GET /_setup/api/folders?path=`                              | One folder of the folder picker (read-only)                                     |
-| `GET /_setup/api/port`                                       | A free local port                                                               |
-| `GET /_setup/api/preview`                                    | Running previews of this configuration and the last operation                   |
-| `POST /_setup/api/preview`                                   | `{ action: start \| stop \| restart, site }`; setup token required              |
-| `GET /_setup/api/runtime/{dashboard,status,packs,preflight}` | Read-only relay to a Mirage preview on a loopback origin                        |
+| Route                                                        | Purpose                                                                                                                                                                 |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /_setup/api/status`                                     | Findings, stages, planned topology and `settingsCatalogue` (every editable key)                                                                                         |
+| `GET /_setup/api/quick`                                      | Exports found in the folder                                                                                                                                             |
+| `GET /_setup/api/folders?path=`                              | One folder of the folder picker (read-only)                                                                                                                             |
+| `GET /_setup/api/port`                                       | A free local port                                                                                                                                                       |
+| `GET /_setup/api/preview`                                    | Running previews of this configuration and the last operation                                                                                                           |
+| `POST /_setup/api/preview`                                   | `{ action: start \| stop \| restart, site, pid }`; a `stop` during the start of the same site ends that start; `409` while another operation runs; setup token required |
+| `GET /_setup/api/runtime/{dashboard,status,packs,preflight}` | Read-only relay to a Mirage preview on a loopback origin                                                                                                                |
 
 ## During a preview
 
@@ -142,8 +159,10 @@ in-memory edits or changes source watchers. The workspace compares the runtime s
 the saved configuration, not file contents, and when they differ shows the exact restart command for the running product
 and site.
 
-Saves ensure project ignore rules for `.env`, personal configuration and local runtime state, preserving existing
-ignore-file content. A personal file already tracked in Git must be untracked before private overrides can be saved.
+Saves ensure project ignore rules for `.env`, personal configuration, a saved project file's local file and local
+runtime state, preserving existing ignore-file content. While a save runs, `<file>.setup.lock` beside the settings
+file, and beside the saved file when that is another one, keeps other setup sessions from overwriting it. A personal
+file already tracked in Git must be untracked before private overrides can be saved.
 
 Tooling requests have a two-minute deadline and timed-out writes are never retried automatically: the server may have
 completed the write, so check the refreshed configuration before retrying.

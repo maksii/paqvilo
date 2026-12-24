@@ -73,10 +73,10 @@ test('ordering never qualifies a changed or incompletely mapped permission graph
   assert.equal(permissionOrderGraphFingerprint([...permissions].reverse()), order.normalizedGraphHash);
 });
 
-test('observed ordered GUID groups require evidence and reject malformed, duplicate and oversized inputs', () => {
+test('observed ordered GUID groups reject malformed, duplicate and oversized inputs', () => {
   const config = { tablePermissionGrantOrder: order, evidence: 'Invented source-bound ordering fixture' };
   assert.deepEqual(observedConfig(config).tablePermissionGrantOrder, order);
-  assert.throws(() => observedConfig({ tablePermissionGrantOrder: order }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ tablePermissionGrantOrder: order }));
   for (const bad of [
     { ...order, normalizedGraphHash: 'bad' },
     { ...order, unexpected: true },

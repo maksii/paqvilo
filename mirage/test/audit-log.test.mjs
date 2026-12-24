@@ -27,6 +27,18 @@ test('multiple outcomes and time bounds filter the complete audit before paging 
   assert.throws(() => audit.list({ from: 'invalid' }), { code: 'InvalidAuditFilter', parameter: 'from' });
 });
 
+test('the audit search finds a value as it is written, and never a property name', () => {
+  const audit = new AuditLog();
+  const error = { code: 'InvalidRequest', message: 'line one\nline two at C:\\temp' };
+  audit
+    .begin({ kind: 'liquid-fetchxml', path: '/items/', entity: 'x_item', query: '<entity name="x_item"/>' })
+    .finish({ rowCount: 4711, status: 200, error });
+  const found = (search) => audit.list({ search }).total;
+  for (const text of ['name="x_item"', 'NAME="X_ITEM"', 'one\nline', 'C:\\temp', '4711', 'invalidrequest'])
+    assert.equal(found(text), 1, text);
+  for (const text of ['rowCount', 'correlationId', '","', '\\\\temp', '\\"x_item']) assert.equal(found(text), 0, text);
+});
+
 test('audit correlates nested calls, records outcomes, bounds retention and paginates detached entries', () => {
   const audit = new AuditLog({ limit: 3 });
   const request = audit.begin({
@@ -97,6 +109,13 @@ test('audit isolates concurrent actors and freezes sequence windows without hidi
   assert.equal(page.latestSequence, 4);
   assert.deepEqual(audit.export(filters).items, page.items);
   assert.equal(audit.export().latestSequence, 4);
+  for (const paging of [{ page: 0 }, { pageSize: 'x' }, { pageSize: 101 }])
+    for (const read of ['list', 'export'])
+      assert.throws(() => audit[read](new URLSearchParams(paging)), {
+        code: 'InvalidAuditFilter',
+        parameter: Object.keys(paging)[0],
+      });
+  assert.deepEqual(audit.export({ ...filters, page: 7, pageSize: 1 }).items, page.items, 'an export has no pages');
   for (const invalid of [-1, 1.5, '1suffix', Number.MAX_SAFE_INTEGER + 1])
     assert.throws(
       () => audit.list({ afterSequence: invalid }),

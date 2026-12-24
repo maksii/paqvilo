@@ -7,6 +7,7 @@ import path from 'node:path';
 import { runAcceptance } from '../acceptance.mjs';
 import { createSimulator } from '../server.mjs';
 import { ACCEPTANCE_HANG_GUARD_MS, sharedBrowser, loopbackServer } from './shared-browser.mjs';
+import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 // The runner's action budget for these flows: never the limiting factor on a loaded host.
@@ -164,7 +165,7 @@ test('acceptance edits, saves and reopens two real compatibility editors twice w
       {
         action: 'value',
         selector: '#narrative',
-        value: JSON.stringify(value.startsWith('First') ? '' : '<p>First "quoted" edit</p>'),
+        value: JSON.stringify(value.startsWith('First') ? '' : authoredRichText('<p>First "quoted" edit</p>')),
       },
       { action: 'value', selector: '#details', value: JSON.stringify(index === 0 ? formatted : detailValues[0]) },
       { action: 'richtext', field: 'narrative', mode: 'adapter', value },
@@ -172,7 +173,7 @@ test('acceptance edits, saves and reopens two real compatibility editors twice w
       {
         action: 'value',
         selector: '#narrative',
-        value: JSON.stringify('<p>' + value.replaceAll('&', '&amp;') + '</p>'),
+        value: JSON.stringify(authoredRichText('<p>' + value.replaceAll('&', '&amp;') + '</p>')),
       },
       { action: 'value', selector: '#details', value: JSON.stringify(detailValues[index]) },
       { action: 'click', selector: '#UpdateButton' },
@@ -189,6 +190,6 @@ test('acceptance edits, saves and reopens two real compatibility editors twice w
   });
   clean(result.flows[0]);
   assert.equal(result.passed, true);
-  assert.equal(app.store.snapshot().tables.example[0].narrative, '<p>Second &amp; final edit</p>');
+  assert.equal(app.store.snapshot().tables.example[0].narrative, authoredRichText('<p>Second &amp; final edit</p>'));
   assert.equal(app.store.snapshot().tables.example[0].details, detailValues[1]);
 });

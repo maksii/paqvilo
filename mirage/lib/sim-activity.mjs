@@ -183,13 +183,15 @@ async function writeOtlpSpans(res, spans, noSpans) {
   const timeOnly = filterKeys.every((key) => key === 'from' || key === 'to');
   const from = query.get('from') ? instant(query.get('from')) : null,
     to = query.get('to') ? instant(query.get('to')) : null;
-  const inRange = (time) => {
+  // `lastTime`: the latest occurrence of a finding that is listed once.
+  const inRange = ({ time, lastTime = time }) => {
     if (from === null && to === null) return true;
-    const at = Date.parse(time);
-    return Number.isFinite(at) && (from === null || at >= from) && (to === null || at <= to);
+    const first = Date.parse(time),
+      last = Date.parse(lastTime);
+    return Number.isFinite(first) && (from === null || last >= from) && (to === null || first <= to);
   };
   // An item belongs to the bundle when its trace matched, or (time-only filter) it has no trace and falls in the range.
-  const belongs = (item) => (item.traceId ? matched.has(item.traceId) : timeOnly && inRange(item.time));
+  const belongs = (item) => (item.traceId ? matched.has(item.traceId) : timeOnly && inRange(item));
   res.writeHead(200, {
     'content-type': 'application/x-ndjson; charset=utf-8',
     'cache-control': 'no-store',

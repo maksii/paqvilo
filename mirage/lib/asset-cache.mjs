@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -5,6 +6,8 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { validateLivePath } from './live.mjs';
+import { keepFolder } from './start-writes.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 import {
   isManagedRichTextPreviewDocument,
   managedRichTextPreviewMaxBytes,
@@ -522,11 +525,12 @@ function manifestEntry(item) {
 /** Cache same-origin static bytes only; authentication stays in the browser. */
 export class AssetCache {
   constructor(
-    { directory, origin = null, fetchImpl = globalThis.fetch } = requiredArgument(
+    { directory, origin = null, fetchImpl = globalThis.fetch, ...unknown } = requiredArgument(
       'AssetCache(options)',
       'an options object with a local directory',
     ),
   ) {
+    assertKnownOptions('new AssetCache(options)', unknown, ['directory', 'origin', 'fetchImpl']);
     if (!directory) throw fail('Asset cache requires a local directory.');
     this.directory = path.resolve(directory);
     this.origin = origin ? safeOrigin(origin) : null;
@@ -535,6 +539,7 @@ export class AssetCache {
     this.fetchImpl = fetchImpl;
   }
   async init() {
+    keepFolder(this.directory);
     await fs.mkdir(this.directory, { recursive: true });
     try {
       const value = JSON.parse(await fs.readFile(path.join(this.directory, 'manifest.json'), 'utf8'));
@@ -555,10 +560,11 @@ export class AssetCache {
     };
   }
   async save() {
-    const temporary = path.join(this.directory, `${randomUUID()}.tmp`);
+    const temporary = path.join(this.directory, `${randomUUID()}.tmp`),
+      manifest = path.join(this.directory, 'manifest.json');
     try {
       await fs.writeFile(temporary, JSON.stringify(this.manifest(), null, 2) + '\n');
-      await fs.rename(temporary, path.join(this.directory, 'manifest.json'));
+      await waitOutSharingHold(manifest, () => fs.rename(temporary, manifest));
     } finally {
       await fs.rm(temporary, { force: true });
     }
@@ -568,8 +574,9 @@ export class AssetCache {
    * until publication succeeds. Failed captures never replace active bytes. */
   /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async transaction(
     fn,
-    { accept = () => true, publish } = {},
+    { accept = () => true, publish, ...unknown } = {},
   ) {
+    assertKnownOptions('cache.transaction(capture, options)', unknown, ['accept', 'publish']);
     if (this.staging) {
       const result = await fn(this);
       if (accept(result)) await publish?.(result);
@@ -627,7 +634,7 @@ export class AssetCache {
             else {
               const rollback = path.join(this.directory, randomUUID() + '.tmp');
               await fs.writeFile(rollback, previous);
-              await fs.rename(rollback, manifest);
+              await waitOutSharingHold(manifest, () => fs.rename(rollback, manifest));
             }
           } catch (error_) {
             throw new AggregateError([error, error_], 'Asset publication and rollback failed.', { cause: error_ });
@@ -644,7 +651,11 @@ export class AssetCache {
     this.queue = run.catch(() => {});
     return run;
   }
-  async capture(paths, bridge, { observedAspNetScripts, expectedContentType } = {}) {
+  async capture(paths, bridge, { observedAspNetScripts, expectedContentType, ...unknown } = {}) {
+    assertKnownOptions('cache.capture(paths, bridge, options)', unknown, [
+      'observedAspNetScripts',
+      'expectedContentType',
+    ]);
     if (!Array.isArray(paths) || !paths.length || paths.length > 100)
       throw fail('Provide between 1 and 100 static asset paths.');
     const origin = safeOrigin(bridge?.origin);
@@ -776,7 +787,8 @@ export class AssetCache {
     this.queue = run.catch(() => {});
     return run;
   }
-  async captureOfficeFonts(urls, { portalOrigin = this.origin } = {}) {
+  async captureOfficeFonts(urls, { portalOrigin = this.origin, ...unknown } = {}) {
+    assertKnownOptions('cache.captureOfficeFonts(urls, options)', unknown, ['portalOrigin']);
     if (!Array.isArray(urls) || urls.length > 200) throw fail('Provide up to 200 observed Office font URLs.');
     const captured = [],
       failures = [];
@@ -812,7 +824,8 @@ export class AssetCache {
     }
     return { captured, failures };
   }
-  /* NOSONAR */ async capturePublic(paths, { portalOrigin = this.origin, recursive = true } = {}) {
+  /* NOSONAR */ async capturePublic(paths, { portalOrigin = this.origin, recursive = true, ...unknown } = {}) {
+    assertKnownOptions('cache.capturePublic(paths, options)', unknown, ['portalOrigin', 'recursive']);
     const origin = safeOrigin(portalOrigin);
     for (const value of paths ?? [])
       if (!assetPath(value).key.startsWith('/resource/powerappsportal/'))
@@ -904,8 +917,9 @@ export class AssetCache {
    */
   async capturePublicAlias(
     { sourcePath, targetPath, requiredCodepoints = [] } = {},
-    { portalOrigin = this.origin } = {},
+    { portalOrigin = this.origin, ...unknown } = {},
   ) {
+    assertKnownOptions('cache.capturePublicAlias(alias, options)', unknown, ['portalOrigin']);
     if (sourcePath !== crmFontSource || !crmFontTargets.has(targetPath))
       throw fail('Only the observed CRM MDL2 native font path can use a public fallback.', 400, 'ASSET_FONT_ALIAS');
     if (
@@ -960,7 +974,8 @@ export class AssetCache {
       return report;
     }
   }
-  async get(value, { origin = this.origin } = {}) {
+  async get(value, { origin = this.origin, ...unknown } = {}) {
+    assertKnownOptions('cache.get(path, options)', unknown, ['origin']);
     validateLivePath(value);
     if (!origin) return null;
     const parsed = new URL(value, 'https://local.invalid');

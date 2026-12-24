@@ -10,6 +10,7 @@ import { buildSourceGraph } from '../lib/source-graph.mjs';
 import { portalAuthorizationModel } from '../lib/portal-authorization.mjs';
 import { runExportedServerLogic } from '../lib/exported-operations.mjs';
 import { createPrincipals } from '../lib/dataverse-security.mjs';
+import { portalRecordWrites } from '../lib/form-service.mjs';
 import { recordFilterAdmits } from '../lib/record-filter.mjs';
 
 const text = { dataverseType: 'nvarchar' };
@@ -421,6 +422,8 @@ test('server logic create responses mask protected plugin defaults and observe n
         identity: { id: 'alex', contactId: 'alex', roles: ['Member'], roleIds: [MEMBER] },
         method: 'POST',
         body: JSON.stringify({ x_name: 'Created' }),
+        // Only the local response mode answers a create with the row.
+        hosted: false,
       }),
     );
     assert.equal(reply.StatusCode, 201, JSON.stringify(reply));
@@ -451,6 +454,47 @@ test('the Dataverse privilege of the mapped security role decides an enhanced gr
     );
   });
   assert.equal(await fixture.ids('/_api/x_items?$select=x_name'), 403);
+});
+
+// @test-kind security: a Basic Create of the mapped role admits a row of the mapped user and none for somebody else, through the portal Web API and through portalRecordWrites
+test('an enhanced portal create needs a role that admits the owner of the new row', async (t) => {
+  const { sim, call, ids } = await site(t, 3);
+  const { store } = sim;
+  await store.transact(() => {
+    store.state.mappings.x_item.ownership = 'UserOwned';
+  });
+  await ids('/_api/x_items?$select=x_name');
+  const { roleid } = store.tableRows('role').find((row) => row.name === 'Member');
+  const create = store
+    .tableRows('privilege')
+    .find((row) => /^prvCreate/i.test(row.name) && /x_item$/i.test(row.name)).privilegeid;
+  // An administrator reduces Create of the mapped role to the user's own rows.
+  await store.transact(() => {
+    store.state.tables.roleprivileges.find(
+      (row) => row.roleid.id === roleid && row.privilegeid.id === create,
+    ).privilegedepthmask = 1;
+  });
+  const other = store.tableRows('systemuser').find((row) => row.systemuserid !== mappedUser(sim).systemuserid);
+  let owner = null;
+  // A PreValidation step gives the new row to somebody else.
+  store.setPluginPipeline(({ target, stage, operation }) => {
+    if (owner && operation === 'create' && stage === 10) target.ownerid = owner;
+  });
+  const count = () => store.tableRows('x_item').length;
+  const form = () =>
+    store.transact(() =>
+      portalRecordWrites(store).create('x_item', { x_name: 'Form' }, { id: 'alex', roles: ['Member'] }),
+    );
+  const before = count();
+  const created = await call('POST', '/_api/x_items', { x_name: 'Mine' });
+  assert.equal(created.status, 204, await created.text());
+  await form();
+  assert.equal(count(), before + 2);
+  owner = { id: other.systemuserid, logical_name: 'systemuser' };
+  const refused = await call('POST', '/_api/x_items', { x_name: 'Theirs' });
+  assert.equal(refused.status, 403, await refused.text());
+  await assert.rejects(form(), /does not have CreateAccess/);
+  assert.equal(count(), before + 2);
 });
 
 test('Web API column permissions apply in the standard model and are bypassed in the enhanced model', async (t) => {
@@ -532,7 +576,12 @@ test('server logic and list action writes run as the mapped user under column se
     assert.equal((await logic({ x_name: 'by logic' })).StatusCode, 204);
     const deactivated = await fetch(`${sim.url}/_services/action-deactivate/${SITE}`, {
       method: 'POST',
-      headers: { ...fixture.alex, 'content-type': 'application/json', __RequestVerificationToken: sim.csrf },
+      headers: {
+        ...fixture.alex,
+        'content-type': 'application/json',
+        'x-requested-with': 'XMLHttpRequest',
+        __RequestVerificationToken: sim.csrf,
+      },
       body: JSON.stringify({ LogicalName: 'x_task', Id: TASK }),
     });
     assert.equal(deactivated.status, 204, await deactivated.text());
@@ -583,7 +632,12 @@ test('a failed role sync fails closed until the next successful sync', async (t)
       scope: 'global',
     });
   });
+  // The failure is no change of the stored data; the counts of the administration state follow it all the same.
+  const counted = async () =>
+    (await (await fixture.call('GET', '/_sim/api/state?summary=1')).json()).status.permissionModel.visibleCounts.x_item;
+  assert.equal(await counted(), 2);
   assert.equal(await fixture.ids('/_api/x_items?$select=x_name'), 403);
+  assert.equal(await counted(), 0);
   assert.ok(sim.state().diagnostics.some((item) => item.code === 'PORTAL_AUTHORIZATION_SYNC_FAILED'));
   await sim.store.transact(() => {
     sim.store.state.tables.businessunit.push(...units);

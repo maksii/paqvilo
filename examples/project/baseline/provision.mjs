@@ -485,7 +485,7 @@ async function ensureConfiguredForms(client, extrasSpec, { apply, solution, jour
   }
 }
 
-async function processPlatformTwinView(client, table, row, fixture, { apply, solution, journal }) {
+async function processPlatformTwinView(client, table, row, { apply, solution, journal }) {
   const entry = {
     kind: 'platform-twin-view',
     table,
@@ -500,12 +500,6 @@ async function processPlatformTwinView(client, table, row, fixture, { apply, sol
         body: { isdefault: false },
         solution,
       });
-      if (fixture.isDefault)
-        await client.request(`savedqueries(${fixture.id})`, {
-          method: 'PATCH',
-          body: { isdefault: true },
-          solution,
-        });
     } catch (error) {
       entry.action = 'undefault-refused';
       entry.error = String(error.message).slice(0, 120);
@@ -517,7 +511,8 @@ async function processPlatformTwinView(client, table, row, fixture, { apply, sol
 
 async function ensurePlatformTwinViews(client, extrasSpec, options) {
   // Table creation also makes platform "Active …"/"Inactive …" public views. Dataverse refuses to delete them;
-  // a fixture view of the same name takes the default flag and the platform twin stays as a non-default system view.
+  // a fixture view of the same name takes the default flag (ensureViewFlags) and the platform twin stays as a non-default
+  // system view.
   const fixtureIds = new Set(extrasSpec.views.map((v) => v.id.toLowerCase()));
   for (const table of new Set(extrasSpec.views.map((v) => v.table))) {
     const names = new Set(extrasSpec.views.filter((v) => v.table === table).map((v) => v.name));
@@ -526,8 +521,7 @@ async function ensurePlatformTwinViews(client, extrasSpec, options) {
     );
     for (const row of rows) {
       if (fixtureIds.has(row.savedqueryid.toLowerCase()) || !names.has(row.name)) continue;
-      const fixture = extrasSpec.views.find((v) => v.table === table && v.name === row.name);
-      await processPlatformTwinView(client, table, row, fixture, options);
+      await processPlatformTwinView(client, table, row, options);
     }
   }
 }

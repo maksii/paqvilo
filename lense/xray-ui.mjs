@@ -213,6 +213,7 @@ function xrayBrowserImpl(data) {
         frameShadowHooks.delete(doc);
         frameViews.delete(doc);
       }
+    pruneShadowRoots();
     if (selected && !liveNode(selected)) detachSelection('frame-document-replaced');
     for (const [embedding, controller] of frameElements)
       if (!embedding.isConnected) {
@@ -220,10 +221,17 @@ function xrayBrowserImpl(data) {
         frameElements.delete(embedding);
       }
   };
+  // A removed component, or one in a removed or replaced frame document, is not kept alive.
+  const pruneShadowRoots = () => {
+    for (const surface of shadowRoots)
+      if (!get(get(surface, 'host'), 'isConnected') || !get(get(surface, 'ownerDocument'), 'defaultView'))
+        shadowRoots.delete(surface);
+  };
   const guardObserver = new MutationObserver((records) => {
     if (records.some((record) => record.removedNodes.length)) pruneFrames();
     for (const record of records)
-      for (const node of record.addedNodes) if (get(node, 'nodeType') === 1 && !own(node)) watchFrames(node);
+      for (const node of record.addedNodes)
+        if (get(node, 'nodeType') === 1 && get(node, 'isConnected') && !own(node)) watchFrames(node);
   });
   const watchDocument = (owner) => {
     walkedDocuments.add(owner);
@@ -3347,7 +3355,7 @@ function xrayBrowserImpl(data) {
         seen.add(node);
       } else if (inView) visibleOverflow = true;
     };
-    for (const surface of shadowRoots) if (!surface.host.isConnected) shadowRoots.delete(surface);
+    pruneShadowRoots();
     const roots = [document, ...shadowRoots];
     for (let index = 0; index < roots.length && index < 40; index++) {
       const surface = roots[index];
@@ -3578,7 +3586,7 @@ function xrayBrowserImpl(data) {
     if (host.isConnected) return true;
     const existing = call(document, 'getElementById', 'paqvilo-xray');
     if (
-      host.parentElement?.matches('dialog') &&
+      (inDialog || host.parentElement?.matches('dialog')) &&
       get(document, 'body') === owningBody &&
       owningBody.isConnected &&
       (!existing || existing === host)
@@ -3625,7 +3633,8 @@ function xrayBrowserImpl(data) {
     return stack;
   };
   const underPointer = (x, y) => hitStack(x, y)[0];
-  let modalOrder = [];
+  let modalOrder = [],
+    inDialog = false;
   const topLayer = (force = false) => {
     modalOrder = modalOrder.filter((node) => get(node, 'isConnected') && call(node, 'matches', ':modal'));
     const modal =
@@ -3633,6 +3642,8 @@ function xrayBrowserImpl(data) {
       get(document, 'activeElement')?.closest('dialog:modal') ??
       [...call(document, 'querySelectorAll', 'dialog:modal')].at(-1);
     const container = modal ?? get(document, 'body');
+    // A dialog the page empties or removes takes this host with it: ensureHost brings it back.
+    inDialog = Boolean(modal);
     const moved = host.parentElement !== container;
     if (moved) container.append(host);
     if (enabled) {
@@ -4051,6 +4062,11 @@ function xrayBrowserImpl(data) {
       type,
       (event) => /* NOSONAR: single-pass routine, splitting it would change shared state */ {
         if (event.ctrlKey) ctrlTap = false;
+        // The page never learns that focus is in X-ray: the focus trap of an open modal would take it back.
+        if (event.target === host && ['focus', 'focusin', 'focusout', 'blur'].includes(type)) {
+          event.stopImmediatePropagation();
+          return;
+        }
         if (!pickGesture && (!enabled || interacting)) return;
         if (type === 'pointerdown') touchPick = null;
         const node = event.composedPath().find((item) => item?.nodeType === 1);

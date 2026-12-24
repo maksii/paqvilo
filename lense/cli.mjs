@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { startupProgress } from './startup-progress.mjs';
+import { endOnLostReader } from './signal-forwarding.mjs';
 import {
   commandExitCode,
   parseOptions,
@@ -8,11 +9,19 @@ import {
   LENSE_COMMAND_OPTIONS as allowed,
 } from './cli-options.mjs';
 import { invocationOptions, lenseActions, lenseCommandHelp } from './cli-help.mjs';
+import { errorDetails, failureCode, jsonRequested, unknownNameError } from './cli-contract.mjs';
 import { failureDocument, jsonEnvelope } from './cli-envelope.mjs';
+import { printableText } from './printable.mjs';
+
+endOnLostReader();
 
 // Loaded by the commands that read the catalogue: its settings contracts load the Mirage library, which help, a
 // refused command line and the commands that need no catalogue must not wait for.
 const configuration = () => import('./config.mjs');
+
+// `paqvilo mirage inspect` and `paqvilo lense mirage inspect` are one command. It takes few options, and it names a
+// failure as the other Mirage commands print it: without a prefix.
+const inspectsSources = ([command, action]) => command === 'mirage' && action === 'inspect';
 
 const HELP = `paqvilo lense - work on Power Pages and model-driven apps with local sources
 
@@ -62,7 +71,9 @@ How sources are laid over the site
 
 Browser selection (dev/list/verify/doctor)
   --browser <channel>    msedge, chrome or chromium
-  --profile <name>       Mirage startup profile where declared, otherwise a named persistent toolkit browser profile
+  --browser-profile <name> named persistent toolkit browser profile
+  --profile <name>       the same as --browser-profile; mirage start, and mirage dev on a site that declares
+                         startup profiles: the startup profile
   --user-data-dir <dir>  explicit existing browser user-data root
   --profile-directory <dir> child profile in that root, such as Default or Profile 1;
                          with --cdp-url, the open profile of the attached browser to use
@@ -86,13 +97,16 @@ Other
                     audit: check every configured environment of each site offline
   --mirage          doctor: also gate Sources diagnostics and Mirage configuration
   --lint-profiles   doctor: lint all exported deployment-profiles as warnings
+  --timings         doctor: also report how long the check of each site took (elapsedMs)
   --fail-on <none|error|warning|hint> doctor/analyze: static analysis threshold
   --analysis-limit <ceiling>=<n> doctor/analyze: raise or lower one static analysis ceiling (repeatable)
                     doctor defaults to none (advisory); analyze defaults to error
+  --summary         list/doctor/analyze/audit: only the verdict, the number of findings and the errors
+  --min-severity <error|warning|hint> doctor/analyze: leave out the findings below this severity
   --json            list/map/status/doctor/analyze/audit/resources/verify/agent: machine readable output;
                     mirage (except dev) and model-driven inspect too
   --event-cursor <token> model-driven inspect: continue its source event registration report
-  --include-event-parameters model-driven inspect: explicitly include source parameter literals
+  --include-event-parameters  model-driven inspect: explicitly include source parameter literals
 
 Offline resource discovery
   --page <urlpath>  resources: sources related by indexed metadata to this page
@@ -125,24 +139,38 @@ Mirage and model-driven projects
                     (default: the site's catalogued mirage.project, when configured)
   --portal <id>     mirage: portal ID within --project (defaults to its primary portal)
   --port <n>        mirage: local Mirage port (0 chooses a free port; default:
-                    mirage.port of the catalogue, else 8787)
+                    port of the project file, else mirage.port of the
+                    catalogue, else 8787)
   --state <file>    mirage: simulation state file
-  --dataverse-enabled mirage start/dev: enable the local Dataverse API
+  mirage stop also takes --timeout <seconds>: the longest wait for the runtimes to exit
+  --dataverse-enabled  mirage start/dev: enable the local Dataverse API
   --dataverse-port <n> mirage start/dev: enable the API on this port (0 chooses a free port)
   --apply-configuration          mirage: also apply the selected preset’s linked configuration
   --preset-mode bootstrap|always  mirage: seed new state only, or reset on every start
+  --refresh-dataset <id> mirage start/dev: replace this applied startup dataset by what its pack now
+                    provides, local edits of it included (repeatable)
+  --refresh-rules   mirage start/dev: replace the applied preset's rules by those of the loaded pack,
+                    local edits included
   --preset <name>   mirage: apply a scenario preset when starting (default: mirage.preset)
   --runtime <kind>  mirage: power-pages, model-driven or dataverse-api (default: the project's or catalogue's)
   --simulation <level> mirage: dry-run keeps records in memory, simulation saves them as pack data,
                     deep also allows schema changes
-  --solution-root <dir> mirage: add a solution source root (repeatable; default:
+  --solution-root <dir> mirage: add a Solution folder or Solution ZIP (repeatable; default:
                     mirage.solutionRoots, else unpacked solutions next to the portal repository)
+  --solution-order <derived|explicit> mirage inspect: dependency order, then the listed
+                    order (derived, default), or only the listed order (explicit)
+  --data-model <standard|enhanced> mirage inspect: data model of a YAML source
+                    (a .powerpages-site export defaults to enhanced)
+  --deployment-profile <name> mirage inspect: exported Pages deployment profile to apply
   --resource-map <file> model-driven: JSON version 1 resources [{path,resource}] binding
                     observed native PCF paths to declared Solution component resources
-  --local-simulation model-driven: loopback-only panel workflow; no remote targets
+  --local-simulation  model-driven: loopback-only panel workflow; no remote targets
   --startup-timeout <ms> mirage start/dev and model-driven dev: longest start-up silence without progress
-                    (default: 120000; absolute cap 600000 ms)
-  --allow-live-writes mirage dev/start: let the runtime send create, update and delete
+                    (default: mirage.startupTimeout for start/dev, else 120000; absolute cap 600000 ms)
+  --node-heap <MB>  mirage start/dev: heap limit of the runtime's Node process
+                    (default: mirage.nodeHeapMb, else NODE_OPTIONS or Node's own limit)
+  --no-pre-start    mirage start/dev: do not run the mirage.preStart commands
+  --allow-live-writes  mirage dev/start: let the runtime send create, update and delete
                     requests to the live environment once _sim's live-writes switch is on
                     (default: off; without it no live write can leave the runtime)
   --out <file>      mirage init: project file to write (default: the site's catalogued
@@ -158,13 +186,15 @@ try {
       allowPositionals: true,
       options,
     },
-    ([command, action]) => command === 'mirage' && ['start', 'dev'].includes(action),
+    {
+      scriptDefaults: ([command, action]) => command === 'mirage' && ['start', 'dev'].includes(action),
+      accepted: ([command, action]) =>
+        Object.hasOwn(allowed, command ?? '') ? invocationOptions(command, action) : null,
+    },
   ));
 } catch (err) {
   const code = err.code === 'unsupported_option' ? 'unsupported_option' : 'invalid_argument';
   const parseArguments = process.argv.slice(2);
-  const separator = parseArguments.indexOf('--');
-  const jsonRequested = (separator < 0 ? parseArguments : parseArguments.slice(0, separator)).includes('--json');
   const { positionals: parsedPositionals } = parseArgs({
     args: parseArguments,
     options,
@@ -172,7 +202,7 @@ try {
     strict: false,
   });
   const [parsedCommand, parsedAction] = parsedPositionals;
-  if (jsonRequested || parsedCommand === 'agent')
+  if (jsonRequested(parseArguments) || parsedCommand === 'agent')
     console.log(
       JSON.stringify({
         schemaVersion: 1,
@@ -181,19 +211,27 @@ try {
         ok: false,
         offline: true,
         writesFiles: [],
-        errors: [{ code, message: err.message }],
-        error: { code, message: err.message },
+        errors: [errorDetails(err, code)],
+        error: errorDetails(err, code),
       }),
     );
-  else console.error(`paqvilo: ${err.message}`);
+  else console.error(printableText(inspectsSources(parsedPositionals) ? err.message : `paqvilo: ${err.message}`));
   process.exit(1);
 }
 
 const command = positionals[0];
+const inspects = inspectsSources(positionals);
 if (values.json || command === 'agent') {
   const print = console.log.bind(console);
   console.log = (value) => print(jsonEnvelope(value, { command, positionals }));
-}
+} else
+  // Names, messages and paths of a source are untrusted text for a terminal, in every text report and failure.
+  // The report of inspect is a JSON document with or without --json, so only its failures are filtered.
+  for (const stream of inspects ? ['error'] : ['log', 'error']) {
+    const print = console[stream].bind(console);
+    console[stream] = (...values) =>
+      print(...values.map((value) => (typeof value === 'string' ? printableText(value) : value)));
+  }
 if (command === undefined) {
   const suppliedOptions = Object.keys(values).filter((option) => !['json', 'help'].includes(option));
   if (suppliedOptions.length && !values.help) {
@@ -228,10 +266,15 @@ const commands = {
 if (!Object.hasOwn(commands, command)) {
   // One line naming the command and the valid ones; full help only for --help.
   const { paqviloCommand } = await import('./command-hint.mjs');
-  const message = `Unknown command "${command}". Choose ${Object.keys(commands).join(', ')}. Run ${paqviloCommand(['lense', '--help'])} for options.`;
-  if (values.json)
-    console.log(JSON.stringify({ schemaVersion: 1, command, ok: false, error: { code: 'unknown_command', message } }));
-  else console.error(`paqvilo: ${message}`);
+  const error = unknownNameError(`Unknown command "${command}". Choose ${Object.keys(commands).join(', ')}.`, {
+    kind: 'command',
+    name: command,
+    names: Object.keys(commands),
+    code: 'unknown_command',
+    next: ` Run ${paqviloCommand(['lense', '--help'])} for options.`,
+  });
+  if (values.json) console.log(JSON.stringify({ schemaVersion: 1, command, ok: false, error: errorDetails(error) }));
+  else console.error(`paqvilo: ${error.message}`);
   process.exit(1);
 }
 
@@ -242,7 +285,11 @@ if (!Object.hasOwn(commands, command)) {
 function checkHelpPositionals(action) {
   const actions = lenseActions(command);
   if (actions.length && action !== undefined && !actions.includes(action))
-    throw new Error(`Unknown ${command} action "${action}". Choose ${actions.join(', ')}.`);
+    throw unknownNameError(`Unknown ${command} action "${action}". Choose ${actions.join(', ')}.`, {
+      kind: 'action',
+      name: action,
+      names: actions,
+    });
   const limit = command === 'use' ? 3 : 1 + Number(actions.length > 0);
   if (positionals.length > limit) throw new Error(`Unexpected argument "${positionals[limit]}" for ${command}`);
 }
@@ -267,7 +314,7 @@ if (values.help) {
   } catch (error) {
     if (values.json || command === 'agent')
       console.log(JSON.stringify(failureDocument(error, { command, phase: 'arguments' })));
-    else console.error(`paqvilo: ${error.message}`);
+    else console.error(inspects ? error.message : `paqvilo: ${error.message}`);
     process.exit(1);
   }
   const usage = lenseCommandHelp(command, positionals[1], HELP);
@@ -286,15 +333,15 @@ try {
     throw new Error('model-driven accepts one action: inspect or dev');
   if (command === 'use' && positionals.length > 3) throw new Error('use accepts only a site and an environment');
   if (command === 'agent' && positionals.length > 2) throw new Error('agent accepts only one action');
+  if (command === 'mirage' && positionals.length > 2 && positionals[1] === 'inspect')
+    throw new Error(`Unexpected positional argument: ${positionals[2]}`);
   if (command === 'mirage' && positionals.length > 2)
     throw new Error('mirage accepts one action: init, start, dev, status, whoami, inspect or stop');
+  // An option that inspect does not take is refused as such, before a check of its value.
+  if (inspects) (await import('./commands/mirage.mjs')).validateMirageArguments(values, 'inspect');
   for (const option of Object.keys(values))
     if (!allowed[command].includes(option))
       throw Object.assign(new Error(`--${option} is not supported by ${command}`), { code: 'unsupported_option' });
-  for (const [option, value] of Object.entries(values)) {
-    if (!['search', 'port'].includes(option) && (Array.isArray(value) ? value.includes('') : value === ''))
-      throw new Error(`--${option} must not be empty`);
-  }
   if (values.portals !== undefined && !['selected', 'all'].includes(values.portals))
     throw new Error('--portals must be selected or all');
   if (values.scope !== undefined && !['all', 'changed'].includes(values.scope))
@@ -328,7 +375,8 @@ try {
       throw new Error('--path must be an origin-relative path');
   }
 
-  if (values.project && values['source-profile'] && values['source-profile'] !== 'default')
+  // mirage inspect names the two options in its own words (validateMirageArguments).
+  if (!inspects && values.project && values['source-profile'] && values['source-profile'] !== 'default')
     throw new Error(
       'Choose --project for project-file paths or --source-profile for a catalogue site. They cannot be combined.',
     );
@@ -366,7 +414,8 @@ try {
   let cfg = null;
   const pick = async (selection) => {
     const { pickSiteAndEnv, pickSourceProfile } = await import('./prompt.mjs');
-    const catalogue = (await configuration()).loadCatalogue(selection);
+    const { catalogueOptions, loadCatalogue } = await configuration();
+    const catalogue = loadCatalogue(catalogueOptions(selection));
     const current = {
       site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
       env: catalogue.settings.values.PAQVILO_ENV,
@@ -382,10 +431,11 @@ try {
     ).mirageCommandConfiguration(values, positionals[1] ?? 'status', { pick });
   else if (needsSite) {
     if (values.pick) await pick(values);
+    const { catalogueOptions, loadConfig, loadDevTargets } = await configuration();
     if (command === 'dev') {
-      values.devSelection = await (await configuration()).loadDevTargets(values);
+      values.devSelection = await loadDevTargets(catalogueOptions(values));
       cfg = values.devSelection.initial;
-    } else cfg = await (await configuration()).loadConfig(values, process.env, { checkSource: true });
+    } else cfg = await loadConfig(catalogueOptions(values), process.env, { checkSource: true });
   }
   const { default: run } = await load();
   phase = 'execution';
@@ -394,8 +444,12 @@ try {
   if (typeof code === 'number') process.exitCode = commandExitCode(code, process.exitCode);
 } catch (err) {
   startup?.fail(err.message);
+  if (inspects) {
+    const { failedMirageCommand } = await import('../mirage/cli-output.mjs');
+    err.message = failedMirageCommand(err, process.argv.slice(2), failureCode(err, phase)).error.message;
+  }
   if (values.json || command === 'agent') console.log(JSON.stringify(failureDocument(err, { command, phase })));
-  else console.error(`paqvilo: ${err.message}`);
+  else console.error(inspects ? err.message : `paqvilo: ${err.message}`);
   const starting = command === 'dev' || (command === 'mirage' && ['dev', 'start'].includes(positionals[1]));
   // Starting a project that has no configuration yet opens setup in the browser, when a person runs it in a terminal.
   if (

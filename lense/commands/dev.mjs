@@ -3,18 +3,20 @@ import { sourceSelectionText } from '../source-reports.mjs';
 import path from 'node:path';
 import { DEV_READY } from '../dev-messages.mjs';
 import { redactText, redactUrl } from '../agent-server.mjs';
-import chokidar from 'chokidar';
-import { watchOptions } from '../watch-options.mjs';
+import { watchRootFiles } from '../../mirage/lib/source-watcher.mjs';
+import { watchFiles } from '../watch-files.mjs';
+import { createSourceRetry, heldFileError, heldFilesSync } from '../source-retry.mjs';
 import { readLocalFileSync } from '../local-file.mjs';
 import { openBrowser, refreshPages } from '../browser.mjs';
-import { loadDevTargets } from '../config.mjs';
+import { catalogueOptions, loadDevTargets } from '../config.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { urlKey } from '../portal-model.mjs';
 import { compareWebFile } from '../online.mjs';
 import { gitDirectories } from '../git.mjs';
 import { panelVisibilityNotice, servedByLocalMirage } from '../panel.mjs';
-import { describeMirage, printable } from '../mirage-identity.mjs';
-import { guardShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
+import { describeMirage } from '../mirage-identity.mjs';
+import { printable } from '../printable.mjs';
+import { guardShutdownSignals, onShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 
 const time = () => new Date().toLocaleTimeString('en-GB');
@@ -257,6 +259,7 @@ export function logHits(
     const hit = url === source.url ? source : { ...source, url };
     logHitNotes(hit, label, log);
     if (logVerboseHit(hit, label, verbose, log)) return;
+    if (hit.uncommitted && !shownUrls.has(hit.page)) shownUrls.set(hit.page, pageUrls.get(hit.page));
     const tally = prepareHitTally(hit, tallies, pageUrls, flush);
     if (!tally) return;
     countHitSources(hit, tally);
@@ -277,11 +280,31 @@ export function logHits(
     servedSaid = text;
     log(`${time()}  ${label}  NOTE   ${text}`);
   };
+  // The address opened no page (a download, a 204 answer): the lines after it are about the page still shown.
+  const shownUrls = new WeakMap();
+  const onCancelled = ({ page }) => {
+    if (!shownUrls.has(page)) return;
+    const url = shownUrls.get(page);
+    shownUrls.delete(page);
+    pageUrls.set(page, url);
+    const tally = tallies.get(page);
+    if (!tally) return;
+    if (tally.files + tally.blocks + tally.patches) Object.assign(tally, { url: url ?? tally.url, late: true });
+    else {
+      clearTimeout(tally.timer);
+      tallies.delete(page);
+    }
+  };
+  const onCommitted = ({ page }) => shownUrls.delete(page);
   session.on('hit', onHit);
+  session.on('navigation-cancelled', onCancelled);
+  session.on('navigation-committed', onCommitted);
   session.on('fault', onFault);
   session.on('served', onServed);
   return () => {
     session.off('hit', onHit);
+    session.off('navigation-cancelled', onCancelled);
+    session.off('navigation-committed', onCommitted);
     session.off('fault', onFault);
     session.off('served', onServed);
     for (const tally of tallies.values()) clearTimeout(tally.timer);
@@ -400,9 +423,9 @@ export function watchSources(
     if (rule.file) dirs.push(path.resolve(cfg.sourceDir, rule.file));
   }
   const watchRoots = [...new Set(dirs.map((dir) => path.resolve(dir)))];
-  const watcher = chokidar.watch(
+  const watcher = watchFiles(
     watchRoots,
-    watchOptions(watchRoots, {
+    {
       ignoreInitial: true,
       ignored: (p) => {
         // An explicitly selected checkout/route can itself live below an ignored directory.
@@ -416,9 +439,12 @@ export function watchSources(
         );
       },
       awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
-    }),
+    },
+    { create: watchRootFiles },
   );
   const pending = new Map();
+  // Saves no refresh could read yet: they go out with the next save, or when `retry` asks for them.
+  const unread = new Map();
   let timer = null;
   let busy = false;
   let closed = false;
@@ -431,13 +457,17 @@ export function watchSources(
   if (session.watchPaths?.length) watcher.add(session.watchPaths);
   session.on?.('watch', watchMore);
   let baselineChanged = false;
+  let baselineUnread = false;
   let baselineFlight = null;
   const refreshAbort = new AbortController();
   let lastActivity = Date.now();
   const idleWaiters = new Set();
+  const retry = createSourceRetry({ run: () => flush(), files: () => [...unread.keys()] });
+  const waitsForRead = () => unread.size > 0 && retry.pending && retry.waits;
   // For a caller waiting on the effect of saves: Infinity while a save is queued or being refreshed, otherwise the
   // time of the watcher's last activity (a save seen, a refresh started or finished).
-  watcher.progress = () => (busy || timer || pending.size || baselineChanged ? Infinity : lastActivity);
+  watcher.progress = () =>
+    busy || timer || pending.size || baselineChanged || waitsForRead() ? Infinity : lastActivity;
   // Verification must not start a no-reload probe while a previous save still has a browser
   // refresh queued. Wait for completed work and a short quiet period. Progress (a refresh completing,
   // a change queued or processed) restarts the silence guard, which is a hang guard only.
@@ -455,7 +485,7 @@ export function watchSources(
       };
       const check = () => {
         if (closed) return waiter.finish();
-        if (!busy && !timer && !pending.size && !baselineChanged && Date.now() - lastActivity >= 200)
+        if (!busy && !timer && !pending.size && !baselineChanged && !waitsForRead() && Date.now() - lastActivity >= 200)
           return waiter.finish();
         const silentMs = Date.now() - Math.max(lastActivity, startedAt);
         if (silentMs >= silenceMs) return waiter.finish(sourceRefreshSilenceError(silentMs, silenceMs));
@@ -469,7 +499,10 @@ export function watchSources(
     // One reload at a time. A reload asked for while the previous one is between receiving its
     // document and showing it leaves the tab dead, and saves come in bursts (save + format on save,
     // save all). What arrives meanwhile stays in `pending` and goes out as one reload afterwards.
-    if (closed || busy || (!pending.size && !baselineChanged)) return;
+    if (closed || busy || (!pending.size && !baselineChanged && !unread.size)) return;
+    for (const [file, exact] of unread) if (!pending.has(file)) pending.set(file, exact);
+    unread.clear();
+    retry.started();
     const files = [];
     for (const [file, exact] of pending) {
       if (exact || componentChanged(session, file)) files.push(file);
@@ -478,8 +511,8 @@ export function watchSources(
     if (!files.length && !baselineChanged) return;
     busy = true;
     lastActivity = Date.now();
-    const force = baselineChanged;
-    baselineChanged = false;
+    const force = baselineChanged || baselineUnread;
+    baselineChanged = baselineUnread = false;
     flight = run(files, force);
     session.watchedRefresh = flight;
   };
@@ -507,6 +540,11 @@ export function watchSources(
       refreshAbort,
       isClosed: () => closed,
       finish: finishRefresh,
+      retry,
+      keepUnread: (files, baseline = false) => {
+        for (const file of files) unread.set(file, true);
+        baselineUnread ||= baseline;
+      },
     });
   const queueSave = (file, exact) => {
     if (closed) return;
@@ -626,10 +664,7 @@ export function watchSources(
           if (roots.has(resolved) || resolved === refs || resolved.startsWith(refs + path.sep)) return true;
           return roots.has(path.dirname(resolved)) && /^(?:HEAD|packed-refs)$/.test(path.basename(resolved));
         };
-        repository = chokidar.watch(
-          [...roots],
-          watchOptions(roots, { ignoreInitial: true, ignored: (p) => !interesting(p) }),
-        );
+        repository = watchFiles([...roots], { ignoreInitial: true, ignored: (p) => !interesting(p) });
         repository.on('all', () => {
           if (closed) return;
           clearTimeout(repositoryTimer);
@@ -667,9 +702,11 @@ export function watchSources(
     refreshAbort.abort();
     for (const waiter of idleWaiters) waiter.finish();
     clearTimeout(timer);
+    retry.close();
     clearTimeout(repositoryTimer);
     clearInterval(baselineTimer);
     pending.clear();
+    unread.clear();
     closing = (async () => {
       const failures = [];
       const attempt = async (work) => {
@@ -799,12 +836,40 @@ function refreshIsPending(isClosed, pendingSize, baselineChanged, hasTimer) {
   return false;
 }
 
+/** Those of the saved files that the session reads and that cannot be read now. */
+function heldSaves(session, saved) {
+  const held = heldFilesSync(saved);
+  if (!held.length || typeof session.classifyChanges !== 'function') return held;
+  const relevant = new Set(session.classifyChanges(held.map(({ file }) => file)).relevant);
+  return held.filter(({ file }) => relevant.has(file));
+}
+
+/** The saves that are shown without the held files, which follow once they can be read. */
+function withoutHeld(saved, held, { retry, keepUnread }) {
+  if (!held.length) return saved;
+  if (retry.waits) throw heldFileError(held);
+  const waiting = new Set(held.map(({ file }) => file));
+  keepUnread(waiting);
+  void retry.failed(held);
+  return saved.filter((file) => !waiting.has(file));
+}
+
+function reportUnread(error, saved, { retry, session, label, log }) {
+  if (!retry.isNews(error)) return;
+  log(`${time()}  ${label}  ERROR  ${error.message}`);
+  session.emit('unread', error, saved);
+}
+
 async function runSourceRefresh(
   saved,
   force,
-  { session, cfg, context, reload, label, log, refreshAbort, isClosed, finish },
+  { session, cfg, context, reload, label, log, refreshAbort, isClosed, finish, retry, keepUnread },
 ) {
+  let held = [];
   try {
+    held = heldSaves(session, saved);
+    saved = withoutHeld(saved, held, { retry, keepUnread });
+    if (!saved.length && !force) return;
     const unsupportedBefore = new Set(
       (cfg.mirage ? [] : session.rewriter.unsupported).map((item) => `${item.rel}: ${item.reason}`),
     );
@@ -849,8 +914,11 @@ async function runSourceRefresh(
     warnUnavailableBaseline(force, session, label, log);
     logNewUnsupported(session, cfg, unsupportedBefore, label, log);
     logRefreshResult({ session, cfg, files, force, how, pageResults, reload, label, log });
+    retry.succeeded(held);
   } catch (error) {
-    log(`${time()}  ${label}  ERROR  ${error.message}`);
+    keepUnread(saved, force);
+    reportUnread(error, saved, { retry, session, label, log });
+    void retry.failed(held);
   } finally {
     finish();
   }
@@ -868,7 +936,7 @@ export async function develop(args, setup, { open = openBrowser, source = proces
     args.devSelection ??
     (args.mirageTarget
       ? { mode: 'selected', initial: args.mirageTarget, targets: [args.mirageTarget] }
-      : await loadDevTargets(args));
+      : await loadDevTargets(catalogueOptions(args)));
   const config = selection.initial;
   applySetupUrl(selection.targets, setup.url);
   const { startDevSessions } = await import('../dev-sessions.mjs');
@@ -948,7 +1016,7 @@ export async function closeDevBrowser(close, { report = console.error } = {}) {
 }
 
 /**
- * The stop of a dev command. SIGINT, SIGTERM and the Code App signal request it from the moment it is created, which
+ * The stop of a dev command. The shutdown signals and the Code App signal request it from the moment it is created, which
  * is before the browser launches. The first signal requests the stop, a second is absorbed and a third forces the
  * exit. `release` removes those listeners.
  */
@@ -965,8 +1033,7 @@ export function createDevStop({ codeAppSignal, source = process, exit = (code) =
   // Every signal is handled until release(): the first requests the stop, the second is absorbed and the third forces
   // the exit, as during shutdown, so a repeated Ctrl+C never takes Node's default action while the browser launches.
   const absorb = shutdownSignalCounter({ onFirst: stop, exit });
-  const listeners = ['SIGINT', 'SIGTERM'].map((signal) => [signal, () => absorb(signal)]);
-  for (const [signal, listener] of listeners) source.on(signal, listener);
+  const releaseSignals = onShutdownSignals(absorb, { source });
   codeAppSignal?.addEventListener('abort', stop, { once: true });
   if (codeAppSignal?.aborted) stop();
   return {
@@ -975,7 +1042,7 @@ export function createDevStop({ codeAppSignal, source = process, exit = (code) =
     stopped,
     requested: () => requested,
     release() {
-      for (const [signal, listener] of listeners) source.off(signal, listener);
+      releaseSignals();
       codeAppSignal?.removeEventListener('abort', stop);
     },
   };

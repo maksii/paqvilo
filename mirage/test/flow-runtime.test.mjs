@@ -89,10 +89,10 @@ test('runAfter failure handling is explicit and no successful response is invent
     reply: {
       type: 'Response',
       runAfter: { bad: ['Failed'] },
-      inputs: { statusCode: 422, body: "@outputs('bad')?['error']?['code']" },
+      inputs: { statusCode: 422, body: "@actions('bad')?['error']?['code']" },
     },
   });
-  assert.deepEqual(executeFlowDefinition({ definition: d, input: {} }), { status: 422, body: 'LocalFlowExpression' });
+  assert.deepEqual(executeFlowDefinition({ definition: d, input: {} }), { status: 422, body: 'InvalidTemplate' });
   d.actions.reply.runAfter.bad = ['Succeeded'];
   assert.throws(() => executeFlowDefinition({ definition: d, input: {} }), /without a Response/);
 });
@@ -143,7 +143,7 @@ test('Expressions cannot access ambient JavaScript or unsafe members and retain 
   assert.throws(() => parseFlowExpression('process.exit(0)'), /bare|syntax/);
   const state = { input: { null: null }, variables: {}, parameters: {}, results: {}, items: [] };
   assert.equal(resolveFlowValue("@triggerBody()?['missing']", state), null);
-  assert.throws(() => resolveFlowValue("@triggerBody()['missing']", state), /absent/);
+  assert.throws(() => resolveFlowValue("@triggerBody()['missing']", state), /property 'missing' doesn't exist/);
   assert.throws(() => resolveFlowValue("@triggerBody()['constructor']", state), /Unsafe/);
   assert.equal(resolveFlowValue('@@literal', state), '@literal');
 });
@@ -218,8 +218,8 @@ test('comparison functions order two strings and reject a string mixed with a nu
   assert.equal(value("less('apple','banana')"), true);
   assert.equal(value("greaterOrEquals('b','b')"), true);
   assert.equal(value("lessOrEquals('b','a')"), false);
-  // Strings compare by UTF-16 code unit (ordinal), so 'B' (0x42) sorts before 'a' (0x61).
-  assert.equal(value("greater('B','a')"), false);
+  // By language, not by code unit: less('B','a') was false on hosted flows (recorded 2026-12-23, two runs).
+  assert.equal(value("greater('B','a')"), true);
   assert.equal(value('greater(2,1.5)'), true);
   assert.throws(() => value("greater('a',1)"), /Numeric arguments required for greater/);
 });
@@ -236,9 +236,9 @@ test('equals converts null to an empty string beside a string or null only', () 
   assert.equal(value('equals(null,false)'), false);
 });
 
-// @test-kind compatibility: Microsoft Learn expression-functions-reference#logical-comparison-functions: the null-to-empty-string conversion applies to equals, while a Switch on null does not match a case of ""
+// @test-kind compatibility: Microsoft Learn expression-functions-reference#logical-comparison-functions: the null-to-empty-string conversion applies to equals, while a Switch on null does not match a case of "". That it fails was recorded on hosted flows, 2026-12-23, two runs
 test('Switch on null does not match a case of an empty string', () => {
-  const answer = executeFlowDefinition({
+  const { pick, hit, miss, after } = executeFlowDefinition({
     definition: definition({
       pick: {
         type: 'Switch',
@@ -248,10 +248,14 @@ test('Switch on null does not match a case of an empty string', () => {
         },
         default: { actions: { miss: { type: 'Response', inputs: { statusCode: 202, body: 'default' } } } },
       },
+      after: { type: 'Compose', runAfter: { pick: ['Failed'] }, inputs: 'handled' },
     }),
     input: {},
-  });
-  assert.deepEqual(answer, { status: 202, body: 'default' });
+    context: { background: true },
+  }).actions;
+  assert.deepEqual([pick.status, hit.status, miss.status], ['Failed', 'Skipped', 'Skipped']);
+  assert.equal(pick.error.code, 'ExpressionEvaluationFailed');
+  assert.equal(after.outputs, 'handled');
 });
 
 test('a provider call receives the remaining run deadline as timeoutMs only when limits.timeoutMs is supplied', async () => {

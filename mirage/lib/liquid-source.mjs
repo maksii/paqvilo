@@ -1,3 +1,5 @@
+import { webTemplateLookup } from './portal-records.mjs';
+
 const WORD = String.raw`\p{L}\p{Mn}\p{Nd}\p{Pc}`;
 const TAG_NAME = new RegExp(String.raw`^\s*([${WORD}]+)`, 'u');
 // Tags whose body the runtime does not tokenise (RawBlock subclasses in liquid-engine.mjs / liquid.mjs).
@@ -41,7 +43,7 @@ export function scanLiquidTokens(source) {
     const isTag = match[0] === '{%';
     const closer = isTag ? '%' : '}';
     let end = lenient ? -1 : delimitedTokenEnd(text, match.index + 2, closer);
-    // An unbalanced quote makes the runtime reject the template. Inspection stays best effort and,
+    // An unbalanced quote in an output makes the runtime reject the template. Inspection stays best effort and,
     // from that token on, ends each token at its first closer (one pass, never a rescan per token).
     if (end < 0) {
       lenient = true;
@@ -81,8 +83,15 @@ function recordToken(tokens, stack, text, isTag, start, end) {
   return end;
 }
 
-/** The end of the token whose body starts at `from`: after its first `closer}` outside a quoted string, else -1. */
+/**
+ * The end of the token whose body starts at `from`, else -1: after the first `%}` of a tag, also inside a quoted string,
+ * or after the first `}}` of an output outside one, as liquid-engine.mjs reads them.
+ */
 function delimitedTokenEnd(text, from, closer) {
+  if (closer === '%') {
+    const end = text.indexOf('%}', from);
+    return end < 0 ? -1 : end + 2;
+  }
   let cursor = from;
   while (cursor < text.length) {
     const character = text[cursor];
@@ -120,27 +129,12 @@ function tokenOf(type, name, markup, text, start, end, stack) {
 
 /**
  * The web template record that an include, render or extends name selects, as the runtime's
- * template lookup selects it (liquid.mjs createPortalRenderer findTemplate): the first record in
+ * template lookup selects it (portal-records.mjs webTemplateLookup): the first record in
  * portal.templates order whose name equals the reference exactly, else the first whose trimmed,
  * case-insensitive name equals it. Inspection reads the body of this record (by its id), never
  * `portal.templates[name]`, which the importer overwrites with the last record of that name.
  */
-export function findWebTemplate(portal, reference) {
-  if (reference == null) return undefined;
-  const wanted = String(reference);
-  const key = (value) =>
-    String(value ?? '')
-      .trim()
-      .toLowerCase();
-  let match;
-  for (const [name, template] of Object.entries(portal?.templates ?? {})) {
-    if (!template || typeof template !== 'object') continue;
-    const templateName = template.name ?? name;
-    if (templateName === wanted) return template;
-    if (match === undefined && key(templateName) === key(wanted)) match = template;
-  }
-  return match;
-}
+export const findWebTemplate = (portal, reference) => webTemplateLookup(portal)(reference);
 
 /** Hide non-executing Liquid bodies when indexing Liquid references, preserving offsets. */
 export function stripLiquidLiteralBlocks(source) {

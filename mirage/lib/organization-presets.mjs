@@ -36,7 +36,9 @@ function mergeSeededOrganizationTable(previous, next, name, ids) {
       byId.delete(id);
       return [replaced];
     }
-    return seeded.has(id) ? [copyPlainGraph(row)] : [];
+    // The activation row of a Solution workflow belongs to its definition and has an id of its own.
+    const kept = seeded.has(id) || (name === 'workflow' && seeded.has(key(row.parentworkflowid)));
+    return kept ? [copyPlainGraph(row)] : [];
   });
   next.tables[name] = [...merged, ...byId.values()];
 }
@@ -49,8 +51,10 @@ function preserveSeededOrganizationRows(previous, preset, next) {
       seededByTable[table] ??= [];
       seededByTable[table].push(...ids);
     }
+  // A table the preset leaves out is absent here when the Solution maps it (a lookup names `workflow`), so it counts as data.
   for (const [name, ids] of Object.entries(seededByTable))
-    if (own(preset.tables, name) && ids.length) mergeSeededOrganizationTable(previous, next, name, ids);
+    if (ids.length && (own(preset.tables, name) || !own(next.tables, name)))
+      mergeSeededOrganizationTable(previous, next, name, ids);
 }
 
 function retainOrganizationRow(next, table, idColumn, row) {
@@ -83,8 +87,8 @@ export function preserveOrganizationPresetSections(previous, preset, next) {
   next.mappings ??= {};
   next.tables ??= {};
   preserveOwnedOrganizationSections(previous, preset, next);
-  // Rows the Solution sources seeded (previous.dataverse.sourceSeeded) stay when a preset replaces their table, as the next
-  // source refresh re-seeds them: the preset's rows win by id and keep their place; the Solution's other rows keep theirs.
+  // Rows the Solution sources seeded (previous.dataverse.sourceSeeded) stay when a preset replaces or drops their table, as
+  // the next source refresh re-seeds them: the preset's rows win by id and keep their place; the Solution's other rows keep theirs.
   // The plug-in seeder records its ids under `plugin:<table>` (dataverse-plugin-registration.mjs); both keys name the table.
   preserveSeededOrganizationRows(previous, preset, next);
   // SYSTEM is the runtime's internal record-pipeline principal, not a persona.

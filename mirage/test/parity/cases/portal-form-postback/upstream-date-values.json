@@ -1,0 +1,590 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-form-postback",
+  "suite": "upstream-date-values",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Insert postbacks of a basic form with one date text each, for a DateOnly, a UserLocal date-only, a UserLocal date-and-time and a TimeZoneIndependent column: midnight and a late time in UTC, a late time and midnight with an offset (DateOnly and TimeZoneIndependent only), and a bare date, which is refused; with the row the post left. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-date-values-a",
+      "sha256": "0b6ecde6b4fb86f8c7e755fa4406b7ac006dcd67c2f30f78593d71a6fd324287",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-date-values-b",
+      "sha256": "cecf176866e73e7079013ceb0b96dab0927967a93f5e437f8fc914cfee5641f6",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "day:midnight-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date day midnight-utc",
+          "ctso_day": "2026-12-22T00:00:00.0000000Z",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date day midnight-utc"
+          },
+          "columns": ["ctso_day"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "day:late-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date day late-utc",
+          "ctso_day": "2026-12-22T23:30:00.0000000Z",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date day late-utc"
+          },
+          "columns": ["ctso_day"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "day:offset-east",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date day offset-east",
+          "ctso_day": "2026-12-22T00:00:00.0000000+02:00",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date day offset-east"
+          },
+          "columns": ["ctso_day"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-21"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "day:offset-west",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date day offset-west",
+          "ctso_day": "2026-12-22T23:30:00.0000000-05:00",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date day offset-west"
+          },
+          "columns": ["ctso_day"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-23"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "day:bare-date",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date day bare-date",
+          "ctso_day": "2026-12-22",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date day bare-date"
+          },
+          "columns": ["ctso_day"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Day must have a valid date format. Example: {1}"],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "daylocal:midnight-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date daylocal midnight-utc",
+          "ctso_day": "",
+          "ctso_daylocal": "2026-12-22T00:00:00.0000000Z",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date daylocal midnight-utc"
+          },
+          "columns": ["ctso_daylocal"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_daylocal": "2026-12-22T00:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "daylocal:late-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date daylocal late-utc",
+          "ctso_day": "",
+          "ctso_daylocal": "2026-12-22T23:30:00.0000000Z",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date daylocal late-utc"
+          },
+          "columns": ["ctso_daylocal"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_daylocal": "2026-12-22T23:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "daylocal:bare-date",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date daylocal bare-date",
+          "ctso_day": "",
+          "ctso_daylocal": "2026-12-22",
+          "ctso_moment": "",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date daylocal bare-date"
+          },
+          "columns": ["ctso_daylocal"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Day local must have a valid date format. Example: {1}"],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "moment:midnight-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date moment midnight-utc",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "2026-12-22T00:00:00.0000000Z",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date moment midnight-utc"
+          },
+          "columns": ["ctso_moment"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_moment": "2026-12-22T00:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "moment:late-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date moment late-utc",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "2026-12-22T23:30:00.0000000Z",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date moment late-utc"
+          },
+          "columns": ["ctso_moment"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_moment": "2026-12-22T23:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "moment:bare-date",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date moment bare-date",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "2026-12-22",
+          "ctso_fixed": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date moment bare-date"
+          },
+          "columns": ["ctso_moment"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Moment must have a valid date format. Example: {1}"],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "fixed:midnight-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date fixed midnight-utc",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": "2026-12-22T00:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date fixed midnight-utc"
+          },
+          "columns": ["ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_fixed": "2026-12-22T00:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "fixed:late-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date fixed late-utc",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": "2026-12-22T23:30:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date fixed late-utc"
+          },
+          "columns": ["ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_fixed": "2026-12-22T23:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "fixed:offset-east",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date fixed offset-east",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": "2026-12-22T00:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date fixed offset-east"
+          },
+          "columns": ["ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_fixed": "2026-12-21T22:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "fixed:offset-west",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date fixed offset-west",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": "2026-12-22T23:30:00.0000000-05:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date fixed offset-west"
+          },
+          "columns": ["ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_fixed": "2026-12-23T04:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "fixed:bare-date",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "fields": {
+          "ctso_name": "date fixed bare-date",
+          "ctso_day": "",
+          "ctso_daylocal": "",
+          "ctso_moment": "",
+          "ctso_fixed": "2026-12-22"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "date fixed bare-date"
+          },
+          "columns": ["ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Fixed must have a valid date format. Example: {1}"],
+        "rows": []
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

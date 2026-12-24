@@ -211,7 +211,8 @@ test('source-owned JSON configuration is read from its discovered file, never fe
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-rte-config-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'source.js');
-  await fs.writeFile(file, JSON.stringify({ defaultSupportedProps: { extraPlugins: 'sourceplugin' } }));
+  // Editors on Windows save the file with a byte order mark.
+  await fs.writeFile(file, '\uFEFF' + JSON.stringify({ defaultSupportedProps: { extraPlugins: 'sourceplugin' } }));
   const cache = cacheFixture(),
     result = await captureRichTextAssets(cache, live, {
       schemas: {

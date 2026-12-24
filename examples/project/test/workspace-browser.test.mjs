@@ -103,7 +103,6 @@ test('custom workspaces search and page lookups, retain selections and edit rela
     observed: {
       sdkMessages,
       codeComponents: { [id]: 'exa_ExamplePages.ExampleAccountFields' },
-      evidence: 'Sample component tag and manifest',
     },
   });
   await signInContext(context, sim, 'a4300000-0000-4000-8000-000000002001');
@@ -186,6 +185,14 @@ test('custom workspaces search and page lookups, retain selections and edit rela
       'Cedar Commerce',
     );
     assert.ok(await page.getByRole('button', { name: 'Choose parent account', exact: true }).isDisabled());
+    // An emptied lookup is saved with a DELETE of its reference: the portal refuses a bind of null.
+    await page.goto(sim.url + '/approach/' + approach + '/account/?id=' + account + '&mode=edit');
+    await ready();
+    await page.getByRole('button', { name: 'Clear parent account', exact: true }).click();
+    await page.getByRole('button', { name: 'Save account', exact: true }).click();
+    await page.waitForURL((url) => !url.searchParams.has('mode'));
+    await ready();
+    assert.equal(await page.locator('[data-field=parentaccountid] .demo-lookup-display').inputValue(), '');
     await page.locator('[name=contact-search]').fill('Example');
     await page.locator('[data-contact-query]').getByRole('button', { name: 'Search', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('[data-contact-rows] tr').length === 1);

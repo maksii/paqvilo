@@ -139,7 +139,9 @@ async function simulator(t, { images = false, fullImage = false, applicationUser
 }
 
 test('portal image reads project saved bytes, survive restart and distinguish thumbnails from unavailable full images', async (t) => {
-  const { app, call, restart } = await simulator(t, { images: true });
+  // The image of the saved row is read from the answer of the write.
+  const observed = { webApiWriteHeaders: 'local' };
+  const { app, call, restart } = await simulator(t, { images: true, observed });
   const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jJ1sAAAAASUVORK5CYII=';
   const route = `x_items(${ITEM})`;
   const saved = await call('PATCH', route, JSON.stringify({ x_image: image }), {
@@ -445,7 +447,9 @@ test('a file column keeps a backslash or slash in the file name and refuses a do
 
 // @test-kind contract: portal range reads expose a stable validator and cannot mix file versions
 test('portal file ranges return partial bytes and reject continuation after replacement', async (t) => {
-  const { call } = await simulator(t);
+  // Recorded sites send no ETag with a download (webApiFileDownload: portal-range).
+  const observed = { webApiFileDownload: 'local' };
+  const { call } = await simulator(t, { observed });
   const file = `x_items(${ITEM})/x_doc`;
   const bytes = { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'file.txt' };
   assert.equal((await call('PATCH', file, 'first', bytes)).status, 204);

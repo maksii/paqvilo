@@ -1,17 +1,43 @@
 // Startup-profile services are trusted local processes. Keep credentials out of configuration, output and state.
 import { isDeepStrictEqual } from 'node:util';
 import { companionEnvironment } from './companion-environment.mjs';
+import { resolveTemplate, SECRETS, usesPlaceholder } from './companion-placeholders.mjs';
 import { captureCompanionStderr } from './companion-stderr.mjs';
-import { pluginOutboundSettings } from './config-keys.mjs';
+import { looksSecret } from './companion-redaction.mjs';
+import { companionLogs } from './companion-log.mjs';
+import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
+import { outboundGuard, proxyVariables } from './outbound-guard.mjs';
 import { companionCredentials, secretMarker } from './companion-credentials.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { startCodeAppDevServers } from '../../lense/code-app-dev-servers.mjs';
+import { childGroupRecorder, endLeftoverGroups } from '../../lense/child-groups.mjs';
+import { onShutdownSignals } from '../../lense/signal-forwarding.mjs';
 import { takeWriterLock, releaseWriterLock } from './transactional-files.mjs';
 import { holdLoopbackPort } from './loopback-port.mjs';
+import { keepFolder } from './start-writes.mjs';
 
-const inherited =
-  /^(?:PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|SystemRoot|ComSpec|TMPDIR|TEMP|TMP|DOTNET_ROOT|LANG|TZ)$/i;
+// What a companion takes from the environment of its runtime; the case is ignored. Every other name stays out, since a
+// shell can hold feed credentials, tokens and connection strings. On Windows, Node itself adds SystemDrive, windir and
+// USERNAME to a child.
+const INHERITED = new Set(
+  [
+    // Finding and running commands.
+    ['PATH', 'PATHEXT', 'SystemRoot', 'ComSpec'],
+    // The user's folders and the temporary folder.
+    ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP'],
+    // Program folders: NuGet fails without them, PowerShell finds its modules there, and a 32-bit child derives its own.
+    ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData'],
+    // The machine: MSBuild takes the steps of another system without OS, and Python reads the processor here.
+    ['OS', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS'],
+    // Where .NET and the restored packages are.
+    ['DOTNET_ROOT', 'NUGET_PACKAGES'],
+    // Language and time zone.
+    ['LANG', 'TZ'],
+  ]
+    .flat()
+    .map((name) => name.toUpperCase()),
+);
 const closeListener = (listener) => new Promise((resolve) => listener.close(resolve));
 
 // Hold the TCP reservation until spawn. The child binds the port only after close(): the port lies outside the range the
@@ -43,22 +69,6 @@ async function reserve(signal) {
   }
 }
 
-function interpolate(value, urls, name, identity) {
-  // Substitute once: neither a supplied credential nor an interpolated URL is itself a template.
-  return value.replace(
-    /\$\{(?:([\w-]+)\.)?(origin|clientId|clientSecret|tenantId|authorityUrl)\}/g,
-    (_, key, field) => {
-      if (field !== 'origin') {
-        if (key || !identity?.[field])
-          throw new Error('Unavailable companion identity in service ' + name + ': ' + field);
-        return identity[field];
-      }
-      const url = urls.get(key ?? name);
-      if (!url) throw new Error('Unknown companion origin in service ' + name + '.');
-      return url.origin;
-    },
-  );
-}
 function merge(target, entries) {
   for (const [key, value] of Object.entries(entries)) {
     if (Object.hasOwn(target, key) && !isDeepStrictEqual(target[key], value))
@@ -67,37 +77,78 @@ function merge(target, entries) {
   }
 }
 
-function resolveTemplate(value, urls, name, identity) {
-  if (typeof value === 'string') return interpolate(value, urls, name, identity);
-  if (!value || typeof value !== 'object') return value;
-  const resolve = (entry) => resolveTemplate(entry, urls, name, identity);
-  if (Array.isArray(value)) return value.map(resolve);
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, resolve(entry)]));
+// `choices` is null for an environment variable, and otherwise names what Mirage would have replaced.
+function keptReport(context, name) {
+  return (text, setting, choices) =>
+    context.diagnostic?.({
+      code: 'COMPANION_VARIABLE_NOT_REPLACED',
+      message:
+        `Companion service ${name} gets ${text} in ${setting} as it is written: ` +
+        (choices
+          ? `it is no placeholder of Mirage. ${choices} Write $${text} if that is intended.`
+          : `Mirage does not replace environment variables. Write $${text} if that is intended, or forward the variable with passEnv.`),
+    });
+}
+
+/** The user's word in `plainEnv` decides; a name in it that is a likely mistake is reported, never its value. */
+function reportPlainSecrets({ name, plainEnv = [] }, env, context) {
+  const secret = plainEnv.filter((key) => looksSecret(key, env[key]));
+  if (secret.length)
+    context.diagnostic?.({
+      code: 'COMPANION_PLAIN_SECRET',
+      message:
+        `Companion service ${name}: plainEnv shows ${secret.join(', ')} in its log and error output, but the name or ` +
+        'the value looks like a secret. Remove it from plainEnv unless it is none.',
+    });
+}
+
+// Service names are unique within a site, so the default path names both.
+function logPathOf({ name, logFile }, { site }) {
+  if (logFile !== true) return logFile;
+  const folder = site ? [site.replace(/[^\w.-]/g, '_')] : [];
+  return path.join('mirage', 'companions', ...folder, name + '.log');
+}
+
+// The address that answers when the service is ready, with the placeholders of readinessPath or readinessUrl replaced.
+function readinessAddress({ name, readinessTemplate }, url, resolve) {
+  if (!readinessTemplate) return url.href;
+  const { setting, text } = readinessTemplate;
+  const address = URL.parse(resolve(text, setting), url);
+  if (address?.origin !== url.origin || address.username || address.password || address.hash)
+    throw new Error(`Companion service ${name}: ${setting} must stay on ${url.origin}.`);
+  return address.href;
 }
 
 function serviceApp(service, urls, owner, context, revocations, plan) {
   const { devServer, name } = service;
   const url = urls.get(name);
   const credentials = companionCredentials(service, context, revocations);
-  const resolve = (value) => resolveTemplate(value, urls, name);
-  const environment = (value) =>
-    resolveTemplate(value, urls, name, {
-      clientId: credentials.MIRAGE_CLIENT_ID,
-      clientSecret: credentials.MIRAGE_CLIENT_SECRET,
-      tenantId: context.dataverse?.tenantId,
-      authorityUrl: context.dataverse?.authority,
-    });
-  merge(plan.values, environment(service.environmentVariables));
+  const identity = {
+    clientId: credentials.MIRAGE_CLIENT_ID,
+    clientSecret: credentials.MIRAGE_CLIENT_SECRET,
+    tenantId: context.dataverse?.tenantId,
+    authorityUrl: context.dataverse?.authority,
+    dataverseOrigin: context.dataverse?.origin,
+    storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
+    serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
+  };
+  const scope = { name, urls, identity, onKept: keptReport(context, name) };
+  const resolve = (value, setting) => resolveTemplate(value, setting, scope);
+  // Secrets go only into variables: those of the process and those of the organization.
+  const environment = (value, setting) => resolveTemplate(value, setting, { ...scope, secrets: true });
+  merge(plan.values, environment(service.environmentVariables, 'environmentVariables'));
   for (const [schema, template] of Object.entries(service.environmentVariables)) {
-    if (template?.includes('${clientSecret}'))
-      plan.secretBindings.set(schema, { secret: credentials.MIRAGE_CLIENT_SECRET, value: plan.values[schema] });
+    const field = [...SECRETS].find((secret) => template && usesPlaceholder(template, secret));
+    if (field) plan.secretBindings.set(schema, { secret: identity[field], value: plan.values[schema] });
   }
   merge(plan.rules, service.pluginRules);
-  merge(plan.operations, resolve(service.operations));
-  for (const { from, to } of service.rewrites) plan.rewrites.push({ from, to: resolve(to) });
+  merge(plan.operations, resolve(service.operations, 'operations'));
+  for (const { from, to } of service.rewrites) plan.rewrites.push({ from, to: resolve(to, 'the rewrite of ' + from) });
+  const command = resolveTemplate(devServer.command, 'command', { ...scope, keepsUnknown: true });
+  const declared = { ...companionEnvironment(service), ...environment(devServer.env, 'env') };
+  reportPlainSecrets(service, declared, context);
   const env = {
-    ...companionEnvironment(service),
-    ...environment(devServer.env),
+    ...declared,
     ...(service.dynamic && { PORT: url.port }),
     MIRAGE_COMPANION_ORIGIN: url.origin,
     MIRAGE_ORIGIN: owner.admin,
@@ -106,9 +157,16 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
     MIRAGE_DATAVERSE_ORIGIN: context.dataverse?.origin ?? '',
     MIRAGE_AUTHORITY_URL: context.dataverse?.authority ?? '',
     MIRAGE_TENANT_ID: context.dataverse?.tenantId ?? '',
+    ...context.azure,
     ...credentials,
   };
-  return { ...service, localAppUrl: url.href, devServer: { ...devServer, env } };
+  return {
+    ...service,
+    owner,
+    localAppUrl: readinessAddress(service, url, resolve),
+    devServer: { ...devServer, command, env },
+    ...(service.logFile && { logPath: logPathOf(service, owner) }),
+  };
 }
 
 // The organization has one ordered outbound policy. Resolve canonical URL prefixes before launching
@@ -155,41 +213,99 @@ async function prepare(services, reservations, context, signal, revocations) {
   return plan;
 }
 
+/** Switches the guard on for the services that ask for it. Returns it, or undefined when none does. */
+function guardOutbound(plan, context) {
+  const guarded = plan.apps.filter((app) => app.outbound);
+  if (!guarded.length) return undefined;
+  const guard = outboundGuard(effectiveRewrites(context.outboundPolicy(plan), context.dataverse?.origin));
+  for (const { name, devServer } of guarded) {
+    const proxies = proxyVariables(devServer.env);
+    if (proxies.length)
+      context.diagnostic?.({
+        code: 'COMPANION_PROXY_IGNORED',
+        message:
+          `Companion service ${name} does not get ${proxies.join(', ')}: outbound: loopback-only allows no proxy, ` +
+          'because a proxy forwards requests to other hosts.',
+      });
+    devServer.env = guard.environment(devServer.env, devServer.command, (text) =>
+      context.diagnostic?.({
+        code: 'COMPANION_OUTBOUND_NOT_BLOCKED',
+        message: `Companion service ${name}: outbound: loopback-only cannot block a part of it: ${text}.`,
+      }),
+    );
+  }
+  return guard;
+}
+
+// A start that fails takes the folder of the records away again.
+function recordedGroups(stateDir) {
+  const groups = childGroupRecorder(stateDir);
+  if (groups.folder) keepFolder(groups.folder);
+  return groups;
+}
+
 export async function startCompanions(services, context) {
   const reservations = new Set(),
     revocations = [];
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  let supervisor, detach, closing;
+  // Whoever cancelled the start learns the reason it gave.
+  const cancelled = () => controller.abort(context.signal.reason);
+  let supervisor,
+    detach,
+    closing,
+    logs,
+    guard,
+    running = 0;
   const close = () =>
     (closing ??= (async () => {
       try {
         await supervisor?.close();
+        running = 0;
       } finally {
         for (const revoke of revocations) revoke();
+        guard?.close();
         await detach?.();
       }
     })());
-  const unexpectedExit = () => {
+  const logFileOf = (app) => path.resolve(context.stateDir, app.logPath);
+  const nextStep = (app) => {
+    if (app.logPath) return `Its output is in ${logFileOf(app)}.`;
+    const lastLines = app.captureStderr
+      ? ''
+      : ', or captureStderr: true to see its last error lines when a start fails';
+    return `Set logFile: true on the service to keep its output${lastLines}.`;
+  };
+  const unexpectedExit = (failure) => {
     if (controller.signal.aborted) return;
     cancel();
-    context.onFailure();
+    context.onFailure(failure);
     if (detach) void close().catch(context.onRestoreFailure);
   };
-  if (context.handleSignals) {
-    process.once('SIGINT', cancel);
-    process.once('SIGTERM', cancel);
-  }
+  const releaseSignals = context.handleSignals ? onShutdownSignals(cancel) : () => {};
+  // The start was cancelled, or the runtime was closed during it; once the services run, only close() stops them.
+  context.signal?.addEventListener('abort', cancelled, { once: true });
+  if (context.signal?.aborted) cancelled();
   try {
     let plan;
     try {
+      // Services of a killed runtime can still hold a fixed port of this group.
+      if (context.stateDir) await endLeftoverGroups(context.stateDir);
       plan = await prepare(services, reservations, context, controller.signal, revocations);
+      logs = companionLogs(plan.apps, context.portals ?? [context], context.stateDir);
+      guard = guardOutbound(plan, context);
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
+        kind: 'Companion service',
+        nextStep,
         signal: controller.signal,
-        inheritedEnv: Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.test(key))),
+        inheritedEnv: Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => INHERITED.has(key.toUpperCase())),
+        ),
         releaseReservation: (app) => app.reservation?.launch(),
         output: null,
+        captureOutput: logs.capture,
+        groups: recordedGroups(context.stateDir),
         captureStderr: (app, stream) => captureCompanionStderr(app, stream, plan.apps, context.portals ?? [context]),
         onFailure: unexpectedExit,
       });
@@ -200,12 +316,24 @@ export async function startCompanions(services, context) {
     controller.signal.throwIfAborted();
     detach = await context.attach(plan);
     controller.signal.throwIfAborted();
-    return { close };
+    running = plan.apps.length;
+    return {
+      close,
+      /** The services that have not been stopped yet. */
+      running: () => running,
+      /** The log files of the services that belong to one portal, by service name. */
+      logFiles: (owner) =>
+        Object.fromEntries(
+          plan.apps.filter((app) => app.owner === owner && app.logPath).map((app) => [app.name, logFileOf(app)]),
+        ),
+    };
   } catch (error) {
     await close();
+    // Each child closes its own file; this releases the ones of services that never started.
+    logs?.close();
     throw error;
   } finally {
-    process.off('SIGINT', cancel);
-    process.off('SIGTERM', cancel);
+    context.signal?.removeEventListener('abort', cancelled);
+    releaseSignals();
   }
 }

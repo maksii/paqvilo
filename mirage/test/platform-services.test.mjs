@@ -121,6 +121,65 @@ test('the implicit grant token endpoint issues a signed ID token for the signed-
   assert.equal(redirect.status, 302);
 });
 
+// @test-kind observation: the portal user token of a signed-in contact, two live runs on one site (paqvilo-developer list-aj-webapi RESULTS.md W10): claims and their order, header, lifetime, cache header, no anti-forgery token asked for, GET 404 without a body
+test('the portal user token carries the recorded claims of the signed-in contact', async (t) => {
+  const { app, session } = await servicesFixture(t);
+  const address = `${app.url}/_services/auth/portalusertoken`;
+  const issue = async (target, headers) => {
+    const response = await fetch(target, { method: 'POST', headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/jwt; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'), 'private, no-cache, no-store, must-revalidate');
+    const [header, payload, signature] = (await response.text()).split('.');
+    const key = await (await fetch(`${new URL(target).origin}/_services/auth/publickey`)).text();
+    assert.equal(createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(key, signature, 'base64url'), true);
+    assert.deepEqual(decode(header), { typ: 'JWT', alg: 'RS256', nonce: '' });
+    return decode(payload);
+  };
+  const claims = await issue(address, session);
+  assert.deepEqual(Object.keys(claims), [
+    ...['sub', 'preferred_username', 'phone_number', 'given_name', 'family_name', 'email', 'oid', 'name', 'userid'],
+    ...['aud', 'appid', 'tid', 'scp', 'iat', 'nbf', 'exp', 'iss'],
+  ]);
+  const { sub, phone_number, given_name, family_name, email, oid, name, iss } = claims;
+  assert.deepEqual(
+    [sub, phone_number, given_name, family_name, email, oid, name, iss],
+    [CONTACT, '', 'Ada', 'Lovelace', 'ada@example.test', CONTACT, 'Ada Lovelace', new URL(app.url).host],
+  );
+  const guid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+  for (const claim of ['preferred_username', 'aud', 'tid', 'scp']) {
+    assert.match(claims[claim], guid, claim);
+    assert.ok(![CONTACT, SITE, '00000000-0000-0000-0000-000000000000'].includes(claims[claim]), claim);
+  }
+  assert.equal(claims.appid, claims.aud);
+  assert.doesNotMatch(claims.userid, guid);
+  assert.equal(claims.exp - claims.nbf, 3600);
+  assert.ok([0, 1].includes(claims.nbf - claims.iat));
+  const read = await fetch(address, { headers: session });
+  assert.deepEqual([read.status, await read.text()], [404, '']);
+
+  // The values Mirage invents stay the same for the project.
+  const again = await servicesFixture(t);
+  const later = await issue(`${again.app.url}/_services/auth/portalusertoken`, again.session);
+  const times = { iat: 0, nbf: 0, exp: 0, iss: '' };
+  assert.deepEqual({ ...later, ...times }, { ...claims, ...times });
+});
+
+// @test-kind security: the portal user token names the signed-in contact, so a page of another site must not get one, and a signed-out visitor's names nobody
+test('the portal user token is refused to other sites and names nobody signed out', async (t) => {
+  const { app, session } = await servicesFixture(t);
+  const address = `${app.url}/_services/auth/portalusertoken`;
+  for (const foreign of [{ origin: 'https://contoso.example' }, { 'sec-fetch-site': 'cross-site' }]) {
+    const refused = await fetch(address, { method: 'POST', headers: { ...session, ...foreign } });
+    assert.equal(refused.status, 403, JSON.stringify(foreign));
+    assert.doesNotMatch(refused.headers.get('content-type') ?? '', /jwt/);
+    assert.doesNotMatch(await refused.text(), /eyJ/);
+  }
+  const anonymous = await fetch(address, { method: 'POST' });
+  assert.equal(anonymous.status, 200);
+  assert.deepEqual(Object.keys(decode((await anonymous.text()).split('.')[1])), ['iat', 'nbf', 'exp', 'iss']);
+});
+
 // @test-kind contract+observation: the portal token endpoint accepts the documented implicit token response type and rejects other explicit types with the id hosted session F4 answered response_type=code with (paqvilo-developer hosted-f4 implicit runs a and b).
 test('the implicit grant endpoint validates the requested response type', async (t) => {
   const { app, session } = await servicesFixture(t);
@@ -609,7 +668,12 @@ test('native grid actions activate, deactivate, associate, disassociate and down
   const call = (action, body) =>
     fetch(`${app.url}/_services/${action}/site`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...session },
+      headers: {
+        'content-type': 'application/json',
+        'x-requested-with': 'XMLHttpRequest',
+        __RequestVerificationToken: app.csrf,
+        ...session,
+      },
       body: JSON.stringify(body),
     });
   const child = (id) => app.store.snapshot().tables.child.find((row) => row.childkey === id);
@@ -650,16 +714,13 @@ test('native grid actions activate, deactivate, associate, disassociate and down
       headers: session,
     });
     assert.equal(file.status, 200);
-    assert.equal(file.headers.get('content-type'), 'text/csv; charset=utf-8');
-    assert.equal(
-      file.headers.get('content-disposition'),
-      'attachment; filename="Children.csv"; filename*=UTF-8\'\'Children.csv',
-    );
+    assert.equal(file.headers.get('content-type'), 'text/csv');
+    assert.equal(file.headers.get('content-disposition'), 'attachment; filename="Children.csv"');
     const bytes = Buffer.from(await file.arrayBuffer());
     assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'the CSV starts with a UTF-8 byte order mark');
     const lines = bytes.subarray(3).toString('utf8').split('\r\n');
-    assert.equal(lines[0], 'Child name');
-    assert.ok(lines.includes('Pending child'), lines.join('|'));
+    assert.equal(lines[0], '"Child name",');
+    assert.ok(lines.includes('"Pending child",'), lines.join('|'));
     // A download key is served once.
     assert.equal(
       (await fetch(`${app.url}/_services/${action}/site?key=${encodeURIComponent(sessionKey)}`, { headers: session }))
@@ -667,6 +728,156 @@ test('native grid actions activate, deactivate, associate, disassociate and down
       204,
     );
   }
+});
+
+async function associationFixture(t) {
+  const { simulatorFixture, parentId, otherParentId, acceptedId, pendingId, foreignId } =
+    await import('./fixtures/subgrid.mjs');
+  const tags = [1, 2].map((n) => `66666666-6666-6666-6666-66666666666${n}`);
+  const app = await simulatorFixture(t, {
+    edit: (state) => {
+      state.mappings.tag = { entitySet: 'tags', idColumn: 'tagkey', nameColumn: 'name' };
+      state.mappings.parent_tag = { entitySet: 'parent_tags', idColumn: 'parent_tagid', intersect: true };
+      state.mappings.parent.relationships.parent_tags = {
+        entity: 'tag',
+        from: 'parentkey',
+        to: 'tagkey',
+        many: true,
+        type: 'many-to-many',
+        schemaName: 'parent_tags',
+        intersect: { entity: 'parent_tag', from: 'parentkey', to: 'tagkey' },
+      };
+      state.tables.tag = tags.map((tagkey, index) => ({ tagkey, name: `Tag ${index}` }));
+      state.tables.parent_tag = [];
+      // The visitor may write only the children that name them as their contact.
+      const [parents, children] = state.permissions;
+      parents.operations.push('append', 'appendTo');
+      Object.assign(children, {
+        scope: 'contact',
+        field: 'contact',
+        operations: ['read', 'update', 'append', 'appendTo'],
+      });
+      state.permissions.push({ ...parents, id: 'editor-tag', entity: 'tag' });
+      for (const row of state.tables.child) row.contact = row.childkey === foreignId ? 'someone else' : 'editor';
+    },
+  });
+  const session = signInHeaders(app, 'editor', { roles: ['Editor'] });
+  const call = (action, schemaName, ids, target = { LogicalName: 'parent', Id: otherParentId }) =>
+    fetch(`${app.url}/_services/${action}/site`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...session },
+      body: JSON.stringify({
+        Target: target,
+        Relationship: { SchemaName: schemaName },
+        RelatedEntities: ids.map((Id) => ({ LogicalName: 'related', Id })),
+      }),
+    });
+  return { app, call, parentId, otherParentId, acceptedId, pendingId, foreignId, tags };
+}
+const MISSING = '99999999-9999-4999-8999-999999999999';
+
+test('a refused record leaves a one-to-many association or disassociation of several records unwritten', async (t) => {
+  const { app, call, parentId, acceptedId, pendingId, foreignId } = await associationFixture(t);
+  const parents = () =>
+    app.store
+      .snapshot()
+      .tables.child.map((row) => [row.childkey, row.parentlookup?.id ?? row.parentlookup])
+      .filter(([id]) => id !== foreignId);
+  const before = parents();
+  for (const [refused, status] of [
+    [MISSING, 404],
+    [foreignId, 403],
+    ['nope', 400],
+  ]) {
+    for (const action of ['entity-lookup-associate', 'entity-grid-disassociate']) {
+      const response = await call(action, 'children', [acceptedId, refused, pendingId]);
+      assert.equal(response.status, status, `${action} ${refused}`);
+      assert.deepEqual(parents(), before, `${action} ${refused}`);
+    }
+  }
+  assert.equal((await call('entity-lookup-associate', 'children', [acceptedId], null)).status, 400);
+  assert.equal((await call('entity-lookup-associate', 'children', [acceptedId, pendingId, acceptedId])).status, 204);
+  assert.ok(parents().every(([, id]) => id !== parentId));
+  assert.equal((await call('entity-grid-disassociate', 'children', [acceptedId, pendingId])).status, 204);
+  assert.ok(parents().every(([, id]) => id == null));
+});
+
+test('a refused record leaves a many-to-many association or disassociation of several records unwritten', async (t) => {
+  const { app, call, tags } = await associationFixture(t);
+  const edges = () => app.store.snapshot().tables.parent_tag.map((row) => row.tagkey?.id ?? row.tagkey);
+  const missing = await call('entity-lookup-associate', 'parent_tags', [tags[0], MISSING, tags[1]]);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(edges(), []);
+  assert.equal((await call('entity-lookup-associate', 'parent_tags', [tags[0], 'nope'])).status, 400);
+  assert.deepEqual(edges(), []);
+  assert.equal((await call('entity-lookup-associate', 'parent_tags', tags)).status, 204);
+  assert.deepEqual(edges(), tags);
+  assert.equal((await call('entity-grid-disassociate', 'parent_tags', [tags[0], MISSING])).status, 404);
+  assert.deepEqual(edges(), tags);
+  assert.equal((await call('entity-grid-disassociate', 'parent_tags', tags)).status, 204);
+  assert.deepEqual(edges(), []);
+});
+
+test('a live portal gets one association request per record and stops at the first refusal', async (t) => {
+  const { handleNativeService } = await import('../lib/native-services.mjs');
+  const { serveRoutes } = await import('./support/route-server.mjs');
+  const id = (digit) => `${String(digit).repeat(8)}-0000-4000-8000-000000000000`;
+  const relationships = {
+    parent_tags: { entity: 'tag', from: 'parentid', to: 'tagid', many: true, schemaName: 'parent_tags', intersect: {} },
+  };
+  const parent = { logicalName: 'parent', entitySet: 'parents', idColumn: 'parentid', relationships };
+  const requests = [];
+  const context = {
+    config: { mode: 'live' },
+    portal: { website: { id: id(9) } },
+    csrf: 'invented-token',
+    origin: 'http://localhost:3000',
+    identity: {},
+    store: new DataStore({ state: { mappings: { parent }, tables: {}, permissions: [], settings: {} } }),
+    change: (fn) => fn(),
+    liveMapping: (logical) => ({ entitySet: `${logical}s` }),
+    live: {
+      request: async (url, { method }) => {
+        requests.push(`${method} ${url}`);
+        return { status: requests.length === 2 ? 404 : 204 };
+      },
+    },
+  };
+  const origin = await serveRoutes(t, (req, res, url) => handleNativeService(req, res, url, context));
+  const response = await fetch(`${origin}/_services/entity-lookup-associate/${id(9)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', __RequestVerificationToken: context.csrf },
+    body: JSON.stringify({
+      Target: { LogicalName: 'parent', Id: id(1) },
+      Relationship: { SchemaName: 'parent_tags' },
+      RelatedEntities: [2, 3, 4].map((digit) => ({ LogicalName: 'tag', Id: id(digit) })),
+    }),
+  });
+  assert.equal(response.status, 404);
+  assert.deepEqual(requests, Array(2).fill(`POST /_api/parents(${id(1)})/parent_tags/$ref`));
+});
+
+test('a grid answers when the time zone cookie is not valid percent-encoding', async (t) => {
+  const { simulatorFixture, parentId } = await import('./fixtures/subgrid.mjs');
+  const app = await simulatorFixture(t);
+  const session = signInHeaders(app, 'editor', { roles: ['Editor'] });
+  const page = await (await fetch(`${app.url}/?id=${parentId}`, { headers: session })).text();
+  const start = page.indexOf('class="entity-grid subgrid');
+  const [layout] = JSON.parse(
+    Buffer.from(/data-view-layouts="([^"]*)"/.exec(page.slice(start))[1], 'base64').toString('utf8'),
+  );
+  const response = await fetch(`${app.url}/_services/entity-subgrid-data.json/site`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      __RequestVerificationToken: app.csrf,
+      ...session,
+      cookie: [session.cookie, 'timeZoneCode=100%'].filter(Boolean).join('; '),
+    },
+    body: JSON.stringify({ base64SecureConfiguration: layout.Base64SecureConfiguration, page: 1, pageSize: 2 }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).Records.length, 2);
 });
 
 test("list OData feeds are removed by default: /_odata falls through to the site's page-not-found handling", async () => {

@@ -1,0 +1,721 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-elastic-changes",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse Web API",
+    "version": "9.2",
+    "scope": "The delta of an elastic table with change tracking whose key has a row in two partitions: one changed, one deleted, one of each in either order, both changed, both deleted, and one changed and then deleted: the entries of that key in their order and the rows left; and the columns a changed entry holds although $select names two. Changes reach the recorded delta up to half a minute late. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-elastic-changes-a",
+      "sha256": "1365255026e358e78f08ebf9d63a8bf69a3f1bbc18fb41c43408ca0c3272c8d3",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-elastic-changes-b",
+      "sha256": "54c70ded8654c6979815767f5c675cc791e6407b1f3c457cfef2fc9b2a83ab5b",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "change-p1",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009700",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009700",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009700,partitionid='p1')",
+            "body": {
+              "ctso_name": "changed p1"
+            }
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "columns": ["ctso_uptrackid", "partitionid", "ctso_name", "id", "reason"]
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid&$filter=ctso_uptrackid eq c5c5c5c5-0000-4000-8000-000000009700"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            {
+              "partitionid": "p1",
+              "ctso_name": "changed p1",
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009700"
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "partitionid": "p1",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "changed p1",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009700"
+                },
+                {
+                  "partitionid": "p2",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "first p2",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009700"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": ["/after/0/body/value/0/versionnumber", "/after/0/body/value/1/versionnumber"]
+    },
+    {
+      "id": "delete-p2",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009710",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009710",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "DELETE",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009710,partitionid='p2')"
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "columns": ["ctso_uptrackid", "partitionid", "ctso_name", "id", "reason"]
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid&$filter=ctso_uptrackid eq c5c5c5c5-0000-4000-8000-000000009710"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            {
+              "id": "c5c5c5c5-0000-4000-8000-000000009710",
+              "reason": "deleted"
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "partitionid": "p1",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "first p1",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009710"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": ["/after/0/body/value/0/versionnumber"]
+    },
+    {
+      "id": "change-p1-delete-p2",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009720",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009720",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009720,partitionid='p1')",
+            "body": {
+              "ctso_name": "changed p1"
+            }
+          },
+          {
+            "method": "DELETE",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009720,partitionid='p2')"
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "columns": ["ctso_uptrackid", "partitionid", "ctso_name", "id", "reason"]
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid&$filter=ctso_uptrackid eq c5c5c5c5-0000-4000-8000-000000009720"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            {
+              "partitionid": "p1",
+              "ctso_name": "changed p1",
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009720"
+            },
+            {
+              "id": "c5c5c5c5-0000-4000-8000-000000009720",
+              "reason": "deleted"
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "partitionid": "p1",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "changed p1",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009720"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": ["/after/0/body/value/0/versionnumber"]
+    },
+    {
+      "id": "delete-p2-change-p1",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009730",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009730",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "DELETE",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009730,partitionid='p2')"
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009730,partitionid='p1')",
+            "body": {
+              "ctso_name": "changed p1"
+            }
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "columns": ["ctso_uptrackid", "partitionid", "ctso_name", "id", "reason"]
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid&$filter=ctso_uptrackid eq c5c5c5c5-0000-4000-8000-000000009730"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            {
+              "id": "c5c5c5c5-0000-4000-8000-000000009730",
+              "reason": "deleted"
+            },
+            {
+              "partitionid": "p1",
+              "ctso_name": "changed p1",
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009730"
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "partitionid": "p1",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "changed p1",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009730"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": ["/after/0/body/value/0/versionnumber"]
+    },
+    {
+      "id": "change-both",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009740",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009740",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009740,partitionid='p1')",
+            "body": {
+              "ctso_name": "changed p1"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009740,partitionid='p2')",
+            "body": {
+              "ctso_name": "changed p2"
+            }
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "columns": ["ctso_uptrackid", "partitionid", "ctso_name", "id", "reason"]
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid&$filter=ctso_uptrackid eq c5c5c5c5-0000-4000-8000-000000009740"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            {
+              "partitionid": "p1",
+              "ctso_name": "changed p1",
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009740"
+            },
+            {
+              "partitionid": "p2",
+              "ctso_name": "changed p2",
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009740"
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "partitionid": "p1",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "changed p1",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009740"
+                },
+                {
+                  "partitionid": "p2",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "changed p2",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009740"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": ["/after/0/body/value/0/versionnumber", "/after/0/body/value/1/versionnumber"]
+    },
+    {
+      "id": "delete-both",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009750",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009750",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "DELETE",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009750,partitionid='p1')"
+          },
+          {
+            "method": "DELETE",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009750,partitionid='p2')"
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "columns": ["ctso_uptrackid", "partitionid", "ctso_name", "id", "reason"]
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid&$filter=ctso_uptrackid eq c5c5c5c5-0000-4000-8000-000000009750"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            {
+              "id": "c5c5c5c5-0000-4000-8000-000000009750",
+              "reason": "deleted"
+            },
+            {
+              "id": "c5c5c5c5-0000-4000-8000-000000009750",
+              "reason": "deleted"
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "change-p1-delete-p1",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009760",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009760",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009760,partitionid='p1')",
+            "body": {
+              "ctso_name": "changed p1"
+            }
+          },
+          {
+            "method": "DELETE",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009760,partitionid='p1')"
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "columns": ["ctso_uptrackid", "partitionid", "ctso_name", "id", "reason"]
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid&$filter=ctso_uptrackid eq c5c5c5c5-0000-4000-8000-000000009760"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            {
+              "id": "c5c5c5c5-0000-4000-8000-000000009760",
+              "reason": "deleted"
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "partitionid": "p2",
+                  "versionnumber": "<volatile>",
+                  "ctso_name": "first p2",
+                  "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009760"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": ["/after/0/body/value/0/versionnumber"]
+    },
+    {
+      "id": "columns-of-a-change",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009770",
+              "partitionid": "p1",
+              "ctso_name": "first p1"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_uptracks",
+            "body": {
+              "ctso_uptrackid": "c5c5c5c5-0000-4000-8000-000000009770",
+              "partitionid": "p2",
+              "ctso_name": "first p2"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptracks?$select=ctso_name,partitionid",
+            "headers": {
+              "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uptracks(ctso_uptrackid=c5c5c5c5-0000-4000-8000-000000009770,partitionid='p1')",
+            "body": {
+              "ctso_name": "changed p1"
+            }
+          }
+        ],
+        "request": {
+          "method": "GET",
+          "path": "<delta link>",
+          "headers": {
+            "prefer": "odata.track-changes,odata.include-annotations=\"*\""
+          },
+          "names": true
+        },
+        "after": []
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "value": [
+            [
+              "_createdby_value",
+              "_modifiedby_value",
+              "_ownerid_value",
+              "_owningbusinessunit_value",
+              "createdon",
+              "ctso_name",
+              "ctso_uptrackid",
+              "modifiedon",
+              "partitionid",
+              "versionnumber"
+            ]
+          ]
+        },
+        "after": []
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

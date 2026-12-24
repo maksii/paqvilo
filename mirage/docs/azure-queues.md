@@ -18,9 +18,13 @@ defaults:
 
 The [Azure Queues connector](https://learn.microsoft.com/en-us/connectors/azurequeues/) actions run against
 organization state. Connections with the same account and queue share messages in that organization.
+Processes can use the same queues through the [Azure SDK endpoints](azure-sdk-endpoints.md).
 Every V2 action takes `storageAccountName`. Use `exampleorders` or `https://exampleorders.queue.core.windows.net/`
 for this binding. The endpoint is a label. Mirage makes no network calls. Keep credentials and SAS URLs out of
 the connection and action inputs. Older actions without the `_V2` suffix omit `storageAccountName`.
+
+The actions take no part in the Dataverse transaction of the flow run. A change is committed when the action ends, and it
+stays if the run fails afterwards.
 
 ## Send and acknowledge an event
 

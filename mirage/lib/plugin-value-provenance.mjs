@@ -11,3 +11,12 @@ export function copyPluginValueSource(source, target) {
   if (wire) rememberPluginValue(target, wire);
   return target;
 }
+
+const collectionNames = new WeakMap();
+/** Keeps the EntityName a request gave a list of rows, which the list itself cannot hold. */
+export function nameCollection(rows, entityName) {
+  collectionNames.set(rows, entityName);
+  return rows;
+}
+/** The EntityName that nameCollection kept for the list, or undefined. */
+export const collectionName = (rows) => collectionNames.get(rows);

@@ -3,10 +3,13 @@
 import { DataError } from './data-error.mjs';
 import { metadataComponentId, unreadableField } from './dataverse-metadata.mjs';
 import { organizationRecord } from './organization-context.mjs';
-import { onceReporter } from './dataverse-addon-common.mjs';
+import { onceReporter, withUnchangedMetadata } from './dataverse-addon-common.mjs';
+import { inheritedNavigation, standardNavigation } from './dataverse-standard.mjs';
 import { fieldKind } from './dataverse-values.mjs';
+import { isExactNumeric } from './exact-numeric.mjs';
 import { immutableColumnRights } from './field-rights.mjs';
 import { plainDataObject } from './state-clone.mjs';
+import { FORMATTED } from './webapi-format.mjs';
 
 export const SYSTEM_ADMINISTRATOR_PROFILE_ID = '572329c1-a042-4e22-be47-367c6374ea45';
 // field_security_permission_type: 0 Not Allowed, 4 Allowed.
@@ -25,8 +28,13 @@ const FLAGS = ['cancreate', 'canread', 'canupdate', 'canreadunmasked'];
 const UNMASK_ONE = 1,
   UNMASK_ALL = 3;
 const defaultMaskView = () => ({ unmask: false, single: false });
+// The columns a masking rule can be linked to: text, multi-line text and whole numbers (recorded 2026-12-22; Learn, "Create and
+// manage masking rules": text and number). Money, decimal and float are refused.
+const MASKABLE_KINDS = new Set(['string', 'integer', 'number']);
 // The read inner code 0x8004f508 is a guess.
 const INNER_CODE = { create: '0x8004f502', update: '0x8004f507', read: '0x8004f508' };
+
+const BIND = '@odata.bind';
 
 const TEXT = 'nvarchar',
   INT = 'int',
@@ -103,13 +111,17 @@ function mappingFor(logical, def) {
   };
 }
 
+function seedMappings(store) {
+  for (const [logical, def] of Object.entries(TABLE_DEFS)) {
+    store.state.mappings[logical] ??= mappingFor(logical, def);
+    rowsOf(store, logical);
+  }
+}
+
 /** Seeds the field security tables and the System Administrator profile. Insert-only: an existing mapping or row is left alone. */
 export function ensureFieldSecurity(store) {
   return store.transact(() => {
-    for (const [logical, def] of Object.entries(TABLE_DEFS)) {
-      store.state.mappings[logical] ??= mappingFor(logical, def);
-      rowsOf(store, logical);
-    }
+    seedMappings(store);
     const profiles = rowsOf(store, 'fieldsecurityprofile');
     if (!profiles.some((p) => same(p.fieldsecurityprofileid, SYSTEM_ADMINISTRATOR_PROFILE_ID))) {
       profiles.push({ fieldsecurityprofileid: SYSTEM_ADMINISTRATOR_PROFILE_ID, name: 'System Administrator' });
@@ -128,22 +140,69 @@ export function isSecuredField(field) {
       field?.isSecured,
   );
 }
+const BASE_AMOUNT = '_base';
+/**
+ * Whether column security covers a column: its own setting, or that of the money column whose base amount it is. The base
+ * amount is hidden with its money column although its metadata says it is not secured (recorded 2026-12-23, two runs).
+ * definitionOf(name) returns the definition of a column of the same table.
+ */
+export function isCoveredBySecurity(definitionOf, name) {
+  if (isSecuredField(definitionOf(name))) return true;
+  if (!name.endsWith(BASE_AMOUNT)) return false;
+  const amount = definitionOf(name.slice(0, -BASE_AMOUNT.length));
+  return fieldKind(amount) === 'money' && isSecuredField(amount);
+}
 // A link-entity or aggregate alias prefixes both the key and the id column.
 const idColumnOf = (mapping) => mapping.idColumn ?? `${mapping.logicalName}id`;
 const idOf = (mapping, row, prefix = '') => row?.[`${prefix}${idColumnOf(mapping)}`];
 
-// The 403 status, AccessDenied code and principal-type wording are a guess.
-/** The column-security refusal of a write (also used by dataverse-customapi.mjs for low-code plug-in changes). */
+// Recorded 2026-12-24 (two runs) for the create and the update of a secured lookup: 403 with these texts and inner codes. The
+// read refusal and the AccessDenied code are a guess.
+/** The column-security refusal of a write (also used by dataverse-customapi.mjs for low-code plug-in changes, and by dataverse-records.mjs for a link). */
 export function denied(operation, user, name, entity) {
-  return new DataError(
-    `SystemUser user with Id ${user.systemuserid} does not have ${operation} permissions to a ${name} secured field on entity ${entity}. The requested operation could not be completed.`,
-    403,
-    'AccessDenied',
-    { innerCode: INNER_CODE[operation] },
-  );
+  const error = new DataError(deniedMessage(operation, user, name, entity), 403, 'AccessDenied', {
+    innerCode: INNER_CODE[operation],
+  });
+  // What was refused, for a caller that names the column and the table in another way (a basic form).
+  error.columnSecurity = { operation, user, column: name, entity };
+  return error;
+}
+export const deniedMessage = (operation, user, name, entity) =>
+  `Caller user with Id ${user.systemuserid} does not have ${operation} permissions to a ${name} secured field on entity ${entity}. The requested operation could not be completed.`;
+
+export const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
+/**
+ * The columns a write names: a bind by the lookup its navigation property sets, whatever that property is called. A create
+ * that names a lookup as null sets nothing. linkedKeys: the keys that link the row to one the same request creates.
+ */
+export function writtenColumns(store, mapping, data, { create = false, linkedKeys, kindOf }) {
+  const written = new Set();
+  for (const [name, value] of Object.entries(data)) {
+    if (linkedKeys?.has(name)) continue;
+    const nav = name.endsWith(BIND) ? name.slice(0, -BIND.length) : null;
+    const rel =
+      nav === null
+        ? null
+        : (standardNavigation(store, mapping.logicalName, nav, mapping.relationships) ??
+          inheritedNavigation(store, mapping.logicalName, nav));
+    const column = rel?.many === false ? rel.from : (nav ?? name);
+    if (create && value === null && (nav !== null || LOOKUP_KINDS.has(kindOf(column)))) continue;
+    written.add(column);
+  }
+  return written;
 }
 
-/** A masked column used as a filter, order or aggregate operand: 0x80041155 CannotFilterOnMaskedAttribute. */
+// The type of a column as the platform names it in the refusal of a masking rule.
+function platformType(field) {
+  const kind = fieldKind(field);
+  if (kind === 'double') return 'float';
+  if (kind === 'choice' && Array.isArray(field.options)) return 'picklist';
+  return key(field.dataverseType ?? field.type);
+}
+const cannotMask = (entity, name, field) =>
+  `Attribute '${name}' of entity '${entity}' has type '${platformType(field)}' and cannot be associated with masking rule`;
+
+/** A masked column used as an operand a read refuses: 0x80041155 CannotFilterOnMaskedAttribute. */
 export function maskedOperand() {
   return new DataError(
     'Filtering on masked attributes without the read unmasked column permission is not allowed.',
@@ -177,10 +236,19 @@ function dropAnnotations(row, form) {
   for (const key of Object.keys(row)) if (key.startsWith(`${form}@`)) delete row[key];
 }
 
-// The columns Dataverse adds beside a file or image column. They describe its file, so the file column's security is theirs.
-const FILE_COMPANIONS = { file: ['_name'], image: ['id', '_url', '_timestamp'] };
+// The columns Dataverse adds beside a file, image, money or lookup column. They tell of its value, so its security is
+// theirs.
+const COMPANIONS = {
+  file: ['_name'],
+  image: ['id', '_url', '_timestamp'],
+  money: [BASE_AMOUNT],
+  lookup: ['name', 'yominame'],
+  customer: ['name', 'yominame', 'type'],
+};
 const companionsOf = (field, name) =>
-  (FILE_COMPANIONS[key(field.dataverseType ?? field.type)] ?? []).map((suffix) => name + suffix);
+  (COMPANIONS[fieldKind(field) === 'money' ? 'money' : key(field.dataverseType ?? field.type)] ?? []).map(
+    (suffix) => name + suffix,
+  );
 
 // The names a column takes in a row: plain, its lookup form (_name_value) and its companions.
 const formsOf = (prefix, name, companions = []) => [
@@ -218,10 +286,12 @@ function createFieldSecurity({
     ...mapping?.fieldMetadata?.[name],
     ...mapping?.fields?.[name],
   });
-  // The column whose security governs a column: the file or image column of a companion, else the column itself.
+  // The column whose security governs a column: the file, image, money or lookup column of a companion, else the column
+  // itself. A base amount that a definition secures by itself keeps its own.
   const governingColumn = (mapping, name, source) => {
-    const owner = /^(.+)(?:_name|id|_url|_timestamp)$/.exec(name)?.[1];
-    return owner && companionsOf(mappingField(mapping, owner, source), owner).includes(name) ? owner : name;
+    const owner = /^(.+?)(?:_name|yominame|name|type|id|_url|_timestamp|_base)$/.exec(name)?.[1];
+    if (!owner || !companionsOf(mappingField(mapping, owner, source), owner).includes(name)) return name;
+    return name.endsWith(BASE_AMOUNT) && isSecuredField(mappingField(mapping, name, source)) ? name : owner;
   };
   const namedFields = (mapping, source) => [
     ...new Set([
@@ -373,13 +443,30 @@ function createFieldSecurity({
     if (!rules.byColumn.has(id)) rules.byColumn.set(id, ruleOf(entity, column));
     return rules.byColumn.get(id);
   }
-  function ruleOf(entity, column) {
-    const link = rows('attributemaskingrule').find(
+  const ruleRowOf = (link) => rows('maskingrule').find((r) => same(r.maskingruleid, refId(link.maskingruleid)));
+  // A link of a Solution whose rule is not known comes after one with its rule.
+  function linkOf(entity, column) {
+    const links = rows('attributemaskingrule').filter(
       (r) => same(r.entityname, entity) && same(r.attributelogicalname, column),
     );
+    return links.find(ruleRowOf) ?? links[0];
+  }
+  const maskable = (field) => MASKABLE_KINDS.has(fieldKind(field) ?? 'string');
+  function ruleOf(entity, column) {
+    const link = linkOf(entity, column);
     if (!link) return null;
-    const rule = rows('maskingrule').find((r) => same(r.maskingruleid, refId(link.maskingruleid)));
-    if (!rule?.regularexpression) return { error: 'The masking rule has no regular expression.' };
+    // Data that no write checked (a seed, a data pack) can hold a link the platform refuses. The column stays masked.
+    const field = fieldOf(entity, column);
+    if (!maskable(field))
+      report({
+        code: 'MASKING_RULE_COLUMN_TYPE',
+        table: entity,
+        column,
+        message: `${cannotMask(entity, column, field)}. Dataverse refuses this link; the column reads masked here.`,
+      });
+    const rule = ruleRowOf(link);
+    if (!rule) return { error: 'The link has no masking rule.' };
+    if (!rule.regularexpression) return { error: 'The masking rule has no regular expression.' };
     const pattern = String(rule.regularexpression);
     if (!compiled.has(pattern)) {
       try {
@@ -398,11 +485,12 @@ function createFieldSecurity({
     (access.unmasked === UNMASK_ALL || (access.unmasked === UNMASK_ONE && view.single === true));
 
   // Each match of the rule's expression becomes one masked character.
-  function maskedValue(entity, column, value, access, view) {
-    if (value === null || value === undefined || typeof value === 'object') return value;
+  function maskedValue(entity, column, stored, access, view) {
+    // Money and other exact numbers are objects; the rule reads their digits.
+    const value = isExactNumeric(stored) ? stored.value : stored;
+    if (value === null || value === undefined || typeof value === 'object') return stored;
     const rule = maskOf(entity, column);
-    if (!rule) return value;
-    if (unmaskable(access, view)) return value;
+    if (!rule || unmaskable(access, view)) return stored;
     if (rule.error) {
       report({
         code: 'MASKING_RULE_UNSUPPORTED',
@@ -458,9 +546,10 @@ function createFieldSecurity({
   }
 
   // Masks a secured column the user can read and answers whether they can; maskRow nulls one they cannot.
-  // view ({ unmask, single }) is a read the caller receives: a readable column with a masking rule answers its masked value
+  // view ({ unmask, single, formatted }) is a read the caller receives: a readable column with a masking rule answers its masked value
   // unless the read asked UnMaskedData and CanReadUnmasked allows it (All Records, or One Record on a single-record read).
-  // Without view (filter evaluation) a readable column keeps its stored value.
+  // Without view (filter evaluation) a readable column keeps its stored value. formatted: the mask is the formatted value too,
+  // as a direct Web API read answers it (recorded 2026-12-22); the other reads leave the formatted value out.
   // The aliased lookup form `prefix_name_value` is assumed.
   function maskReadable(user, mapping, row, prefix, view, recordId, name) {
     const access = accessOf(user, mapping.logicalName, name, recordId);
@@ -469,8 +558,10 @@ function createFieldSecurity({
     if (view && Object.hasOwn(row, plain)) {
       const masked = maskedValue(mapping.logicalName, name, row[plain], access, view);
       if (masked !== row[plain]) {
+        const shown = view.formatted === true && Object.hasOwn(row, plain + FORMATTED);
         row[plain] = masked;
-        dropAnnotations(row, plain);
+        if (shown && masked !== null) row[plain + FORMATTED] = masked;
+        else dropAnnotations(row, plain);
       }
     }
     return true;
@@ -487,6 +578,7 @@ function createFieldSecurity({
     }
     return row;
   }
+  const readsMask = (logical, column, access, view) => maskOf(logical, column) !== null && !unmaskable(access, view);
   // A column the caller may not use as an operand: a hidden one (hiddenKind), or a readable secured column with a masking rule
   // that the view does not unmask.
   const maskedFor = (user, logical, column, view = defaultMaskView(), recordId) => {
@@ -494,21 +586,72 @@ function createFieldSecurity({
     column = governingColumn(mappingOf(logical), column);
     if (!isSecuredField(fieldOf(logical, column))) return false;
     const access = accessOf(user, logical, column, recordId);
-    return access.read && maskOf(logical, column) !== null && !unmaskable(access, view);
+    return access.read && readsMask(logical, column, access, view);
   };
+  // Whether Dataverse refuses a condition on the column: it has a masking rule and the caller lacks CanReadUnmasked All
+  // Records, whether it reads the column masked or not at all (recorded 2026-12-24, two runs). UnMaskedData does not matter.
+  const refusesCondition = (user, logical, named) => {
+    const column = governingColumn(mappingOf(logical), named);
+    return (
+      isSecuredField(fieldOf(logical, column)) &&
+      maskOf(logical, column) !== null &&
+      accessOf(user, logical, column).unmasked !== UNMASK_ALL
+    );
+  };
+  // The mask of a value that a query computes from the column (a group, an aggregate, a count), or null when the caller gets
+  // it clear. The values of rows it cannot read are null before (rowMask), so what is left comes from rows it reads.
+  const resultMask = (user, logical, named, view = defaultMaskView()) => {
+    const column = governingColumn(mappingOf(logical), named);
+    if (!isSecuredField(fieldOf(logical, column))) return null;
+    const access = accessOf(user, logical, column);
+    return readsMask(logical, column, access, view)
+      ? (value) => maskedValue(logical, column, value, access, view)
+      : null;
+  };
+  // assertAggregate for one secured column.
+  function assertAggregable(user, logical, column, { view, answered, hiddenAsNull }) {
+    const access = accessOf(user, logical, column);
+    if (!access.read && !hiddenAsNull) throw denied('read', user, column, logical);
+    // The maskedFor rule over the access just read.
+    if (access.read && !answered && readsMask(logical, column, access, view)) throw maskedOperand();
+  }
+  // A condition through a relationship tells a caller who reads the column masked which stored value it holds.
+  const reportTested = (table, logical, column) =>
+    diagnostic?.({
+      code: 'MASKING_STORED_VALUE_TESTED',
+      severity: 'warning',
+      table,
+      readTable: logical,
+      path: column,
+      message: `A $filter on ${table} tests ${column} of ${logical} through a relationship. Dataverse compares the stored value, also for a caller who reads the column masked, so the caller can find the value by guessing. Where that matters, take the read permission on the column away from the caller.`,
+    });
   return {
     capabilities,
     assertSecurable,
     maskedFor,
+    refusesCondition,
+    resultMask,
+    reportTested,
+    /** Whether no read of this caller returns the column at all (hiddenKind), masked or not. */
+    hiddenFrom: (user, logical, column) => hiddenKind(user, logical, column) !== null,
+    isAdministrator: isAdmin,
+    /** Whether column security covers any column of a table, whoever asks. */
+    hasSecuredColumn: (logical) => securedNames(mappingOf(logical)).length > 0,
     /**
      * Projection hook: a secured column the caller may not read becomes null and loses its annotations; a readable one with a
      * masking rule answers its masked value unless c.unmasked (UnMaskedData=true) and CanReadUnmasked allow the clear value.
-     * single: a single-record read (Retrieve), which CanReadUnmasked One Record unmasks.
+     * single: a single-record read (Retrieve), which CanReadUnmasked One Record unmasks. masked: a row whose masks
+     * UnMaskedData does not lift. resolved: see mask.
      */
-    project(c, mapping, formatted, { prefix = '', single = false } = {}) {
-      const names = fieldNames(c.user, mapping);
+    project(c, mapping, formatted, { prefix = '', single = false, masked = false, resolved = new Map() } = {}) {
+      if (!resolved.has(mapping.logicalName)) resolved.set(mapping.logicalName, fieldNames(c.user, mapping));
+      const names = resolved.get(mapping.logicalName);
       if (!names.secured.length && !names.hidden.length) return;
-      const view = { unmask: c.unmasked === true, single: single === true };
+      const view = {
+        unmask: c.unmasked === true && !masked,
+        single: single === true,
+        formatted: Boolean(c.dataverseHttpReader) && !c.portal,
+      };
       for (const row of [].concat(formatted) /* NOSONAR: preserve concat spreadability semantics */)
         maskRow(c.user, mapping, row, prefix, view, names);
     },
@@ -564,9 +707,11 @@ function createFieldSecurity({
     /**
      * Aggregates and groupings read the raw column. columns: names on mapping, or { logical, column, method } resolved through
      * navigation paths. A secured column the caller cannot read is refused (403); a masked one is refused as an operand (400
-     * 0x80041155) for every method but a presence count.
-     * The docs name filtering only; min/max/groupby/countdistinct are refused too, since over the clear value they leak the
-     * same order and equality a filter would.
+     * 0x80041155) for every method but a presence count, unless the reader masks the result itself (masksResult, with
+     * resultMask). The others are not recorded and stay refused, since over the clear value they leak the same order and
+     * equality a filter would. hiddenAsNull: the reader answers this aggregate over a column the caller cannot read, whose
+     * rows it evaluates with rowMask: a value is null unless a field share reveals it on its row (recorded 2026-12-23, two
+     * runs; with a masking rule, whose result is masked, 2026-12-24, two runs).
      */
     assertAggregate(c, mapping, columns = []) {
       const view = { unmask: c.unmasked === true, single: false };
@@ -575,6 +720,8 @@ function createFieldSecurity({
           logical = mapping.logicalName,
           column: named,
           method,
+          masksResult = false,
+          hiddenAsNull = false,
         } = typeof item === 'string' ? { column: item } : item;
         const hidden = hiddenError(c.user, logical, named);
         if (hidden) throw hidden;
@@ -582,54 +729,113 @@ function createFieldSecurity({
         const column = governingColumn(owner, named);
         const field = mappingField(owner, column);
         if (!isSecuredField(field)) continue;
-        const access = accessOf(c.user, logical, column);
-        if (!access.read) throw denied('read', c.user, column, logical);
-        // The maskedFor rule over the access just read.
-        if (!PRESENCE_AGGREGATES.has(method) && maskOf(logical, column) !== null && !unmaskable(access, view))
-          throw maskedOperand();
+        const answered = PRESENCE_AGGREGATES.has(method) || masksResult;
+        assertAggregable(c.user, logical, column, { view, answered, hiddenAsNull });
       }
     },
 
     /**
      * Query-context row mask for a table (store.queryContext backendRowsMask): null when the table has no secured column, else
      * a function returning a copy of a row with each secured column this user cannot read nulled. Readable columns keep their
-     * stored value (masking applies to what the caller receives, not to evaluation). Lookups are join keys and are never
-     * nulled: lookup columns cannot be secured.
+     * stored value (masking applies to what the caller receives, not to evaluation). A secured lookup is one of them: a join,
+     * an expansion or a navigation over it finds no row, from either side (recorded 2026-12-24, two runs). Its
+     * `hiddenColumn(column)` tells a hidden column from a stored null: null for a column that is not secured, else (row) =>
+     * whether this user cannot read it.
      */
     rowMask(user, logical) {
       const mapping = mappingOf(logical);
       if (!mapping) return null;
       const source = metadataFields(mapping.logicalName) ?? null;
-      const secured = isAdmin(user)
-        ? []
-        : securedNames(mapping).filter((name) => fieldKind(mappingField(mapping, name, source)) !== 'lookup');
+      const secured = isAdmin(user) ? [] : securedNames(mapping);
       const hidden = new Set(hiddenNames(user, mapping));
       const names = [...new Set([...secured, ...hidden])];
       if (!names.length) return null;
       const columns = new Map(
-        names.map((name) => [name, [name, ...companionsOf(mappingField(mapping, name, source), name)]]),
+        names.map((name) => [name, formsOf('', name, companionsOf(mappingField(mapping, name, source), name))]),
       );
-      return (row) => {
+      const readable = (name, row) => !hidden.has(name) && accessOf(user, logical, name, idOf(mapping, row)).read;
+      const mask = (row) => {
         let copy = row;
         for (const [name, forms] of columns) {
           const stored = forms.filter((form) => row[form] != null);
-          if (!stored.length || (!hidden.has(name) && accessOf(user, logical, name, idOf(mapping, row)).read)) continue;
+          if (!stored.length || readable(name, row)) continue;
           if (copy === row) copy = { ...row };
           for (const form of stored) copy[form] = null;
         }
         return copy;
       };
+      mask.hiddenColumn = (column) => {
+        const name = names.find((candidate) => columns.get(candidate).includes(column));
+        return name === undefined ? null : (row) => !readable(name, row);
+      };
+      return mask;
     },
 
-    /** Write hook: a write naming a secured column (plain or @odata.bind) needs the matching permission. */
-    beforeWrite(c, mapping, { operation, data = {}, existing } = {}) {
+    /**
+     * Write hook: a write naming a secured column (plain or @odata.bind) needs the matching permission. A create that names a
+     * lookup as null sets nothing and needs none (recorded 2026-12-24, two runs). linkedKeys: the keys of a create that link the
+     * row to one the same request names or creates; they need the update permission (dataverse-records.mjs assertNestedLink), not this one.
+     */
+    beforeWrite(c, mapping, { operation, data = {}, existing, linkedKeys } = {}) {
       if (operation !== 'create' && operation !== 'update') return;
       const recordId = operation === 'update' ? (idOf(mapping, existing) ?? c.target?.id) : undefined;
-      for (const name of securedNames(mapping)) {
-        if (!Object.hasOwn(data, name) && !Object.hasOwn(data, `${name}@odata.bind`)) continue;
+      const secured = securedNames(mapping);
+      if (!secured.length) return;
+      const written = writtenColumns(store, mapping, data, {
+        create: operation === 'create',
+        linkedKeys,
+        kindOf: (column) => fieldKind(mappingField(mapping, column)),
+      });
+      for (const name of secured) {
+        if (!written.has(name)) continue;
         if (writable(c.user, mapping.logicalName, name, operation, recordId)) continue;
         throw denied(operation, c.user, name, mapping.logicalName);
       }
+    },
+
+    /** Refuses a second masking rule of a name (recorded 2026-12-24, one run; an update to a taken name is not recorded). */
+    assertRuleName(mapping, { operation, data = {} } = {}) {
+      if (operation !== 'create' || mapping.logicalName !== 'maskingrule' || !data.name) return;
+      if (!store.tableRows('maskingrule', { readOnly: true }).some((row) => key(row.name) === key(data.name))) return;
+      throw new DataError(
+        `Cannot complete the creation of MaskingRule because it violates a database constraint. The violation happens on the key name: ${data.name}. Please delete the existing record or use update.`,
+        400,
+        'InvalidRequest',
+        { innerCode: '0x80072013' },
+      );
+    },
+
+    /**
+     * Write hook of the masking tables (recorded 2026-12-22): a masking rule is linked to text and whole numbers only, and a
+     * field permission sets canreadunmasked together with canread 4, on a column that has a masking rule.
+     */
+    assertMaskingWrite(mapping, { operation, data = {}, existing } = {}) {
+      if (operation !== 'create' && operation !== 'update') return;
+      const table = mapping.logicalName;
+      if (table !== 'attributemaskingrule' && table !== 'fieldpermission') return;
+      const row = { ...existing, ...data };
+      const entity = key(row.entityname),
+        column = key(row.attributelogicalname);
+      if (table === 'attributemaskingrule') {
+        const field = fieldOf(entity, column);
+        if (!maskable(field))
+          throw new DataError(cannotMask(entity, column, field), 400, 'InvalidRequest', { innerCode: '0x80040203' });
+        return;
+      }
+      if (!Number(data.canreadunmasked)) return;
+      // The rule is recorded, the code and text of this refusal are not: Learn's AttributePermissionIsInvalid.
+      if (Number(data.canread) !== ALLOWED)
+        throw new DataError(
+          `Permission 'CanReadUnMasked' for field '${column}' with id=${attributeIdOf(entity, column)} is invalid because 'CanRead' is false.`,
+          400,
+          'InvalidRequest',
+          { innerCode: '0x8004f50e' },
+        );
+      // The status and code are recorded, the text is not.
+      if (!linkOf(entity, column))
+        throw new DataError(`Column '${column}' of table '${entity}' has no masking rule.`, 404, 'NotFound', {
+          innerCode: '0x80040217',
+        });
     },
 
     /** RetrievePrincipalAttributePrivileges: the field permissions a systemuser or team holds through its profiles. */
@@ -675,12 +881,18 @@ export const fieldSecurity = {
       organizationId: () => organizationRecord(store)?.organizationid,
       diagnostic: api.diagnostic ?? null,
     });
-    (api.readMetadata ?? ((fn) => fn()))(() => fls.assertSecurable());
+    withUnchangedMetadata(api, () => fls.assertSecurable());
     api.fieldSecurity = {
       mask: fls.mask,
       maskAll: fls.maskAll,
       maskValue: fls.maskValue,
       maskedFor: fls.maskedFor,
+      refusesCondition: fls.refusesCondition,
+      resultMask: fls.resultMask,
+      reportTested: fls.reportTested,
+      hiddenFrom: fls.hiddenFrom,
+      isAdministrator: fls.isAdministrator,
+      hasSecuredColumn: fls.hasSecuredColumn,
       canRead: fls.canRead,
       canWrite: fls.canWrite,
       capabilities: fls.capabilities,
@@ -705,9 +917,17 @@ export const fieldSecurity = {
       });
     }
     api.recordHooks.add('project', (c, mapping, formatted, info = {}) =>
-      fls.project(c, mapping, formatted, { single: info.single === true }),
+      fls.project(c, mapping, formatted, {
+        single: info.single === true,
+        masked: info.masked === true,
+        resolved: info.maskNames,
+      }),
     );
-    api.recordHooks.add('beforeWrite', (c, mapping, change) => fls.beforeWrite(c, mapping, change));
+    api.recordHooks.add('beforeWrite', (c, mapping, change) => {
+      fls.beforeWrite(c, mapping, change);
+      fls.assertRuleName(mapping, change);
+      fls.assertMaskingWrite(mapping, change);
+    });
     // The API awaits install, so the seed is committed before the first request.
     return api.change(() => ensureFieldSecurity(store));
   },
@@ -715,4 +935,5 @@ export const fieldSecurity = {
   reset(api) {
     return ensureFieldSecurity(api.store);
   },
+  seedMappings: (api) => seedMappings(api.store),
 };

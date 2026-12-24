@@ -1,4 +1,4 @@
-import { parseKeySegment } from './data.mjs';
+import { parseKeySegment } from './entity-reference.mjs';
 import { DataError } from './data-error.mjs';
 import { cookieEncode, webApiPagingCookie } from './fetchxml-engine.mjs';
 import { dataverseReaderMessage } from './dataverse-reader-details.mjs';
@@ -10,6 +10,7 @@ import { routingErrorBody } from './dataverse-query-names.mjs';
 import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 
 export { annotationMatcher };
+export { missingKeyError } from './entity-reference.mjs';
 export { contextUrl } from './dataverse-url.mjs';
 export const BULK_ACTIONS = Object.freeze(['CreateMultiple', 'DeleteMultiple', 'UpdateMultiple', 'UpsertMultiple']);
 // The versions the service answers (Microsoft Learn, Web API versions: v8.0 to v8.2 and v9.0 to v9.2; live cov2-cross version-v82).
@@ -568,24 +569,6 @@ export function parseKey(text) {
   }
 }
 
-/** The answer to a request whose named key finds no row: it names the key, or the row when the key is its id. */
-export function missingKeyError(mapping, alternate) {
-  const named = alternate[mapping.idColumn];
-  if (named !== undefined && Object.keys(alternate).length === 1) {
-    const id = String(named).toLowerCase();
-    return new DataError(`${mapping.logicalName} With Id = ${id} Does Not Exist`, 404, 'NotFound', {
-      id,
-      innerCode: '0x80040217',
-    });
-  }
-  return new DataError(
-    `A record with the specified key values does not exist in ${mapping.logicalName} entity`,
-    404,
-    'NotFound',
-    { innerCode: '0x80060891' },
-  );
-}
-
 /** Key text as a context URL writes it: an id in lower case without its name, one other value without its name (live open41). */
 export function canonicalKey(mapping, text) {
   const parsed = parseKey(text);
@@ -919,7 +902,28 @@ export function encodeTrackedToken({ pageNumber, table, max, last, min = 0 }) {
   // Unlike a key cookie, this one is percent-encoded once inside the outer cookie (live open changes.page1).
   return `<cookie pagenumber="${pageNumber}" pagingcookie="${cookieEncode(inner)}" istracking="True" />`;
 }
-/** { pageNumber, max, last } of an encodeTrackedToken cookie, raw or percent-encoded; null for any other. */
+/**
+ * lastSyncedTimestamp for a last row its version does not single out: one without a version (a seeded row) or with the
+ * version of another row. The cookie only takes digits there, so the version ('' for none), the row's key and, on an elastic
+ * table, its partition travel as one number, longer than any version. trackedRow reads it back; null for a plain version.
+ */
+export function trackedRowMark(version, id, partition) {
+  const parts = [version ?? '', id, partition ?? ''].map((part) => encodeURIComponent(String(part).toWellFormed()));
+  const text = parts.join(':').padStart(TRACKED_ROW_LENGTH);
+  return BigInt(`0x01${Buffer.from(text, 'utf8').toString('hex')}`).toString();
+}
+const TRACKED_ROW_LENGTH = 16;
+function trackedRow(digits) {
+  if (digits.length <= 20) return null;
+  const text = Buffer.from(BigInt(digits).toString(16).slice(1), 'hex').toString('utf8').trimStart();
+  const parts = text.split(':').map(decode);
+  return parts.length === 3 && !parts.includes(null) ? { version: parts[0], id: parts[1], partition: parts[2] } : null;
+}
+
+/**
+ * { pageNumber, max, last } of an encodeTrackedToken cookie, raw or percent-encoded; null for any other. `row` is the last
+ * row where its mark names one (trackedRowMark).
+ */
 export function decodeTrackedToken(text) {
   const raw = String(text ?? '').trim();
   const outer = /<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"\s+istracking="True"/.exec(
@@ -927,7 +931,9 @@ export function decodeTrackedToken(text) {
   );
   const inner = outer && decode(outer[2]);
   const marks = inner && /\smaxTimestamp="(\d+)"\s+lastSyncedTimestamp="(\d+)"/.exec(inner);
-  return marks ? { pageNumber: Number(outer[1]), max: Number(marks[1]), last: Number(marks[2]) } : null;
+  if (!marks) return null;
+  const row = trackedRow(marks[2]);
+  return { pageNumber: Number(outer[1]), max: Number(marks[1]), last: Number(marks[2]), ...(row ? { row } : {}) };
 }
 
 /** Accepts the raw cookie or its single percent-encoded form (as in an @odata.nextLink query). */
@@ -1111,7 +1117,7 @@ function pluginFaultDetails(
     api[1] === SERVICE_PLUGIN ? (details.service ?? fileStore ?? TABLE_SERVICE_PLUGINS[table] ?? api[1]) : api[1];
   named('ApiExceptionSourceKey', `Plugin/${plugin}`);
   named('ApiStepKey', step);
-  named('ApiDepthKey', '1');
+  named('ApiDepthKey', String(details.depth ?? 1));
   named('ApiActivityIdKey', requestId);
   named('ApiPluginSolutionNameKey', 'System');
   named('ApiStepSolutionNameKey', 'System');
@@ -1119,6 +1125,18 @@ function pluginFaultDetails(
   named('ApiExceptionMessageName', api[0]);
   named('ApiExceptionHttpStatusCode', api[0] === 'UnExpected' ? '500' : String(status));
   for (const [index, argument] of (query?.[1]?.exec(message)?.slice(1) ?? []).entries()) named(String(index), argument);
+}
+
+/** The ErrorDetails of a Retrieve that finds no row, for the plug-in that made the call at the depth before `depth`. */
+export function missingRowDetails({ message, depth, requestId }) {
+  const [code, method, out] = ['0x80040217', 'GET', {}];
+  pluginFaultDetails(
+    (name, value) => {
+      out[name] = value;
+    },
+    { api: API_ERRORS[code], code, message, status: INNER_STATUS[code], method, requestId, details: { depth } },
+  );
+  return out;
 }
 
 /** A platform error's annotations: Api* details, HelpLink, TraceText (validation only), InnerError.Message. */
@@ -1319,6 +1337,8 @@ function dataverseErrorHeaders(given, { code, status, requestId, message }) {
 }
 
 function resolveError(error) {
+  // The PluginHttpStatusCode a plug-in names decides the status and the code (plugin-fault.mjs).
+  if (error?.details?.apiAnswer) return [error.details.apiAnswer.status, error.details.apiAnswer.code];
   const inner = String(error?.details?.innerCode ?? '').toLowerCase();
   // details.httpStatus: the status a handler's code answers with when the inner code's default status differs (0x80060888 is 400 by default, 405 for a Prefer maxpagesize).
   if (Number.isInteger(error?.details?.httpStatus) && typeof error?.details?.innerCode === 'string')

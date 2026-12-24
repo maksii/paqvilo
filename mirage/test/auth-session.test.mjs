@@ -350,7 +350,7 @@ test('portal requests are anonymous without a session cookie, whoever the client
   // The configured persona (Alex, a member) is not an implicit login for a browser.
   const anonymous = await browser('/members/?tab=1');
   assert.equal(anonymous.status, 302);
-  assert.equal(anonymous.headers.get('location'), app.url + '/en-US/signin?ReturnUrl=%2Fmembers%2F%3Ftab%3D1');
+  assert.equal(anonymous.headers.get('location'), app.url + '/en-US/SignIn?ReturnUrl=%2Fmembers%2F%3Ftab%3D1');
   assert.match(await text(anonymous), /<title>Access Denied/);
   const home = await text(await browser('/'));
   assert.equal(field(home, 'user'), 'anonymous');
@@ -523,7 +523,7 @@ test('the sign-in page renders in the site shell; sign-in validates personas and
     const anonymous = await browser('/Account/Login/LogOff?returnUrl=%2F', { cookie: cookieHeader });
     assert.equal(anonymous.status, 302);
     // Hosted session F4 (paqvilo-developer hosted-f4 accounts lifecycle runs a and b): the log-off path as it is.
-    assert.equal(anonymous.headers.get('location'), '/signin?ReturnUrl=/Account/Login/LogOff');
+    assert.equal(anonymous.headers.get('location'), '/SignIn?ReturnUrl=/Account/Login/LogOff');
     assert.equal(anonymous.headers.get('set-cookie'), null);
   }
 });

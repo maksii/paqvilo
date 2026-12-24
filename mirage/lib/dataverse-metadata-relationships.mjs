@@ -22,8 +22,17 @@ import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { SCHEMA_NAME, attributeExists, schemaNameError } from './dataverse-metadata-tables.mjs';
+import { SCHEMA_NAME, attributeExists, dropColumn, schemaNameError } from './dataverse-metadata-tables.mjs';
 import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
+import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
+import {
+  APP_SETTING_TYPE,
+  RECORD_COMPONENT_TYPE,
+  SOLUTION_COMPONENT_TYPE,
+  FORM_TYPE,
+  VIEW_TYPE,
+} from './solution-component-types.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
@@ -200,8 +209,8 @@ function projectMappingManagedFlags(state, logical, mapping, has, mark) {
 }
 
 // Solution membership. A metadata write that names a solution in the MSCRM.SolutionUniqueName header adds the components it
-// creates to that solution: state.dataverse.solutionComponents[uniqueName] = [{ kind, logical, name }]. The components are
-// the "add" entries the write appended to metadataLog (kinds: entity, attribute, relationship, optionset).
+// creates or changes to that solution: state.dataverse.solutionComponents[uniqueName] = [{ kind, logical, name }]. The components are
+// the entries the write appended to metadataLog (kinds: entity, attribute, relationship, optionset).
 // A DELETE ignores the solution header: one that names no solution still deletes (live cov12-operations 1797711799942
 // r12-solution-header-unknown-on-put-and-delete: the PUT 404, the DELETE 204 and its gone read 404).
 export const solutionHeadersOf = (c) => (c.method === 'DELETE' ? undefined : c.headers);
@@ -211,6 +220,10 @@ const solutionHeaderOf = (headers) =>
   ).trim() || null;
 export const lastMetadataSeq = (api) => api.store.state.dataverse?.metadataLog?.at(-1)?.seq ?? 0;
 export function addSolutionComponents(api, solution, entries, options) {
+  noteComponents(api, solution, entries);
+  addSolutionComponentRows(api, solution, entries, options);
+}
+function noteComponents(api, solution, entries) {
   const state = api.store.state;
   let dataverse = state.dataverse;
   if (dataverse == null) {
@@ -228,14 +241,74 @@ export function addSolutionComponents(api, solution, entries, options) {
     if (!list.some((item) => `${item.kind}|${lower(item.logical)}|${lower(item.name ?? '')}` === key))
       list.push({ kind: entry.kind, logical: entry.logical, name: entry.name ?? null });
   }
-  addSolutionComponentRows(api, solution, entries, options);
+}
+
+/**
+ * Adds a component row that a request wrote to the unmanaged solution the request names; a managed one is ignored (Learn
+ * "Use optional parameters"). A row of another table joins no solution (recorded 2026-12-24, two runs).
+ */
+export function joinSolution(api, c, table, id) {
+  if (!Object.hasOwn(RECORD_COMPONENT_TYPE, table)) return;
+  const name = namedSolution(api, solutionHeadersOf(c));
+  const solution = name && solutionRowOf(api.store, name);
+  if (!solution || solution.ismanaged === true) return;
+  const entries = [{ kind: table, logical: table, name: id, id, type: RECORD_COMPONENT_TYPE[table] }];
+  // A view of a table that is in the solution with all its parts is there already: the note tells the export to write it anew.
+  if (table === 'savedquery' && wholeTables(api, solution).has(viewTable(api.store, id)))
+    return noteComponents(api, name, entries);
+  if (table === 'appmodule') entries.push(appSettingOf(id));
+  addSolutionComponents(api, name, withViewTables(api, entries));
+}
+
+/** Takes a deleted component row out of every solution at once, an app with its setting (recorded 2026-12-24, two runs). */
+export function leaveSolutionsAsRow({ store }, table, id) {
+  if (!Object.hasOwn(RECORD_COMPONENT_TYPE, table)) return;
+  const gone = new Set([lower(id)]);
+  if (table === 'appmodule') gone.add(lower(appSettingOf(id).id));
+  const rows = store.state.tables.solutioncomponent ?? [];
+  for (let at = rows.length - 1; at >= 0; at -= 1)
+    if (gone.has(lower(rows[at].objectid))) store.removeRow('solutioncomponent', rows, at);
+}
+
+// Dataverse makes a component of type AppSetting beside each app (recorded 2026-12-24, two runs). Mirage has no such row: the
+// member has an id made from the app's.
+const APP_SETTING_NAMESPACE = 'c6a0f1c2-52d5-4f0e-8a3f-0f1f1f0b8f52';
+function appSettingOf(app) {
+  const id = uuidV5(APP_SETTING_NAMESPACE, lower(app));
+  return { kind: 'appsetting', logical: 'appsetting', name: id, id, type: APP_SETTING_TYPE };
+}
+
+const viewTable = (store, id) =>
+  lower(store.state.tables.savedquery?.find((row) => lower(row.savedqueryid) === lower(id))?.returnedtypecode);
+/** The tables that `solution` holds with all their parts, by logical name. */
+function wholeTables(api, solution) {
+  const held = new Set(
+    (api.store.state.tables.solutioncomponent ?? [])
+      .filter(
+        (row) =>
+          lower(row.solutionid) === lower(solution.solutionid) &&
+          row.componenttype === SOLUTION_COMPONENT_TYPE.entity &&
+          !row.rootcomponentbehavior,
+      )
+      .map((row) => lower(row.objectid)),
+  );
+  if (!held.size) return new Set();
+  const idOf = (logical) => componentObjectId({ kind: 'entity', logical, name: null }, orgId(api), mappings(api));
+  return new Set(Object.keys(mappings(api) ?? {}).filter((logical) => held.has(idOf(logical))));
+}
+/** The entries with the table of each view, without its other parts (recorded 2026-12-24, two runs). */
+export function withViewTables(api, entries) {
+  const tables = entries
+    .filter((entry) => entry.type === VIEW_TYPE)
+    .map((entry) => viewTable(api.store, entry.id))
+    .filter((logical) => mappings(api)?.[logical]);
+  return [...entries, ...tables.map((logical) => ({ kind: 'entity', logical, name: null, behavior: 1 }))];
 }
 
 // solutioncomponent rows. A component joins the named solution and the Default solution (the solution header adds it to the
 // default solution too). objectid is the component's MetadataId (for MetadataBase components the component id is the
 // MetadataId), the id the metadata reader returns, so it is stable across export and import into the same organization.
 // ponytail: the Default solution row is created on first use with no publisher; the bag above stays the export source.
-export const SOLUTION_COMPONENT_TYPE = { entity: 1, attribute: 2, optionset: 9, relationship: 10, key: 14 };
 export const DEFAULT_SOLUTION = 'Default';
 const DEFAULT_SOLUTION_ID = 'fd140aaf-4df4-11dd-bd17-0019b9312238'; // the Default solution's fixed id
 /** The solution component id (MetadataId) of a metadata component entry { kind, logical, name } in an organization. */
@@ -264,14 +337,28 @@ export function solutionRowOf(store, uniquename, { create = false } = {}) {
   }
   return row ?? null;
 }
+/** The version of the solution that a metadata write names, else of the Default solution. */
+export function solutionVersionOf(api, headers) {
+  const name = solutionHeaderOf(headers) ?? DEFAULT_SOLUTION;
+  const layer = schemaOfApi(api)?.layers?.find(({ solution }) => lower(solution) === lower(name));
+  return solutionRowOf(api.store, name)?.version ?? layer?.version ?? '1.0';
+}
 function addSolutionComponentRows(api, solution, entries, { defaultSolution = true } = {}) {
   const store = api.store;
   const rows = (store.state.tables.solutioncomponent ??= []);
   for (const name of new Set(defaultSolution ? [solution, DEFAULT_SOLUTION] : [solution])) {
     const row = solutionRowOf(store, name, { create: name === DEFAULT_SOLUTION });
     if (!row) continue; // a header that names no solution row adds the component to the Default solution only
-    for (const entry of entries) addSolutionComponentRow(api, rows, row, entry);
+    for (const entry of entries)
+      if (name !== DEFAULT_SOLUTION || !isTablePart(store, entry)) addSolutionComponentRow(api, rows, row, entry);
   }
+}
+// The Default solution lists the table of a view or form, not the view or form (recorded 2026-12-24, two runs). A dashboard is
+// a form without a table.
+function isTablePart(store, { type, id }) {
+  if (type === VIEW_TYPE) return true;
+  const form = type === FORM_TYPE && store.state.tables.systemform?.find((row) => lower(row.formid) === lower(id));
+  return Boolean(form?.objecttypecode) && lower(form.objecttypecode) !== 'none';
 }
 
 function addSolutionComponentRow(api, rows, solution, entry) {
@@ -280,61 +367,78 @@ function addSolutionComponentRow(api, rows, solution, entry) {
   const componenttype = metadata ? SOLUTION_COMPONENT_TYPE[entry.kind] : entry.type;
   if (componenttype === undefined) return;
   const objectid = metadata ? componentObjectId(entry, orgId(api), mappings(api)) : lower(entry.id);
-  if (
-    rows.some(
-      (r) =>
-        lower(r.solutionid) === lower(solution.solutionid) &&
-        lower(r.objectid) === objectid &&
-        r.componenttype === componenttype,
-    )
-  )
-    return;
-  rows.push({
-    solutioncomponentid: randomUUID(),
-    solutionid: solution.solutionid,
-    objectid,
-    componenttype,
-    rootcomponentbehavior: 0,
-    ismetadata: metadata,
-  });
+  const behavior = entry.behavior ?? 0;
+  const known = rows.find(
+    (r) =>
+      lower(r.solutionid) === lower(solution.solutionid) &&
+      lower(r.objectid) === objectid &&
+      r.componenttype === componenttype,
+  );
+  if (known && (behavior !== 0 || !known.rootcomponentbehavior)) return;
+  if (known) known.rootcomponentbehavior = 0;
+  else
+    rows.push({
+      solutioncomponentid: randomUUID(),
+      solutionid: solution.solutionid,
+      objectid,
+      componenttype,
+      // A form has none (recorded 2026-12-24, two runs).
+      rootcomponentbehavior: componenttype === FORM_TYPE ? null : behavior,
+      ismetadata: metadata,
+    });
+  if (entry.kind === 'entity' && behavior === 0) dropViewMembers(api, rows, solution, entry.logical);
+}
+// The views of a table that joins with all its parts are no members of their own any more (recorded 2026-12-24, two runs).
+function dropViewMembers(api, rows, solution, logical) {
+  for (let at = rows.length - 1; at >= 0; at -= 1) {
+    const row = rows[at];
+    if (row.componenttype !== VIEW_TYPE || lower(row.solutionid) !== lower(solution.solutionid)) continue;
+    if (viewTable(api.store, row.objectid) === lower(logical)) rows.splice(at, 1);
+  }
 }
 // Patch lock: a base solution that has patches is locked, so it cannot be changed or exported.
-// Throws 0x80048538 when the row has patches. The caller passes the base solution row.
+// Throws 0x80048538 when the row has patches. The caller passes the base solution row. The text names a patch by its id
+// (recorded 2026-12-24, two runs); how it lists several is not recorded.
 export function assertUnpatched(store, row) {
   const patches = (store.state.tables.solution ?? []).filter(
     (s) => s.parentsolutionid != null && lower(s.parentsolutionid) === lower(row.solutionid),
   );
   if (!patches.length) return;
-  const names = patches.map((p) => p.friendlyname ?? p.uniquename).join(', ');
-  throw new DataError(`Cannot modify solution because it has the following patches: ${names}.`, 400, 'InvalidRequest', {
+  const ids = patches.map((p) => p.solutionid).join(', ');
+  throw new DataError(`Cannot modify solution because it has the following patches: ${ids}.`, 400, 'InvalidRequest', {
     innerCode: '0x80048538',
   });
 }
 
-// Runs a synchronous metadata write and records the components it created under the request's solution header, if any.
-export function withSolutionMembership(api, headers, fn) {
-  const before = lastMetadataSeq(api);
+// The solution a write names in its header, or null. A name of no solution refuses the write (live cov4-operations 1797644103755
+// r4-solution-header-unknown-solution), as does a base solution that has patches.
+export function namedSolution(api, headers) {
   const solution = solutionHeaderOf(headers);
-  if (solution) {
-    const solutions = api.store.state.tables.solution ?? [];
-    // A header naming no solution is refused before the write (live cov4-operations 1797644103755
-    // r4-solution-header-unknown-solution).
-    const known = [
-      DEFAULT_SOLUTION,
-      ...solutions.map((s) => s.uniquename),
-      ...(schemaOfApi(api)?.layers ?? []).map((layer) => layer.solution),
-    ];
-    if (!known.some((name) => lower(name) === lower(solution)))
-      throw notFound(`The given solution unique name (${solution}) is not valid`);
-    const base = solutions.find((s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null);
-    if (base) assertUnpatched(api.store, base);
-  }
+  if (!solution) return null;
+  const solutions = api.store.state.tables.solution ?? [];
+  const known = [
+    DEFAULT_SOLUTION,
+    ...solutions.map((s) => s.uniquename),
+    ...(schemaOfApi(api)?.layers ?? []).map((layer) => layer.solution),
+  ];
+  if (!known.some((name) => lower(name) === lower(solution)))
+    throw notFound(`The given solution unique name (${solution}) is not valid`);
+  const base = solutions.find((s) => lower(s.uniquename) === lower(solution) && s.parentsolutionid == null);
+  if (base) assertUnpatched(api.store, base);
+  return solution;
+}
+
+// Runs a synchronous metadata write and records the components it created, or else the ones it changed, under the request's
+// solution header, if any. updates: false leaves out what a write changes beside its own definition (a key changes its table).
+export function withSolutionMembership(api, headers, fn, { updates = true } = {}) {
+  const before = lastMetadataSeq(api);
+  const solution = namedSolution(api, headers);
   const result = fn();
-  if (solution) {
-    const added = (api.store.state.dataverse?.metadataLog ?? []).filter(
-      (entry) => entry.seq > before && entry.op === 'add',
-    );
-    addSolutionComponents(api, solution, added);
+  if (solution && solutionRowOf(api.store, solution)?.ismanaged !== true) {
+    const written = (op) =>
+      (api.store.state.dataverse?.metadataLog ?? []).filter((entry) => entry.seq > before && entry.op === op);
+    const added = written('add');
+    addSolutionComponents(api, solution, added.length || !updates ? added : written('change'));
   }
   return result;
 }
@@ -493,11 +597,17 @@ function lookupNameOf(lookup) {
 }
 
 function lookupField(lookup, targets, dataverseType) {
-  const label = textOf(lookup.DisplayName);
+  const label = textOf(lookup.DisplayName),
+    labels = labelsOf(lookup.DisplayName),
+    descriptionLabels = labelsOf(lookup.Description);
+  const required = lower(typeof lookup.RequiredLevel === 'string' ? lookup.RequiredLevel : lookup.RequiredLevel?.Value);
   return {
     dataverseType,
     targets,
     ...(label ? { label } : {}),
+    ...(Object.keys(labels ?? {}).length > 1 ? { labels } : {}),
+    ...(Object.keys(descriptionLabels ?? {}).length ? { descriptionLabels } : {}),
+    ...(required && required !== 'none' ? { requiredLevel: required } : {}),
     ...(lookup.SchemaName ? { schemaName: lookup.SchemaName } : {}),
   };
 }
@@ -718,8 +828,8 @@ export function createOneToMany(api, body, { extend = false, created = false } =
   if (plan.hierarchical) takeOverHierarchy(api, plan.referencingLogical);
   writeOneToMany(api, plan, extend ? null : lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
   if (extend) {
-    const field = mappings(api)[plan.referencingLogical].fields[lookupName];
-    if (!field.targets.includes(plan.referencedLogical)) field.targets.push(plan.referencedLogical);
+    const { targets } = mappings(api)[plan.referencingLogical].fields[lookupName];
+    setTargets(api, plan.referencingLogical, lookupName, [...new Set([...targets, plan.referencedLogical])]);
   }
   return plan.schemaName;
 }
@@ -844,6 +954,7 @@ export function createManyToMany(api, body) {
     isCustomizable: true,
     intersect: { entity: intersect, from: attr2, to: attr1 },
   };
+  resyncMessageFilters(api); // the intersect table's sdkmessagefilter rows come with it, as with any table
   logMetadataChange(api, 'add', 'entity', intersect);
   logMetadataChange(api, 'add', 'relationship', l1, schemaName);
   return schemaName;
@@ -906,6 +1017,7 @@ export function dropRelationship(api, schema) {
     revokeTablePrivileges(api.store, orgId(api), intersect);
     delete mappings(api)[intersect];
     delete api.store.state.tables?.[intersect];
+    resyncMessageFilters(api);
     logMetadataChange(api, 'delete', 'entity', intersect);
     return;
   }
@@ -913,14 +1025,28 @@ export function dropRelationship(api, schema) {
     const table = mappings(api)[hit.logical];
     const field = hit.rel.from;
     const remaining = Object.values(table.relationships ?? {}).filter((rel) => !rel.many && rel.from === field);
+    const elastic = (rel) => isElastic(mappings(api)[rel.entity]);
+    const partition = partitionColumnOf(field);
+    if (elastic(hit.rel) && !remaining.some(elastic) && table.fields?.[partition])
+      dropColumn(api, hit.logical, partition);
     if (remaining.length) {
-      if (table.fields?.[field]) table.fields[field].targets = remaining.map((rel) => rel.entity);
+      setTargets(
+        api,
+        hit.logical,
+        field,
+        remaining.map((rel) => rel.entity),
+      );
       continue;
     }
-    delete table.fields?.[field];
-    logMetadataChange(api, 'delete', 'attribute', hit.logical, field);
-    for (const row of api.store.state.tables?.[hit.logical] ?? []) delete row[field];
+    if (table.fields) dropColumn(api, hit.logical, field);
   }
+}
+
+// The tables a lookup refers to, on the served definition and on the stored one of an imported column.
+function setTargets(api, logical, name, targets) {
+  const { state } = api.store;
+  for (const fields of [state.mappings[logical].fields, state.dataverse?.customColumns?.[logical]])
+    if (fields?.[name]) fields[name].targets = [...targets];
 }
 
 // The calculated and rollup columns whose formula names a component (live cov-writes-defs cleanup.relationship: one rollup
@@ -1261,9 +1387,10 @@ export function localOptions(api, logical, name) {
 
 /**
  * Brings an import's options to a choice: new ones are added, the ones it has are replaced only with replace, and none is
- * deleted. before is the list it had, when the import has already replaced the column. Returns what the managed layer keeps.
+ * deleted. before is the list it had, when the import has already replaced the column. The options that only the organization
+ * has go last, or first with `last` (a managed import over an unmanaged choice, recorded). Returns what the managed layer keeps.
  */
-export function addImportedOptions(api, component, options, { before, replace }) {
+export function addImportedOptions(api, component, options, { before, replace, last = false }) {
   const { logical } = component;
   const pristine =
     component.kind === 'optionset' && !findSet(api, logical)?.edited && declaredSets(api).has(lower(logical));
@@ -1277,9 +1404,9 @@ export function addImportedOptions(api, component, options, { before, replace })
       : { ...known.get(option.value), ...option, label: pickLabel(option.labels) ?? String(option.value) },
   );
   const values = new Set(own.map((option) => option.value));
-  const list = replace
-    ? [...own, ...base.filter((option) => !values.has(option.value))]
-    : [...base, ...own.filter((option) => !known.has(option.value))];
+  const others = base.filter((option) => !values.has(option.value));
+  const replaced = last ? [...others, ...own] : [...own, ...others];
+  const list = replace ? replaced : [...base, ...own.filter((option) => !known.has(option.value))];
   if (!isDeepStrictEqual(list, holder[key])) {
     holder[key] = structuredClone(list);
     logChoice(api, body);
@@ -1481,13 +1608,19 @@ function relationshipCreate(api, c) {
   return createdDefinition(c, 'RelationshipDefinitions', relationshipId(api, schemaName));
 }
 
+// These actions name the solution in a parameter of their own (Learn "InsertOptionValue Action", SolutionUniqueName).
+const withSolutionParameter = (c) =>
+  c.body?.SolutionUniqueName
+    ? { ...c, headers: { ...c.headers, 'mscrm.solutionuniquename': c.body.SolutionUniqueName } }
+    : c;
+
 /** Operations for the registry: unbound actions. Each checks its privilege, then runs in one store transaction. */
 export function metadataWriteOperations(api) {
   const op = (name, privilege, fn) => ({
     name,
     kind: 'action',
     binding: 'unbound',
-    handle: async (c) => runMetadataWrite(api, c, privilege, fn),
+    handle: async (c) => runMetadataWrite(api, withSolutionParameter(c), privilege, fn),
   });
   return [
     op('CreateCustomerRelationships', 'prvCreateAttribute', (c) => ({

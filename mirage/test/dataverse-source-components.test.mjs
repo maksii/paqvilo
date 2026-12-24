@@ -75,6 +75,7 @@ test('persisted source baselines hold identities only, so row writes do not copy
   assert.deepEqual(store.state.dataverse.sourceSolutionComponents.overlays['systemform/' + forms[0].id], {
     values: { name: 'Local 1' },
     unset: [],
+    from: { name: 'Source 1' },
   });
 
   // A restart restores identities and overlays; a later source change still reaches unedited columns.
@@ -96,7 +97,11 @@ test('persisted source baselines hold identities only, so row writes do not copy
   const settings = restarted.state.dataverse.sourceSolutionComponents;
   settings.baseline = { ...settings.baseline };
   await restarted.update('systemform', forms[1].id, { description: 'Local 2' }, ADMIN);
-  assert.deepEqual(settings.overlays['systemform/' + forms[1].id], { values: { description: 'Local 2' }, unset: [] });
+  assert.deepEqual(settings.overlays['systemform/' + forms[1].id], {
+    values: { description: 'Local 2' },
+    unset: [],
+    from: { description: 'Changed source' },
+  });
 });
 
 test('legacy baselines with stored source rows keep local edits apart from later source changes', (t) => {
@@ -283,11 +288,16 @@ test('source metadata overlays are sparse, transactional and retain source sibli
     /rollback/,
   );
   assert.deepEqual(store.snapshot(), before);
-  components = source('Changed source');
+  components = source();
   components[0].row.uniquename = 'new_sourcechanged';
   adapter.materialize();
   assert.equal(store.state.tables.appmodule[0].name, 'Local app');
   assert.equal(store.state.tables.appmodule[0].uniquename, 'new_sourcechanged');
+  // The change stays until the source changes the same column.
+  components = source('Changed source');
+  components[0].row.uniquename = 'new_sourcechanged';
+  adapter.materialize();
+  assert.equal(store.state.tables.appmodule[0].name, 'Changed source');
   assert.equal(components[0].row.name, 'Changed source');
   await store.remove('appmodule', APP, ADMIN);
   const restarted = new DataStore({ state: JSON.parse(JSON.stringify(store.state)) });
@@ -507,6 +517,8 @@ async function sourceWritesSurviveRestart(t) {
     204,
   );
   await connected.read(await connected.api('PATCH', `/systemforms(${FORM})`, { name: 'Renamed source form' }), 204);
+  // An app and a form show a change once it is published (recorded 2026-12-24, two runs).
+  await connected.read(await connected.api('POST', '/PublishAllXml', {}), 204);
   const catalogue = await connected.catalogue();
   const app = catalogue.apps.find((app) => app.id === APP);
   assert.equal(app.name, 'Renamed source app');

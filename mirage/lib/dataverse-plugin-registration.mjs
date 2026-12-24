@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { organizationRecord } from './organization-context.mjs';
 // Plug-in registration through the Dataverse API. Seeds sdkmessage and
@@ -5,29 +6,32 @@ import { organizationRecord } from './organization-context.mjs';
 // the documented errors. A row runs nothing by itself: overlayRegisteredSteps decides which steps join the pipeline. Seeding is insert-or-replace
 // by id, so reseeding is idempotent and the Solution's rows win on reseed.
 import { DataError } from './data-error.mjs';
+import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { ownershipTypeName, uuidV5 } from './dataverse-security.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
+import { customMessageRows, processActionRows } from './custom-process-actions.mjs';
 import { SDK_MESSAGES, pluginUnsupported } from './exported-plugins.mjs';
 import {
   CUSTOMIZED_PLATFORM_MESSAGES,
-  PLATFORM_MESSAGES_UNRECORDED,
   PLATFORM_SDK_MESSAGES,
   PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
+  REQUEST_NAMES,
   requestMessage,
 } from './dataverse-sdk-message-catalogue.mjs';
 import { InvalidAssembly, inspectAssembly, inspectPackage, inspectSigningCertificate } from './clr-assembly-reader.mjs';
 import { isLoopbackUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMessage } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { isFromSource, withKeptChanges } from './kept-source-columns.mjs';
+import { projectOwnership } from './plugin-bypass.mjs';
 import { stepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
 
 const NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // same as dataverse-api.mjs DATAVERSE_NAMESPACE
 const SIXTEEN_MB = 16 * 1024 * 1024;
 // The platform SDK messages with their native sdkmessage ids and flags (dataverse-sdk-message-catalogue.mjs), and the
-// platform messages the native corpus names without recording their ids. Messages a Microsoft solution installs are
+// private platform messages the native corpus names without recording their ids. Messages a Microsoft solution installs are
 // environment content, not platform constants.
 const PLATFORM_MESSAGES = PLATFORM_SDK_MESSAGES;
-const UNRECORDED_MESSAGES = [...PLATFORM_MESSAGES_UNRECORDED, ...PRIVATE_PLATFORM_MESSAGES_UNRECORDED];
 const PRIVATE_UNRECORDED = new Set(PRIVATE_PLATFORM_MESSAGES_UNRECORDED);
 // Native per-table filters of a custom table (proven for a user-owned and an organization-owned one) follow its
 // capabilities. Every table: data, state, retention and archive messages (IsValidStateTransition takes no custom step on
@@ -107,8 +111,7 @@ const STANDARD_TABLE_FILTERS = {
     'ValidateArchiveConfig',
     'ValidateRetentionConfig',
   ].map((message) => [message, true, ACCOUNT_SERVER_FILTERS.has(message) ? 0 : 2]),
-  // Native filter catalogue round 2 (native-filters-2). The messages of task, systemuser and team whose sdkmessageid it does
-  // not record take local ids (UNRECORDED_MESSAGES); contact's three adx_ filters are Power Pages solution content.
+  // Native filter catalogue round 2 (native-filters-2); contact's three adx_ filters are Power Pages solution content.
   contact: [
     ['Assign', true, 0],
     ['Create', true, 2],
@@ -278,8 +281,18 @@ const KNOWN_MESSAGE_IDS = new Map(Object.entries(SDK_MESSAGES).map(([id, name]) 
 // Own keys only: a name such as constructor or toString is a key of every object, so it is no entry of a table here.
 const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
 const platformMessage = (name) => own(PLATFORM_MESSAGES, name);
-const messageId = (name) =>
-  platformMessage(name)?.id ?? KNOWN_MESSAGE_IDS.get(name) ?? uuidV5(NAMESPACE, `sdkmessage:${name}`); // the id of a non-platform message is a guess
+const localMessageId = (name) => uuidV5(NAMESPACE, `sdkmessage:${name}`);
+const messageId = (requestName) => {
+  const name = requestMessage(requestName);
+  return platformMessage(name)?.id ?? KNOWN_MESSAGE_IDS.get(name) ?? localMessageId(name); // the id of a non-platform message is a guess
+};
+// The local ids an earlier release gave messages whose id is recorded now, and request names that are no message, with the
+// message that replaces each.
+const REPLACED_MESSAGES = new Map(
+  [...Object.keys(PLATFORM_MESSAGES), ...REQUEST_NAMES]
+    .filter((name) => localMessageId(name) !== messageId(name))
+    .map((name) => [localMessageId(name), requestMessage(name)]),
+);
 const filterId = (org, message, table) => uuidV5(org, `sdkmessagefilter:${message}:${table}`);
 // A lookup is stored as its id (Solution rows) or as { id, logical_name, name } (rows the API wrote).
 const idOfValue = (value) => (value !== null && typeof value === 'object' ? value.id : value);
@@ -298,6 +311,9 @@ const notFound = (logical, id) =>
 const rowById = (store, logical, column, id) =>
   id == null ? null : (store.tableRows(logical).find((row) => same(row[column], id)) ?? null);
 const organizationOf = (store) => String(organizationRecord(store)?.organizationid ?? '').toLowerCase();
+/** The organization id that the ids of messages, filters and images are made of. */
+export const registrationOrganization = (api) =>
+  organizationOf(api.store) || String(api.settings?.organizationId ?? '').toLowerCase();
 const idOf = (bind) => /\(([^()]*)\)\s*$/.exec(String(bind))?.[1].replace(/[{}]/g, '').toLowerCase() ?? null;
 
 // A lookup's id: the nav@odata.bind the write carries, else the column (data first, then the existing row).
@@ -350,14 +366,14 @@ function assemblyFacts(assembly) {
   };
 }
 
-// The message rows: the platform messages (catalogue flags), the platform messages without recorded ids, every registered
+// The message rows: the platform messages (catalogue flags), the private ones without recorded ids, every registered
 // name and every custom API (private ones flagged). A name outside the catalogue takes server-only availability and the
 // default flags.
 function messageRows(store, org, names, availability) {
-  const apis = store.state.tables.customapi ?? [];
+  const apis = customMessageRows(store);
   const privateApis = new Set(apis.filter((api) => api.isprivate === true).map((api) => api.uniquename));
-  const apiNames = new Set(apis.map((api) => api.uniquename));
-  const platformNames = new Set([...Object.keys(PLATFORM_MESSAGES), ...UNRECORDED_MESSAGES]);
+  const apiNames = new Set(store.tableRows('customapi').map((api) => api.uniquename));
+  const platformNames = new Set([...Object.keys(PLATFORM_MESSAGES), ...PRIVATE_UNRECORDED]);
   const all = new Set([...platformNames, ...names, ...apis.map((api) => api.uniquename).filter(Boolean)]);
   return [...all].map((name) => {
     const platform = platformMessage(name);
@@ -370,7 +386,8 @@ function messageRows(store, org, names, availability) {
       workflowsdkstepenabled: platform?.workflowsdkstepenabled === true,
       autotransact: platform?.autotransact ?? true,
       customizationlevel: platformNames.has(name) && !CUSTOMIZED_PLATFORM_MESSAGES.has(name) ? 0 : 1,
-      categoryname: apiNames.has(name) ? 'CustomAPI' : null,
+      categoryname: apiNames.has(name) ? 'CustomAPI' : (platform?.categoryname ?? null),
+      isvalidforexecuteasync: null,
       organizationid: org,
     };
   });
@@ -393,20 +410,22 @@ function tableMessages(logical, mapping) {
   ];
 }
 
+const filterRow = (org, availability, message, logical, allowed, defaultAvailability = 0) => ({
+  sdkmessagefilterid: filterId(org, message, logical),
+  sdkmessageid: messageId(message),
+  primaryobjecttypecode: logical,
+  secondaryobjecttypecode: 'none',
+  iscustomprocessingstepallowed: allowed,
+  isvisible: true,
+  availability: own(own(availability, message.toLowerCase())?.filters ?? {}, logical) ?? defaultAvailability,
+  organizationid: org,
+});
+
 // The filter rows: one per (message, table) for every mapping (STANDARD_TABLE_FILTERS, else tableMessages), the native
 // 'none' filters (NONE_FILTERS), and one per custom API (customApiFilterRow).
 function filterRows(store, org, availability) {
   const rows = [];
-  const filter = (message, logical, allowed, defaultAvailability = 0) => ({
-    sdkmessagefilterid: filterId(org, message, logical),
-    sdkmessageid: messageId(message),
-    primaryobjecttypecode: logical,
-    secondaryobjecttypecode: 'none',
-    iscustomprocessingstepallowed: allowed,
-    isvisible: true,
-    availability: own(own(availability, message.toLowerCase())?.filters ?? {}, logical) ?? defaultAvailability,
-    organizationid: org,
-  });
+  const filter = (...parts) => filterRow(org, availability, ...parts);
   for (const [logical, mapping] of Object.entries(store.state.mappings ?? {})) {
     const standard = own(STANDARD_TABLE_FILTERS, logical);
     if (standard) {
@@ -425,7 +444,7 @@ function filterRows(store, org, availability) {
   }
   for (const [message, [allowed, available]] of Object.entries(NONE_FILTERS))
     rows.push(filter(message, 'none', allowed, available));
-  for (const api of store.state.tables.customapi ?? []) rows.push(customApiFilterRow(org, api));
+  for (const api of customMessageRows(store)) rows.push(customApiFilterRow(org, api));
   return rows;
 }
 
@@ -494,11 +513,14 @@ export function solutionPluginRows(plugins, { organizationId } = {}) {
   return rows;
 }
 
+const describedBy = ({ description }) => (description === undefined ? {} : { description });
+
 function solutionAssemblyRow(assembly, org) {
   const facts = assemblyFacts(assembly);
   return {
     pluginassemblyid: assembly.id,
     name: assembly.name,
+    ...describedBy(assembly),
     version: assembly.version ?? null,
     ...facts,
     isolationmode: assembly.isolationMode ?? 2,
@@ -517,6 +539,7 @@ function solutionTypeRow(type, assemblyById, org) {
     typename: type.name,
     name: type.name,
     friendlyname: type.friendlyName ?? type.name,
+    plugintypeexportkey: type.id,
     pluginassemblyid: type.assemblyId ?? null,
     assemblyname: assembly?.name ?? null,
     version: assembly?.version ?? null,
@@ -543,6 +566,7 @@ function solutionStepRow(step, org) {
 function solutionStepMetadata(step) {
   return {
     name: step.name ?? step.id,
+    ...describedBy(step),
     stage: step.stage ?? null,
     mode: step.mode ?? 0,
     rank: step.rank ?? 1,
@@ -579,7 +603,11 @@ function solutionStepLinks(step, org, message, entity) {
 }
 
 function appendSolutionImageRows(rows, step, org) {
-  for (const image of step.images ?? []) rows.sdkmessageprocessingstepimage.push(solutionImageRow(step, image, org));
+  const images = (step.images ?? []).map((image) => solutionImageRow(step, image, org));
+  // Two images of one type and alias are one row: the last one.
+  rows.sdkmessageprocessingstepimage.push(
+    ...new Map(images.map((row) => [row.sdkmessageprocessingstepimageid, row])).values(),
+  );
 }
 
 function solutionImageRow(step, image, org) {
@@ -639,7 +667,7 @@ function mutableOf(row, images) {
 
 // A step the Dataverse API registered, shaped like importSolutionPlugins' steps. A web hook step (eventhandler is a service endpoint)
 // has no plug-in type and carries serviceEndpointId instead.
-function stepFromRow(store, row, images) {
+function stepFromRow(store, row, images, contractOf) {
   const id = String(row.sdkmessageprocessingstepid).toLowerCase();
   const message = rowById(store, 'sdkmessage', 'sdkmessageid', row.sdkmessageid);
   const filter = rowById(store, 'sdkmessagefilter', 'sdkmessagefilterid', row.sdkmessagefilterid);
@@ -648,6 +676,7 @@ function stepFromRow(store, row, images) {
   const endpoint = type ? null : rowById(store, 'serviceendpoint', 'serviceendpointid', row.eventhandler);
   const assembly = rowById(store, 'pluginassembly', 'pluginassemblyid', type?.pluginassemblyid);
   const entity = filter && filter.primaryobjecttypecode !== 'none' ? filter.primaryobjecttypecode : null;
+  const ownership = projectOwnership(store.observed?.businessLogicOwnership, id);
   const step = {
     id,
     name: row.name ?? id,
@@ -659,14 +688,12 @@ function stepFromRow(store, row, images) {
     message: message?.name ?? null,
     messageEvidence: 'dataverse-row',
     messageSourceFile: null,
-    messageObservation: null,
     entity,
-    ...(store.observed?.businessLogicOwnership?.[id]
-      ? { bypassOwnership: store.observed.businessLogicOwnership[id] }
-      : {}),
+    ...(ownership ? { bypassOwnership: ownership } : {}),
     // A step on a 'none' filter is unfiltered, like one registered with no filter.
     messageFilterId: entity ? String(filter.sdkmessagefilterid).toLowerCase() : null,
-    unfiltered: entity === null,
+    // A filter that is not there (its table is missing) leaves the step without a table: it must not run for each one.
+    unfiltered: entity === null && (Boolean(filter) || idOfValue(row.sdkmessagefilterid) == null),
     typeSourceFile: null,
     assemblyId: assembly?.pluginassemblyid ?? null,
     assemblyName: assembly?.name ?? null,
@@ -674,26 +701,38 @@ function stepFromRow(store, row, images) {
     serviceEndpointId: endpoint ? String(endpoint.serviceendpointid).toLowerCase() : null,
     stageName: STAGE_NAME[Number(row.stage)] ?? `Stage ${row.stage ?? 'unknown'}`,
     ...mutableOf(row, images),
-    ...customApiContract(store, message?.name),
+    ...contractOf(message?.name),
   };
   return { ...step, unsupported: pluginUnsupported(step) };
 }
 
-// The API's extension policy belongs to its message, including an unbound API.
-function customApiContract(store, name) {
-  const api = store
-    .tableRows('customapi')
-    .find((row) => String(row.uniquename).toLowerCase() === String(name).toLowerCase());
-  return api
-    ? {
-        customApi: {
-          name: api.uniquename,
-          bindingType: Number(api.bindingtype ?? 0),
-          allowedCustomProcessingStepType: Number(api.allowedcustomprocessingsteptype ?? 0),
-          isFunction: api.isfunction === true,
-        },
-      }
-    : {};
+// The API's extension policy belongs to its message, including an unbound API. A draft process action keeps its contract: its
+// name answers as an unknown operation, not as a message whose steps cannot run. Answers the contract of a message name; the
+// APIs and actions are read once for all the steps of a list, and not at all for a list without steps.
+function customApiContracts(store) {
+  let byName = null;
+  const read = () => {
+    const apis = new Map();
+    for (const api of [...store.tableRows('customapi'), ...processActionRows(store, { drafts: true })]) {
+      const name = String(api.uniquename).toLowerCase();
+      if (!apis.has(name)) apis.set(name, api);
+    }
+    return apis;
+  };
+  return (name) => {
+    byName ??= read();
+    const api = byName.get(String(name).toLowerCase());
+    return api
+      ? {
+          customApi: {
+            name: api.uniquename,
+            bindingType: Number(api.bindingtype ?? 0),
+            allowedCustomProcessingStepType: Number(api.allowedcustomprocessingsteptype ?? 0),
+            isFunction: api.isfunction === true,
+          },
+        }
+      : {};
+  };
 }
 
 /**
@@ -701,7 +740,7 @@ function customApiContract(store, name) {
  * - a Solution step whose row matches the seeded row (and its images) keeps its Solution object unchanged, so zero API writes
  *   gives the Solution's own list;
  * - a Solution step whose row changed takes the row's mutable fields (enabled, stage, mode, rank, filtering attributes,
- *   images, supported deployment, impersonation);
+ *   images, supported deployment, impersonation, name), and one with another message, table or handler is a registered step;
  * - a Solution step whose row was deleted is dropped;
  * - a row with no Solution step is a registered step (stepFromRow).
  * ponytail: recomputed on every call; memoise on store.dataRevision() if step counts grow (it does not bump inside a transaction).
@@ -718,8 +757,15 @@ export function overlayRegisteredSteps(plugins, store) {
   );
   const norm = (value) => (value == null ? '' : String(value).toLowerCase());
   const sameFields = (row, expected) =>
-    Object.keys(expected).every((key) =>
-      key === 'configuration' ? row[key] === expected[key] : norm(row[key]) === norm(expected[key]),
+    Object.keys(expected).every(
+      (key) =>
+        key === 'description' || // it changes nothing of what runs
+        (key === 'configuration' ? row[key] === expected[key] : norm(row[key]) === norm(expected[key])),
+    );
+  // Another message, table or handler makes it another step: its row says all of it.
+  const isMoved = (row, expected) =>
+    ['sdkmessageid', 'sdkmessagefilterid', 'eventhandler'].some(
+      (key) => norm(idOfValue(row[key])) !== norm(expected[key]),
     );
   // A Solution step whose bare EventHandler named no exported plug-in type (eventHandlerId) resolves against the organization's
   // rows: a serviceendpoint row makes it a service endpoint step, a plugintype row of a registered assembly a plug-in step;
@@ -753,12 +799,13 @@ export function overlayRegisteredSteps(plugins, store) {
         })
       : step;
   };
+  const contractOf = customApiContracts(store);
   const steps = [],
     solutionIds = new Set();
   for (const source of plugins?.steps ?? []) {
     const step = copyStepConstructorSettings(source, {
         ...resolved(source),
-        ...customApiContract(store, source.message),
+        ...contractOf(source.message),
       }),
       id = String(step.id).toLowerCase();
     solutionIds.add(id);
@@ -781,33 +828,83 @@ export function overlayRegisteredSteps(plugins, store) {
       steps.push(step);
       continue;
     }
-    const next = { ...step, ...mutableOf(row, images) };
+    if (isMoved(row, seededStep.get(id))) {
+      steps.push(stepFromRow(store, row, images, contractOf));
+      continue;
+    }
+    const next = { ...step, name: row.name ?? step.name, ...mutableOf(row, images) };
     steps.push({ ...next, unsupported: pluginUnsupported(next) });
   }
   for (const row of stepRows) {
     const id = String(row.sdkmessageprocessingstepid).toLowerCase();
-    if (!solutionIds.has(id)) steps.push(stepFromRow(store, row, imagesOf(id)));
+    if (!solutionIds.has(id)) steps.push(stepFromRow(store, row, imagesOf(id), contractOf));
   }
   return { ...plugins, steps: steps.map(uploaded) };
 }
 
 // Insert-or-replace by id: a row with the same id is removed first, so the seeded rows match the Solution on every reseed.
-// Rows built here for the call (fresh) are stored as they are; others are copied.
+// Rows built here for the call (fresh) are stored as they are; others are copied. The last of several rows with one id wins.
 function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
   store.state.tables[logical] ??= [];
   const table = store.state.tables[logical];
-  const ids = new Set(rows.map((row) => String(row[idColumn]).toLowerCase()));
-  for (let i = table.length - 1; i >= 0; i--)
-    if (ids.has(String(table[i][idColumn]).toLowerCase())) store.removeRow(logical, table, i);
-  for (const row of rows) store.insertRow(logical, table, fresh ? row : structuredClone(row));
+  const idOf = (row) => String(row[idColumn]).toLowerCase(),
+    next = new Map(rows.map((row) => [idOf(row), row])),
+    kept = new Set();
+  // A row that is the same already keeps its place: a later seed of the same catalogue then changes nothing.
+  for (let i = table.length - 1; i >= 0; i--) {
+    const id = idOf(table[i]);
+    if (!next.has(id)) continue;
+    if (!kept.has(id) && isDeepStrictEqual(table[i], next.get(id))) kept.add(id);
+    else store.removeRow(logical, table, i);
+  }
+  for (const [id, row] of next) if (!kept.has(id)) store.insertRow(logical, table, fresh ? row : structuredClone(row));
+}
+
+// A saved state keeps no message row under a replaced id: its steps move to the message that replaces it.
+function replaceMessages(store) {
+  const messages = store.state.tables.sdkmessage ?? [];
+  for (let i = messages.length - 1; i >= 0; i--)
+    if (REPLACED_MESSAGES.has(String(messages[i].sdkmessageid).toLowerCase()))
+      store.removeRow('sdkmessage', messages, i);
+  // Also without such a row: a step can come from a data pack.
+  const steps = store.state.tables.sdkmessageprocessingstep ?? [];
+  for (const [index, step] of steps.entries()) {
+    const name = REPLACED_MESSAGES.get(String(idOfValue(step.sdkmessageid)).toLowerCase());
+    if (!name) continue;
+    const { sdkmessageid: value } = step;
+    const id = messageId(name);
+    store.mutateRow('sdkmessageprocessingstep', steps, index, {
+      sdkmessageid:
+        value !== null && typeof value === 'object' ? { ...value, id, ...(value.name ? { name } : {}) } : id,
+    });
+  }
+}
+
+// The Solution's rows as a start writes them, with the columns that a person changed; a reset (`restore`) keeps none of these.
+function sourcePluginRows(store, plugins, org, restore) {
+  const rows = solutionPluginRows(plugins, { organizationId: org });
+  const managed = new Set(plugins.managed);
+  for (const logical of Object.keys(rows)) {
+    const idOf = (row) => String(row[`${logical}id`]).toLowerCase();
+    const stored = new Map(restore ? [] : store.tableRows(logical).map((row) => [idOf(row), row]));
+    // An image belongs to the Solution of its step.
+    const isManaged = (row) => managed.has(row.sdkmessageprocessingstepid ?? idOf(row));
+    rows[logical] = rows[logical].map((row) =>
+      withKeptChanges({ ...row, ismanaged: isManaged(row) }, stored.get(idOf(row))),
+    );
+  }
+  return rows;
 }
 
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.
-function seed(api, plugins = null) {
+const seed = (api, plugins = null, rows = {}) =>
+  withUnchangedMetadata(api, () => seedRegistrations(api, plugins, rows));
+function seedRegistrations(api, plugins, solutionRows) {
   const { store } = api;
-  const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase(); // reset runs before the organization row is re-seeded
+  const org = registrationOrganization(api);
   const stepMessages = (plugins?.steps ?? []).map((step) => step.message).filter(Boolean);
-  const names = [...(api.registry?.names?.() ?? []).map(requestMessage), ...stepMessages];
+  const names = [...(api.registry?.names?.() ?? []), ...stepMessages].map((name) => requestMessage(name));
+  replaceMessages(store);
   const availability = plugins ? sourceAvailability(plugins) : (store.state.dataverse?.pluginSourceAvailability ?? {});
   if (plugins) {
     store.state.dataverse ??= {};
@@ -824,9 +921,44 @@ function seed(api, plugins = null) {
   upsert(store, 'sdkmessagefilter', 'sdkmessagefilterid', filterRows(store, org, availability), { fresh: true });
   store.state.dataverse ??= {};
   store.state.dataverse.customApiMessages = rememberedApiNames(store);
-  if (plugins)
-    for (const [logical, rows] of Object.entries(solutionPluginRows(plugins, { organizationId: org })))
-      upsert(store, logical, `${logical}id`, rows);
+  for (const [logical, rows] of Object.entries(solutionRows)) upsert(store, logical, `${logical}id`, rows);
+  addTypeExportKeys(store);
+}
+
+/**
+ * Adds the message and filter rows that the steps of an imported Solution name and the organization lacks, as a source adds
+ * them at a start. Without its filter a step would run for every table.
+ */
+export function addStepMessages(api, plugins) {
+  const { store } = api;
+  const org = registrationOrganization(api);
+  const availability = sourceAvailability(plugins);
+  const known = (logical, id) => rowById(store, logical, `${logical}id`, id);
+  for (const { message, entity } of plugins.steps) {
+    if (!message) continue;
+    const id = messageId(message);
+    if (!known('sdkmessage', id)) {
+      const row = messageRows(store, org, [requestMessage(message)], availability).find((item) =>
+        same(item.sdkmessageid, id),
+      );
+      store.insertRow('sdkmessage', store.state.tables.sdkmessage, row);
+    }
+    if (entity && !known('sdkmessagefilter', filterId(org, message, entity)))
+      store.insertRow(
+        'sdkmessagefilter',
+        store.state.tables.sdkmessagefilter,
+        filterRow(org, availability, message, entity, true),
+      );
+  }
+}
+
+// A plug-in type that an earlier release or a data pack wrote has no export key yet (keepTypeExportKey).
+function addTypeExportKeys(store) {
+  for (const type of store.state.tables.plugintype ?? [])
+    type.plugintypeexportkey ??= typeExportKey(
+      type,
+      rowById(store, 'pluginassembly', 'pluginassemblyid', type.pluginassemblyid),
+    );
 }
 
 // Re-derives the sdkmessage and sdkmessagefilter rows from the current tables (a table created or dropped at runtime gets or
@@ -943,8 +1075,8 @@ const base64Bytes = (content) => {
   return Math.floor((content.length * 3) / 4) - padding;
 };
 
-// The display name of an assembly a refusal names: the row's identity columns, else the identity its content carries
-// (a content-only create is refused before the content sets the columns), else "unknown" for each missing part.
+// The identity of an assembly a refusal names: the row's identity columns, else the identity its content carries (a
+// content-only create is refused before the content sets the columns), else "unknown" for the name and the version.
 function refusedAssemblyIdentity(row) {
   let { name, version, culture, publickeytoken } = row;
   if (name == null && typeof row.content === 'string' && row.content !== '') {
@@ -956,26 +1088,49 @@ function refusedAssemblyIdentity(row) {
       // Unreadable content: the identity stays unknown.
     }
   }
-  return `${name ?? 'unknown'}, Version=${version ?? 'unknown'}, Culture=${culture ?? 'neutral'}, PublicKeyToken=${publickeytoken ?? 'null'}`;
+  name ??= 'unknown';
+  return {
+    name,
+    fullName: `${name}, Version=${version ?? 'unknown'}, Culture=${culture ?? 'neutral'}, PublicKeyToken=${publickeytoken ?? 'null'}`,
+  };
+}
+
+const SANDBOX_ISOLATION = 2;
+const EXTERNAL_ISOLATION = 3;
+const unsupportedSourceType = () =>
+  fail('The given plugin assembly source type is not supported for isolated plugin assemblies.', '0x8004417D');
+/**
+ * Refuses an isolation mode other than Sandbox, the only one online. An assembly of its own was recorded on 2026-12-23 in two
+ * runs: a create without the column is refused like None (1), also with a source type of its own, and External (3) with the
+ * text of the source type. A change of an existing one (2026-12-24, two runs) answers None with the text that a change of an
+ * assembly of a package has (N3 package trial), External as the create does, and null with the rule of the column.
+ */
+function assertSandboxIsolation(data, existing) {
+  const row = { ...existing, ...data };
+  const packaged = ref(data, existing, 'packageid') != null;
+  const mode = data.isolationmode ?? null;
+  if (mode === null && (packaged || (existing && data.isolationmode === undefined))) return;
+  if (mode === null && existing) throw fail('Attribute: isolationmode cannot be set to NULL', '0x80040203');
+  if (Number(mode) === SANDBOX_ISOLATION) return;
+  if (!packaged && Number(mode) === EXTERNAL_ISOLATION) throw unsupportedSourceType();
+  const { name, fullName } = refusedAssemblyIdentity(row);
+  throw new DataError(
+    packaged || existing
+      ? `Action failed for assembly '${fullName}': No publisher is found, assembly must be registered in isolation.`
+      : `'${name}' is not allowed to be registered in full-trust mode, assembly must be registered in isolation.`,
+    403,
+    'Forbidden',
+    { innerCode: '0x80040256' },
+  );
 }
 
 function validateAssembly({ store, data, existing }) {
   const val = (column) => valueOf(data, existing, column);
-  // Codes and texts follow the documented error table (PluginAssemblyContentSizeExceeded, InvalidAssemblySourceType,
-  // InvalidPluginRegistrationConfiguration for an isolation mode other than Sandbox, the only mode online).
+  // Codes and texts follow the documented error table (PluginAssemblyContentSizeExceeded, InvalidAssemblySourceType).
   if (typeof val('content') === 'string') validateAssemblyContentSize(val('content'));
+  assertSandboxIsolation(data, existing);
   if (data.sourcetype !== undefined && data.sourcetype !== null && Number(data.sourcetype) !== 0)
-    throw fail('The given plugin assembly source type is not supported for isolated plugin assemblies.', '0x8004417D');
-  // Native (N3 package trial, a package-owned assembly) refuses an isolation mode other than sandbox with 403 0x80040256
-  // naming the assembly; other assemblies are assumed to answer the same.
-  if (data.isolationmode !== undefined && data.isolationmode !== null && Number(data.isolationmode) !== 2) {
-    throw new DataError(
-      `Action failed for assembly '${refusedAssemblyIdentity({ ...existing, ...data })}': No publisher is found, assembly must be registered in isolation.`,
-      403,
-      'Forbidden',
-      { innerCode: '0x80040256' },
-    );
-  }
+    throw unsupportedSourceType();
   // Supplied content sets the identity, so a content-only create works. Strong-name signing is required unless a package owns it.
   if (typeof data.content === 'string' && data.content !== '') {
     const facts = assemblyContent(data.content);
@@ -1001,8 +1156,14 @@ function validateAssembly({ store, data, existing }) {
     );
 }
 
-function validateAssemblyContentSize(content) {
-  const bytes = base64Bytes(content);
+/** The checks of an upload that an assembly of an imported Solution has to pass too: `row` as registered, `bytes` of its file. */
+export function assertImportedAssembly(row, bytes = 0) {
+  assertContentSize(bytes);
+  assertSandboxIsolation(row);
+}
+
+const validateAssemblyContentSize = (content) => assertContentSize(base64Bytes(content));
+function assertContentSize(bytes) {
   if (bytes > SIXTEEN_MB)
     throw fail(
       `The assembly content size '${bytes} bytes' has exceeded the maximum value allowed for isolated plug-ins '${SIXTEEN_MB} bytes'.`,
@@ -1075,6 +1236,7 @@ function validatePackage({ store, data, existing, operation }) {
   const facts = content ? inspectPackageContent(content) : null;
   const plugins = facts?.assemblies.filter((assembly) => assembly.types.some((type) => type.isPlugin)) ?? [];
   if (content && !plugins.length) throw packageContentError();
+  if (plugins.some((assembly) => !assembly.statesTargetFramework)) throw targetFrameworkError();
   setPackageCreateIdentity(operation, facts, data, val);
   validatePackageNameAndVersion(val);
   // Native (N3 package trial) reads package_name as the uniquename plus '.nupkg' on create, and a renaming PATCH sets both
@@ -1125,6 +1287,15 @@ function packageContentError() {
   return fail(
     'Plug-in assembly does not contain the required types or assembly content cannot be updated.',
     '0x8004418b',
+  );
+}
+
+// Recorded on an upload (2026-12-23 and 2026-12-24, two runs of eight packages); .NETFramework,Version=v4.6.2 is
+// accepted. What another framework answers is not recorded, so only a missing attribute is refused.
+function targetFrameworkError() {
+  return fail(
+    'This plugin assembly targets version is null that is not supported. Rebuild this assembly using .NET Framework version 4.8 and try again.',
+    '0x80040265',
   );
 }
 
@@ -1204,6 +1375,7 @@ function packageTypeRow(types, typename, assembly, assemblyId, org, identity, st
   const type = types.find((row) => row.typename === typename);
   return {
     ...type,
+    plugintypeexportkey: packageTypeExportKey({ name: assembly.name, ...identity }, typename),
     plugintypeid: String(type?.plugintypeid ?? store.ids.uuid()).toLowerCase(),
     typename,
     name: type?.name ?? typename,
@@ -1214,6 +1386,29 @@ function packageTypeRow(types, typename, assembly, assemblyId, org, identity, st
     isworkflowactivity: false,
     organizationid: org,
   };
+}
+
+/**
+ * The export key of a type in a plug-in package. Recorded on 2026-12-23 in three uploads: 64 upper-case hexadecimal digits, one
+ * per type, the same after the package is deleted and its file uploaded again under another package id, and another one for a
+ * type of the same name in another package. How Dataverse computes it is not known, so the value here is Mirage's own.
+ */
+const packageTypeExportKey = (assembly, typename) =>
+  createHash('sha256')
+    .update(JSON.stringify([assembly.name, assembly.culture ?? 'neutral', assembly.publickeytoken ?? 'null', typename]))
+    .digest('hex')
+    .toUpperCase();
+// A plug-in type of a plain assembly has its own id as its export key.
+const typeExportKey = ({ plugintypeid, typename }, assembly) =>
+  assembly?.packageid == null ? String(plugintypeid).toLowerCase() : packageTypeExportKey(assembly, typename);
+
+// A key sent on create or by an update changes nothing.
+function keepTypeExportKey(store, data, existing, assembly) {
+  delete data.plugintypeexportkey;
+  if (existing?.plugintypeexportkey != null) return;
+  const plugintypeid = existing?.plugintypeid ?? (data.plugintypeid ??= store.ids.uuid());
+  const typename = valueOf(data, existing, 'typename');
+  data.plugintypeexportkey = typeExportKey({ plugintypeid, typename }, assembly);
 }
 
 function validateType({ store, data, existing }) {
@@ -1252,6 +1447,7 @@ function validateType({ store, data, existing }) {
     });
   // The read-only columns come from the assembly (isworkflowactivity needs the content).
   const assembly = rowById(store, 'pluginassembly', 'pluginassemblyid', assemblyId);
+  keepTypeExportKey(store, data, existing, assembly);
   if (assembly)
     Object.assign(data, {
       assemblyname: assembly.name,
@@ -1342,8 +1538,9 @@ function validateStep({ store, principals, c, data, existing, operation }) {
 
 function validateStepCore({ store, data, existing, operation, val }) {
   // A managed level-zero (Microsoft registered) step is read-only (documented 0x8004419a); a local reading of the row's
-  // flags, not publisher or ownership evidence.
-  if (operation === 'update' && existing?.ismanaged === true && Number(existing.customizationlevel) === 0)
+  // flags, not publisher or ownership evidence. The step of a managed source stays open for changes, as its other rows do.
+  const isLevelZero = existing?.ismanaged === true && Number(existing.customizationlevel) === 0;
+  if (operation === 'update' && isLevelZero && !isFromSource(existing))
     throw fail('A Microsoft registered SDK message processing step cannot be modified.', '0x8004419a');
   const messageRefId = ref(data, existing, 'sdkmessageid');
   const filterRefId = ref(data, existing, 'sdkmessagefilterid');
@@ -1412,7 +1609,7 @@ function validateStepWebhookConfig(store, handler, val) {
 }
 
 function validateStepMessage(store, messageName, stage, mode, staged, val, stepId) {
-  const customApi = store.tableRows('customapi').find((row) => row.uniquename === messageName);
+  const customApi = customMessageRows(store).find((row) => row.uniquename === messageName);
   if (customApi) {
     const policy = Number(customApi.allowedcustomprocessingsteptype ?? 0);
     if (policy === 0) throw fail('Custom Sdkmessageprocessingsteps are not allowed for this message.', '0x80090307');
@@ -1534,7 +1731,7 @@ function rememberedApiNames(store) {
   const kept = (store.state.dataverse?.customApiMessages ?? []).filter(
     (name) => name && stepped.has(String(messageId(name)).toLowerCase()),
   );
-  return [...new Set([...store.tableRows('customapi').map((api) => api.uniquename), ...kept])];
+  return [...new Set([...customMessageRows(store).map((api) => api.uniquename), ...kept])];
 }
 
 // A custom API is a message: creating one (Web API, SOAP, the Plug-in Registration Tool) gives it its sdkmessage row and
@@ -1544,8 +1741,7 @@ function rememberedApiNames(store) {
 function syncCustomApiMessages(api, released = []) {
   const { store } = api;
   const current = new Set(
-    store
-      .tableRows('customapi')
+    customMessageRows(store)
       .map((row) => row.uniquename)
       .filter(Boolean),
   );
@@ -1576,7 +1772,7 @@ function syncCustomApiMessages(api, released = []) {
 function hasUnsteppedKeptName(store) {
   const kept = store.state.dataverse?.customApiMessages ?? [];
   if (kept.length === 0) return false;
-  const current = new Set(store.tableRows('customapi').map((api) => api.uniquename));
+  const current = new Set(customMessageRows(store).map((api) => api.uniquename));
   const stepped = steppedMessageIds(store);
   return kept.some((name) => name && !current.has(name) && !stepped.has(String(messageId(name)).toLowerCase()));
 }
@@ -1595,6 +1791,28 @@ function syncAfterStepDelete(api) {
 // record write runs, with the removed names as previous names; a message a step still uses stays.
 export function releaseCustomApiMessages(api, names) {
   syncCustomApiMessages(api, names);
+}
+
+/**
+ * An activated custom process action is a message like a custom API: after workflow rows were seeded or written, its message
+ * and filter are added, or removed when no step uses them. The rows are synced only when the set of actions changed.
+ */
+export function syncProcessActionMessages(api) {
+  const remembered = new Set(api.store.state.dataverse?.customApiMessages ?? []);
+  if (processActionRows(api.store).some((row) => !remembered.has(row.uniquename)) || hasUnsteppedKeptName(api.store))
+    syncCustomApiMessages(api);
+}
+
+/** Writes the messages of the operations that an extension registered after the messages were seeded. */
+export function seedLaterMessages(api) {
+  const { store } = api,
+    lower = (name) => String(name ?? '').toLowerCase(),
+    listed = new Set((store.state.tables.sdkmessage ?? []).map((row) => lower(row.name))),
+    names = (api.registry?.names?.() ?? []).map(requestMessage).filter((name) => !listed.has(lower(name)));
+  if (!listed.size || !names.length) return;
+  const availability = store.state.dataverse?.pluginSourceAvailability ?? {},
+    rows = messageRows(store, organizationOf(store), names, availability).filter((row) => names.includes(row.name));
+  upsert(store, 'sdkmessage', 'sdkmessageid', rows, { fresh: true });
 }
 
 // Registered by dataverse-extensions.mjs. Seeds the messages and filters; the hooks validate the seven registration tables.
@@ -1724,14 +1942,14 @@ function reset(api) {
 // is gone from the sources; it returns { table: { added, changed, removed } }.
 export function solutionPluginExtension(plugins) {
   const pluginsOf = () => (typeof plugins === 'function' ? plugins() : plugins);
-  const sync = (api) => {
+  const sync = (api, { restore = false } = {}) => {
     const { store } = api,
       current = pluginsOf();
     store.state.dataverse ??= {};
     store.state.dataverse.sourceSeeded ??= {};
     const seeded = store.state.dataverse.sourceSeeded;
-    const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
-    const rows = current ? solutionPluginRows(current, { organizationId: org }) : {};
+    const org = registrationOrganization(api);
+    const rows = current ? sourcePluginRows(store, current, org, restore) : {};
     const changes = {};
     // Images before steps before types before assemblies, so no removed row is left pointing at a removed parent.
     for (const logical of [
@@ -1761,17 +1979,17 @@ export function solutionPluginExtension(plugins) {
       seeded[key] = [...next];
       changes[logical] = counts;
     }
-    seed(api, current ?? null);
+    seed(api, current ?? null, rows);
     return changes;
   };
-  const seedSolution = (api) =>
+  const seedSolution = (api, options) =>
     api.store.transact(() => {
-      sync(api);
+      sync(api, options);
     });
   return {
     name: 'dataverse-plugin-registration-solution',
-    install: seedSolution,
-    reset: seedSolution,
+    install: (api) => seedSolution(api),
+    reset: (api) => seedSolution(api, { restore: true }),
     sync,
     describe: () => ({
       name: 'dataverse-plugin-registration-solution',

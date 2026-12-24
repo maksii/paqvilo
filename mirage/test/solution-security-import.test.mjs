@@ -316,14 +316,21 @@ test('ImportSolution imports a managed role and profile; a role changed after im
       p.PrivilegeName,
       p.Depth,
     ]);
-  assert.deepEqual(await privilegesOf(), [['prvReadfx_item', 'Global']]);
+  // Each import puts the four privileges for SharePoint into the role (recorded 2026-12-24, two runs).
+  const four = [
+    ['prvCreateSharePointData', 'Global'],
+    ['prvReadSharePointData', 'Global'],
+    ['prvWriteSharePointData', 'Global'],
+    ['prvReadSharePointDocument', 'Global'],
+  ];
+  assert.deepEqual(await privilegesOf(), [['prvReadfx_item', 'Global'], ...four]);
   // A re-import replaces the managed privilege set.
   const reimported = await dst.request('POST', '/ImportSolution', {
     ...importFlags(),
     CustomizationFile: withSecurity([['prvReadfx_Item', 'Basic']]).toString('base64'),
   });
   assert.equal(reimported.status, 204, JSON.stringify(reimported.json));
-  assert.deepEqual(await privilegesOf(), [['prvReadfx_item', 'Basic']]);
+  assert.deepEqual(await privilegesOf(), [['prvReadfx_item', 'Basic'], ...four]);
   // A customization on top (AddPrivilegesRole) survives the next managed import.
   const write = dst.store.state.tables.privilege.find(
     (row) => row.name.toLowerCase() === 'prvwritefx_item',
@@ -342,8 +349,8 @@ test('ImportSolution imports a managed role and profile; a role changed after im
     CustomizationFile: withSecurity([['prvReadfx_Item', 'Local']]).toString('base64'),
   });
   assert.equal(layered.status, 204, JSON.stringify(layered.json));
-  assert.deepEqual((await privilegesOf()).sort(), [
-    ['prvReadfx_item', 'Basic'],
-    ['prvWritefx_item', 'Global'],
-  ]);
+  assert.deepEqual(
+    (await privilegesOf()).sort(),
+    [['prvReadfx_item', 'Basic'], ['prvWritefx_item', 'Global'], ...four].sort(),
+  );
 });

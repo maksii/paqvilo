@@ -1,5 +1,5 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import { toolArguments } from './tool-registry.mjs';
 import { chromium } from 'playwright-core';
 import { captureLaunchOptions } from './lib/browser-launch.mjs';
 import { holdLoopbackPort } from './lib/loopback-port.mjs';
-import { loadCatalogue, loadConfig } from '../lense/config.mjs';
+import { applyProjectPort, loadCatalogue, loadConfig, unknownSiteError } from '../lense/config.mjs';
 import { miragePaths, discoveries, samePath } from '../lense/commands/mirage.mjs';
 import { createSimulator } from './server.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
@@ -100,13 +100,21 @@ function captureFailure(error) {
     })
     .slice(0, 2000);
   return {
-    code: error?.code === 'unsupported_option' ? error.code : 'SHELL_CAPTURE_FAILED',
+    // A refused option or a missing catalogue keeps the code every command has for it.
+    code: ['unsupported_option', 'CONFIG_NOT_FOUND'].includes(error?.code) ? error.code : 'SHELL_CAPTURE_FAILED',
     blocking: true,
     message,
     ...(error?.disconnectFailed ? { disconnectFailed: true } : {}),
     ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
     ...(typeof error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.code) ? { causeCode: error.code } : {}),
   };
+}
+
+/** The Mirage port of a site: its project file's, else the catalogue's. */
+async function configuredPort({ sites, configDir }, name) {
+  const { project, port } = sites[name].mirage ?? {};
+  const cfg = { mirageConfig: { port, project: project && path.resolve(configDir, project) } };
+  return (await applyProjectPort(cfg)).mirageConfig.port;
 }
 
 /* NOSONAR: preserve capture ownership and callback await order */ export async function captureShell({
@@ -131,14 +139,14 @@ function captureFailure(error) {
   const catalogue = loadCatalogue({ config });
   const selectedSite = site;
   site ??= catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0];
-  if (!catalogue.sites[site]) throw new Error(`Unknown site '${site}'`);
+  if (!catalogue.sites[site]) throw unknownSiteError(site, catalogue, { config });
   const skipped = [],
     targets = [];
   // Validate every target before opening any browser or changing local state.
   let targetNames = [site];
   if (all) targetNames = selectedSite ? [selectedSite] : Object.keys(catalogue.sites);
   for (const name of targetNames) {
-    if (all && !Number.isInteger(catalogue.sites[name].mirage?.port)) {
+    if (all && !Number.isInteger(await configuredPort(catalogue, name))) {
       skipped.push({ site: name, reason: 'No Mirage port configured' });
       continue;
     }
@@ -374,14 +382,15 @@ export async function runCaptureShellCommand(args, { stdout = process.stdout, st
         : {}),
     });
     if (!values.json) stderr.write(`${captureSummary(report)}\n`);
-    stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return captureExitCode(report, values);
+    const exitCode = captureExitCode(report, values);
+    stdout.write(`${JSON.stringify(reportResult(report, exitCode === 0), null, 2)}\n`);
+    return exitCode;
   } catch (error) {
     reportCliError(captureFailure(error), { args, stdout, stderr });
     return 1;
   }
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   process.exitCode = await runCaptureShellCommand(toolArguments('capture-shell'));
 }

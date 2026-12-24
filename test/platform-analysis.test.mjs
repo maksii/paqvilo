@@ -631,3 +631,35 @@ test('Doctor readiness never echoes malformed project JSON through an independen
   assert.doesNotMatch(output, /PRIVATE|Unexpected token/);
   assert.equal(JSON.parse(output).reports[0].mirage.project.ready, false);
 });
+
+// @test-kind observation: recorded 2026-12-22, two runs: with only x_region in Webapi/<table>/fields, a correct x_Region@odata.bind answers 403 90040101
+test('a field list that names a bound navigation only in another letter case is reported', (t) => {
+  const script = 'const body = { "x_Region@odata.bind": "/x_regions(1)", "x_parent@odata.bind": null };\n';
+  const setting = (table, value) => `- name: Webapi/${table}/fields\n  value: ${value}\n`;
+  const root = fixture(t, {
+    'other/sitesetting.yml': setting('x_order', 'x_name,x_region,x_parent'),
+    'other/page.js': script,
+    'exact/sitesetting.yml': setting('x_order', 'x_name,x_region,x_Region,x_parent'),
+    'exact/page.js': script,
+    'elsewhere/sitesetting.yml': setting('x_order', 'x_name,x_region') + setting('x_stop', 'x_Region'),
+    'elsewhere/page.js': script,
+    'unresolved/sitesetting.yml': setting('x_order', 'x_name,x_region') + setting('x_stop', '${FIELDS}'),
+    'unresolved/page.js': script,
+    'unbound/sitesetting.yml': setting('x_order', 'x_name,x_region'),
+    'view/sitesetting.yml':
+      setting('x_order', 'x_name,x_region') + '- name: Webapi/x_order/UseFieldsFromView\n  value: true\n',
+    'view/page.js': script,
+  });
+  const { findings } = analyzeProject(null, {
+    sourceRoots: ['other', 'exact', 'elsewhere', 'unresolved', 'unbound', 'view'].map((id) => ({
+      id,
+      path: path.join(root, id),
+    })),
+  });
+  const reported = findings.filter((finding) => finding.ruleId === 'PP-API-005');
+  assert.deepEqual(
+    reported.map(({ file, field }) => ({ file, field })),
+    [{ file: 'other/sitesetting.yml', field: 'value' }],
+  );
+  assert.match(reported[0].message, /Listed: x_region; sent: x_Region\.$/);
+});

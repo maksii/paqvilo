@@ -4,6 +4,7 @@ import { parseFragment } from 'parse5';
 import YAML from 'yaml';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { identityMapUrl } from '../../lense/source-map.mjs';
+import { liquidCodeEnd } from './text-scanning.mjs';
 
 const debugging = new AsyncLocalStorage();
 // A runtime request owns its debugger policy, including nested templates and controls.
@@ -48,7 +49,7 @@ export function debugScript(body, target, { line = 0, column = 0, source, inline
     }
     // Encoded/folded fields are not line-preserving. Name their export without
     // inventing identity mappings to unrelated lines in the containing document.
-    if (!scalar) return text + `\n//# sourceURL=${sourceUrl.href}\n`;
+    if (!scalar) return withComment(text, `\n//# sourceURL=${sourceUrl.href}\n`);
     if (scalar) {
       const offset = sourceText.indexOf(scalar.srcToken.source, scalar.range[0]);
       if (offset >= 0) {
@@ -65,6 +66,10 @@ export function debugScript(body, target, { line = 0, column = 0, source, inline
     `\n//# sourceURL=${sourceUrl.href}\n//# sourceMappingURL=${identityMapUrl(file, text.split(/\r\n?|\n/).length, sourceText, { line, column, subsequentColumn })}\n`
   );
 }
+
+// A page's copy is annotated when its context is built and again when the editable tag parses it: text that already ends
+// with this very comment stays as it is, so the offsets of the first pass still prove its source.
+const withComment = (text, comment) => (text.endsWith(comment) ? text : text + comment);
 
 /** Append debugger metadata only to executable inline script bodies. */
 export function debugMarkup(source, file, { onEdits } = {}) {
@@ -107,7 +112,7 @@ export function debugMarkup(source, file, { onEdits } = {}) {
 // executable script locations still map to the unmodified authored source.
 function liquidTagName(text, begin, end, kind) {
   if (kind !== '%') return null;
-  return /^-?\s*(\w+)/.exec(text.slice(begin + 2, end < 0 ? text.length : end))?.[1]?.toLowerCase();
+  return /^-?\s*(\w+)/.exec(text.slice(begin + 2, end < 0 ? text.length : end - 2))?.[1]?.toLowerCase();
 }
 function markupOutsideLiquid(text) {
   const chunks = [];
@@ -134,8 +139,8 @@ function markupOutsideLiquid(text) {
       cursor = begin + 1;
       continue;
     }
-    const end = liquidTokenEnd(text, begin + 2, kind);
-    const finish = end < 0 ? text.length : end + 2;
+    const end = liquidCodeEnd(text, begin + 2, kind === '%');
+    const finish = end < 0 ? text.length : end;
     const name = liquidTagName(text, begin, end, kind);
     if (name === 'raw') raw = true;
     chunks.push(text.slice(from, begin), text.slice(begin, finish).replace(/[^\r\n]/g, ' '));
@@ -143,18 +148,4 @@ function markupOutsideLiquid(text) {
   }
   chunks.push(text.slice(from));
   return chunks.join('');
-}
-
-// Match the Liquid parser's quote semantics: a quoted fragment runs to the next
-// matching quote. Backslashes are literal; they do not escape that closing quote.
-function liquidTokenEnd(text, cursor, kind) {
-  while (cursor < text.length) {
-    const character = text[cursor++];
-    if (character === '"' || character === "'") {
-      const quote = text.indexOf(character, cursor);
-      if (quote < 0) return -1;
-      cursor = quote + 1;
-    } else if (character === (kind === '{' ? '}' : '%') && text[cursor] === '}') return cursor - 1;
-  }
-  return -1;
 }

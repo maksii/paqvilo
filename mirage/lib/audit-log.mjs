@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { valueContains } from '../admin/record-list.mjs';
+import { QUOTE, quotedValue, redactMarkup } from './secret-text.mjs';
 
-// Names that mark a credential. `sharedaccesskey` must not match `sharedaccesskeyname`.
+// Names that mark a credential. `sharedaccesskey` must not match `sharedaccesskeyname`, nor `authvalue` the flag
+// `isauthvalueset`.
 const SECRET_NAMES = [
   'password',
   'passwd',
@@ -21,15 +24,29 @@ const SECRET_NAMES = [
   'secondarykey',
   'subscription[_-]?key',
   'functions?[_-]?key',
+  'identity[_-]?header',
+  'authvalue(?!set)',
+  'private[_-]?key',
+  'sas[_-]?key',
+  'connection[_-]?string',
+  // Whole names only: both are parts of ordinary words. An escaped quote or line break can precede one.
+  String.raw`(?:(?<![\w.-])|(?<=\\(?:[rnt]|u002[27])))(?:sas|sig)(?![\w.-])`,
 ];
-const secret = new RegExp(`(?:${SECRET_NAMES.join('|')})`, 'i');
+// secretValue and token_value hold the credential itself.
+const secretNames = `(?:${SECRET_NAMES.join('|')})(?:[_-]?value)?`;
+const secret = new RegExp(`(?:${secretNames})`, 'i');
+// An XML name is a credential's when it ends with one, so secretName and tokenType stay readable.
+const secretEnding = new RegExp(`(?:${secretNames})$`, 'i');
+const endsSecret = (name) => secretEnding.test(name);
 // URL query parameters that carry a credential on their own (Azure Functions keys, SAS signatures, OAuth codes,
 // invitation codes). One alternation feeds the key test and the free-text pattern, so the two cannot drift.
 const queryCredentialNames = 'code|sig|invitation(?:code)?';
 const queryCredential = new RegExp(`^(?:${queryCredentialNames})$`, 'i');
-// The separator before a query credential is ?, & or an encoded or HTML-escaped & (%26, &amp;, &#38;).
+// The = of a query pair in a URL that is itself a query value, encoded once or more (%3D, %253D).
+const ENCODED_EQUALS = '%(?:25)*3D';
+// The separator before a query credential is ?, & or an encoded or HTML-escaped one (%3F, %26, &amp;, &#38;).
 const queryCredentialValue = new RegExp(
-  String.raw`((?:[?&]|%26|&amp;|&#38;)(?:${queryCredentialNames})=)[^&#\s"'<>]*`,
+  String.raw`((?:[?&]|%(?:25)*(?:3F|26)|&amp;|&#38;)(?:${queryCredentialNames})(?:=|${ENCODED_EQUALS}))[^&#\s"'<>]*`,
   'gi',
 );
 const secretQueryKey = (key) => secret.test(key) || queryCredential.test(key);
@@ -48,25 +65,72 @@ const limitText = (value, limit = 12000, detach = false) => {
   return bounded.length < text.length || detach ? Buffer.from(bounded, 'utf16le').toString('utf16le') : bounded;
 };
 
-// The variable-length prefix of secret/token names is scanned backwards only after a
-// complete key/value match. This keeps malformed long identifiers linear. A quoted value without its closing quote
-// runs to the end of the text. A key or value quoted as an HTML entity (&quot; or &#34;) is matched like a quoted one.
-const secretAssignment =
-  /((password|passwd|secret|token|authorization|cookie|credential|api[_-]?key|signature|pwd|accountkey|instrumentation[_-]?key|pop[_-]?receipt|sharedaccesskey|primarykey|secondarykey|subscription[_-]?key|functions?[_-]?key)(?:["']|&quot;|&#34;)?\s*(?:=|:|\beq\b)\s*)(?:"[^"]*"|'[^']*'|"[^"]*|'[^']*|&quot;[\s\S]*?(?:&quot;|$)|&#34;[\s\S]*?(?:&#34;|$)|[^\s&<>;,]+)/gi; // NOSONAR: preserve the exact grammar and captured values
+// The user name and password of a URL, up to the last @ of its authority; the slashes can be escaped in JSON. A password
+// can hold a quote, or a space or angle bracket that the URL parser accepts, so after "user:" the first @ of the line
+// ends it when no plain one does; a port is no password. The last form is a URL that is itself a query value.
+const URL_CREDENTIAL = new RegExp(
+  [
+    String.raw`(:(?:\/\/|\\+\/\\+\/))(?:[^/?#\s"'<>]+|[^/?#\s"'<>@:]*:(?!\d{0,5}(?:[\s"'<>,;)\]}\\]|$))[^/?#\r\n@]*)@`,
+    String.raw`(%(?:25)*3A(?:%(?:25)*2F){2})(?:(?!%(?:25)*(?:2F|3F|23))[^/?#&\s"'<>])+%(?:25)*40`,
+  ].join('|'),
+  'gi',
+);
+const maskUrlCredential = (match, plain, encoded) =>
+  plain ? `${plain}[redacted]@` : `${encoded}[redacted]${match.slice(match.lastIndexOf('%'))}`;
 
-function redactSecretAssignments(text) {
+// The key and separator of a credential assignment, and a value without quotes. The key can carry the quote that closes
+// it, in every form quotedValue reads.
+const SECRET_KEY = new RegExp(String.raw`(${secretNames})(${QUOTE})?\s*(=|:|\beq\b|${ENCODED_EQUALS})\s*`, 'gi');
+const BARE_VALUE = /[^\s&<>;,]+/y;
+// A { "key": name, "value": text } or { "name": name, "value": text } pair of JSON text, up to its value; a line break
+// between the parts is escaped when the JSON is itself a string.
+const GAP = String.raw`(?:\s|\\{1,15}[rnt])*`;
+const PAIR_VALUE = new RegExp(
+  [
+    `${QUOTE}(?:key|name)${QUOTE}`,
+    ':',
+    String.raw`${QUOTE}([\w .:-]{1,200})${QUOTE}`,
+    ',',
+    `${QUOTE}value${QUOTE}`,
+    ':',
+    '',
+  ].join(GAP),
+  'gi',
+);
+
+// The index after the value that starts at from, or -1 when there is none. A quoted value without its closing quote runs
+// to the end of the text. A backslash escapes a quote after a quoted key or a colon (JSON, YAML, script); after "=" it may
+// be the end of a path, so only the text that follows such a quote directly still belongs to the value.
+function assignedValueEnd(text, from, json) {
+  const quoted = quotedValue(text, from, { json });
+  if (quoted && !quoted.escaped) return quoted.end;
+  BARE_VALUE.lastIndex = quoted?.end ?? from;
+  return BARE_VALUE.test(text) ? BARE_VALUE.lastIndex : (quoted?.end ?? -1);
+}
+
+// Masks the value after each match of a global pattern: valueEnd(match, start) answers its end, or -1 for none.
+function redactAfter(text, pattern, valueEnd) {
   let cursor = 0;
   let result = '';
-  secretAssignment.lastIndex = 0;
-  for (let match = secretAssignment.exec(text); match; match = secretAssignment.exec(text)) {
-    let start = match.index;
-    if (/^(?:secret|token)$/i.test(match[2])) {
-      while (start > cursor && /[\w-]/.test(text[start - 1])) start--;
-    }
-    result += text.slice(cursor, start) + text.slice(start, match.index) + match[1] + '[redacted]';
-    cursor = match.index + match[0].length;
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const start = match.index + match[0].length;
+    const end = valueEnd(match, start);
+    if (end < 0) continue;
+    result += text.slice(cursor, start) + '[redacted]';
+    cursor = end;
+    pattern.lastIndex = end;
   }
   return result + text.slice(cursor);
+}
+
+function redactSecretAssignments(text) {
+  const pairs = redactAfter(text, PAIR_VALUE, ([, name], start) =>
+    endsSecret(name.trim()) ? (quotedValue(text, start, { json: true })?.end ?? -1) : -1,
+  );
+  return redactAfter(pairs, SECRET_KEY, ([, , quote, separator], start) =>
+    assignedValueEnd(pairs, start, quote !== undefined || separator === ':'),
+  );
 }
 
 const CONDITION_OPEN = /<condition(?!\w)/gi;
@@ -187,13 +251,16 @@ function redactText(text) {
   )
     return '[redacted]';
   const prefix = text
+    .replace(URL_CREDENTIAL, maskUrlCredential)
     .replace(/Bearer\s+[^\s"'<>]+/gi, 'Bearer [redacted]')
     .replace(/\bSharedAccessSignature\s+[^\s"'<>]+/gi, 'SharedAccessSignature [redacted]')
     // A Basic credential is base64: a token holding a digit, + or / or ending in = (so "Basic plan" stays readable).
     .replace(/\bBasic\s+(?=[a-z0-9+/]*[0-9+/=])[a-z0-9+/]{4,}={0,2}/gi, 'Basic [redacted]')
     .replace(/\bDigest\s+[\w-]+=[^\r\n<>]*/gi, 'Digest [redacted]')
     .replace(queryCredentialValue, '$1[redacted]');
-  return redactConditions(redactSecretAssignments(prefix));
+  // Every credential the three passes mask has a secret name, so most texts need none of them.
+  if (!secret.test(prefix)) return prefix;
+  return redactConditions(redactSecretAssignments(redactMarkup(prefix, endsSecret)));
 }
 
 /** Keep query structure useful while excluding credential values and headers. */
@@ -245,6 +312,24 @@ const pathOnly = (value) => {
  * an audit entry's whatever the wall clock did between them. Exact to the microsecond for years of uptime. */
 export const hostMonotonicMs = () => Number(process.hrtime.bigint()) / 1e6;
 const positive = (value, fallback, max) => Math.min(max, Math.max(1, Number.parseInt(value, 10) || fallback));
+// A page or page size: `fallback` when absent, refused when it is not an integer from 1 to `max`.
+const pageNumber = (key, value, fallback, max) => {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (/^\d+$/.test(String(value)) && Number(value) >= 1 && Number(value) <= max) return Number(value);
+  const range = max === Number.MAX_SAFE_INTEGER ? 'from 1' : `from 1 to ${max}`;
+  throw Object.assign(new RangeError(`${key} must be an integer ${range}.`), {
+    status: 400,
+    code: 'InvalidAuditFilter',
+    parameter: key,
+  });
+};
+const pageOf = (filters) => {
+  const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
+  return {
+    pageSize: pageNumber('pageSize', get('pageSize'), 25, 100),
+    page: pageNumber('page', get('page'), 1, Number.MAX_SAFE_INTEGER),
+  };
+};
 // The trace ids one traceId filter may list (a page of Activities joins its audit entries in one call).
 const MAX_TRACE_IDS = 200;
 const AUDIT_KINDS = new Set(['api', 'liquid-fetchxml', 'form', 'page', 'entity-read', 'entity-query']);
@@ -497,11 +582,10 @@ export class AuditLog {
   }
 
   list(filters = {}) {
-    const get = (key) => (filters instanceof URLSearchParams ? filters.get(key) : filters[key]);
     const rows = this.filtered(filters),
-      pageSize = positive(get('pageSize'), 25, 100);
+      { page: wanted, pageSize } = pageOf(filters);
     const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
-    const page = positive(get('page'), 1, pageCount);
+    const page = Math.min(pageCount, wanted);
     const summary = { success: 0, error: 0, denied: 0, pending: 0 };
     for (const row of this.entries) summary[row.outcome]++;
     return {
@@ -520,6 +604,7 @@ export class AuditLog {
   }
 
   export(filters = {}) {
+    pageOf(filters); // an export has no pages, but refuses the values the list refuses
     return {
       generatedAt: new Date().toISOString(),
       // Read while serving: a client that reads hostMonotonicMs before and after its request and finds this between the
@@ -580,6 +665,6 @@ function matchesAuditEntry(entry, filter) {
     (!to || entry.startedAt <= to) &&
     (!pathFilter || entry.path.toLowerCase().includes(pathFilter)) &&
     (!entities || entities.has(String(entry.entity ?? '').toLowerCase())) &&
-    (!search || JSON.stringify(entry).toLowerCase().includes(search))
+    (!search || valueContains(entry, search))
   );
 }

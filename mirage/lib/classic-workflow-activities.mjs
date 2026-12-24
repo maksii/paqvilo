@@ -3,7 +3,14 @@ import { sendEmail as sendDraft } from './dataverse-activity-messages.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
-import { clrContext, dispatchSdkCall, executeClrPlugin } from './plugin-clr.mjs';
+import {
+  atPluginExecutionDepth,
+  clrContext,
+  dispatchSdkCall,
+  executeClrPlugin,
+  pluginExecutionDepth,
+} from './plugin-clr.mjs';
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { uploadedAssemblyOfType, uploadedClrRuntime } from './plugin-uploaded.mjs';
 
 const inspected = new WeakMap();
@@ -67,7 +74,7 @@ function argument(value) {
   return value;
 }
 
-async function executeActivity({ store, config, run, context, trace }, step, values) {
+function* activitySteps({ store, config, run, context, trace }, step, values) {
   const item = registration(store, step);
   if (config.uploadedAssemblies !== 'clr' || !item) throw new Error(`CodeActivity ${step.typeName} is unavailable.`);
   const runtime = uploadedClrRuntime({
@@ -78,69 +85,88 @@ async function executeActivity({ store, config, run, context, trace }, step, val
     diagnostic: config.diagnostic,
   });
   const entity = run.target.logicalName;
-  const input = clrContext({
-    runtime,
-    store,
-    entity,
-    operation: 'executeworkflow',
-    stage: 40,
-    target: {},
-    record: { [store.resolveMapping(entity).idColumn]: run.target.id },
-    step: {
-      id: run.row.workflowid,
-      name: run.row.name,
-      assemblyName: item.assemblyName,
-      impersonatingUserId: context.user.systemuserid,
-      contract: { mode: run.realtime ? 0 : 1 },
-    },
-    frame: { callerIdentity: context.identity, customApi: { name: 'ExecuteWorkflow', platformMessage: true } },
-    depth: store.flowChain?.depth ?? 1,
-  });
+  // The activity runs at the workflow's own Depth, and its requests one deeper; it is no step below the workflow.
+  const depth = pluginExecutionDepth();
+  // The parent of the workflow's writes is none of the activity's own context.
+  const started = store.workflowOperation;
+  store.workflowOperation = null;
+  let input;
+  try {
+    input = clrContext({
+      runtime,
+      store,
+      entity,
+      operation: 'executeworkflow',
+      stage: 40,
+      target: {},
+      record: { [store.resolveMapping(entity).idColumn]: run.target.id },
+      step: {
+        id: run.row.workflowid,
+        name: run.row.name,
+        assemblyName: item.assemblyName,
+        impersonatingUserId: context.user.systemuserid,
+        contract: { mode: run.realtime ? 0 : 1 },
+      },
+      frame: {
+        callerIdentity: context.identity,
+        customApi: { name: run.messageName ?? 'ExecuteWorkflow', platformMessage: true },
+      },
+      depth,
+    });
+  } finally {
+    store.workflowOperation = started;
+  }
   input.context.OwningExtension.logicalName = 'workflow';
   input.context.InitiatingUserId.value =
     run.user?.systemuserid ?? run.caller?.systemuserid ?? context.user.systemuserid;
   input.inputParameters.values = Object.fromEntries(
     Object.entries(values).map(([name, value]) => [name, argument(value)]),
   );
-  const result = await executeClrPlugin(runtime, input, {
-    store,
-    awaitIo: true,
-    diagnostic: (entry) => {
-      if (entry.code === 'PLUGIN_CLR_TRACE') trace(entry.message);
-      config.diagnostic?.(entry);
-    },
-  });
+  const call = atPluginExecutionDepth(depth - 1, () =>
+    executeClrPlugin(runtime, input, {
+      store,
+      awaitIo: !run.synchronous,
+      diagnostic: (entry) => {
+        if (entry.code === 'PLUGIN_CLR_TRACE') trace(entry.message);
+        config.diagnostic?.(entry);
+      },
+    }),
+  );
+  const result = yield* awaitPluginIo(call);
   return Object.fromEntries(
     Object.entries(result.outputParameters.values).map(([name, value]) => [name, sdkValueToRecord(value)]),
   );
 }
 
+/** The activities of a run. All but sendEmail answer a value, not a promise, in a synchronous run (run.synchronous). */
 export function workflowActivities(api, config, run, context, trace, portalWrite) {
   const { store } = api;
+  function* assignSteps(table, id, owner) {
+    const userId = context.user.systemuserid;
+    const values = { Target: reference(table, id), Assignee: reference(owner.logical_name, owner.id) };
+    const answer = dispatchSdkCall({
+      store,
+      profile: { userId, evidence: 'Classic workflow AssignEntity', grants: [] },
+      diagnostic: config.diagnostic,
+      message: {
+        method: 'Execute',
+        userId,
+        arguments: [
+          {
+            $type: 'OrganizationRequest',
+            requestName: 'Assign',
+            parameters: { $type: 'ParameterCollection', values },
+          },
+        ],
+      },
+    });
+    yield* awaitPluginIo(answer);
+    const { idColumn } = store.resolveMapping(table);
+    return store.tableRows(table).find((row) => row[idColumn] === id);
+  }
   return {
-    activity: (step, values) => executeActivity({ store, config, run, context, trace }, step, values),
-    async assign(table, id, owner) {
-      const userId = context.user.systemuserid;
-      const values = { Target: reference(table, id), Assignee: reference(owner.logical_name, owner.id) };
-      await dispatchSdkCall({
-        store,
-        profile: { userId, evidence: 'Classic workflow AssignEntity', grants: [] },
-        diagnostic: config.diagnostic,
-        message: {
-          method: 'Execute',
-          userId,
-          arguments: [
-            {
-              $type: 'OrganizationRequest',
-              requestName: 'Assign',
-              parameters: { $type: 'ParameterCollection', values },
-            },
-          ],
-        },
-      });
-      const { idColumn } = store.resolveMapping(table);
-      return store.tableRows(table).find((row) => row[idColumn] === id);
-    },
+    activity: (step, values) => drivePluginIo(activitySteps({ store, config, run, context, trace }, step, values)),
+    assign: (table, id, owner) => drivePluginIo(assignSteps(table, id, owner)),
     async sendEmail(id, data) {
       const mapping = store.resolveMapping('email');
       const draft = id

@@ -23,8 +23,8 @@ function readPage(queries, idColumn, labelColumn) {
   const cases = Object.entries(queries)
     .map(([variant, query]) => `{% when '${variant}' %}${query}`)
     .join('');
-  const idOutput = `{{ row.${idColumn} | json }}`;
-  const labelOutput = labelColumn ? `,"label":{{ row['${labelColumn}'] | default: '' | json }}` : '';
+  const idOutput = `"{{ row.${idColumn} }}"`;
+  const labelOutput = labelColumn ? `,"label":"{{ row['${labelColumn}'] }}"` : '';
   return (
     `{% fetchxml records %}{% case request.params.variant %}${cases}{% endcase %}{% endfetchxml %}` +
     `[{% for row in records.results.entities %}{"id":${idOutput}${labelOutput}}{% unless forloop.last %},{% endunless %}{% endfor %}]`
@@ -192,17 +192,20 @@ test('classic authored Liquid can traverse the mapped N:N edge for its authorize
   assert.equal(denied.status, 403, await denied.text());
 });
 
-test('ordinary row-filtered Liquid still requires a readable N:N endpoint', async (t) => {
+// @test-kind observation: recorded 2026-12-23, two runs: Liquid does not filter a joined table that the visitor may not read, and the Web API refuses it
+test('row-filtered Liquid joins an N:N endpoint without a read permission as classic Liquid does', async (t) => {
   const site = await staffSite(t);
-  assert.deepEqual(await page(site, 'self'), []);
-  assert.deepEqual(await page(site, 'projection'), []);
+  assert.deepEqual(await page(site, 'self'), [{ id: ownContact, label: '' }]);
+  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
+  for (const variant of ['foreign', 'filterMismatch', 'unattributed'])
+    assert.deepEqual(await page(site, variant), [], variant);
   const denied = await api(site, 'contacts', teamQuery());
   assert.equal(denied.status, 403, await denied.text());
 });
 
-test('classic portal Web API still checks the row grant on the mapped N:N endpoint', async (t) => {
+test('classic Liquid and portal Web API check the row grant on the mapped N:N endpoint', async (t) => {
   const site = await staffSite(t, nativeClassic, true);
-  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
+  assert.deepEqual(await page(site, 'projection'), []);
   const xml = teamQuery({ projection: '<attribute name="x_name"/>' });
   const filtered = await api(site, 'contacts', xml);
   assert.equal(filtered.status, 200);
@@ -210,6 +213,7 @@ test('classic portal Web API still checks the row grant on the mapped N:N endpoi
   await site.sim.store.transact(() => {
     site.sim.store.state.tables.x_team[0].x_ownerid = ownContact;
   });
+  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
   const allowed = await api(site, 'contacts', xml);
   assert.equal(allowed.status, 200);
   const [{ contactid, 'team.x_name': name }] = (await allowed.json()).value;
@@ -453,8 +457,8 @@ test('a computed text null does not count as an explicit stored value for portal
   await expectDraftIds(site, 'text', []);
 });
 
-test('the observed text inequality value still requires evidence and selects the same comparison', async (t) => {
-  assert.throws(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }), /evidence/);
+test('the observed text inequality value selects the same comparison', async (t) => {
+  assert.doesNotThrow(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }));
   const site = await draftSite(t, { ...nativeClassic, ...nullableText });
   await verifyBoundaries(site, [nullTextId, distinctId, missingId]);
 });

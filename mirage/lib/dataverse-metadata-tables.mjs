@@ -10,9 +10,20 @@ import { payloadFault } from './dataverse-payload-reader.mjs';
 import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { randomUUID } from 'node:crypto';
-import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
-import { applyCustomColumns } from './dataverse-custom-columns.mjs';
+import { calculatedDefinitionError, calculatedNowUse, isCalculatedXaml } from './calculated-xaml.mjs';
+import { dateTimeBehavior } from './dataverse-values.mjs';
+import {
+  applyCustomColumns,
+  columnNumberAfter,
+  isApiTable,
+  keepColumnFacts,
+  keepKeyFacts,
+  numberAddedColumn,
+  replaceTableLabels,
+  syncBooleanDefault,
+} from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
+import { isSecuredField } from './dataverse-fls.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import {
   addActivityRelationships,
@@ -25,6 +36,7 @@ import {
   leaveSolutions,
   withSolutionMembership,
   solutionHeadersOf,
+  solutionVersionOf,
   echoedDefinition,
   assertNotManaged,
   managedLayerOf,
@@ -37,6 +49,8 @@ import { mergedGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertRollupDefinition } from './dataverse-rollup.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
+import { descendants, parseSolutionXml } from './solution-xml.mjs';
+import { publishChanges } from './dataverse-unpublished.mjs';
 import { lastSystemColumnNumber } from './dataverse-metadata-defaults.mjs';
 import { alternateKeyOf, alternateKeyValues, alternateKeyKinds } from './alternate-key-values.mjs';
 import {
@@ -272,9 +286,10 @@ function checkMaxLength(name, dataverseType, value) {
 }
 
 // The one-to-many relationship whose lookup column this is, or null: a lookup column is owned by its relationship.
-function lookupOwnerOf(mapping, name) {
-  const owner = Object.values(mapping.relationships ?? {}).find((rel) => !rel.many && rel.from === name);
-  return owner?.schemaName ?? null;
+function lookupOwnersOf(mapping, name) {
+  return Object.values(mapping.relationships ?? {})
+    .filter((rel) => !rel.many && rel.from === name && rel.schemaName)
+    .map((rel) => rel.schemaName);
 }
 
 // IsSecured (a bool, or { Value } as the Web API serializes it): column security, enforced by dataverse-fls.mjs.
@@ -343,13 +358,6 @@ function setAutoNumberFormat(field, facts, format) {
   else delete field.autoNumberFormat;
 }
 
-// A Yes/No column's default reaches the rows created without it (live cov8-operations 1797663719365
-// r8-column-put-managed-flags-and-default.row: true after the PUT set DefaultValue true).
-function syncBooleanDefault(mapping, name, field) {
-  if (field.dataverseType !== 'bit') return;
-  mapping.recordDefaults = { ...mapping.recordDefaults, [name]: field.columnMetadata?.appDefaultValue === '1' };
-}
-
 // The formula of a calculated or rollup column.
 function applyFormulaDefinition(attr, facts) {
   if (typeof attr.FormulaDefinition === 'string' && attr.FormulaDefinition) {
@@ -358,6 +366,11 @@ function applyFormulaDefinition(attr, facts) {
     facts.formulaDefinition = attr.FormulaDefinition;
   }
 }
+// The default a choice column is created with; a multiselect column has none.
+const defaultChoiceOf = (attr, dataverseType) =>
+  dataverseType === 'picklist' && Number.isInteger(attr.DefaultFormValue)
+    ? { defaultFormValue: attr.DefaultFormValue }
+    : {};
 function columnField(api, attr, dataverseType, schemaName, primary) {
   const facts = {
     type: dataverseType,
@@ -417,6 +430,7 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
     case 'multiselectpicklist':
       facts.optionSet = optionSetOf(api, attr);
       if (facts.optionSet.isGlobal) field.globalOptionSet = facts.optionSet.name;
+      Object.assign(facts, defaultChoiceOf(attr, dataverseType));
       break;
     case 'file':
       facts.maxSizeInKB = attr.MaxSizeInKB ?? null;
@@ -442,13 +456,41 @@ function remember(state, logical, mapping, name, field) {
 // Origin guard: only a column this API created (isManaged: false, isCustomizable: true) may be changed or deleted.
 // Solution and seeded columns carry no such pair. Returns the stored source definition.
 function customColumnOf(api, logical, mapping, name) {
-  const facts = mapping.fields[name]?.columnMetadata;
+  const facts = mapping.fields?.[name]?.columnMetadata;
   if (facts?.isManaged !== false || facts?.isCustomizable !== true) {
     throw fail(`${name} is a managed Solution or system column and cannot be changed or deleted.`);
   }
   const bucket = customBucket(api.store.state, logical);
   bucket[name] ??= structuredClone(mapping.fields[name]);
   return bucket[name];
+}
+
+// The definition of a lookup that a created relationship made: it lives with the relationship, not among the custom columns.
+// Its facts stay on the field itself until a first PUT writes them as column facts. An imported one is a custom column too.
+function createdLookupOf(api, logical, mapping, name) {
+  if (Object.hasOwn(api.store.state.dataverse?.customColumns?.[logical] ?? {}, name)) return null;
+  const field = mapping.fields?.[name];
+  const created = Object.values(mapping.relationships ?? {}).some(
+    (rel) => !rel.many && rel.from === name && rel.isManaged === false && rel.isCustomizable === true,
+  );
+  if (!created || !field) return null;
+  if (field.columnMetadata) return structuredClone(field);
+  const { label, labels, descriptionLabels, requiredLevel, schemaName } = field;
+  return {
+    ...structuredClone(field),
+    columnMetadata: {
+      name,
+      type: field.dataverseType,
+      isCustomField: true,
+      isManaged: false,
+      isCustomizable: true,
+      schemaName: schemaName ?? name,
+      labels: labels ?? (label ? { [DEFAULT_LCID]: label } : {}),
+      ...(descriptionLabels ? { descriptionLabels } : {}),
+      requiredLevel: requiredLevel ?? 'none',
+      displayMask: 'ValidForAdvancedFind|ValidForForm|ValidForGrid',
+    },
+  };
 }
 
 // Re-applies every stored custom column onto its table's mapping fields. Call after a Solution reload, inside a store
@@ -481,9 +523,54 @@ function assertCalculatedFormula(attr, name) {
   if (calculated && calculatedDefinitionError(attr.FormulaDefinition))
     throw fail(`The ${name} field has an invalid XAML formula definition.`, 400, 'InvalidRequest', '0x80060424');
 }
+// Now goes into a column of the behavior UserLocal only, and is not counted against a time-zone-independent one (recorded
+// 2026-12-24, each creation refused twice).
+const NOW_REFUSED = {
+  timezoneindependent: ['You can only use a Time-Zone Independent Date Time type of field.', '0x8006043b'],
+  dateonly: ['You can only use a Date Only type of field.', '0x8006043a'],
+};
+function assertCalculatedNow(api, table, attr) {
+  if (Number(attr.SourceType?.Value ?? attr.SourceType) !== 1) return;
+  const use = calculatedNowUse(attr.FormulaDefinition, (column) => {
+    const definition = api.store.fieldDefinition(table, column, api.metadataFields);
+    return definition != null && dateTimeBehavior(definition) === 'timezoneindependent';
+  });
+  if (!use) return;
+  if (use.column)
+    throw fail(
+      `You can't use ${use.column}, which is of type DateTime, with the current function.`,
+      500,
+      'InvalidRequest',
+      '0x8006042c',
+    );
+  const [message, code] = NOW_REFUSED[dateTimeBehavior({ dateTimeBehavior: attr.DateTimeBehavior?.Value })] ?? [];
+  if (message) throw fail(message, 400, 'InvalidRequest', code);
+}
+// Whether a name belongs to a column of the table. An import or a layer restore writes over the one a Solution defines
+// (`over`); any other create finds that name taken.
+function nameTaken(api, table, mapping, over) {
+  const present = new Set(over ? Object.keys(mapping.fields) : columnNames(ids(api), table, mapping));
+  return (name) => present.has(name) || name === mapping.idColumn;
+}
+
+// The default of a new column's rows and the stamps of a created one. An imported Yes/No column has the default its
+// solution states; without one, a new row keeps it empty.
+function finishColumn(api, table, mapping, name, field, { attr, imported, version }) {
+  if (!imported || attr.DefaultValue !== undefined) syncBooleanDefault(mapping, name, field);
+  if (!imported) stampCreatedColumn(api, mapping, name, { dataverseType: field.dataverseType, version });
+  numberAddedColumn(api.store.state, table, name, field.dataverseType);
+  keepColumnFacts(api.store.state, table);
+}
+
 // Adds one column to a mapping and returns its logical name. A File column also gets <col>_name.
 // system: an elastic table's own column (partitionid, ttlinseconds): managed, not customizable, and no SchemaName prefix.
-function addColumn(api, mapping, table, attr, { primary = false, system = false, imported = false } = {}) {
+function addColumn(
+  api,
+  mapping,
+  table,
+  attr,
+  { primary = false, system = false, imported = false, over = false, version } = {},
+) {
   const type = typeOf(attr);
   // A lookup is a relationship: its column comes from RelationshipDefinitions, not from an Attributes write.
   // Live cov4-operations 1797644103755 r4-lookup-column-through-attributes.
@@ -504,9 +591,11 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   const exported = imported && dataverseType === 'image' && schemaName.toLowerCase() === 'entityimage';
   if (!system && !exported && !SCHEMA_NAME.test(schemaName)) throw schemaNameError(schemaName, 'Attribute');
   const name = schemaName.toLowerCase();
-  const taken = (n) => Object.hasOwn(mapping.fields, n) || n === mapping.idColumn;
-  if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(name, table);
+  const taken = nameTaken(api, table, mapping, system || imported || over);
+  // The refusal repeats the name as it was sent (recorded 2026-12-22, two runs).
+  if (taken(name) || (dataverseType === 'file' && taken(`${name}_name`))) throw attributeExists(schemaName, table);
   assertCalculatedFormula(attr, name);
+  assertCalculatedNow(api, table, attr);
   const field = columnField(api, attr, dataverseType, schemaName, primary);
   if (!system && !imported) {
     applyCreatedDefaults(field.columnMetadata, attr, table);
@@ -518,10 +607,7 @@ function addColumn(api, mapping, table, attr, { primary = false, system = false,
   delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
-  if (!system && !imported) {
-    syncBooleanDefault(mapping, name, field);
-    stampCreatedColumn(api, mapping, name, dataverseType);
-  }
+  if (!system) finishColumn(api, table, mapping, name, field, { attr, imported, version });
   if (field.columnMetadata?.isPrimaryImage === true) claimPrimaryImage(api.store.state, table, mapping, name);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
@@ -576,12 +662,16 @@ function userTable(api, key) {
   return found;
 }
 
+// Every column a table's metadata shows. mapping.fields alone lacks the ones a Solution or the platform defines.
+const columnNames = (service, logical, mapping) =>
+  Object.keys({ ...service.recordFields(logical, { includeNonOData: true }), ...mapping.fields });
+
 // A column by MetadataId or LogicalName='x' (MetadataId=x names x: metadataIdAsName).
 function columnNamed(api, logical, mapping, attributeId) {
   const service = ids(api);
   const key = metadataIdAsName(attributeId, 'LogicalName');
   const named = LOGICAL_KEY.exec(key)?.[1].toLowerCase();
-  const name = Object.keys(mapping.fields).find((n) =>
+  const name = columnNames(service, logical, mapping).find((n) =>
     named ? n === named : service.metadataId('attribute', logical, n).toLowerCase() === guidOf(key),
   );
   // A column that is not there, by name or by id (live cov2-operations-defs cleanup.column.*, cov12-operations
@@ -733,6 +823,7 @@ export function createTable(c, body) {
   // stays the default plural, which no longer routes (.a.read, .a.default.list 404).
   const logicalCollectionName = pluralizeEntitySetName(logical);
   const entitySet = entitySetNameOf(body, logical) ?? logicalCollectionName;
+  const version = solutionVersionOf(api, c.headers);
 
   const mapping = {
     logicalName: logical,
@@ -758,14 +849,14 @@ export function createTable(c, body) {
       ...optionalTableFlags(body),
       // Created and modified at the second, version 1.0 (live cov10-operations 1797693612364
       // r10-column-put-full-retrieved-definition.table.typed.read; neither a column create nor a table PUT moves it).
-      ...createdStamps(api),
+      ...createdStamps(api, version),
       createdByMetadataApi: true,
     },
   };
   logMetadataChange(api, 'add', 'entity', logical);
-  mapping.nameColumn = addColumn(api, mapping, logical, primary, { primary: true });
+  mapping.nameColumn = addColumn(api, mapping, logical, primary, { primary: true, version });
   for (const attr of attributes)
-    if (attr !== primary) addColumn(api, mapping, logical, attr, { imported: c.imported === true });
+    if (attr !== primary) addColumn(api, mapping, logical, attr, { imported: c.imported === true, version });
   if (isElastic(mapping)) {
     for (const attr of SYSTEM_ATTRIBUTES) addColumn(api, mapping, logical, attr, { system: true });
     mapping.alternateKeys = [builtInKey(mapping.idColumn)];
@@ -780,7 +871,8 @@ export function createTable(c, body) {
 }
 
 export function updateTable(c, key, body) {
-  const { logical, mapping } = userTable(c.api, key);
+  const { logical, mapping } = anyTable(c.api, key);
+  if (!isApiTable(mapping)) return updateSourceTable(c, logical, body);
   // Another schema name or ownership in the definition is accepted and left as it is (live cov2-operations-defs
   // def-put-table-ownership-change and its schema-name step answer 204; the table keeps its name).
   const merge = mergeHeader(c.headers);
@@ -804,6 +896,57 @@ export function updateTable(c, key, body) {
   mapping.dataverseMetadata = { ...dm, labels, ...flags };
   logMetadataChange(c.api, 'change', 'entity', logical);
   return { status: 204 };
+}
+
+const plainValue = (value) => (value !== null && typeof value === 'object' ? value.Value : value);
+const TABLE_LABELS = ['DisplayName', 'DisplayCollectionName', 'Description'];
+const TABLE_SETTINGS = [
+  'EntitySetName',
+  'IsActivity',
+  'HasActivities',
+  'HasNotes',
+  'ChangeTrackingEnabled',
+  'IsAuditEnabled',
+];
+
+// A PUT of a table that the platform or a Solution defines changes its labels and nothing else: ModifiedOn and IsManaged
+// stay (recorded 2026-12-24 on fax, two runs, 61 equal answers). Another change is refused here.
+function updateSourceTable(c, logical, body) {
+  const { api } = c;
+  const current = ids(api).entity(`LogicalName='${logical}'`, { http: true });
+  const changed = TABLE_SETTINGS.find(
+    (name) => body[name] !== undefined && plainValue(body[name]) !== plainValue(current[name]),
+  );
+  if (changed)
+    throw fail(`${changed} of ${logical}, a system or solution table, cannot be changed through the Web API.`);
+  const base = String(api.settings?.localeId ?? DEFAULT_LCID);
+  const provisioned = new Set([
+    base,
+    ...(api.store.state.dataverse?.languages?.provisioned ?? []).map(String),
+    ...TABLE_LABELS.flatMap((name) => current[name].LocalizedLabels.map((label) => String(label.LanguageCode))),
+  ]);
+  for (const name of TABLE_LABELS) {
+    const sent = labelMap(body[name]) ?? {};
+    if (!Object.keys(sent).length) continue;
+    const own = api.store.state.dataverse?.tableFacts?.[logical]?.labels?.[name] ?? {};
+    const options = { base, provisioned, merge: mergeHeader(c.headers), description: name === 'Description' };
+    replaceTableLabels(api.store.state, logical, name, sourceTableLabels(own, sent, options));
+  }
+  logMetadataChange(api, 'change', 'entity', logical);
+  return { status: 204 };
+}
+
+// The own labels of such a table after a PUT (same recording). A language that is not provisioned is dropped. Without
+// MSCRM.MergeLabels a language that is left out shows its original label again. Without a label in the base language a name
+// takes the sent one for it (assumed: the first of several, and the plural name like the name); a description keeps the
+// one it has.
+function sourceTableLabels(own, sent, { base, provisioned, merge, description }) {
+  const labels = merge ? { ...own } : {};
+  for (const [language, text] of Object.entries(sent)) if (provisioned.has(language)) labels[language] = text;
+  if (Object.hasOwn(sent, base)) return labels;
+  if (!description) labels[base] = Object.values(sent)[0];
+  else if (Object.hasOwn(own, base)) labels[base] = own[base];
+  return labels;
 }
 
 function deleteTable(c, key) {
@@ -842,13 +985,15 @@ export function dropTable(api, logical) {
   delete api.store.state.mappings[logical];
   delete api.store.state.tables?.[logical];
   delete api.store.state.dataverse?.customColumns?.[logical];
+  delete api.store.state.dataverse?.tableFacts?.[logical];
   delete api.store.state.dataverse?.editedOptions?.[logical];
   logMetadataChange(api, 'delete', 'entity', logical);
   resyncMessageFilters(api); // the table's sdkmessagefilter rows go with it
 }
 
 // Columns may be added to any table, Solution and seeded tables included (Dataverse allows custom columns there).
-// options.primary: the column replaces the table's primary name column (an import or layer restore of it).
+// options.primary: the column replaces the table's primary name column (an import or layer restore of it). options.over: it
+// is written over the one of its name (replaceColumn).
 function createColumn(c, key, body, options = {}) {
   const { logical, mapping } = anyTable(c.api, key);
   mapping.fields ??= {};
@@ -856,6 +1001,8 @@ function createColumn(c, key, body, options = {}) {
   const name = addColumn(c.api, mapping, logical, body, {
     primary: options.primary === true,
     imported: c.imported === true,
+    over: options.over === true,
+    version: solutionVersionOf(c.api, c.headers),
   });
   return createdDefinition(
     c,
@@ -869,7 +1016,9 @@ export function replaceColumn(c, key, name, body) {
   const field = mapping.fields?.[name];
   delete mapping.fields?.[name];
   if (field?.dataverseType === 'file') delete mapping.fields[`${name}_name`]; // created with the file column
-  return createColumn(c, key, body, { primary: field?.columnMetadata?.isPrimaryName === true });
+  // A definition that does not state IsSecured never opens a secured column.
+  if (body.IsSecured === undefined && isSecuredField(field)) body = { ...body, IsSecured: true };
+  return createColumn(c, key, body, { primary: field?.columnMetadata?.isPrimaryName === true, over: true });
 }
 
 // PUT replaces the writable properties; the ones the body omits keep their stored value.
@@ -878,7 +1027,8 @@ function updateColumn(c, key, attributeId, body) {
   const name = columnNamed(c.api, logical, mapping, attributeId);
   assertCustomizable(c.api, 'attribute', logical, name, `${logical}.${name}`);
   assertTypedColumnProperties(body, typeOf(body));
-  const field = customColumnOf(c.api, logical, mapping, name);
+  // A PUT of a created lookup's whole definition is taken and can secure it (Dataverse Web API, recorded 2026-12-24, once).
+  const field = createdLookupOf(c.api, logical, mapping, name) ?? customColumnOf(c.api, logical, mapping, name);
   const facts = field.columnMetadata;
   // Live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.schema-name.
 
@@ -896,6 +1046,7 @@ function updateColumn(c, key, attributeId, body) {
   updateColumnFacts(body, name, field, facts, merge);
   mapping.fields[name] = structuredClone(field);
   touchColumn(c.api, mapping, name);
+  keepColumnFacts(c.api.store.state, logical);
   syncBooleanDefault(mapping, name, field);
   logMetadataChange(c.api, 'change', 'attribute', logical, name);
   return { status: 204 };
@@ -1017,21 +1168,24 @@ function createdMediaColumn(mapping, name, field) {
 
 // What the service stamps on a column it creates (live cov10-operations 1797693612364
 // r10-column-put-full-retrieved-definition.*.typed.read): created and modified at the second, version 1.0, valid for forms
-// and grids, and on a table the Web API created the next column number: a file column takes two (its name column first),
-// an image column five, the column itself the last (35, 36, 37, then 39 and 44 after the primary name's 34).
-const COLUMN_WIDTHS = { file: 2, image: 5 };
+// and grids, and on a table the Web API created the next column number (35, 36, 37, then 39 for a file and 44 for an image
+// column after the primary name's 34). numberAddedColumn numbers a column of a standard table.
 const stampOf = (api) => new Date(api.clock?.() ?? Date.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
-const createdStamps = (api) => {
+// The version is that of the solution the request names, else of the Default solution, 1.0 (recorded 2026-12-24 for columns
+// of account, two runs; assumed for a table).
+const createdStamps = (api, version = '1.0') => {
   const at = stampOf(api);
-  return { CreatedOn: at, ModifiedOn: at, IntroducedVersion: '1.0' };
+  return { CreatedOn: at, ModifiedOn: at, IntroducedVersion: version };
 };
-function stampCreatedColumn(api, mapping, name, dataverseType) {
+function stampCreatedColumn(api, mapping, name, { dataverseType, version }) {
   const dm = (mapping.dataverseMetadata ??= {});
 
-  const facts = { ...createdStamps(api), IsValidForForm: true, IsValidForGrid: true };
+  const facts = { ...createdStamps(api, version), IsValidForForm: true, IsValidForGrid: true };
   if (dm.createdByMetadataApi === true) {
-    facts.ColumnNumber =
-      (dm.lastColumnNumber ?? lastSystemColumnNumber(mapping.ownership)) + (COLUMN_WIDTHS[dataverseType] ?? 1);
+    facts.ColumnNumber = columnNumberAfter(
+      dm.lastColumnNumber ?? lastSystemColumnNumber(mapping.ownership),
+      dataverseType,
+    );
     dm.lastColumnNumber = facts.ColumnNumber;
   }
   dm.attributes = { ...dm.attributes, [name]: facts };
@@ -1095,11 +1249,17 @@ function unknownColumnProperty(body, property, type = String(body['@odata.type']
   );
 }
 
+// The DatabaseLength of a changed text column, whatever the PUT says of it (recorded 2026-12-24 on account, three runs).
+function followMaxLength(facts) {
+  if (facts.type === 'nvarchar' && facts.databaseLength != null) facts.databaseLength = 2 * facts.maxLength;
+}
+
 function updateColumnLimits(body, name, field, facts) {
   if (body.RequiredLevel !== undefined) facts.requiredLevel = requiredLevelOf(body.RequiredLevel);
   if (body.MaxLength !== undefined) {
     if (!TEXT.has(field.dataverseType)) throw unknownColumnProperty(body, 'MaxLength');
     facts.maxLength = checkMaxLength(name, field.dataverseType, body.MaxLength);
+    followMaxLength(facts);
   }
   if (body.MinValue !== undefined || body.MaxValue !== undefined) {
     if (!NUMERIC.has(field.dataverseType)) throw fail(`MinValue and MaxValue apply to numeric columns, not ${name}.`);
@@ -1129,11 +1289,11 @@ function deleteColumn(c, key, attributeId) {
   const name = columnNamed(c.api, logical, mapping, attributeId);
   assertNotManaged(c.api, 'attribute', logical, name, `${logical}.${name}`);
   // A lookup goes with its relationship (live cov2-operations-defs 1797636574826 def-delete-column-refusals.lookup: 204,
-  // and the relationship is gone for cleanup.relationship.ac).
-  const owner = lookupOwnerOf(mapping, name);
-  if (owner) {
-    return deleteRelationship(c.api, `SchemaName='${owner}'`);
-  }
+  // and the relationship is gone for cleanup.relationship.ac), a customer column with both (recorded 2026-12-23, once).
+  // Assumed: a lookup to other tables goes with all of them too.
+  const owners = lookupOwnersOf(mapping, name);
+  for (const owner of owners) deleteRelationship(c.api, `SchemaName='${owner}'`);
+  if (owners.length) return { status: 204 };
   const facts = customColumnOf(c.api, logical, mapping, name).columnMetadata;
   if (facts.isPrimaryName) throw fail('The primary name column cannot be deleted.');
   // The keys that use the column depend on it (live cov2-operations-defs def-delete-column-refusals.key-column).
@@ -1166,6 +1326,9 @@ export function dropColumn(api, logical, name) {
     delete bucket[column];
     for (const row of api.store.state.tables?.[logical] ?? []) delete row[column];
   }
+  delete mapping.dataverseMetadata?.attributes?.[name];
+  delete api.store.state.dataverse?.tableFacts?.[logical]?.columnNumbers?.[name];
+  keepColumnFacts(api.store.state, logical);
   logMetadataChange(api, 'delete', 'attribute', logical, name);
 }
 
@@ -1320,6 +1483,7 @@ export async function activateKey(api, logical, keyName, callerId = null) {
       duplicates = keyDuplicates(api, logical, k);
       k.indexStatus = duplicates.length ? 'Failed' : 'Active';
       if (!duplicates.length && k.deactivated) k.deactivated = false;
+      keepKeyFacts(api.store.state, logical, k);
     });
     if (duplicates.length) throw indexFailure(logical, key);
     return null;
@@ -1339,16 +1503,41 @@ export async function activateKey(api, logical, keyName, callerId = null) {
   );
   await write(() => {
     const k = keyOf();
-    if (k) k.asyncJob = jobId;
+    if (!k) return;
+    k.asyncJob = jobId;
+    keepKeyFacts(api.store.state, logical, k);
   });
   return jobId;
 }
 
-// PublishXml and PublishAllXml are accepted and do nothing: changes already apply to the simulated model.
+// An app that a request created is hidden from plain reads and in no export before it is published
+// (solution-record-export.mjs isPublishedApp).
+function publishApps(api, xml) {
+  const named =
+    xml === null ? null : new Set(descendants(parseSolutionXml(xml), 'appmodule').map((node) => idText(node.text)));
+  const apps = (api.store.state.tables.appmodule ?? []).filter((row) =>
+    named ? named.has(idText(row.appmoduleid)) : !row.publishedon || row.componentstate === 1,
+  );
+  if (!apps.length) return;
+  if (named) apps.forEach((app) => assertPublishable(api.store.state.tables, app));
+  const at = new Date(api.clock?.() ?? Date.now()).toISOString();
+  for (const row of apps) Object.assign(row, { publishedon: at, componentstate: 0 });
+}
+const idText = (value) => lower(value).replace(/[{}\s]/g, '');
+// PublishXml of a new app that has no site map among its components (type 62) is refused (recorded 2026-12-24, two runs).
+function assertPublishable({ appmodulecomponent = [] }, app) {
+  const unique = idText(app.appmoduleidunique ?? app.appmoduleid);
+  const isSiteMap = (row) => Number(row.componenttype) === 62 && idText(row.appmoduleidunique) === unique;
+  if (app.componentstate === 1 && !appmodulecomponent.some(isSiteMap))
+    throw fail('We can’t publish the app because it has validation errors.', 400, 'InvalidRequest', '0x80050114');
+}
 function publish(c) {
   if (c.method !== 'POST') throw fail(`${c.method} is not supported for ${c.route.name}.`, 405, 'MethodNotAllowed');
   if (c.route.name === 'PublishXml' && typeof c.body?.ParameterXml !== 'string')
     throw fail('ParameterXml is required.');
+  const xml = c.route.name === 'PublishXml' ? c.body.ParameterXml : null;
+  publishApps(c.api, xml);
+  publishChanges(c.api.store, xml);
   return { status: 204 };
 }
 
@@ -1387,7 +1576,7 @@ export function failDuplicateSeededKeys(api, diagnostic = () => {}, include = ()
 
 // Reapplying a Solution replaces imported key declarations, including their activation status. The
 // organization is already installed on sibling startup and source reload. Check any newly seeded rows
-// as at install. Otherwise revisit only failed keys whose status was lost during composition.
+// as at install. Otherwise visit only a key that is new and a failed one whose status was lost during composition.
 export function recheckSeededKeys(state, previous) {
   const prior = new Set(previous.provenance?.datasetSlices);
   const added = state.provenance?.datasetSlices?.some((id) => !prior.has(id));
@@ -1395,9 +1584,10 @@ export function recheckSeededKeys(state, previous) {
   failDuplicateSeededKeys(
     { store: { state } },
     (entry) => diagnostics.push(entry),
-    (logical, key) =>
-      added ||
-      previous.mappings[logical]?.alternateKeys?.some((old) => old.name === key.name && old.indexStatus === 'Failed'),
+    (logical, key) => {
+      const old = previous.mappings[logical]?.alternateKeys?.find(({ name }) => name === key.name);
+      return added || !old || old.indexStatus === 'Failed';
+    },
   );
   return diagnostics;
 }
@@ -1438,7 +1628,12 @@ export function reset(api) {
   });
 }
 
-/** PublishXml and PublishAllXml (route.kind 'function'), synchronously: a plug-in's SDK Execute calls it too. */
+/** The managed flags of an imported mapping, from the layer stacks. The columns this API created are back with the import. */
+export function seedMappings(api) {
+  if (Object.keys(api.store.state.dataverse?.managedLayers ?? {}).length) projectManagedFlags(api);
+}
+
+/** PublishXml and PublishAllXml (route.kind 'function'), in the caller's transaction: a plug-in's SDK Execute calls it too. */
 export function handleMetadataPublish(c) {
   const { api, method, route } = c;
   if (!PUBLISH.has(route.name)) throw fail(`${route.name} is not a metadata action.`, 404, 'NotFound');
@@ -1485,7 +1680,7 @@ function dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey,
 /** Dispatches one metadata write. The privilege is checked first; each change then runs in one store transaction. */
 export async function handleMetadataWrite(c) {
   const { api, method, route } = c;
-  if (route.kind === 'function') return handleMetadataPublish(c);
+  if (route.kind === 'function') return api.change(() => api.store.transact(() => handleMetadataPublish(c)));
   if (route.set !== 'EntityDefinitions') throw fail(`${route.set} is not a metadata resource.`, 404, 'NotFound');
   if (c.body !== undefined && (typeof c.body !== 'object' || c.body === null || Array.isArray(c.body)))
     throw fail('The request body must be a JSON object.');
@@ -1498,7 +1693,7 @@ export async function handleMetadataWrite(c) {
     api.change(() =>
       api.store.transact(() => {
         reapplyCustomColumns(api.store);
-        return withSolutionMembership(api, solutionHeadersOf(c), fn);
+        return withSolutionMembership(api, solutionHeadersOf(c), fn, { updates: method === 'PUT' });
       }),
     );
   const dispatched = dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey, body, write });

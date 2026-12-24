@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
+import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 function renderer(observed, options = {}) {
   return createPortalRenderer(
@@ -18,13 +19,13 @@ function renderer(observed, options = {}) {
       sitemarkers: {},
       website: {},
       pageTemplates: [],
-      observed,
+      observed: { ...REFERENCE_LIQUID, ...observed },
     },
     options,
   );
 }
 
-test('decimal string multiplication remains the pinned reference unless explicitly observed', async () => {
+test('decimal string multiplication of the pinned reference can be selected', async () => {
   const source = "{{ '2' | times: 1.0 }}";
   const expected =
     "Liquid error: The binary operator Multiply is not defined for the types 'System.String' and 'System.Decimal'.";
@@ -198,8 +199,10 @@ test('observed filter registration preserves unknown-filter passthrough and requ
     "Liquid syntax error: Error - Filter 'currency' does not have a default value for 'record' and no value was supplied|Liquid syntax error: Error - Filter 'currency' does not have a default value for 'attribute' and no value was supplied",
   );
   assert.equal(
-    await renderer().renderString("{{ '<b>x</b>' | json }}|{{ 1234.5 | currency: 'en-US' }}"),
-    '"<b>x</b>"|$1,234.50',
+    await renderer().renderString(
+      "{{ '<b>x</b>' | json }}|{{ 1234.5 | currency: 'en-US' }}|{{ 'a,B' | split: ',' | sort_natural | join: ',' }}",
+    ),
+    "<b>x</b>|Liquid syntax error: Error - Filter 'currency' does not have a default value for 'attribute' and no value was supplied|a,B",
   );
 });
 

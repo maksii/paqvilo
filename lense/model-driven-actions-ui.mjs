@@ -136,14 +136,25 @@ export function modelDrivenActionsUi(data) {
       return false;
     }
   };
-  const preferences = readStore(preferenceKey, {}),
-    labels = (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string').slice(0, 100) : []),
-    favorites = new Set(labels(preferences.favorites)),
+  const labels = (value) =>
+    Array.isArray(value) ? value.filter((item) => typeof item === 'string').slice(0, 100) : [];
+  let favorites, hidden, recent;
+  const readLabels = () => {
+    const preferences = readStore(preferenceKey, {});
+    favorites = new Set(labels(preferences.favorites));
     // Actions this person hid from the list; the Hidden filter lists them to show again.
     hidden = new Set(labels(preferences.hidden));
-  let recent = labels(preferences.recent).slice(0, 12);
-  const persistLabels = () =>
-    writeStore(preferenceKey, { version: 1, favorites: [...favorites], hidden: [...hidden], recent });
+    recent = labels(preferences.recent).slice(0, 12);
+  };
+  readLabels();
+  let labelsStored = true;
+  // Another tab may have saved its labels since this panel read them: apply the one change to the stored labels.
+  // After a failed write the labels live in this panel only, so they are not read again.
+  const changeLabels = (change) => {
+    if (labelsStored) readLabels();
+    change();
+    labelsStored = writeStore(preferenceKey, { version: 1, favorites: [...favorites], hidden: [...hidden], recent });
+  };
   const validateCommands = (value) => {
     if (value?.version !== 1 || !Array.isArray(value.commands) || value.commands.length > 50)
       throw new Error('Use version 1 JSON with at most 50 commands.');
@@ -196,6 +207,83 @@ export function modelDrivenActionsUi(data) {
     }
   };
   commands = readCommands();
+  // A browser hands a localStorage write to the other tabs' processes some time after it was made, and a Web Lock can
+  // reach the next tab earlier. That tab would compare with the text before the last save and overwrite the save. So
+  // each save numbers its text and, before it releases the lock, records it in Cache storage, which every tab reads in
+  // the order of the writes.
+  const commandRecord = `${location.origin}/${commandKey}`;
+  const openedAt = Date.now();
+  // The highest revision known, and the highest that this tab has had in its own localStorage.
+  let lastRevision = 0,
+    seenRevision = 0;
+  const textRevision = (text) => {
+    try {
+      const { revision } = JSON.parse(text);
+      return Number.isSafeInteger(revision) ? revision : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const sawCommandText = (text) => {
+    seenRevision = Math.max(seenRevision, textRevision(text));
+  };
+  // A text without a number comes from an earlier release or was written by hand, or nothing is stored. It is older than
+  // the record only if it is the one the record replaced and the recorded save has not reached this tab yet. Otherwise
+  // another tab went back to that text. A save made before this panel opened has reached it.
+  const olderThanRecord = (text, record) => {
+    const revision = textRevision(text),
+      recorded = textRevision(record.text);
+    if (revision) return revision < recorded;
+    return text === record.replaced && seenRevision < recorded && record.savedAt > openedAt;
+  };
+  // Only with the lock held. Without Cache storage the text of this tab is all there is.
+  async function readCommandRecord() {
+    try {
+      const record = await (await (await caches.open(commandKey)).match(commandRecord))?.json();
+      if (typeof record?.text !== 'string') return undefined;
+      lastRevision = Math.max(lastRevision, textRevision(record.text));
+      const text = localStorage.getItem(commandKey);
+      sawCommandText(text);
+      if (olderThanRecord(text, record)) {
+        localStorage.setItem(commandKey, record.text);
+        sawCommandText(record.text);
+      }
+      return record;
+    } catch {
+      return undefined;
+    }
+  }
+  async function writeCommandRecord(before, record) {
+    try {
+      const text = localStorage.getItem(commandKey);
+      if (text === before) return;
+      sawCommandText(text);
+      const replaced = textRevision(before) ? record?.replaced : before;
+      await (await caches.open(commandKey)).put(commandRecord, Response.json({ text, replaced, savedAt: Date.now() }));
+    } catch {
+      // The save itself is in localStorage.
+    }
+  }
+  const storedCommandText = () => {
+    try {
+      return localStorage.getItem(commandKey);
+    } catch {
+      return undefined;
+    }
+  };
+  const writeCommands = (next) => {
+    lastRevision = Math.max(lastRevision, textRevision(storedCommandText())) + 1;
+    return writeStore(commandKey, { version: 1, revision: lastRevision, commands: next }, commandStatus);
+  };
+  sawCommandText(storedCommandText());
+  // A save of another tab can come and be undone while this tab only waits.
+  globalThis.addEventListener(
+    'storage',
+    (event) => {
+      if (event.key === commandKey) sawCommandText(event.newValue);
+    },
+    { signal },
+  );
   const availability = (action) =>
     current.availability?.find((entry) => entry.id === action.id) ?? {
       available: false,
@@ -205,8 +293,9 @@ export function modelDrivenActionsUi(data) {
     globalThis.crypto?.randomUUID?.() ?? `action-${Date.now()}-${Math.random().toString(36).slice(2)}`; // NOSONAR: pseudo-random value for simulation, not a secret
   const busy = () => requests.size > 0;
   const remember = (label) => {
-    recent = [label, ...recent.filter((value) => value !== label)].slice(0, 12);
-    persistLabels();
+    changeLabels(() => {
+      recent = [label, ...recent.filter((value) => value !== label)].slice(0, 12);
+    });
   };
   function renderIdentity() {
     actingBar.replaceChildren();
@@ -834,8 +923,7 @@ export function modelDrivenActionsUi(data) {
           `Favorite ${action.label}`,
           starred ? 'Remove from Favorites' : 'Add to Favorites',
           () => {
-            starred ? favorites.delete(action.label) : favorites.add(action.label);
-            persistLabels();
+            changeLabels(() => (starred ? favorites.delete(action.label) : favorites.add(action.label)));
             draw();
           },
         );
@@ -848,8 +936,7 @@ export function modelDrivenActionsUi(data) {
           `${isHidden ? 'Show' : 'Hide'} ${action.label}`,
           isHidden ? 'Show this action in the list again' : 'Hide this action from the list',
           () => {
-            isHidden ? hidden.delete(action.label) : hidden.add(action.label);
-            persistLabels();
+            changeLabels(() => (isHidden ? hidden.delete(action.label) : hidden.add(action.label)));
             draw();
           },
         );
@@ -1083,7 +1170,7 @@ export function modelDrivenActionsUi(data) {
       return;
     }
     const next = replaceCommands(latest, change);
-    if (!panelOnly && !writeStore(commandKey, { version: 1, commands: next }, commandStatus)) temporaryCommands();
+    if (!panelOnly && !writeCommands(next)) temporaryCommands();
     commands = next;
     if (change.imported) drafts.clear();
     else drafts.delete(selectedCommand);
@@ -1091,14 +1178,20 @@ export function modelDrivenActionsUi(data) {
     commandStatus.textContent = panelOnly ? 'Updated in this panel only.' : change.message;
     redrawCommands(change, false);
   }
-  // Web Locks serializes the synchronous read, comparison and write across same-origin tabs. Older or
+  async function commitInTurn(change) {
+    const record = await readCommandRecord(),
+      before = storedCommandText();
+    commitCommands(change);
+    await writeCommandRecord(before, record);
+  }
+  // Web Locks serializes the read, comparison and write across same-origin tabs. Older or
   // non-secure hosts without this API still compare against storage immediately before each write.
   async function changeCommands(change) {
     change.focused = root.activeElement;
     commandStatus.textContent = 'Updating commands…';
     try {
       if (panelOnly || !navigator.locks) commitCommands(change);
-      else await navigator.locks.request(commandKey, { signal }, () => commitCommands(change));
+      else await navigator.locks.request(commandKey, { signal }, () => commitInTurn(change));
     } catch (error) {
       if (!disposed) commandStatus.textContent = error.message || 'Could not update commands. Try again.';
     }

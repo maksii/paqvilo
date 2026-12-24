@@ -28,6 +28,15 @@ test(
     await fs.writeFile(template, 'My local changes');
     assert.equal((await prepareDemo(directory)).created, false);
     assert.equal(await fs.readFile(template, 'utf8'), 'My local changes');
+    const firstLine = async (folder) =>
+      (await fs.readFile(path.join(folder, 'paqvilo.config.yml'), 'utf8')).split('\n')[0];
+    assert.equal(await firstLine(directory), 'sourceRoot: .', 'no schema comment without an installed toolkit');
+    // Inside a project that has the toolkit installed, the comment names the schema of that installation.
+    const schema = 'node_modules/paqvilo/schemas/catalogue.schema.json';
+    await fs.mkdir(path.join(root, 'project', path.dirname(schema)), { recursive: true });
+    await fs.writeFile(path.join(root, 'project', schema), '{}');
+    await prepareDemo(path.join(root, 'project/example'));
+    assert.equal(await firstLine(path.join(root, 'project/example')), `# yaml-language-server: $schema=../${schema}`);
     const manifest = JSON.parse(await fs.readFile(path.join(directory, 'package.json'), 'utf8'));
     const toolkit = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
     assert.equal(
@@ -368,11 +377,7 @@ const DEMO_PARSE_TABLE = [
   ['--scaffold flag', ['--scaffold'], { values: { dir: './paqvilo-example', scaffold: true }, positionals: [] }],
   ['-h flag', ['-h'], { values: { dir: './paqvilo-example', help: true }, positionals: [] }],
   ['--help flag', ['--help'], { values: { dir: './paqvilo-example', help: true }, positionals: [] }],
-  [
-    'a repeated --dir keeps the last value',
-    ['--dir', 'one', '--dir', 'two'],
-    { values: { dir: 'two' }, positionals: [] },
-  ],
+  ['a repeated --dir', ['--dir', 'one', '--dir', 'two'], { error: 'invalid_argument' }],
   ['an unknown option', ['--bogus'], { error: 'unsupported_option' }],
   ['a missing value', ['--dir'], { error: 'invalid_argument' }],
   ['a positional argument', ['extra'], { error: 'invalid_argument' }],
@@ -394,7 +399,7 @@ const demoCli = fileURLToPath(new URL('../lense/commands/demo.mjs', import.meta.
 const DEMO_CLI_TABLE = [
   ['--help', ['--help'], 0, /^Usage: paqvilo mirage demo/],
   ['-h', ['-h'], 0, /^Usage: paqvilo mirage demo/],
-  ['a repeated option before --help', ['--dir', 'one', '--dir', 'two', '--help'], 0, /^Usage: paqvilo mirage demo/],
+  ['a repeated option before --help', ['--dir', 'one', '--dir', 'two', '--help'], 1, '--dir may be given only once'],
   ['an unknown option', ['--bogus'], 1, '--bogus'],
   ['a missing value', ['--dir'], 1, '--dir'],
   ['a positional argument', ['extra'], 1, 'extra'],

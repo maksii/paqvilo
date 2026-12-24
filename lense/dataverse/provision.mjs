@@ -5,6 +5,7 @@ import { compileManifest, digest, validateManifest } from './manifest.mjs';
 import { metadataId } from './client.mjs';
 import { existingPathError, privateJson, pacExecutable, runProcess } from './connection.mjs';
 import { parseXmlDocument } from '../../mirage/lib/fetchxml-engine.mjs';
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 // Dataverse adds a savedqueryid and reserializes metadata XML on publish.
@@ -348,8 +349,9 @@ const planSummary = (actions, membership) => {
 
 export async function planManifest(
   manifest = requiredArgument('planManifest(manifest, { client })', 'a manifest object'),
-  { client } = {},
+  { client, ...unknown } = {},
 ) {
+  assertKnownOptions('planManifest(manifest, options)', unknown, ['client']);
   manifest = validateManifest(manifest);
   const compiled = compileManifest(manifest),
     actions = [],
@@ -499,8 +501,22 @@ function planActionResult(action, existing, publisher) {
 
 /* NOSONAR: preserve write, journal and progress callback ordering */ export async function applyManifest(
   input = requiredArgument('applyManifest(manifest, { client, journalFile })', 'a manifest object'),
-  { client, journalFile, expectedOrganisationId, updateLabels: labelsAllowed = false, onProgress = () => {} },
+  {
+    client,
+    journalFile,
+    expectedOrganisationId,
+    updateLabels: labelsAllowed = false,
+    onProgress = () => {},
+    ...unknown
+  },
 ) {
+  assertKnownOptions('applyManifest(manifest, options)', unknown, [
+    'client',
+    'journalFile',
+    'expectedOrganisationId',
+    'updateLabels',
+    'onProgress',
+  ]);
   const manifest = validateManifest(input);
   const identity = await client.verify(expectedOrganisationId);
   const plan = await planManifest(manifest, { client });
@@ -685,8 +701,9 @@ function planActionResult(action, existing, publisher) {
 /* NOSONAR: preserve public lifecycle await ordering */ export async function scopeSolutionRoots(
   input = requiredArgument('scopeSolutionRoots(manifest, client)', 'a manifest object'),
   client,
-  { onProgress = () => {} } = {},
+  { onProgress = () => {}, ...unknown } = {},
 ) {
+  assertKnownOptions('scopeSolutionRoots(manifest, client, options)', unknown, ['onProgress']);
   const manifest = validateManifest(input),
     whole = wholeTables(manifest),
     known = new Map(),
@@ -940,11 +957,12 @@ export async function checkKeys(input = requiredArgument('checkKeys(manifest, cl
 }
 
 export async function exportSolution(
-  { client, solutionName, zipFile, unpackFolder } = requiredArgument(
+  { client, solutionName, zipFile, unpackFolder, ...unknown } = requiredArgument(
     'exportSolution({ client, solutionName, zipFile, unpackFolder })',
     'an options object with client, solutionName, zipFile and unpackFolder',
   ),
 ) {
+  assertKnownOptions('exportSolution(options)', unknown, ['client', 'solutionName', 'zipFile', 'unpackFolder']);
   if (!/^[a-z][a-z0-9_]*$/i.test(solutionName)) throw new Error('Invalid solution name.');
   const result = await client.request('ExportSolution', {
     method: 'POST',

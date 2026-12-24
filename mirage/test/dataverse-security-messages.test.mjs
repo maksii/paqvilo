@@ -87,7 +87,12 @@ async function setup({ standard = false } = {}) {
     principals,
     records: createRecordHandlers({ store, change, principals, clock: () => CLOCK }),
     registry: { register: (op) => ops.push(op) },
-    recordHooks: { add: (name, fn) => (hooks[name] = fn) },
+    recordHooks: {
+      add: (name, fn) => {
+        const earlier = hooks[name];
+        hooks[name] = earlier ? (...write) => (earlier(...write), fn(...write)) : fn;
+      },
+    },
     systemJob: async (job, work) => {
       jobs.push({ ...job, message: await work() });
       return job.name;
@@ -361,6 +366,9 @@ test('AddPrivilegesRole counts a privilege the caller holds under the other spel
   // The holder's role holds prvWriteRole and the lower-case background-operation privileges (seeded spelling) at Global.
   const holderRole = await makeRole(store, 'Background Holder');
   await grantTo(store, holderRole, 'prvWriteRole', DEPTH.Global);
+  // Adding a privilege needs these two as well (recorded 2026-12-23, two runs).
+  await grantTo(store, holderRole, 'prvReadSolution', DEPTH.Global);
+  await grantTo(store, holderRole, 'prvWriteSolution', DEPTH.Global);
   await grantTo(store, holderRole, 'prvReadbackgroundoperation', DEPTH.Global);
   await grantTo(store, holderRole, 'prvWritebackgroundoperation', DEPTH.Global);
   await store.transact(() =>
@@ -980,7 +988,10 @@ async function childUnit(store, name) {
 }
 
 test('SetBusinessSystemUser with DoNotMoveAllRecords keeps owned records in their business unit when ReassignPrincipal is the moved user', async () => {
-  const { store, call } = await setup();
+  const { api, store, call } = await setup();
+  // The state at the answer: the system job that then moves the rows (dataverse-user-unit-move.test.mjs) is held here.
+  const held = [];
+  api.systemJob = async (job) => held.push(job.operationtype);
   const admin = userOf(store, ADMIN_OID),
     basic = userOf(store, BASIC_OID);
   const childId = await childUnit(store, 'Keep');
@@ -1006,6 +1017,7 @@ test('SetBusinessSystemUser with DoNotMoveAllRecords keeps owned records in thei
   const widget = store.tableRows('widget').find((w) => w.widgetid === widgetId);
   assert.equal(idOf(widget.ownerid), basic.systemuserid);
   assert.equal(idOf(widget.owningbusinessunit), ROOT);
+  assert.deepEqual(held, [95]);
 });
 
 test('SetBusinessSystemUser with DoNotMoveAllRecords reassigns an owned row to another principal through the store, which advances its version', async () => {
@@ -1038,12 +1050,12 @@ test('SetBusinessSystemUser moves an owned row the caller cannot read, stamps th
   const admin = userOf(store, ADMIN_OID),
     basic = userOf(store, BASIC_OID),
     norole = noRoleOf(store);
-  // The caller holds prvWriteUser at Basic depth only: it reads no widget, so it cannot write the basic user's widget.
+  // The caller holds prvWriteUser only: it reads no widget, so it cannot write the basic user's widget.
   const writer = await makeRole(store, 'UserWriter');
   const grant = await call('AddPrivilegesRole', {
     user: admin,
     target: on(store, 'role', 'roleid', writer),
-    body: { Privileges: [{ Depth: 'Basic', PrivilegeId: pid(store, 'prvWriteUser') }] },
+    body: { Privileges: [{ Depth: 'Global', PrivilegeId: pid(store, 'prvWriteUser') }] },
   });
   assert.equal(grant.status, 204);
   await store.transact(() =>
@@ -1842,6 +1854,12 @@ test('RetrieveAppsWithDelegatedAccessPermissions answers an empty collection and
   );
 });
 
+// The nine without prvReadSharePointDocument: this organization has no such table.
+const NEW_ROLE = [
+  ...['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData'],
+  ...['prvReadPluginAssembly', 'prvReadPluginType', 'prvReadSdkMessage', 'prvReadSdkMessageProcessingStep'],
+  'prvReadSdkMessageProcessingStepImage',
+];
 test("CreateRoleWithPrivilegeCheckerRun builds a role from the run's privilege-check logs at their depths", async () => {
   const { store, call } = await setup({ standard: true });
   const admin = userOf(store, ADMIN_OID);
@@ -1855,6 +1873,7 @@ test("CreateRoleWithPrivilegeCheckerRun builds a role from the run's privilege-c
     checktype,
   });
   await store.transact(() => {
+    store.state.tables.privilegecheckerrun.push({ privilegecheckerrunid: RUN, name: 'Run' });
     const logs = store.state.tables.privilegecheckerlog;
     logs.push(log('local', readWidget, { depth: 1 }), log('deep', readWidget, { depth: 2 }));
     logs.push(log('refused-check', writeWidget, { depth: 3, checktype: 2 }), log('depth-4', writeWidget, { depth: 4 }));
@@ -1869,10 +1888,12 @@ test("CreateRoleWithPrivilegeCheckerRun builds a role from the run's privilege-c
   const roleId = result.body.RoleId;
   assert.equal(store.tableRows('role').find((r) => same(r.roleid, roleId)).name, 'Checked role');
   const grants = store.tableRows('roleprivileges').filter((p) => same(idOf(p.roleid), roleId));
-  // One grant: the deep check (depth 2, mask 4) wins over the local one (depth 1, mask 2). The depth-4 and checktype-2 logs are skipped.
+  // One grant of the run: the deep check (depth 2, mask 4) wins over the local one (depth 1, mask 2). The depth-4 and checktype-2
+  // logs are skipped. The others are what every new role has (recorded 2026-12-24, two runs).
+  const nameOf = (id) => store.tableRows('privilege').find((row) => same(row.privilegeid, id)).name;
   assert.deepEqual(
-    grants.map((p) => [idOf(p.privilegeid), p.privilegedepthmask]),
-    [[readWidget, 4]],
+    grants.map((p) => `${nameOf(idOf(p.privilegeid))} ${p.privilegedepthmask}`).sort(),
+    ['prvReadWidget 4', ...NEW_ROLE.map((name) => `${name} 8`)].sort(),
   );
   await assert.rejects(
     call('CreateRoleWithPrivilegeCheckerRun', {

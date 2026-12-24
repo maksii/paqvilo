@@ -4,13 +4,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readLocalFile } from './local-file.mjs';
-import {
-  importPortal,
-  portalField,
-  normalizePortalPath,
-  effectiveSnippetRecords,
-  pageTemplateKind,
-} from '../mirage/lib/importer.mjs';
+import { importPortal, portalField, normalizePortalPath, pageTemplateKind } from '../mirage/lib/importer.mjs';
+import { pageSnippetRecords } from '../mirage/lib/page-snippets.mjs';
 import { importSolutionMetadata, portalMetadataEntities } from '../mirage/lib/solution-metadata.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
 import { inspectPage } from '../mirage/lib/page-resources.mjs';
@@ -25,6 +20,7 @@ import { PCF_RESOURCE_PATH, PCF_REFUSALS } from './pcf-resources.mjs';
 const NON_TABLE_API_SEGMENTS = new Set(['cloudflow', 'serverlogics']);
 const isEntitySetSegment = (value) => /^[a-z]\w*$/i.test(value) && !NON_TABLE_API_SEGMENTS.has(value.toLowerCase());
 import { assetKind } from '../mirage/lib/asset-type.mjs';
+import { webFileSourceName } from '../mirage/lib/web-file-source.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from '../mirage/lib/solution-cache.mjs';
 import { resolvePluginSourcePath } from '../mirage/lib/exported-plugins.mjs';
 import { buildPortalSourceIndex, sourceEditorTarget } from '../mirage/lib/portal-source-index.mjs';
@@ -33,6 +29,7 @@ import { definitionQuery } from './definition-query.mjs';
 import { moduleImportMatches } from '../mirage/lib/text-scanning.mjs';
 import { contentStylesheetFiles } from '../mirage/lib/liquid.mjs';
 import { discoverSolutionRoots } from '../mirage/lib/solution-roots.mjs';
+import { isSolutionRoot } from '../mirage/solution-root-path.mjs';
 
 // Keep the browser entry point serializable, with owned dependencies embedded.
 /* NOSONAR */ export const inspectRenderedPage = new Function(
@@ -169,8 +166,9 @@ const bodyFile = (record, suffix) => {
 };
 const profileFilesKey = (files) => JSON.stringify([files ?? []].flat().map((file) => path.resolve(file)));
 
-// Match the imported-file cache's change detection without reading every asset body.
-async function inspectionDirectoryStamp(root) {
+// Match the imported-file cache's change detection without reading every asset body. A Solution root can be a file.
+async function inspectionRootStamp(root) {
+  if ((await fs.stat(root)).isFile()) return [['', (await fileStamp(root)).stamp]];
   const files = [],
     skip = new Set(['.git', '.portalconfig', 'node_modules', '.paqvilo']);
   let directories = [root];
@@ -388,7 +386,7 @@ function exportIndex(portal, metadata, indexStore = null) {
       if (!sourceFiles.has(key)) sourceFiles.set(key, bodyFile(record, suffix));
       return sourceFiles.get(key);
     };
-  const snippets = effectiveSnippetRecords(portal.records ?? [], language);
+  const snippets = pageSnippetRecords(portal, language);
   const sources = [
     ...(portal.pages ?? []).map((page) => ({
       body: page.html,
@@ -655,18 +653,18 @@ function assetPaths(text, basePath) {
   return values.filter(Boolean);
 }
 
-/** The Solution roots that are directories, as real paths; each one that is not is reported in `diagnostics`. */
+/** The Solution roots that the loader reads (folders, ZIPs and metadata files), as real paths; each one that is not is reported in `diagnostics`. */
 async function existingSolutionRoots(roots, diagnostics) {
   const selected = [];
   for (const root of roots) {
     try {
       const real = await fs.realpath(root);
-      if (!(await fs.stat(real)).isDirectory()) throw new Error('not a directory');
+      if (!isSolutionRoot(real)) throw new Error('not a Solution root');
       selected.push(real);
     } catch {
       diagnostics.push({
         code: 'INSPECT_SOLUTION_UNAVAILABLE',
-        reason: `Solution source folder not found: ${root}`,
+        reason: `No Solution folder or Solution ZIP at ${root}`,
       });
     }
   }
@@ -699,6 +697,16 @@ function environmentProfilePin(deploymentProfiles, envName, diagnostics) {
       reason: `No deployment profile is configured for environment "${envName}"; inspection uses the configured default "${deploymentProfiles.default}".`,
     });
   return null;
+}
+
+/**
+ * The profile the import takes. As the runtime does: a profile without a Pages file patches nothing, so its name is
+ * not sought in the export and the configured export profile applies.
+ */
+function pagesProfile(active, configured) {
+  return active?.pagesFile
+    ? { deploymentProfile: active.profile, deploymentProfileFile: active.pagesFile }
+    : { deploymentProfile: configured, deploymentProfileFile: null };
 }
 
 /**
@@ -776,8 +784,7 @@ export async function inspectionSources(cfg) {
     lcid,
     observed,
     dataModel,
-    deploymentProfile: activeProfile?.profile ?? deploymentProfile,
-    deploymentProfileFile: activeProfile?.pagesFile ?? null,
+    ...pagesProfile(activeProfile, deploymentProfile),
     // pcf.sources build outputs (mirage/lib/pcf-sources.mjs), layered after the Solutions as Mirage layers them.
     pcfLayers: await pcfBuildLayers(pcf, {
       diagnostic: (entry) => diagnostics.push({ code: entry.code, reason: entry.message }),
@@ -1871,33 +1878,16 @@ function inspectNativeCodeBinding(binding, context) {
     inspectNativeBindingParameter(name, parameter, binding, row, report, metadata);
 }
 
-const LIQUID_TAG_LENGTH = 8192;
 /**
- * Liquid tags of one name, each scanned to its closing `%}` outside quoted strings, so an argument such as
- * width:'50%' does not end the tag. A quote left open within the length bound falls back to the first `%}`.
- * Returns regex-like matches: [0] the tag, [1] its arguments. Local scanner until mirage/lib/liquid-source.mjs
- * exports the shared quote-aware one.
+ * Liquid tags of one name, each up to its first `%}`: the engine ends a tag there, also inside quotes, so an open quote
+ * hides none of the tags after it. Returns regex-like matches: [0] the tag, [1] its arguments.
  */
-/** Where the tag whose opener ends at `start` closes (`%}` outside quotes), or the first `%}`; -1 when none. */
-function liquidTagEnd(text, start) {
-  const bound = Math.min(text.length, start + LIQUID_TAG_LENGTH);
-  let quote = null;
-  for (let index = start; index < bound - 1; index++) {
-    const character = text[index];
-    if (quote) {
-      if (character === quote) quote = null;
-    } else if (character === '"' || character === "'") quote = character;
-    else if (character === '%' && text[index + 1] === '}') return index;
-  }
-  return text.indexOf('%}', start);
-}
-
 function liquidTags(text, name, limit = 500) {
   const rows = [];
   const opener = new RegExp(String.raw`\{%-?\s*${name}\b`, 'gi');
   for (let match = opener.exec(text); match && rows.length < limit; match = opener.exec(text)) {
     const start = opener.lastIndex;
-    const close = liquidTagEnd(text, start);
+    const close = text.indexOf('%}', start);
     if (close < 0) break;
     rows.push(Object.assign([text.slice(match.index, close + 2), text.slice(start, close)], { index: match.index }));
     opener.lastIndex = close + 2;
@@ -2011,8 +2001,8 @@ function platformLinkedStylesheets(report, portal, page) {
 }
 
 function bootstrapSnippetRow(portal) {
-  const record = effectiveSnippetRecords(
-    portal.records ?? [],
+  const record = pageSnippetRecords(
+    portal,
     portal.selectedLanguageId ?? portalField(portal.website ?? {}, 'defaultlanguage'),
   ).resolve('Head/Bootstrap');
   return {
@@ -2518,6 +2508,17 @@ function markRenderedSteps(report, portal, rendered) {
     if (form.kind === 'advanced-form') markRenderedStep(form, portal, rendered, observedSteps);
 }
 
+/** The text of a web file of at most 1 MiB, null for a larger one or a file outside its folder, and the source to name. */
+async function inspectedWebFile(portal, file) {
+  const maxBytes = 1024 * 1024;
+  if (file.content)
+    return { real: file.contentSource, text: file.content.length <= maxBytes ? file.content.toString('utf8') : null };
+  const real = await fs.realpath(file.file);
+  const root = file.root ?? portal.sourceDir;
+  if (!inside(root, real) || (await fs.stat(real)).size > maxBytes) return { real, text: null };
+  return { real, text: await readLocalFile(real, { root, maxBytes, encoding: 'utf8' }) };
+}
+
 /** Enrich a shared report with source provenance and observed DOM, never a live access verdict. */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function enrichInspection(
   report,
@@ -2846,16 +2847,16 @@ function markRenderedSteps(report, portal, rendered) {
     if (!pending.length) break;
     for (const file of pending) {
       matchedFiles.set(file.url, file);
-      if (!['script', 'stylesheet'].includes(assetKind(file.mimeType, file.file))) continue;
+      const kind = assetKind(file.mimeType, webFileSourceName(file));
+      if (!['script', 'stylesheet'].includes(kind)) continue;
       if (matchedFiles.size > 100) {
         webFilesTruncated = true;
         continue;
       }
       try {
-        const real = await fs.realpath(file.file);
-        if (inside(portal.sourceDir, real) && (await fs.stat(real)).size <= 1024 * 1024) {
-          const text = await readLocalFile(real, { root: portal.sourceDir, maxBytes: 1024 * 1024, encoding: 'utf8' });
-          if (assetKind(file.mimeType, file.file) === 'script')
+        const { real, text } = await inspectedWebFile(portal, file);
+        if (text !== null) {
+          if (kind === 'script')
             appendScriptHints(text, {
               name: file.name ?? file.url,
               sourceFile: real,
@@ -2885,9 +2886,9 @@ function markRenderedSteps(report, portal, rendered) {
     return {
       name: file.name ?? file.url,
       url: file.url,
-      kind: assetKind(file.mimeType, file.file),
+      kind: assetKind(file.mimeType, webFileSourceName(file)),
       mimeType: file.mimeType ?? null,
-      sourceFile: file.file,
+      sourceFile: file.file ?? file.contentSource,
       metadataSource: file.metadata?._file,
       evidence: assetEvidence(key),
       // requested: the browser session requested this path (live request observer); otherwise not observed here.
@@ -3140,7 +3141,6 @@ function markRenderedSteps(report, portal, rendered) {
                   name: step.typeName,
                   kind: 'plugin-code',
                   sourceFile: step.codeSourceFile,
-                  evidence: step.codeSourceEvidence,
                 },
               ]
             : []),
@@ -3182,7 +3182,7 @@ export function createSourceInspector(cfg) {
       ...(await Promise.all([
         Promise.all(
           [sources.sourceDir, ...sources.roots, ...sources.pcfLayers.map((layer) => layer.dir)].map(
-            inspectionDirectoryStamp,
+            inspectionRootStamp,
           ),
         ),
         mappedPluginStamps(sources),

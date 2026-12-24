@@ -1381,7 +1381,9 @@ export function buildSite(identity = readIdentity()) {
     },
   ];
   addSurveyForms(SURVEY, basicForm, metaOn, EDIT, QUERY, MESSAGE, ATTRIBUTE);
-  // Timeline metadata (Learn: "Basic form metadata type = Timeline"); keys follow the notes settings shape.
+  // Timeline metadata (Learn: "Basic form metadata type = Timeline"); keys follow the notes settings shape. A live site
+  // reads other names (mirage/docs/forms-lists-parity.md): of these only CreateEnabled has an effect, and a comment's file
+  // is refused. The baseline keeps them, as its reference site stores them.
   const timelineSettings = json({
     CreateEnabled: true,
     CreateDialogOptions: { DisplayAttachFile: true, ...untypedDialog('TimelineModal', 'Add baseline timeline entry') },
@@ -3828,7 +3830,7 @@ const CAVEATS = [
       'pp.basicform.allow-create-if-null',
     ],
     reason:
-      'Baseline Item Edit Associated returned HTTP 500 for the editor persona. The record matches the only real export with this source (building-permit Acknowledgement: 756150003 over bp_defaultApplication_Contact, also a 1:N from contact). The test contact has two items through pqvd_contactid (item1, item8; read-only count 2026-10-15) while Learn describes a single related record; the 500 is attributed to that ambiguity, unverified. Fix is in the fixture data (one item per contact), outside this generator.',
+      'The associated form opens and saves when the contact has one related item. A contact with two related items got HTTP 500; the cause was not confirmed.',
   },
   {
     catalog: ['pp.bfmeta.attribute.controlstyle.geolocation-lookup-validator'],
@@ -3838,7 +3840,7 @@ const CAVEATS = [
   {
     catalog: ['pp.basicform.settings'],
     reason:
-      'Learn does not name the basic form settings JSON keys; actions use the {Actions:[{Type}]} shape Mirage reads, placement and dialog keys are unverified.',
+      'Learn does not name the basic form settings JSON keys. Actions above and below the form and the default, large and small dialogs are captured with these keys.',
   },
   {
     catalog: ['pp.sitesetting.table.source'],
@@ -3853,7 +3855,7 @@ const CAVEATS = [
       'pp.msmeta.timeline_settings',
     ],
     reason:
-      "Learn names the timeline settings by display name only; the JSON keys follow the notes settings shape. Shape verified: the export stores adx_type 756150000 and adx_timeline_settings unchanged, and names the record '<form name> ' (empty target), as for notes. Rendering of these keys is not verified.",
+      "Learn names the timeline settings by display name only; the JSON keys follow the notes settings shape. Shape verified: the export stores adx_type 756150000 and adx_timeline_settings unchanged, and names the record '<form name> ' (empty target), as for notes. A live site reads other names (AttachFileAccept, AttachFileMaximumSize, CreateDialog, ...): of these keys only CreateEnabled has an effect (recorded 2026-12-24).",
   },
   {
     catalog: ['pp.template.builtin.layouts'],

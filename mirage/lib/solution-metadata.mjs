@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import { assertKnownOptions } from './known-options.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -7,7 +7,14 @@ import {
   solutionSideFileHashes,
 } from './solution-content-fingerprint.mjs';
 import { InvalidAssembly, inspectAssembly } from './clr-assembly-reader.mjs';
-import { parseSetting } from './config-keys.mjs';
+import {
+  ASSEMBLY_LIMIT,
+  addAssemblyContent,
+  assemblyFileName,
+  readExportedAssembly,
+  reportAssemblyProblem,
+  stepTypeName,
+} from './solution-assembly-content.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
 import { portalField as field } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
@@ -22,7 +29,11 @@ import {
 } from './solution-xml.mjs';
 import { scanSolutionSources, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { mapLimit } from './solution-cache.mjs';
-import { importSolutionPlugins, pluginUnsupported, resolvePluginSourceFiles } from './exported-plugins.mjs';
+import { isManagedLayer } from './solution-managed-source.mjs';
+import { importSolutionPlugins, resolvePluginSourceFiles } from './exported-plugins.mjs';
+import { requiredArgument } from './required-argument.mjs';
+import { pluginBuildSourceCheck } from './plugin-build-sources.mjs';
+import { unknownPluginTypeFindings } from './custom-api-plugin-type.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { standardFields } from './dataverse-standard.mjs';
@@ -715,7 +726,10 @@ function selectFormTabs(tree, definition, lcid) {
     portal?.sourceDir,
   );
   fingerprint.update(plugins.fingerprint);
-  diagnostics.push(...plugins.diagnostics);
+  diagnostics.push(...plugins.diagnostics, ...unknownPluginTypeFindings(scan.layers, plugins.types));
+  // The merged schema also reaches trusted pack code (presets, dataset). The definitions are kept between reloads, so
+  // they share no object with it: a pack that edits what it was given changes no page. Copied once per Solution read.
+  const kept = structuredClone({ layers: schema.layers, tables });
   const metadata = {
     lcid,
     // Hashes belong to the bytes actually parsed, not a later filesystem read.
@@ -727,48 +741,66 @@ function selectFormTabs(tree, definition, lcid) {
       ].filter(([, revision]) => typeof revision === 'string'),
     ),
     roots: scan.inputs.filter((input) => !['missing', 'unsupported'].includes(input.type)).map((input) => input.input),
-    layers: schema.layers,
-    entities: tables,
+    layers: kept.layers,
+    entities: kept.tables,
     tableCatalog,
     // The table names this import was limited to (null: every table).
     requestedTables: names ? [...names] : null,
     forms: dedupe(forms, 'form'),
     views: dedupe(views, 'view'),
-    sourceComponents: [
-      ...new Map(
-        scan.layers
-          .flatMap((layer) => layer.documents.flatMap((document) => document.facts.recordComponents ?? []))
-          .map((component) => [
-            `${component.kind}/${component.id}`,
-            { ...component, row: { ...component.row, name: pickLabel(component.labels, lcid) ?? component.row.name } },
-          ]),
-      ).values(),
-    ],
+    sourceComponents: sourceComponentsOf(scan.layers, lcid),
     plugins,
     diagnostics,
     filesRead: candidates.length,
     fingerprint: fingerprint.digest('hex'),
     contentFingerprint: solutionContentFingerprint(scan.layers, { lcid, files: candidates, sideHashes }),
   };
-  if (portal) {
-    const applied = applySolutionMetadata(portal, metadata);
-    return {
-      ...metadata,
-      ...applied,
-      summary: {
-        sources: metadata.roots,
-        layers: schema.layers.length,
-        filesRead: metadata.filesRead,
-        forms: metadata.forms.length,
-        views: metadata.views.length,
-        resolved: applied.counts,
-        unresolved: applied.diagnostics.filter((d) =>
-          /UNRESOLVED|MAPPING_ERROR|SYSTEMFORM_INELIGIBLE_TYPE/.test(d.code),
-        ).length,
-      },
-    };
-  }
-  return metadata;
+  return portal ? withPortalLayouts(portal, metadata) : metadata;
+}
+
+// The records of the documents, one for each component: the later layer's definition wins.
+function sourceComponentsOf(layers, lcid) {
+  const components = new Map();
+  for (const layer of layers)
+    for (const component of layer.documents.flatMap((document) => document.facts.recordComponents ?? [])) {
+      const key = `${component.kind}/${component.id}`;
+      const ismanaged = isManagedLayer(layer) || components.get(key)?.row.ismanaged === true;
+      const name = pickLabel(component.labels, lcid) ?? component.row.name;
+      components.set(key, { ...component, row: { ...component.row, name, ismanaged } });
+    }
+  return [...components.values()];
+}
+
+// The findings of the Solution files alone, by the findings list of a result that also holds the portal's.
+const solutionFindings = new WeakMap();
+
+function withPortalLayouts(portal, metadata) {
+  const applied = applySolutionMetadata(portal, metadata);
+  solutionFindings.set(applied.diagnostics, metadata.diagnostics);
+  return {
+    ...metadata,
+    ...applied,
+    summary: {
+      sources: metadata.roots,
+      layers: metadata.layers.length,
+      filesRead: metadata.filesRead,
+      forms: metadata.forms.length,
+      views: metadata.views.length,
+      resolved: applied.counts,
+      unresolved: applied.diagnostics.filter((d) => /UNRESOLVED|MAPPING_ERROR|SYSTEMFORM_INELIGIBLE_TYPE/.test(d.code))
+        .length,
+    },
+  };
+}
+
+/**
+ * The result of importSolutionMetadata for a portal whose forms, lists or steps changed, from the Solution metadata
+ * already imported: no Solution file is read. The portal has to name the same tables (portalMetadataEntities).
+ */
+export function reapplySolutionMetadata(portal, metadata) {
+  const diagnostics = solutionFindings.get(metadata.diagnostics);
+  // Without Solutions nothing was matched with the portal.
+  return diagnostics ? withPortalLayouts(portal, { ...metadata, diagnostics }) : metadata;
 }
 
 function formSchema(form, definition, metadata, dependencyDepth = 0) {
@@ -1103,9 +1135,37 @@ export function applySolutionMetadata(portal, metadata) {
 // diagnostic and its steps stay placeholders. The side-file hashes of solutionContentFingerprint already cover the files.
 // pluginAssemblyBuilds (a trusted folder of locally built assemblies, <registered name>.dll) replaces those bytes when its
 // file has the registered identity (name, version, public key token); its bytes join the fingerprint here.
-const ASSEMBLY_LIMIT = 16 * 1024 * 1024;
 const registeredToken = (assembly) =>
   /(?:^|,)\s*PublicKeyToken\s*=\s*([^,\s]+)/i.exec(assembly.fullName ?? '')?.[1]?.toLowerCase();
+
+/**
+ * The plug-in assemblies the Solutions register, by name: `{ id, name, version, publicKeyToken, sourceFile, binaryPath }`.
+ * `publicKeyToken` is null for an unsigned assembly and for a registration without its full name.
+ */
+export async function readSolutionPluginAssemblies(
+  roots = requiredArgument('readSolutionPluginAssemblies(roots)', 'a Solution folder or ZIP, or a list of them'),
+  { order = 'explicit', ...unknown } = {},
+) {
+  assertKnownOptions('readSolutionPluginAssemblies(roots, options)', unknown, ['order']);
+  const scan = await scanSolutionSources([roots].flat(), { order });
+  try {
+    return importSolutionPlugins(scan.layers)
+      .assemblies.map((assembly) => {
+        const token = registeredToken(assembly);
+        return {
+          id: assembly.id,
+          name: assembly.name,
+          version: assembly.version,
+          publicKeyToken: token === 'null' ? null : (token ?? null),
+          sourceFile: assembly.sourceFile,
+          binaryPath: assembly.binaryPath,
+        };
+      })
+      .sort((left, right) => left.name.localeCompare(right.name, 'en') || left.id.localeCompare(right.id, 'en'));
+  } finally {
+    scan.cache?.release();
+  }
+}
 
 // Pin the DLL itself to the selected worktree. A link replacing the entire builds
 // directory would pass the usual confinement check against the folder.
@@ -1168,44 +1228,6 @@ function exportedAssemblyFiles() {
   };
 }
 
-// The exported file: { bytes, facts } or { problem: [code, message] }.
-function readExportedAssembly(layers, layerFiles, assembly, name) {
-  const key = name.toLowerCase();
-  const owner = layers.find((layer) => layer.documents?.some((document) => document.file === assembly.sourceFile));
-  const entry = (owner ? [owner] : [...layers].reverse()).map((layer) => layerFiles(layer).get(key)).find(Boolean);
-  if (!entry)
-    return {
-      problem: [
-        'PLUGIN_ASSEMBLY_CONTENT_MISSING',
-        `The exported assembly file ${name} is not in the Solution source; its steps need uploaded content or a trusted descriptor to run.`,
-      ],
-    };
-  let bytes, facts;
-  try {
-    bytes = entry.read(ASSEMBLY_LIMIT);
-    facts = inspectAssembly(bytes);
-  } catch (error) {
-    const reason = error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be read (${error.message})`;
-    return { problem: ['PLUGIN_ASSEMBLY_CONTENT_INVALID', `The exported assembly file ${name} ${reason}.`] };
-  }
-  if (
-    String(facts.name).toLowerCase() !== String(assembly.name).toLowerCase() ||
-    (assembly.version && facts.version !== assembly.version)
-  )
-    return {
-      problem: [
-        'PLUGIN_ASSEMBLY_CONTENT_INVALID',
-        `The exported assembly file ${name} is ${facts.name} ${facts.version}, not the registered ${assembly.name} ${assembly.version ?? ''}.`.trimEnd(),
-      ],
-    };
-  return { bytes, facts };
-}
-
-const stepTypeName = (step) =>
-  String(step.typeName ?? '')
-    .split(',')[0]
-    .trim();
-
 function reportInvalidAssemblyBuild(plugins, assembly, build, name) {
   const used = name ? `the exported assembly file ${name} is used` : 'it is not used';
   plugins.diagnostics.push({
@@ -1214,6 +1236,18 @@ function reportInvalidAssemblyBuild(plugins, assembly, build, name) {
     assemblyId: assembly.id,
     file: build.file,
     message: `The local plug-in assembly build ${build.file} ${build.invalid}; ${used}.`,
+  });
+}
+
+// The step then runs the exported file, which may be older than the sources.
+function reportMissingAssemblyBuild(plugins, assembly, folder) {
+  const file = path.join(folder, `${assembly.name}.dll`);
+  plugins.diagnostics.push({
+    code: 'PLUGIN_ASSEMBLY_BUILD_MISSING',
+    severity: 'warning',
+    assemblyId: assembly.id,
+    file,
+    message: `The registered plug-in assembly ${assembly.name} has no local build ${file}; its exported content is used when the Solution has it. Build it into that folder and reload Mirage.`,
   });
 }
 
@@ -1253,46 +1287,20 @@ function reportLocalAssemblyBuild(plugins, assembly, { local, exported, name }) 
   });
 }
 
-// A registration whose type the file does not define (the exported file is older than its step registrations) could only
-// fail to load at its first run; it is unsupported from the start, with the reason, so mode selection skips it.
-function markStepsMissingFromAssembly(plugins, assembly, { facts, local, name }) {
-  const defined = new Set(facts.types.map((type) => type.fullName));
-  for (const step of plugins.steps ?? []) {
-    const typeName = stepTypeName(step);
-    if (step.assemblyId !== assembly.id || !typeName || defined.has(typeName)) continue;
-    step.typeMissingFrom = local ? local.file : name;
-    if (local) step.typeMissingBuild = true;
-    step.unsupported = pluginUnsupported(step);
-    plugins.diagnostics.push({
-      code: 'PLUGIN_TYPE_NOT_IN_ASSEMBLY',
-      stepId: step.id,
-      assemblyId: assembly.id,
-      sourceFile: step.sourceFile ?? null,
-      message: step.unsupported,
-    });
-  }
-}
-
 function attachAssemblyContent(assembly, build, { plugins, layers, layerFiles, digest }) {
-  const name = String(assembly.binaryPath ?? '')
-    .replaceAll('\\', '/')
-    .replace(/^\/+/, '');
+  const name = assemblyFileName(assembly);
   if (!name && !build) return;
   const exported = name ? readExportedAssembly(layers, layerFiles, assembly, name) : null;
   if (build?.invalid) reportInvalidAssemblyBuild(plugins, assembly, build, name);
   const local = build && !build.invalid ? build : null;
   if (!local && (!exported || exported.problem)) {
-    if (exported?.problem) {
-      const [code, message] = exported.problem;
-      plugins.diagnostics.push({ code, assemblyId: assembly.id, sourceFile: assembly.sourceFile ?? null, message });
-    }
+    if (exported?.problem) reportAssemblyProblem(plugins, assembly, exported.problem);
     return;
   }
   const { bytes, facts } = local ?? exported;
   if (local) reportLocalAssemblyBuild(plugins, assembly, { local, exported, name });
-  assembly.content = Buffer.from(bytes).toString('base64');
   digest.update(assembly.id).update(bytes);
-  markStepsMissingFromAssembly(plugins, assembly, { facts, local, name });
+  addAssemblyContent(plugins, assembly, { bytes, facts, local, name });
 }
 
 function assertSelectedBuild(plugins, assembly, folder, build) {
@@ -1352,63 +1360,14 @@ export async function validateSelectedPluginBuilds(
   }
 }
 
-// Only timestamps are inspected. The configured source folders form one build unit, so a change to shared code
-// warns for every older local DLL. Ignore generated output and links even when the checkout is the source folder.
-function* pluginSourceFiles(folder) {
-  const pending = [folder];
-  let count = 0;
-  while (pending.length) {
-    const current = pending.pop();
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (++count > 100_000) throw new Error('source tree exceeds 100000 entries');
-      const file = path.join(current, entry.name);
-      if (entry.isDirectory() && !/^(?:bin|obj|node_modules|\..*)$/i.test(entry.name)) pending.push(file);
-      if (entry.isFile() && /\.cs$/i.test(entry.name)) yield file;
-    }
-  }
-}
-
-function scanPluginSource(folder, diagnostics, newest) {
-  try {
-    for (const file of pluginSourceFiles(folder)) {
-      const { mtimeMs } = fs.lstatSync(file);
-      if (!newest || mtimeMs > newest.mtimeMs) newest = { file, mtimeMs, sourceRoot: folder };
-    }
-  } catch (error) {
-    diagnostics.push({
-      code: 'PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE',
-      severity: 'warning',
-      sourceRoot: folder,
-      message: `Cannot check plug-in source timestamps in ${folder}: ${error.message}`,
-    });
-  }
-  return newest;
-}
-
-function latestPluginSource(sources, diagnostics) {
-  const folders = parseSetting('pluginAssemblySources', sources);
-  const roots = new Set(Array.isArray(folders) ? folders : [folders]);
-  let newest = null;
-  for (const root of roots) newest = scanPluginSource(root, diagnostics, newest);
-  return newest;
-}
-
 function attachSolutionAssemblyContent(plugins, layers, buildsFolder, selectedPluginRoot, sources) {
   const digest = createHash('sha256').update(plugins.fingerprint ?? '');
   if (selectedPluginRoot != null) plugins.selectedBuilds = [];
   const context = { plugins, layers, layerFiles: exportedAssemblyFiles(), digest };
-  const latest = buildsFolder && sources != null && latestPluginSource(sources, plugins.diagnostics);
+  const checkSources = buildsFolder && sources != null && pluginBuildSourceCheck(sources, plugins.diagnostics);
   for (const { assembly, build } of assemblyBuilds(plugins, buildsFolder, selectedPluginRoot)) {
-    if (latest && build?.bytes && latest.mtimeMs > fs.statSync(build.file, { throwIfNoEntry: false })?.mtimeMs)
-      plugins.diagnostics.push({
-        code: 'PLUGIN_ASSEMBLY_BUILD_STALE',
-        severity: 'warning',
-        assemblyId: assembly.id,
-        sourceRoot: latest.sourceRoot,
-        sourceFile: latest.file,
-        file: build.file,
-        message: `Plug-in source ${latest.file} is newer than ${build.file}. Rebuild the assembly and reload Mirage.`,
-      });
+    if (checkSources && build?.bytes) checkSources(assembly, build);
+    if (buildsFolder && !build && assembly.name) reportMissingAssemblyBuild(plugins, assembly, buildsFolder);
     attachAssemblyContent(assembly, build, context);
   }
   plugins.fingerprint = digest.digest('hex');

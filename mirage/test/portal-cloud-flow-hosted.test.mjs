@@ -10,6 +10,7 @@ import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { powerPagesFlowAnswer } from '../lib/exported-operations.mjs';
 import { flowRunsOf } from '../lib/flow-runs.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 
 const g = (n) => `f8000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = 'F8000000-0000-4000-8000-0000000000AA';
@@ -25,6 +26,19 @@ const reply = (body, inputs = {}, runAfter = {}) => ({
   inputs: { statusCode: 200, body, ...inputs },
 });
 const broken = (runAfter = {}) => ({ type: 'Compose', inputs: "@int('invented-not-a-number')", runAfter });
+// One Response for each `body` that a request can name, in the cases of a Switch.
+const emptyAnswers = {
+  noBody: {},
+  noBodyWithHeaders: { headers: { 'x-invented': '1', 'Content-Type': 'text/plain' } },
+  nullBody: { body: null },
+  emptyText: { body: '' },
+  emptyObject: { body: {} },
+  emptyArray: { body: [] },
+  number: { body: 5 },
+  created: { statusCode: 201 },
+  noContent: { statusCode: 204 },
+  refused: { statusCode: 400 },
+};
 const FLOWS = {
   echo: { id: g(1), actions: { reply: reply({ kind: 'echo', body: '@triggerBody()' }) } },
   status: {
@@ -69,10 +83,47 @@ const FLOWS = {
     id: g(15),
     actions: { wait: { type: 'Wait', inputs: { interval: { count: 5, unit: 'Minute' } } } },
   },
+  openStatus: {
+    id: g(17),
+    roles: [AUTHENTICATED, ANONYMOUS],
+    actions: { reply: reply('invented', { statusCode: "@int(triggerBody()?['status'])" }) },
+  },
+  openFailing: {
+    id: g(18),
+    roles: [AUTHENTICATED, ANONYMOUS],
+    actions: { broken: broken(), reply: reply({ kind: 'unreachable' }, {}, { broken: ['Succeeded'] }) },
+  },
+  empties: {
+    id: g(16),
+    actions: {
+      route: {
+        type: 'Switch',
+        expression: "@triggerBody()?['text']",
+        runAfter: {},
+        cases: Object.fromEntries(
+          Object.entries(emptyAnswers).map(([name, inputs]) => [
+            name,
+            {
+              case: name,
+              actions: {
+                ['reply_' + name]: {
+                  type: 'Response',
+                  kind: 'powerpages',
+                  runAfter: {},
+                  inputs: { statusCode: 200, ...inputs },
+                },
+              },
+            },
+          ]),
+        ),
+        default: { actions: {} },
+      },
+    },
+  },
 };
 
 // The site records the hosted trigger-schema behaviour (observed.powerPagesFlowTriggerSchema not-enforced, hosted session F8
-// envelope group) unless `triggerSchema` is null: Mirage's default then enforces the declared schema.
+// envelope group) unless `triggerSchema` is null: Mirage's default is then the same.
 async function hostedSite(t, { observed = null, triggerSchema = 'not-enforced', anonymousLogic = false } = {}) {
   const observations = {
     ...(triggerSchema ? { powerPagesFlowTriggerSchema: triggerSchema } : {}),
@@ -251,9 +302,47 @@ test('an eventData string runs the flow with siteId, siteUrl and userId, unvalid
     assert.equal((await post(id, event({ text: 'invented' }), { version })).status, 200, `${version} ${id}`);
 });
 
-// @test-kind contract: Mirage's default (Paqvilo design, kept fail-closed) refuses a Power Pages trigger input that its declared schema refuses and reports FLOW_TRIGGER_SCHEMA_ENFORCED, naming the hosted behaviour (hosted session F8 envelope group, paqvilo-developer hosted-f8 summary-F8.md section 3: the flow runs with what was sent) and observed.powerPagesFlowTriggerSchema, which reproduces it
-test('by default a Power Pages trigger input the declared schema refuses fails the run before any action and is reported', async (t) => {
+// @test-kind contract: Paqvilo's own cost of a flow run: it does not grow with the rows it does not touch. Counted, never timed.
+test('a flow run started by the portal copies no state, and a failed one keeps its history', async (t) => {
+  const { app, post, runs } = await hostedSite(t);
+  assert.equal((await post(FLOWS.text.id, event({ text: 'first' }))).status, 200);
+  await app.settle();
+  const before = workOf(app.store).stateCopies;
+  assert.equal((await post(FLOWS.text.id, event({ text: 'x' }))).status, 200);
+  assert.equal((await post(FLOWS.failing.id, event({ text: 'x' }))).status, 400);
+  await app.settle();
+  assert.equal(workOf(app.store).stateCopies, before);
+  assert.deepEqual(
+    runs(FLOWS.failing).map((run) => run.status),
+    ['Failed'],
+  );
+});
+
+// @test-kind contract: the flow runs with what was sent, as recorded (the test above); Mirage tells the developer, once per flow and cause, what does not fit the trigger
+test('a flow that runs with input its trigger schema refuses is reported once per cause', async (t) => {
   const { app, post, runs } = await hostedSite(t, { triggerSchema: null });
+  for (const sent of [{ num: 1 }, { num: 1 }, { text: 'invented type', num: 'abc' }, { text: 'invented', num: 2 }])
+    assert.equal((await post(FLOWS.echo.id, event(sent))).status, 200, JSON.stringify(sent));
+  assert.equal(runs(FLOWS.echo).length, 4);
+  const diagnostics = await (
+    await fetch(`${app.url}/__sim/api/diagnostics`, { headers: { 'x-sim-csrf': app.csrf } })
+  ).json();
+  const entries = (Array.isArray(diagnostics) ? diagnostics : (diagnostics.diagnostics ?? [])).filter(
+    (entry) => entry.code === 'FLOW_TRIGGER_SCHEMA_MISMATCH',
+  );
+  assert.deepEqual(
+    entries.map(({ severity, count, message }) => [severity, count, /text|num/.exec(message)?.[0]]),
+    [
+      ['warning', 2, 'text'],
+      ['warning', 1, 'num'],
+    ],
+  );
+  for (const entry of entries) assert.ok(entry.flow, 'the finding names the flow');
+});
+
+// @test-kind contract: observed.powerPagesFlowTriggerSchema enforced refuses a Power Pages trigger input that its declared schema refuses and reports FLOW_TRIGGER_SCHEMA_ENFORCED, naming the hosted behaviour (the flow runs with what was sent) and the setting
+test('with an enforced schema a Power Pages trigger input the declared schema refuses fails the run before any action and is reported', async (t) => {
+  const { app, post, runs } = await hostedSite(t, { triggerSchema: 'enforced' });
   for (const sent of [{ num: 1 }, { text: 'invented type', num: 'abc' }, {}]) {
     const response = await post(FLOWS.echo.id, event(sent));
     assert.equal(response.status, 400, JSON.stringify(sent));
@@ -335,7 +424,7 @@ test('an id that is not a consumer process id of this site answers IncorrectFlow
   });
 });
 
-// F8 status group: the Response status table; custom Response headers are dropped.
+// @test-kind observation: hosted session F8 status group and a second recording of the Response statuses of 2026-12-24, two runs each: the Response status table; custom Response headers are dropped. A 205 answered "Content length mismatch" in two of its eight reads, and only after about two minutes.
 test('a Response status maps to the flow API answer and its headers are dropped', async (t) => {
   const { post, runs } = await hostedSite(t);
   const ok = await post(FLOWS.status.id, event({ status: 200 }));
@@ -343,14 +432,20 @@ test('a Response status maps to the flow API answer and its headers are dropped'
     [ok.status, ok.headers.get('x-invented-flow'), JSON.parse(await ok.text())],
     [200, null, { requested: 200 }],
   );
+  const same = (statuses, ErrorCode, Message) =>
+      Object.fromEntries(statuses.map((status) => [status, [status, { ErrorCode, Message }]])),
+    badGateway = [400, { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' }];
   const expected = {
-    201: [201, { ErrorCode: '0000000B', Message: 'Default' }],
-    202: [202, { ErrorCode: '0000000B', Message: 'Default' }],
-    400: [400, { ErrorCode: '00000006', Message: 'IncorrectPayload' }],
+    ...same([201, 202, 203, 206, 207, 299], '0000000B', 'Default'),
+    205: badGateway,
+    ...same([400, 401, 405, 408, 409, 410, 418, 422, 429, 451, 499], '00000006', 'IncorrectPayload'),
+    403: [403, { ErrorCode: '0000000A', Message: 'FlowAccessDenied' }],
     404: [404, { ErrorCode: '00000008', Message: 'FlowNotFound' }],
-    409: [409, { ErrorCode: '00000006', Message: 'IncorrectPayload' }],
-    500: [400, { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' }],
-    503: [400, { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' }],
+    500: badGateway,
+    502: badGateway,
+    503: badGateway,
+    504: [400, { ErrorCode: 'IncorrectPayload', Message: 'Content length mismatch' }],
+    ...same([501, 505, 599], '00000007', 'ServerError'),
   };
   for (const [status, [answered, body]] of Object.entries(expected)) {
     const response = await post(FLOWS.status.id, event({ status: Number(status) }));
@@ -360,9 +455,40 @@ test('a Response status maps to the flow API answer and its headers are dropped'
   }
   const empty = await post(FLOWS.status.id, event({ status: 204 }));
   assert.deepEqual([empty.status, await empty.text()], [204, '']);
+  assert.ok(
+    runs(FLOWS.status).every((run) => run.status === 'Succeeded'),
+    'the change of status is made after the run',
+  );
   // A computed 302 cannot answer: the Response action fails and the run with it.
   const redirect = await upstreamRun(await post(FLOWS.status.id, event({ status: 302 })), runs(FLOWS.status));
   assert.equal(redirect.status, 'Failed');
+});
+
+// @test-kind observation: cloud flows with a Response without a body, called by a signed-in visitor of a Power Pages site, recorded 2026-12-24, two runs
+test('a Response without a body answers the page nothing, and no content type', async (t) => {
+  const { post, runs } = await hostedSite(t);
+  const answer = async (text) => {
+    const response = await post(FLOWS.empties.id, event({ text }));
+    assert.equal(response.headers.get('x-invented'), null, text);
+    return [response.status, response.headers.get('content-type'), await response.text()];
+  };
+  for (const name of ['noBody', 'noBodyWithHeaders', 'nullBody', 'emptyText'])
+    assert.deepEqual(await answer(name), [200, null, ''], name);
+  const html = 'text/html; charset=utf-8';
+  assert.deepEqual(await answer('emptyObject'), [200, html, '{}']);
+  assert.deepEqual(await answer('emptyArray'), [200, html, '[]']);
+  assert.deepEqual(await answer('number'), [200, html, '5']);
+  const [status, , created] = await answer('created');
+  assert.deepEqual([status, JSON.parse(created)], [201, { ErrorCode: '0000000B', Message: 'Default' }]);
+  assert.deepEqual(await answer('noContent'), [204, null, '']);
+  const refused = await post(FLOWS.empties.id, event({ text: 'refused' }));
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await flowError(refused), {
+    ErrorCode: 'IncorrectPayload',
+    Message: 'The response is not in a JSON format.',
+  });
+  // No case of the Switch matches, so no Response runs.
+  await upstreamRun(await post(FLOWS.empties.id, event({ text: 'other' })), runs(FLOWS.empties));
 });
 
 // F8 outcomes group, with the run statuses of flowruns-final.
@@ -465,19 +591,18 @@ test('observed.portalId is the page Portal.id and the flow siteId; without it bo
   );
 });
 
-// @test-kind contract: observed.portalId is validated as a GUID and needs evidence, as every observation does (mirage/lib/project-config.mjs, docs/configuration.md)
-test('observed.portalId takes a GUID with evidence', async () => {
+// @test-kind contract: observed.portalId is validated as a GUID (mirage/lib/project-config.mjs, docs/configuration.md)
+test('observed.portalId takes a GUID', async () => {
   const { observedConfig } = await import('../lib/project-config.mjs');
   assert.deepEqual(
     observedConfig({ portalId: 'F8000000-0000-4000-8000-0000000000BB', evidence: 'Invented evidence' }),
     {
       portalId: 'f8000000-0000-4000-8000-0000000000bb',
-      evidence: 'Invented evidence',
     },
   );
   for (const portalId of ['not-a-guid', '{f8000000-0000-4000-8000-0000000000bb}', 42])
     assert.throws(() => observedConfig({ portalId, evidence: 'Invented evidence' }), /portalId must be a GUID/);
-  assert.throws(() => observedConfig({ portalId: 'f8000000-0000-4000-8000-0000000000bb' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ portalId: 'f8000000-0000-4000-8000-0000000000bb' }));
 });
 
 async function enableTrigger(app, cookie) {
@@ -501,7 +626,11 @@ async function enableTrigger(app, cookie) {
       body: JSON.stringify({ flowId, payload }),
     });
     if (raw) return response;
-    assert.equal(response.status, 200, await response.clone().text());
+    // The answer hides the cause, as on the portal; the diagnostics name it.
+    if (response.status !== 200) {
+      const diagnostics = await fetch(app.url + '/__sim/api/diagnostics', { headers: { 'x-sim-csrf': app.csrf } });
+      assert.fail(`${response.status} ${await response.text()}\n${(await diagnostics.text()).slice(0, 4000)}`);
+    }
     const envelope = JSON.parse((await response.json()).data);
     return typeof envelope === 'string' ? JSON.parse(envelope) : envelope;
   };
@@ -533,7 +662,7 @@ test('a large TriggerAsync payload can finish the flow but time out the calling 
   );
 });
 
-// @test-kind unproven+security: https://olashyn.dev/server-logic-cloud-flows/ reports the zero GUID for anonymous calls on both paths. No native capture here. Caller data must never override the injected identity.
+// @test-kind observation+security: the run history of a flow that a visitor called from the page, recorded 2026-12-24, two runs: userId is the zero GUID. For TriggerAsync https://olashyn.dev/server-logic-cloud-flows/ reports the same; that path is not recorded. Caller data must never override the injected identity.
 test('anonymous flow requests replace a supplied userId with the zero GUID on both paths', async (t) => {
   const { app, post, runs } = await hostedSite(t, { anonymousLogic: true });
   const trigger = await enableTrigger(app, null);
@@ -552,7 +681,8 @@ test('anonymous flow requests replace a supplied userId with the zero GUID on bo
   assert.deepEqual(JSON.parse(bridged.Body).body, expected);
   const refused = await trigger(FLOWS.echo.id, payload);
   assert.equal(refused.StatusCode, 403);
-  assert.deepEqual(JSON.parse(refused.Body), { ErrorCode: '00000003', Message: 'MissingPermissions' });
+  // The hosted envelope of a refusal has no body: the reason is its phrase.
+  assert.deepEqual([refused.Body, refused.ReasonPhrase, refused.ServerError], [null, 'MissingPermissions', true]);
   assert.equal(runs(FLOWS.echo).length, 0);
 });
 
@@ -593,13 +723,26 @@ test('CloudFlow.TriggerAsync answers what the flow API answers, including a run 
   assert.deepEqual([silent.StatusCode, silent.IsSuccessStatusCode, silent.Body], [202, true, '']);
 });
 
-// @test-kind unproven: inferred, not captured: F8 captured Response statuses 200, 201, 202, 204, 302, 400, 404, 409, 500 and 503; other statuses are assumed to follow their class, and a data pack's cloud-flow handler that does not answer within its 120 s is assumed to answer as a flow past the limit
-test('uncaptured Response statuses follow their class; a pack handler past its limit answers BadGateway', () => {
-  const answered = (status) => powerPagesFlowAnswer({ answer: { status, body: { invented: true } }, runId: 'run' });
-  assert.deepEqual(answered(206), { status: 206, error: { ErrorCode: '0000000B', Message: 'Default' } });
-  assert.deepEqual(answered(401), { status: 401, error: { ErrorCode: '00000006', Message: 'IncorrectPayload' } });
-  assert.deepEqual(answered(422), { status: 422, error: { ErrorCode: '00000006', Message: 'IncorrectPayload' } });
-  assert.deepEqual(answered(502), { status: 400, error: { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' } });
+// @test-kind observation: a flow with the Anonymous Users role, called by a visitor who is not signed in and by a contact, recorded 2026-12-24, two runs
+test('a visitor may keep an answer with an ErrorCode in a private cache; a contact may keep none', async (t) => {
+  const { post } = await hostedSite(t);
+  const cacheOf = async (flow, input, options) => {
+    const response = await post(flow.id, event(input), options);
+    return ['cache-control', 'pragma', 'expires'].map((name) => response.headers.get(name));
+  };
+  const never = ['no-cache, no-store, must-revalidate', 'no-cache', '-1'],
+    visitor = { cookie: null };
+  for (const status of [200, 204]) assert.deepEqual(await cacheOf(FLOWS.openStatus, { status }, visitor), never);
+  for (const status of [201, 299, 400, 403, 404, 500, 501, 504]) {
+    assert.deepEqual(await cacheOf(FLOWS.openStatus, { status }, visitor), ['private', null, null], String(status));
+    assert.deepEqual(await cacheOf(FLOWS.openStatus, { status }), never, String(status));
+  }
+  assert.deepEqual(await cacheOf(FLOWS.openFailing, {}, visitor), ['private', null, null]);
+  assert.deepEqual(await cacheOf(FLOWS.openFailing, {}), never);
+});
+
+// @test-kind unproven: inferred, not captured: a data pack's cloud-flow handler that does not answer within its 120 s is assumed to answer as a flow past the limit
+test('a pack handler past its limit answers BadGateway', () => {
   assert.deepEqual(
     powerPagesFlowAnswer({ error: Object.assign(new Error('late'), { status: 504, code: 'PackHandlerTimeout' }) }),
     {

@@ -68,11 +68,15 @@ const commands = {
       init: 'write the Mirage project file for a catalogue site',
       start: 'start a local Mirage runtime in the background and print its address',
       dev: 'start a local Mirage runtime and open it with the paqvilo panel; it stops when the browser closes',
-      status: 'list the local Mirage runtimes and whether they are ready',
+      status: 'list the local Mirage runtimes, whether they are ready and what they run',
       whoami:
-        "ask a loopback address which Mirage serves it: version, instance, site, sources and container (--url, else the site's Mirage port or --env)",
+        "ask a loopback address which Mirage serves it: version, instance, site, sources, container and what it runs (--url, else the site's Mirage port or --env)",
       inspect: 'inspect the sources a Mirage runtime would load, offline',
       stop: 'stop the Mirage runtimes this toolkit started',
+    },
+    optionHelp: {
+      timeout:
+        '  --timeout <seconds> stop: longest wait for the runtimes to exit, 1..3600; one that still runs then is not\n                    ended and stop exits 2 (default: no limit)',
     },
   },
 };
@@ -82,12 +86,27 @@ const commands = {
  * `mirage <action>`, then by command, then `*`. A missing entry uses the overview's own description.
  */
 const sharedOptionHelp = {
+  // Inspect starts nothing: these say what it reports and checks.
+  preset: {
+    'mirage inspect':
+      "  --preset <name>   startup preset to check and report (default: the project's or catalogue site's); nothing\n                    is applied",
+  },
+  'preset-mode': {
+    'mirage inspect': '  --preset-mode bootstrap|always  startup preset mode to report; nothing is applied',
+  },
+  'apply-configuration': {
+    'mirage inspect':
+      "  --apply-configuration          check as a start that applies the preset's linked configuration",
+  },
+  portal: { 'mirage inspect': '  --portal <id>     report one portal of --project (default: every portal)' },
   env: {
     'model-driven': '  --env <name>      declared model-driven reference ID',
     '*': '  --env <name>      catalogue environment',
   },
   source: {
     analyze: null,
+    'mirage inspect':
+      '  --source <dir>    use this extract folder instead of the configured one; no catalogue is read unless\n                    a site is named (--site, --config, --env, --source-profile, PAQVILO_SITE or PAQVILO_ENV)',
     '*': '  --source <dir>    use this extract folder instead of the configured one',
   },
   portals: {
@@ -101,11 +120,22 @@ const sharedOptionHelp = {
     dev: '  --path <urlpath>  optional first tab only',
     verify: '  --path <urlpath>  page to test',
     agent: '  --path <urlpath>  navigate: portal path to open',
-    'model-driven': '  --path <urlpath>  dev: start path of the app tab',
+    'model-driven dev': '  --path <urlpath>  start path of the app tab',
+    'model-driven inspect': '  --path <urlpath>  app path to check; inspect opens no browser',
+    'model-driven': '  --path <urlpath>  dev: start path of the app tab; inspect: app path to check',
     'mirage dev': '  --path <urlpath>  optional first tab only',
     mirage: '  --path <urlpath>  dev: optional first tab only',
   },
-  url: { 'mirage whoami': '  --url <url>       the address to ask, such as http://127.0.0.1:8787' },
+  url: { 'mirage whoami': '  --url <url>       the address to ask, such as http://127.0.0.1:8787 or localhost:8787' },
+  'browser-profile': { '*': '  --browser-profile <name> named persistent toolkit browser profile' },
+  profile: {
+    'mirage start': '  --profile <name>  startup profile of the site (mirage.profiles)',
+    'mirage dev':
+      '  --profile <name>  startup profile of the site (mirage.profiles); on a site without startup\n                    profiles the same as --browser-profile',
+    mirage:
+      '  --profile <name>  start/dev: startup profile of the site (mirage.profiles); dev on a site without\n                    startup profiles: the same as --browser-profile',
+    '*': '  --profile <name>  the same as --browser-profile',
+  },
   headless: { '*': '  --headless        no browser window' },
   headed: { '*': '  --headed          show the browser window' },
   'no-reload': { '*': '  --no-reload       do not reload tabs when sources change' },
@@ -141,26 +171,42 @@ const sharedOptionHelp = {
     doctor: '  --fail-on <none|error|warning|hint> static analysis threshold (default: none, advisory)',
     analyze: '  --fail-on <none|error|warning|hint> static analysis threshold (default: error)',
   },
+  summary: {
+    list: '  --summary         only the sites, the selection and the errors, without the resolved settings',
+    audit: '  --summary         only the totals, the number of findings and the errors',
+    '*': '  --summary         only the verdict, the number of findings and the errors',
+  },
+  'min-severity': {
+    '*': '  --min-severity <error|warning|hint> leave out the findings below this severity (default: hint)',
+  },
   strict: {
     verify: '  --strict          fail on new diagnostics',
     audit: '  --strict          fail on blocked or unmapped resources',
   },
   'startup-timeout': {
-    'mirage start':
-      '  --startup-timeout <ms> longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
-    'mirage dev':
-      '  --startup-timeout <ms> longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
-    mirage:
-      '  --startup-timeout <ms> start/dev: longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
     'model-driven':
       '  --startup-timeout <ms> dev: longest start-up silence without progress\n                    (default: 120000; absolute cap 600000 ms)',
+    mirage:
+      '  --startup-timeout <ms> start/dev: longest start-up silence without progress\n                    (default: mirage.startupTimeout, else 120000; absolute cap 600000 ms)',
+    ...Object.fromEntries(
+      ['start', 'dev'].map((action) => [
+        `mirage ${action}`,
+        '  --startup-timeout <ms> longest start-up silence without progress\n                    (default: mirage.startupTimeout, else 120000; absolute cap 600000 ms)',
+      ]),
+    ),
   },
+  'node-heap': {
+    '*': "  --node-heap <MB>  heap limit of the runtime's Node process\n                    (default: mirage.nodeHeapMb, else NODE_OPTIONS or Node's own limit)",
+  },
+  'no-pre-start': { '*': '  --no-pre-start    do not run the mirage.preStart commands' },
   'allow-live-writes': {
     mirage: null,
-    '*': "  --allow-live-writes let the runtime send create, update and delete\n                    requests to the live environment once _sim's live-writes switch is on\n                    (default: off; without it no live write can leave the runtime)",
+    '*': "  --allow-live-writes  let the runtime send create, update and delete\n                    requests to the live environment once _sim's live-writes switch is on\n                    (default: off; without it no live write can leave the runtime)",
   },
   site: { 'mirage status': '  --site <name>     only the runtimes of this catalogue site' },
-  project: { analyze: "  --project <file>  review a Mirage project's declared sources without a portal" },
+  project: {
+    analyze: "  --project <file>  review a Mirage project's sources and inherited portal (portals: [] excludes it)",
+  },
 };
 
 const agentOptionHelp = {
@@ -220,7 +266,7 @@ function optionDocumentation(overview) {
   return documentation;
 }
 
-/** The overview's description of an option without the leading name of the command it is shown for. */
+/** An option's description without the leading name of the command or action it is shown for. */
 function withoutCommandQualifier(text, command) {
   const name = command.replaceAll('-', String.raw`\-`);
   return text.replace(new RegExp(String.raw`(?<=^ {2}--\S+(?: \S+)?\s+)${name}(?:: | (?=[\w/-]+: ))`), '');
@@ -238,18 +284,21 @@ export function lenseCommandHelp(command, action, overview) {
   const title = actionSummary
     ? `${executable} ${selected} — ${actionSummary}`
     : `${executable} — ${definition.summary}`;
-  const accepted = commandOptions(command, selected);
+  // An action's help lists what that action accepts, the overview of a command what any of its actions accepts.
+  const accepted = selected ? invocationOptions(command, selected) : commandOptions(command);
+  const forAction = (text) =>
+    selected ? withoutCommandQualifier(text, selected).replace(/ \(not supported by [^)]*\)$/, '') : text;
   const descriptions =
     selected && command === 'agent' ? { ...agentOptionHelp, ...agentActionHelp[selected] } : definition.optionHelp;
   const documentation = optionDocumentation(overview);
   const options = accepted.map((name) => {
-    if (descriptions?.[name]) return descriptions[name];
+    if (descriptions?.[name]) return forAction(descriptions[name]);
     const shared = sharedOptionHelp[name] ?? {};
     const specific = [`${command} ${selected}`, command, '*'].find((key) => Object.hasOwn(shared, key));
-    if (specific && shared[specific] !== null) return shared[specific];
+    if (specific && shared[specific] !== null) return forAction(shared[specific]);
     const lines = documentation.get(name);
     if (!lines) throw new Error(`Missing help for --${name}`);
-    return withoutCommandQualifier(lines.join('\n'), command);
+    return forAction(withoutCommandQualifier(lines.join('\n'), command));
   });
   if (!accepted.includes('json')) options.push('  --json            print this help as JSON (with --help)');
   options.push('  --help, -h        show this command help');
@@ -352,7 +401,7 @@ const dataverseOptionHelp = {
     '*': '  --registration <file> registration file register saved beside the connection (under .paqvilo)',
   },
   'secret-file': { '*': '  --secret-file <file>  file holding the client secret (under .paqvilo)' },
-  'consume-secret-file': { '*': '  --consume-secret-file delete the secret file after the connection is saved' },
+  'consume-secret-file': { '*': '  --consume-secret-file  delete the secret file after the connection is saved' },
   manifest: { '*': '  --manifest <file>     Dataverse manifest JSON' },
   catalogue: { '*': '  --catalogue <file>    fixture catalogue JSON' },
   solution: { '*': '  --solution <name>     unique name of the Solution to export' },

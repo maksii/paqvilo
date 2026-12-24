@@ -5,9 +5,9 @@
 // ponytail: GetFeatureControlStringSettingsForNamespaceWithUserContext ignores its setting names and additional filters.
 import { DataError } from './data-error.mjs';
 import { argsOf, featureNotEnabled, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
+import { idKey as key } from './dataverse-message-context.mjs';
 import { stampMs } from './runtime-clock.mjs';
 
-const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const notFound = (logical, id) =>
@@ -415,7 +415,16 @@ function operations(api) {
       binding: 'unbound',
       signature: { params: [['CardId', 'Edm.String']], response: [['CardFullJson', 'Edm.String']] },
       handle: async (c) => {
-        const card = cardOf(argsOf(c).CardId);
+        const card = rowIn('card', 'cardid', argsOf(c).CardId);
+        // The service cannot load the library of this message (recorded 2026-12-23, two runs, for a card that does not
+        // exist). Its text also names the public key token of the library.
+        if (!card)
+          throw new DataError(
+            "Could not load file or assembly 'Microsoft.PowerCards.Model, Version=1.0.0.1, Culture=neutral' or one of its dependencies. A strongly-named assembly is required. (Exception from HRESULT: 0x80131044)",
+            400,
+            'InvalidRequest',
+            { innerCode: '0x80040224' },
+          );
         requireAccess(c, 'card', 'read', card);
         return { CardFullJson: card.appdefinition ?? null };
       },

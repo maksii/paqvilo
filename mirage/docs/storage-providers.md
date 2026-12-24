@@ -9,6 +9,7 @@ SharePoint documents) go through one small storage contract instead of the state
 | in-memory                   | `mirage/lib/storage-memory.mjs`     | Real implementation used in place of `local-disk` when a runtime has no state directory.     |
 | `azurite`                   | `mirage/lib/storage-azurite.mjs`    | Real Blob REST client for an Azurite you run; refuses non-loopback endpoints. Never started. |
 | `pack:<packId>/<name>`      | your pack's `storageProviders`      | Your implementation, checked by the shared contract suite.                                   |
+| Azure SDK clients           | [endpoints](azure-sdk-endpoints.md) | Loopback Blob, Queue and Table endpoints that serve these providers to other processes.      |
 | Azure Storage, other clouds | none                                | Refused: every endpoint must be loopback.                                                    |
 
 `mirage/lib/storage-provider.mjs` holds the contract (`ProviderError`, `validateKey`, `assertProvider`, `guardProvider`,
@@ -20,23 +21,29 @@ SharePoint documents) go through one small storage contract instead of the state
 A provider is an object with a `descriptor` (a [capability record](capabilities-and-preflight.md#capability-records)
 whose `id` is the configured id) and the operations it declares:
 
-| Member                                                                             | Semantics                                                                                                                                                                         |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `put(key, body, { contentType, metadata, ifMatch, ifNoneMatch, blockId, signal })` | `body` is a Buffer or an AsyncIterable of Buffers. Atomic; returns `{ key, size, sha256, etag, version, lastModified, contentType, metadata }`. With `blockId` it stages a block. |
-| `commit(key, blockIds, options)`                                                   | Assembles staged blocks in the listed order (a block may repeat) and publishes them like `put`.                                                                                   |
-| `get(key, { range: { start, end }, ifNoneMatch, signal })`                         | Metadata plus `body` (AsyncIterable); `end` is inclusive. A matching `ifNoneMatch` answers `notModified: true`, `body: null`.                                                     |
-| `head(key)`                                                                        | Metadata, or `null`.                                                                                                                                                              |
-| `delete(key, { ifMatch })`                                                         | Idempotent; returns whether the object existed.                                                                                                                                   |
-| `list(prefix, { pageSize, continuation })`                                         | `{ items: [{ key, size, etag, lastModified }], continuation }`, sorted by key.                                                                                                    |
-| `sas(key, { permission: 'r' \| 'w' \| 'rw', expiresOn })`, `verifySas(url, opts)`  | Signed URL and its server-side check (`{ key, permission, expiresOn }`).                                                                                                          |
-| `close()`                                                                          | Releases handles; later calls answer `Unavailable`.                                                                                                                               |
-| `preflight({ signal, progress })` (optional)                                       | `{ ready, reason? }`. Without it the provider is reported declared (`placeholder`), never satisfied.                                                                              |
+| Member                                                                             | Semantics                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `put(key, body, { contentType, metadata, ifMatch, ifNoneMatch, blockId, signal })` | `body` is a Buffer or an AsyncIterable of Buffers. Atomic; returns `{ key, size, sha256, etag, version, lastModified, contentType, metadata }`. With `blockId` it stages a block.                                                |
+| `commit(key, blockIds, options)`                                                   | Assembles staged blocks in the listed order (a block may repeat) and publishes them like `put`.                                                                                                                                  |
+| `get(key, { range: { start, end }, ifNoneMatch, signal })`                         | Metadata plus `body` (AsyncIterable); `end` is inclusive. A matching `ifNoneMatch` answers `notModified: true`, `body: null`.                                                                                                    |
+| `head(key)`                                                                        | Metadata, or `null`.                                                                                                                                                                                                             |
+| `delete(key, { ifMatch })`                                                         | Idempotent; returns whether the object existed.                                                                                                                                                                                  |
+| `list(prefix, { pageSize, continuation })`                                         | `{ items: [{ key, size, etag, lastModified }], continuation }`, sorted by key.                                                                                                                                                   |
+| `sas(key, { permission: 'r' \| 'w' \| 'rw', expiresOn })`, `verifySas(url, opts)`  | Signed URL and its server-side check (`{ key, permission, expiresOn }`).                                                                                                                                                         |
+| `close()`                                                                          | Releases handles; later calls answer `Unavailable`.                                                                                                                                                                              |
+| `preflight({ signal, progress })` (optional)                                       | `{ ready, reason? }`. Without it the provider is reported declared (`placeholder`), never satisfied.                                                                                                                             |
+| `readSync(key)` (optional)                                                         | The whole object as a Buffer, at once. A plug-in handler's `downloadFile` needs it. Local disk, in memory and Azurite have it.                                                                                                   |
+| `putMany(objects)`, `deleteMany(items)` (optional)                                 | `put` for each `{ key, body, options }` of an iterable, and `delete` for each `{ key, ifMatch }`, in fewer writes. They answer the stored metadata, and the deleted keys. Local disk has them; other providers get single calls. |
 
 **Preflight probes** run under an idle guard: a probe that makes no progress for 30 seconds
 (`PREFLIGHT_IDLE_TIMEOUT_MS`) ends `unknown` with `PROVIDER_PREFLIGHT_TIMEOUT`; each `progress()` call restarts the
 window, and `signal` aborts the work when the probe ends, after which `preflight` must settle. `ready: true` is
 `satisfied`; `ready: false`, a throw or a refused connection is `missing` with the reason. The same rules apply to
 [message providers](messaging-and-outbox.md#configuration-keys).
+
+**Bodies**: `body` of `get` is a Node stream, a web stream or an async generator. A caller that does not read it to the end
+ends it with `destroy()`, `cancel()` or `return()`, also before the first read. Release the file or connection behind it
+then. `return()` on a generator that has not started runs none of its code, so open the file inside the generator.
 
 **Errors** are `ProviderError` (a `DataError`) with `code`, HTTP `status`, the `provider` id and an optional
 `diagnostic`: `NotFound` 404, `PreconditionFailed` 412, `Conflict` 409 (`ifNoneMatch: '*'` on an existing object),
@@ -99,11 +106,13 @@ install option, else `api.providers.storage`; both hosts pass one.
   `GetFileSasUrl` answers the provider's `sas()` URL.
 - **Deletes and rollback.** The `put` happens before the row transaction. Keys a committed write replaced or released,
   and keys of deleted rows, are checked after commit; a key that no committed row or recycle-bin snapshot references is
-  deleted with `ifMatch` on its ETag, so bytes put again under the same key survive. Bytes of a transaction that failed
-  stay until the next sweep. A failed delete reports `STORAGE_DELETE_FAILED`. An upload holds its key until the write
-  that owns it settles.
+  deleted with `ifMatch` on its ETag, so bytes put again under the same key survive. A reset or an import that fails
+  keeps the bytes of the state it would have replaced. Bytes of another transaction that failed stay until the next
+  sweep. A failed delete reports `STORAGE_DELETE_FAILED`. An upload holds its key until the write that owns it settles.
 - **Sweep.** Lists `files/` and `annotations/`, removes file entries whose row is gone and deletes unreferenced objects
-  (`STORAGE_SWEPT`). With an outbox it also runs `outbox.sweep()` ([outbox](messaging-and-outbox.md#outbox)).
+  (`STORAGE_SWEPT`). It runs at start, and after a reset or an import has committed. A start also removes what an
+  interrupted process left in a local disk root. With an outbox it also runs `outbox.sweep()`
+  ([outbox](messaging-and-outbox.md#outbox)).
 - **Migration.** Install and reset move inline legacy bytes to the provider once, in one transaction written as a full
   checkpoint, and report `STORAGE_MIGRATED` with counts. A migrated state needs the same storage root to read its bytes
   back.
@@ -148,14 +157,12 @@ install option, else `api.providers.storage`; both hosts pass one.
 ## Web file CDN
 
 Mirage can model a warm [Power Pages CDN](https://learn.microsoft.com/en-us/power-pages/configure/configure-cdn)
-on loopback. To reproduce a site's observed configuration, add the following to its portal entry and
-replace the evidence description with your own record.
+on loopback. To reproduce a site's observed configuration, add the following to its portal entry.
 
 ```yaml
 observed:
   siteVisibility: public
   contentDeliveryNetwork: enabled
-  evidence: Production CDN configuration and anonymous response capture
 ```
 
 Request an exported image twice as an anonymous visitor. Use two direct HTTP requests without cache
@@ -170,7 +177,7 @@ separated by commas, semicolons or whitespace, with optional leading dots. The s
 The cache stores only the original bytes of web files from the export or the `portalWebFiles` route.
 It checks publication, access and edge rules on every request. Private sites, authenticated sessions,
 preview requests and live mode bypass the cache. So do query strings, ranges, cache bypass directives and
-`settings.webFileCaching: revalidate`. Browser caching remains separate. Generated headers and script
+[`settings.webFileCaching: revalidate`](http-headers.md#web-file-caching). Browser caching remains separate. Generated headers and script
 debugging data belong to the current request.
 
 The local policy uses a one-hour lifetime on the simulator clock, with at most 256 files and 32 MiB per
@@ -181,7 +188,7 @@ edge behavior separately.
 ### Azure Front Door static routing
 
 For sites using the separate [Azure Front Door example for Power Pages](https://learn.microsoft.com/en-us/power-pages/configure/azure-front-door),
-set `observed.contentDeliveryNetwork` to `azure-front-door-static` with public visibility and evidence.
+set `observed.contentDeliveryNetwork` to `azure-front-door-static` with public visibility.
 This selects the example's static rule set. Keep `enabled` for the built-in Power Pages CDN above.
 
 - Anonymous GET requests for web files at paths ending in `.css`, `.png`, `.jpg`, `.js`, `.svg`, `.woff` or
@@ -224,7 +231,8 @@ platform's 10 GB (`FU00006`).
 
 Downloads follow `DownloadViaSASUri` (default true). The download route answers 302 to a read URL that stands in for the
 Azure blob SAS URL: `/_api/file/sas/<container>/<annotationid>/<name>` on the portal origin, with the service SAS query
-names `se` (expiry), `sp=r`, `sr=b`, `rscd` and `rsct` (the file name and type) and `sig`. It expires after
+names `se` (expiry), `sp=r`, `sr=b`, `rscd` and `rsct` (the file name and type) and `sig`. A name
+outside ASCII is in `rscd` as `filename*=UTF-8''`, because Azure cuts raw letters to one byte. It expires after
 `DownloadSASUriExpiryTimeSpan`, a .NET TimeSpan (`[d.]hh:mm[:ss]` or whole days, default `00:10:00`); a value that is
 not a positive span keeps the default and records `FILE_API_SETTING_INVALID`, and a longer one than 7 days is held at
 7 days. The read URL answers as Azure Get Blob does: 200, or 206 with `Content-Range` for a `Range` or `x-ms-range` of
@@ -244,39 +252,60 @@ Requests and permissions:
 
 - `InitializeUpload` needs `x-ms-file-name` (`FU00008`) and `x-ms-file-size` (`FU00014`, 0 is `FU00001`), a record of
   the named table by logical name (`FU00002`), and the table permissions of the walk-through: Read and Append to on the
-  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt` (`text/plain` by default)
-  linked to the record, whose body is the placeholder `{ Name, Type, Size, Url }` with the provider key as `Url`.
-- `UploadBlock` takes the token, `fileSize` (`FU00014`) and the chunk in the body (`FU00001` when empty). `chunkSize`
-  is at most 100 MB (`FU00013`); without it the request carries the whole file, at most 128 MB (`FU00017`). A chunk
-  starts at a multiple of `chunkSize`, holds exactly `min(chunkSize, fileSize - offset)` bytes and keeps the first
-  chunk's `chunkSize`; chunks may arrive in any order, a repeated chunk replaces its staged block, and the file is
-  committed when every chunk is staged. Until then a download answers `FU00012`. Each chunk updates the note (Write).
-- The token is bound to the visitor session and identity that started the upload and to its `x-ms-file-name` and
-  `fileSize`; anything else, a finished upload or an expired one answers `FU00010` ("Requested file isn't available for
-  uploadblock"). Unfinished uploads are process-local: at most 50, each ending one hour after its last chunk (the staged
-  chunks are discarded; the note stays and downloads answer `FU00012`). A restart ends them.
-- Download needs Read on the note, delete needs Read and Delete. Both accept only an `annotation` whose file name ends
-  in `.azure.txt` and whose placeholder `Url` is stored under that note's own id (`FU00010` otherwise). Delete removes
+  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt`
+  (`application/octet-stream`) linked to the record, with an empty body and the note text `*WEB*`.
+- The token is the ID of the note. There is no upload session, as recorded: `UploadBlock` also takes the ID of a finished
+  upload or of a plain note, and another file name or size than `InitializeUpload` had. The note then becomes `<x-ms-file-name>.azure.txt`, and its body becomes the placeholder
+  `{ Name, Type, Size, Url }` with the provider key as `Url`. Its note text and record stay. The earlier file is deleted.
+- This was recorded for a signed-in contact with Read, Write and Append to on the table in Global scope and with Read,
+  Write, Create, Append, Append to and Delete on its notes in Parent scope, each set in one table permission. Any other
+  visitor can only send the file that its own `InitializeUpload` named; every other token, name or size answers
+  `FU00010`, whether the note exists or not.
+- Every chunk needs Read, Append and Write on the note and Read and Append to on its record (`FU00003`), whatever the
+  token was used for before.
+- `UploadBlock` takes `x-ms-file-name` (`FU00008`), `fileSize` (`FU00014`), `chunkSize` and the chunk in the body
+  (`FU00001` when empty). A file type that the site does not accept answers `FU00021` and leaves the note. Without
+  `chunkSize` the answer is the platform's HTML 500 page, also for an unknown token. `chunkSize` is at most 100 MB
+  (`FU00013`).
+- A chunk starts at a multiple of `chunkSize`, holds exactly `min(chunkSize, fileSize - offset)` bytes and keeps the first
+  chunk's `chunkSize`. Chunks may arrive in any order, a repeated chunk replaces its staged block, and the file is
+  committed when every chunk is staged. Until then a new file answers `FU00012` to a download. Each chunk of a new file
+  updates the note (Write). A note that already has content changes only with the last chunk, so an upload left halfway
+  keeps the earlier file.
+- From its first chunk to its last, an upload is bound to the visitor session and identity, the `x-ms-file-name` and the
+  `fileSize`; anything else answers `FU00010` ("Requested file is not available for uploadblock"). A new upload is bound to
+  the visitor from `InitializeUpload` on. This binding is Mirage-own. Unfinished uploads are process-local: at most 50,
+  each ending one hour after its last chunk (the staged chunks are discarded; the note stays and takes the file again from
+  its first chunk). A restart ends them.
+- Download needs Read on the note, delete needs Read and Delete. Both accept only a note whose name ends in `.azure.txt`,
+  whose note text starts with `*WEB*` and whose placeholder `Url` is stored under that note's own ID (`FU00010`
+  otherwise). A plain note that `UploadBlock` turned into a file note is therefore refused until its note text has the
+  mark, and so is a note in a kept state that an earlier version of Mirage uploaded. The finding
+  `FILE_API_NOTE_MARK_MISSING` names such a note. Before the first chunk a download answers 404 `FU00012`, and delete removes the note. Delete removes
   the note first, then the object; a failed object delete reports `FILE_API_BLOB_DELETE_FAILED`.
+- An unknown, malformed or missing note ID and another table in the route answer 404 `FU0002`. A note that belongs to no
+  record answers 403 `FU0003` to the visitor described above, and to any other visitor as every note that the visitor
+  cannot read (`FU00003` on download and delete).
 - Writes carry the page's `__RequestVerificationToken`: a missing or refused token answers 401 `90040107`, as the portal
   Web API answers ([token failures](dataverse-parity.md#token-failures)).
 - An account or container name that Azure would refuse, or no provider on `portalCloudAttachments`, is `FU00007`; an
   unauthorized provider is `FU00018`.
 
-Errors are `{ "error": { "code": "FU000xx", "message": "..." } }` with the documented status and message. Refusals that
-Learn does not document use the same envelope and name their code in `X-Sim-Error-Code`: `FileBlockOffsetInvalid`,
+`FU0002`, `FU0003`, `FU0009`, `FU00010`, `FU00012` and `FU00021` are `{ "ErrorCode": "...", "Message": "..." }`, as
+recorded. The other errors are `{ "error": { "code": "FU000xx", "message": "..." } }` with the documented status and
+message. Refusals that Learn does not document use the second envelope and name their code in `X-Sim-Error-Code`: `FileBlockOffsetInvalid`,
 `FileBlockSizeInvalid`, `FileBlockSizeInconsistent`, `FileBlockLengthInvalid`, `FileBlockCountExceeded` (50,000 chunks),
-`FileNameInvalid` and 409 `FileUploadLimit`. `FU00011`, `FU00019`, `FU00020` and `FU00021` describe Azure and tenant
-conditions that have no local equivalent and are never answered.
+`FileNameInvalid` and 409 `FileUploadLimit`. `FU00011`, `FU00019` and `FU00020` describe Azure and tenant
+conditions that have no local equivalent and are never answered. `FU00017` (a large file without chunks) is not answered
+either, because a request without `chunkSize` gets the 500 page.
 
 Learn documents the routes, settings, error table, permissions, `.azure.txt` name and the note updates per chunk.
-For a site with matching evidence, set `observed.azureFileResponse` to `hosted` and supply `observed.evidence`.
-Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
+The answers follow the recorded site by default (`observed.azureFileResponse: hosted`). Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
 `text/html; charset=utf-8`, then 204 on upload and 200 on download. The note, its placeholder and the download
-used `application/octet-stream`. Read the ID with `response.text()`. The default `local` mode keeps the JSON
+used `application/octet-stream`. Read the ID with `response.text()`. The `local` mode keeps the JSON
 string and extension-based download type. Both modes enforce the configured file and MIME allowlists and use
 local provider keys. Hosted mode applies the captured binary type to every admitted extension on the site.
-Other file types, SAS, deletion and out-of-order chunks remain unverified on the hosted service.
+Other file types, SAS and uploads in several chunks remain unverified on the hosted service.
 
 ## Configuration keys
 
@@ -334,7 +363,10 @@ Core implements the contract against Azurite's Blob REST API with native `fetch`
   prefix: the toolkit refuses any `PAQVILO_` variable it does not know (`Unknown setting <NAME>`, exit 2). Accepted forms:
   `UseDevelopmentStorage=true` (the documented `devstoreaccount1` at `http://127.0.0.1:10000/devstoreaccount1`) and
   `AccountName=…;AccountKey=…;BlobEndpoint=…`. A non-loopback endpoint is refused without network
-  (`PROVIDER_NOT_LOOPBACK`). The account key never leaves the provider's memory.
+  (`PROVIDER_NOT_LOOPBACK`). The account key never leaves the process's memory.
+- **Synchronous read.** A plug-in handler's `downloadFile` blocks the runtime while a worker thread reads the object, at
+  most `timeoutMs`. The worker reads the connection string from the process environment, so a provider that an embedding
+  program gives another `env` has no `readSync`. An Azurite that runs in the runtime's own thread cannot answer.
 - **Level.** `behaviour` with a usable connection string. Unset (`PROVIDER_SECRET_MISSING`), invalid
   (`PROVIDER_CONNECTION_STRING_INVALID`, `PROVIDER_ENDPOINT_INVALID`) or non-loopback makes it `contract`, and every
   operation answers 503 `Unavailable` with that reason. A request without response headers within `timeoutMs` answers

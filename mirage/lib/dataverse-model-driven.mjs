@@ -141,7 +141,13 @@ export function createModelDrivenWebApi({ organization }) {
       user = runtime?.principals.byId(principal?.principalId);
     if (!user) return null;
     try {
-      runtime.principals.authorize({ user, entity, operation, mapping: runtime.store.resolveMapping(entity) });
+      runtime.principals.authorize({
+        user,
+        entity,
+        operation,
+        mapping: runtime.store.resolveMapping(entity),
+        privilegeOnly: true,
+      });
       return null;
     } catch (error) {
       if ([401, 403].includes(error.status)) return error;
@@ -344,7 +350,8 @@ export function createModelDrivenRecordService({
           entity,
           operation,
           mapping,
-          row: operation === 'create' ? undefined : row,
+          // Whether the table offers a create: the owner of the new row is tested when it is created.
+          ...(operation === 'create' ? { privilegeOnly: true } : { row }),
         });
         return !id || operation === 'create' || Boolean(row);
       } catch (error) {

@@ -87,7 +87,7 @@ test('an exported state imports with every digit of its bigint and decimal value
   assert.equal(created.status, 204, await created.text());
   const values = async () => {
     const text = await (await fetch(app.url + '/_api/things?$select=big,dec', { headers })).text();
-    return ['big', 'dec'].map((name) => new RegExp(`"${name}":([\\d.]+)`).exec(text)?.[1]);
+    return ['big', 'dec'].map((name) => new RegExp(`"${name}": ?([\\d.]+)`).exec(text)?.[1]);
   };
   const before = await values();
   assert.equal(before[0], '9007199254740993');

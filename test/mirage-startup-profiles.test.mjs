@@ -125,7 +125,7 @@ test('team launches focus persona and navigation and add slices to a shared chec
   assert.equal(await fs.readFile(path.join(directory, 'calls.txt'), 'utf8'), 'common\none\ntwo\n');
   const failed = await run(['mirage', 'start', ...target, '--profile', 'team-error', '--json']);
   assert.notEqual(failed.status, 0);
-  assert.match(failed.stdout + failed.stderr, /Missing dataset generator for data pack 'unregistered'/);
+  assert.match(failed.stdout + failed.stderr, /names the data pack 'unregistered', which is not registered/);
   assert.deepEqual((await readStateFile(stateFile)).provenance.datasetSlices, ['common', 'one', 'two']);
 });
 

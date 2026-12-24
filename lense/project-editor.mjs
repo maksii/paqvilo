@@ -1,9 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { DEV_PROBLEM_MATCHER } from './dev-messages.mjs';
+import { DEV_PROBLEM_MATCHER, STANDALONE_PROBLEM_MATCHER } from './dev-messages.mjs';
 import { assertScaffoldPath } from './scaffold.mjs';
-import { loadCatalogue, resolveMirageConfig } from './config.mjs';
+import { readPackageManifest, stripByteOrderMark } from './local-file.mjs';
+import { catalogueFolders, loadCatalogue, resolveMirageConfig } from './config.mjs';
 import { resolveCatalogue } from './resolved-catalogue.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
 import {
@@ -11,6 +12,11 @@ import {
   generatedDevelopmentScripts,
   developmentWorkflows,
   siteWorkflowName,
+  standaloneWorkflow,
+  startupProfileWorkflows,
+  cataloguePortalSites,
+  catalogueStartupProfiles,
+  sharedProjectBrowsers,
 } from './project-workflows.mjs';
 
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
@@ -20,56 +26,37 @@ function owned(value) {
 }
 function unedited(body) {
   try {
-    const { paqvilo, ...value } = JSON.parse(body);
+    const { paqvilo, ...value } = JSON.parse(stripByteOrderMark(body));
     return paqvilo?.scaffold === 1 && paqvilo.generatedHash === digest(value);
   } catch {
     return false;
   }
 }
 
-export function editorFiles({
-  name,
-  sites,
-  browser,
-  sourceRoot,
-  siteRoots = new Map(),
-  scripts,
-  folders = ['.'],
-  config = '${workspaceFolder}/paqvilo.config.yml',
-}) {
-  const prefix = name[0].toUpperCase() + name.slice(1);
-  const label = (script) => `${prefix}: ${script}`;
-  const workflows = developmentWorkflows({ sites, browser, config });
-  // Remove stale generated site tasks while keeping project-authored shortcuts.
-  const generated = generatedDevelopmentScripts(scripts, sites);
-  const tasks = Object.entries(scripts)
-    .filter(([script]) => !generated.has(script))
-    .map(([script]) => ({
-      label: label(script) + (workflows[script] ? ' (project script)' : ''),
-      type: 'npm',
-      script,
-      options: { cwd: '${workspaceFolder}' },
-      problemMatcher: [],
-    }));
-  for (const [script, workflow] of Object.entries(workflows)) {
-    tasks.push({
-      label: label(script),
-      type: 'process',
-      command: 'node',
-      args: ['${workspaceFolder}/node_modules/paqvilo/bin/paqvilo.mjs', ...workflow.args],
-      options: { cwd: '${workspaceFolder}' },
-      ...(workflow.background ? { isBackground: true, problemMatcher: DEV_PROBLEM_MATCHER } : { problemMatcher: [] }),
-    });
-  }
-  const configurations = [];
-  for (const product of ['dev', 'mirage:dev']) {
-    for (const site of [null, ...sites]) {
+/** A task running the installed CLI; a background one reports readiness through its matcher. */
+const cliTask = (label, workflow, matcher) => ({
+  label,
+  type: 'process',
+  command: 'node',
+  args: ['${workspaceFolder}/node_modules/paqvilo/bin/paqvilo.mjs', ...workflow.args],
+  options: { cwd: '${workspaceFolder}' },
+  ...(workflow.background ? { isBackground: true, problemMatcher: matcher } : { problemMatcher: [] }),
+});
+
+/** The launch entries that attach the browser debugger to each development task. */
+function browserLaunches({ sites, portalSites, browser, label, sourceRoot, siteRoots }) {
+  const products = [
+    { product: 'dev', port: 9222, targets: portalSites },
+    { product: 'mirage:dev', port: 9223, targets: sites },
+  ].filter(({ targets }) => targets.length || !sites.length);
+  return products.flatMap(({ product, port, targets }) =>
+    [null, ...targets].map((site) => {
       const script = site ? `${siteWorkflowName(product, site)}:debug` : `${product}:debug`;
-      configurations.push({
+      return {
         name: label(script),
         type: browser === 'msedge' ? 'msedge' : 'chrome',
         request: 'attach',
-        port: product === 'dev' ? 9222 : 9223,
+        port,
         webRoot: siteRoots.get(site) ?? sourceRoot,
         timeout: 60000,
         preLaunchTask: label(script),
@@ -80,9 +67,56 @@ export function editorFiles({
           '**/postform*.bundle*.js',
           '**/*.min.js',
         ],
-      });
-    }
+      };
+    }),
+  );
+}
+
+/** A `pre` or `post` hook of an existing script: npm runs it with that script, so it needs no task of its own. */
+const runsWithAnother = (scripts, script) =>
+  [/^pre/, /^post/].some((hook) => hook.test(script) && Object.hasOwn(scripts, script.replace(hook, '')));
+
+export function editorFiles({
+  name,
+  sites,
+  portalSites = sites,
+  browser,
+  sourceRoot,
+  siteRoots = new Map(),
+  scripts,
+  folders = ['.'],
+  config = '${workspaceFolder}/paqvilo.config.yml',
+  startupProfiles = {},
+  standaloneProjects = [],
+  projectBrowsers = {},
+  standaloneBrowsers = {},
+  defaultSite,
+}) {
+  const prefix = name[0].toUpperCase() + name.slice(1);
+  const label = (script) => `${prefix}: ${script}`;
+  const options = { sites, portalSites, browser, config, startupProfiles, projectBrowsers, defaultSite };
+  const workflows = { ...developmentWorkflows(options), ...startupProfileWorkflows(options) };
+  // Remove stale generated site tasks while keeping project-authored shortcuts.
+  const generated = generatedDevelopmentScripts(scripts, sites);
+  const tasks = Object.entries(scripts)
+    .filter(([script]) => !generated.has(script) && !runsWithAnother(scripts, script))
+    .map(([script]) => ({
+      label: label(script) + (workflows[script] ? ' (project script)' : ''),
+      // VS Code runs a task of type npm in the default terminal; there Windows PowerShell may refuse npm.ps1.
+      type: 'process',
+      command: 'npm',
+      windows: { command: 'npm.cmd' },
+      args: ['run', script],
+      options: { cwd: '${workspaceFolder}' },
+      problemMatcher: [],
+    }));
+  for (const [script, workflow] of Object.entries(workflows))
+    tasks.push(cliTask(label(script), workflow, DEV_PROBLEM_MATCHER));
+  for (const file of standaloneProjects) {
+    const workflow = standaloneWorkflow({ file, browser, own: standaloneBrowsers[file] });
+    tasks.push(cliTask(label(`mirage:dev (${file})`), workflow, STANDALONE_PROBLEM_MATCHER));
   }
+  const configurations = browserLaunches({ sites, portalSites, browser, label, sourceRoot, siteRoots });
   // Plug-ins run on the .NET Framework on Windows and on .NET on macOS and Linux; a project may be opened on any of them.
   const plugInDebuggers = { '.NET Framework': 'clr', '.NET (macOS, Linux)': 'coreclr' };
   configurations.push(
@@ -134,7 +168,10 @@ async function deploymentFolders(catalogue, resolved) {
       for (const paths of Object.values(sections)) for (const file of [].concat(paths)) files.add(file); // NOSONAR: preserve concat spreading semantics
   };
   for (const site of resolved.sites) {
-    const mirage = resolveMirageConfig(catalogue.sites[site.name].mirage, { ...catalogue, sourceDir: site.sourceDir });
+    const mirage = resolveMirageConfig(catalogue.sites[site.name].mirage, {
+      ...catalogueFolders(catalogue),
+      sourceDir: site.sourceDir,
+    });
     add(mirage.deploymentProfiles);
     if (mirage.project) {
       if (!projects.has(mirage.project)) projects.set(mirage.project, loadProjectConfig(mirage.project));
@@ -144,18 +181,94 @@ async function deploymentFolders(catalogue, resolved) {
   return Promise.all([...files].map(mappedRepository));
 }
 
+const SCAFFOLD_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** A file name for the workspace of a hand-written project, from its package or folder name. */
+function workspaceName(manifest, target) {
+  const names = [manifest.name, path.basename(target)].map((value) =>
+    String(value ?? '')
+      .replace(/^@[^/]*\//, '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+      .join('-')
+      .slice(0, 64),
+  );
+  return names.find(Boolean) ?? 'workspace';
+}
+
+/**
+ * Whether this project opted into the generated editor files, and the name they carry. The ignored workspace file needs
+ * no opt-in, so a hand-written project can have it.
+ */
+function editorProject(manifest, target, workspaceOnly) {
+  const scaffolded = manifest.paqvilo?.scaffold === 1;
+  if (!scaffolded && !workspaceOnly)
+    throw new Error(
+      'Editor refresh requires a package generated by paqvilo init (scaffold 1). In a hand-written project add --workspace-only, or set "paqvilo": { "scaffold": 1 } in package.json to opt into the generated editor files.',
+    );
+  if (scaffolded && !SCAFFOLD_NAME.test(manifest.name))
+    throw new Error('Editor refresh requires a portable scaffold package name.');
+  if (scaffolded && manifest.paqvilo.vscode === false && !workspaceOnly)
+    throw new Error('This scaffold disabled VS Code generation.');
+  return { scaffolded, name: SCAFFOLD_NAME.test(manifest.name) ? manifest.name : workspaceName(manifest, target) };
+}
+
+const PROJECT_FILE = /\.project\.(?:ya?ml|json)$/i;
+
+/** Standalone Mirage project files of the project folder: they run without a portal, so no site's task starts them. */
+async function standaloneProjectFiles(target) {
+  const entries = await fs.readdir(target, { withFileTypes: true });
+  const candidates = entries.filter((entry) => entry.isFile() && PROJECT_FILE.test(entry.name)).map(({ name }) => name);
+  const files = [],
+    browsers = {},
+    warnings = [];
+  for (const file of candidates.sort(/* NOSONAR: preserve default string coercion */)) {
+    try {
+      const { runtime, browser } = await loadProjectConfig(path.join(target, file), { checkSources: false });
+      if (runtime?.kind && runtime.kind !== 'power-pages') {
+        files.push(file);
+        if (browser) browsers[file] = browser;
+      }
+    } catch (error) {
+      // Other tools use the same suffix, so only a file named for Mirage is reported.
+      if (file.toLowerCase().startsWith('mirage'))
+        warnings.push({
+          code: 'EDITOR_PROJECT_UNREADABLE',
+          file,
+          field: 'project',
+          requiresReview: true,
+          action: `No editor task was added: ${error.message.split('\n')[0]}`,
+        });
+    }
+  }
+  return { files, browsers, warnings };
+}
+
+/** The `browser` mapping of each site's linked project file, its personal `.local` file over it. */
+async function linkedProjectBrowsers(catalogue) {
+  const browsers = sharedProjectBrowsers(catalogue);
+  for (const [name, site] of Object.entries(catalogue.sites)) {
+    const where = { ...catalogueFolders(catalogue), sourceDir: site.sourceDir };
+    const { project } = resolveMirageConfig(site.mirage, where);
+    if (!project) continue;
+    try {
+      const { browser } = await loadProjectConfig(project, { checkSources: false });
+      if (browser) browsers[name] = browser;
+    } catch {
+      /* the shared file stands: the command that reads the project reports it */
+    }
+  }
+  return browsers;
+}
+
 /* NOSONAR */ export async function refreshEditor(
   directory,
   { config, workspaceOnly = false, processEnv = process.env } = {},
 ) {
   const target = await assertScaffoldPath(directory, { directory: true });
-  const manifest = JSON.parse(await fs.readFile(path.join(target, 'package.json'), 'utf8'));
-  if (manifest.paqvilo?.scaffold !== 1)
-    throw new Error('Editor refresh requires a package generated by paqvilo init (scaffold 1).');
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(manifest.name))
-    throw new Error('Editor refresh requires a portable scaffold package name.');
-  if (manifest.paqvilo.vscode === false && !workspaceOnly)
-    throw new Error('This scaffold disabled VS Code generation.');
+  const manifest = readPackageManifest(target);
+  const { scaffolded, name } = editorProject(manifest, target, workspaceOnly);
   const configFile = path.resolve(target, config ?? 'paqvilo.config.yml');
   const relativeConfig = path.relative(target, configFile).split(path.sep).join('/');
   const scriptConfig =
@@ -204,9 +317,19 @@ async function deploymentFolders(catalogue, resolved) {
     [...siteRoots.values()].find((root) => path.isAbsolute(root)) ?? webRoot,
     editorConfig,
   );
+  const startupProfiles = catalogueStartupProfiles(catalogue);
+  const portalSites = cataloguePortalSites(catalogue);
+  const standalone = workspaceOnly ? { files: [], warnings: [] } : await standaloneProjectFiles(target);
+  const projectBrowsers = await linkedProjectBrowsers(catalogue);
   const files = editorFiles({
-    name: manifest.name,
+    startupProfiles,
+    standaloneProjects: standalone.files,
+    standaloneBrowsers: standalone.browsers,
+    projectBrowsers,
+    defaultSite,
+    name,
     sites: resolved.sites.map((site) => site.name),
+    portalSites,
     browser: catalogue.settings.values.PAQVILO_BROWSER ?? catalogue.root.browser.channel,
     sourceRoot: webRoot,
     siteRoots,
@@ -273,12 +396,17 @@ async function deploymentFolders(catalogue, resolved) {
     updated,
     skipped,
     conflicts,
-    pathWarnings,
+    pathWarnings: [...pathWarnings, ...standalone.warnings],
     scriptChanges: developmentScriptDrift({
       scripts: manifest.scripts ?? {},
       sites: resolved.sites.map((site) => site.name),
+      portalSites,
       config: scriptConfig,
-    }),
+      startupProfiles,
+      projectBrowsers: sharedProjectBrowsers(catalogue),
+      defaultSite: catalogue.root.defaultSite,
+      // A hand-written project keeps its own scripts: only commands that were generated are proposed for change.
+    }).filter((change) => scaffolded || (!change.custom && change.action !== 'add')),
   };
 }
 function editorPathWarnings(workspaceOnly, webRoot, editorConfig) {

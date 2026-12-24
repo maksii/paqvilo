@@ -1,9 +1,10 @@
 // `paqvilo use [site] [environment]`: remember in .env which site and environment you work on.
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadCatalogue } from '../config.mjs';
+import { catalogueOptions, loadCatalogue } from '../config.mjs';
 import { pickSiteAndEnv } from '../prompt.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
+import { savedText } from '../local-file.mjs';
 
 /** Sets KEY=value in .env text: replaces the (possibly commented-out) line, or appends one. */
 export function setEnvLine(text, key, value) {
@@ -27,7 +28,7 @@ export function rememberSelection(text, site, env, previousSite) {
 }
 
 export default async function use(_cfg, args, positionals = []) {
-  const catalogue = loadCatalogue(args);
+  const catalogue = loadCatalogue(catalogueOptions(args));
   const current = {
     site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
     env: catalogue.settings.values.PAQVILO_ENV,
@@ -40,11 +41,10 @@ export default async function use(_cfg, args, positionals = []) {
 
   const file = catalogue.settings.file;
   const example = path.join(catalogue.configDir, '.env.example');
-  let text;
-  if (fs.existsSync(file)) text = fs.readFileSync(file, 'utf8');
-  else if (fs.existsSync(example)) text = fs.readFileSync(example, 'utf8');
-  else text = '';
   const created = !fs.existsSync(file);
+  const from = created ? example : file;
+  // The file is written back as UTF-8 without a byte order mark, which would hide the first setting.
+  let text = fs.existsSync(from) ? savedText(fs.readFileSync(from, 'utf8'), from) : '';
   text = rememberSelection(text, site, env, current.site);
   fs.writeFileSync(file, text);
 

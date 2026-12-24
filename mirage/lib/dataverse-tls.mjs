@@ -1,10 +1,11 @@
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { runSync } from '../../lense/child-output.mjs';
 import { restrictToCurrentUser } from './flow-vault.mjs';
+import { keepOriginal } from './start-writes.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
 
 // Self-signed loopback certificate for the Dataverse simulator. Node has no X.509 creation API,
 // so the DER structure is encoded here. Trust it with NODE_EXTRA_CA_CERTS, the `ca` option or REQUESTS_CA_BUNDLE.
@@ -209,21 +210,24 @@ async function readUsable(file, clock, hosts) {
 const trustCertificateFileOf = (file) => `${String(file).replace(/\.pem$/i, '')}.crt`;
 
 // The certificate alone, without the key: a client trusts this file and never holds the CA's private key.
-async function writeTrustCertificate(file, cert) {
+async function writeTrustCertificate(file, cert, beside) {
   const trust = trustCertificateFileOf(file);
   const current = await readFile(trust, 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (current !== cert) await writeFile(trust, cert, { mode: 0o644 });
+  if (current !== cert) {
+    if (beside) await keepOriginal(trust, { inMemory: true });
+    await writeFile(trust, cert, { mode: 0o644 });
+  }
   return trust;
 }
 
 // A reused CA may sit in a folder Mirage cannot write (a read-only mount): the listener still starts, with no trust
 // file reported, rather than naming a stale one.
-async function writeTrustCertificateIfAllowed(file, cert) {
+async function writeTrustCertificateIfAllowed(file, cert, beside) {
   try {
-    return await writeTrustCertificate(file, cert);
+    return await writeTrustCertificate(file, cert, beside);
   } catch (error) {
     if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) return null;
     throw error;
@@ -236,8 +240,9 @@ async function writeTrustCertificateIfAllowed(file, cert) {
 async function restrictKeyFile(file) {
   try {
     if (process.platform !== 'win32') await chmod(file, 0o600);
-    else if (!isRestricted(file)) restrictToCurrentUser(file);
+    else restrictToCurrentUser(file);
   } catch (error) {
+    if (process.platform === 'win32' && restrictWithIcacls(file)) return;
     process.emitWarning(
       `Other users of this computer may be able to read ${file}: its permissions cannot be changed.`,
       {
@@ -248,28 +253,59 @@ async function restrictKeyFile(file) {
   }
 }
 
-// Whether the one entry of a Windows file's access list is the current user's, set on the file: <computer>\<user>:(F).
+const systemTool = (name, ...args) =>
+  runSync(join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', name), args, {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+
+/** The security identifier of the account that runs Mirage on Windows; undefined when it cannot be found out. */
+const currentAccount = () => /"(S-[\d-]+)"/.exec(systemTool('whoami.exe', '/user', '/fo', 'csv', '/nh').stdout)?.[1];
+
+// The same as restrictToCurrentUser, for a session in which Windows PowerShell does not run or may not change access lists.
+// The file counts as private only when its access list then says so.
+function restrictWithIcacls(file) {
+  const account = currentAccount();
+  if (account) systemTool('icacls.exe', resolve(file), '/inheritance:r', '/grant:r', `*${account}:F`);
+  return isRestricted(file);
+}
+
+// Whether the one entry of a Windows file's access list is the current user's, set on the file with full access. The
+// account is compared by its security identifier: icacls prints names in the console's code page, which has no
+// characters for many of them. Whatever cannot be found out counts as not private, so the file is restricted then.
 function isRestricted(file) {
-  const icacls = join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'icacls.exe');
-  const { status, stdout } = spawnSync(icacls, [file], { encoding: 'utf8', windowsHide: true });
-  if (status !== 0) return false;
-  const entries = stdout
-    .replace(file, '')
-    .trim()
-    .split(/\r?\n\s*\r?\n/)[0]
-    .split('\n');
-  return entries.length === 1 && entries[0].trim().toLowerCase().endsWith(`\\${userInfo().username.toLowerCase()}:(f)`);
+  try {
+    const target = resolve(file),
+      listed = systemTool('icacls.exe', target),
+      [entry, ...others] = listed.stdout
+        .trim()
+        .split(/\r?\n\s*\r?\n/)[0]
+        .split('\n');
+    // An entry taken from the folder has (I) before its rights.
+    if (listed.status !== 0 || others.length || !entry.trim().endsWith(':(F)')) return false;
+    const account = currentAccount();
+    if (!account) return false;
+    // The answer names the file only when an entry of its access list is this account's.
+    const found = systemTool('icacls.exe', target, '/findsid', `*${account}`);
+    return found.status === 0 && found.stdout.includes(sep + basename(target));
+  } catch {
+    return false;
+  }
 }
 
 // A null file keeps the CA in memory only: nothing is written where another local user could plant a key or a
 // certificate to trust. A file also gets its public trust file (trustCertificateFileOf), rewritten when the CA changes.
+// A `shared` file is one several runtimes use: a start that fails afterwards leaves it, as another may have read it.
 export async function ensureCertificate(file, options = {}) {
-  const clock = options.clock ?? (() => Date.now());
+  const clock = options.clock ?? (() => Date.now()),
+    beside = !options.shared;
   if (!file) return { ...createSelfSignedCertificate(options), file: null, trustFile: null };
   const reused = await readUsable(file, clock, options.hosts ?? DEFAULT_HOSTS);
-  if (reused) await restrictKeyFile(file);
-  if (reused) return { ...reused, file, trustFile: await writeTrustCertificateIfAllowed(file, reused.cert) };
+  // A new file is always restricted; only a reused one can be private already.
+  if (reused && (process.platform !== 'win32' || !isRestricted(file))) await restrictKeyFile(file);
+  if (reused) return { ...reused, file, trustFile: await writeTrustCertificateIfAllowed(file, reused.cert, beside) };
   const generated = createSelfSignedCertificate(options);
+  if (beside) await keepOriginal(file);
   await mkdir(dirname(file), { recursive: true });
   // Written under a temporary name: the key exists only in a file that is already private, and a reader never sees a part.
   const temporary = `${file}.${process.pid}.tmp`;
@@ -277,10 +313,10 @@ export async function ensureCertificate(file, options = {}) {
     await writeFile(temporary, '', { mode: 0o600 });
     await restrictKeyFile(temporary);
     await writeFile(temporary, `${generated.cert}${generated.key}`);
-    await rename(temporary, file);
+    await waitOutSharingHold(file, () => rename(temporary, file));
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;
   }
-  return { ...generated, file, trustFile: await writeTrustCertificate(file, generated.cert) };
+  return { ...generated, file, trustFile: await writeTrustCertificate(file, generated.cert, beside) };
 }

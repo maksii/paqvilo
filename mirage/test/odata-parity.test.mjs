@@ -21,7 +21,7 @@ const settingsYaml = (settings) =>
 const SETTINGS = {
   'Webapi/account/enabled': 'true',
   'Webapi/account/fields':
-    'name,revenue,industrycode,primarycontactid,_primarycontactid_value,statecode,statuscode,createdon,modifiedon,accountnumber,description,employees,account_tags,contact_customer_accounts,openedon',
+    'accountid,name,revenue,industrycode,primarycontactid,_primarycontactid_value,statecode,statuscode,createdon,modifiedon,accountnumber,description,employees,account_tags,contact_customer_accounts,openedon',
   'Webapi/contact/enabled': 'true',
   'Webapi/contact/fields': 'fullname,parentcustomerid,_parentcustomerid_value,birthdate,emailaddress1',
   'Webapi/tag/enabled': 'true',
@@ -32,6 +32,8 @@ const SETTINGS = {
   'Webapi/adx_contentsnippet/fields': 'adx_name',
   'Webapi/error/innererror': 'true',
 };
+// The same lists with the key of the contact table, for the tests that name it in a $select or a $filter.
+const KEYED_CONTACTS = { ...SETTINGS, 'Webapi/contact/fields': `contactid,${SETTINGS['Webapi/contact/fields']}` };
 const fixture = () => ({
   mappings: {
     account: {
@@ -183,6 +185,28 @@ const fixture = () => ({
   },
 });
 
+// A site with the wildcard exemption: the portal has no column list to append to /$count.
+const EVERY_COLUMN = {
+  settings: { ...SETTINGS, 'Webapi/account/fields': '*', 'Webapi/tag/fields': '*' },
+  observed: { webApiWildcard: 'exempt', evidence: 'Invented wildcard exemption' },
+};
+
+// The error object of a refusal while Webapi/error/innererror is true, as SETTINGS has it: innererror repeats the refusal
+// with its type.
+const refusal = (code, message, type) => ({ code, message, innererror: { code, message, type } });
+const UNEXPECTED = refusal('9004010A', 'An unexpected error occurred while processing the request', 'UnexpectedError');
+const columnRefusal = (column, table) =>
+  refusal(
+    '90040101',
+    `Attribute ${column} in table ${table} is not enabled for Web Api.`,
+    'AttributePermissionIsMissing',
+  );
+const readRefusal = (table) =>
+  refusal('90040120', `You don't have permission to read the ${table} table.`, 'EntityPermissionReadIsMissing');
+
+// The answers of a Dataverse Web API without the portal's gateway, for the tests about them.
+const LOCAL_READS = { webApiReadResponse: 'local' };
+const LOCAL_WRITE_HEADERS = { webApiWriteHeaders: 'local' };
 async function start(t, { settings = SETTINGS, state = fixture(), observed = null } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-odata-parity-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
@@ -333,19 +357,19 @@ test('error envelope uses the local Power Pages error-code contract and optional
       new DataError('x', 403, 'PermissionDenied', { operation: 'update', table: 'account' }),
       403,
       '90040102',
-      "You don't have permission to update account entity.",
+      'You don’t have permission to update account table.',
     ],
     [
       new DataError('x', 403, 'PermissionDenied', { operation: 'create', table: 'account' }),
       403,
       '90040103',
-      "You don't have permission to create account entity.",
+      'You don’t have permission to create records for account table.',
     ],
     [
       new DataError('x', 403, 'PermissionDenied', { operation: 'delete', table: 'account' }),
       403,
       '90040104',
-      "You don't have permission to delete account entity.",
+      'You don’t have permission to delete account table.',
     ],
     [
       new DataError('x', 403, 'PermissionDenied', { operation: 'append', table: 'account', related: 'tag' }),
@@ -522,19 +546,12 @@ test('$filter grammar: logical, string, lambda and Dataverse functions; unknown 
   for (const route of malformed) {
     const response = await json(route);
     assert.equal(response.status, 400, route);
-    assert.deepEqual(
-      response.body.error,
-      { code: '9004010A', message: 'An unexpected error occurred while processing the request' },
-      route,
-    );
+    assert.deepEqual(response.body.error, UNEXPECTED, route);
   }
   // A lookup's logical name in $select is dropped; alone it reads as All Columns (observation restated in
   // query-engine-regressions.test.mjs).
   const lookupOnly = await json('/_api/accounts?$select=primarycontactid');
-  assert.deepEqual(lookupOnly.body.error, {
-    code: '90040101',
-    message: 'Attribute All Columns in table account is not enabled for Web Api.',
-  });
+  assert.deepEqual(lookupOnly.body.error, columnRefusal('All Columns', 'account'));
   const lookupBeside = await json('/_api/accounts?$select=name,primarycontactid&$orderby=name');
   assert.equal(lookupBeside.status, 200);
   assert.ok(lookupBeside.body.value.every((row) => !('_primarycontactid_value' in row)));
@@ -542,10 +559,7 @@ test('$filter grammar: logical, string, lambda and Dataverse functions; unknown 
     `/_api/contacts?$select=fullname&$filter=${encodeURIComponent("secretnote eq 'hidden'")}`,
   );
   assert.equal(disallowed.status, 403);
-  assert.deepEqual(disallowed.body.error, {
-    code: '90040101',
-    message: 'Attribute secretnote in table contact is not enabled for Web Api.',
-  });
+  assert.deepEqual(disallowed.body.error, columnRefusal('secretnote', 'contact'));
   const expanded = await json(`/_api/accounts(${G(1)})?$select=name&$expand=primarycontactid($select=fullname)`);
   assert.equal(expanded.status, 200, 'an expandable navigation property still expands');
 });
@@ -594,9 +608,7 @@ test('field permission refusals take precedence over comparison types', async ()
 
 // @test-kind observation: hosted portal Web API collection count, 2026-12-15, count, count-all and count-select.
 test('a site projecting its configured fields onto /$count refuses the scalar query only', async (t) => {
-  const { json } = await start(t, {
-    observed: { webApiCountSegment: 'select-error', evidence: 'Invented scalar projection refusal' },
-  });
+  const { json } = shared;
   for (const suffix of ['', '?$select=name', "?$filter=name eq 'Contoso'"]) {
     const { status, body } = await json('/_api/accounts/$count' + suffix);
     assert.equal(status, 400);
@@ -608,6 +620,12 @@ test('a site projecting its configured fields onto /$count refuses the scalar qu
   const counted = await json('/_api/accounts?$select=name&$count=true');
   assert.equal(counted.status, 200);
   assert.equal(counted.body['@odata.count'], 3);
+  // Only a table without a list, on a site with the wildcard exemption, has nothing to append. The former setting value
+  // is accepted and changes nothing.
+  const former = await start(t, { observed: { webApiCountSegment: 'count', evidence: 'Invented count' } });
+  assert.equal((await former.call('/_api/accounts/$count')).status, 400);
+  const plain = await (await start(t, EVERY_COLUMN)).call('/_api/accounts/$count');
+  assert.deepEqual([plain.status, await plain.text()], [200, '3']);
 });
 
 // @test-kind observation: hosted portal Web API raw property reads, 2026-12-15, primitive, state and bool wire bytes.
@@ -634,7 +652,8 @@ test('primitive header overrides apply only to successful text $value reads and 
   for (const override of [false, true]) {
     const headers = { webApi: { 'cache-control': general, 'x-example': 'inherited' } };
     if (override) headers.webApiValue = { 'cache-control': 'no-cache' };
-    const { call } = await start(t, { observed: { headers, evidence: 'Invented Web API header fixture' } });
+    // A successful /$count is one of the answers the override leaves alone.
+    const { call } = await start(t, { ...EVERY_COLUMN, observed: { ...EVERY_COLUMN.observed, headers } });
     for (const [path, status, expected] of [
       [`accounts(${G(1)})/name/$value`, 200, override ? 'no-cache' : general],
       [`accounts(${G(3)})/revenue/$value`, 204, general],
@@ -654,7 +673,8 @@ test('primitive header overrides apply only to successful text $value reads and 
 test('$top, $count (capped at 5000), odata.maxpagesize paging and the $skip restriction', async (t) => {
   const state = fixture();
   state.tables.tag = Array.from({ length: 5002 }, (_, index) => ({ tagid: G(1000 + index), name: `Tag ${index}` }));
-  const { json } = await start(t, { state });
+  // The cap of the plain /$count needs a table without a column list.
+  const { json } = await start(t, { ...EVERY_COLUMN, state });
   // odata.maxpagesize pages only a query with $top (see the observation test below).
   const counted = await json('/_api/tags?$select=name&$count=true&$top=10', {
     headers: { Prefer: 'odata.maxpagesize=2' },
@@ -677,8 +697,11 @@ test('$top, $count (capped at 5000), odata.maxpagesize paging and the $skip rest
   assert.equal(next.body.value.length, 2);
   const skip = await json('/_api/tags?$skip=1');
   assert.equal(skip.status, 400);
-  // 400 9004010B, with no Dataverse inner error (hosted session F1 summary-F1 API-02c, two runs).
-  assert.deepEqual(skip.body.error, { code: '9004010B', message: 'The $skip query parameter is not supported' });
+  // 400 9004010B, whose innererror names no Dataverse failure (hosted session F1 summary-F1 API-02c, two runs).
+  assert.deepEqual(
+    skip.body.error,
+    refusal('9004010B', 'The $skip query parameter is not supported', 'QueryParamNotSupported'),
+  );
   const top = await json('/_api/tags?$select=name&$top=3');
   assert.equal(top.body.value.length, 3);
   assert.equal(top.body['@odata.nextLink'], undefined);
@@ -745,7 +768,9 @@ test('$expand of single- and collection-valued navigation properties with nested
     `/_api/accounts(${G(1)})?$select=name&$expand=primarycontactid($select=fullname),contact_customer_accounts($select=fullname;$orderby=fullname desc;$top=1)`,
   );
   assert.equal(body.name, 'Contoso');
-  assert.deepEqual(body.primarycontactid, { fullname: 'Ada Lovelace', contactid: G(11) });
+  const { '@odata.etag': version, ...contact } = body.primarycontactid;
+  assert.deepEqual(contact, { fullname: 'Ada Lovelace', contactid: G(11) });
+  assert.match(version, /^W\/"\d+"$/);
   assert.equal(body.contact_customer_accounts.length, 1);
   assert.equal(body.contact_customer_accounts[0].fullname, 'Bob Stone');
   assert.match(body.contact_customer_accounts[0]['@odata.etag'], /^W\/"\d+"$/);
@@ -836,11 +861,10 @@ test('observed expansion validation preserves the related table permission refus
   assert.equal(response.body.error.code, '90040120');
 });
 
-// @test-kind observation: 2026-12-15 linked portal account and contact reads, expand-parent, expand-primary, expand-recursive and expand-list-parent.
-test('observed keyed reads add the related ETag only to the first lookup level', async (t) => {
-  const { json } = await start(t, {
-    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked lookup fixture' },
-  });
+// @test-kind observation: 2026-12-15 linked portal account and contact reads, expand-parent, expand-primary, expand-recursive and expand-list-parent; the same on another site 2026-12-22, two runs (replay suite upstream-parent-without-read, line-L1-expand).
+test('keyed reads add the related ETag only to the first lookup level, whatever the JSON format', async (t) => {
+  const indented = { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked lookup fixture' };
+  const { json } = await start(t, { observed: indented });
   const account = `/_api/accounts(${G(1)})`;
   const contact = `/_api/contacts(${G(11)})`;
   const expand = '?$select=name&$expand=primarycontactid($select=fullname;$expand=parentcustomerid($select=name))';
@@ -859,6 +883,12 @@ test('observed keyed reads add the related ETag only to the first lookup level',
   assert.equal(list.status, 200);
   assert.equal(list.body.value[0].primarycontactid.contactid, G(11));
   assert.equal(Object.hasOwn(list.body.value[0].primarycontactid, '@odata.etag'), false);
+  const plain = await start(t);
+  const { primarycontactid } = (await plain.json(account + expand)).body;
+  assert.equal(primarycontactid['@odata.etag'], (await plain.json(contact + '?$select=fullname')).body['@odata.etag']);
+  assert.equal(Object.hasOwn(primarycontactid.parentcustomerid, '@odata.etag'), false);
+  const rows = (await plain.json('/_api/accounts' + expand)).body.value;
+  assert.ok(rows.every((row) => !Object.hasOwn(row.primarycontactid ?? {}, '@odata.etag')));
 });
 
 // @test-kind observation: 2026-12-15 linked portal expand-list-children and expand-children, inverse lookup annotation order.
@@ -906,10 +936,15 @@ test('observed collection expansions use SQL GUID order before applying $top', a
     parentcustomerid: { id: G(1), logical_name: 'account', name: 'Contoso' },
   }));
   const observed = await start(t, {
+    settings: KEYED_CONTACTS,
     state: structuredClone(state),
     observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked child order fixture' },
   });
-  const standard = await start(t, { state: structuredClone(state) });
+  const standard = await start(t, {
+    settings: KEYED_CONTACTS,
+    state: structuredClone(state),
+    observed: LOCAL_READS,
+  });
   async function children(server, options = '', list = false) {
     const account = list ? '/_api/accounts' : `/_api/accounts(${G(1)})`;
     const filter = list ? '&$filter=accountid eq ' + G(1) : '';
@@ -939,7 +974,7 @@ test('keyed nested collection links require a visible child beyond the requested
     evidence: 'Child paging controls',
   };
   const settings = {
-    ...SETTINGS,
+    ...KEYED_CONTACTS,
     'Webapi/account/fields': SETTINGS['Webapi/account/fields'].replace(',contact_customer_accounts', ''),
   };
   const { json } = await start(t, { observed, settings });
@@ -1028,7 +1063,7 @@ test('a keyset site follows every signed page of a nested child collection', asy
   };
   const state = fixture();
   state.tables.contact[2].parentcustomerid = state.tables.contact[0].parentcustomerid;
-  const { json } = await start(t, { observed, state });
+  const { json } = await start(t, { settings: KEYED_CONTACTS, observed, state });
   const expand = 'contact_customer_accounts($select=contactid,fullname;$top=1;$expand=parentcustomerid($select=name))';
   const first = await json(`/_api/accounts(${G(1)})?$select=name&$expand=${expand}`);
   assert.equal(first.status, 200);
@@ -1100,7 +1135,7 @@ test('nested child cursors enforce page, query and read boundaries', async (t) =
   };
   const three = fixture();
   three.tables.contact[2].parentcustomerid = three.tables.contact[0].parentcustomerid;
-  const { json } = await start(t, { observed, state: three });
+  const { json } = await start(t, { settings: KEYED_CONTACTS, observed, state: three });
   const url = `/_api/accounts(${G(1)})?$select=name&$expand=contact_customer_accounts($select=contactid,fullname;$top=1;$expand=parentcustomerid($select=name))`;
   const key = 'contact_customer_accounts@odata.nextLink';
   const first = await json(url);
@@ -1157,7 +1192,7 @@ test('nested child cursors enforce page, query and read boundaries', async (t) =
     { id: 'accounts', entity: 'account', scope: 'global', roles: ['Reader'], operations: ['read'] },
     { id: 'own', entity: 'contact', scope: 'self', roles: ['Reader'], operations: ['read'] },
   ];
-  const scoped = await start(t, { observed, state });
+  const scoped = await start(t, { settings: KEYED_CONTACTS, observed, state });
   const visible = await scoped.json(url);
   assert.equal(visible.status, 200);
   assert.deepEqual(
@@ -1165,7 +1200,8 @@ test('nested child cursors enforce page, query and read boundaries', async (t) =
     [G(11)],
   );
   assert.equal(Object.hasOwn(visible.body, key), false);
-  assert.equal(Object.hasOwn((await shared.json(url)).body, key), false);
+  const single = await start(t, { settings: KEYED_CONTACTS, observed: LOCAL_READS });
+  assert.equal(Object.hasOwn((await single.json(url)).body, key), false);
 });
 
 // @test-kind observation: Linked Power Pages 2026-12-15, parallel-list and list-children with inverse lookups, keyed controls and plain list expansions.
@@ -1196,24 +1232,30 @@ test('observed list expansions back to the parent suppress synthetic link metada
   assert.equal(keyed.status, 200);
   assert.ok(keyed.body.contact_customer_accounts[0]['@odata.etag']);
   const plain = await json(list + '&$expand=contact_customer_accounts($select=fullname)');
-  const legacy = await standard.json(list + option);
-  for (const result of [plain, legacy]) {
-    assert.equal(result.status, 200);
-    assert.equal(result.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
-    const account = result.body.value[0],
-      child = account.contact_customer_accounts[0];
-    assert.ok(account['contact_customer_accounts@odata.nextLink']);
-    assert.ok(child['@odata.etag']);
-    assert.equal(child._parentcustomerid_value, G(1));
-  }
+  assert.equal(plain.status, 200);
+  assert.equal(plain.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
+  const [account] = plain.body.value;
+  assert.ok(account['contact_customer_accounts@odata.nextLink']);
+  assert.ok(account.contact_customer_accounts[0]['@odata.etag']);
+  assert.equal(account.contact_customer_accounts[0]._parentcustomerid_value, G(1));
+  // The same without the setting of the JSON format (recorded live 2026-12-24, two runs).
+  const compact = await standard.json(list + option);
+  assert.equal(compact.status, 200);
+  assert.equal(compact.body['@Microsoft.Dynamics.CRM.totalrecordcount'], 0);
+  assert.equal(Object.hasOwn(compact.body.value[0], 'contact_customer_accounts@odata.nextLink'), false);
+  assert.deepEqual(
+    compact.body.value[0].contact_customer_accounts.map((child) => Object.hasOwn(child, '@odata.etag')),
+    [false, false],
+  );
 });
 
 // @test-kind observation: Linked Power Pages 2026-12-15, parent-children and parent-both, keyed lookups with nested inverse collections.
 test('observed keyed lookups keep sibling fields but return an empty expanded inverse collection', async (t) => {
   const { json } = await start(t, {
+    settings: KEYED_CONTACTS,
     observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested lookup fixture' },
   });
-  const standard = await start(t);
+  const standard = await start(t, { settings: KEYED_CONTACTS });
   const lookup = '/_api/contacts(' + G(11) + ')?$select=fullname&$expand=parentcustomerid($select=name;$expand=';
   const suffix = 'contact_customer_accounts($select=fullname))';
   for (const prefix of ['', 'primarycontactid($select=fullname),']) {
@@ -1230,9 +1272,10 @@ test('observed keyed lookups keep sibling fields but return an empty expanded in
     assert.equal(list.body['@Microsoft.Dynamics.CRM.totalrecordcount'], 0);
     assert.equal(parent.contact_customer_accounts.length, 2);
     for (const child of parent.contact_customer_accounts) assert.equal(Object.hasOwn(child, '@odata.etag'), false);
-    const legacy = await standard.json(path);
-    assert.equal(legacy.status, 200);
-    assert.equal(legacy.body.parentcustomerid.contact_customer_accounts.length, 2);
+    // The same without the setting of the JSON format (recorded live 2026-12-24, two runs).
+    const compact = await standard.json(path);
+    assert.equal(compact.status, 200);
+    assert.deepEqual(compact.body.parentcustomerid.contact_customer_accounts, []);
   }
 });
 
@@ -1276,8 +1319,10 @@ test('observed nested collection metadata depends on the root and the full expan
   assert.equal(lookups.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
 });
 
-test('$apply groupby and aggregate', async () => {
-  const { json } = shared;
+test('$apply groupby and aggregate on a site that answers the values', async (t) => {
+  const { json } = await start(t, {
+    observed: { webApiApply: 'local' },
+  });
   const { status, body } = await json(
     '/_api/accounts?$apply=groupby((statecode),aggregate(employees with sum as total))',
   );
@@ -1288,13 +1333,10 @@ test('$apply groupby and aggregate', async () => {
   ]);
 });
 
-// @test-kind observation+unproven: the column and navigation route answers are hosted session F1 captures (paqvilo-developer hosted-f1 summary-F1 API-02c, runs/a and runs/b odata-shapes property, property-value, navigation-contact, navigation-collection); the navigation $count answer is the follow-up capture (summary-F1 Follow-up 2026-11-27, runs/a and runs/b nav-followup navcount-*); the alternate key, table /$count and ETag reads stay local models
+// @test-kind observation+unproven: the column and navigation route answers are hosted session F1 captures (paqvilo-developer hosted-f1 summary-F1 API-02c, runs/a and runs/b odata-shapes property, property-value, navigation-contact, navigation-collection); the navigation $count answer is the follow-up capture (summary-F1 Follow-up 2026-11-27, runs/a and runs/b nav-followup navcount-*); the table /$count refusal is the capture of 2026-12-15 and upstream-fields-star; the alternate key and ETag reads stay local models
 test('single property, $value, navigation and $count routes', async () => {
   const { json, call } = shared;
-  const allColumns = (table) => ({
-    code: '90040101',
-    message: `Attribute All Columns in table ${table} is not enabled for Web Api.`,
-  });
+  const allColumns = (table) => columnRefusal('All Columns', table);
   assert.deepEqual((await json(`/_api/accounts(${G(1)})/name`)).body.error, allColumns('account'));
   assert.equal(await (await call(`/_api/accounts(${G(1)})/name/$value`)).text(), 'Contoso');
   assert.equal((await call(`/_api/accounts(${G(3)})/revenue/$value`)).status, 204, 'a null value answers 204');
@@ -1304,7 +1346,9 @@ test('single property, $value, navigation and $count routes', async () => {
   assert.deepEqual(single.body.error, allColumns('contact'));
   // A navigation $count answers 400 9004010A (hosted session F1 follow-up 2026-11-27, runs/a and runs/b nav-followup).
   assert.equal((await call(`/_api/accounts(${G(1)})/contact_customer_accounts/$count`)).status, 400);
-  assert.equal(await (await call('/_api/accounts/$count')).text(), '3');
+  // The column list goes to the scalar route too, which Dataverse refuses (three hosted sites).
+  const counted = await json('/_api/accounts/$count');
+  assert.deepEqual([counted.status, counted.body.error.cdscode], [400, '0x80060888']);
   const alternate = await json("/_api/accounts(accountnumber='ACC-0002')?$select=name");
   assert.equal(alternate.body.name, 'Fabrikam');
   const missing = await json(`/_api/accounts(${G(9)})`);
@@ -1314,12 +1358,13 @@ test('single property, $value, navigation and $count routes', async () => {
   const etag = (await json(`/_api/accounts(${G(1)})?$select=name`)).body['@odata.etag'];
   assert.equal(
     (await call(`/_api/accounts(${G(1)})?$select=name`, { headers: { 'If-None-Match': etag } })).status,
-    304,
+    200,
+    'the portal ignores If-None-Match',
   );
 });
 
 test('writes: create, representation, update, upsert, preconditions, property PUT/DELETE and delete', async (t) => {
-  const { json, call, app } = await start(t);
+  const { json, call, app } = await start(t, { observed: LOCAL_WRITE_HEADERS });
   const created = await call('/_api/accounts', {
     method: 'POST',
     body: { name: 'Litware', revenue: 10.555, industrycode: 2 },
@@ -1327,7 +1372,7 @@ test('writes: create, representation, update, upsert, preconditions, property PU
   assert.equal(created.status, 204);
   const id = created.headers.get('entityid');
   assert.match(id, /^[0-9a-f-]{36}$/);
-  assert.equal(created.headers.get('odata-entityid'), `${app.url}/_api/accounts(${id})`);
+  assert.equal(created.headers.get('odata-entityid'), `${app.url}/api/data/v9.1/accounts(${id})`);
   const row = app.store.snapshot().tables.account.find((item) => item.accountid === id);
   assert.equal(row.revenue, 10.56, 'money values round to the column precision');
   assert.equal(row.statecode, 0);
@@ -1414,7 +1459,7 @@ test('writes: create, representation, update, upsert, preconditions, property PU
 });
 
 test('write validation follows Dataverse types inside the CDSError envelope', async (t) => {
-  const { json } = await start(t);
+  const { json } = await start(t, { observed: { ...LOCAL_WRITE_HEADERS, webApiErrorDetails: 'diagnostic' } });
   const cases = [
     [{ name: 5 }, '0x80048d19', "Cannot convert the literal '5' to the expected type 'Edm.String'."],
     [
@@ -1462,10 +1507,11 @@ test('innererror is omitted unless Webapi/error/innererror is true', async (t) =
   assert.deepEqual(Object.keys(response.body.error).sort(), ['cdscode', 'code', 'message']);
 });
 
-const ALL_ERRORS = { webApiInnerError: 'all-errors', evidence: 'synthetic: every error carries innererror' };
+const ALL_ERRORS = { webApiInnerError: 'all-errors', webApiErrorDetails: 'diagnostic' };
+const DATAVERSE_ERRORS = { webApiInnerError: 'dataverse-errors', evidence: 'synthetic: Dataverse failures only' };
 
-test('observed webApiInnerError all-errors adds innererror to every error envelope', async (t) => {
-  const { json } = await start(t, { observed: ALL_ERRORS });
+test('Webapi/error/innererror true adds innererror to every error envelope, without an observed setting', async (t) => {
+  const { json } = await start(t);
   const unexpected = 'An unexpected error occurred while processing the request';
   assert.deepEqual((await json('/_api/ppsimparitymissings?$top=1')).body.error, {
     code: '9004010A',
@@ -1490,8 +1536,9 @@ test('observed webApiInnerError all-errors adds innererror to every error envelo
     message: column,
     innererror: { code: '90040101', message: column, type: 'AttributePermissionIsMissing' },
   });
-  // Dataverse failures keep their code and message without a portal exception type.
-  const cds = await json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { name: 5 } });
+  // Dataverse failures keep their code and message without a portal exception type; here with the text of Mirage.
+  const detailed = await start(t, { observed: { webApiErrorDetails: 'diagnostic' } });
+  const cds = await detailed.json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { name: 5 } });
   assert.deepEqual(cds.body.error, {
     code: '9004010D',
     message: 'Common Data Service error occurred.',
@@ -1504,7 +1551,7 @@ test('observed webApiInnerError all-errors adds innererror to every error envelo
 });
 
 // @test-kind contract: the module's own innererror scoping over its non-empty error codes
-test('innererror scopes: Webapi/error/innererror false wins, the default keeps it to Dataverse failures', async (t) => {
+test('innererror scopes: Webapi/error/innererror false wins, dataverse-errors keeps it to Dataverse failures', async (t) => {
   const hidden = await start(t, {
     observed: ALL_ERRORS,
     settings: { ...SETTINGS, 'Webapi/error/innererror': 'false' },
@@ -1513,7 +1560,7 @@ test('innererror scopes: Webapi/error/innererror false wins, the default keeps i
     'code',
     'message',
   ]);
-  const plain = shared;
+  const plain = await start(t, { observed: DATAVERSE_ERRORS });
   assert.deepEqual(Object.keys((await plain.json('/_api/ppsimparitymissings')).body.error).sort(), ['code', 'message']);
   const read = new DataError('x', 403, 'PermissionDenied', { operation: 'read', table: 'account' });
   assert.deepEqual(
@@ -1534,7 +1581,11 @@ test('innererror scopes: Webapi/error/innererror false wins, the default keeps i
     },
     'an unhandled failure is the generic 9004010A',
   );
-  assert.equal(webApiErrorResponse(read, { innerError: true }).body.error.innererror, undefined);
+  assert.equal(
+    webApiErrorResponse(read, { innerError: true, innerErrorScope: 'dataverse-errors' }).body.error.innererror,
+    undefined,
+  );
+  assert.equal(webApiErrorResponse(read).body.error.innererror, undefined, 'no site setting, no innererror');
   const token = new DataError('x', 403, 'HttpAntiForgeryException');
   assert.equal(
     webApiErrorResponse(token, { innerError: true, innerErrorScope: 'all-errors' }).body.error.innererror.type,
@@ -1559,19 +1610,16 @@ test('the table permission check precedes the select-less projection of a collec
   const denied = await start(t, { state: anonymousState([]) });
   const select = await denied.json('/_api/contacts?$top=1');
   assert.equal(select.status, 403);
-  assert.deepEqual(select.body.error, {
-    code: '90040120',
-    message: "You don't have permission to read the contact table.",
-  });
+  assert.deepEqual(select.body.error, readRefusal('contact'));
   const granted = await start(t, {
     state: anonymousState([
       { id: 'public-contacts', entity: 'contact', scope: 'global', roles: ['Anonymous Users'], operations: ['read'] },
     ]),
   });
-  assert.deepEqual((await granted.json('/_api/contacts?$select=secretnote&$top=1')).body.error, {
-    code: '90040101',
-    message: 'Attribute secretnote in table contact is not enabled for Web Api.',
-  });
+  assert.deepEqual(
+    (await granted.json('/_api/contacts?$select=secretnote&$top=1')).body.error,
+    columnRefusal('secretnote', 'contact'),
+  );
   // Live sites answer a select-less collection read with the listed columns (three hosted sites, signed in and
   // anonymous, two runs each), although Microsoft Learn (power-pages/configure/read-operations) documents an error.
   const selectLess = await granted.json('/_api/contacts?$top=1');
@@ -1588,7 +1636,9 @@ test("Web API responses carry the site's HTTP/* headers and no X-Content-Type-Op
       'HTTP/Content-Security-Policy/InjectHeader': 'true',
       'HTTP/X-Frame-Options': 'DENY',
       'HTTP/Referrer-Policy': 'strict-origin-when-cross-origin',
+      ...EVERY_COLUMN.settings,
     },
+    observed: EVERY_COLUMN.observed,
   });
   // A collection, an error and the plain-text $count.
   for (const route of ['/_api/accounts?$select=name', '/_api/ppsimparitymissings', '/_api/accounts/$count']) {
@@ -1610,8 +1660,7 @@ test("Web API responses carry the site's HTTP/* headers and no X-Content-Type-Op
   assert.equal((await off.json('/_api/accounts?$select=name')).headers.get('content-security-policy'), null);
 });
 
-test('Self, Contact and Account grants give anonymous visitors no read permission', async (t) => {
-  const denied = "You don't have permission to read the contact table.";
+test('Self, Contact and Account grants give anonymous visitors no row', async (t) => {
   for (const scope of ['self', 'contact', 'account']) {
     const { json } = await start(t, {
       state: anonymousState([
@@ -1619,10 +1668,10 @@ test('Self, Contact and Account grants give anonymous visitors no read permissio
       ]),
     });
     const read = await json('/_api/contacts?$select=fullname');
-    assert.equal(read.status, 403, scope);
-    assert.deepEqual(read.body.error, { code: '90040120', message: denied }, scope);
+    // The site compares with the empty id: a list without rows (recorded 2026-12-24, two runs).
+    assert.deepEqual([read.status, read.body.value], [200, []], scope);
   }
-  // A parent chain counts when it ends in a global grant, not when it ends in Self.
+  // A parent chain that ends in a global grant shows its rows, one that ends in Self shows none.
   const chain = (rootScope) =>
     anonymousState([
       { id: 'root', entity: 'account', scope: rootScope, roles: ['Anonymous Users'], operations: ['read'] },
@@ -1640,7 +1689,7 @@ test('Self, Contact and Account grants give anonymous visitors no read permissio
   assert.equal(viaGlobal.status, 200);
   assert.deepEqual(viaGlobal.body.value.map((row) => row.fullname).sort(), ['Ada Lovelace', 'Bob Stone']);
   const viaSelf = await (await start(t, { state: chain('self') })).json('/_api/contacts?$select=fullname');
-  assert.equal(viaSelf.status, 403);
+  assert.deepEqual([viaSelf.status, viaSelf.body.value], [200, []]);
   // A signed-in contact keeps its Self grant.
   const signedIn = anonymousState([
     { id: 'own', entity: 'contact', scope: 'self', roles: ['Authenticated Users'], operations: ['read'] },
@@ -1699,10 +1748,7 @@ test('observed anonymousDataAccess blocked denies anonymous reads that an Anonym
   const anonymous = await start(t, { state: anonymousState(permissions), observed: blocked });
   const read = await anonymous.json('/_api/accounts?$select=name&$top=1');
   assert.equal(read.status, 403);
-  assert.deepEqual(read.body.error, {
-    code: '90040120',
-    message: "You don't have permission to read the account table.",
-  });
+  assert.deepEqual(read.body.error, readRefusal('account'));
   assert.equal(
     (await anonymous.json('/_api/accounts?$top=1')).body.error.code,
     '90040120',
@@ -1808,7 +1854,7 @@ test('alternate keys are unique and duplicate primary keys are rejected', async 
 });
 
 // @test-kind unproven+observation+security: local model of the portal Web API refusals (file kind), which refuse writes without the anti-forgery token; the token refusals are hosted session F4's 401 90040107 (paqvilo-developer hosted-f4 swap runs a and b); the cloud-flow answer for an id no consumer has is hosted session F8's 404 IncorrectFlowId (roles group, paqvilo-developer hosted-f8 summary-F8.md)
-test('anti-forgery tokens, disabled tables, configuration tables, entity set names and cloud flows', async () => {
+test('anti-forgery tokens, disabled tables, configuration tables, entity set names and cloud flows', async (t) => {
   const { json, call } = shared;
   const missing = await json('/_api/accounts', { method: 'POST', body: { name: 'No token' }, token: false });
   assert.equal(missing.status, 401);
@@ -1829,28 +1875,29 @@ test('anti-forgery tokens, disabled tables, configuration tables, entity set nam
   assert.equal((await call('/_api/accounts?$select=name')).status, 200, 'reads need no token');
   const snippet = await json('/_api/adx_contentsnippets');
   assert.equal(snippet.status, 404);
-  assert.deepEqual(snippet.body.error, {
-    code: '9004010E',
-    message: 'Configuration table adx_contentsnippet is not supported.',
-  });
+  assert.deepEqual(
+    snippet.body.error,
+    refusal(
+      '9004010E',
+      'Configuration table adx_contentsnippet is not supported.',
+      'ConfigurationResourceNotSupported',
+    ),
+  );
   // Segments are entity set names: an unknown set, a logical name or a function names no
-  // entity set and answers 400 9004010A.
+  // entity set and answers 400 9004010A on a site without the JSON.NET gateway.
+  const plain = await start(t, { observed: LOCAL_READS });
   for (const route of ['/_api/ppsimparitymissings?$top=1', '/_api/account', '/_api/WhoAmI']) {
-    const unknown = await json(route);
+    const unknown = await plain.json(route);
     assert.equal(unknown.status, 400, route);
-    assert.deepEqual(
-      unknown.body.error,
-      { code: '9004010A', message: 'An unexpected error occurred while processing the request' },
-      route,
-    );
+    assert.deepEqual(unknown.body.error, UNEXPECTED, route);
     assert.equal(unknown.headers.get('x-sim-error-code'), 'UnknownEntitySet', route);
   }
   const virtualTable = await json('/_api/mspp_webpages');
   assert.equal(virtualTable.status, 404);
-  assert.deepEqual(virtualTable.body.error, {
-    code: '9004010C',
-    message: 'Resource not found for the segment mspp_webpage.',
-  });
+  assert.deepEqual(
+    virtualTable.body.error,
+    refusal('9004010C', 'Resource not found for the segment mspp_webpage.', 'ResourceDoesNotExists'),
+  );
   assert.equal(
     (await json('/_api/mspp_websiteaccesses')).body.error.message,
     'Resource not found for the segment mspp_websiteaccess.',
@@ -1897,17 +1944,27 @@ test('table permission denials map to 90040120 (read) and the documented write c
   const { json } = await start(t, { state });
   const denied = await json('/_api/accounts?$select=name');
   assert.equal(denied.status, 403);
-  assert.deepEqual(denied.body.error, {
-    code: '90040120',
-    message: "You don't have permission to read the account table.",
-  });
+  assert.deepEqual(denied.body.error, readRefusal('account'));
   assert.equal(denied.headers.get('x-sim-error-code'), 'PermissionDenied');
   const create = await json('/_api/tags', { method: 'POST', body: { name: 'Bronze' } });
-  assert.deepEqual(create.body.error, { code: '90040103', message: "You don't have permission to create tag entity." });
+  assert.deepEqual(
+    create.body.error,
+    refusal(
+      '90040103',
+      'You don’t have permission to create records for tag table.',
+      'EntityPermissionCreateIsMissing',
+    ),
+  );
   const update = await json(`/_api/tags(${G(21)})`, { method: 'PATCH', body: { name: 'Platinum' } });
-  assert.deepEqual(update.body.error, { code: '90040102', message: "You don't have permission to update tag entity." });
+  assert.deepEqual(
+    update.body.error,
+    refusal('90040102', 'You don’t have permission to update tag table.', 'TablePermissionWriteIsMissingDuringUpdate'),
+  );
   const remove = await json(`/_api/tags(${G(21)})`, { method: 'DELETE' });
-  assert.deepEqual(remove.body.error, { code: '90040104', message: "You don't have permission to delete tag entity." });
+  assert.deepEqual(
+    remove.body.error,
+    refusal('90040104', 'You don’t have permission to delete tag table.', 'TablePermissionDeleteIsMissing'),
+  );
 });
 
 test("FetchXML link-entity tables need read permission; lookup names don't depend on the related table", async (t) => {
@@ -1923,10 +1980,7 @@ test("FetchXML link-entity tables need read permission; lookup names don't depen
     '<fetch><entity name="account"><attribute name="name"/><link-entity name="contact" from="contactid" to="primarycontactid" alias="c"><attribute name="fullname"/></link-entity></entity></fetch>';
   const joined = await json(`/_api/accounts?fetchXml=${encodeURIComponent(xml)}`);
   assert.equal(joined.status, 403);
-  assert.deepEqual(joined.body.error, {
-    code: '90040120',
-    message: "You don't have permission to read the contact table.",
-  });
+  assert.deepEqual(joined.body.error, readRefusal('contact'));
   const own = await json(
     `/_api/accounts?fetchXml=${encodeURIComponent('<fetch><entity name="account"><attribute name="name"/></entity></fetch>')}`,
   );
@@ -1940,7 +1994,7 @@ test('$expand and navigation reads need read permission on the related table', a
   state.permissions = [{ id: 'accounts', entity: 'account', scope: 'global', roles: ['Reader'], operations: ['read'] }];
   state.simulator.identity = { id: G(11), roles: ['Reader'] };
   const { json } = await start(t, { state });
-  const denied = { code: '90040120', message: "You don't have permission to read the contact table." };
+  const denied = readRefusal('contact');
   for (const route of [
     '/_api/accounts?$select=name&$expand=primarycontactid($select=fullname)',
     '/_api/accounts?$select=name&$expand=contact_customer_accounts($select=fullname)',
@@ -2001,10 +2055,7 @@ test('FetchXML many-to-many traversals need read permission on both tables, not 
     await start(t, { state: accountsOnly })
   ).json(`/_api/accounts?fetchXml=${encodeURIComponent(xml)}`);
   assert.equal(denied.status, 403);
-  assert.deepEqual(denied.body.error, {
-    code: '90040120',
-    message: "You don't have permission to read the tag table.",
-  });
+  assert.deepEqual(denied.body.error, readRefusal('tag'));
 });
 
 test("lookup names use the related table's primary name column, not a publisher default", async () => {
@@ -2039,7 +2090,7 @@ test("lookup names use the related table's primary name column, not a publisher 
   assert.equal(formatted[`_parentid_value${FORMATTED}`], 'Account name', 'standard tables use name');
 });
 
-test('$filter follows three-valued logic: not, and/or and functions over null are unknown', async (t) => {
+test('$filter follows three-valued logic: not and and/or over null are unknown, and a negated text function takes a null', async (t) => {
   const state = fixture();
   state.tables.account.push({
     accountid: G(4),
@@ -2074,13 +2125,31 @@ test('$filter follows three-valued logic: not, and/or and functions over null ar
     'Litware',
     'Northwind',
   ]);
-  assert.deepEqual(await names("/_api/accounts?$select=name&$filter=not (contains(description,'x'))"), []);
+  // Recorded 2026-12-22, two runs: a negated text function returns every other row, those without a value included.
+  assert.deepEqual(await names("/_api/accounts?$select=name&$filter=not (contains(description,'x'))"), [
+    'Contoso',
+    'Fabrikam',
+    'Litware',
+    'Northwind',
+  ]);
   // eq null and ne null are definite.
   assert.deepEqual(await names('/_api/accounts?$select=name&$filter=not (employees eq null)'), [
     'Contoso',
     'Fabrikam',
     'Northwind',
   ]);
+});
+
+// @test-kind observation: dec17-portal route-function-whoami (demo runs a and b of two sessions): a function answers 404 9004010C naming its segment, an unknown set 400 9004010A
+test('without an observed value a function is a segment the portal does not serve', async (t) => {
+  const { json } = await start(t, { settings: { ...SETTINGS, 'Webapi/error/innererror': 'false' } });
+  const operation = await json('/_api/WhoAmI');
+  assert.equal(operation.status, 404);
+  assert.deepEqual(operation.body.error, { code: '9004010C', message: 'Resource not found for the segment WhoAmI.' });
+  for (const route of ['/_api/ppsimparitymissings?$top=1', '/_api/account']) {
+    const unknown = await json(route);
+    assert.deepEqual([unknown.status, unknown.body.error.code], [400, '9004010A'], route);
+  }
 });
 
 test("paging links bind to the store's data revision, not a digest of the state", async (t) => {

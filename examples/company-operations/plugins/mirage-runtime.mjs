@@ -137,11 +137,7 @@ async function loadExportedPluginDocuments(root) {
 }
 function registeredNativeSteps(nativeRegistration, sdkMessages) {
   const filters = new Map(nativeRegistration.filters.map((filter) => [filter.sdkmessagefilterid, filter]));
-  for (const message of nativeRegistration.messages)
-    sdkMessages[message.sdkmessageid] = {
-      name: message.name,
-      evidence: 'Fresh native SDK message registration snapshot',
-    };
+  for (const message of nativeRegistration.messages) sdkMessages[message.sdkmessageid] = { name: message.name };
   return nativeRegistration.steps.map((step) => ({
     id: step.sdkmessageprocessingstepid,
     name: step.name,

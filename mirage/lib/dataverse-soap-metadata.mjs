@@ -355,6 +355,10 @@ function typedReply(name, results = []) {
   };
 }
 
+// The SolutionUniqueName parameter of a request, as the header the Web API takes for it.
+export const solutionHeaders = (s) =>
+  s.solutionUniqueName == null ? {} : { 'mscrm.solutionuniquename': s.solutionUniqueName };
+
 // The Web API route for one metadata write, called in process with the SOAP caller.
 async function metadataWriteCall(api, s, method, path, body, headers = {}) {
   const url = new URL(`/api/data/${s.version}/${path}`, s.origin);
@@ -365,7 +369,7 @@ async function metadataWriteCall(api, s, method, path, body, headers = {}) {
     version: s.version,
     route: parseDataverseRoute(url.pathname),
     prefer: parsePrefer(''),
-    headers,
+    headers: { ...solutionHeaders(s), ...headers },
     body,
     user: s.user,
     caller: s.caller,

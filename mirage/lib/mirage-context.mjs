@@ -1,5 +1,3 @@
-import path from 'node:path';
-import { selectedPluginSettings } from './source-state.mjs';
 import { createSimulator } from '../server.mjs';
 import { DataStore } from './data.mjs';
 import { initialState } from './bootstrap.mjs';
@@ -8,14 +6,22 @@ import { migrateScenarioState } from './state-migration.mjs';
 import { discoverPacks, presetLibrary, presetDescriptor, packModules } from './preset-registry.mjs';
 import { activatePackDeniedRoutes } from '../parity-suite.mjs';
 import { importPortal } from './importer.mjs';
-import { loadConfig, loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
-import { loadProjectConfig, projectSummary, projectOrigin } from './project-config.mjs';
-import { resolveSolutionRoots } from './solution-roots.mjs';
+import { catalogueFolders, loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
+import { loadProjectConfig } from './project-config.mjs';
 import { fileURLToPath } from 'node:url';
-import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
+import { loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { scanSolutionSources, buildSolutionSchema } from './solution-schema.mjs';
 import { sourceDirectoryDigest } from './solution-cache.mjs';
-import { runtimeOptions, configuredSettingKeys } from './config-keys.mjs';
+import { PortalSourceCache } from './portal-source-cache.mjs';
+import { assertKnownOptions } from './known-options.mjs';
+import { SELECTION_OPTIONS } from './runtime-option-names.mjs';
+import { abortable, assertSignal, throwIfAborted } from './start-signal.mjs';
+import {
+  assertSelectors,
+  configuredRuntimeOptions,
+  resolveRuntimeSelection,
+  withoutUndefined,
+} from './configured-runtime.mjs';
 
 const immutable = (value) => {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -25,51 +31,43 @@ const immutable = (value) => {
   return value;
 };
 
-function createBoundSimulator(context, settings) {
+// A startup profile belongs to one start: the context's createSimulator takes it.
+const CONTEXT_OPTIONS = [
+  ...SELECTION_OPTIONS.filter((name) => name !== 'profile'),
+  'packs',
+  'portal',
+  'metadata',
+  'onStartup',
+  'signal',
+];
+
+async function createBoundSimulator(context, settings) {
   const {
     options,
-    project,
-    selected,
-    cfg,
-    sourceDir,
-    origin,
-    solutionRoots,
-    solutionOrder,
-    profileConfig,
+    selection,
     loaded,
     portal,
     portalDigest,
+    portalSources,
     solutionScan,
     solutionSchema,
     metadata,
     activeProfiles,
   } = context;
+  const { cfg, selected, sourceDir, solutionRoots, solutionOrder } = selection;
+  const configured = configuredRuntimeOptions(selection, settings);
+  const ownSources = settings?.sourceDir === undefined && settings?.solutionRoots === undefined;
   return createSimulator({
     onStartup: options.onStartup,
-    // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
-    ...runtimeOptions({ project, portal: selected, catalogue: cfg?.mirageConfig }),
-    configuredSettings: configuredSettingKeys({ project, portal: selected, catalogue: cfg?.mirageConfig }),
-    ...(cfg?.configFile ? { projectRoot: path.dirname(cfg.configFile) } : {}),
-    ...(cfg
-      ? {
-          sourceDir,
-          origin,
-          solutionRoots,
-          solutionOrder,
-          deploymentProfile: selected?.deploymentProfile,
-          deploymentProfiles: profileConfig,
-        }
-      : {}),
-    ...(project ? { project: projectSummary(project, selected.id) } : {}),
-    ...settings,
-    ...selectedPluginSettings(cfg?.mirageConfig),
+    ...configured,
     packs: loaded,
-    ...(settings?.sourceDir === undefined && settings?.solutionRoots === undefined && portal
+    ...(ownSources && portal && configured.sourceDir === sourceDir
       ? {
           importedSources: {
             sourceDir,
             portal,
             portalDigest,
+            portalSources,
             solutionScan,
             solutionSchema,
             solutionData: metadata,
@@ -89,18 +87,43 @@ function assertProfileConfiguration(selected, profileConfig) {
     throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
 }
 
-/** Bind trusted project packs once. No implicit adjacent module discovery. */
-/* NOSONAR */ export async function createMirageContext({
+/** The packs of every site of a catalogue. A project that a site links adds its own. */
+async function cataloguePacks(config, repo) {
+  const catalogue = loadCatalogue({ config, ...(repo ? { repo } : {}) }, process.env);
+  const entries = [];
+  for (const settings of Object.values(catalogue.sites)) {
+    const mirage = resolveMirageConfig(settings.mirage, catalogueFolders(catalogue));
+    entries.push(...mirage.dataPacks);
+    if (mirage.project) entries.push(...(await packModules({ project: await loadProjectConfig(mirage.project) })));
+  }
+  return entries;
+}
+
+/**
+ * Bind trusted project packs once. No implicit adjacent module discovery.
+ * An aborted `signal` rejects with an AbortError at the next phase; the context's createSimulator takes its own.
+ */
+export async function createMirageContext(options = {}) {
+  assertKnownOptions('createMirageContext(options)', options, CONTEXT_OPTIONS);
+  assertSignal('createMirageContext(options)', options.signal);
+  assertSelectors('createMirageContext(options)', options, { catalogueAlone: true });
+  return abortable(options.signal, () => bindContext(options));
+}
+
+/* NOSONAR */ async function bindContext({
   packs = [],
   config,
   site,
   env,
   repo,
   sourceProfile,
+  projectFile,
+  portalId,
   portal,
   metadata,
+  signal,
   ...options
-} = {}) {
+}) {
   const started = performance.now();
   const phase = (name) => {
     try {
@@ -110,57 +133,22 @@ function assertProfileConfiguration(selected, profileConfig) {
     } catch {
       /* progress observer only */
     }
+    throwIfAborted(signal);
   };
   phase('context-configuration');
-  if (sourceProfile && (!config || site === undefined))
-    throw new Error('Selecting a source profile requires config and site.');
   if (config instanceof URL) config = fileURLToPath(config);
+  const selection = await resolveRuntimeSelection({ config, site, env, repo, sourceProfile, projectFile, portalId });
   // A catalogue without a selected site is a pack binding for project tests. Do not
   // import an arbitrary default portal or require its checkout to exist.
-  const allEntries = [];
-  if (config && site === undefined) {
-    const catalogue = loadCatalogue({ config, ...(repo ? { repo } : {}) }, process.env);
-    for (const settings of Object.values(catalogue.sites)) {
-      const mirage = resolveMirageConfig(settings.mirage, catalogue);
-      allEntries.push(...mirage.dataPacks);
-      if (mirage.project) {
-        const project = await loadProjectConfig(mirage.project);
-        allEntries.push(...(await packModules({ project })));
-      }
-    }
-  }
-  const cfg =
-    config && site !== undefined
-      ? await loadConfig(
-          {
-            config,
-            site,
-            'source-profile': sourceProfile,
-            ...(env !== undefined ? { env } : {}),
-            ...(repo ? { repo } : {}),
-          },
-          process.env,
-        )
-      : null;
-  const project = cfg?.mirageConfig.project ? await loadProjectConfig(cfg.mirageConfig.project) : null;
-  const selected =
-    project?.portals.find((item) => item.sourceDir === cfg.sourceDir) ??
-    project?.portals.find((item) => item.id === project.defaultPortal);
-  const sourceDir = selected?.sourceDir ?? cfg?.sourceDir;
-  const solutionRoots =
-    selected?.solutionRoots ??
-    (cfg ? (await resolveSolutionRoots({ sourceDir, catalogue: cfg.mirageConfig })).roots : []);
-  const solutionOrder = project?.solutionOrder ?? cfg?.mirageConfig.solutionOrder ?? 'derived';
-  let configuredOrigin = cfg?.origin;
-  if (env === undefined && project) configuredOrigin = projectOrigin(project, selected) ?? cfg.origin;
-  // A local-only catalogue target is not a live reference (same rule as mirage/cli.mjs).
-  const origin = /^https:\/\//i.test(configuredOrigin ?? '') ? configuredOrigin : null;
+  const allEntries = config && site === undefined ? await cataloguePacks(config, repo) : [];
+  const { cfg, project, selected, sourceDir, solutionRoots, solutionOrder, origin, profileConfig } = selection;
   const lcid = project?.lcid ?? cfg?.mirageConfig.dataverse?.localeId ?? 1033;
   phase('context-solution-import');
   const solutionScan =
     !metadata && solutionRoots.length
       ? await scanSolutionSources(solutionRoots, {
           order: solutionOrder,
+          signal,
           analysisLimits: project?.analysisLimits ?? cfg?.mirageConfig.analysisLimits,
         })
       : undefined;
@@ -175,15 +163,16 @@ function assertProfileConfiguration(selected, profileConfig) {
     Object.freeze(solutionScan);
     immutable(solutionSchema);
   }
-  const profileConfig = resolveDeploymentProfiles(cfg?.mirageConfig.deploymentProfiles ?? selected?.deploymentProfiles);
   assertProfileConfiguration(selected, profileConfig);
   const activeProfiles = sourceDir ? await loadDeploymentProfiles(profileConfig) : null;
   phase('context-portal-import');
+  const portalSources = new PortalSourceCache();
   portal ??= sourceDir
     ? await importPortal(sourceDir, {
         deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : selected?.deploymentProfile,
         deploymentProfileFile: activeProfiles.pagesFile,
-        dataModel: selected?.dataModel ?? cfg.mirageConfig?.dataModel,
+        dataModel: selected?.dataModel ?? cfg?.mirageConfig.dataModel,
+        sources: portalSources,
       })
     : undefined;
   const portalDigest = sourceDir ? await sourceDirectoryDigest(sourceDir) : undefined;
@@ -194,7 +183,7 @@ function assertProfileConfiguration(selected, profileConfig) {
     constructor(settings = {}) {
       super({
         platform: cfg?.mirageConfig.platform ?? selected?.platform,
-        ...settings,
+        ...withoutUndefined(settings),
         presetLibrary: settings.presetLibrary ?? library,
       });
     }
@@ -212,17 +201,11 @@ function assertProfileConfiguration(selected, profileConfig) {
       createBoundSimulator(
         {
           options,
-          project,
-          selected,
-          cfg,
-          sourceDir,
-          origin,
-          solutionRoots,
-          solutionOrder,
-          profileConfig,
+          selection,
           loaded,
           portal,
           portalDigest,
+          portalSources,
           solutionScan,
           solutionSchema,
           metadata,
@@ -235,7 +218,7 @@ function assertProfileConfiguration(selected, profileConfig) {
         metadata,
         origin,
         platform: cfg?.mirageConfig.platform ?? selected?.platform,
-        ...settings,
+        ...withoutUndefined(settings),
         packs: loaded,
       }),
     applySolutionData: (state, sourceMetadata = metadata, settings = {}) =>

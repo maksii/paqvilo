@@ -67,6 +67,13 @@ function harness({ denyUpdate = false, denyRead = false, secured = [], permitted
       touchInternal: (c, logical, row) => {
         row.versionnumber = (row.versionnumber ?? 0) + 1;
       },
+      updateInternal: (c, logical, id, data, { writeOptions }) => {
+        const mapping = store.state.mappings[logical];
+        const row = store.state.tables[logical].find((item) => item[mapping.idColumn] === id);
+        hooks.beforeWrite(c, mapping, { operation: 'update', data, existing: { ...row } });
+        Object.assign(row, writeOptions.fileChange.row, { versionnumber: (row.versionnumber ?? 0) + 1 });
+        hooks.afterWrite(c, mapping, { operation: 'update', id });
+      },
     },
   };
   install(api);
@@ -859,6 +866,29 @@ test('project looks the stored rows up once per call, not once per formatted row
   assert.equal(reads, 1);
 });
 
+test('project reads only the stored rows of the page, and none for rows that name no image', () => {
+  const h = harness();
+  const id = (number) => `6f1d7c1e-0000-4000-8000-${String(number).padStart(12, '0')}`;
+  const rows = Array.from({ length: 500 }, (_, index) => ({ documentid: id(index + 1), name: `Row ${index}` }));
+  rows[7].photo = 'aaaaaaaa-0000-4000-8000-0000000000f7';
+  let reads = 0;
+  const counted = new Proxy(rows, {
+    get(target, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1;
+      return Reflect.get(target, key);
+    },
+  });
+  h.store.tableRows = () => counted;
+  const page = (row) => h.hooks.project(request('GET'), h.mapping, [row], { lead: id(8) });
+  page({ documentid: id(8), name: 'Row 7' });
+  assert.equal(reads, 0);
+  // The first page that shows images may read the table once, for its index.
+  page({ documentid: id(8), photo: 'raw' });
+  reads = 0;
+  for (const number of [8, 9, 400]) page({ documentid: id(number), photo: 'raw' });
+  assert.ok(reads < 50, `${reads} rows read for three rows`);
+});
+
 test('the six actions carry CSDL fragments that name their parameter and response types', () => {
   const h = harness();
   for (const op of h.ops) assert.equal(typeof op.csdl, 'string', `${op.name} has csdl`);
@@ -1027,16 +1057,17 @@ after(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-// Rows a message creates go through the records create rules, including the regarding row's appendTo.
-test('a block-committed note needs appendTo on the regarding row', async (t) => {
+// Rows a message creates go through the records create rules: appendTo on the regarding row, then append on the note
+// (recorded order of the two for a create, 2026-12-23).
+test('a block-committed note needs appendTo on the regarding row and append on the note', async (t) => {
   const h = await sharedApi();
   const principals = h.server.organization.api.principals,
     authorize = principals.authorize;
   const seen = [];
+  let withheld = 'appendto:fx_widget';
   principals.authorize = (options) => {
     seen.push(`${options.operation}:${options.entity}`);
-    if (options.operation === 'appendto' && options.entity === 'fx_widget')
-      throw new DataError('Principal is missing prvAppendTofx_widget.', 403, 'PrivilegeDenied');
+    if (seen.at(-1) === withheld) throw new DataError(`Principal is missing ${withheld}.`, 403, 'PrivilegeDenied');
     return authorize.call(principals, options);
   };
   t.after(() => {
@@ -1044,7 +1075,11 @@ test('a block-committed note needs appendTo on the regarding row', async (t) => 
   });
   const committed = await h.blocks('Annotation', ['regarded'], { FileName: 'r.txt' });
   assert.equal(committed.status, 403, JSON.stringify(committed.json));
-  assert.ok(seen.includes('append:annotation') && seen.includes('appendto:fx_widget'), seen.join());
+  assert.equal(seen.at(-1), 'appendto:fx_widget', seen.join());
+  withheld = 'append:annotation';
+  const unappended = await h.blocks('Annotation', ['regarded'], { FileName: 'r.txt' });
+  assert.equal(unappended.status, 403, JSON.stringify(unappended.json));
+  assert.deepEqual(seen.slice(-2), ['appendto:fx_widget', 'append:annotation'], seen.join());
   assert.equal(h.store.tableRows('annotation').length, 0, 'no note is stored');
 });
 

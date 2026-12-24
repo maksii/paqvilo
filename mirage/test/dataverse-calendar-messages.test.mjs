@@ -212,7 +212,7 @@ test('a supplied time zone definition keeps its id and row version', async () =>
   );
 });
 
-test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, CreateException and DeleteOpenInstances', async () => {
+test('a weekly series with an exception: Book, QuerySchedule, CreateException and DeleteOpenInstances', async () => {
   const t = await setup();
   const booked = await action(t.api, 'Book', { user: t.admin, body: weekly() });
   assert.equal(booked.body.ValidationResult.ValidationSuccess, true);
@@ -226,10 +226,9 @@ test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, Cr
     ['2026-11-02T09:00:00.000Z', '2026-11-04T09:00:00.000Z', '2026-11-09T09:00:00.000Z', '2026-11-11T09:00:00.000Z'],
   );
 
-  // Materialise the first three instances, then make the 9 November instance an exception moved to 14:00.
+  // The series came with its four instances; the 9 November one becomes an exception moved to 14:00.
   const master = rows(t, 'recurringappointmentmaster')[0];
-  await action(t.api, 'CreateInstance', { user: t.admin, body: { Target: { id: master.activityid }, Count: 3 } });
-  assert.equal(rows(t, 'appointment').length, 3);
+  assert.equal(rows(t, 'appointment').length, 4);
   const nov9 = rows(t, 'appointment').find((row) => row.scheduledstart === '2026-11-09T09:00:00.000Z');
   assert.ok(nov9, 'the 9 November instance is materialised');
   // The transaction may replace the state, so the row is read again after each write.
@@ -257,7 +256,7 @@ test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, Cr
     entity: 'recurringappointmentmaster',
     body: { Target: { id: nov4.activityid }, OriginalStartDate: '2026-11-04T09:00:00Z', IsDeleted: true },
   });
-  assert.equal(rows(t, 'appointment').length, 2);
+  assert.equal(rows(t, 'appointment').length, 3);
   blocks = await busy(t, '2026-11-01T00:00:00Z', '2026-11-15T00:00:00Z');
   assert.deepEqual(
     blocks.map((block) => block.Start),
@@ -275,7 +274,8 @@ test('a weekly series with an exception: Book, QuerySchedule, CreateInstance, Cr
   );
 });
 
-test('Book refuses a conflicting appointment without writing it, and an invalid time with 0x80060914', async () => {
+// @test-kind observation: the reversed time's error is recorded 2026-12-22, two runs; the conflict is Paqvilo's own model of the scheduling apps
+test('Book refuses a conflicting appointment without writing it, and a reversed time with 0x80040203', async () => {
   const t = await setup();
   const first = await action(t.api, 'Book', {
     user: t.admin,
@@ -319,8 +319,20 @@ test('Book refuses a conflicting appointment without writing it, and an invalid 
       user: t.admin,
       body: { subject: 'Reversed', scheduledstart: '2026-11-21T11:00:00Z', scheduledend: '2026-11-21T10:00:00Z' },
     }),
-    scheduling,
+    (e) =>
+      e.status === 400 &&
+      e.details?.innerCode === '0x80040203' &&
+      e.message === 'scheduled start must be less than or equal to scheduled end',
   );
+  // A series without times keeps the documented scheduling error.
+  const Target = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.recurringappointmentmaster',
+    subject: 'No times',
+    recurrencepatterntype: 0,
+    interval: 1,
+    patternendtype: 1,
+  };
+  await assert.rejects(action(t.api, 'Book', { user: t.admin, body: { Target } }), scheduling);
 });
 
 test('Book keeps the parties of a same-ID email out of appointment scheduling', async () => {
@@ -356,7 +368,10 @@ test('Book keeps the parties of a same-ID email out of appointment scheduling', 
     body: { scheduledstart, scheduledend, requiredattendees: [RESOURCE] },
   });
   assert.equal(other.body.ValidationResult.ValidationSuccess, true);
-  const validated = await action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid }] } });
+  const validated = await action(t.api, 'Validate', {
+    user: t.admin,
+    body: { Activities: [{ activityid, scheduledstart, scheduledend }] },
+  });
   assert.equal(validated.body.Result[0].ValidationSuccess, true);
 });
 
@@ -408,10 +423,14 @@ test('Reschedule moves an appointment when it is free, and Validate reports its 
   });
   assert.equal(moved.body.ValidationResult.ValidationSuccess, true);
   assert.equal(rows(t, 'appointment')[0].scheduledstart, '2026-11-22T12:00:00.000Z');
-  const validated = await action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid: id }] } });
+  const own = { scheduledstart: '2026-11-22T12:00:00Z', scheduledend: '2026-11-22T13:00:00Z' };
+  const validated = await action(t.api, 'Validate', {
+    user: t.admin,
+    body: { Activities: [{ activityid: id, ...own }] },
+  });
   assert.equal(validated.body.Result[0].ValidationSuccess, true);
   await assert.rejects(
-    action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid: UNKNOWN }] } }),
+    action(t.api, 'Validate', { user: t.admin, body: { Activities: [{ activityid: UNKNOWN, ...own }] } }),
     (e) => e.status === 404,
   );
 });
@@ -1169,4 +1188,208 @@ test('the time zone list follows the supplied definitions and answers the curren
   assert.equal(byCode.get(35).bias, 300, 'the zone answers its current standard bias, not the stored one');
   assert.notEqual(byCode.get(35).userinterfacename, 'Eastern (invented)', 'the list answers the localized name');
   assert.deepEqual([byCode.get(9999).bias, byCode.get(9999).userinterfacename], [120, 'Invented']);
+});
+
+// A calendar of its own: one pattern rule in a zone, and the rules of its inner calendar when `inner` is given. Expands it
+// over [start, end) as [Start, End] pairs.
+async function expandRule(t, rule, { inner = null, start, end }) {
+  const table = (name) => (t.store.state.tables[name] ??= []);
+  await t.store.transact(() => {
+    for (const name of ['calendar', 'calendarrule']) table(name).length = 0;
+    table('calendar').push({ calendarid: OUTER }, { calendarid: INNER });
+    const own = { calendarruleid: 'a1000000-0000-4000-8000-000000000001', calendarid: OUTER };
+    table('calendarrule').push({ ...own, ...(inner ? { innercalendarid: INNER } : {}), ...rule });
+    for (const [index, entry] of (inner ?? []).entries())
+      table('calendarrule').push({
+        calendarruleid: `a1000000-0000-4000-8000-00000000001${index}`,
+        calendarid: INNER,
+        ...entry,
+      });
+  });
+  const expanded = await invoke(t.api, 'ExpandCalendar', {
+    user: t.admin,
+    binding: 'entity',
+    entity: 'calendar',
+    target: { id: OUTER },
+    params: { Start: start, End: end },
+  });
+  return expanded.body.result.map((block) => [block.Start, block.End]);
+}
+
+test('a calendar block of the day before that lasts into the window is found', async () => {
+  const t = await setup();
+  const nights = { offset: 1320, duration: 480 };
+  const daily = { pattern: 'FREQ=DAILY;INTERVAL=1', timezonecode: 92 };
+  // 22:00 to 06:00, written on the pattern rule itself and in its inner calendar.
+  for (const [rule, inner] of [
+    [{ ...daily, ...nights }, null],
+    [daily, [nights]],
+  ]) {
+    const night = (from) => [`2026-11-0${from}T22:00:00Z`, `2026-11-0${from + 1}T06:00:00Z`];
+    const window = (start, end) => expandRule(t, rule, { inner, start, end });
+    assert.deepEqual(await window('2026-11-03T00:00:00Z', '2026-11-04T00:00:00Z'), [night(2), night(3)]);
+    assert.deepEqual(await window('2026-11-03T03:00:00Z', '2026-11-03T04:00:00Z'), [night(2)]);
+    assert.deepEqual(await window('2026-11-03T06:00:00Z', '2026-11-03T22:00:00Z'), []);
+  }
+  // A Friday night lasts into Saturday, and no other day has one.
+  const friday = { pattern: 'FREQ=WEEKLY;BYDAY=FR', timezonecode: 92 };
+  assert.deepEqual(
+    await expandRule(t, friday, { inner: [nights], start: '2026-11-07T00:00:00Z', end: '2026-11-13T00:00:00Z' }),
+    [['2026-11-06T22:00:00Z', '2026-11-07T06:00:00Z']],
+  );
+  // A shift of two and a half days is found on its last one.
+  assert.deepEqual(
+    await expandRule(t, friday, {
+      inner: [{ offset: 0, duration: 3600 }],
+      start: '2026-11-08T06:00:00Z',
+      end: '2026-11-08T07:00:00Z',
+    }),
+    [['2026-11-06T00:00:00Z', '2026-11-08T12:00:00Z']],
+  );
+  // The effective interval bounds the days a shift begins on, not the hours it lasts.
+  const bounded = {
+    ...daily,
+    effectiveintervalstart: '2026-11-03T00:00:00Z',
+    effectiveintervalend: '2026-11-04T00:00:00Z',
+  };
+  assert.deepEqual(
+    await expandRule(t, bounded, { inner: [nights], start: '2026-11-03T00:00:00Z', end: '2026-11-08T00:00:00Z' }),
+    [
+      ['2026-11-03T22:00:00Z', '2026-11-04T06:00:00Z'],
+      ['2026-11-04T22:00:00Z', '2026-11-05T06:00:00Z'],
+    ],
+  );
+  // Every other day still counts from the window's first day when the rule has no start of its own.
+  assert.deepEqual(
+    await expandRule(
+      t,
+      { pattern: 'FREQ=DAILY;INTERVAL=2', timezonecode: 92 },
+      {
+        inner: [nights],
+        start: '2026-11-03T00:00:00Z',
+        end: '2026-11-06T00:00:00Z',
+      },
+    ),
+    [
+      ['2026-11-03T22:00:00Z', '2026-11-04T06:00:00Z'],
+      ['2026-11-05T22:00:00Z', '2026-11-06T06:00:00Z'],
+    ],
+  );
+  // A pattern inside the inner calendar takes the outer rule's day, once.
+  assert.deepEqual(
+    await expandRule(t, daily, {
+      inner: [{ pattern: 'FREQ=WEEKLY;BYDAY=TU', ...nights }],
+      start: '2026-11-02T00:00:00Z',
+      end: '2026-11-09T00:00:00Z',
+    }),
+    [['2026-11-03T22:00:00Z', '2026-11-04T06:00:00Z']],
+  );
+});
+
+test('a night block of a lower rank trims the next morning’s hours, for QuerySchedule and Search too', async () => {
+  const t = await setup();
+  await workingHours(t, [CALENDAR_RESOURCE]);
+  await t.store.transact(() => {
+    for (const rule of rows(t, 'calendarrule')) rule.rank = 1;
+    rows(t, 'calendarrule').push({
+      calendarruleid: 'a1000000-0000-4000-8000-000000000003',
+      calendarid: OUTER,
+      pattern: 'FREQ=WEEKLY;BYDAY=SU',
+      timezonecode: 92,
+      offset: 1320,
+      duration: 720,
+      timecode: 2,
+      rank: 0,
+    });
+  });
+  const schedule = await invoke(t.api, 'QuerySchedule', {
+    user: t.admin,
+    params: { ResourceId: CALENDAR_RESOURCE, Start: MON, End: '2026-11-03T00:00:00Z', TimeCodes: ['Available'] },
+  });
+  assert.deepEqual(
+    schedule.body.TimeInfos.map((block) => [block.Start, block.End]),
+    [['2026-11-02T10:00:00.000Z', '2026-11-02T17:00:00.000Z']],
+  );
+  const found = await invoke(t.api, 'Search', {
+    user: t.admin,
+    params: {
+      AppointmentRequest: {
+        Duration: 60,
+        SearchWindowStart: MON,
+        SearchWindowEnd: '2026-11-03T00:00:00Z',
+        NumberOfResults: 1,
+        RequiredResources: [{ ResourceId: CALENDAR_RESOURCE }],
+      },
+    },
+  });
+  assert.equal(found.body.SearchResults.Proposals[0].Start, '2026-11-02T10:00:00.000Z');
+});
+
+test('calendar hours keep the zone’s clock on the days it changes', async () => {
+  const t = await setup();
+  const hours = { offset: 540, duration: 480 };
+  // The zone's code, a day its clock changes and 09:00 to 17:00 of that day in UTC.
+  for (const [timezonecode, day, from, to] of [
+    [105, '2026-03-29', '07:00', '15:00'], // Paris, forward
+    [105, '2026-10-25', '08:00', '16:00'], // Paris, back
+    [35, '2026-03-08', '13:00', '21:00'], // New York, forward
+    [35, '2026-11-01', '14:00', '22:00'], // New York, back
+    [92, '2026-03-29', '09:00', '17:00'], // UTC never changes
+  ])
+    for (const [rule, inner] of [
+      [hours, null],
+      [{}, [hours]],
+    ]) {
+      const blocks = await expandRule(
+        t,
+        { pattern: 'FREQ=DAILY', timezonecode, ...rule },
+        { inner, start: `${day}T08:00:00Z`, end: `${day}T21:00:00Z` },
+      );
+      assert.deepEqual(blocks, [[`${day}T${from}:00Z`, `${day}T${to}:00Z`]], `${timezonecode} on ${day}`);
+    }
+  // A shift across the change is an hour shorter or longer, and an offset past midnight is on the next day.
+  const paris = { pattern: 'FREQ=WEEKLY;BYDAY=SA', timezonecode: 105 };
+  const across = (rule, start) => expandRule(t, paris, { inner: [rule], start, end: start.replace('T00', 'T12') });
+  assert.deepEqual(await across({ offset: 1320, duration: 480 }, '2026-03-29T00:00:00Z'), [
+    ['2026-03-28T21:00:00Z', '2026-03-29T04:00:00Z'],
+  ]);
+  assert.deepEqual(await across({ offset: 1320, duration: 480 }, '2026-10-25T00:00:00Z'), [
+    ['2026-10-24T20:00:00Z', '2026-10-25T05:00:00Z'],
+  ]);
+  assert.deepEqual(await across({ offset: 1980, duration: 60 }, '2026-03-29T00:00:00Z'), [
+    ['2026-03-29T07:00:00Z', '2026-03-29T08:00:00Z'],
+  ]);
+});
+
+test('an attendee is found by a plain id and by a reference, and has one block for each activity', async () => {
+  const t = await setup();
+  const times = { scheduledstart: '2026-11-22T10:00:00Z', scheduledend: '2026-11-22T11:00:00Z' };
+  const appointment = (digit, fields = {}) => ({
+    activityid: `${String(digit).repeat(8)}-0000-4000-8000-000000000000`,
+    statecode: 0,
+    ...times,
+    ...fields,
+  });
+  const reference = { id: RESOURCE.toUpperCase(), logical_name: 'systemuser', name: '' };
+  const attendees = [
+    [appointment(1), RESOURCE, 5],
+    [appointment(2), reference, 5],
+    [appointment(2), reference, 7],
+    [appointment(3, { statecode: 3 }), reference, undefined],
+    [appointment(4, { statecode: 1 }), reference, 5],
+    [appointment(5, { statecode: 2 }), reference, 5],
+    [appointment(6), reference, 8],
+    [appointment(7), reference, 9],
+  ];
+  t.store.state.tables.appointment = attendees.filter((_, index) => index !== 2).map(([row]) => row);
+  t.store.state.tables.activityparty = attendees.map(([row, partyid, participationtypemask]) => ({
+    activityid: { id: row.activityid, logical_name: 'appointment' },
+    partyid,
+    participationtypemask,
+  }));
+  const blocks = await busy(t, times.scheduledstart, times.scheduledend);
+  assert.deepEqual(
+    blocks.map((block) => block.SourceId.slice(0, 1)),
+    ['1', '2', '3'],
+  );
 });

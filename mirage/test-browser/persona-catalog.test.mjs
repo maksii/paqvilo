@@ -422,3 +422,78 @@ test('catalogue import, export, override removal and isolated runtime teardown a
   await panel.getByText('No isolated runtimes running.').waitFor();
   assert.deepEqual((await call('/personas')).value.runtimes.items, []);
 });
+
+test('pickers of a focused profile show all groups on request and open a link to a hidden persona', async (t) => {
+  const { app } = await personaFixture(t, {
+    startupProfile: { name: 'team', datasets: [], personaGroups: ['group-0'] },
+  });
+  const context = await browser.newContext();
+  ownedFixture(t).add(() => context.close());
+  const page = await context.newPage();
+  const count = (text) => page.locator('[data-persona-result-count]').filter({ hasText: text }).waitFor();
+  const groupSwitch = page.locator('[data-persona-groups-switch]');
+
+  // The sign-in page keeps the filter that was typed before the switch.
+  await page.goto(app.url + '/SignIn');
+  await count('11 of 11');
+  await page.locator('[data-persona-query]').fill('persona 3');
+  await page.waitForURL(/q=persona/);
+  // The page arrives with its list and count; the script adds the search once it has the personas. Their answer is held:
+  // until it arrives there is no search field to see, so a visitor never meets one that lost the filter.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const personas = (url) => url.pathname === '/__sim/api/personas';
+  await page.route(personas, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await groupSwitch.click();
+  await count('60 of 60');
+  assert.equal(await page.locator('[data-persona-query]').isVisible(), false);
+  release();
+  await page.locator('[data-persona-query]').waitFor();
+  await page.unroute(personas);
+  assert.equal(await page.locator('[data-persona-query]').inputValue(), 'persona 3');
+  await count('24 of 60');
+  await page.locator('.persona-groups [data-persona-row="person-3"]').waitFor();
+  await groupSwitch.click();
+  await count(/ of 11/);
+
+  // The administration loads all groups for a linked persona that the profile hides.
+  await page.goto(app.adminUrl + '#identity?persona=person-3');
+  await workspaceSettled(page);
+  await page.locator('[data-persona-launch="person-3"]:not([disabled])').waitFor();
+  await count('60 of 60');
+  await groupSwitch.click();
+  await count('11 of 11');
+  await workspaceSettled(page);
+  await groupSwitch.click();
+  await count('60 of 60');
+});
+
+test('personas pinned in two open sign-in pages are all kept', async (t) => {
+  const { app } = await personaFixture(t);
+  const context = await browser.newContext();
+  ownedFixture(t).add(() => context.close());
+  const pages = [await context.newPage(), await context.newPage()];
+  const pins = (page) =>
+    page.evaluate(() => {
+      const key = Object.keys(localStorage).find((name) => name.startsWith('paqvilo:persona-picker:'));
+      return key ? JSON.parse(localStorage.getItem(key)).pinned : [];
+    });
+  for (const page of pages) {
+    await page.goto(app.url + '/SignIn');
+    await page.locator('[data-persona-query]').waitFor();
+  }
+  const [a, b] = pages;
+  const pin = async (page, key) => {
+    await page.locator('[data-persona-query]').fill(key);
+    await page.locator(`[data-persona-pin="${key}"]`).first().click();
+    await page.locator(`[data-persona-shortcuts="pinned"] [data-persona-row="${key}"]`).first().waitFor();
+  };
+  await pin(a, 'person-1');
+  // The browser hands the write to the other page some time after it was made: wait for it before the other page pins.
+  await b.waitForFunction(() => Object.values({ ...localStorage }).some((text) => text.includes('person-1')));
+  await pin(b, 'person-2');
+  assert.deepEqual(await pins(b), ['person-1', 'person-2']);
+});

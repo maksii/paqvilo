@@ -57,22 +57,23 @@ const NOTE_PAGE = {
   Records: [{ Id: 'note-1', UnformattedText: 'A note', CreatedOnDisplay: '2026-01-01T00:00:00Z' }],
   PageCount: 1,
 };
-/** Opens the server's /page in a browser the test owns, collecting page errors. */
+/** Opens the server's /page in a browser the test owns, collecting page errors and the paths in the order the page asks for them. */
 async function openPage(t, server) {
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   ownedFixture(t).add(() => browser.close());
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  const requested = [];
+  page.on('request', (request) => requested.push(new URL(request.url()).pathname));
   await page.goto(`http://127.0.0.1:${server.address().port}/page`);
-  return { page, errors };
+  return { page, errors, requested };
 }
 
 // @test-kind unproven: the comments cite live requests and DOM, but no capture is linked to these assertions
 test('Bootstrap 5 grids share one record-count announcer per id and post a null natural-language filter', async (t) => {
   const script = await fs.readFile(new URL('../lib/entity-grid-compat.js', import.meta.url));
   const posts = eventLog(t, { message: 'The grid did not post' });
-  const order = [];
   let notesType = null;
   const { server } = await loopbackServer(t, (req, res) => {
     if (req.url === '/page') return res.end(PAGE);
@@ -87,12 +88,10 @@ test('Bootstrap 5 grids share one record-count announcer per id and post a null 
     }
     if (req.url === '/app.BootstrapV5.css') return res.end('');
     if (req.url === '/notes-data' && req.method === 'POST') {
-      order.push('notes');
       notesType = req.headers['content-type'];
       return sendJson(res, NOTE_PAGE);
     }
     if (req.url === '/grid-data' && req.method === 'POST') {
-      order.push('grid');
       let body = '';
       req.on('data', (chunk) => (body += chunk));
       req.on('end', () => {
@@ -114,7 +113,7 @@ test('Bootstrap 5 grids share one record-count announcer per id and post a null 
     res.statusCode = 404;
     res.end();
   });
-  const { page, errors } = await openPage(t, server);
+  const { page, errors, requested } = await openPage(t, server);
 
   const announcers = () =>
     page.evaluate(() =>
@@ -130,7 +129,12 @@ test('Bootstrap 5 grids share one record-count announcer per id and post a null 
   );
   assert.equal(posts[0].nlSearchFilter, null);
   // Notes load before the grids (live: the notes POST precedes the subgrid POST).
-  assert.deepEqual(order, ['notes', 'grid']);
+  // The page's own order counts: two connections can reach the server in the other one.
+  const data = ['/notes-data', '/grid-data'];
+  assert.deepEqual(
+    requested.filter((path) => data.includes(path)),
+    data,
+  );
   // The Bootstrap 5 notes control posts a bare application/json (live requests).
   assert.equal(notesType, 'application/json');
   // A shown notes list keeps style="" and a single page hides the pager (live DOM).

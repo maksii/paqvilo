@@ -335,10 +335,7 @@ test(
       // The Mirage reads the catalogue this command resolved (--config), so the site's
       // observed behaviour reaches the runtime.
       const state = await (await fetch(new URL('/_sim/api/state?summary=1', session.url))).json();
-      assert.deepEqual(state.status.bootstrap.observed, {
-        loginPath: '/SignIn',
-        evidence: 'notes/observed-signin.json',
-      });
+      assert.deepEqual(state.status.bootstrap.observed, { loginPath: '/SignIn' });
       assert.deepEqual(
         [state.status.bootstrap.signInPath.path, state.status.bootstrap.signInPath.source],
         ['/SignIn', 'observed'],
@@ -980,6 +977,9 @@ test('mirage takes the shutdown guard from signal-forwarding, so the standalone 
   const mirageSource = fs.readFileSync(new URL('../lense/commands/mirage.mjs', import.meta.url), 'utf8');
   const devSource = fs.readFileSync(new URL('../lense/commands/dev.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(mirageSource, /guardShutdownSignals\s*\}\s*=\s*await import\(['"]\.\/dev\.mjs['"]\)/);
-  assert.match(mirageSource, /import \{ guardShutdownSignals \} from '\.\.\/signal-forwarding\.mjs';/);
+  assert.match(
+    mirageSource,
+    /import \{ guardShutdownSignals, onShutdownSignals \} from '\.\.\/signal-forwarding\.mjs';/,
+  );
   assert.doesNotMatch(devSource, /export \{ guardShutdownSignals \}/);
 });

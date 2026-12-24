@@ -234,6 +234,32 @@ test('inventory folders are classified, existing kinds keep precedence and web r
     assert.ok(row.componentType === null || Number.isInteger(row.componentType), row.component);
 });
 
+test('a masking rule link outside the folder of its rule is reported, also one to a money column', async (t) => {
+  const root = await tempDir(t);
+  await writeTree(root, {
+    ...CLASSIC,
+    'maskingrules/x_Digits/maskingrule.xml':
+      '<maskingrule name="x_Digits"><maskedcharacter>*</maskedcharacter><regularexpression>[0-9]</regularexpression></maskingrule>',
+    'attributemaskingrules/x_amountrule/attributemaskingrule.xml':
+      '<attributemaskingrule uniquename="x_amountrule"><attributelogicalname>x_amount</attributelogicalname><entityname>x_item</entityname></attributemaskingrule>',
+  });
+  const scan = await scanSolutionSources([root]);
+  const found = scan.diagnostics.filter((item) => item.code === 'SOLUTION_MASKING_RULE_INVENTORY');
+  assert.deepEqual(
+    found.map(({ component, names }) => [component, names]),
+    [['attributemaskingrule', ['x_amountrule']]],
+  );
+  assert.match(found[0].message, /reads null here\.$/);
+  const folder = scan.diagnostics.filter((item) => item.code === 'SOLUTION_MASKING_RULE_FOLDER');
+  assert.deepEqual(
+    folder.map(({ name }) => name),
+    ['x_amountrule'],
+  );
+  assert.match(folder[0].message, /attributemaskingrules\/x_amountrule\//);
+  const data = await importSolutionData([root], { scan });
+  assert.equal(Object.hasOwn(data.mappings, 'attributemaskingrule'), false);
+});
+
 test('an unpacked classic Solution lists every inventory component with dependencies and never materialises rows', async (t) => {
   const root = await tempDir(t);
   await writeTree(root, CLASSIC);
@@ -515,6 +541,54 @@ test('a corrupted .msapp in a Solution ZIP reports SOLUTION_INVENTORY_READ_FAILE
       label,
     );
   }
+});
+
+test('a UTF-16 component file in a Solution ZIP costs only its own record, and none when its text is not read', async (t) => {
+  // The second scan reads facts cached moments ago.
+  settleFileTimes(t);
+  const root = await tempDir(t);
+  const utf16 = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  const refused = {
+    'Connectors/x_InventedConnector_openapidefinition.json': 'SOLUTION_XML_INVALID',
+    'connectionreferences/x_ref/connectionreference.json': 'SOLUTION_XML_INVALID',
+    'environmentvariabledefinitions/x_Url/environmentvariablevalues.json': 'SOLUTION_ENVVAR_INVALID',
+  };
+  const files = {
+    ...CLASSIC,
+    ...Object.fromEntries(Object.keys(refused).map((name) => [name, utf16('{"value":"invented"}')])),
+    'botcomponents/x_bot.file.data/filedata/data.json': utf16('{"value":"invented"}'),
+  };
+  const archive = path.join(root, 'solution.zip');
+  await fs.writeFile(
+    archive,
+    writeSolutionAssetEntries(Object.entries(files).map(([name, content]) => ({ name, data: Buffer.from(content) }))),
+  );
+  const cacheFile = path.join(root, 'cache.json');
+  const findings = Object.entries(refused).map(([name, code]) => [
+    code,
+    `${archive}!/${name}`,
+    `${name} is saved as UTF-16. Save it as UTF-8.`,
+  ]);
+  for (const label of ['parsed', 'cached']) {
+    const scan = await scanSolutionSources([archive], { cacheFile });
+    assert.equal(scan.cache.stats.hits, label === 'cached' ? 1 : 0, label);
+    await scan.cache.save();
+    const failed = scan.diagnostics.filter((item) => item.severity === 'error' && !item.inventory);
+    assert.deepEqual(failed.map((item) => [item.code, item.source, item.message]).sort(), findings.sort(), label);
+    assert.equal(buildSolutionSchema(scan).tables.x_item.origin, 'solution', label);
+    const records = byKey(scan.inventory);
+    assert.ok(records['botcomponent:x_bot.file.data'], label);
+    assert.ok(records['role:Invented Role'], label);
+  }
+  // A ZIP that holds nothing else is a root that cannot be read, as a folder is.
+  const [name] = Object.keys(refused);
+  const alone = path.join(root, 'alone.zip');
+  await fs.writeFile(alone, writeSolutionAssetEntries([{ name, data: files[name] }]));
+  const { diagnostics } = await scanSolutionSources([alone]);
+  assert.deepEqual(
+    diagnostics.map((item) => [item.code, item.source, item.root]),
+    [['SOLUTION_XML_INVALID', `${alone}!/${name}`, alone]],
+  );
 });
 
 test('a compiled connector rises to contract; a blocking compilation diagnostic is an error its preflight row names', () => {

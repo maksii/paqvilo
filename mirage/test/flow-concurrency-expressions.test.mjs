@@ -1,3 +1,4 @@
+// @test-kind contract: Mirage's own analysis of which concurrent branches of an invented flow read and write one variable (mirage/docs/operations.md, Concurrency)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
@@ -113,6 +114,7 @@ test('a rejected parsed read/write conflict executes no provider side effects', 
   assert.equal(calls, 0);
 });
 
+// @test-kind contract: which inputs of a Table count as reading a variable; the line break after the last row was recorded on hosted flows, 2026-12-24, two runs (flow-table-output.test.mjs)
 test('Table literal headers do not read variables, while evaluated column values do', async () => {
   const header = "@VARIABLES( 'sum' )";
   const definition = flow(null);
@@ -123,7 +125,7 @@ test('Table literal headers do not read variables, while evaluated column values
   };
   assert.equal(inspectFlowDefinition(definition).supported, true);
   const answer = await executeFlowDefinition({ definition, input: {}, context: { background: true } });
-  assert.equal(answer.actions.Reader.outputs.body, header + '\r\nrow');
+  assert.equal(answer.actions.Reader.outputs.body, header + '\r\nrow\r\n');
   definition.actions.Reader.inputs.columns[0].value = "@VARIABLES( 'sum' )";
   assert.equal(conflict(definition), true);
   definition.actions.Reader.inputs.columns[0].value = 'literal';

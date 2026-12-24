@@ -9,12 +9,13 @@
 //
 // WAF custom rules: the rule shape is the Power Platform API's (Learn REST reference "Websites - Create Waf Rules",
 // api-version 2024-10-01) and its evaluation follows Azure Front Door's custom rules (priority order, conditions joined
-// with and, values with or). Hosted enforcement of a custom rule was not observed (F5: the firewall never reached
-// Created), so this part is a local model. Where the local runtime cannot know the answer (missing geography, match values
+// with and, values with or). Hosted enforcement of a custom rule was not observed (F5: the firewall reached Created
+// once, and no rule was tested then), so this part is a local model. Where the local runtime cannot know the answer (missing geography, match values
 // the read withheld, a request body, a comparison whose result depends on letter case) it fails closed: a Block rule
 // acts, an Allow rule does not, and the decision is logged. The managed rule set (DRS) is not modelled: its tuned rule
 // content and anomaly thresholds are not published.
 import net from 'node:net';
+import { expectedKeys } from './close-matches.mjs';
 
 const MODES = ['Prevention', 'Detection'];
 const ACTIONS = ['Allow', 'Block', 'Log'];
@@ -147,7 +148,8 @@ function observedValues(condition, matchVariable, selector, label) {
 function observedCondition(condition, label) {
   if (!plain(condition)) throw new Error(`${label} must be an object`);
   for (const key of Object.keys(condition))
-    if (!CONDITION_KEYS.has(key)) throw new Error(`${label} has an unknown key '${key}'`);
+    if (!CONDITION_KEYS.has(key))
+      throw new Error(`${label} has an unknown key '${key}'${expectedKeys(CONDITION_KEYS)}`);
   const matchVariable = choice(condition.matchVariable, VARIABLES);
   if (!matchVariable) throw new Error(`${label}.matchVariable must be one of ${VARIABLES.join(', ')}`);
   const operator = choice(condition.operator, OPERATORS);
@@ -173,7 +175,8 @@ function observedCondition(condition, label) {
 
 function observedRule(rule, label) {
   if (!plain(rule)) throw new Error(`${label} must be an object`);
-  for (const key of Object.keys(rule)) if (!RULE_KEYS.has(key)) throw new Error(`${label} has an unknown key '${key}'`);
+  for (const key of Object.keys(rule))
+    if (!RULE_KEYS.has(key)) throw new Error(`${label} has an unknown key '${key}'${expectedKeys(RULE_KEYS)}`);
   if (typeof rule.name !== 'string' || !rule.name.trim() || rule.name.length > 128)
     throw new Error(`${label}.name must be the rule's name`);
   if (!Number.isSafeInteger(rule.priority) || rule.priority < 0)
@@ -264,8 +267,9 @@ function observedAddresses(entries, label) {
  */
 export function observedFirewall(value, label) {
   if (!plain(value)) throw new Error(`${label} must be an object such as { mode: Prevention, customRules: [...] }`);
+  const keys = ['mode', 'customRules', 'addressFacts'];
   for (const key of Object.keys(value))
-    if (!['mode', 'customRules', 'addressFacts'].includes(key)) throw new Error(`${label} has an unknown key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`${label} has an unknown key '${key}'${expectedKeys(keys)}`);
   const mode = value.mode == null ? null : choice(value.mode, MODES);
   if (value.mode != null && !mode) throw new Error(`${label}.mode must be Prevention or Detection`);
   if (!Array.isArray(value.customRules) || value.customRules.length > MAX_RULES)

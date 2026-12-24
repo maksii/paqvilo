@@ -99,18 +99,34 @@ test('public model-driven help describes dev session duration and JSON reports w
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, new RegExp(`Usage: paqvilo lense model-driven ${action} \\[options\\]`));
     assert.match(result.stdout, /--project <file>\s+project file declaring the selected Solution sources/);
-    assert.match(
-      result.stdout,
-      /--timeout <ms>\s+dev: stop the session after 1\.\.3600000 milliseconds \(not supported by inspect\)/,
-    );
-    assert.match(
-      result.stdout,
-      /--output <file>\s+dev: write a JSON session report when the session stops \(not supported by inspect\)/,
-    );
-    assert.match(result.stdout, /--json\s+inspect: print its report as JSON/);
+    if (action === 'dev') {
+      assert.match(result.stdout, /--timeout <ms>\s+stop the session after 1\.\.3600000 milliseconds$/m);
+      assert.match(result.stdout, /--output <file>\s+write a JSON session report when the session stops$/m);
+    } else {
+      assert.doesNotMatch(result.stdout, /--timeout|--output/);
+      assert.match(result.stdout, /--json\s+print its report as JSON/);
+    }
     assert.doesNotMatch(result.stdout, /agent screenshot|PNG destination|agent operation/);
   }
   assert.deepEqual(fs.readdirSync(cwd), []);
+});
+
+test('the help of an action does not name another action before an option', async (t) => {
+  const cwd = tempDirSync('paqvilo-action-help-');
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  for (const [command, action, other] of [
+    [['lense', 'model-driven'], 'inspect', 'dev'],
+    [['lense', 'model-driven'], 'dev', 'inspect'],
+    [['mirage'], 'inspect', 'dev'],
+  ]) {
+    const result = await boundedCommand(t, process.execPath, [bin, ...command, action, '--help'], { cwd, env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, new RegExp(String.raw`^ {2}--.*\s${other}: `, 'm'), action);
+    if (command[0] === 'lense') {
+      const use = action === 'dev' ? 'start path of the app tab' : 'app path to check; inspect opens no browser';
+      assert.match(result.stdout, new RegExp(String.raw`--path <urlpath>\s+${use}$`, 'm'));
+    }
+  }
 });
 
 test('model-driven help without an action names dev as the default action', async (t) => {

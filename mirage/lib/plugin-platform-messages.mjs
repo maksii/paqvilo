@@ -9,16 +9,11 @@ import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { DataError } from './data-error.mjs';
 import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { upsertResults } from './plugin-response.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
-import { pluginInvocationDepth, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
-import {
-  pluginDepthFault,
-  pluginImage,
-  PLUGIN_MAX_DEPTH,
-  pluginExecutionDepth,
-  recordToSdkEntity,
-} from './plugin-clr.mjs';
+import { pluginExecutionLifetime, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
+import { nextOperationDepth, pluginImage, pluginExecutionDepth, recordToSdkEntity } from './plugin-clr.mjs';
 import {
   mainOperationParent,
   mainOperationStep,
@@ -36,12 +31,14 @@ import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { requestMessage } from './dataverse-sdk-message-catalogue.mjs';
 import {
   ACCESS_RIGHTS,
+  assertUserEnabled,
   createPrincipals,
   grantAccessNow,
   requireMergePrivilege,
   revokeAccessNow,
 } from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
+import { upsertRefusal } from './upsert-target.mjs';
 
 const EMPTY = '00000000-0000-0000-0000-000000000000';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -134,19 +131,6 @@ export const accessNamesOf = (mask) =>
     .filter((right) => mask & ACCESS_RIGHTS[right])
     .map((right) => `${right}Access`)
     .join(', ') || 'None';
-
-// The depth of a message issued now: one below the calling plug-in or operation. A nested caller's SDK parent is the
-// depth-1 step (plugin-clr.mjs dispatchSdkCall), so the executing CLR steps count too.
-function messageDepth(store) {
-  const depth =
-    Math.max(
-      pluginExecutionDepth(),
-      pluginInvocationDepth(store),
-      Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
-    ) + 1;
-  if (depth > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
-  return depth;
-}
 
 function recordMessageEvent(store, mapping, operation, record, event) {
   if (store.committedEventCandidates || !store.commitStagers?.size)
@@ -254,7 +238,7 @@ function messagePrevious(suppliedPrevious, id, empty, storedRow) {
   return null;
 }
 
-function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact) {
+export function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact) {
   return {
     ...frameFacts,
     // The tag stays where values placed it, after the message's own inputs (native named messages: Target, ..., tag),
@@ -297,7 +281,7 @@ function* messagePipelineSteps(
     id,
     inputs,
     identity,
-    depth = messageDepth(store),
+    depth = nextOperationDepth(store),
     acceptLanguage = '',
     bypassStepIds,
     bypassCustomPlugins = false,
@@ -502,9 +486,12 @@ export function executePlatformSdkMessage(args) {
     'BypassCustomPluginExecution',
     'BypassBusinessLogicExecution',
     'BypassBusinessLogicExecutionStepIds',
+    ...(name === 'Upsert' ? ['SolutionUniqueName'] : []),
   ]);
   if (Object.keys(parameters).some((key) => !allowed.has(key)) || shape.some((key) => !Object.hasOwn(parameters, key)))
     fail('Unsupported SDK Execute request or parameters: ' + name);
+  if (parameters.SolutionUniqueName != null && typeof parameters.SolutionUniqueName !== 'string')
+    fail('SDK SolutionUniqueName requires a string.', 'LocalPluginSdkUnsupported', 501);
   const respond = (results = {}) => ({ $type: 'OrganizationResponse', responseName: name, custom: true, results });
   const identity = { id: profile.userId, systemUserId: profile.userId, admin: true };
   const fromSandbox = options.sdkFromSandbox === true ? { FromSandbox: true } : {};
@@ -554,6 +541,8 @@ export function executePlatformSdkMessage(args) {
     case 'Assign': {
       const target = reference(parameters.Target, 'Target'),
         assignee = principalOf(store, parameters.Assignee, 'Assignee');
+      // A Dataverse user who does not read the row is refused as such, before its Write (recorded for the SOAP message).
+      if (profile.dataverseSecurity) existing(target, 'read');
       authorizeGrant(store, profile, target.logicalName, 'assign', existing(target, 'update'));
       const assign = function* () {
         // Natively the Assign main operation updates the owner as the organization's system user.
@@ -635,6 +624,7 @@ export function executePlatformSdkMessage(args) {
         yield* named({ Target: parameters.Target, Principal: parameters.Principal }, target, () => {
           const principals = createPrincipals(store),
             subject = store.get(principal.logicalName, principal.id, { admin: true }, { skipPluginRead: true });
+          if (principal.logicalName === 'systemuser') assertUserEnabled(store, subject, { caller: profile.userId });
           const granted =
             principal.logicalName === 'team'
               ? principals.teamAccess({ team: subject, entity: target.logicalName, row })
@@ -661,8 +651,9 @@ export function executePlatformSdkMessage(args) {
       );
     }
     case 'Upsert': {
-      // Native runs no Upsert pipeline for an SDK UpsertRequest: a RetrieveMultiple by the target's key decides
-      // between the Create and Update pipelines (recorded corpus).
+      // Native runs no Upsert pipeline for an SDK UpsertRequest of a standard table: a RetrieveMultiple by the target's key
+      // decides between the Create and Update pipelines (recorded corpus). An elastic row has the steps of Upsert, without
+      // that read (recorded 2026-12-24, two runs).
       const target = parameters.Target;
       if (target?.$type !== 'Entity' || !target.logicalName) fail('SDK Upsert requires a typed Target Entity.');
       const mapping = store.resolveMapping(target.logicalName);
@@ -676,6 +667,10 @@ export function executePlatformSdkMessage(args) {
           'LocalPluginSdkUnsupported',
           501,
         );
+      if (isElastic(mapping)) {
+        const { RecordCreated, Target } = yield* awaitPluginIo(invoke('Upsert', [target]));
+        return respond({ RecordCreated, Target });
+      }
       const conditions = Object.entries(keys ?? { [mapping.idColumn]: { $type: 'Guid', value: target.id } }).map(
         ([attributeName, value]) => ({ attributeName, operatorName: 'Equal', values: [value] }),
       );
@@ -703,6 +698,16 @@ export function executePlatformSdkMessage(args) {
           ]),
         );
         created = !found?.entities?.length;
+        const refusal = keys
+          ? upsertRefusal(store, mapping, {
+              id: target.id,
+              key: keys,
+              keyRow: found?.entities?.[0],
+              definitionOf: (name) =>
+                store.fieldDefinition(mapping.logicalName, name, store.recordPipeline?.readFields),
+            })
+          : null;
+        if (refusal) throw refusal;
         if (delegated) store.pluginMainOperation = delegated;
         if (!keys) yield* awaitPluginIo(invoke(created ? 'Create' : 'Update', [target]));
         else {
@@ -779,25 +784,10 @@ export function executePlatformSdkMessage(args) {
       }
       let next = 0;
       return respond({
-        Results: {
-          $type: 'SdkArray',
-          elementType: 'UpsertResponse',
-          values: plan.map(({ row }) => ({
-            $type: 'OrganizationResponse',
-            responseName: 'Upsert',
-            contract: 'Upsert',
-            custom: false,
-            results: {
-              RecordCreated: !row,
-              Target: {
-                $type: 'EntityReference',
-                logicalName: mapping.logicalName,
-                id: row ? row[mapping.idColumn] : createdIds[next++],
-                name: null,
-              },
-            },
-          })),
-        },
+        Results: upsertResults(
+          mapping.logicalName,
+          plan.map(({ row }) => ({ created: !row, id: row ? row[mapping.idColumn] : createdIds[next++] })),
+        ),
       });
     }
     case 'DeleteMultiple': {
@@ -1014,25 +1004,42 @@ function webToSdkValue(store, type, value) {
 // Microsoft.Crm.Sdk.Messages requests whose Web API operation is bound to a row the request names by another parameter
 // (bound: [table, parameter]; the official request classes AddMembersTeamRequest TeamId/MemberIds, SendEmailRequest
 // EmailId, ...), or whose parameters the Web API names differently (body: the Web API values of the SDK parameters).
-const memberBody = (parameters) => ({
-  Members: [parameters.MemberIds?.values ?? []]
-    .flat()
-    .map((item) => ({ '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: item?.value ?? item })),
+const memberBody = ({ MemberIds }) => ({
+  Members: (Array.isArray(MemberIds) ? MemberIds : (MemberIds?.values ?? [])).map((item) => ({
+    '@odata.type': 'Microsoft.Dynamics.CRM.systemuser',
+    systemuserid: item?.value ?? item,
+  })),
 });
+// A request that names a row by its Guid where the Web API operation takes a reference to it.
+const rowBody =
+  (parameter, table) =>
+  ({ [`${parameter}Id`]: id, ...rest }) => ({
+    ...rest,
+    ...(id == null
+      ? {}
+      : { [parameter]: { '@odata.type': `Microsoft.Dynamics.CRM.${table}`, [`${table}id`]: id.value ?? id } }),
+  });
 const SDK_REQUESTS = {
   AddMembersTeam: { bound: ['team', 'TeamId'], body: memberBody },
   RemoveMembersTeam: { bound: ['team', 'TeamId'], body: memberBody },
   RetrieveTeamPrivileges: { bound: ['team', 'TeamId'] },
   SendEmail: { bound: ['email', 'EmailId'] },
   DeliverPromoteEmail: { bound: ['email', 'EmailId'] },
+  AddToQueue: { bound: ['queue', 'DestinationQueueId'], body: rowBody('SourceQueue', 'queue') },
   AddPrivilegesRole: { bound: ['role', 'RoleId'] },
   ReplacePrivilegesRole: { bound: ['role', 'RoleId'] },
-  RemovePrivilegeRole: { bound: ['role', 'RoleId'] },
-  AddUserToRecordTeam: { bound: ['systemuser', 'SystemUserId'] },
-  RemoveUserFromRecordTeam: { bound: ['systemuser', 'SystemUserId'] },
+  RemovePrivilegeRole: { bound: ['role', 'RoleId'], body: rowBody('Privilege', 'privilege') },
+  AddUserToRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
+  RemoveUserFromRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
+  CopySystemForm: {
+    bound: ['systemform', 'SourceId'],
+    response: (_store, body) => ({ Id: { $type: 'Guid', value: body.formid } }),
+  },
   // The Web API answers the new record's data as its body; InitializeFromResponse carries it as Entity.
   InitializeFrom: { response: (store, body, parameters) => ({ Entity: initializedEntity(store, body, parameters) }) },
 };
+/** How the Microsoft.Crm.Sdk.Messages request of this name maps to its Web API operation: { bound, body, response }, if it differs. */
+export const sdkRequestContract = (name) => (Object.hasOwn(SDK_REQUESTS, name) ? SDK_REQUESTS[name] : undefined);
 function registeredOperation(api, name, target) {
   const find = (kind, binding) => api.registry.find({ name, kind, binding, entity: target?.logicalName ?? undefined });
   return (
@@ -1055,7 +1062,9 @@ function operationValues(store, contract, parameters, op) {
     Object.entries(contract?.body ? contract.body(parameters) : parameters)
       .filter(
         ([key]) =>
-          !SYSTEM_PARAMETERS.has(key) && key !== contract?.bound?.[1] && !(op.binding === 'entity' && key === 'Target'),
+          !SYSTEM_PARAMETERS.has(key) &&
+          key !== contract?.bound?.[1] &&
+          !(op.binding === 'entity' && !contract?.bound && key === 'Target'),
       )
       .map(([key, value]) => [key, sdkToWebValue(store, value)]),
   );
@@ -1089,6 +1098,37 @@ function initializedEntity(store, body, parameters) {
   return recordToSdkEntity(store, logical, values);
 }
 
+const asynchronousOperation = (name) =>
+  new DataError(
+    `The ${name} operation is asynchronous; a plug-in's synchronous SDK Execute cannot wait for it.`,
+    501,
+    'LocalPluginSdkUnsupported',
+  );
+// An async function, or one bound with bind: refused before the message's steps and the handler run.
+const isAsyncHandler = (handler) => handler[Symbol.toStringTag] === 'AsyncFunction';
+
+// Runs an operation's handler for a caller that cannot wait. Any other handler that answers a promise, or opens a store
+// transaction (whose answer is one), is refused when it does: its execution is closed, so what it does later cannot
+// reach the organization either.
+function answerNow(store, name, run) {
+  const refusal = () => asynchronousOperation(name);
+  const execution = pluginExecutionLifetime(store, undefined, undefined, { refuseTransaction: refusal });
+  let answer;
+  try {
+    answer = execution.run(run);
+  } catch (error) {
+    execution.close('refused');
+    throw error;
+  }
+  if (typeof answer?.then === 'function') {
+    execution.close('refused');
+    Promise.resolve(answer).catch(() => {});
+    throw refusal();
+  }
+  execution.answered();
+  return answer;
+}
+
 /**
  * IOrganizationService.Execute of a message that is a registered Web API action or function of the same name (its
  * Microsoft.Crm.Sdk.Messages request): the message's pipeline runs at the caller's depth + 1 (PreValidation,
@@ -1100,7 +1140,7 @@ function initializedEntity(store, body, parameters) {
 export function executeOperationSdkMessage({ store, profile, request, parameters, options = {} }) {
   const api = store.recordPipeline?.organizationApi,
     name = request.requestName,
-    contract = SDK_REQUESTS[name];
+    contract = sdkRequestContract(name);
   if (!api?.registry) return undefined;
   const boundId = contract?.bound && parameters[contract.bound[1]];
   if (contract?.bound && (boundId?.$type !== 'Guid' || !GUID.test(boundId.value ?? '')))
@@ -1115,6 +1155,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
   const identity = { id: user.systemuserid, systemUserId: user.systemuserid, admin: true };
   const values = operationValues(store, contract, parameters, op);
   const bound = operationBound(store, target, op);
+  if (isAsyncHandler(op.main)) throw asynchronousOperation(name);
   const origin = api.origin ?? 'http://localhost',
     version = 'v9.2',
     url = new URL(`${origin}/api/data/${version}/${name}`);
@@ -1156,11 +1197,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
     bypassCustomPlugins: options.bypassCustomPlugins === true,
     bypassCustomAsync: options.bypassCustomAsync === true,
     main: () => {
-      const answer = op.main(context);
-      if (typeof answer?.then === 'function') {
-        answer.catch(() => {});
-        fail(`The ${name} operation is asynchronous; a plug-in's synchronous SDK Execute cannot wait for it.`);
-      }
+      const answer = answerNow(store, name, () => op.main(context));
       const body = answer?.body && typeof answer.body === 'object' && !Buffer.isBuffer(answer.body) ? answer.body : {};
       if (contract?.response) return contract.response(store, body, parameters);
       return Object.fromEntries(
@@ -1490,7 +1527,7 @@ export function runRetrieveExchangeRate(
     executing = system ?? callerId;
   const issuing = bulk ? bulk.frame : (store.pluginFrames?.get(row) ?? {}),
     outer = issuing.delegatedParentContext ?? store.pluginParentContext ?? pluginInvocationSdkParent(store) ?? null,
-    depth = issuing.operationDepth ?? messageDepth(store);
+    depth = issuing.operationDepth ?? nextOperationDepth(store);
   issuing.callerIdentity ??= identity;
   initializePluginOperation(issuing, store, outer, { requestId: issuing.suppliedRequestId ?? store.pluginRequestId });
   const guid = (value) => ({ $type: 'Guid', value });
@@ -1631,7 +1668,7 @@ function* runMergeDeactivationReads(store, { mapping, row, target, identity, awa
   const callerId = identity?.systemUserId ?? identity?.id ?? null,
     executing = system ?? callerId;
   const merge = store.pluginMainOperation?.namedMessage ? store.pluginMainOperation : null;
-  const depth = (merge?.depth ?? messageDepth(store) - 1) + 1;
+  const depth = (merge?.depth ?? nextOperationDepth(store) - 1) + 1;
   // Local organizations hold no action cards; the platform table the query reads exists empty.
   store.state.tables.actioncard ??= [];
   let delegated = null;
@@ -1723,7 +1760,7 @@ export function runStateMessage(store, mapping, row, identity, options = {}, { t
   const scalar = (value) => Number(value?.value ?? value);
   const id = row[mapping.idColumn],
     update = store.pluginFrames?.get(row),
-    depth = (update?.operationDepth ?? messageDepth(store)) + 1;
+    depth = (update?.operationDepth ?? nextOperationDepth(store)) + 1;
   const request = Object.fromEntries(
     [
       ['RequestId', update?.requestId],

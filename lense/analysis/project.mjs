@@ -2,10 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { nameChoices } from '../../mirage/lib/close-matches.mjs';
 import { loadCatalogue } from '../config.mjs';
-import { readLocalFileSync } from '../local-file.mjs';
+import { readLocalFileSync, stripByteOrderMark } from '../local-file.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
-import { ANALYSIS_LIMITS, stripByteOrderMark } from './inventory.mjs';
+import { ANALYSIS_LIMITS } from './inventory.mjs';
 import { ANALYSIS_LIMIT_MAXIMUMS } from './limits.mjs';
 
 function readMetadata(file) {
@@ -23,7 +24,7 @@ function localProject(file) {
     if (![1, 2].includes(value?.version)) throw new Error('Invalid project metadata');
     return value;
   } catch {
-    throw new Error('Project metadata could not be read as a supported local project configuration.');
+    throw new Error(`Project metadata could not be read as a supported local project configuration: ${file}`);
   }
 }
 
@@ -52,7 +53,9 @@ function inheritedSources(project, file, cfg) {
   const catalogue = loadCatalogue({ config, repo }, process.env, readMetadata);
   const name = analysisSiteName(catalogue, project.site);
   if (typeof name !== 'string' || !Object.hasOwn(catalogue.sites, name))
-    throw new Error('Unknown site selected in the project catalogue.');
+    throw new Error(
+      `Unknown site "${name}" in project catalogue ${catalogue.configFile}. ${nameChoices(name, Object.keys(catalogue.sites), 'sites')}`,
+    );
   const { sourceDir, mirage, analysis } = catalogue.sites[name];
   const layers = [];
   if (sourceDir) layers.push({ base: catalogue.sourceRoot, portals: [portalSourceDir(sourceDir)] });

@@ -1,4 +1,5 @@
 // Copy an explicitly requested, invented project and run the normal Mirage browser lifecycle.
+import { printableText } from '../printable.mjs';
 import { isEntryPoint } from '../entry-point.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,8 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { constants, cpSync } from 'node:fs';
 import { assertScaffoldPath, prepareScaffoldDirectory } from '../scaffold.mjs';
-import { forwardTerminationSignals } from '../signal-forwarding.mjs';
-import { parseOptions } from '../cli-options.mjs';
+import { followLauncher, ownedChildOptions } from '../launcher-link.mjs';
+import { endOnLostReader, forwardTerminationSignals } from '../signal-forwarding.mjs';
+import { installedSchemaComment } from '../config-schema-comment.mjs';
+import { helpText, jsonHelpOnly, jsonRequested, optionArguments } from '../cli-contract.mjs';
+import { reportCliError } from '../../mirage/cli-output.mjs';
+import { DEMO_OPTIONS, parseOptions } from '../cli-options.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const STARTER = path.join(ROOT, 'examples/project');
@@ -92,7 +97,7 @@ export async function prepareDemo(directory, { copy = cpSync, rename = fs.rename
   // The copy goes into a sibling staging folder, so an interrupted copy never leaves a partial target behind.
   const staging = await prepareScaffoldDirectory(`${target}.partial-${process.pid}`);
   try {
-    await copyStarter(staging, copy);
+    await copyStarter(staging, copy, target);
     // An empty target from the user is replaced; reuseExistingDemo returned null, so it holds nothing.
     if (existing) await fs.rmdir(target);
     await renameIntoPlace(staging, target, { rename, wait });
@@ -103,7 +108,17 @@ export async function prepareDemo(directory, { copy = cpSync, rename = fs.rename
   return { directory: target, created: true };
 }
 
-async function copyStarter(target, copy) {
+/** The example names the schema of this checkout; the copy names the one installed above it, or none. */
+async function adaptSchemaComment(file, folder) {
+  const comment = installedSchemaComment('catalogue', folder);
+  const text = await fs.readFile(file, 'utf8');
+  await fs.writeFile(
+    file,
+    text.replace(/^# yaml-language-server:.*\n/, () => (comment ? `#${comment}\n` : '')),
+  );
+}
+
+async function copyStarter(target, copy, destination) {
   for (const name of [
     'portal',
     'solution',
@@ -141,6 +156,7 @@ async function copyStarter(target, copy) {
   for (const name of ['editor-workspace.mjs', 'cli.mjs'])
     await fs.copyFile(path.join(STARTER, name), path.join(target, name));
   await normalizeText(target);
+  await adaptSchemaComment(path.join(target, 'paqvilo.config.yml'), destination);
   const { version, dependencies } = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
   const example = JSON.parse(await fs.readFile(path.join(STARTER, 'package.json'), 'utf8'));
   await fs.writeFile(
@@ -214,11 +230,6 @@ async function reuseExistingDemo(target, existing) {
 }
 
 function validateDemoOptions(values) {
-  for (const [key, value] of Object.entries(values)) {
-    const entries = Array.isArray(value) ? value : [value];
-    if (entries.some((item) => typeof item === 'string' && !item.trim()))
-      throw new Error(`--${key} must not be empty or whitespace`);
-  }
   if (values.browser && !['msedge', 'chrome', 'chromium'].includes(values.browser))
     throw new Error('--browser must be msedge, chrome or chromium');
   if (
@@ -230,23 +241,25 @@ function validateDemoOptions(values) {
     throw new Error('--scaffold cannot be combined with browser, headless or debug-port options');
 }
 
-// Repeated string options keep their last value. parseOptions refuses repeats unless an option is `multiple`.
-const lastValue = (value) => (Array.isArray(value) ? value.at(-1) : value);
+const DEMO_HELP = `Usage: paqvilo mirage demo [options]
 
+Copies a populated, editable sample project and opens it in the development browser.
+Uses a free loopback port. Re-running keeps source edits and restores the sample dataset.
+Close the browser or press Ctrl+C to stop.
+
+  --dir <path>           Folder of the project (default: ./paqvilo-example)
+  --browser <channel>    msedge, chrome or chromium
+  --headless             No browser window
+  --debug-port <n>       Debugger port of the launched browser
+  --scaffold             Prepare the project and VS Code workspace without starting a browser
+  --json                 print this help as JSON (with --help)
+  --help, -h             Show this help`;
+
+/** The demo's options. It prints no JSON result, so `--json` belongs to its help only. */
 export function parseDemoOptions(args) {
-  const { values, positionals } = parseOptions({
-    args,
-    options: {
-      dir: { type: 'string', multiple: true },
-      browser: { type: 'string', multiple: true },
-      headless: { type: 'boolean' },
-      'debug-port': { type: 'string', multiple: true },
-      scaffold: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' },
-    },
-  });
-  const chosen = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, lastValue(value)]));
-  return { values: { dir: './paqvilo-example', ...chosen }, positionals };
+  const parsed = parseOptions({ args, options: { ...DEMO_OPTIONS, json: { type: 'boolean' } } });
+  if (parsed.values.json && !parsed.values.help) throw jsonHelpOnly('mirage demo');
+  return parsed;
 }
 
 // Every demo start resets the data to the sample; the catalogue's bootstrap mode keeps state for `npm run dev`.
@@ -256,12 +269,7 @@ async function runDemo() {
   const { values, positionals } = parseDemoOptions(process.argv.slice(2));
   if (positionals.length) throw new Error('demo accepts options only; use --dir <path> to choose its folder');
   if (values.help) {
-    console.log(`Usage: paqvilo mirage demo [--dir ./paqvilo-example] [--browser msedge|chrome|chromium]
-
-Copies a populated, editable sample project and opens it in the development browser.
-Uses a free loopback port. Re-running keeps source edits and restores the sample dataset.
-Close the browser or press Ctrl+C to stop. --headless and --debug-port are also supported.
-Use --scaffold to prepare the project and VS Code workspace without starting a browser.`);
+    console.log(helpText(DEMO_HELP, values.json));
     return;
   }
   validateDemoOptions(values);
@@ -305,7 +313,7 @@ Close the browser or press Ctrl+C to stop.\n`);
   if (values.browser) args.push('--browser', values.browser);
   if (values.headless) args.push('--headless');
   if (values['debug-port']) args.push('--debug-port', values['debug-port']);
-  const child = spawn(process.execPath, args, { cwd: demo.directory, stdio: 'inherit', windowsHide: true });
+  const child = spawn(process.execPath, args, { cwd: demo.directory, ...ownedChildOptions(), windowsHide: true });
   const stopForwarding = forwardTerminationSignals(child);
   try {
     process.exitCode = await new Promise((resolve, reject) => {
@@ -318,8 +326,14 @@ Close the browser or press Ctrl+C to stop.\n`);
 }
 
 if (isEntryPoint(import.meta.url)) {
+  followLauncher();
+  endOnLostReader();
   /* NOSONAR: module-level promise chain must not block evaluation */ runDemo().catch((error) => {
-    console.error(`Mirage demo: ${error.message}`);
+    const args = process.argv.slice(2);
+    // Only the help has a JSON form, so only a refusal beside --help is a JSON document.
+    const help = optionArguments(args).some((arg) => arg === '--help' || arg === '-h');
+    if (help && jsonRequested(args)) reportCliError(error, { args });
+    else console.error(printableText(`Mirage demo: ${error.message}`));
     process.exitCode = 1;
   });
 }

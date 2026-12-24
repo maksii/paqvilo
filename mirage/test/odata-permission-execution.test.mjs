@@ -126,7 +126,7 @@ test('separate native OData profile does not silently qualify unsupported naviga
       }),
     (error) => error.code === 'ODataPermissionQueryUnsupported',
   );
-  assert.throws(() => observedConfig({ odataPermissionQueryPipeline: 'native-classic' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ odataPermissionQueryPipeline: 'native-classic' }));
 });
 test('native conversion faults happen before observers and retain the CDS status and code at the Web API boundary', async () => {
   for (const hops of [1, 4]) {
@@ -215,7 +215,11 @@ async function companyRead(store, params, { fields = 'companyid', resource = 'co
   await handleWebApi({ method: 'GET', headers }, response, url, {
     store,
     identity,
-    portal: { settings: { 'Webapi/company/enabled': 'true', 'Webapi/company/fields': fields } },
+    portal: {
+      settings: { 'Webapi/company/enabled': 'true', 'Webapi/company/fields': fields },
+      // The site reads If-None-Match.
+      observed: { webApiWriteHeaders: 'local' },
+    },
     origin: url.origin,
     origins: [url.origin],
     csrf: 'owned-test-cursor',

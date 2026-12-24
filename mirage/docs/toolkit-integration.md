@@ -10,7 +10,8 @@ npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal
 ```
 
 `paqvilo mirage init` writes the same selection to `.paqvilo/mirage/<site>.project.yml` and prints the `dev` command
-that runs it with `--project`; the catalogue form above does not read that file.
+that runs it with `--project`; the catalogue form above does not read that file. With `--force` it replaces an existing
+file, which stays as it was when the new one does not load.
 
 ## The panel
 
@@ -44,7 +45,8 @@ state file.
 - `--portals all` starts one runtime per site or shared organization. Each portal uses its own port (`sites.<id>.mirage.port`, or `0` for any
   free port). `--site` chooses the first browser tab; the panel selector switches between local portals and configured
   live references, leaving out `caution` environments unless the catalogue sets `includeCaution: true`. Each portal
-  opened in the browser gets its own agent discovery file.
+  opened in the browser gets its own agent discovery file. When one runtime ends by itself, the terminal names it and
+  `mirage dev` goes on with the others; it ends with the last one.
 - `--portals selected` starts the selected site and any members of its organization. It is the default unless the catalogue sets `portals: all` or
   `PAQVILO_PORTALS`; a run with `--project` and no `--config` always starts only the project's selected `--portal`.
 - `--port`, `--state`, `--preset` and `--solution-root` on the command line apply to the selected site; other sites keep
@@ -94,7 +96,7 @@ With `--profile billing`, each sibling that declares [the same startup profile](
 uses its own datasets, companions, persona and start path. Other siblings keep their defaults. The selected site
 loads first, then the remaining sites in catalogue order. The selected launch supplies **one base preset** for
 the organization. Profiles that specify a base must agree on it. An explicit `--preset` overrides that common base.
-Profiles can supply environment variables, operation defaults and Dataverse listener settings for the whole
+Profiles can supply environment variables, operation defaults, `providers` and Dataverse listener settings for the whole
 organization. Conflicting requests fail before startup. Explicit Dataverse CLI flags take precedence.
 
 Each site commits its dataset batch together. A failed generator leaves that site's batch unapplied and
@@ -114,15 +116,61 @@ The optional `stateFile` resolves relative to the catalogue. By default the chec
 A separate `--runtime` process cannot attach to a running group. Use the group's apps and API directly.
 
 For the in-process API, pass `additionalPortals: [{ sourceDir: readerSource, port: 0 }]` to `createSimulator`.
-Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `dataverse` on the parent. Inspect
+Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `dataverse` on the parent: an entry refuses an
+option that has no effect there. Inspect
 `simulator.additionalPortals` for the other listeners and call `close()` on any handle to close the whole group.
+
+## What status shows
+
+Under each runtime, `status` prints what it runs, and the same facts are in `sessions[].running` of `status --json`:
+
+```text
+profile billing · persona manager · plug-ins clr (steps: 4 clr, 1 placeholder) · companions ready (worker) · up 5m 12s · paqvilo 1.0.0
+configuration changed since start (uploadedAssemblies): restart needed
+```
+
+- `profile` is the [startup profile](data-packs.md#startup-profiles), or `none`.
+- `persona` is the profile's default persona, else the configured visitor, else `anonymous`. A standalone runtime has no
+  portal visitor and prints none.
+- `plug-ins` is the `uploadedAssemblies` setting and how the registered steps run now, with the choices made in `/_sim/`.
+- `companions` lists the [companion services](data-packs.md#companion-services) and whether they are `starting`, `ready`
+  or `stopped`.
+- The second line appears when the catalogue, `paqvilo.config.local.yml` or the project file no longer give the settings
+  the runtime was started with (`running.configuration.settings` names them, never their values). Files that can no
+  longer be loaded are reported as well. Stop the runtime and start it again. Data packs and Solution files are not part
+  of this check: the runtime reloads them or reports their drift itself.
+
+`start`, `dev` and [`whoami`](runtime-identity.md#what-it-runs) print the same facts; `whoami` adds the state file. A
+runtime that does not answer is listed with what its discovery record said when it started, without the configuration
+check. A stopped runtime is not listed.
+
+A runtime that is shutting down is listed as `stopping` (`stopping: true` and `ready: false` in `--json`) until it ends.
+A further `stop` waits for it. The discovery file of a runtime that is gone is removed, also when another program now has
+its process ID.
 
 ## Which runtimes status and stop select
 
-With `--project F`, `status` and `stop` select the runtimes started for F. Otherwise they select the catalogue site
+With `--project F`, `status` and `stop` select the runtimes started for F, also one that a start recorded for a site
+other than the default; add `--site` to keep only that site's. Otherwise they select the catalogue site
 that `--config` and `--site` name (default `./paqvilo.config.yml` and its default site; every site when the catalogue
 sets `portals: all` or `PAQVILO_PORTALS=all`), plus the runtimes of the project that site maps with `mirage.project`. A
 runtime started with `--project` and no `--config`, for a project no site maps, belongs to its project file only.
+
+A runtime started with `--project` and no `--site` belongs to its project file and to the one site that maps that file
+(compared as a real path), so `stop --site` finds it although its record names the catalogue's default site or none. The
+default site does not select it, with or without `--site default-site`: it is listed under `others` there. When two or
+more sites map the file, select it with `--project`; only the default site it was recorded for also selects it, when
+that site is one of them, since the runtime took its settings. A project that no site maps keeps its record: a runtime
+recorded for the default site is still selected there. The printed stop command of such a runtime names no `--site`. The
+setup page shows it as the preview of the site that owns it. A runtime started with `--site` belongs to the site named.
+A runtime started by an earlier version has no note of `--site`; one recorded for the default site counts as started
+without it.
+
+`status`, `stop` and the list of runtimes outside a selection name such a runtime by the site that maps its project, not
+by the default site its record holds (`site` in `--json`, `[site]` in text). When several sites map the file, the project
+file names it (`site: null`). The record itself is not rewritten. The progress lines of such a start, its `launch.scope` in
+`--json` and `mirage dev` name the mapping site too. A start without `--config` for a project that no site maps is named
+by its project file.
 
 A `--runtime model-driven` or `--runtime dataverse-api` start for a catalogue site (`--config`/`--site`, no
 `--project`) uses that site's Mirage settings (Solution roots, data packs, port) and belongs to that site, so
@@ -130,12 +178,57 @@ A `--runtime model-driven` or `--runtime dataverse-api` start for a catalogue si
 to the folder it was started in: `status` and `stop` without selectors select it there, so a bare `stop` stops it.
 `status` labels each runtime with the site it was started for (`[a]`), also when two sites share a source folder.
 
-`stop` acts only on selected background runtimes whose ownership it can verify on this host. Both commands report
+`stop` with `--port` also selects the runtime recorded for that site or project on that port when its runtime kind,
+source or project was changed in the files since the start. A site that was renamed or removed since the start
+is still selected by its old name.
+
+`stop` ends a runtime only when its record confirms every selector you give: `--config`, `--site`, `--project`,
+`--portal`, `--repo` (or `PAQVILO_REPO`), `--env`, `--source-profile`, `--source`, `--runtime`, `--state`,
+`--solution-root` and `--port`. For a member of a shared organization, `--port` is that member's own port. A runtime
+started by an earlier version has no environment in its record, so stop it without `--env`.
+
+`stop` acts only on selected background runtimes whose ownership it can verify on this host. When a selected one cannot be
+verified, or still runs after `--timeout`, `stop` leaves it running, reports it and exits with status 2. Both commands report
 other toolkit-owned runtimes in the same state folder under `others`, each with the `status` command that selects it.
-These rules still select a runtime left running when its `mirage dev` process was killed.
+
+A runtime ends with the command that owns it. When a `mirage dev`, `mirage serve` or `mirage demo` command is killed, its
+runtime saves its state, releases the state file and ends its companion services and the Code App dev servers of that
+command, as it does when its terminal closes. Windows ends the runtime of a killed `mirage serve` or `mirage demo`
+together with the command, without that order: its services then end by themselves, and the next start takes over the
+state file. A runtime of `mirage start`, or one that another program started with
+`mirage/cli.mjs`, has no such owner and keeps running.
+
+The services and dev servers of a killed runtime [end with it](data-packs.md#companion-services). `stop` also ends those
+that are left in the state folder, for example because their watchdog was killed too. `--json` lists them under
+`endedServices`. A process group that cannot be identified as the recorded one, or does not end, is left alone and listed
+under `keptServices`. The next `start` does the same.
 
 A foreground `mirage serve` process has no ownership record. `status` labels it `foreground` and `stop` reports its URL
-and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal.
+and PID under `foreground` in `--json` and leaves it running. End it with **Ctrl+C** in its terminal, or send `SIGINT`,
+`SIGTERM` or `SIGHUP` to the `paqvilo` process you started (macOS and Linux). On Windows **Ctrl+Break** stops
+`mirage serve` and `mirage dev` like **Ctrl+C**. Closing the terminal window stops them too, but Windows gives
+`mirage serve` only about five seconds to end. Requests, background jobs and saves that need longer are cut off, and the
+discovery file `session-<pid>.json` can stay. Use **Ctrl+C** to let `mirage serve` finish its work.
+
+A graceful stop finishes the background jobs and saves that are pending. When it takes longer than a few seconds,
+`mirage serve`, `mirage dev` and `mirage stop` say on stderr what they wait for, with a count: requests, background
+jobs, saves, companion services, dev servers and plug-in hosts. The line is repeated every 30 seconds. `--json` output on
+stdout does not change. To end a stop without waiting:
+
+- `mirage serve`: press **Ctrl+C** again. The line says how often: the runtime absorbs the second signal and exits at the
+  third, and on macOS and Linux the command itself repeats the first one after a second.
+- `mirage dev` and `mirage stop`: press **Ctrl+C** while they wait. The runtime then has 5 seconds before it is ended.
+
+`mirage stop --timeout <seconds>` (1–3600) limits the wait, so a script or CI step cannot hang. After the limit it
+signals nothing: a runtime that still runs keeps running and keeps its records, and `stop` exits with status 2 and names
+its PID, address and the next step (`remaining` with `timedOut: true` and `MIRAGE_STOP_TIMEOUT` under `errors` in
+`--json`). Run the stop again without `--timeout` to wait for it, or end that process yourself. Without the option there
+is no limit.
+
+`mirage stop` stops the selected runtimes at the same time. It names a runtime that has not answered the request to stop,
+and that runtime does not hold up the others.
+
+Jobs that did not run stay saved and run after the next start.
 
 If the `--config` file has since been removed, `status` and `stop` still select the runtimes recorded for it. `stop` prints
 `Stopped 1 toolkit-owned Mirage session(s) for the removed catalogue <path>.` and one `stopped <url>` line per runtime.
@@ -146,8 +239,8 @@ folder. A record or discovery file from another host is not listed by `status`, 
 selection, is never pruned, removed or signalled, and no shutdown request is sent to its URL. `stop` keeps it and
 reports it under `unverified` with `foreignHost: true` and the reason `it was started on <host>; stop it there. If it no
 longer runs on <host> (the host was renamed or removed), delete its entry from <ownership file>`. `stop` exits 2 only
-when a selected runtime of this host could not be verified, never because of another host's record, also one with the
-same PID number. A `start` on its state file is refused with `Mirage pid <n> on <host> is recorded for state file
+for a selected runtime of this host that it could not verify or that outlasted `--timeout`, never because of another
+host's record, also one with the same PID number. A `start` on its state file is refused with `Mirage pid <n> on <host> is recorded for state file
 <file>; this host cannot see or stop that process.` followed by the same ways out. Offline state writes (`mirage data`
 imports and scaffolds) refuse such a state file too. A record or discovery file without a host counts as this host's.
 
@@ -164,7 +257,8 @@ name the host.
 `the runtime did not answer this status in time, so its site, pages and preset are not shown; run the status again`.
 
 `paqvilo mirage portal-matrix --project <project.yml> --out .paqvilo/matrix` (or `--config <catalogue>`) reports
-import, bootstrap and render coverage for every declared portal, each runtime on its own temporary state. A successful
+import, bootstrap and render coverage for every declared portal, each runtime on its own temporary state. A `--preset`
+or `--env` for a portal or site that does not exist is refused before the first stage. A successful
 import or configured route is not proof of live navigation or parity. Embedding code binds the same per-site defaults
 with `createMirageContext({ config, site, env, repo })`. Project-specific acceptance tests belong in the project's own
 package.

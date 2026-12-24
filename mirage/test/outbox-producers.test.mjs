@@ -97,7 +97,8 @@ test("SendEmail with IssueSend false captures a delivered entry with the email's
   assert.equal(entry.from, 'from@example.test');
   assert.deepEqual(entry.to, ['a@example.test', 'b@example.test']);
   assert.deepEqual(entry.cc, ['c@example.test']);
-  assert.equal(entry.subject, 'Invented subject');
+  // A send without a TrackingToken ends the subject with a new one.
+  assert.equal(entry.subject, 'Invented subject CRM:0000001');
   assert.equal(entry.body, emailRow(store, id).description, 'the stored description');
   assert.deepEqual(entry.source, { kind: 'SendEmail', id });
 });

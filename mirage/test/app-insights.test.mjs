@@ -39,6 +39,8 @@ async function fixture(t, categories = 'All', connectionString = connection, ser
       "{% log message:'one' %}{% assign lvl = 'Warning' %}{% log message:'two' level:lvl %}",
       "{% log message:'InstrumentationKey=" + key + "' level:'Error' %}",
       '{% fetchxml contacts %}<fetch><entity name="contact"><attribute name="contactid"/></entity></fetch>{% endfetchxml %}',
+      // A query runs when the page reads its results.
+      '{% assign read = contacts.results.entities.size %}',
       '<main>Local page</main>',
     ].join(''),
     'Reader.webrole.yml': 'adx_webroleid: ' + role + '\nadx_name: Reader\nadx_anonymoususersrole: true',

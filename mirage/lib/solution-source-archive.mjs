@@ -14,6 +14,7 @@ import {
   yamlNode,
   YAML_ROOTS,
 } from './solution-yaml.mjs';
+import { securityDocument } from './solution-security-export.mjs';
 import { readSolutionAssetEntries } from './dataverse-solution-assets.mjs';
 import { zipOf } from './zip-writer.mjs';
 
@@ -194,8 +195,20 @@ async function packYamlRepository(layer) {
   return { customizations: root, files };
 }
 
+// A role or profile in a YAML file is named after itself, not after its element, in a YAML repository and in any other folder.
+function placeSecurityFiles({ customizations, files }) {
+  const others = files.filter((file) => {
+    const [list] = securityDocument(file)?.children ?? [];
+    if (list) ensure(customizations, list.name).children.push(...list.children);
+    return !list;
+  });
+  return { customizations, files: others };
+}
+
 /** The parts of the Solution source a schema layer ({ dir, type }) was read from. */
-export async function readSolutionSource(layer) {
+export const readSolutionSource = async (layer) => placeSecurityFiles(await packSource(layer));
+
+async function packSource(layer) {
   if (layer.format === 'yaml') return packYamlRepository(layer);
   if (layer.type === 'zip') return packSolutionEntries(readSolutionAssetEntries(await fs.readFile(layer.dir)));
   // A folder or file without a manifest is no Solution of its own: only its table definitions are read.

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { tempDirSync } from './fixture.mjs';
 import { workerAnswer } from '../mirage/test/support/worker-answer.mjs';
 import { analyzeContent, contentRules } from '../lense/analysis/content-rules.mjs';
+import { analyzeProject } from '../lense/analysis/index.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -186,4 +187,80 @@ test('markup with more than 1000 unmatched open elements is skipped with a budge
     scan('<div>'.repeat(200) + '<img>').map(({ id }) => id),
     ['content.image-alt'],
   );
+});
+
+// @test-kind contract: docs/static-analysis.md: a FetchXML query of a portal source bounded only by top is unbounded.
+test('top bounds no query of a portal source', () => {
+  const query = (attributes) => `<fetch ${attributes}><entity name="sample_item" /></fetch>`;
+  const text = [
+    query('top="2"'),
+    query('top="{{ n }}"'),
+    query('top="2" count="3"'),
+    query('top="2" aggregate="true"'),
+    query('top="2" {{ paging }}'),
+  ].join('\n');
+  const found = (unit, portal) => {
+    const findings = [];
+    analyzeContent(
+      [unit],
+      (id, source, field, offset, detail) => findings.push({ id, offset, detail }),
+      new Set(portal),
+    );
+    return findings.filter(({ id }) => id === 'content.fetchxml-unbounded');
+  };
+  const html = { file: 'invented.html', kind: 'html', text };
+  const offsets = [0, text.indexOf(query('top="{{ n }}"'))];
+  assert.deepEqual(
+    found(html, [html]).map(({ offset }) => offset),
+    offsets,
+  );
+  assert.match(found(html, [html])[0].detail, /the portal never applies/i);
+  // Outside a portal top still bounds the result, as Dataverse applies it.
+  assert.deepEqual(found(html, []), []);
+  const script = { file: 'invented.js', kind: 'js', text: `const q = '${query('top="2"')}';` };
+  assert.equal(found(script, [script]).length, 1);
+  assert.deepEqual(found(script, []), []);
+});
+
+test('analyze takes the portal sources from the portal root and leaves other sources as they were', (t) => {
+  const directory = tempDirSync('paqvilo-contoso-');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const write = (name, content) => {
+    fs.mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
+    fs.writeFileSync(path.join(directory, name), content);
+  };
+  const query = `<fetch top="2"><entity name="x_row" /></fetch>`;
+  write('portal/website.yml', 'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n');
+  write('portal/web-files/x_app.js', `const q = '${query}';\n`);
+  write('portal/server-logic/x_total/x_total.serverlogic.yml', 'adx_name: x_total\n');
+  write('portal/server-logic/x_total/x_total.js', `const q = '${query}';\n`);
+  // The component layout of a Solution: a web file is served, the script of a server logic is not.
+  const parts = [
+    ['a', 3, 'x_page'],
+    ['b', 35, 'x_total.sl'],
+  ];
+  for (const [id, type, name] of parts) {
+    const folder = `portal/powerpagecomponents/${id}`;
+    const mimetype = type === 3 ? 'text/javascript' : 'application/octet-stream';
+    write(
+      `${folder}/powerpagecomponent.xml`,
+      `<powerpagecomponent><powerpagecomponenttype>${type}</powerpagecomponenttype><filecontent mimetype="${mimetype}">${name}</filecontent></powerpagecomponent>`,
+    );
+    write(`${folder}/filecontent/${name}`, `const q = '${query}';\n`);
+  }
+  write('tool/x_tool.js', `const q = '${query}';\n`);
+  write('tool/x_view.html', query);
+  const unbounded = (options) =>
+    analyzeProject(undefined, options)
+      .findings.filter(({ ruleId }) => ruleId === 'content.fetchxml-unbounded')
+      .map(({ file }) => file.split('/').at(-1));
+  const roots = (kind) => ({
+    sourceRoots: [
+      { path: path.join(directory, 'portal'), id: 'one', kind },
+      { path: path.join(directory, 'tool'), id: 'two', kind: 'code-app' },
+    ],
+  });
+  // A configured portal root, and an export named with --source, which its website record identifies.
+  assert.deepEqual(unbounded(roots('portal')).toSorted(), ['x_app.js', 'x_page']);
+  assert.deepEqual(unbounded(roots('source')).toSorted(), ['x_app.js', 'x_page']);
 });

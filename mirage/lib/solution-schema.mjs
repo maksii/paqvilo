@@ -1,25 +1,43 @@
+import { throwIfAborted } from './start-signal.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { recordSourceOf, materializeRecordSource } from './record-sources.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { solutionContentFingerprint, solutionSideFileHashes } from './solution-content-fingerprint.mjs';
+import { solutionRootKind } from '../solution-root-path.mjs';
+import {
+  solutionContentFingerprint,
+  solutionLayerFiles,
+  solutionSideFileHashes,
+} from './solution-content-fingerprint.mjs';
 import {
   inflateSolutionZipMember,
   SCAN_ARCHIVE_BYTES,
   validateSolutionZipDirectory,
 } from './dataverse-solution-assets.mjs';
 import { metadataNumeric } from './exact-numeric.mjs';
-import { parseSolutionXml, descendants, child, childText, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
+import {
+  parseSolutionXml,
+  descendants,
+  child,
+  childText,
+  descriptionsOf,
+  labelsOf,
+  pickLabel,
+  serializeXml,
+} from './solution-xml.mjs';
 import { classifyYamlPath, yamlNode, yamlEntityNode, yamlComponentNode, YAML_ROOTS } from './solution-yaml.mjs';
 import { parseAnalysisLimits } from '../../lense/analysis/limits.mjs';
+import { EncodingError, savedText, stripByteOrderMark } from '../../lense/local-file.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from './solution-cache.mjs';
 import { parsePluginDocument } from './exported-plugins.mjs';
 import { hasStepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
 import { DataError } from './data-error.mjs';
 import { parseAppDefinitions, embeddedAppComponents, parseDashboards } from './model-driven/solution.mjs';
 import { solutionDocumentComponents } from './dataverse-solution-components.mjs';
+import { processesIn, processesOf } from './solution-process-files.mjs';
+import { managedMark } from './solution-managed-source.mjs';
 import YAML from 'yaml';
 import { parseSolutionFormulaDocument, solutionFormulaResolver } from './solution-formulas.mjs';
 import {
@@ -34,6 +52,7 @@ import {
   mergeInventory,
   mergeCanvasLayers,
   inventoryCode,
+  inventoryNote,
   canvasMsappRecord,
   inventoryRecord,
   COMPONENT_BY_TYPE,
@@ -50,7 +69,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@29';
+export const SCHEMA_PARSER_ID = 'schema@36';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -75,14 +94,32 @@ const readPluginConstructorSource = async (file, expectedHash) => {
   return bytes;
 };
 const IO_CONCURRENCY = 24;
+// Listing a folder and a stat hold no file open between turns. Many at once need few turns of a runtime that also answers
+// requests while it reloads.
+const LOOKUP_CONCURRENCY = 1024;
 const XML_LIMIT = 128 * 1024 * 1024;
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'bin', 'obj', '.paqvilo']);
 // Directories of an unpacked solution tree that carry table metadata.
 // Inventory folders (solution-inventory.mjs) are listed, not imported.
-const TREE_DIRS = new RegExp(
-  `^(?:appmodules|appmodulesitemaps|sitemaps|workflows|entities|formulas|entityrelationships|other|optionsets|environmentvariabledefinitions|pluginassemblies|plugintypes|sdkmessageprocessingsteps|sdkmessages|webresources|${INVENTORY_TREE_DIRS.join('|')})$`,
-  'i',
-);
+export const SOLUTION_TREE_FOLDER_NAMES = Object.freeze([
+  'appmodules',
+  'appmodulesitemaps',
+  'sitemaps',
+  'workflows',
+  'entities',
+  'formulas',
+  'entityrelationships',
+  'other',
+  'optionsets',
+  'environmentvariabledefinitions',
+  'pluginassemblies',
+  'plugintypes',
+  'sdkmessageprocessingsteps',
+  'sdkmessages',
+  'webresources',
+  ...INVENTORY_TREE_DIRS,
+]);
+const TREE_DIRS = new RegExp(`^(?:${SOLUTION_TREE_FOLDER_NAMES.join('|')})$`, 'i');
 // Every standard Dataverse table owns these columns; a definition that exports its
 // primary key and all of them is a full table export rather than a column patch.
 const STANDARD_COLUMNS = ['createdon', 'createdby', 'modifiedon', 'modifiedby', 'statecode', 'statuscode'];
@@ -329,7 +366,15 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
     let text;
     try {
       text = await fs.readFile(path.join(folder, name), 'utf8');
-    } catch {
+    } catch (error) {
+      // The other files are optional; the manifest was listed.
+      if (error.code !== 'ENOENT' || name === path.basename(manifest.file))
+        diagnostics.push({
+          code: 'SOLUTION_YAML_INVALID',
+          severity: 'error',
+          source: path.join(folder, name),
+          message: error.message,
+        });
       return null;
     }
     try {
@@ -379,15 +424,20 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
 
 // The component paths a YAML solution's solutioncomponents.yml lists (`- Path: entities/x_item`, or `'@path': /entities/x_item` as
 // Dataverse Git integration writes it), lower case, without slashes
-// at the ends; empty when the file is absent.
+// at the ends; empty when the file is absent. A file that cannot be used is an error: without it, the solution would hold
+// the components of every other solution in the repository.
 async function yamlComponentPaths(manifest) {
+  const source = path.join(path.dirname(manifest.file), 'solutioncomponents.yml');
   let document;
   try {
-    document = YAML.parse(await fs.readFile(path.join(path.dirname(manifest.file), 'solutioncomponents.yml'), 'utf8'), {
-      maxAliasCount: 100,
+    document = YAML.parse(await fs.readFile(source, 'utf8'), { maxAliasCount: 100 });
+    if (!document || typeof document !== 'object') throw new Error('The file holds no list of component paths.');
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    const message = error.message.split('\n')[0];
+    throw new DataError(`${source} cannot be used: ${message}`, 409, 'SOLUTION_YAML_INVALID', {
+      diagnostics: [{ code: 'SOLUTION_YAML_INVALID', severity: 'error', source, message }],
     });
-  } catch {
-    return [];
   }
   const paths = [];
   const visit = (value, depth = 0) => {
@@ -402,7 +452,10 @@ async function yamlComponentPaths(manifest) {
   return paths.filter(Boolean);
 }
 
-/** Whether a YAML solution ({ file }) holds a repository path (lower case, relative to the repository). */
+/**
+ * Whether a YAML solution ({ file }) holds a repository path (lower case, relative to the repository). A list that cannot
+ * be used is SOLUTION_YAML_INVALID.
+ */
 export async function yamlMembership(solution) {
   const paths = await yamlComponentPaths(solution);
   // A listed path names a component folder or a component file without its extension (optionsets/x_status).
@@ -514,8 +567,9 @@ export async function discoverSolutionTrees(dir) {
 }
 
 // Setup can reject a folder only when it has ruled out both unpacked trees and loose metadata.
-// A partial scan of a large tree is inconclusive. The full import remains authoritative.
+// A partial scan of a large tree is inconclusive. The full import remains authoritative. A ZIP or metadata file is read.
 export async function hasSolutionMetadata(dir, maxFolders = 256) {
+  if (solutionRootKind(dir) === 'file') return !(await scanSolutionSources([dir])).diagnostics.some((d) => d.root);
   if ((await discoverSolutionTrees(dir)).length) return true;
   const queue = [dir];
   for (let i = 0; i < queue.length; i++) {
@@ -536,7 +590,7 @@ async function walkFiles(dir, accept = () => true, failures = []) {
   let level = [dir];
   while (level.length) {
     const next = [];
-    await mapLimit(level, IO_CONCURRENCY, async (current) => {
+    await mapLimit(level, LOOKUP_CONCURRENCY, async (current) => {
       let entries;
       try {
         entries = await fs.readdir(current, { withFileTypes: true });
@@ -563,15 +617,6 @@ async function walkFiles(dir, accept = () => true, failures = []) {
 }
 
 // ---- Parsing (pure; results are JSON-serializable and cached per file)
-
-// <Descriptions><Description description=".." languagecode=".."/></Descriptions> keyed by LCID.
-function descriptionsOf(node) {
-  const labels = {};
-  for (const row of child(node, 'Descriptions')?.children ?? [])
-    if (row.name === 'Description' && row.attrs.description != null)
-      labels[String(row.attrs.languagecode ?? '')] ??= row.attrs.description;
-  return Object.keys(labels).length ? labels : undefined;
-}
 
 function optionSetFacts(node) {
   return compact({
@@ -749,6 +794,7 @@ function entityFacts(node, info) {
     isIntersect: bit(h('IsIntersect')),
     labels: labelsOf(child(header, 'LocalizedNames')),
     collectionLabels: labelsOf(child(header, 'LocalizedCollectionNames')),
+    descriptionLabels: descriptionsOf(header),
     // Virtual tables (a data source, e.g. SharePoint through the virtual connector) have
     // no standard system columns: their definition is complete with the primary key.
     isVirtual: isVirtual(),
@@ -970,8 +1016,11 @@ function envValueFacts(text, kind, envDir) {
   return rows;
 }
 
+const documentText = (text) => (typeof text === 'string' ? stripByteOrderMark(text) : text);
 /** Parse one solution document into schema facts. */
 export function parseSchemaDocument(text, info = {}) {
+  // Every reader below takes the content alone; the JSON of a connector or an environment variable value needs it.
+  text = documentText(text);
   const facts = { entities: [], relationships: [], optionSets: [], envDefinitions: [], envValues: [] };
   if (info.kind === 'formula') {
     facts.formulaDefinitions = parseSolutionFormulaDocument(text, info);
@@ -997,11 +1046,24 @@ export function parseSchemaDocument(text, info = {}) {
     return facts;
   }
   if (info.kind === 'envvalue') {
-    facts.envValues = envValueFacts(text, info.kind, info.envDir);
+    facts.envValues = envValueFacts(savedText(text, info.path ?? info.name), info.kind, info.envDir);
     return facts;
   }
   if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new Error('XML external declarations are not supported');
   return parseXmlSchemaFacts(text, info, facts);
+}
+
+/**
+ * `{ facts }` of one document of a Solution ZIP. A component file refused as UTF-16 has none and gives its refusal in
+ * `refused`; the rest of the archive stays usable.
+ */
+export function parseZipDocument(text, info) {
+  try {
+    return { facts: parseSchemaDocument(text, info) };
+  } catch (error) {
+    if (!(error instanceof EncodingError)) throw error;
+    return { facts: {}, refused: error.message };
+  }
 }
 
 function parseXmlSchemaFacts(text, info, facts) {
@@ -1018,6 +1080,8 @@ function parseXmlSchemaFacts(text, info, facts) {
     (root.name === 'Workflow' && /<Category>\s*3\s*<\/Category>/.test(text) && /<SdkMessageId>/.test(text))
   )
     facts.plugins = parsePluginDocument(text);
+  const processes = processesIn(root, info.path ?? info.name);
+  if (processes.length) facts.processes = processes;
   if (root.recovered) facts.recovered = root.recovered;
   if (info.kind === 'solution' || (root.name === 'ImportExportXml' && child(root, 'SolutionManifest')))
     facts.solution = solutionFacts(root);
@@ -1135,7 +1199,7 @@ function xmlZipEntry(bytes, member, classified) {
  */
 /* NOSONAR */ export async function scanSolutionSources(
   roots = [],
-  { cache, cacheFile, order = 'explicit', previous, analysisLimits = {} } = {},
+  { cache, cacheFile, order = 'explicit', previous, analysisLimits = {}, signal } = {},
 ) {
   const limits = parseAnalysisLimits(analysisLimits);
   const textLimit = limits.fileBytes ?? TEXT_LIMIT;
@@ -1149,6 +1213,7 @@ function xmlZipEntry(bytes, member, classified) {
   const layers = [];
   const inputs = [];
   for (const [inputIndex, root] of roots.filter(Boolean).entries()) {
+    throwIfAborted(signal);
     let absolute = path.resolve(root);
     let stat;
     try {
@@ -1203,7 +1268,10 @@ function xmlZipEntry(bytes, member, classified) {
         // "solutioncomponents.yml in each solution controls which component paths belong to that solution"); a solution
         // without that list holds every component folder.
         for (const solution of tree.solutions) {
-          const member = await yamlMembership(solution);
+          const member = await yamlMembership(solution).catch((error) => {
+            diagnostics.push(...error.details.diagnostics);
+            return () => false;
+          });
           input.trees.push(layers.length);
           layers.push({
             inputIndex,
@@ -1252,7 +1320,7 @@ function xmlZipEntry(bytes, member, classified) {
   }
   // Stat every candidate once; parsed results are reused for unchanged files.
   const allFiles = layers.flatMap((layer) => layer.files);
-  await mapLimit(allFiles, IO_CONCURRENCY * 2, async (file) => {
+  await mapLimit(allFiles, LOOKUP_CONCURRENCY, async (file) => {
     try {
       const stamp = await fileStamp(file.path);
       file.stamp = stamp.stamp;
@@ -1316,7 +1384,7 @@ function xmlZipEntry(bytes, member, classified) {
               await canvasMsappRecord(bytes, { name: file.componentName, size: bytes.length, limit: msappLimit }),
             ],
           }),
-          { stamp: file.stamp },
+          { stamp: file.stamp, size: file.size },
           { binary: true },
         );
         return [{ file: file.path, kind: file.kind, facts: value, hash }];
@@ -1348,7 +1416,7 @@ function xmlZipEntry(bytes, member, classified) {
           file.path,
           SCHEMA_PARSER_ID + ':yaml',
           (text) => yamlNode(text, YAML_ROOTS[file.part]),
-          { stamp: file.stamp },
+          { stamp: file.stamp, size: file.size },
         );
         return [
           {
@@ -1417,13 +1485,13 @@ function xmlZipEntry(bytes, member, classified) {
               parsed.push({
                 name: entry.name,
                 kind: entry.kind,
-                facts: parseSchemaDocument(entry.xml, { ...entry, size: Buffer.byteLength(entry.xml), textLimit }),
+                ...parseZipDocument(entry.xml, { ...entry, size: Buffer.byteLength(entry.xml), textLimit }),
                 hash: createHash('sha256').update(entry.xml).digest('hex'),
               });
             }
             return parsed;
           },
-          { stamp: file.stamp },
+          { stamp: file.stamp, size: file.size },
           { binary: true },
         );
         if (value.some((entry) => needsPluginConstructorSettings(entry.facts))) {
@@ -1434,18 +1502,28 @@ function xmlZipEntry(bytes, member, classified) {
             if (needsPluginConstructorSettings(entry.facts))
               restorePluginConstructorSettings(entry.facts, entries.get(entry.name)?.xml);
         }
-        return value.map((entry) => ({
-          file: `${file.path}!/${entry.name}`,
-          kind: entry.kind,
-          facts: entry.facts,
-          hash: entry.hash ?? hash,
-        }));
+        for (const { name, kind, refused } of value)
+          if (refused)
+            diagnostics.push({
+              code: solutionReadErrorCode(kind),
+              severity: 'error',
+              source: `${file.path}!/${name}`,
+              message: refused,
+            });
+        return value
+          .filter((entry) => !entry.refused)
+          .map((entry) => ({
+            file: `${file.path}!/${entry.name}`,
+            kind: entry.kind,
+            facts: entry.facts,
+            hash: entry.hash ?? hash,
+          }));
       }
       const { value, hash } = await cache.parse(
         file.path,
         file.kind === 'inventory' ? inventoryParser : SCHEMA_PARSER_ID,
         (text) => parseSchemaDocument(text, { ...file, textLimit }),
-        { stamp: file.stamp },
+        { stamp: file.stamp, size: file.size },
       );
       if (needsPluginConstructorSettings(value))
         restorePluginConstructorSettings(value, (await readPluginConstructorSource(file.path, hash)).toString('utf8'));
@@ -1474,17 +1552,8 @@ function xmlZipEntry(bytes, member, classified) {
     if (manifest) layer.solution = manifest;
     else if (layer.format === 'yaml') layer.solution = await yamlSolutionFacts(layer.yamlSolutions[0], diagnostics);
     layer.name = layer.solution?.uniqueName ?? path.basename(layer.dir);
-    // A directory without a Solution manifest that yields no document (nothing classified, or only a ZIP that holds no
-    // Solution part) would load an empty organization: it blocks strict preflight.
-    if (layer.loose && !layer.documents.length)
-      diagnostics.push({
-        code: 'SOLUTION_ROOT_EMPTY',
-        severity: 'error',
-        source: layer.input,
-        message:
-          'The directory holds no Solution: no Other/Solution.xml, solutions/*/solution.yml, metadata XML or Solution ZIP.',
-      });
   }
+  markUnreadRoots(inputs, layers, diagnostics);
   const ordered = orderSolutionLayers(layers, { order, diagnostics });
   ordered.forEach((layer, index) => (layer.index = index));
   const effectiveInventory = mergeCanvasLayers(ordered.flatMap((layer) => layerInventory(layer, diagnostics)));
@@ -1551,16 +1620,89 @@ export function withoutSolutions(scan, names = []) {
 /** Unique names (lower case) of the managed Solution sources that were uninstalled; their files stay, unread. */
 export const uninstalledSources = (state) => state.dataverse?.uninstalledSources ?? [];
 
+/** Whether `file` is `root`, lies in that folder or is an entry of that ZIP (`<zip>!/<entry>`). */
+const samePathOrBelow = (file, root) =>
+  file === root || String(file).startsWith(root + path.sep) || String(file).startsWith(`${root}!/`);
+
+/** Whether a layer brought anything: metadata, a readable manifest, or files the runtime reads outside the scan. */
+function layerSupplies(layer, diagnostics) {
+  if (layer.documents.length) return true;
+  // A YAML Solution without components is one when its solution.yml was read.
+  if (layer.format === 'yaml' && !diagnostics.some((d) => d.severity === 'error' && d.source === layer.manifestFile))
+    return true;
+  try {
+    return solutionLayerFiles(layer).length > 0;
+  } catch {
+    // An archive that cannot be opened supplies nothing; its finding says why.
+    return false;
+  }
+}
+
 /**
- * The reload guard both hosts call before any state changes: a scan with an error-severity diagnostic the last accepted
- * scan did not have (a root renamed or unreadable mid-checkout, malformed XML) is rejected, so registrations, portal and
- * metadata stay as they were. Startup accepts any scan; a root missing since startup still reloads.
+ * The finding that explains why a selected root supplied nothing carries the path of that `root`: the error met below it
+ * (an absent path, a folder without read permission, a corrupt ZIP, a malformed manifest), or the warning
+ * SOLUTION_ROOT_EMPTY when it was read and holds no Solution yet.
+ */
+function markUnreadRoots(inputs, layers, diagnostics) {
+  inputs.forEach(({ input, type }, inputIndex) => {
+    if (layers.some((layer) => layer.inputIndex === inputIndex && layerSupplies(layer, diagnostics))) return;
+    const [cause] = diagnostics
+      .filter((d) => d.severity === 'error' && !d.inventory && !d.root && samePathOrBelow(d.source, input))
+      .sort((a, b) => compare(a.source, b.source));
+    if (cause) cause.root = input;
+    else
+      diagnostics.push({
+        code: 'SOLUTION_ROOT_EMPTY',
+        severity: 'warning',
+        source: input,
+        root: input,
+        message:
+          type === 'directory'
+            ? `The directory holds no Solution: ${input} has no Other/Solution.xml, solutions/*/solution.yml or metadata XML (name a Solution ZIP by its own path).`
+            : `The file holds no Solution part: ${input}.`,
+      });
+  });
+}
+
+const failedLoad = (d) => d.severity === 'error' || Boolean(d.root);
+
+/** The scan findings a status and preflight show: what failed to load, and each root that holds no Solution. */
+export const loaderFindings = (scan) => (scan?.diagnostics ?? []).filter((d) => failedLoad(d) && !d.inventory);
+
+/** The selected roots that were read and hold no Solution; the runtime starts without them. */
+export const emptyRoots = (scan) =>
+  (scan?.diagnostics ?? []).filter((d) => d.root && d.severity !== 'error').map((d) => d.root);
+
+/**
+ * Refuses a scan with a root that could not be read, naming each path: the runtime would otherwise start without its
+ * tables. A root that was read and is empty starts. Hosts call it for their first scan; a later scan is judged by
+ * assertReloadableScan. Reports skip it and list the finding.
+ */
+export function assertReadableRoots(scan) {
+  const failed = scan.diagnostics.filter((d) => d.root && d.severity === 'error');
+  if (!failed.length) return;
+  const reasons = failed.map((d) =>
+    (d.message.includes(d.source) ? d.message : `${d.source}: ${d.message}`).replace(/\.$/, ''),
+  );
+  throw new DataError(
+    `Solution root cannot be read: ${reasons.join('; ')}. Correct the configured Solution folders.`,
+    400,
+    failed[0].code,
+    { diagnostics: failed.map(({ code, source, message }) => ({ code, source, message })) },
+  );
+}
+
+/**
+ * The reload guard both hosts call before any state changes: a scan with a failure the last accepted scan did not have (a
+ * root renamed, unreadable or emptied mid-checkout, malformed XML) is rejected, so registrations, portal and
+ * metadata stay as they were. Startup accepts other findings (malformed XML), which do not block later reloads, unless such
+ * a finding is now all that is left of a root.
  */
 export function assertReloadableScan(previous, next) {
   if (!previous || !next) return;
-  const key = (d) => `${d.code}|${d.source ?? ''}|${d.layer ?? ''}|${d.name ?? ''}`;
-  const known = new Set(previous.diagnostics.filter((d) => d.severity === 'error').map(key));
-  const added = next.diagnostics.filter((d) => d.severity === 'error' && !known.has(key(d)));
+  const key = (d) => `${d.code}|${d.source ?? ''}|${d.layer ?? ''}|${d.name ?? ''}|${d.root ?? ''}`;
+  const known = new Set(previous.diagnostics.filter(failedLoad).map(key));
+  const added = next.diagnostics.filter((d) => failedLoad(d) && !known.has(key(d)));
   if (added.length)
     throw new DataError(
       'Source reload rejected: ' + added.map((d) => (d.code + ' ' + (d.source ?? d.name ?? '')).trim()).join('; '),
@@ -1690,7 +1832,7 @@ function reportInventoryKinds(layer, records, diagnostics) {
       layer: layer.name,
       count: names.length,
       names: names.slice(0, 20),
-      message: `${names.length} ${component} component(s) are listed as inventory; Paqvilo does not host or execute them.`,
+      message: `${names.length} ${component} component(s) are listed as inventory; Paqvilo does not host or execute them.${inventoryNote(component)}`,
     });
 }
 
@@ -1712,7 +1854,8 @@ function reportInventoryRecords(layer, records, diagnostics) {
 /**
  * Definition-before-extension: a layer that exports the full definition of a table
  * (primary key plus the standard system columns) precedes layers that export only
- * columns or a shell of that table. Ties keep root order, then solution name order.
+ * columns or a shell of that table. Independent roots keep their listed order, and
+ * independent Solutions inside one root are ordered by name.
  */
 function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = {}) {
   const definitionsOf = (members) => {
@@ -1725,7 +1868,7 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
     return { full, partial };
   };
   // Stable topological sort; `tie` orders independent nodes, cycles fall back to it.
-  const sort = (nodes, definitions, tie, describe) => {
+  const sort = (nodes, definitions, tie, describe, tieName) => {
     const before = new Map(nodes.map((node) => [node, new Set()]));
     for (const a of nodes)
       for (const b of nodes)
@@ -1743,7 +1886,7 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
         diagnostics.push({
           code: 'SOLUTION_ORDER_CYCLE',
           layer: describe(next),
-          message: "Solution layers define and extend each other's tables; the remaining layers keep name order.",
+          message: `Solution layers define and extend each other's tables; the remaining layers keep ${tieName} order.`,
         });
       }
       done.add(next);
@@ -1758,12 +1901,9 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
       ? sort(
           inputs,
           new Map(inputs.map((input) => [input, definitionsOf(membersOf(input))])),
-          (a, b) =>
-            compare(
-              path.basename(membersOf(a)[0].input).toLowerCase(),
-              path.basename(membersOf(b)[0].input).toLowerCase(),
-            ) || a - b,
+          (a, b) => a - b,
           (input) => membersOf(input)[0].input,
+          'the listed',
         )
       : inputs;
   const result = [];
@@ -1775,6 +1915,7 @@ function orderSolutionLayers(layers, { order = 'explicit', diagnostics = [] } = 
         new Map(members.map((layer) => [layer, definitionsOf([layer])])),
         (a, b) => compare(a.name.toLowerCase(), b.name.toLowerCase()) || compare(a.dir, b.dir),
         (layer) => layer.dir,
+        'name',
       ),
     );
   }
@@ -1826,12 +1967,27 @@ const SIMPLE_TYPES = {
   owner: 'lookup',
 };
 
+// Metadata without a Solution folder structure (an unzipped Solution, an empty root): the top-level folders it was read
+// from, for the source watcher. Undefined for an unpacked Solution, whose folders are known.
+const looseFolders = (layer) =>
+  layer.loose
+    ? [
+        ...new Set(
+          layer.files
+            .map((file) => path.relative(layer.dir, file.path).split(path.sep))
+            .filter((parts) => parts.length > 1)
+            .map(([folder]) => folder),
+        ),
+      ]
+    : undefined;
+
 /** Combine ordered layers: later layers replace earlier column definitions and table properties they export. */
 // The modules whose code builds a schema from scanned facts: a stored schema is reused only by the same code.
 const SCHEMA_BUILDERS = [
   'solution-schema.mjs',
   'solution-standard.mjs',
   'solution-inventory.mjs',
+  'solution-process-files.mjs',
   'solution-formulas.mjs',
   'solution-xml.mjs',
   'exact-numeric.mjs',
@@ -2012,6 +2168,7 @@ function compileSolutionSchema(scan, { lcid }) {
         dir: layer.dir,
         type: layer.type,
         format: layer.format,
+        looseFolders: looseFolders(layer),
         manifestFile: layer.format === 'yaml' ? layer.manifestFile : undefined,
         solution: layer.name,
         // The manifest's identity, for the solution and publisher rows a loaded organization lists.
@@ -2024,6 +2181,7 @@ function compileSolutionSchema(scan, { lcid }) {
         publisherPrefix: layer.solution?.publisherPrefix,
         publisherOptionValuePrefix: layer.solution?.publisherOptionValuePrefix,
         rootComponents: layer.solution?.rootComponents,
+        processes: processesOf(layer),
         files: layer.files.length,
         documents: layer.documents.length,
       }),
@@ -2272,7 +2430,8 @@ function relationshipTargets(relationships) {
   return targets;
 }
 
-function environmentVariableFacts(envDefinitions, envValues, diagnostics, lcid) {
+/** The variables of the merged definitions and values (by lower-case schema name), with the labels of `lcid`. */
+export function environmentVariableFacts(envDefinitions, envValues, diagnostics, lcid) {
   const variables = Object.values(envDefinitions)
     .sort((a, b) => compare(norm(a.schemaName), norm(b.schemaName)))
     .map((definition) => {
@@ -2287,9 +2446,11 @@ function environmentVariableFacts(envDefinitions, envValues, diagnostics, lcid) 
         secretStore: definition.secretStore,
         valueSchema: definition.valueSchema,
         source: definition.source,
+        managed: definition.managed,
         value: value?.value,
         valueId: value?.valueId,
         valueSource: value?.source,
+        valueManaged: value?.managed,
       });
     });
   for (const [name, value] of Object.entries(envValues))
@@ -2322,12 +2483,18 @@ function mergeSolutionDocument(layer, doc, resolveFormula, state) {
       ...mergeLayerOptionSet(earlier, optionSet),
       source: doc.file,
       ...sources,
+      ...managedMark(layer, earlier),
     };
   }
-  for (const definition of facts.envDefinitions ?? [])
-    state.envDefinitions[norm(definition.schemaName)] = { ...definition, source: doc.file, layer: layer.index };
-  for (const value of facts.envValues ?? [])
-    state.envValues[norm(value.schemaName)] = { ...value, source: doc.file, layer: layer.index };
+  const placeOf = (earlier) => ({ source: doc.file, layer: layer.index, ...managedMark(layer, earlier) });
+  for (const definition of facts.envDefinitions ?? []) {
+    const key = norm(definition.schemaName);
+    state.envDefinitions[key] = { ...definition, ...placeOf(state.envDefinitions[key]) };
+  }
+  for (const value of facts.envValues ?? []) {
+    const key = norm(value.schemaName);
+    state.envValues[key] = { ...value, ...placeOf(state.envValues[key]) };
+  }
   // Solution connection references (Customizations.xml <connectionreferences>, YAML connectionreferences/): the later
   // layer replaces the fields it exports. Deployment profiles bind their connection ids (solution-data.mjs).
   for (const config of facts.imageConfigs ?? [])
@@ -2337,8 +2504,7 @@ function mergeSolutionDocument(layer, doc, resolveFormula, state) {
     state.connectionReferences[key] = {
       ...state.connectionReferences[key],
       ...reference,
-      source: doc.file,
-      layer: layer.index,
+      ...placeOf(state.connectionReferences[key]),
     };
   }
 }
@@ -2359,6 +2525,8 @@ function mergeEntityFacts(entity, layer, doc, resolveFormula, { ensureTable, dia
   mergeEntityProperties(table, entity, doc.file);
   Object.assign(table.labels, entity.labels);
   Object.assign(table.collectionLabels, entity.collectionLabels);
+  if (Object.keys(entity.descriptionLabels ?? {}).length)
+    table.descriptionLabels = { ...table.descriptionLabels, ...entity.descriptionLabels };
   if (entity.fullDefinition && !table.completeFile) table.completeFile = doc.file;
   mergeEntityAttributes(table, entity, doc.file, resolveFormula);
   mergeEntityKeys(table, entity, doc.file);

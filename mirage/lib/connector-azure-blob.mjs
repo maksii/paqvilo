@@ -16,6 +16,22 @@ function bound(size) {
 
 // Providers lower-case keys. Encode individual path segments so distinct blob names stay distinct.
 // Keep every connection under a reserved prefix, separate from Dataverse, portal and SharePoint keys.
+const ROOT = 'workflow-blobs/';
+export const blobContainerKey = (account, container) => `${ROOT}${account}/` + (container ? `${container}/` : '');
+const encodeName = (parts) => parts.map((segment) => Buffer.from(segment).toString('hex')).join('/');
+/** The blob name of a key below its container's prefix. */
+export const blobNameOf = (encoded) =>
+  encoded
+    .split('/')
+    .map((part) => Buffer.from(part, 'hex').toString())
+    .join('/');
+/** The provider key of a blob name. The Blob endpoint accepts names the connector's paths cannot carry (`#`, `?`, `:`). */
+export function blobKey(account, container, name) {
+  const parts = name.split('/');
+  if (!name.isWellFormed() || name.length > 1024 || parts.some((item) => !item || item === '.' || item === '..'))
+    throw invalid();
+  return blobContainerKey(account, container) + encodeName(parts);
+}
 function blobPath({ account, container }, input, folder = false) {
   if (typeof input !== 'string' || !input.isWellFormed() || input.length > 1024 || /[\\?#:\p{Cc}]/u.test(input))
     throw invalid();
@@ -23,8 +39,8 @@ function blobPath({ account, container }, input, folder = false) {
   if (parts.shift() !== container) throw invalid();
   if (folder && parts.at(-1) === '') parts.pop();
   if ((!folder && !parts.length) || parts.some((item) => !item || item === '.' || item === '..')) throw invalid();
-  const root = 'workflow-blobs/' + account + '/' + container + '/';
-  const encoded = parts.map((segment) => Buffer.from(segment).toString('hex')).join('/');
+  const root = blobContainerKey(account, container);
+  const encoded = encodeName(parts);
   const path = '/' + [container, ...parts].join('/');
   return { key: root + encoded + (folder && encoded ? '/' : ''), path };
 }
@@ -107,7 +123,7 @@ async function list({ provider }, ref, flat = false) {
     const segments = item.key.slice(ref.key.length).split('/');
     const isFolder = !flat && segments.length > 1;
     const parts = isFolder ? [segments[0]] : segments;
-    const path = ref.path + '/' + parts.map((part) => Buffer.from(part, 'hex').toString()).join('/');
+    const path = ref.path + '/' + blobNameOf(parts.join('/'));
     values.set(path + (isFolder ? '/' : ''), metadata(path, isFolder ? null : item));
   }
   return { statusCode: 200, body: { value: [...values.values()] } };

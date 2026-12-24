@@ -28,11 +28,16 @@ test('month-first conversion validates calendar and clock without relaxing the I
   for (const value of ['14/10/2026', '2/29/2025', '2/7/2025 24:00', '2/7/2025 10:60', '2/7/2025 0:00 PM', '2025-02-07'])
     assert.equal(portalMonthFirstDate(value), null, value);
   assert.equal(parseDateValue('2/7/2025'), null);
-  assert.throws(() => observedConfig({ webApiDateParsing: 'month-first' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiDateParsing: 'month-first' }));
+  // The two-digit limit needs no other setting.
+  assert.equal(observedConfig({ webApiTwoDigitYearMax: 2029 }).webApiTwoDigitYearMax, 2029);
+  for (const webApiTwoDigitYearMax of [98, 10000, '2029'])
+    assert.throws(() => observedConfig({ webApiTwoDigitYearMax }), /an integer from 99 through 9999/);
 });
 
-for (const enabled of [false, true])
-  test(`portal Web API conversion is evidenced and opt-in (${enabled})`, async (t) => {
+// Every recorded site reads the month first. The former setting is accepted, whatever its value, and changes nothing.
+for (const former of [false, true])
+  test(`portal Web API conversion needs no setting (${former ? 'with' : 'without'} the former setting iso)`, async (t) => {
     const root = await makeTemporaryDirectory(join(tmpdir(), 'mirage-month-first-'));
     ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
     await fs.writeFile(join(root, 'website.yml'), 'adx_name: Synthetic date site\nadx_websiteid: site\n');
@@ -43,7 +48,7 @@ for (const enabled of [false, true])
     const app = await createSimulator({
       sourceDir: root,
       watch: false,
-      observed: enabled ? { webApiDateParsing: 'month-first', evidence: 'Synthetic opt-in boundary regression' } : {},
+      observed: former ? { webApiDateParsing: 'iso', evidence: 'Synthetic former configuration' } : {},
       initial: {
         settings: { permissionMode: 'permissive' },
         mappings: {
@@ -78,25 +83,18 @@ for (const enabled of [false, true])
         headers,
         body: JSON.stringify({ instant: value, name: value }),
       });
-      assert.equal(response.status, enabled || value.includes('-') ? 204 : 400, await response.text());
-      if (response.ok) {
-        const id = response.headers.get('entityid');
-        const read = await fetch(app.url + `/_api/items(${id})`).then((r) => r.json());
-        assert.equal(read.instant, expected);
-        assert.equal(read.name, value);
-        if (enabled) {
-          const patch = await fetch(app.url + `/_api/items(${id})`, {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify({ instant: '2/7/2025 10:30' }),
-          });
-          assert.equal(patch.status, 204, await patch.text());
-          assert.match(
-            (await fetch(app.url + `/_api/items(${id})`).then((r) => r.json())).instant,
-            /^2025-02-07T10:30:00/,
-          );
-        }
-      }
+      assert.equal(response.status, 204, await response.text());
+      const id = response.headers.get('entityid');
+      const read = await fetch(app.url + `/_api/items(${id})`).then((r) => r.json());
+      assert.equal(read.instant, expected);
+      assert.equal(read.name, value);
+      const patch = await fetch(app.url + `/_api/items(${id})`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ instant: '2/7/2025 10:30' }),
+      });
+      assert.equal(patch.status, 204, await patch.text());
+      assert.match((await fetch(app.url + `/_api/items(${id})`).then((r) => r.json())).instant, /^2025-02-07T10:30:00/);
     }
     const valid = await fetch(app.url + '/_api/items', {
       method: 'POST',

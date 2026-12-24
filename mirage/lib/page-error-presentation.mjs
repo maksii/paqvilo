@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { effectiveSnippetRecords, portalField } from './importer.mjs';
+import { portalField } from './importer.mjs';
+import { pageSnippetRecords } from './page-snippets.mjs';
+import { localizedSnippet } from './portal-languages.mjs';
 import { siteSetting } from './redirects.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const TITLE = "We're sorry, but something went wrong (500)";
 const HEADING =
@@ -15,9 +18,9 @@ const escape = (value) =>
 /** Drop authored Liquid from a custom error snippet without invoking the renderer. */
 function errorSnippetMarkup(portal, languageId) {
   if (!portal?.records) return '';
-  const record = effectiveSnippetRecords(portal.records, languageId).resolve('Portal Generic Error');
+  const record = pageSnippetRecords(portal, languageId).resolve('Portal Generic Error');
   if (!record) return '';
-  const source = portal.snippetTranslations?.[languageId]?.[record.name] ?? portal.snippets?.[record.name];
+  const source = localizedSnippet(portal, record.name, languageId);
   if (!source?.trim()) return '';
   const opening = /\{\{|\{%/g;
   let result = '',
@@ -95,7 +98,8 @@ const scriptJson = (value) =>
  * this page, the generic title and dialog (heading, `Error ID # [<id>]`, the UTC time) after the server log script. An
  * exported `Portal Generic Error` snippet replaces the heading inside the same dialog: inferred, F3 had no such snippet
  * (an earlier site showed the snippet with its own error id and portal id lines). The hosted telemetry scripts,
- * stylesheet, request values and native identifiers are not replayed; the error id is a fresh local UUID.
+ * stylesheet, request values and native identifiers are not replayed; the error id is a fresh local UUID. An error with
+ * `errorPage` answers this page on every site and for every method: the page itself is the recorded behaviour.
  */
 export function observedPageErrorResponse({
   method,
@@ -106,12 +110,10 @@ export function observedPageErrorResponse({
   requestPath = '/',
   now = Date.now(),
 } = {}) {
-  if (
-    observed?.pageErrorPresentation !== 'generic-error' ||
-    method !== 'GET' ||
-    (error?.status ?? error?.statusCode) !== 500
-  )
-    return null;
+  const selected =
+    error?.errorPage === true ||
+    (observedValue(observed, 'pageErrorPresentation') === 'generic-error' && method === 'GET');
+  if (!selected || (error?.status ?? error?.statusCode) !== 500) return null;
   const id = randomUUID();
   const markup = errorSnippetMarkup(portal, languageId);
   const custom = Boolean(markup);
@@ -120,12 +122,12 @@ export function observedPageErrorResponse({
     "<script type = 'text/javascript'>\r\n\tdocument.addEventListener('contentSnippetLoaded', function() {\r\n\t\tdocument.dispatchEvent(new CustomEvent('updateDevToolRuntime',\r\n\t\t\t{\r\n\t\t\t\tdetail: " +
     scriptJson(log) +
     '\r\n\t\t\t}));\r\n\t});\r\n</script>';
-  const heading = custom ? markup : `<h1>${escape(HEADING)}</h1>`;
+  const heading = custom ? markup : `<h1>${HEADING}</h1>`;
   return {
     status: 500,
     headers: { 'content-type': 'text/html; charset=utf-8' },
     custom,
-    body: `<!doctype html><html><head><title>${escape(TITLE)}</title></head><body>${script}<div class='dialog' role='main'>${heading}<h1>Error ID # [${id}]</h1><p><small>${dialogTime(now)}&nbsp;UTC</small></p></div></body></html>`,
+    body: `<!doctype html><html><head><title>${TITLE}</title></head><body>${script}<div class='dialog' role='main'>${heading}<h1>Error ID # [${id}]</h1><p><small>${dialogTime(now)}&nbsp;UTC</small></p></div></body></html>`,
   };
 }
 

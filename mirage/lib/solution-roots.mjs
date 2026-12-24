@@ -1,9 +1,29 @@
+import { assertKnownOptions } from './known-options.mjs';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { discoverSolutionTrees, scanSolutionSources } from './solution-schema.mjs';
-import { INVENTORY_TREE_DIRS } from './solution-inventory.mjs';
+import {
+  classifySolutionPath,
+  discoverSolutionTrees,
+  scanSolutionSources,
+  SOLUTION_TREE_FOLDER_NAMES,
+} from './solution-schema.mjs';
+import { SOLUTION_SIDE_FOLDER_NAMES } from './solution-content-fingerprint.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { realPath, spellings } from './path-spellings.mjs';
+
+/** The nearest folder at or above `directory` that is a Git repository, or null. */
+async function repositoryRoot(directory) {
+  for (let current = directory; ; current = path.dirname(current)) {
+    try {
+      await fs.stat(path.join(current, '.git'));
+      return current;
+    } catch {
+      /* This ancestor is not a readable repository root; continue upward. */
+    }
+    if (path.dirname(current) === current) return null;
+  }
+}
 
 /**
  * Discover unpacked Dataverse solution repositories next to a portal source.
@@ -13,25 +33,17 @@ import { requiredArgument } from './required-argument.mjs';
  * level below) is a candidate root. Nothing depends on repository names. The roots
  * are returned in the derived layer order: a root that exports the full definition
  * of a table (primary key and standard system columns) precedes roots that export
- * only columns of that table; independent roots keep name order. An explicit order
+ * only columns of that table; independent roots are ordered by name. A candidate whose
+ * Solution cannot be read is left out. An explicit order
  * (CLI --solution-root or project configuration) always replaces this discovery.
  */
 export async function discoverSolutionRoots(
   sourceDir = requiredArgument('discoverSolutionRoots(sourceDir)', 'a portal source directory'),
-  { cacheFile, diagnostics } = {},
+  { cacheFile, diagnostics, ...unknown } = {},
 ) {
-  let current = path.resolve(sourceDir);
-  while (true) {
-    try {
-      await fs.stat(path.join(current, '.git'));
-      break;
-    } catch {
-      /* This ancestor is not a readable repository root; continue upward. */
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return [];
-    current = parent;
-  }
+  assertKnownOptions('discoverSolutionRoots(sourceDir, options)', unknown, ['cacheFile', 'diagnostics']);
+  const current = await repositoryRoot(path.resolve(sourceDir));
+  if (!current) return [];
   const container = path.dirname(current);
   // The portal's own repository is skipped even when it is reached through another
   // spelling (junction, symbolic link or Windows 8.3 short name).
@@ -44,10 +56,12 @@ export async function discoverSolutionRoots(
     return [];
   }
   const roots = [];
+  // Independent roots keep this order: the same on every file system, without regard to case first.
   const byName = (a, b) => {
-    if (a.name < b.name) return -1;
-    if (a.name > b.name) return 1;
-    return 0;
+    const [left, right] = [a.name.toLowerCase(), b.name.toLowerCase()];
+    if (left !== right) return left < right ? -1 : 1;
+    if (a.name === b.name) return 0;
+    return a.name < b.name ? -1 : 1;
   };
   for (const entry of siblings
     .filter((e) => e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith('.'))
@@ -56,14 +70,18 @@ export async function discoverSolutionRoots(
     if (candidate === current || (await canonical(candidate)) === own) continue;
     if ((await discoverSolutionTrees(candidate)).length) roots.push(candidate);
   }
-  if (roots.length < 2) return roots;
+  if (!roots.length) return roots;
   // Programmatic discovery without an explicit project cache stays read-only.
   const scan = await scanSolutionSources(roots, { cacheFile, order: 'derived' });
   await scan.cache.save({ prune: false });
   diagnostics?.push(...scan.diagnostics.filter((d) => d.code === 'SOLUTION_ORDER_CYCLE'));
-  const ordered = [];
-  for (const layer of scan.layers) if (!ordered.includes(layer.input)) ordered.push(layer.input);
-  return ordered;
+  // Nobody selected a neighbouring folder: one that supplies nothing is left out instead of refusing the start.
+  const unread = scan.diagnostics.filter((d) => d.root);
+  diagnostics?.push(...unread);
+  if (roots.length === 1) return unread.length ? [] : roots;
+  const ordered = new Set(scan.layers.map((layer) => layer.input));
+  for (const { root } of unread) ordered.delete(root);
+  return [...ordered];
 }
 
 // Direct inspection and standalone runtimes can skip Solution discovery entirely.
@@ -77,11 +95,25 @@ export function assertSolutionOrder(order, project) {
  * Solution roots of a run, resolved alike by `serve`, `bootstrap-report` and project-less
  * tools: explicit --solution-root values, else the catalogue site's mirage
  * `solutionRoots`, else roots discovered next to the portal repository. The roots are a
- * set layered in derived order (definition before extension, independent roots by name)
+ * set layered in derived order (definition before extension, independent roots as listed)
  * unless the order is explicit. For either list, `--solution-order` takes precedence
  * over the catalogue site's `solutionOrder`. Discovery always derives its own order.
  */
-export async function resolveSolutionRoots({ sourceDir, explicitRoots, explicitOrder, catalogue, cacheFile } = {}) {
+export async function resolveSolutionRoots({
+  sourceDir,
+  explicitRoots,
+  explicitOrder,
+  catalogue,
+  cacheFile,
+  ...unknown
+} = {}) {
+  assertKnownOptions('resolveSolutionRoots(options)', unknown, [
+    'sourceDir',
+    'explicitRoots',
+    'explicitOrder',
+    'catalogue',
+    'cacheFile',
+  ]);
   assertSolutionOrder(explicitOrder);
   const listed = explicitRoots?.length ? explicitRoots : catalogue?.solutionRoots;
   if (listed?.length)
@@ -98,80 +130,108 @@ export async function resolveSolutionRoots({ sourceDir, explicitRoots, explicitO
   return { roots: await discoverSolutionRoots(sourceDir, { cacheFile }), order: 'derived', source: 'discovered' };
 }
 
-// Imported metadata folders, the listed inventory folders (solution-inventory.mjs) and a YAML repository's `solutions` folder.
+// Every folder an import reads, by its name: the metadata scan, the side files, and a YAML repository's own folders.
 const RELEVANT_TREE_NAMES = new Set([
-  'appmodules',
-  'appmodulesitemaps',
-  'sitemaps',
-  'entities',
-  'formulas',
-  'entityrelationships',
-  'other',
-  'optionsets',
-  'environmentvariabledefinitions',
-  'controls',
-  'webresources',
-  'appactions',
-  'workflows',
-  'powerpagecomponents',
-  'pluginassemblies',
-  'plugintypes',
-  'sdkmessageprocessingsteps',
-  'sdkmessages',
+  ...SOLUTION_TREE_FOLDER_NAMES,
+  ...SOLUTION_SIDE_FOLDER_NAMES,
   'solutions',
-  ...INVENTORY_TREE_DIRS,
+  'publishers',
 ]);
-const RELEVANT_TREE_DIRS = { test: (name) => RELEVANT_TREE_NAMES.has(String(name).toLowerCase()) };
 const SKIPPED = /(?:^|[\\/])(?:\.git|\.portalconfig|node_modules|bin|obj|\.paqvilo)(?:[\\/]|$)/i;
+// A page or web file folder can have the name of a build folder, and the import reads it.
+const SKIPPED_IN_PORTAL = /(?:^|[\\/])(?:\.git|node_modules|\.paqvilo)(?:[\\/]|$)/i;
+const BUILD_FOLDER = /[\\/](?:bin|obj)[\\/]/i;
+const PORTAL_TEXT_FILE = /\.(?:ya?ml|html?|css|js)$/i;
+const PORTAL_CONFIG = /[\\/]\.portalconfig(?:[\\/](.*))?$/i;
 
+const DATA_FILE = /\.(?:xml|json|ya?ml)$/i;
 // Code component files: manifests, bundles and every file a control serves (styles, strings, images, fonts, maps).
 const CONTROL_CODE_FILE = /\.(?:xml|json|map|m?js|css|resx|html?)$/i;
 const CONTROL_MEDIA_FILE = /\.(?:png|jpe?g|gif|svg|webp|ico|bmp|woff2?|ttf|otf|eot)$/i;
-const CONTROL_FILE = { test: (file) => CONTROL_CODE_FILE.test(file) || CONTROL_MEDIA_FILE.test(file) };
+const isControlFile = (file) => CONTROL_CODE_FILE.test(file) || CONTROL_MEDIA_FILE.test(file);
+// A web resource keeps the name it has in Dataverse, often without an extension. One with an unknown extension has its
+// definition beside it; a source file kept in the folder (a .ts file) has none.
+const isWebResourceFile = (file) =>
+  isControlFile(file) || /\.xslt?$/i.test(file) || !path.extname(file) || fsSync.existsSync(`${file}.data.xml`);
+// What the importers read from a folder beside the metadata that classifySolutionPath names.
+const FOLDER_FILES = {
+  controls: isControlFile,
+  webresources: isWebResourceFile,
+  powerpagecomponents: (file) => /\.(?:xml|js|sl)$/i.test(file),
+  workflows: (file) => DATA_FILE.test(file) || /\.xaml$/i.test(file),
+  pluginassemblies: (file) => DATA_FILE.test(file) || /\.dll$/i.test(file),
+};
 
-function ignoreTreeCandidate(full, tree, stats, sep) {
-  if (full === tree) return false;
-  if (SKIPPED.test(full.slice(tree.length))) return true;
-  const segments = full.slice(tree.length + 1).split(sep);
-  if (!RELEVANT_TREE_DIRS.test(segments[0])) return true;
-  if (!stats?.isFile()) return false;
-  let relevantFile;
-  if (/^(?:controls|webresources)$/i.test(segments[0])) relevantFile = CONTROL_FILE;
-  else if (/^(?:powerpagecomponents)$/i.test(segments[0])) relevantFile = /\.(?:xml|js|sl)$/i;
-  else relevantFile = /\.(?:xml|json|ya?ml)$/i;
-  return !relevantFile.test(full);
+/** Below a Solution folder: a file that an import reads. */
+function isSolutionFile(file, segments) {
+  const folder = segments[0].toLowerCase();
+  if (Object.hasOwn(FOLDER_FILES, folder)) return FOLDER_FILES[folder](file);
+  return DATA_FILE.test(file) || classifySolutionPath(segments.join('/')) !== null;
 }
 
-function ignoreRootCandidate(full, root, stats, sep) {
-  if (full === root) return false;
-  if (SKIPPED.test(full.slice(root.length))) return true;
-  const segments = full.slice(root.length + 1).split(sep);
-  if (segments.length === 1) return Boolean(stats?.isFile());
-  if (segments.length === 2) return !/^other$/i.test(segments[1]);
-  if (segments.length === 3) return !(/^other$/i.test(segments[1]) && /^solution\.xml$/i.test(segments[2]));
-  return true;
+/** `Other/Solution.xml` or `solutions/<name>/solution.yml`, and the folders on the way to them. */
+function leadsToManifest([folder, second, third, ...deeper], isFile) {
+  if (deeper.length) return false;
+  if (/^other$/i.test(folder)) return !third && (!second || /^solution\.xml$/i.test(second));
+  if (!/^solutions$/i.test(folder)) return false;
+  return third ? /^solution\.ya?ml$/i.test(third) : !(second && isFile);
+}
+
+/** Metadata without a Solution folder structure: an unzipped Solution, an empty root, or folders with metadata files. */
+function ignoreLooseCandidate(segments, looseFolders, stats) {
+  const isFile = Boolean(stats?.isFile());
+  // An unzipped Solution has its two files at the root, and a Solution can still be added one level below.
+  if (segments.length === 1 && isFile) return !/^(?:solution|customizations)\.xml$/i.test(segments[0]);
+  if (!looseFolders.has(segments[0])) {
+    if (!ignoreRootCandidate(segments, stats)) return false;
+    // Metadata in a new folder, without a manifest.
+    if (!RELEVANT_TREE_NAMES.has(segments[1])) return true;
+  }
+  return isFile && classifySolutionPath(segments.join('/')) === null;
+}
+
+function ignoreTreeCandidate(full, candidate, tree, stats, sep) {
+  if (full === tree.key) return false;
+  if (SKIPPED.test(full.slice(tree.key.length))) return true;
+  const segments = full.slice(tree.key.length + 1).split(sep);
+  if (RELEVANT_TREE_NAMES.has(segments[0])) return Boolean(stats?.isFile()) && !isSolutionFile(candidate, segments);
+  return !tree.looseFolders || ignoreLooseCandidate(segments, tree.looseFolders, stats);
+}
+
+function ignoreRootCandidate(segments, stats) {
+  const isFile = Boolean(stats?.isFile());
+  if (segments.length === 1) return isFile;
+  return !leadsToManifest(segments, isFile) && !leadsToManifest(segments.slice(1), isFile);
+}
+
+function ignorePortalCandidate(below, stats) {
+  if (SKIPPED_IN_PORTAL.test(below)) return true;
+  const config = PORTAL_CONFIG.exec(below);
+  if (config) return config[1] !== undefined && !/^(?:[^\\/]*\.)?portallanguage\.ya?ml$/i.test(config[1]);
+  return BUILD_FOLDER.test(below) && Boolean(stats?.isFile()) && !PORTAL_TEXT_FILE.test(below);
 }
 
 function solutionWatchDecision(candidate, stats, context) {
-  const { key, within, excluded, sources, treeKeys, rootKeys, controlKeys, sep, skipped } = context;
+  const { key, within, excluded, written, sources, trees, rootKeys, controlKeys, sep, skipped } = context;
   const full = key(candidate);
-  if (excluded.some((dir) => within(full, dir))) return true;
+  if (excluded.some((dir) => within(full, dir)) || written.some((test) => test(candidate))) return true;
   const controls = controlKeys.find((dir) => within(full, dir));
-  if (controls) return skipped(full, controls) || (Boolean(stats?.isFile()) && !CONTROL_FILE.test(full));
+  if (controls) return skipped(full, controls) || (Boolean(stats?.isFile()) && !isControlFile(full));
   const source = sources.find((dir) => within(full, dir));
-  if (source) return skipped(full, source);
-  const tree = treeKeys.filter((dir) => within(full, dir)).sort((a, b) => b.length - a.length)[0];
-  if (tree) return ignoreTreeCandidate(full, tree, stats, sep);
+  if (source) return ignorePortalCandidate(full.slice(source.length), stats);
+  const tree = trees.filter((item) => within(full, item.key)).sort((a, b) => b.key.length - a.key.length)[0];
+  if (tree) return ignoreTreeCandidate(full, candidate, tree, stats, sep);
   const root = rootKeys.find((dir) => within(full, dir));
-  if (!root) return false;
-  return ignoreRootCandidate(full, root, stats, sep);
+  if (!root || full === root) return false;
+  if (skipped(full, root)) return true;
+  return ignoreRootCandidate(full.slice(root.length + 1).split(sep), stats);
 }
 
 /**
  * chokidar `ignored` predicate limiting solution watching to metadata and declared runtime sources:
- * inside a known solution tree Entities, Other, OptionSets, environment variables,
- * Controls and Workflows; elsewhere under a root only
- * candidate solution directories and their Other/Solution.xml (new layers).
+ * inside a known solution tree the files the imports read; elsewhere under a root only candidate solution directories
+ * and their Other/Solution.xml or solutions/<name>/solution.yml (new layers); below the portal source every file the
+ * importer reads.
  */
 export function solutionWatchFilter({ sourceDir, roots = [], layers = [], exclude = [], controlTrees = [] }) {
   const sep = path.sep;
@@ -179,34 +239,29 @@ export function solutionWatchFilter({ sourceDir, roots = [], layers = [], exclud
   // chokidar reports paths in the spelling a root was given (for example a Windows
   // 8.3 short name), while scanned layer directories are real (long) paths. Every
   // prefix is therefore matched in both spellings.
-  const real = (value) => {
-    try {
-      return fsSync.realpathSync.native(path.resolve(value));
-    } catch {
-      return path.resolve(value);
-    }
-  };
-  const spellings = (value) => [...new Set([key(value), key(real(value))])];
-  const rootPairs = roots.map((root) => ({ given: path.resolve(root), real: real(root) }));
-  const treeKeys = [];
+  const rootPairs = roots.map((root) => ({ given: path.resolve(root), real: realPath(root) }));
+  const trees = [];
+  const addTree = (dir, looseFolders) =>
+    trees.push({ key: dir, looseFolders: looseFolders && new Set(looseFolders.map((name) => name.toLowerCase())) });
   for (const layer of layers.filter((item) => item.type === 'directory')) {
-    treeKeys.push(...spellings(layer.dir));
+    for (const dir of spellings(layer.dir)) addTree(dir, layer.looseFolders);
     for (const pair of rootPairs) {
       const relative = path.relative(pair.real, path.resolve(layer.dir));
       const inside = relative !== '..' && !relative.startsWith('..' + sep) && !path.isAbsolute(relative);
-      if (inside) treeKeys.push(key(path.join(pair.given, relative)));
+      if (inside) addTree(key(path.join(pair.given, relative)), layer.looseFolders);
     }
   }
   const sources = sourceDir ? spellings(sourceDir) : [];
-  const rootKeys = roots.flatMap(spellings);
+  const rootKeys = roots.flatMap((root) => spellings(root));
   // pcf.sources: a build output (or its project folder) where only code component files change the sources.
-  const controlKeys = controlTrees.flatMap(spellings);
-  // Runtime output (state, caches) never triggers a source reload.
-  const excluded = exclude.filter(Boolean).flatMap(spellings);
+  const controlKeys = controlTrees.flatMap((tree) => spellings(tree));
+  // Runtime output (state, caches) never triggers a source reload: a path, or a predicate such as stateOutputFilter().
+  const excluded = exclude.filter((item) => typeof item === 'string' && item).flatMap((item) => spellings(item));
+  const written = exclude.filter((item) => typeof item === 'function');
   const within = (full, dir) => full === dir || full.startsWith(dir + sep);
   const skipped = (full, base) => SKIPPED.test(full.slice(base.length));
   // Tool and build directories are skipped below a watched base, never because an
   // ancestor of the base carries such a name (for example a checkout under .paqvilo).
-  const context = { key, within, excluded, sources, treeKeys, rootKeys, controlKeys, sep, skipped };
+  const context = { key, within, excluded, written, sources, trees, rootKeys, controlKeys, sep, skipped };
   return (candidate, stats) => solutionWatchDecision(candidate, stats, context);
 }

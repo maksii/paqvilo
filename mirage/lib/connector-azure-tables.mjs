@@ -1,11 +1,24 @@
 // Azure Table Storage managed connector actions. Account endpoints are identifiers only.
 // https://learn.microsoft.com/en-us/connectors/azuretables/
+import {
+  byKeys,
+  checkEntity,
+  deleteEntity,
+  ETAG as etag,
+  KEYS as keys,
+  printable,
+  rowId,
+  validKey as keyPart,
+  validProperty as property,
+  validValue,
+  writeEntity,
+} from './azure-table-store.mjs';
 import { validateTableConnection } from './connection-settings.mjs';
 import { DataError } from './data-error.mjs';
 import { parseODataExpression } from './odata-query.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const requestId = 'x-ms-client-request-id';
-const keys = new Set(['PartitionKey', 'RowKey']);
 const point = ['tableName', ...keys];
 const write = [...point, 'entity'];
 const fields = new Map([
@@ -25,11 +38,6 @@ const fields = new Map([
 const invalid = () => new DataError('Invalid Table Storage action parameters.');
 const unsupported = () => new DataError('Unsupported Table Storage query.', 501, 'NotImplemented');
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
-const property = (name) =>
-  /^[A-Za-z_]\w{0,254}$/.test(name) && !['__proto__', 'constructor', 'prototype'].includes(name);
-const printable = (value) => typeof value === 'string' && value.isWellFormed() && !/\p{Cc}/u.test(value);
-const keyPart = (value) => printable(value) && value.length <= 1024 && !/[\\/#?]/.test(value);
-const etag = 'odata.etag';
 
 function checkScope(binding, op, p) {
   const allowed = fields.get(op);
@@ -96,47 +104,34 @@ function projection(select) {
   return (row) =>
     Object.fromEntries([...columns, etag].filter((name) => Object.hasOwn(row, name)).map((name) => [name, row[name]]));
 }
-function ordinal(a, b) {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
 function query(rows, p) {
   const filter = condition(p.$filter),
     project = projection(p.$select);
   const matches = Object.values(rows).filter((row) => filter(row));
   if (matches.length > 1000)
     throw new DataError('Table pagination is unavailable. Narrow the filter.', 501, 'NotImplemented');
-  matches.sort((a, b) => ordinal(a.PartitionKey, b.PartitionKey) || ordinal(a.RowKey, b.RowKey));
+  matches.sort(byKeys);
   return { statusCode: 200, body: { value: matches.map(project) } };
 }
 
-function validValue(value) {
-  if (typeof value === 'string') return value.isWellFormed() && value.length <= 32768;
-  return typeof value === 'boolean' || Number.isFinite(value);
-}
-function assignProperties(row, entity) {
+function entityValues(identity, entity) {
   if (!object(entity)) throw invalid();
+  const values = {};
   for (const [name, value] of Object.entries(entity)) {
     if (keys.has(name)) {
-      if (value !== row[name]) throw invalid();
+      if (value !== identity[name]) throw invalid();
       continue;
     }
     if (!property(name) || name === 'Timestamp') throw invalid();
     if (value === null) continue;
     if (!validValue(value)) throw invalid();
-    row[name] = value;
+    values[name] = value;
   }
+  return values;
 }
-function writeRow(store, op, rows, key, previous, p, identity) {
+function writeRow(store, op, table, p, identity) {
   const merge = op === 'MergeEntity_V2' || op === 'InsertMergeEntity_V2';
-  const row = merge && previous ? { ...previous } : identity;
-  assignProperties(row, p.entity);
-  const earliest = previous ? Date.parse(previous.Timestamp) + 1 : 0;
-  row.Timestamp = new Date(Math.max(store.clock.now(), earliest)).toISOString();
-  row[etag] = 'W/"' + store.ids.uuid() + '"';
-  if (Object.keys(row).length > 256 || Buffer.byteLength(JSON.stringify(row)) > 1048576)
-    throw new DataError('Entity exceeds local Table Storage limits.', 400, 'EntityTooLarge');
-  rows[key] = row;
+  const row = writeEntity(store, table, { identity, values: entityValues(identity, p.entity), merge });
   const headers = { ETag: row[etag] };
   return op === 'CreateEntity_V2'
     ? { statusCode: 201, headers, body: { ...row } }
@@ -148,26 +143,31 @@ function precondition(op, previous, match) {
   if (previous && op === 'CreateEntity_V2') throw new DataError('Entity already exists.', 409, 'EntityAlreadyExists');
   if (match === undefined && !['MergeEntity_V2', 'ReplaceEntity_V2'].includes(op)) return;
   if (typeof match !== 'string' || !match) throw invalid();
-  if (match !== '*' && match !== previous[etag])
-    throw new DataError('The entity has changed.', 412, 'UpdateConditionNotSatisfied');
+  checkEntity(previous, match);
 }
-function pointAction(store, op, rows, p) {
+function pointAction(store, op, table, p) {
   const { PartitionKey, RowKey } = (op === 'CreateEntity_V2' ? p.entity : p) ?? {};
   if (!keyPart(PartitionKey) || !keyPart(RowKey)) throw invalid();
-  const key = JSON.stringify([PartitionKey, RowKey]);
-  const previous = rows[key];
+  const key = rowId(PartitionKey, RowKey);
+  const previous = table.rows[key];
   precondition(op, previous, p['If-Match']);
   if (op === 'GetEntity_V2')
     return { statusCode: 200, headers: { ETag: previous[etag] }, body: projection(p.$select)(previous) };
   if (op === 'DeleteEntity_V2') {
-    delete rows[key];
+    deleteEntity(table, key);
     return { statusCode: 204, body: null };
   }
-  return writeRow(store, op, rows, key, previous, p, { PartitionKey, RowKey });
+  return writeRow(store, op, table, p, { PartitionKey, RowKey });
+}
+const READS = new Set(['GetTables_V2', 'GetTable_V2', 'GetEntities_V2', 'GetEntity_V2']);
+function tablesOf(store, op) {
+  if (READS.has(op)) return store.state.simulator?.azureTables ?? {};
+  const simulator = (store.state.simulator ??= {});
+  simulator.azureTables ??= {};
+  return simulator.azureTables;
 }
 function act(store, binding, op, p) {
-  const simulator = (store.state.simulator ??= {});
-  const tables = (simulator.azureTables ??= {});
+  const tables = tablesOf(store, op);
   const current = tables[binding.key];
   const TableName = current?.TableName ?? p.TableName;
   const metadata = { TableName, 'odata.id': binding.endpoint + "/Tables('" + TableName + "')" };
@@ -183,7 +183,7 @@ function act(store, binding, op, p) {
     delete tables[binding.key];
     return { statusCode: 204, body: null };
   }
-  return op === 'GetEntities_V2' ? query(current.rows, p) : pointAction(store, op, current.rows, p);
+  return op === 'GetEntities_V2' ? query(current.rows, p) : pointAction(store, op, current, p);
 }
 
 function tableBindings(connections) {
@@ -226,16 +226,15 @@ export function azureTableConnectors(connections, store) {
     if (!store?.transact) throw new DataError('A local store is required.', 503, 'ProviderUnavailable');
     checkScope(binding, operationId, parameters);
     signal?.throwIfAborted();
-    return store.transact(
-      () => {
-        signal?.throwIfAborted();
-        const response = act(store, binding, operationId, parameters);
-        const id = parameters[requestId];
-        if (id !== undefined) response.headers = { ...response.headers, [requestId]: id };
-        return response;
-      },
-      { nested: true },
-    );
+    const call = () => {
+      signal?.throwIfAborted();
+      const response = act(store, binding, operationId, parameters);
+      const id = parameters[requestId];
+      if (id !== undefined) response.headers = { ...response.headers, [requestId]: id };
+      return response;
+    };
+    // Table Storage takes no part in the transaction of the flow's Dataverse rows.
+    return READS.has(operationId) ? cloneStateData(await store.serviceRead(call)) : store.serviceTransact(call);
   }
   return [{ id: capability.name, connectors: ['shared_azuretables'], operations, capability, invoke }];
 }

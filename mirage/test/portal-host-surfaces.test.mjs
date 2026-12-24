@@ -135,6 +135,8 @@ const LOGIC = `async function get(){ const out = {};
   out.bound = JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'x_items(${ITEM})/Microsoft.Dynamics.CRM.x_Bound', ''));
   out.cloud = JSON.parse(await Server.Connector.HttpClient.GetAsync('https://api.example.test/x', {}));
   return JSON.stringify(out); }`;
+// A hosted site also asks for a create grant before a bound POST (sl-dec21), so a test of the read grant holds this one.
+const CREATE_ONLY = [{ id: 'item', entity: 'x_item', scope: 'global', roles: ['Member'], operations: ['create'] }];
 async function serverLogicHost(
   t,
   {
@@ -160,7 +162,7 @@ async function serverLogicHost(
     initial: {
       permissions: [
         ...(itemRead
-          ? [{ id: 'item', entity: 'x_item', scope: 'global', roles: ['Member'], operations: ['read'] }]
+          ? [{ id: 'item', entity: 'x_item', scope: 'global', roles: ['Member'], operations: ['read', 'create'] }]
           : []),
         ...permissions,
       ],
@@ -199,21 +201,25 @@ test('ServerLogic/Enabled false refuses server logic by name with SERVER_LOGIC_D
     expectedStatus: 403,
   });
   assert.equal(status, 403);
-  assert.equal(body.error.code, 'ServerLogicDisabled');
+  assert.equal(body.error, 'Server logic is disabled for this site (ServerLogic/Enabled).');
   assert.ok(codes.includes('SERVER_LOGIC_DISABLED'));
 });
 
 test('ServerLogic/AllowedDomains applies to the original HttpClient host before any rewrite', async (t) => {
   const { data, codes } = await serverLogicHost(t, {
-    settings: [['ServerLogic/AllowedDomains', 'allowed.example.test']],
+    settings: [
+      ['ServerLogic/AllowedDomains', 'allowed.example.test'],
+      ['ServerLogic/AllowNetworkingToAllDomains', 'false'],
+    ],
   });
-  assert.equal(data.cloud.StatusCode, 403);
+  assert.equal(data.cloud.StatusCode, 0);
+  assert.match(data.cloud.ServerErrorMessage, /'https:\/\/api\.example\.test\/x' is not allowed$/);
   assert.ok(codes.includes('SERVER_LOGIC_HTTP_DOMAIN_BLOCKED'));
   assert.equal(codes.includes('SERVER_LOGIC_HTTP_REFUSED'), false);
 });
 
 test("InvokeCustomApi runs as the portal application user and needs the caller's table-permission read on the bound row", async (t) => {
-  const denied = await serverLogicHost(t);
+  const denied = await serverLogicHost(t, { permissions: CREATE_ONLY });
   assert.equal(denied.data.bound.StatusCode, 403);
   const allowed = await serverLogicHost(t, { itemRead: true });
   assert.equal(allowed.data.bound.StatusCode, 204, JSON.stringify(allowed.data.bound));
@@ -237,7 +243,7 @@ test("InvokeCustomApi runs as the portal application user and needs the caller's
 test('the site application user is provisioned before exported server logic runs', async (t) => {
   const { data } = await serverLogicHost(t, {
     logic:
-      "function get(){ return Server.Connector.Dataverse.RetrieveMultipleRecords('systemusers', '?$select=fullname'); }",
+      "function get(){ return Server.Connector.Dataverse.RetrieveMultipleRecords('systemusers', '$select=fullname'); }",
     permissions: [{ id: 'users', entity: 'systemuser', scope: 'global', roles: ['Member'], operations: ['read'] }],
   });
   assert.equal(data.StatusCode, 200, JSON.stringify(data));
@@ -270,7 +276,11 @@ test('a serverLogicTimeoutMs above ServerLogic/TimeoutInSeconds runs exported co
   const { status, body } = await serverLogicHost(t, {
     settings: [['ServerLogic/TimeoutInSeconds', '1']],
     logic: 'function get(){ for(;;){} }',
-    options: { serverLogicTimeoutMs: 10_000 },
+    options: {
+      serverLogicTimeoutMs: 10_000,
+      // Only the local response mode names the bound it applied.
+      observed: { serverLogicResponse: 'local' },
+    },
     expectedStatus: null,
   });
   assert.equal(status, 500, JSON.stringify(body));
@@ -331,7 +341,8 @@ test('under enhanced authorization InvokeCustomApi runs as the mapped site user 
   };
   const logic = `function get(){ return JSON.stringify({ gated: JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'x_Gated', '{}')), bound: JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'x_items(${ITEM})/Microsoft.Dynamics.CRM.x_Bound', '')) }); }`;
   const run = async (authorization, itemRead) => {
-    const { data } = await serverLogicHost(t, { authorization, itemRead, files, logic });
+    const permissions = itemRead ? [] : CREATE_ONLY;
+    const { data } = await serverLogicHost(t, { authorization, itemRead, files, logic, permissions });
     return [data.gated.StatusCode, data.bound.StatusCode];
   };
   const [standardGated] = await run(0, true);

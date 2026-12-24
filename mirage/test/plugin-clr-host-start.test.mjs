@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import workerThreads from 'node:worker_threads';
+import { clrToolchain } from '../lib/clr-toolchain.mjs';
 import { executeClrPlugin, closeClrHostPool, clrHostPoolStatus } from '../lib/plugin-clr.mjs';
 import { CLR_SKIP, compileClr, toolchainPaths } from './fixtures/clr-sdk.mjs';
 
@@ -38,11 +39,18 @@ function wrapClrWorkers(entry, workerData = {}, exits = []) {
   };
 }
 
+// Stops the clock of the main thread, so no deadline of a step or a host start can end its wait: only a report can.
+function stopClock(t) {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+}
+
 // No toolchain required. The worker or launcher fails before it can read the executable.
 for (const persistentHost of [false, true])
   for (const awaitIo of [false, true])
-    test(`a broken ${persistentHost ? 'pooled' : 'fresh'} CLR worker fails immediately (${awaitIo ? 'awaitIo' : 'sync'})`, async (t) => {
+    test(`a broken ${persistentHost ? 'pooled' : 'fresh'} CLR worker ends its step by its failure, not by a deadline (${awaitIo ? 'awaitIo' : 'sync'})`, async (t) => {
       t.after(() => closeClrHostPool());
+      stopClock(t);
       const runtime = await silentHostRuntime(t, { persistentHost }, null);
       const root = path.dirname(runtime.directory);
       runtime.launcher = path.join(root, 'missing-launcher.exe');
@@ -61,7 +69,7 @@ for (const persistentHost of [false, true])
           message: /missing-worker\.mjs/,
           stack: /ERR_MODULE_NOT_FOUND|Cannot find module/,
         },
-        { message: /missing-launcher\.exe.*ENOENT/, stack: /child_process/ },
+        { message: /^spawn ENOENT: the system did not start missing-launcher\.exe\.$/, stack: /child_process/ },
       ];
       // With the message port closed, only the parent's worker events can wake an asynchronous caller.
       if (awaitIo) {
@@ -80,7 +88,6 @@ for (const persistentHost of [false, true])
         if (source) await fs.writeFile(file, source);
         const workers = [];
         const restore = file ? wrapClrWorkers(pathToFileURL(file), {}, workers) : null;
-        const started = performance.now();
         try {
           await assert.rejects(
             async () => executeClrPlugin(runtime, {}, { store: {}, awaitIo }),
@@ -92,8 +99,6 @@ for (const persistentHost of [false, true])
               return true;
             },
           );
-          const elapsed = performance.now() - started;
-          assert.ok(elapsed < 2000, `${message} took ${elapsed} ms`);
         } finally {
           restore?.();
         }
@@ -120,6 +125,7 @@ test('one worker failure rejects every waiting pooled invocation with its origin
     });
   `,
   );
+  stopClock(t);
   const workers = [];
   t.after(wrapClrWorkers(pathToFileURL(entry), {}, workers));
   t.after(() => closeClrHostPool());
@@ -129,9 +135,7 @@ test('one worker failure rejects every waiting pooled invocation with its origin
       message: 'shared worker failure',
       stack: /concurrent-worker\.mjs/,
     });
-  const started = performance.now();
   await Promise.all([invoke(), invoke()]);
-  assert.ok(performance.now() - started < 2000);
   assert.equal(workers.length, 1);
   await Promise.all(workers);
   assert.deepEqual(clrHostPoolStatus(), []);
@@ -227,6 +231,7 @@ for (const persistentHost of [false, true])
     async (t) => {
       t.after(() => closeClrHostPool());
       const runtime = await silentHostRuntime(t, { persistentHost });
+      const program = path.basename(clrToolchain().launcher ?? runtime.executable);
       const workers = [];
       const restore = wrapClrWorkers('./fixtures/clr-spawn-refused-worker.mjs', {}, workers);
       const notes = [];
@@ -236,7 +241,7 @@ for (const persistentHost of [false, true])
           (error) =>
             error.status === 503 &&
             error.code === 'LocalPluginHostUnavailable' &&
-            error.message === 'spawn EINVAL (invented refusal)' &&
+            error.message === `spawn EINVAL: the system did not start ${program}.` &&
             error.stack.includes('clr-spawn-refused-worker.mjs'),
         );
       } finally {
@@ -245,8 +250,8 @@ for (const persistentHost of [false, true])
       assert.equal(workers.length, 1, 'one worker was created');
       await Promise.all(workers);
       assert.deepEqual(
-        notes.filter((note) => /^PLUGIN_CLR_HOST_/.test(note.code)),
-        [],
+        notes.map((note) => note.code),
+        ['PLUGIN_CLR_HOST_REFUSED'],
         'no host process existed to start or stop',
       );
       assert.deepEqual(clrHostPoolStatus(), [], 'no pooled host remains');
@@ -257,6 +262,51 @@ for (const persistentHost of [false, true])
       );
     },
   );
+
+// Windows reports a program that a policy blocks as EPERM or EACCES, or as UNKNOWN for an error Node has no name for. One
+// that an antivirus removed is missing. The host of modern .NET is started by the installed dotnet, often in a home folder.
+const BLOCKED =
+  'the system refused to start Silent.exe. An application control policy or an antivirus may block this program.';
+for (const persistentHost of [false, true])
+  for (const [launcher, refusal, outcome] of [
+    [null, 'EPERM', BLOCKED],
+    [null, 'EACCES', BLOCKED],
+    [null, 'UNKNOWN', BLOCKED],
+    [null, 'ENOENT', 'the system did not start Silent.exe.'],
+    ['dotnet', 'EACCES', 'the system did not start dotnet.'],
+    ['dotnet', 'ENOENT', 'the system did not start dotnet.'],
+  ])
+    test(`a ${persistentHost ? 'pooled' : 'fresh'} CLR host the system does not start (${launcher ? launcher + ' ' : ''}${refusal}) is named without its path`, async (t) => {
+      const runtime = await silentHostRuntime(t, { persistentHost }, null);
+      const root = path.dirname(runtime.directory);
+      runtime.launcher = launcher && path.join(root, launcher);
+      const workers = [],
+        notes = [];
+      const restore = wrapClrWorkers('./fixtures/clr-spawn-refused-worker.mjs', { refusal }, workers);
+      try {
+        assert.throws(
+          () => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) }),
+          (error) => {
+            assert.equal(error.status, 503);
+            assert.equal(error.code, 'LocalPluginHostUnavailable');
+            // Callers of the API get the message: it names the file without its local path.
+            assert.equal(error.message, `spawn ${refusal}: ${outcome}`);
+            assert.match(error.stack, /Caused by: Error: spawn .*node:internal\/child_process/s);
+            return true;
+          },
+        );
+      } finally {
+        restore();
+      }
+      await Promise.all(workers);
+      const refused = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_REFUSED');
+      assert.deepEqual(
+        refused.map((note) => [note.severity, note.message.includes(root)]),
+        [['error', true]],
+        'the diagnostic has the whole path',
+      );
+      assert.deepEqual(clrHostPoolStatus(), []);
+    });
 
 for (const persistentHost of [false, true])
   test(

@@ -184,9 +184,9 @@ test('a sibling override failure stops the entire service group and releases the
   await fs.writeFile(config, JSON.stringify(incomplete));
   const missing = await run(['mirage', 'start', ...target, '--json']);
   assert.notEqual(missing.status, 0);
-  assert.match(missing.stdout + missing.stderr, /Missing dataset generator for data pack 'unregistered'/);
+  assert.match(missing.stdout + missing.stderr, /names the data pack 'unregistered', which is not registered/);
   const stateFile = path.join(directory, '.paqvilo/org/state.json');
-  assert.deepEqual((await readStateFile(stateFile)).provenance.datasetSlices, ['common', 'one']);
+  await assert.rejects(fs.stat(stateFile), { code: 'ENOENT' }, 'the failed start leaves no state');
   for (const name of ['one', 'two']) {
     const from = name === 'one' ? 'https://SAMPLE.example.invalid:443/' : 'https://sample.example.invalid/';
     conflicting.sites[name].mirage.profiles.billing.companionServices[0].rewriteFrom = [from];
@@ -226,7 +226,9 @@ test('a sibling override failure stops the entire service group and releases the
   ]);
   await command('stop');
   assert.deepEqual((await readStateFile(stateFile)).provenance.datasetSlices, ['common', 'one', 'two']);
-  assert.equal(await fs.readFile(path.join(directory, 'calls.txt'), 'utf8'), 'common\none\ntwo\ntwo\n');
+  // A failed start leaves no state, so each of the four starts builds the rows again.
+  const built = await fs.readFile(path.join(directory, 'calls.txt'), 'utf8');
+  assert.equal(built, 'common\none\ntwo\n'.repeat(4));
 });
 
 test('closing a sibling handle closes the group and its sibling-only companion', async (t) => {

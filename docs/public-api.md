@@ -9,18 +9,18 @@ keeps working: `paqvilo/mirage/lib/code-apps-client.js` (the same client and con
 Use the shorter imports below in new projects. Both the checkout tests and the installed package smoke test
 check the types of pinned exports and verify that compatibility imports share the same bindings.
 
-| Import                            | Exports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `paqvilo/mirage`                  | `createSimulator`, `DataStore`, `DataError`, `readStateFile`, `initialState`, `discoverSolutionRoots`, `resolveSolutionRoots`, `importSolutionData`, `applySolutionData`, `migrateScenarioState`, `discoverPacks`, `loadPack`, `presetLibrary`, `createMirageContext`, `loadSourceGraph`, `preflight`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `paqvilo/mirage/acceptance`       | `runAcceptance`, `verifyParity`, `compareReferenceContracts`, `simulatorBackgroundRequest`, `observePageLifecycle`, `observeContextLifecycle`, `observeBrowserPolicyDiagnostics`; browser launch (`browserChannel`, `browserLaunchOptions`, `captureLaunchOptions`, `windowsLaunchOptions`, `BROWSER_HANG_GUARD_MS`, `CHROMIUM_DISABLED_FEATURES`, `CHROMIUM_DEFAULT_DISABLED_FEATURES`); fingerprints and evidence (`sourceFingerprint`, `cachedSourceFingerprint`, `implementationSourceFingerprint`, `cachedImplementationSourceFingerprint`, `stateFingerprint`, `implementationEvidence`, `observedEvidence`); request and navigation classifiers (`reconcileSupersededRead`, `correlateNetworkConsole`, `classifyNativeNetworkFailures`, `validateNativeNetworkBaseline`, `classifyNavigationObservations`); runner helpers (`AssetCache`, `validateLivePath`, `decodePagingCookie`, `collectFetchXmlPages`, `escapeXmlAttribute`, `auditQuery`); [rich text](#shell-capture-and-rich-text) (`richTextBody`, `resolveRichTextMode`, `settleHostModal`, `editRichText`, `assertRichText`, `extractManagedRichTextControls`, `findRichTextResource`, `validateRichTextConfiguration`) |
-| `paqvilo/mirage/packs`            | `validatePack`, `loadPack`, `discoverPacks`, `presetLibrary`, `presetDescriptor`, `defineLazyPreset`, `bootstrapPresetLibrary`, `compactBuiltinPresets`, `listPresets`, `resolvePreset`, `configurationPresetDiagnostics`, `assertReadOnlyPath`, `DENIED_ROUTE_PATTERNS`, `validatePlan`, `activatePackDeniedRoutes`, `validatePersonaCatalog`, `mergePersonaCatalogs`, `PACK_EXPORTS`, `validatePackExports`, `collectPackExport`, `packProvides` ([data packs](../mirage/docs/data-packs.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `paqvilo/mirage/fixtures`         | `formatMockRecord`, `mergeDataset`, `findDanglingLookups`, `schemaViolations`, `fieldIndexFromMappings`, `schemaFieldIndex`, `formatViolations`, `assertOfflineState`, `readStateFile`, `stateFileFingerprint`, `importPortal`, `createPortalRenderer`, `generateDataset`, `summarizeDataset`, `generateSchemaDeclarations`, `remapDatasetIdentities`, `comparePluginRegistrations`, `comparePermissionModels`, `buildPermissionModel`, `parsePluginDocument`, `importSolutionPlugins`, `inspectFlowExpression`, `evaluateFlowTriggerConditions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `paqvilo/mirage/testing`          | `signInHeaders`, `signInContext`, `connectRuntime`, `createPortalSession`, `createPersonaSession`, `createPersonaBrowserContext`, `runSessionMatrix`, `runStorageContract`, `STORAGE_CONTRACT_CASES`, `fixedClock`, `sequentialIds`, `createScheduler`, `replayParityDirectory`, `replayParityCases`, `buildParityCases`, `validateParityCases`, `loadParityCases`, `diffParityOutput`, `compareVerificationWitnesses`, `createFixtureRecipes`, `captureCanvasDraftInputContract`, `captureCodeAppContextContract`, `captureCodeAppContextCacheContract`, `captureModelDrivenContract`, `captureModelDrivenControlContract`, `captureModelDrivenDirtyContract`, `captureModelDrivenPresentationContract`, `capturePowerPagesClientContract`, `capturePowerPagesControlContract`, `captureWebApiInputContract`, `webApiInputContractCases`, `webApiScalarReaderCases` (capture and case exports: [frontend contract recording](../mirage/docs/parity-evidence.md#record-frontend-contracts); [replay cases](test-kinds.md#replay-cases))                                                                                                                                                   |
-| `paqvilo/mirage/code-apps`        | `createCodeAppSdkExecutor` ([Code Apps](../mirage/docs/code-apps.md#develop-sdk-apps-with-vite-and-the-workbench))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `paqvilo/mirage/code-apps/vite`   | `codeApps`, `quietDependencySourcemaps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `paqvilo/mirage/code-apps/client` | `configure`, `getStatus`, `getContext`, `getToken`, `dataClient`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `paqvilo/lense`                   | `loadCatalogue`, `loadConfig`, `loadDevTargets`, `resolveMirageConfig`, `resolveCatalogue`, `analyzeProject`, `analysisRules`, `analysisCapabilities` ([static analysis](static-analysis.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `paqvilo/dataverse`               | `DataverseClient`, `connectedClient`, `loadConnection`, `publicConnection`, `registerApplication`, `connectExistingApplication`, `saveProtectedState`, `loadProtectedState`, `readPowerPagesSites`, `readPowerPagesSite`, `readPowerPagesEdge`, `setPowerPagesSiteVisibility`, `readManifest`, `validateManifest`, `compileManifest`, `planManifest`, `applyManifest`, `publishManifest`, `checkKeys`, `exportSolution`, `completeLookupAuditing`, `scopeSolutionRoots`, `readCatalogue`, `validateCatalogue`, `planData`, `applyData`, `compareData`, `runDataQueries`, `retrieveFetchXml` ([Dataverse toolkit](dataverse-provisioning.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Import                            | Exports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paqvilo/mirage`                  | `createSimulator`, `DataStore`, `DataError`, `readStateFile`, `copyState`, `stateFileHolder`, `initialState`, `discoverSolutionRoots`, `resolveSolutionRoots`, `importSolutionData`, `readSolutionPluginAssemblies`, `applySolutionData`, `migrateScenarioState`, `discoverPacks`, `loadPack`, `presetLibrary`, `loadProjectConfig`, `createMirageContext`, `loadSourceGraph`, `preflight`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `paqvilo/mirage/acceptance`       | `runAcceptance`, `verifyParity`, `compareReferenceContracts`, `simulatorBackgroundRequest`, `observePageLifecycle`, `observeContextLifecycle`, `observeBrowserPolicyDiagnostics`; browser launch (`browserChannel`, `browserLaunchOptions`, `captureLaunchOptions`, `windowsLaunchOptions`, `BROWSER_HANG_GUARD_MS`, `CHROMIUM_DISABLED_FEATURES`, `CHROMIUM_DEFAULT_DISABLED_FEATURES`); fingerprints and evidence (`sourceFingerprint`, `cachedSourceFingerprint`, `implementationSourceFingerprint`, `cachedImplementationSourceFingerprint`, `stateFingerprint`, `implementationEvidence`, `observedEvidence`); request and navigation classifiers (`reconcileSupersededRead`, `correlateNetworkConsole`, `recordCdpFailure`, `classifyNativeNetworkFailures`, `validateNativeNetworkBaseline`, `classifyNavigationObservations`); runner helpers (`AssetCache`, `validateLivePath`, `decodePagingCookie`, `collectFetchXmlPages`, `escapeXmlAttribute`, `auditQuery`); [rich text](#shell-capture-and-rich-text) (`richTextBody`, `resolveRichTextMode`, `settleHostModal`, `editRichText`, `assertRichText`, `extractManagedRichTextControls`, `findRichTextResource`, `validateRichTextConfiguration`), `observeContext`, `assertLocalRuntime`, `assertReportOutput`, `runBoundedStage`, [`renderSweep`](#sweeping-every-page-from-a-program) |
+| `paqvilo/mirage/packs`            | `validatePack`, `loadPack`, `discoverPacks`, `presetLibrary`, `presetDescriptor`, `defineLazyPreset`, `bootstrapPresetLibrary`, `compactBuiltinPresets`, `listPresets`, `resolvePreset`, `configurationPresetDiagnostics`, `assertReadOnlyPath`, `DENIED_ROUTE_PATTERNS`, `validatePlan`, `activatePackDeniedRoutes`, `validatePersonaCatalog`, `mergePersonaCatalogs`, `PACK_EXPORTS`, `validatePackExports`, `collectPackExport`, `packProvides` ([data packs](../mirage/docs/data-packs.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `paqvilo/mirage/fixtures`         | `formatMockRecord`, `mergeDataset`, `findDanglingLookups`, `schemaViolations`, `fieldIndexFromMappings`, `schemaFieldIndex`, `formatViolations`, `assertOfflineState`, `readStateFile`, `stateFileFingerprint`, `importPortal`, `createPortalRenderer`, `generateDataset`, `summarizeDataset`, `generateSchemaDeclarations`, `remapDatasetIdentities`, `comparePluginRegistrations`, `comparePermissionModels`, `buildPermissionModel`, `parsePluginDocument`, `importSolutionPlugins`, `inspectFlowExpression`, `evaluateFlowTriggerConditions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `paqvilo/mirage/testing`          | `signInHeaders`, `signInContext`, `connectRuntime`, `createPortalSession`, `createPersonaSession`, `createPersonaBrowserContext`, `runSessionMatrix`, `runStorageContract`, `STORAGE_CONTRACT_CASES`, `fixedClock`, `sequentialIds`, `createScheduler`, `replayParityDirectory`, `replayParityCases`, `buildParityCases`, `validateParityCases`, `loadParityCases`, `diffParityOutput`, `compareVerificationWitnesses`, `createFixtureRecipes`, `captureCanvasDraftInputContract`, `captureCodeAppContextContract`, `captureCodeAppContextCacheContract`, `captureModelDrivenContract`, `captureModelDrivenControlContract`, `captureModelDrivenDirtyContract`, `captureModelDrivenPresentationContract`, `capturePowerPagesClientContract`, `capturePowerPagesControlContract`, `captureWebApiInputContract`, `webApiInputContractCases`, `webApiScalarReaderCases` (capture and case exports: [frontend contract recording](../mirage/docs/parity-evidence.md#record-frontend-contracts); [replay cases](test-kinds.md#replay-cases))                                                                                                                                                                                                                                                                                                              |
+| `paqvilo/mirage/code-apps`        | `createCodeAppSdkExecutor` ([Code Apps](../mirage/docs/code-apps.md#develop-sdk-apps-with-vite-and-the-workbench))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `paqvilo/mirage/code-apps/vite`   | `codeApps`, `quietDependencySourcemaps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `paqvilo/mirage/code-apps/client` | `configure`, `getStatus`, `getContext`, `getToken`, `dataClient`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `paqvilo/lense`                   | `loadCatalogue`, `loadConfig`, `loadDevTargets`, `resolveMirageConfig`, `resolveCatalogue`, `analyzeProject`, `analysisRules`, `analysisCapabilities` ([static analysis](static-analysis.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `paqvilo/dataverse`               | `DataverseClient`, `connectedClient`, `loadConnection`, `publicConnection`, `registerApplication`, `connectExistingApplication`, `saveProtectedState`, `loadProtectedState`, `readPowerPagesSites`, `readPowerPagesSite`, `readPowerPagesEdge`, `setPowerPagesSiteVisibility`, `readManifest`, `validateManifest`, `compileManifest`, `planManifest`, `applyManifest`, `publishManifest`, `checkKeys`, `exportSolution`, `completeLookupAuditing`, `scopeSolutionRoots`, `readCatalogue`, `validateCatalogue`, `planData`, `applyData`, `compareData`, `runDataQueries`, `retrieveFetchXml` ([Dataverse toolkit](dataverse-provisioning.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 A listed function or class called without an argument it requires throws (an asynchronous one rejects) with a
 `TypeError` that names the call and the argument, such as `TypeError: readStateFile(file) requires a state file path.`
@@ -34,9 +34,48 @@ is pinned evidence, so they do not check their arguments.
 when that file does not exist it throws an error with code `CONFIG_NOT_FOUND`. Only a `source` or `project` selection
 without `site` runs without a catalogue.
 
-The three Code Apps entry points ship TypeScript declarations; `codeApps(options?)` is the
+A function that takes an options object refuses a name it does not know with a `TypeError`, before it reads or starts
+anything: `createSimulator(options) does not know the option 'prot' (did you mean 'port'?). It accepts: …`. The message
+lists names only, never a value. This covers `/mirage`, `/mirage/packs`, `/mirage/testing`, `/mirage/acceptance`,
+`/mirage/fixtures`, `/lense` and `/dataverse`, except `validateNativeNetworkBaseline` and the `capture*Contract` exports. An entry of
+`additionalPortals` is checked too, and the message gives its index: `createSimulator(options), additionalPortals[0]`.
+`resolveMirageConfig(raw, where)` takes only `configDir`, `sourceRoot`, `sourceDir` and
+`analysis` in `where`. `loadConfig` and `loadDevTargets` take `checkSource` and `resolveSources` in their third
+argument, not among the selection options.
+
+The methods of what these functions return check their options in the same way, before they send a request or change
+anything: the runtimes of `createSimulator` and `connectRuntime` with their `trace`, a portal session, the observers, a
+scheduler, `AssetCache`, `DataverseClient`, and `init`, `save`, `readOperation`, `replaceState` and `applyPreset` of a
+`DataStore`. An asynchronous method rejects with the `TypeError`: `runtime.state(options) does not know the option
+'sumary' (did you mean 'summary'?). It accepts: summary.` The filters of a running runtime (`audit`, `logs`,
+`trace.query` and others) may also be a `URLSearchParams`, whose names are checked too. The second argument of a
+session's `request` and `json` takes the options of `fetch`, with `duplex` and `dispatcher` of Node.js. Not checked are
+the options of the record methods of a `DataStore` and of its `transact`, which the runtime itself uses.
+`runtime.createSession` takes no `origin` or `fetchImpl`: a session belongs to its runtime.
+
+`browserLaunchOptions` and `windowsLaunchOptions` take everything that
+Playwright launches with, including a device descriptor such as `...devices['Desktop Edge']`.
+
+Every entry point ships TypeScript declarations, so an import needs no `@types` package. A misspelt option is an error
+in the editor too. Documents whose fields depend on your sources, such as the state or a report, have open types. The
+declarations need neither `@types/node` nor `skipLibCheck`; only the Code Apps entry points need `vite` and
+`@microsoft/power-apps` in your project for theirs. If your `lib` leaves out `DOM`, add `@types/node`: it then declares
+`fetch`, `URL` and `AbortSignal`.
+
+The acceptance and testing functions take the pages, contexts and browsers of your project's own `playwright-core` or
+`playwright`, also of another version than the one Paqvilo installs, and what they return has your types. The parameter
+of the `prepareContext` option has the type `any`: write `(context: BrowserContext) => …` to name yours. If your code
+imports `playwright-core` itself, its types need `@types/node` (with TypeScript 6 also `"types": ["node"]`) when you
+check without `skipLibCheck`. `codeApps(options?)` is the
 development-only Vite plugin for a local Mirage workbench, and the client exports are the typed
 lower-level APIs for application-owned service adapters.
+
+A simulator in your process uses the heap of that process. For large data sets start it with
+`NODE_OPTIONS=--max-old-space-size=8192`, or pass `--max-old-space-size` to its `node` command.
+
+The package also contains data for editors, read by path and not imported: `schemas/catalogue.schema.json` and
+`schemas/project.schema.json`, the JSON Schemas of the
+[configuration files](configuration.md#check-the-files-in-your-editor).
 
 ## Test a local client against a Solution
 
@@ -124,8 +163,9 @@ report.summary.blocking; // 0 when nothing in the scenario's scope blocks
 
 `preflight(options)` returns the report of `paqvilo mirage preflight --json` without exiting. It takes
 the `createSimulator` options `runtime`, `simulation`, `solutionRoots`, `solutionOrder`, `sourceDir`,
-`dataPacks`, `environmentVariables`, `deploymentProfiles`, `localServices` and `providers`, plus
-`scenario`, `strict` and `env` (where `env:NAME` references resolve; default `process.env`). See
+`dataPacks`, `operations`, `environmentVariables`, `deploymentProfiles`, `localServices` and `providers`, plus
+`scenario`, `strict` and `env` (where `env:NAME` references resolve; default `process.env`). With `stateFile`,
+`preset`, `presetMode` and `startupProfile` it also compares the saved state with the loaded packs. See
 [capabilities and preflight](../mirage/docs/capabilities-and-preflight.md).
 
 A running simulator answers the same report for its live state through `simulator.preflight({ scenario, strict })`
@@ -133,6 +173,8 @@ and `GET /_sim/api/preflight`, including operation modes saved in `/_sim/`. `sim
 `status()`) carries the registry as `capabilities` and `capabilityReport`. `simulator.settle()` resolves once
 every committed-event job (asynchronous plug-in steps, web hooks, row-triggered flows, due scheduled jobs)
 has run and the pack providers have settled; await it rather than the store queue.
+`simulator.pendingWork()` counts what `close()` still waits for: `requests`, `jobs`, `saves`, `companions` and
+`pluginHosts`.
 
 `GET /_sim/api/dashboard` is a read-only, redacted topology and activity document
 ([health feed](../mirage/docs/sim-administration.md#health-feed)). Its counts come from the runtime's
@@ -155,6 +197,137 @@ synchronous FetchXML query is checked only after it returns (it stays subject to
 join-row limits). Within one render Mirage reuses planned FetchXML and permission-filtered inputs and
 indexes GUID equality lookups; it does not cache results or skip plug-in calls, and data or identity
 changes invalidate those inputs.
+
+## Start a configured site or project
+
+`createSimulator` starts what `paqvilo mirage serve` starts when you name the configuration instead of its sources:
+
+```js
+import { createSimulator } from 'paqvilo/mirage';
+const simulator = await createSimulator({ config: './paqvilo.config.yml', site: 'my-site', profile: 'dev-companion' });
+const project = await createSimulator({ projectFile: './mirage.project.yml', portalId: 'main' });
+```
+
+| Option                         | Meaning                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `config`, `site`               | Catalogue file and site. Pass both. The site may have no portal (`mirage.runtime.kind`).                                 |
+| `env`, `repo`, `sourceProfile` | As `--env`, `--repo` and `--source-profile`.                                                                             |
+| `profile`                      | ID of a [startup profile](../mirage/docs/data-packs.md#startup-profiles) of the site. Needs a Power Pages site.          |
+| `projectFile`                  | A [Mirage project file](configuration.md#standalone-mirage-projects), as `--project`. `extends` is followed.             |
+| `portalId`                     | The portal of a project with several, as `--portal`. Default: the project's `defaultPortal`. One call starts one portal. |
+
+- A profile applies its preset, datasets, deployment profile, environment variables, operation modes, plug-in rules,
+  Dataverse settings, `providers` and companion services. `close()` stops the companion services and restores what they
+  changed. An unknown ID fails with the IDs of the site.
+- Use `profile` to start with a profile. `startupProfile` takes a profile that is already resolved, for a launcher that
+  passes the rest itself: it applies neither the preset nor the Dataverse settings of the profile. Its `providers` do
+  apply, over the `providers` option. Beside `profile`, a `providers` option replaces those of the site and the profile.
+- An option that would have no effect is refused with a `TypeError` that names what is missing: `env`, `sourceProfile`
+  and `profile` need `config` and `site`, `repo` needs `config`, and `portalId` needs `projectFile`. A site without a
+  portal takes no `env`.
+- `startupTimeout`, `preStart` and `nodeHeapMb` belong to the commands that start a runtime. They have no effect here.
+- Any other `createSimulator` option can be added and wins over the configuration. `dataPacks` are added to the configured
+  packs. An option whose value is `undefined` counts as not passed. Beside `profile`, `dataverse` and `environmentVariables` change only the fields you pass, so
+  `dataverse: { port: 0 }` keeps the site's applications.
+- The runtime listens on a free port and keeps its state in memory, also when the configuration sets a port or a state
+  file. Pass `port` and `stateFile` to change that. The state
+  of a runtime started by a command is never used.
+- `companionServices` of a standalone runtime, and `companionServices` in the body of a `startupProfile` for a portal,
+  take the [shape of the configuration files](../mirage/docs/data-packs.md#companion-services). An invalid entry is
+  refused by name before anything starts. Operation groups belong to a configuration: list `operations` instead.
+  Relative paths start at `projectRoot`, by default the working directory.
+- `stateDir` is the folder for the process records and logs of companion services. By default it is the folder of the
+  `stateFile` you pass, else of the project's `stateFile`, else `.paqvilo` beside the configuration. Runtimes that run at
+  the same time need a `stateDir` each to keep the logs of their services apart.
+- `watch: false` in a project file also applies when the site links the project with `mirage.project`.
+- A site of a [shared organization](../mirage/docs/toolkit-integration.md#shared-organizations) starts alone. Add its
+  siblings with `additionalPortals`.
+
+`preflight` takes the same options, except that its `env` stays the environment that `env:NAME` references resolve in.
+`createMirageContext` takes all of them but `profile`, and `config` alone to bind only the packs of a catalogue. Pass `profile` to the context's `createSimulator`. Without it, a
+context applies no startup preset.
+
+`loadProjectConfig(file, options)` returns the resolved project file: `runtime`, `portals`, `solutions`, `solutionRoots`,
+`references`, `dataPacks`, `diagnostics` and every [project setting](configuration.md#settings-table) such as
+`deploymentProfiles`, `uploadedAssemblies` and `pluginAssemblyBuilds`. A portal's `observed` settings are in its
+`portals` entry. Paths are absolute. `file` is a path or a file URL. `{ checkSources: false }` resolves paths without
+reading them, and `{ allowMissingSolutions: true }` accepts missing Solution folders. An invalid file is refused.
+
+### Cancel a start
+
+`createSimulator`, `createMirageContext`, `preflight` and `importSolutionData` take a `signal`:
+
+```js
+const controller = new AbortController();
+const starting = createSimulator({ sourceDir: './portal', signal: controller.signal });
+controller.abort(new Error('The test run ended'));
+await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reason you gave
+```
+
+- The start ends at its next phase. A wait for a companion service ends at once.
+- Listeners, companion services, file watchers, locks and temporary files of the start are gone when the call rejects.
+  What could not be closed is in `error.cleanupErrors`.
+- The state file, its journal and the files beside it (`assets/`, `blobs/`, record pages, certificates, keys) are as
+  they were before the call, up to and including the wait for companion services. A first start leaves none of them. The
+  same holds for a start that fails. Log files of companion services stay, and so does a certificate at a
+  `dataverseCertificateFile` that you name, since other runtimes may use it.
+- Until the start ends, `<state file>.before-start/` keeps the originals of what it changes. One that could not be put
+  back stays there until the next start, and `error.cleanupErrors` names it.
+- The signal cancels only the start. It has no effect on a started runtime, its reloads or its profile switches: call
+  `close()`.
+- A context does not pass its signal on. Give `context.createSimulator` its own.
+
+## The simulator object
+
+`createSimulator` resolves to an object with the members below. "Power Pages" is the runtime of a portal export,
+"standalone" the one of `runtime.kind` `model-driven` or `dataverse-api`.
+
+| Member                                         | Runtime     | Meaning                                                                                                                                                                                      |
+| ---------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                                          | both        | Origin of the runtime, such as `http://127.0.0.1:49152`.                                                                                                                                     |
+| `origin`, `port`                               | standalone  | The same origin, and its port.                                                                                                                                                               |
+| `adminOrigin`, `adminUrl`                      | both        | Origin and start page of the administration.                                                                                                                                                 |
+| `setupUrl`                                     | both        | The setup page.                                                                                                                                                                              |
+| `appsOrigin`, `appsUrl`                        | Power Pages | Origin and start page of model-driven, canvas and code apps.                                                                                                                                 |
+| `appsToken`                                    | both        | Request token of the app pages.                                                                                                                                                              |
+| `csrf`                                         | both        | Administration token: send it as `x-sim-csrf` with a change to `/_sim/api`.                                                                                                                  |
+| `portalToken`                                  | Power Pages | Request verification token of the portal pages.                                                                                                                                              |
+| `server`, `adminServer`, `appsServer`          | Power Pages | The Node.js HTTP servers.                                                                                                                                                                    |
+| `instance`, `identity()`                       | both        | ID, name and start time of the runtime, and its document at `/.well-known/paqvilo`.                                                                                                          |
+| `store`                                        | both        | The `DataStore` with the rows. `store.update(table, id, data, { admin: true })` changes one without a permission check.                                                                      |
+| `state({ summary })`                           | both        | A copy of the state with the runtime's status. `summary: true` leaves the rows out.                                                                                                          |
+| `status()`                                     | standalone  | The status without the state.                                                                                                                                                                |
+| `portal`                                       | Power Pages | The imported portal. A reload replaces it, so do not keep a reference.                                                                                                                       |
+| `runtime`, `organization`                      | standalone  | The resolved runtime settings, and the organization behind the APIs.                                                                                                                         |
+| `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                                                |
+| `azureEndpoints`                               | both        | The local Azure endpoints with `connectionStrings()`. `null` when they are off.                                                                                                              |
+| `identityProvider`                             | both        | Status of the local identity provider.                                                                                                                                                       |
+| `live`                                         | both        | The optional read connection to a portal in your browser. `live.status()` describes it. Power Pages: `live.connect(cdpUrl)` connects to your browser through its loopback debugging address. |
+| `trace`                                        | both        | The recorded [traces](design/tracing.md): `query`, `spans`, `tree`, `span`, `ancestry`, `stats`, `export`, `clear`, `settings`, `configure`, `status`, `subscribe`, `flush`.                 |
+| `signIn(contactId, { roles, browserSession })` | Power Pages | Signs a contact in. Returns `cookieHeader` for the `Cookie` request header and the `identity`; with `browserSession: true` also `setCookie`.                                                 |
+| `applyPreset(name)`                            | Power Pages | Applies a preset and waits for it.                                                                                                                                                           |
+| `preflight({ scenario, strict })`              | both        | The [preflight report](#preflight) of the running simulator.                                                                                                                                 |
+| `reload({ settle })`                           | both        | Reads the sources again.                                                                                                                                                                     |
+| `settle()`                                     | both        | Resolves when the queued work has run: asynchronous plug-in steps, web hooks, flows and due jobs.                                                                                            |
+| `pendingWork()`                                | both        | Counts what `close()` still waits for.                                                                                                                                                       |
+| `close()`                                      | both        | Stops listeners, companion services and queued work, and releases the state file. Always call it.                                                                                            |
+| `selectedPluginBuilds()`                       | both        | The plug-in builds in use. Only with `selectedPluginRoot`.                                                                                                                                   |
+| `additionalPortals`                            | Power Pages | The simulators of the other portals. Only with the option of the same name.                                                                                                                  |
+
+`csrf`, `appsToken`, `portalToken` and `cookieHeader` give access to the runtime. Do not log them.
+
+`store.create(table, data, identity)`, `store.update(table, id, data, identity)` and
+`store.upsert(table, key, data, identity)` change rows. The key of `upsert` is a primary key, or a key text as the Web
+API writes it in a URL, such as `x_code='K1'`:
+
+- When a row holds the key, `upsert` updates it and returns `created: false`. Otherwise it creates the row and returns
+  `created: true`. A row created by an alternate key gets a new primary key, and the key columns that the data does not
+  name come from the key. An elastic upsert replaces the row, and the key text wins over the data.
+- With `{ ifMatch }`, `upsert` never creates: a missing row answers 404 `NotFound`.
+- A key text that is malformed, or that names no active alternate key of the table, answers 400 `InvalidKey`.
+- Where the primary key column is a `uniqueidentifier`, a new row needs a GUID. Braces are removed. `upsert` answers
+  400 `InvalidQuery` for another key, and `create` answers 400 `InvalidValue` for another value in the data. Rows that
+  presets, datasets and state files load are not checked.
 
 ## Bind project packs once
 
@@ -188,15 +361,31 @@ module is discovered implicitly.
 - A pack activates only when `matches({ portal })` accepts the export.
 - `importSolutionData()` returns `contentFingerprint` (relocation-stable; see
   [sources and bootstrap](../mirage/docs/bootstrap-and-sources.md)) beside the location-bound
-  `fingerprint`. Neither identifies deployed state.
+  `fingerprint`. Neither identifies deployed state. It rejects when a root cannot be read;
+  `{ allowUnreadableRoots: true }` reports the root in `diagnostics` instead.
+- `readSolutionPluginAssemblies(roots)` lists the plug-in assemblies the Solutions register, sorted by name:
+  `[{ id, name, version, publicKeyToken, sourceFile, binaryPath }]`. `sourceFile` is the registration file inside the
+  Solution and `binaryPath` the exported `FileName`, relative to that Solution. `publicKeyToken` is `null` for an
+  unsigned assembly or a registration without its full name. `roots` is a path or a list; no assembly code runs. With
+  the default `order: 'explicit'` a later root wins for the same assembly id; `order: 'derived'` uses the Solution
+  dependencies.
 
 `createSimulator({ preset, presetMode: 'bootstrap', stateFile })` applies the preset only when the state
 file does not exist (default `always`); status and startup JSON report `startupPreset: { name, mode,
-applied }`. `presetConfiguration: 'apply'` also applies the preset's linked configuration (default
+applied }`, plus `drift` when the kept state differs from the loaded packs. `refreshDatasets: ['slice-id']` and
+`refreshRules: true` replace what differs
+([changed packs and kept state](../mirage/docs/data-packs.md#changed-packs-and-kept-state)). `presetConfiguration: 'apply'` also applies the preset's linked configuration (default
 `data-only`; CLI `--apply-configuration`). `configurationPresetDiagnostics(pack, { portal, metadata, options })`
 returns value-free errors for invalid configuration bodies and links without generating lazy data; put
 `configurationPreset` on the descriptor beside `name` and `load`. `platform` works for `initialState`,
 `DataStore` and `createSimulator` as in [configuration](configuration.md#settings-table).
+
+`stateFileHolder(file)` resolves to `{ pid: number | null, url: string | null, unknown?: true }` for the Mirage that holds
+the state file, or to `null`. `unknown: true` says that a holder can neither be named nor ruled out.
+`copyState(from, to, { storageRoots?: string[] })` resolves to nothing once the closed state `from` and everything that
+belongs to it is at `to`; `createSimulator({ seedState: from, stateFile })` does the same when `stateFile` does not
+exist. Both reject a file that is no state with `StateFileInvalid` (400) before they create anything
+([copy a state](../mirage/docs/state-storage.md#copy-a-state)).
 
 ## Connect to a running local runtime
 
@@ -213,15 +402,16 @@ await sim.signOut();
 command started for the site (including dynamic ports), else the configured port; an in-process `createSimulator` is not
 recorded there, so pass its `url` as `origin`. It checks its source folder, confines every origin to loopback, and
 never starts or stops a runtime. When something other than a Mirage runtime answers there (another server on the port,
-a portal), it fails with `code` `RuntimeNotMirage`, naming what answered. Writes send CSRF automatically. `timeoutMs`
+a portal), it fails with `code` `RuntimeNotMirage`, naming what answered. Writes send CSRF automatically: the token is
+read at connection, and again only after a 403 from a runtime that was restarted at the same origin. `timeoutMs`
 (default 30000; 0 = none) bounds each admin call and is inherited by `createSession` when it is 0–300000.
 
-| Group         | Methods                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime       | `status()`, `identity()` ([which Mirage](../mirage/docs/runtime-identity.md): instance, name, version, sources' branch), `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness)) |
-| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                                                                                                      |
-| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `transportDiagnostics()`                                                                        |
-| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                                                                                         |
+| Group         | Methods                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime       | `status()`, `identity()` ([which Mirage](../mirage/docs/runtime-identity.md): instance, name, version, sources' branch), `state({ summary })`, `records(table, query)` (administrative read; test permissions through portal routes), `liveConnect(cdp)`, `liveDisconnect()`, `captureShell(path)`, `witness({ tables })` ([verification witness](../mirage/docs/sim-administration.md#verification-witness))                                                          |
+| Identity      | `signIn(contextOrNull, { contactId, roles, configuredPersona })` (fetch: cookie header; Playwright: context cookies), `signOut(contextOrNull)`, `createSession(options)`                                                                                                                                                                                                                                                                                               |
+| Configuration | `platformSettings()`, `setPlatformSettings(overrides)`, `resetPlatformSetting(key)`, `siteSettings()`, `setSiteSetting(name, value)`, `resetSiteSetting(name)`, `setSnippet(name, value)`, `resetSnippet(name)`, `experiments(id?)`, `saveExperiment(preset)`, `applyExperiment(id)`, `deleteExperiment(id)`, `operations()`, `setOperation(key, patch)`, `setOperations(map, { uploadedAssemblies })`, `plugins()`, `setPluginRules(rules)`, `transportDiagnostics()` |
+| Evidence      | `audit(filters)`, `exportAudit(filters)`, `diagnostics(filters)`, `logs(filters)`, `exportBundle(filters)`, `trace.*`                                                                                                                                                                                                                                                                                                                                                  |
 
 Configuration values follow [configuration experiments](../mirage/docs/configuration-experiments.md);
 site and snippet values are strings, `null` removes the effective entry and a reset restores the source.
@@ -231,18 +421,30 @@ runtimes. Configuration assignments and resets retry once when the fetch cause c
 `transportDiagnostics()` returns the last 32 `RUNTIME_CONFIGURATION_RETRY` records without identifiers or
 values. Preset application, experiment creation, refresh, record writes and submissions are never replayed.
 
+`operations()` lists the [backend operations](../mirage/docs/operations.md): plug-in steps, cloud flows and server logic,
+each with its `key` and `mode`. `setOperation(key, { mode: 'placeholder' })` replaces the override of one and `null` resets
+it. `setOperations(map, { uploadedAssemblies: 'placeholder' })` changes several at once: `map` (or `null`) has an override
+or `null` per key, and `uploadedAssemblies` (`clr`, `placeholder`, `default`) covers every step that runs an uploaded
+assembly. Both answer the receipt of
+[`PATCH /_sim/api/operations`](../mirage/docs/operations.md#change-several-operations-at-once).
+
+`plugins()` lists the declarative plug-in rules of the runtime. `setPluginRules({ ruleA: false })` switches the
+named rules together and answers `{ batchId }`; it is not repeated after a lost connection.
+
 Evidence reads return sanitized data without headers or row bodies:
 
-- A visitor's `json()` returns `traceId`; `audit({ correlationId: traceId })` lists its nested requests.
+- A visitor's `json()` returns `traceId` (the `X-Trace-Id` header, `null` while tracing is off) and `auditId`
+  (`X-Sim-Trace-Id`). `trace.tree(traceId)` reads its spans and `audit({ traceId })` its audit entries;
+  `audit({ correlationId: auditId })` lists its nested requests.
   `audit`/`exportAudit({ traceId })` take one id, a comma list or an array of at most 200;
   `diagnostics({ traceId })` narrows findings and the portal request ring.
 - Filters: `visitorId`, `sessionKey` (`contact:<id>`, `visitor:<id>`; both accept a hexadecimal prefix of
   at least 8 characters), `contactId`, `afterSequence` (exclusive), `throughSequence` (inclusive), kind,
   path, entity, method, status and outcome. Capture `latestSequence` as the upper bound for stable paging;
   `oldestSequence` and `dropped` disclose retention loss. Sequences mark request starts.
-- `logs({ since, limit, type, traceId })` reads `GET /_sim/api/logs` (`mirage.logs.retain` lines):
+- `logs({ since, before, limit, type, traceId })` reads `GET /_sim/api/logs` (`mirage.logs.retain` lines):
   `{ items, latestSequence, oldestSequence, retained, dropped, retain, more }`, oldest first, after the
-  exclusive `since` or else the newest `limit` (default 500); `type` is one or more of `startup`,
+  exclusive `since`, before the exclusive `before`, or else the newest `limit` (default 500); `type` is one or more of `startup`,
   `request`, `liquid`, `data`, `plugin`, `diagnostic`, `reload`; another `type` is refused with `status: 400`,
   `code` `InvalidLogFilter` and `parameter: 'type'`.
 - `exportBundle(filters)` returns the [activity bundle](../mirage/docs/tracing.md#activity-bundle)
@@ -256,7 +458,7 @@ Evidence reads return sanitized data without headers or row bodies:
   and `ancestry` `[]` for an id no longer retained. `flush()` resolves once persisted lines and live frames are handed
   off. `subscribe` returns `unsubscribe()` with a `closed` promise. Errors: `status: 400` with `code`
   `InvalidTraceFilter` (with the refused `parameter`, such as `limit` or `traceId`) or `InvalidTraceSettings`;
-  `RuntimeUnreachable` and `RuntimeConnectionLost` keep the fetch error as `cause`. The in-process `simulator.trace`
+  `RuntimeUnreachable`, `RuntimeTimeout` and `RuntimeConnectionLost` keep the fetch error as `cause`. The in-process `simulator.trace`
   has the same reads synchronously, `flush()` as a promise and `subscribe(listener, { payloads, events, traceId })`;
   instrumentation (`start`, `run`, `wrap`, `link`, …) stays on the organization store
   ([store contract](design/tracing.md#store-contract)). See [request tracing](../mirage/docs/tracing.md#api).
@@ -308,10 +510,18 @@ try {
 `contactId` for an anonymous visitor (membership roles are the default). `timeoutMs` (0–300000, default
 30000; 0 = none) bounds each request. Methods: `session()`, `signIn(contactId, { roles })`, `signOut()`,
 `setRoles(rolesOrNull)`, `request(path, fetchOptions)`, `json(path, { method, body, headers, signal })`
-(returns `{ status, traceId, body }`), `witness({ tables })` and `close()`. Web API writes get the verification header
+(returns `{ status, traceId, auditId, body }`; an answer that is not JSON is an error with the code
+`PortalResponseNotJson` that names the path, status and content type), `witness({ tables })` and `close()`. Web API writes get the verification header
 automatically; identity changes and `close()` refuse while the visitor has pending requests. Requests are
 confined to portal paths on loopback, cannot override identity headers and refuse live runtime execution.
 Session descriptions omit cookie values.
+
+`connectRuntime` and the session helpers, later calls of an open session included, name a transport
+failure with the runtime origin and keep the original error as `cause`: `RuntimeUnreachable` (nothing
+accepts the connection), `RuntimeTimeout` (the client deadline passed; the error's `name` stays
+`TimeoutError`) and `RuntimeConnectionLost` (the runtime closed the connection before the response
+completed). An abort by your own `signal` stays your error. Reading the body of a response that
+`request()` returns is named the same way, also through `body`, `bytes()` or a `clone()`.
 
 `runSessionMatrix({ sessions, cases, concurrency, signal, onResult, failFast, maxCells })` runs every
 visitor × case cell once. Each case has a unique `id` and `run(visitor, { signal, index, sessionId, caseId })`;
@@ -349,6 +559,39 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
 
 ## Acceptance runners
 
+- A `runAcceptance` flow takes `name`, `mode` (`local` or `live`), `steps`, `allowedHttpStatuses` and
+  `allowQuickViewReloads`. The keys of a step depend on its `action`; `description`, `timeout`, `mutation` and
+  `frame` go with every action. A key the action does not read, an empty check or a locator with two ways to find
+  its element is refused before a browser starts, with the flow, the step and the closest known key: a misspelt check
+  would otherwise pass without checking anything. Keep notes in `description`. Entries of `expectedConsole` and
+  `expectedPageErrors` are checked the same way. An element is found by one of `selector`, `role` (with `name`),
+  `label` or `text`; `exact: false` widens the last three.
+
+  | Action                                   | Keys (optional ones in parentheses)                                                                    |
+  | ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+  | `navigate`                               | `path`, (`status`, default 200; `waitUntil`: `load` or `domcontentloaded`)                             |
+  | `url`                                    | `path`, (`queryName` with `value`; `waitUntil`)                                                        |
+  | `load`, `settle`                         | none                                                                                                   |
+  | `click`                                  | an element                                                                                             |
+  | `reveal`                                 | `selector`, `trigger` (an object that finds the control to click)                                      |
+  | `fill`, `type`, `select`                 | an element, `value`                                                                                    |
+  | `check`                                  | an element, (`checked`, default `true`)                                                                |
+  | `visible`                                | an element, (`visible`, default `true`)                                                                |
+  | `text`                                   | an element, `value`; no `value` is needed when `text`, `label` or `role` with `name` finds the element |
+  | `value`                                  | an element, `value`, (`contains: true` for a part of it)                                               |
+  | `richtext`, `richtextText`               | `field`, `value`, (`mode`: the rendered editor's is used)                                              |
+  | `record`, `waitRecord`, `rememberRecord` | `entity`, (`fields`, `contains`, `count`, default 1; `variable`, `idColumn`)                           |
+  | `identity`                               | (`contactId`, `roles`, `waitUntil`)                                                                    |
+  | `preset`                                 | `id`                                                                                                   |
+  | `screenshot`                             | (`name`)                                                                                               |
+
+- A window that a local flow opens is watched like the page itself: its page errors, console errors and failed
+  requests fail the flow, which waits for the window to settle and closes it at the end. The flow lists these windows
+  in `openedPages` (and `openedPageErrors`). A window sent to another host is listed with its refused documents and
+  does not fail the flow.
+- A link that the browser saves as a file is no failed request, in the page or in a new window: the page lists it in
+  `downloads`. `observeContext` does the same. The list of downloads that Microsoft Edge then opens by itself is
+  not reported.
 - `runAcceptance({ timeout })` (default 15000 ms) is each step's action deadline; a step's own positive
   `timeout`, larger than `navigationCommitReserveMs`, replaces it for that step.
 - `runAcceptance({ expectedConsole })` lists console messages the reference site also logs, each
@@ -388,6 +631,115 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
   already committed, its abort must coincide with the successor's commit after the refresh starts.
   `quickViewReplacements` records both request and loader IDs and the script digest. `failedRequests`
   and the browser network file retain the original observations.
+- A flow with `allowQuickViewReloads: true` also accepts a page script of the project that changes the
+  URL of a quick-view frame while the frame still loads. The abort is accepted only when the same frame
+  then completes a quick view of the same form path and `controlid` with HTTP 200; the record may differ,
+  and several changes in a row are allowed. The proof is listed in `quickViewReplacements` with the
+  classification `page-quick-view-reloaded` and the record that was shown in the end. An abort without
+  such a successor still fails the flow, and without the option every such abort does.
+
+### Observe your own Playwright context
+
+`observeContext(context, options)` applies the pass rules of `runAcceptance` to a Playwright script of
+your own. It observes every page of a Chromium context, also pages that open later, and drives none.
+
+```js
+const observation = await observeContext(context, {
+  origin: runtime.origin,
+  busySelectors: ['.loading-indicator'],
+  expectedConsole: [{ message: 'Sample widget: no data', evidence: 'The reference site logs it too.' }],
+});
+try {
+  await page.goto(runtime.origin + '/orders');
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  const { settled, pendingRequests, busy } = await observation.settle({ timeout: 20_000 });
+  assert.ok(settled, JSON.stringify({ pendingRequests, busy }));
+  const report = await observation.result();
+  assert.ok(report.passed, JSON.stringify(report, null, 2));
+} finally {
+  await observation.close();
+}
+```
+
+- `origin` (required) is the portal. `expectedConsole`, `expectedPageErrors` and `allowQuickViewReloads`
+  mean what they do for `runAcceptance` (an expected page error has no `flow` here), and
+  `allowedHttpStatuses` lists HTTP error statuses that do not fail the report, as in a flow. A missing
+  script or stylesheet of the page still fails it with `failedRequests`, because Chromium aborts it after
+  such a response. `busySelectors` lists elements that must not be visible in any frame when the page is
+  ready.
+- Attach it before you open the first page. A page that is open already is observed from then on. After
+  you open a page, `await observation.ready()` before you drive it: a request that is abandoned before
+  the observation is attached has no browser evidence and counts as failed. `ready()` rejects when a page
+  has not answered after 15 seconds.
+- `settle({ timeout })` (default 15000 ms) waits until no request is open and no busy element is visible.
+  It does not throw at the limit: it returns `{ settled, waitedMs, pendingRequests, busy }`. A page that
+  answers nothing, because its script never ends, is not settled.
+- `result()` returns `{ passed, origin, failures, pages, busy, observationErrors }` and, with expected
+  entries, their match counts and `unmatchedExpectedConsole` or `unmatchedExpectedPageErrors`. It can be
+  called again. Each entry of `pages` holds the raw lists, the `unexpected…` lists that failed it, and the
+  explained ones, such as `supersededReads` and `navigationCancelledRequests`. An uncaught error, a
+  `console.error`, a failed request or response, an open request, a visible busy element, an expected
+  entry nothing matched, a page that crashed (`crashed`) and a page or new window that could not be observed
+  each fail the report, and so does a report without any page.
+- `close()` removes the listeners, page scripts and browser sessions, and leaves the context open. A later
+  `result()` returns the report as of closing. It ends also when a page answers nothing: it stops waiting for
+  that page after a few seconds, and the report fails with an entry in `observationErrors` that names it.
+- URLs and messages are redacted as in an acceptance report. Cookies, headers and request bodies are never
+  recorded. To explain an abandoned read, the observation asks a loopback runtime for its request audit and
+  for the visitor the context's cookies belong to; for any other origin it asks nothing, and reports show
+  only the names of query parameters.
+- It does not block requests to other hosts, does not recognise a sign-in page and does not check steps:
+  your script does that. Service workers are not observed.
+
+### Guards and stages for your own runner
+
+- `assertLocalRuntime(state, origin)` throws unless `state`, the body of `GET /__sim/api/state`, has local
+  `mode` and `pageMode` and no live endpoint, and `origin` is a loopback address. `runAcceptance` makes the
+  same check before every step of a local flow; repeat it in a long run, since the state can change.
+- `await assertReportOutput(file, { sourceRoots, inputFiles })` rejects a report file or folder that is
+  inside a source folder, leads into one through a link, or is one of the input files. The path need not
+  exist yet. Call it before you write.
+- `await runBoundedStage({ command, args, timeoutMs })` runs a program without a shell and waits at most
+  `timeoutMs`. It returns `{ ok, exitCode, signal, timedOut, durationMs }`; `ok` is true only for exit code
+  0 within the limit. At the limit it ends the program and every process it started, browsers included.
+
+```js
+const stage = await runBoundedStage({
+  command: process.execPath,
+  args: ['--test', 'test-browser/orders.test.mjs'],
+  timeoutMs: 10 * 60_000,
+  outputFile: '.paqvilo/evidence/orders.log',
+});
+if (!stage.ok) process.exitCode = 1;
+```
+
+`cwd` and `env` default to those of the runner. `outputFile` appends the output of the program to a file;
+without it the output goes to the terminal. The program gets no standard input. `signal` (an `AbortSignal`)
+ends the stage early: the call then rejects with the reason of the signal, after the processes have ended.
+Ctrl+C on the runner ends the stage too. On macOS and Linux the processes first get `SIGTERM` and, after
+`graceMs` (default 5000 ms), `SIGKILL`; Windows ends them at once. A runner that is killed takes the program
+and its process group with it, within about three seconds. The exception is a runner whose output goes to a
+Windows terminal and that another program kills, for example the Task Manager: Windows then ends the program,
+but processes that the program started can stay. The call rejects when the program cannot start or a process
+cannot be ended. A process that a program leaves running after it ended by itself within the limit is not
+touched.
+
+### Sweeping every page from a program
+
+`await renderSweep(options)` requests every exported page from a private local runtime, as
+[`paqvilo mirage render-sweep`](../mirage/docs/liquid-parity.md#render-sweep-cases-and-baseline) does, and resolves
+with the report that `--json` prints. `ok` is true when the command would exit with 0. The options are those of the
+command in camel case (`sourceProfile`, `solutionRoots`, `publishedOnly`), `path` narrows the sweep by URL prefix,
+and `limit` is a number. No report file is written.
+
+```js
+import { renderSweep } from 'paqvilo/mirage/acceptance';
+
+const report = await renderSweep({ site: 'demo', expectations: 'render-expectations.yml', publishedOnly: true });
+if (!report.ok) console.log(report.baseline.unexpected);
+```
+
+### Native browser policy baseline
 
 To opt in to a native browser policy baseline, import `observeBrowserPolicyDiagnostics` from
 `paqvilo/mirage/acceptance`. Attach it to a read-only reference Chromium or Edge page before opening
@@ -452,7 +804,9 @@ has `snapshot()`, `settle({ timeout: 5000, quietMs: 100, pollMs: 25 })` and `dis
 when its frame detached or its document was replaced becomes `superseded-read`; a failure seen before that
 proof stays a failure (Chromium can report an iframe abort before its detach). Reports omit query values,
 headers, cookies and bodies; reaching `maxRecords` sets `overflow` and prevents a successful settle.
-`dispose()` removes listeners and CDP sessions without closing pages.
+`dispose()` removes listeners and CDP sessions without closing pages. A page that answers nothing, because its script
+never ends, does not hold these observers or `observeBrowserPolicyDiagnostics`: attaching and `ready()` reject after
+15 seconds, and `dispose()` stops waiting after 3 seconds.
 
 ## Shell capture and rich text
 
@@ -469,10 +823,10 @@ Without a qualified capture (or a legacy core plus language resources), rich-tex
 serialization (scripts, event handlers, `javascript:` URLs, frames, objects, SVG and MathML are removed),
 keeps paragraphs, tables and preformatted blocks stable across save/reopen, writes nothing for unchanged
 content and stays read-only for read-only fields. A captured native editor uses CKEditor's own filtering.
-The compatibility editor renders the hosted frame chain (`iframe.fullPageContentEditorFrame` >
-`iframe.cke_wysiwyg_frame`), so `resolveRichTextMode` reports `native` for it and `richTextBody` reaches its
-body the same way; its hosted parity and image command are described in
-[forms and lists parity](../mirage/docs/forms-lists-parity.md).
+The compatibility editor stands in the page, as the hosted `RichTextEditorControlV2` does: `resolveRichTextMode` reports
+`page` for it. `editRichText` and `assertRichText` find the rendered editor whatever `mode` a flow names. `richTextBody`
+returns a locator at once and needs the mode: `richTextBody(page, field, { mode: await resolveRichTextMode(page, field) })`.
+[Forms and lists parity](../mirage/docs/forms-lists-parity.md) describes the editor.
 
 Runner helpers: `richTextBody`, `resolveRichTextMode`, `settleHostModal`, `editRichText` and
 `assertRichText`. Read-only observation helpers: `extractManagedRichTextControls(html)` (static control

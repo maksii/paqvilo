@@ -122,7 +122,7 @@ labels and hints, tags and full description. Facet values combine with OR within
 duplicated Default/Pinned/Recent cards. **Has web roles** hides entries without effective roles. Share filters as
 `#access?q=reviewer&tag=own&role=Reviewer`.
 
-Pin cards with the star. Five recent choices are remembered per browser/source. The configured default appears first in
+Pin cards with the star. Five recent choices are remembered per browser/source. Open tabs keep each other's pins. The configured default appears first in
 a Default row and in its own group. Selecting a browser persona does not change another visitor's session.
 
 Expand **Persona catalogue & local runtimes** to edit personas, groups/subgroups, contexts and scenarios. Editors offer
@@ -133,13 +133,29 @@ Saves use a catalogue digest; concurrent edits require a reload before saving.
 
 On the portal address, `/_sim/sign-in?persona=reviewer-own&returnUrl=/reviews/` presents one persona and a sign-in
 button protected by the portal token. GET never establishes a session; without `persona` it answers 400
-(`The persona parameter is required.`), and an unknown key answers 404 naming the closest keys. This shortcut works even
+(`The persona parameter is required.`), and an unknown key answers 404. This shortcut works even
 when the source site disables native local login.
+
+An unknown persona is refused with the closest keys and up to 20 of the available ones. This applies to
+`defaultPersona` of a startup profile, the sign-in link, the administration API and `createPersonaSession`. A persona
+that a catalogue declares, while its contact row is missing or inactive, is not called unknown: the refusal names the
+catalogue and the contact ID. Add or activate the contact with a startup preset or a dataset of the profile.
+
+`paqvilo mirage inspect` checks the `defaultPersona` of every startup profile of a Power Pages site against the personas
+that the data packs, the saved state and the profile's preset and datasets declare. An unknown one fails with the same
+message and the code `configuration_error`. When one of those cannot be read offline, such as a preset that only a start
+can build, the report has the warning `STARTUP_PERSONA_UNCHECKED` instead. A persona also needs its contact row, which
+only a start checks.
+
+In a project with several portals, inspect refuses a persona only when none of the selected portals (`--portal`, else
+all of them) declares it. When only some of them lack it, the report names each one in the warning
+`STARTUP_PERSONA_UNKNOWN_IN_PORTAL`, because a start of the profile that runs that portal is refused.
 
 ## Isolated contexts and scenarios
 
 A context, or a scenario with a preset, starts a local runtime from a consistent snapshot of the parent and applies
-preset, profile and overrides to that copy. It has its own cookie, state and loopback origin; live forwarding/writes are
+preset, profile and overrides to that copy. The snapshot includes the parent's record pages, file bytes, keys and
+caches ([copy a state](state-storage.md#copy-a-state)). It has its own cookie, state and loopback origin; live forwarding/writes are
 disabled on launch. Parent state/source files stay intact. If the preset removes the selected contact, launch fails and
 the new copy is disposed.
 
@@ -174,7 +190,9 @@ writing streams without one whole-state JSON string.
 `GET /__sim/api/personas` preserves identity/permission/web-role/membership fields. With a catalogue it adds
 version/enabled, joined personas, groups/subgroup counts, other/total/skipped/diagnostics, contexts/scenarios, effective
 `catalog`, `stateCatalog`, `catalogDigest`, source `scope`, session and owned runtimes. Without one, `personas` keeps
-the legacy shape. Catalogue values are local admin data; do not put secrets in fixture catalogues.
+the legacy shape. Under a [startup profile](data-packs.md#startup-profiles) with `personaGroups`, the report lists only
+those groups, and `groupFilter: { showingAll, hidden }` counts the hidden personas; `?personaGroups=all` lists all of
+them (`sim.personas({ allGroups: true })`). A key or scenario works whether or not its group is listed. Catalogue values are local admin data; do not put secrets in fixture catalogues.
 
 | API                                       | Operation                                                                                                                                           |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

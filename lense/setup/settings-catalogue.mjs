@@ -18,13 +18,29 @@ const MIRAGE = {
       'connectorScripts:\n  - connector: x_5finventedapi\n    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\n',
   },
   port: { kind: 'number', stage: 2, example: 'port: 0\n' },
+  stateFile: { kind: 'string', stage: 10, example: 'stateFile: .paqvilo/invented/state.json\n' },
+  browser: { kind: 'object', stage: 10, example: 'browser:\n  profile: invented-work\n' },
+  startupTimeout: { kind: 'number', stage: 10, example: 'startupTimeout: 300000\n' },
+  preStart: { kind: 'list', stage: 10, example: 'preStart:\n  - [node, scripts/prepare.mjs]\n' },
+  nodeHeapMb: { kind: 'number', stage: 10, example: 'nodeHeapMb: 8192\n' },
   companionServices: {
     kind: 'list',
     stage: 5,
-    example:
-      'companionServices:\n  - name: worker\n    command: [node, worker.mjs]\n    port: 0\n    readinessPath: /ready\n',
+    example: 'companionServices:\n  - name: worker\n    command: [node, worker.mjs]\n    readinessPath: /ready\n',
   },
   profiles: { kind: 'object', stage: 5, example: 'profiles:\n  team-a:\n    preset: invented-starter\n' },
+  operations: {
+    kind: 'object',
+    stage: 8,
+    example:
+      'operations:\n  cloud-flow:00000000-0000-4000-8000-000000000001:\n    mode: exported\n    activation: local-enabled\n',
+  },
+  operationGroups: {
+    kind: 'object',
+    stage: 8,
+    example:
+      'operationGroups:\n  no-mail:\n    operations:\n      plugin-step:00000000-0000-4000-8000-000000000002:\n        mode: placeholder\n    pluginRules:\n      invented-mail-rule: false\n',
+  },
   preset: { kind: 'string', stage: 5, example: 'preset: invented-starter\n' },
   presetMode: { kind: 'choice', choices: ['bootstrap', 'always'], stage: 5, example: 'presetMode: bootstrap\n' },
   presetConfiguration: {
@@ -36,13 +52,18 @@ const MIRAGE = {
   confinePortalPages: { kind: 'boolean', stage: 2, example: 'confinePortalPages: true\n' },
   externalAssets: { kind: 'boolean', stage: 2, example: 'externalAssets: false\n' },
   externalFrameOrigins: { kind: 'list', stage: 2, example: 'externalFrameOrigins:\n  - https://media.example.test\n' },
+  localResources: {
+    kind: 'list',
+    stage: 2,
+    example: 'localResources:\n  - url: https://cdn.example.test/library.js\n    file: ./local/library.js\n',
+  },
   observed: {
     kind: 'object',
     stage: 3,
-    example: 'observed:\n  loginPath: /SignIn\n  evidence: Invented capture note, 2026-01-01\n',
+    example: 'observed:\n  loginPath: /login\n',
   },
   dataModel: { kind: 'choice', choices: ['standard', 'enhanced'], stage: 3, example: 'dataModel: enhanced\n' },
-  compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: false\n' },
+  compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: true\n' },
   head: { kind: 'object', stage: 2, example: 'head:\n  stylesheets:\n    - ./local/invented-theme.css\n' },
   render: { kind: 'object', stage: 2, example: 'render:\n  timeLimitMs: 60000\n' },
   trace: { kind: 'object', stage: 10, example: 'trace:\n  level: summary\n  traces: 500\n' },
@@ -64,7 +85,7 @@ const MIRAGE = {
   platform: {
     kind: 'object',
     stage: 2,
-    example: 'platform:\n  QueryLinkEntityLimit: 15\n  evidence: Invented support note\n',
+    example: 'platform:\n  QueryLinkEntityLimit: 15\n',
   },
   uploadedAssemblies: {
     kind: 'choice',
@@ -116,7 +137,7 @@ const MIRAGE = {
   connections: {
     kind: 'object',
     stage: 8,
-    example: 'connections:\n  invented-fixture:\n    provider: fixture\n    evidence: Invented local fixture\n',
+    example: 'connections:\n  invented-fixture:\n    provider: fixture\n',
   },
   secrets: {
     kind: 'object',
@@ -133,7 +154,7 @@ const MIRAGE = {
     kind: 'object',
     stage: 8,
     example:
-      'providers:\n  storage:\n    invented-disk:\n      kind: local-disk\n  routes:\n    dataverseFiles: invented-disk\n    annotations: invented-disk\n  messaging:\n    invented-bus:\n      kind: local-queue\n    endpoints:\n      x-invented-endpoint: invented-bus/x_invented_queue\n  outbox:\n    kind: local\n',
+      'providers:\n  storage:\n    invented-disk:\n      kind: local-disk\n  routes:\n    dataverseFiles: invented-disk\n    annotations: invented-disk\n  messaging:\n    invented-bus:\n      kind: local-queue\n    endpoints:\n      x-invented-endpoint: invented-bus/x_invented_queue\n  outbox:\n    kind: local\n  azureEndpoints: true\n',
   },
   canvas: { kind: 'object', stage: 3, example: 'canvas:\n  enabled: true\n  sources:\n    - ./canvas/x_invented\n' },
   pcf: {

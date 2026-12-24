@@ -131,6 +131,30 @@ test('retrieveRecord resolves { data, entityType, values: undefined } and a read
   assert.deepEqual(errors, []);
 });
 
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, three runs: a component's retrieveMultipleRecords with a page size of 2 or 3 sends no Prefer header and gets every row of the query
+test('a page size of retrieveMultipleRecords has no effect and is reported once', async (t) => {
+  const { page, errors, requests } = await hostPage(t);
+  const warnings = [];
+  page.on('console', (message) => message.type() === 'warning' && warnings.push(message.text()));
+  const calls = await page.evaluate(async () => {
+    await window.mountReader('reader', { host: 'liquid' });
+    const api = window.contexts.reader.webAPI;
+    await api.retrieveMultipleRecords('tst_row', '?$select=tst_title');
+    const before = window.__paqviloPcf.inspect('reader-1')[0].hostCalls.length;
+    await api.retrieveMultipleRecords('tst_row', '?$select=tst_title', 2);
+    await api.retrieveMultipleRecords('tst_row', '?$select=tst_title', 3);
+    return { before, noted: window.__paqviloPcf.inspect('reader-1')[0].hostCalls.map((call) => call.api) };
+  });
+  assert.equal(calls.before, 0);
+  assert.deepEqual(calls.noted, Array(2).fill('webAPI.retrieveMultipleRecords maxPageSize'));
+  assert.deepEqual(
+    requests.map((request) => request.headers.prefer),
+    [undefined, undefined, undefined],
+  );
+  assert.equal(warnings.filter((text) => text.includes('maxPageSize has no effect')).length, 1);
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind observation: the host's own createRecord, updateRecord and deleteRecord requests and results, live capture dec17-portal r11-spare-wire-a-1797696028867 and r11-spare-wire-b-1797696080643 pcf-host-write-wire:host-writes (LiquidProbe on paqvilo3, 2026-12-19): /_api/<logical name>[(<id>)], accept */*, content-type application/json, x-requested-with, the token, the JSON body; 204 answers resolving { id, entityType } and a delete { id: null, entityType }
 test('webAPI writes send accept */* and x-requested-with and resolve as the host does', async (t) => {
   const { page, errors, requests } = await hostPage(t);

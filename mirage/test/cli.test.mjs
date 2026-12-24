@@ -555,20 +555,20 @@ test('the startup preset comes from the command line, else the project file', as
       version: 2,
       runtime: { kind: 'model-driven' },
       solutions: [],
-      preset: 'invented-preset',
+      preset: 'open-sandbox',
     }),
   });
   const project = path.join(directory, 'project.json');
   const fromProject = await invoke(['inspect', '--project', project, '--json'], directory);
   assert.equal(fromProject.code, 0, fromProject.stderr);
   assert.deepEqual(JSON.parse(fromProject.stdout).startupPreset, {
-    name: 'invented-preset',
+    name: 'open-sandbox',
     mode: 'always',
     from: 'project',
   });
-  const fromCli = await invoke(['inspect', '--project', project, '--preset', 'other-one', '--json'], directory);
+  const fromCli = await invoke(['inspect', '--project', project, '--preset', 'empty-local', '--json'], directory);
   assert.equal(fromCli.code, 0, fromCli.stderr);
-  assert.deepEqual(JSON.parse(fromCli.stdout).startupPreset, { name: 'other-one', mode: 'always', from: 'cli' });
+  assert.deepEqual(JSON.parse(fromCli.stdout).startupPreset, { name: 'empty-local', mode: 'always', from: 'cli' });
 });
 
 // @test-kind contract: a default startup preset applies to serve only
@@ -893,7 +893,7 @@ test('CLI: snippet composition counts the applied pair or its refusal and preser
   assert.deepEqual(await profiles(), [report.profile]);
   const refused = await invoke([...args, 'Missing'], directory);
   assert.equal(refused.code, 1, refused.stdout);
-  assert.match(refused.stdout, /SNIPPET_COMPOSITION_INVALID/);
+  assert.match(refused.stdout, /SnippetCompositionInvalid/);
   assert.equal(read.mock.callCount(), 1);
   assert.deepEqual(await profiles(), [report.profile]);
   assert.deepEqual(
@@ -903,4 +903,43 @@ test('CLI: snippet composition counts the applied pair or its refusal and preser
       { captured: 0, failures: 1 },
     ],
   );
+  assert.deepEqual(
+    [report, JSON.parse(refused.stdout)].map(({ schemaVersion, ok }) => [schemaVersion, ok]),
+    [
+      [1, true],
+      [1, false],
+    ],
+  );
+});
+
+// @test-kind contract: docs/cli.md (output and exit status): a stylesheet capture prints the envelope with its counts, for a saved and a refused capture.
+test('CLI: a stylesheet capture prints the envelope, whether it was saved or refused', async (t) => {
+  const directory = await fixture(t, {
+    'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /',
+    'portal/web-files/theme.webfile.yml':
+      'adx_webfileid: theme\nadx_name: theme.css\nadx_partialurl: theme.css\nadx_parentpageid: home\nfilename: theme.css\nmimetype: text/css',
+    'portal/web-files/theme.css': 'body{color:navy}',
+  });
+  const { LiveBridge } = await import('../lib/live.mjs');
+  t.mock.method(LiveBridge.prototype, 'connect', async function () {
+    this.context = {};
+    return this.status();
+  });
+  t.mock.method(LiveBridge.prototype, 'request', async () => ({
+    status: 200,
+    headers: { 'content-type': 'text/css' },
+    body: Buffer.from('body{color:#666}'),
+  }));
+  const args = ['capture-stylesheets', '--source', 'portal', '--state', 'capture.json'];
+  const live = ['--origin', 'https://portal.invalid', '--cdp', 'http://127.0.0.1:1', '--stylesheet', '/theme.css'];
+  for (const [more, code] of [
+    [[], 0],
+    [['--stylesheet', '/unmapped.css'], 1],
+  ]) {
+    const result = await invoke([...args, ...live, ...more], directory);
+    assert.equal(result.code, code, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.deepEqual([report.schemaVersion, report.ok, report.applied], [1, code === 0, code === 0]);
+    assert.equal(report.counts.failures, code);
+  }
 });

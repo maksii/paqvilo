@@ -1,4 +1,5 @@
 import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 // Simulated Dataverse auditing: the read-only audit table, enablement from the organization,
 // table and column flags, the change history functions, the audit-only delete action, and the writers
 // other modules call: writeAudit (shares, role privileges and role assignments) and recordUserAccess.
@@ -10,6 +11,7 @@ import { parseEntityReference } from './data.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { columnsOf } from './dataverse-files.mjs';
+import { relationshipsOf } from './dataverse-standard.mjs';
 
 // Enums from the Auditing (Audit) table reference: Operation 1-5 and the Action option set (0-125).
 const OPERATION = { create: 1, update: 2, delete: 3, access: 4 };
@@ -82,7 +84,7 @@ const organizationOf = (store) => organizationRecord(store) ?? {};
 const schemaOf = (api) => (typeof api.schema === 'function' ? api.schema() : api.schema);
 
 // Organization.IsAuditEnabled gates everything; a table and its columns are audited when their flags say so.
-const auditingOn = (store) => flag(organizationOf(store).isauditenabled);
+const auditingOn = (store) => flag(organizationSetting(store, 'IsAuditEnabled'));
 function tableAudited(api, mapping) {
   const table = schemaOf(api)?.tables?.[mapping.logicalName];
   return flag(mapping.dataverseMetadata?.IsAuditEnabled ?? table?.isAuditEnabled);
@@ -99,7 +101,8 @@ const auditable = (api, mapping) =>
 const auditedColumns = (mapping) => Object.keys(columnsOf(mapping)).filter((column) => columnAudited(mapping, column));
 // ColumnNumber is not in the exports; the field's position in the mapping stands in for it.
 const columnNumber = (mapping, column) => Object.keys(columnsOf(mapping)).indexOf(column) + 1;
-const isLookup = (mapping, column) => columnsOf(mapping)[column]?.dataverseType === 'lookup';
+const LOOKUP_TYPES = new Set(['lookup', 'owner', 'customer']);
+const isLookup = (mapping, column) => LOOKUP_TYPES.has(lower(columnsOf(mapping)[column]?.dataverseType));
 const pick = (values, columns) => Object.fromEntries(columns.map((column) => [column, values?.[column] ?? null]));
 
 // Audit rows carry the calling user only when impersonation is used (identity.dataverse.callerId differs).
@@ -270,14 +273,14 @@ export async function writeAudit(
 // Assumption: the object of a user access row is the user's systemuser record (the reference does not say).
 const lastAccess = new WeakMap();
 export async function recordUserAccess(api, identity = {}, channel = 'web') {
-  const org = organizationOf(api.store);
-  if (!auditingOn(api.store) || !flag(org.isuseraccessauditenabled)) return false;
+  const setting = (key) => organizationSetting(api.store, key);
+  if (!auditingOn(api.store) || !flag(setting('IsUserAccessAuditEnabled'))) return false;
   const userId = plain(actorFields(api.store, identity).userid);
   const key = `${channel}:${lower(userId)}`;
   const log = lastAccess.get(api.store) ?? new Map();
   lastAccess.set(api.store, log);
   const now = api.clock();
-  const interval = Number(org.useraccessauditinginterval ?? DEFAULT_INTERVAL_HOURS) * 3600000;
+  const interval = Number(setting('UserAccessAuditingInterval') ?? DEFAULT_INTERVAL_HOURS) * 3600000;
   if (log.has(key) && now - log.get(key) < interval) return false;
   log.set(key, now);
   try {
@@ -301,7 +304,26 @@ function beforeWrite(c, mapping) {
 }
 
 // Assumption: the lookup annotations in OldValue/NewValue follow the documented summary, not a live capture.
-function entityValues(mapping, values) {
+// A column with several target tables has one navigation per table (parentcustomerid_account), so the annotation names the
+// one of the referenced table; a value stored as a plain id belongs to the table that holds the row.
+function lookupAnnotations(store, mapping, column, value) {
+  const candidates = Object.entries(relationshipsOf(store, mapping.logicalName, mapping.relationships)).filter(
+    ([navigation, rel]) => rel?.many === false && (rel.from ?? navigation) === column,
+  );
+  const holds = (rel) => {
+    const target = store.state.mappings[rel.entity];
+    return target && store.tableRows(target.logicalName).some((row) => lower(row[target.idColumn]) === lower(value));
+  };
+  const logical = value.logical_name;
+  let chosen = candidates[0];
+  if (logical) chosen = candidates.find(([, rel]) => rel.entity === logical);
+  else if (candidates.length > 1) chosen = candidates.find(([, rel]) => holds(rel)) ?? chosen;
+  return {
+    logical: logical ?? chosen?.[1].entity ?? null,
+    navigation: column === 'ownerid' ? column : (chosen?.[0] ?? column),
+  };
+}
+function entityValues(store, mapping, values) {
   const out = {};
   for (const [column, value] of Object.entries(values)) {
     if (!isLookup(mapping, column)) {
@@ -311,8 +333,9 @@ function entityValues(mapping, values) {
     const id = plain(value);
     out[`_${column}_value`] = id;
     if (id !== null) {
-      out[`_${column}_value@Microsoft.Dynamics.CRM.lookuplogicalname`] = value.logical_name ?? null;
-      out[`_${column}_value@Microsoft.Dynamics.CRM.associatednavigationproperty`] = column;
+      const { logical, navigation } = lookupAnnotations(store, mapping, column, value);
+      out[`_${column}_value@Microsoft.Dynamics.CRM.lookuplogicalname`] = logical;
+      out[`_${column}_value@Microsoft.Dynamics.CRM.associatednavigationproperty`] = navigation;
     }
   }
   return out;
@@ -342,10 +365,16 @@ function attributeDetail(api, user, mapping, detail, objectId) {
     LocLabelLanguageCode: 0,
     DeletedAttributes: { Count: 0, Keys: [], Values: [] }, // assumed populated only for deleted attributes
     OldValue: oldValues
-      ? { '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`, ...entityValues(mapping, oldValues) }
+      ? {
+          '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`,
+          ...entityValues(api.store, mapping, oldValues),
+        }
       : null,
     NewValue: newValues
-      ? { '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`, ...entityValues(mapping, newValues) }
+      ? {
+          '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`,
+          ...entityValues(api.store, mapping, newValues),
+        }
       : null,
   };
 }

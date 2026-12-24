@@ -5,10 +5,13 @@
 // is not created); the key is never written to
 // state, configuration, diagnostics or /_sim. Without a state directory (a memory-only runtime) the key lives in this process
 // only, so a value sealed before a restart cannot be opened after it.
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { keepOriginalSync } from './start-writes.mjs';
+import { promisify } from 'node:util';
+import { releaseOutputAtExit, runSync } from '../../lense/child-output.mjs';
 
 export const VAULT_KEY_FILE = 'mirage-vault.key';
 const vaults = new Map();
@@ -32,8 +35,7 @@ $rules = @($actual.GetAccessRules($true, $true, [System.Security.Principal.Secur
 if (-not $actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IsInherited -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or $rules[0].FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl) { throw 'The resulting ACL is not private to the current user.' }
 Write-Output ('private-acl-verified:' + [System.Security.Principal.WindowsIdentity]::GetCurrent().Name)
 `;
-/** Windows: replace all inherited and explicit entries with one verified current-user grant. */
-export function restrictToCurrentUser(file) {
+function restrictCall(file) {
   const executable = path.join(
     process.env.SystemRoot ?? String.raw`C:\Windows`,
     'System32',
@@ -41,7 +43,7 @@ export function restrictToCurrentUser(file) {
     'v1.0',
     'powershell.exe',
   );
-  const result = spawnSync(
+  return [
     executable,
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(restrictScript, 'utf16le').toString('base64')],
     {
@@ -50,12 +52,28 @@ export function restrictToCurrentUser(file) {
       timeout: 60000,
       env: { ...process.env, PAQVILO_VAULT_FILE: path.resolve(file) },
     },
-  );
-  const output = result.stdout?.trim() ?? '',
+  ];
+}
+function restrictedEntry({ stdout, stderr, error }) {
+  const output = stdout?.trim() ?? '',
     marker = 'private-acl-verified:';
-  if (result.status !== 0 || !output.startsWith(marker) || /[\r\n]/.test(output))
-    throw aclError((result.stderr || result.error?.message || 'Private ACL verification failed.').trim());
+  if (error || !output.startsWith(marker) || /[\r\n]/.test(output))
+    throw aclError((stderr || error?.message || 'Private ACL verification failed.').trim());
   return output.slice(marker.length) + ':(F)';
+}
+/** Windows: replace all inherited and explicit entries with one verified current-user grant. */
+export function restrictToCurrentUser(file) {
+  const result = runSync(...restrictCall(file));
+  const failed = result.status !== 0 && new Error(`Windows PowerShell ended with ${result.status ?? result.signal}.`);
+  return restrictedEntry({ ...result, error: result.error ?? failed });
+}
+/** The same without blocking the process, which takes Windows PowerShell a second or more. */
+export function restrictToCurrentUserAsync(file) {
+  const restricting = promisify(execFile)(...restrictCall(file));
+  releaseOutputAtExit(restricting.child);
+  return restricting.then(restrictedEntry, (error) =>
+    restrictedEntry({ stdout: error.stdout, stderr: error.stderr, error }),
+  );
 }
 
 function loadKey(stateDirectory) {
@@ -63,6 +81,8 @@ function loadKey(stateDirectory) {
   const file = path.join(stateDirectory, VAULT_KEY_FILE);
   fs.mkdirSync(stateDirectory, { recursive: true });
   if (!fs.existsSync(file)) {
+    // The vault keeps its key in memory: a start that fails takes both back.
+    keepOriginalSync(file, { undone: () => vaults.delete(stateDirectory) });
     // Written and restricted under a temporary name, then linked to the key name: the link fails when another creation won,
     // so a concurrent first reader never sees an empty or partial key and the first key is never replaced.
     const key = randomBytes(32),

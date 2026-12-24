@@ -138,7 +138,7 @@ test('Git awareness reads "no repository" from Git and rejects when Git gives no
   let failure;
   const replaced = t.mock.method(childProcess, 'execFile', (_file, _args, _options, callback) => {
     queueMicrotask(() => callback(failure, '', ''));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -161,7 +161,7 @@ test('Git awareness reads "no repository" from Git and rejects when Git gives no
 function syncGit(t, answer) {
   const original = childProcess.execFileSync;
   const replaced = t.mock.method(childProcess, 'execFileSync', (file, args, options) => {
-    const failure = answer(args);
+    const failure = answer(args, options);
     if (failure) throw failure;
     return original(file, args, options);
   });
@@ -196,13 +196,42 @@ test('a baseline read Git does not answer makes the baseline unavailable instead
   assert.equal(shown.available, true);
 });
 
+test('a baseline read that Git cannot write makes the baseline unavailable instead of the file new', (t) => {
+  const fx = fixture(t);
+  const file = fx.file('web-files/app.js');
+  let failing = 'show',
+    message = '';
+  // As with a full temporary folder: Git fails with a status, and its message can be lost as well.
+  syncGit(t, (args, { stdio }) => {
+    if (!args.includes(failing)) return;
+    fs.writeSync(stdio[2], message);
+    return Object.assign(new Error('Command failed: git show'), { status: 128 });
+  });
+  const silent = new GitBaseline(fx.dir, 'HEAD');
+  assert.equal(silent.show(file), null);
+  assert.equal(silent.available, false);
+  assert.match(silent.error, /temporary folder can be full/);
+  message = 'fatal: unable to stream the file to stdout\n';
+  const told = new GitBaseline(fx.dir, 'HEAD');
+  assert.equal(told.show(fx.file('web-files/never-committed.js')), null);
+  assert.equal(told.available, true, 'the commit has no such file');
+  assert.equal(told.show(file), null);
+  assert.equal(told.available, false, 'it has this one');
+  // The start says no more than it knows either.
+  failing = 'rev-parse';
+  message = '';
+  const started = new GitBaseline(fx.dir, 'HEAD');
+  assert.equal(started.available, false);
+  assert.ok(!started.outsideRepository, 'Git did not say so');
+});
+
 test('the source watcher keeps polling HEAD while Git gives no answer and warns once per outage', async (t) => {
   const dir = tempDirSync('pp-silent-git-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   // Git does not answer where the repository lives, so the watcher cannot watch it and polls instead.
   const replaced = t.mock.method(childProcess, 'execFile', (_file, _args, _options, callback) => {
     queueMicrotask(() => callback(Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM', code: null })));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -376,4 +405,33 @@ test("Pin HEAD waits for the watcher's browser refresh before publishing its new
   await pin;
   assert.equal(headReads.mock.callCount(), 1);
   assert.notEqual(s.baseline, previous);
+});
+
+// @test-kind contract: the terminal names the page that is open, not an address that opened none
+test('local files after a download are reported for the page that is still open', () => {
+  const session = Object.assign(new EventEmitter(), { cfg: { siteName: 'contoso', envName: 'dev' } });
+  const lines = [];
+  const stop = logHits(session, (line) => lines.push(line), { verbose: false, settleMs: 60_000 });
+  const page = {};
+  const file = () => session.emit('hit', { type: 'file', page, url: '/app.js', sources: [{ rel: 'app.js' }] });
+  const open = (url) => session.emit('hit', { type: 'html', page, url, navigation: true, uncommitted: true });
+  open('/start');
+  session.emit('navigation-committed', { page });
+  open('/file');
+  // Asked for by the open page while the portal still answers the download.
+  file();
+  session.emit('navigation-cancelled', { page });
+  open('/next');
+  session.emit('navigation-committed', { page });
+  open('/nothing');
+  session.emit('navigation-cancelled', { page });
+  file();
+  open('/last');
+  stop();
+  assert.deepEqual(
+    lines.map((line) => / page {3}(\S+)/.exec(line)[1]),
+    ['/start', '/start', '/next', '/next'],
+  );
+  assert.ok(lines[1].endsWith('later: 1 local file'), lines[1]);
+  assert.equal(session.eventNames().length, 0);
 });

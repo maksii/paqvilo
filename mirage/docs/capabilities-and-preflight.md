@@ -73,7 +73,7 @@ report's `runtime.capabilities` is `summary()` itself, so every entry there is a
 
 ```text
 paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...])
-                         [--runtime power-pages|model-driven|dataverse-api] [--preset ID] [--scenario FILE] [--strict] [--json]
+                         [--runtime power-pages|model-driven|dataverse-api] [--preset ID] [--scenario FILE] [--strict] [--summary] [--json]
 ```
 
 Choose the example that matches your project, catalogue entry or exported sources. Replace the sample paths and site ID
@@ -85,25 +85,38 @@ npx --no-install paqvilo mirage preflight --config ./paqvilo.config.yml --site p
 npx --no-install paqvilo mirage preflight --source ./portal-export --solution-root ./solutions/Core --json
 ```
 
-The command resolves inputs like `serve`, loads the sources once and starts no listener. `composeHostDescription()`
+The text lists blocking requirements and errors first, then the other unsatisfied requirements and warnings. `--summary`
+prints only the counts and those errors ([findings](../../docs/cli.md#findings)).
+
+The command resolves inputs like `serve`, loads the sources once and starts no listener. With `--profile` it uses the
+settings of that startup profile, `nodeHeapMb` included. It runs no
+[`preStart` command](../../docs/configuration.md#start-commands-and-limits): create generated sources first. `composeHostDescription()`
 composes the host over an in-memory store exactly as a running host of that configuration does, so its records match
 `GET /_sim/api/preflight` of that host. Differences: operation modes are the source defaults (no `/_sim/` overrides).
-The startup preset (`--preset`, else the site's `mirage.preset`) is applied first, so rows it seeds resolve as on a
-fresh host. Declared `localServices` are probed on loopback; each instantiated storage and messaging provider is probed
-through its `preflight()` (see [storage providers](storage-providers.md#contract)); the source graph is bound with the
-active deployment profile.
+The startup preset (`--preset`, else the site's `mirage.preset`) must exist. Preflight reads the registrations that a
+complete preset holds: plug-in assemblies, types and steps, service endpoints, custom APIs and workflows. It runs `load`
+or `createOwned` only when an exported step names a handler that no Solution holds. Otherwise the finding
+`PRESET_REGISTRATIONS_NOT_READ` (information) says that what the preset registers is not in the report. Declared `localServices` are probed on loopback; each instantiated storage and messaging provider is probed
+through its `preflight()` (see [storage providers](storage-providers.md#contract)); the portal is imported and the source
+graph is bound with the active deployment profile (the one pinned in the saved state, else the default), so a `pages`
+file or module that stops a start stops preflight as well (exit 2).
 
 `preflight(options)` from `paqvilo/mirage` returns the same report without exiting. It takes the `createSimulator`
 options (including `connections`, `secrets`, `canvas`, `dataverse`, `projectRoot` and `packs`; already loaded packs go
 in `loadedPacks`) plus `scenario`, `strict`, `env` and `preset`, and needs `sourceDir` or a non-empty `solutionRoots`.
+It can also read a configuration: `config` and `site`, with an optional `profile`, or `projectFile`
+([start a configured site or project](../../docs/public-api.md#start-a-configured-site-or-project)).
 Without either it throws `TypeError`: `preflight(options) requires sourceDir (the exported portal directory) or
-solutionRoots; got <the keys passed>.`
+solutionRoots; got <the keys passed>.` For a standalone `runtime.kind` the message names `solutions:` and
+`--solution-root` instead of the portal directory. The command accepts a standalone runtime without Solutions, as `start` does, and
+warns with `SOLUTION_SOURCES_NOT_CONFIGURED`.
 
 A running simulator answers the same report at `GET /_sim/api/preflight` and through
 `simulator.preflight({ scenario, strict })`, using its live registry and saved operation modes. The route takes
 `?requires=` (repeatable; forms a scenario named by `?scenario=`, default `request`) and `?strict` (`true` or `1`;
 `false`, `0`, empty or absent is false; any other value answers 400 `InvalidQueryParameter` with `parameter: "strict"`).
-A host whose source fails to load still starts and lists the failure as a `solution-source` row.
+A host does not start with a Solution root that cannot be read. Any other source that fails to load is listed as a
+`solution-source` row.
 
 ### Strict acceptance
 
@@ -226,21 +239,57 @@ Rows for what a host detects but does not run (`resolution.level` in brackets). 
 | `model-driven:custom-page/<app>/<subarea>` | `CANVAS_NOT_RENDERED` (`behaviour`, `placeholder`: the canvas app runs headless); `MD_NAV_CUSTOM_PAGE` (`inventory`) when it does not resolve |
 | `model-driven:offline/<profile>`           | `MD_OFFLINE_FILTER_UNSUPPORTED` (`contract`), or `MD_OFFLINE_PROFILE_MISSING` keyed by the app (`inventory`)                                  |
 | `connector:<name>`                         | a custom connector with a blocking compilation diagnostic (that code)                                                                         |
-| other                                      | `SOLUTION_YAML_COMPONENT_NOT_IMPORTED`, `ROLE_NOT_IMPORTED`, `FIELD_SECURITY_NOT_IMPORTED`                                                    |
+| other                                      | `SOLUTION_YAML_COMPONENT_NOT_IMPORTED`, `ROLE_NOT_IMPORTED`, `FIELD_SECURITY_NOT_IMPORTED`, `MASKING_RULE_NOT_IMPORTED`                       |
 
 `portal:enhanced-authorization` (`ENHANCED_AUTHORIZATION`, site states 1, 2 and 3) is `satisfied` at `behaviour`. Each
 canvas app is a `canvas:app/<name>` row, `satisfied` at `behaviour` or `unsupported` (`CANVAS_CONTROL_UNSUPPORTED`, or
 the source diagnostic); `canvas:rendering` (`CANVAS_RENDERING_BASELINE`, level `contract`) is `satisfied` only when
 every app is readable and every control renders locally.
 
+What the registered plug-ins need from this machine is a row only while it is unmet. It shares the scope of the steps
+that need it:
+
+| Row                          | Reason                                                                                                                                                                                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `toolchain:dotnet-sdk`       | `CLR_TOOLCHAIN_MISSING`: an operation runs in the CLR host and its toolchain is not installed. Install the .NET SDK, or set `uploadedAssemblies: placeholder`                                                                                                                                                    |
+| `plugin-build:<dll or path>` | `PLUGIN_ASSEMBLY_BUILD_STALE` (a source is newer than the build), `PLUGIN_ASSEMBLY_BUILD_INVALID`, `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` or `PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE` (the `pluginAssemblyBuilds` folder does not exist); `diagnostics` has the finding with its `file`, `sourceFile` or `sourceRoot` |
+
+A [Solution root that cannot be read](bootstrap-and-sources.md) is `blocking` in every mode, because a runtime refuses to
+start with it. Its row names the path in `root`, and its `reason` says why: an absent path, a folder without read
+permission, a corrupt ZIP or a malformed manifest. A root that holds no Solution (`SOLUTION_ROOT_EMPTY`) is a warning; its
+row blocks only with a scenario or `--strict`.
 An unreachable local service declared `required: true` is `blocking` in every mode, even outside a scenario's scope.
+So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run. Other differences between the state
+and the packs are `diagnostics` ([changed packs and kept state](data-packs.md#changed-packs-and-kept-state)).
 Any other requirement is `blocking` only when it is in scope, not satisfied, and a scenario or `--strict` asks for
 blocking. Without a scenario every requirement is in scope; with one, unused unsupported features do not block.
 `diagnostics` holds pack export diagnostics, `CAPABILITY_REQUIRES_UNREGISTERED`, deployment-profile diagnostics, the
-loader failures behind `solution-source` rows and the findings behind `portal:` rows.
+loader failures behind `solution-source` rows, the plug-in build findings and the findings behind `portal:` rows. The
+text output prints each warning or error that no requirement line explains.
 
 The report never contains configured values: secrets, connection strings and connection ids appear only as present or
 absent, and a probe message names the variable or loopback origin, never its value.
+
+### Flow grants
+
+A `cloud-flow` row of a flow with Dataverse steps carries `details`, the grants its flow identity needs (a pack
+`flowIdentities` entry or a connection principal; a local user's roles cover them instead):
+
+```json
+{
+  "grants": [
+    { "entity": "x_item", "operations": ["read", "update"] },
+    { "entity": "x_item_tag", "operations": ["create"] },
+    { "message": "x_Echo", "operations": ["execute"] }
+  ],
+  "unresolved": [{ "action": "Get_a_row", "reason": "The table is not known." }]
+}
+```
+
+The list covers the row trigger's table, the tables each action reads or writes (lookup binds, `$expand` and FetchXML
+tables, both sides of a relationship and its intersect table) and the messages of bound and unbound actions. Mocked and
+disabled actions need none. A table, relationship or action name that an expression decides is in `unresolved`. Grants
+that only the run can require (cascades, plug-ins) are not listed.
 
 ### Exit codes
 

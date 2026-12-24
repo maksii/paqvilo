@@ -260,7 +260,17 @@ const MONTH_NAMES = [
   'November',
   'December',
 ];
+/** The standard formats that are the same in every culture. */
+export const INVARIANT_DATE_FORMATS = Object.freeze({
+  o: "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
+  O: "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
+  r: "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'",
+  R: "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'",
+  s: "yyyy'-'MM'-'dd'T'HH':'mm':'ss",
+  u: "yyyy'-'MM'-'dd HH':'mm':'ss'Z'",
+});
 const STANDARD_DATE_FORMATS = {
+  ...INVARIANT_DATE_FORMATS,
   d: 'M/d/yyyy',
   D: 'dddd, MMMM d, yyyy',
   f: 'dddd, MMMM d, yyyy h:mm tt',
@@ -269,18 +279,28 @@ const STANDARD_DATE_FORMATS = {
   G: 'M/d/yyyy h:mm:ss tt',
   m: 'MMMM d',
   M: 'MMMM d',
-  o: "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
-  O: "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffffK",
-  r: "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'",
-  R: "ddd, dd MMM yyyy HH':'mm':'ss 'GMT'",
-  s: "yyyy'-'MM'-'dd'T'HH':'mm':'ss",
   t: 'h:mm tt',
   T: 'h:mm:ss tt',
-  u: "yyyy'-'MM'-'dd HH':'mm':'ss'Z'",
   U: 'dddd, MMMM d, yyyy h:mm:ss tt',
   y: 'MMMM yyyy',
   Y: 'MMMM yyyy',
 };
+/** The date and time names, separators and standard patterns of a culture (dateCulture in liquid-number-format.mjs). */
+const EN_US_DATES = Object.freeze({
+  days: DAY_NAMES,
+  shortDays: DAY_NAMES.map((name) => name.slice(0, 3)),
+  months: MONTH_NAMES,
+  shortMonths: MONTH_NAMES.map((name) => name.slice(0, 3)),
+  genitiveMonths: MONTH_NAMES,
+  shortGenitiveMonths: MONTH_NAMES.map((name) => name.slice(0, 3)),
+  am: 'AM',
+  pm: 'PM',
+  dateSeparator: '/',
+  timeSeparator: ':',
+  patterns: STANDARD_DATE_FORMATS,
+});
+// A month beside a day of the month takes its genitive name.
+const HAS_MONTH_DAY = /(?:^|[^d])d{1,2}(?!d)/;
 /** Liquid DateTime values are UTC (Dataverse values and `now`); the server zone is UTC. */
 export function isDate(value) {
   return value instanceof Date && !Number.isNaN(value.getTime());
@@ -299,15 +319,25 @@ function dateParts(date) {
   };
 }
 const pad = (value, width) => String(value).padStart(width, '0');
-/** DateTime.ToString(format, en-US) including standard and custom format strings. */
-export function formatNetDate(date, format) {
+/**
+ * DateTime.ToString(format, culture) including standard and custom format strings; en-US without a culture. unspecified
+ * writes a date whose kind is Unspecified: K is empty.
+ */
+export function formatNetDate(date, format, { culture = EN_US_DATES, unspecified = false } = {}) {
   if (!isDate(date)) throw new LiquidError('Not a DateTime value', 'System.ArgumentException');
-  let pattern = format == null || format === '' ? 'G' : String(format);
+  let pattern = format == null || format === '' ? 'G' : String(format),
+    names = culture;
   if (pattern.length === 1) {
-    if (!Object.hasOwn(STANDARD_DATE_FORMATS, pattern)) throw formatError();
-    pattern = STANDARD_DATE_FORMATS[pattern];
+    if (!Object.hasOwn(culture.patterns, pattern)) throw formatError();
+    if (Object.hasOwn(INVARIANT_DATE_FORMATS, pattern)) names = EN_US_DATES;
+    pattern = culture.patterns[pattern];
   }
-  const p = dateParts(date);
+  const p = {
+    ...dateParts(date),
+    culture: names,
+    zone: unspecified ? '' : 'Z',
+    genitive: HAS_MONTH_DAY.test(pattern),
+  };
   const fraction = pad(p.ms, 3) + pad(p.ticks, 4);
   const state = { out: '' };
   for (let i = 0; i < pattern.length;) {
@@ -339,7 +369,7 @@ function appendNetDateToken(pattern, index, ch, run, parts, fraction, state) {
       state.out += run === 1 ? parts.hour : pad(parts.hour, 2);
       break;
     case 'K':
-      state.out += 'Z';
+      state.out += parts.zone;
       break;
     case 'm':
       state.out += run === 1 ? parts.minute : pad(parts.minute, 2);
@@ -351,7 +381,7 @@ function appendNetDateToken(pattern, index, ch, run, parts, fraction, state) {
       state.out += run === 1 ? parts.second : pad(parts.second, 2);
       break;
     case 't':
-      state.out += timeDesignatorDateToken(run, parts.hour);
+      state.out += timeDesignatorDateToken(run, parts);
       break;
     case 'y':
       state.out += yearDateToken(run, parts);
@@ -360,13 +390,19 @@ function appendNetDateToken(pattern, index, ch, run, parts, fraction, state) {
       state.out += zoneDateToken(run);
       break;
     case ':':
+      state.out += parts.culture.timeSeparator.repeat(run);
+      break;
     case '/':
-      state.out += ch.repeat(run);
+      state.out += parts.culture.dateSeparator.repeat(run);
       break;
     case "'":
     case '"': {
       const end = pattern.indexOf(ch, index + 1);
-      if (end < 0) throw formatError();
+      if (end < 0)
+        throw new LiquidError(
+          `Cannot find a matching quote character for the character '${ch}'.`,
+          'System.FormatException',
+        );
       state.out += pattern.slice(index + 1, end);
       return end + 1;
     }
@@ -385,8 +421,7 @@ function appendNetDateToken(pattern, index, ch, run, parts, fraction, state) {
 function dayDateToken(run, parts) {
   if (run === 1) return parts.day;
   if (run === 2) return pad(parts.day, 2);
-  if (run === 3) return DAY_NAMES[parts.weekday].slice(0, 3);
-  return DAY_NAMES[parts.weekday];
+  return (run === 3 ? parts.culture.shortDays : parts.culture.days)[parts.weekday];
 }
 function appendFractionDateToken(ch, run, fraction, state) {
   if (run > 7) throw formatError();
@@ -402,8 +437,9 @@ function appendFractionDateToken(ch, run, fraction, state) {
 function monthDateToken(run, parts) {
   if (run === 1) return parts.month + 1;
   if (run === 2) return pad(parts.month + 1, 2);
-  if (run === 3) return MONTH_NAMES[parts.month].slice(0, 3);
-  return MONTH_NAMES[parts.month];
+  const { months, shortMonths, genitiveMonths, shortGenitiveMonths } = parts.culture;
+  if (run === 3) return (parts.genitive ? shortGenitiveMonths : shortMonths)[parts.month];
+  return (parts.genitive ? genitiveMonths : months)[parts.month];
 }
 /* NOSONAR: mixed return values are part of the contract */ function yearDateToken(run, parts) {
   if (run === 1) return parts.year % 100;
@@ -415,9 +451,9 @@ function zoneDateToken(run) {
   if (run === 2) return '+00';
   return '+00:00';
 }
-function timeDesignatorDateToken(run, hour) {
-  if (run !== 1) return hour < 12 ? 'AM' : 'PM';
-  return hour < 12 ? 'A' : 'P';
+function timeDesignatorDateToken(run, { hour, culture }) {
+  const designator = hour < 12 ? culture.am : culture.pm;
+  return run === 1 ? designator.slice(0, 1) : designator;
 }
 /** DateTime.ToString() with the en-US general pattern. */
 export const dateToNetString = (date) => formatNetDate(date, 'G');
@@ -473,6 +509,11 @@ export function parseNetDate(value, { clock = systemClock } = {}) {
   if (m) return parseTimeOnlyNetDate(m, clock);
   return null;
 }
+/**
+ * The instant, in milliseconds, of a date that an export or the local data holds: one written without a zone is UTC,
+ * whatever the time zone of this computer. NaN when the value is no date.
+ */
+export const storedInstant = (value) => parseNetDate(value)?.getTime() ?? Date.parse(String(value ?? ''));
 function parseIsoNetDate(match) {
   const ms = match[7] ? Number(match[7].padEnd(7, '0').slice(0, 3)) : 0;
   const date = utcDate(+match[1], +match[2] - 1, +match[3], +(match[4] ?? 0), +(match[5] ?? 0), +(match[6] ?? 0), ms);
@@ -877,8 +918,11 @@ function decodeBytes(text, { plus, unicodeEscapes }) {
   flush();
   return out;
 }
-/** System.Uri.ToString(): unescape percent-encoded characters that carry no reserved meaning. */
-const RESERVED_URI_CHARACTERS = '%:/?#[]@!$&\'()*+,;="<>`^{|}\\';
+/**
+ * System.Uri.ToString(): unescape percent-encoded characters that carry no reserved meaning. A hosted page's
+ * request.url (captured 2026-12-22) shows %22, %3C and %7C as characters and keeps %26 and %27.
+ */
+const RESERVED_URI_CHARACTERS = "%:/?#[]@!$&'()*+,;=\\";
 export function uriToDisplayString(href) {
   return String(href).replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
     let decoded;

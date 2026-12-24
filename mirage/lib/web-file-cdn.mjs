@@ -93,15 +93,21 @@ function cacheFor(portal, frontDoor) {
 
 const origin = async (read) => ({ body: await read() });
 
+/** The network the site was observed with: 'enabled' or 'azure-front-door-static', else null. */
+export const observedCdn = (portal) => {
+  const network = portal.observed?.contentDeliveryNetwork;
+  return ['enabled', 'azure-front-door-static'].includes(network) ? network : null;
+};
+
 // A source reload or setting override replaces the portal object. An in-flight read can populate
 // only its own generation. A separate simulator never shares these bytes.
 export function createWebFileCdn() {
   const sites = new WeakMap();
   return (portal, asset, name, request) => {
-    const observed = portal.observed;
-    const frontDoor = observed?.contentDeliveryNetwork === 'azure-front-door-static';
-    if (!frontDoor && observed?.contentDeliveryNetwork !== 'enabled') return { read: origin };
-    if (observed.siteVisibility !== 'public' || privateRequest(request))
+    const network = observedCdn(portal);
+    if (!network) return { read: origin };
+    const frontDoor = network === 'azure-front-door-static';
+    if (portal.observed.siteVisibility !== 'public' || privateRequest(request))
       return { read: origin, private: true, headers: frontDoor ? { 'x-cache': 'PRIVATE_NOSTORE' } : undefined };
     if (bypass(request, frontDoor)) return { read: origin };
     if (!sites.has(portal)) sites.set(portal, cacheFor(portal, frontDoor));
