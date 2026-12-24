@@ -1120,6 +1120,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   patch from `CloneAsPatch`. Before, they answered that the solution does not exist. The exported `solution.xml` names the
   parent in `<ParentUniqueName>`, and a new patch has the description `Patch for <parent>`. The refusal `0x80048538` of a
   solution with patches now names the patches by id, not by display name: adjust a test that reads the names.
+- An import and an export keep the spaces around the description of a role or profile, and in the expression and the mask
+  character of a masking rule. Before, the import removed them: a rule that masks with a space then masked with `*`, and
+  ` ?[A-Z]` was no valid expression. If such a rule or description was imported before, import it again.
+- An emptied display name of a masking rule stays empty after an export and an import. Before, it became the name of the
+  rule.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,

@@ -16,6 +16,8 @@ export const element = (name, attrs = {}, text = '', children = []) => ({ name, 
 
 export const childNamed = (node, name) => node.children.find((item) => lower(item.name) === lower(name));
 const attributeNamed = (node, name) => Object.keys(node.attrs).find((item) => lower(item) === lower(name));
+// The text of a child or an attribute with its spaces, as the import of these texts reads it (solution-inventory.mjs wholeText).
+const wholeText = (node, name) => childNamed(node, name)?.text ?? node.attrs[attributeNamed(node, name)];
 export const read = (node, ...names) =>
   names
     .map((name) => childNamed(node, name)?.text.trim() ?? node.attrs[attributeNamed(node, name)])
@@ -58,7 +60,7 @@ function grantsOfRole(state, roleid, privileges) {
 // has a profile with a description: it is written where the file has it, or else as an attribute, as the name is.
 function writeProperties(node, properties) {
   for (const [name, text, absent] of properties) {
-    if ((read(node, name) ?? absent) === text) continue;
+    if ((wholeText(node, name) ?? absent) === text) continue;
     if (read(node, name) === undefined) node.attrs[name] = text;
     else write(node, [name], text);
   }
@@ -281,22 +283,26 @@ function maskingRowOf(state, table, name) {
 // that was never set gains no element.
 const presentText = (value) => (value === undefined ? undefined : String(value ?? ''));
 
-export function writeValues(node, values) {
+export function writeValues(node, values, textOf = read) {
   for (const [name, value] of values) {
     const text = presentText(value);
-    if (text === undefined || (read(node, name) ?? (value === null ? '' : undefined)) === text) continue;
+    if (text === undefined || (textOf(node, name) ?? (value === null ? '' : undefined)) === text) continue;
     write(node, [name], text);
   }
 }
-/** Writes a label of its own element: <displayname default="..."><label description="..." languagecode="1033" /></displayname>. */
-export function writeLabel(node, name, value) {
+/**
+ * Writes a label of its own element: <displayname default="..."><label description="..." languagecode="1033" /></displayname>.
+ * `absent` is what the import takes for a missing element: with one, an emptied label is written also where the file has none.
+ */
+export function writeLabel(node, name, value, absent = '') {
   const text = presentText(value);
   const present = childNamed(node, name);
   const labels = present?.children.filter((entry) => lower(entry.name) === 'label') ?? [];
   let label =
     labels.find((entry) => entry.attrs.description === present.attrs.default) ??
     labels.find((entry) => entry.attrs.languagecode === LANGUAGE);
-  if (text === undefined || ((present && read(present, 'default')) ?? label?.attrs.description ?? '') === text) return;
+  const written = (present && read(present, 'default')) ?? label?.attrs.description ?? (text === '' ? absent : '');
+  if (text === undefined || written === text) return;
   const item = listOf(node, name);
   if (!label) {
     label = element('label', { description: '', languagecode: LANGUAGE });
@@ -323,11 +329,14 @@ const MASKING_WRITERS = {
     writeValues(node, [
       ['name', row.name],
       ['modifiedby', userOf(row.modifiedby)],
+    ]);
+    const texts = [
       ['maskedcharacter', row.maskedcharacter],
       ['regularexpression', row.regularexpression],
-    ]);
+    ];
+    writeValues(node, texts, wholeText);
     writeLabel(node, 'description', row.description);
-    writeLabel(node, 'displayname', row.displayname);
+    writeLabel(node, 'displayname', row.displayname, row.name);
   },
   attributemaskingrule(node, row) {
     // Names of tables and columns compare without case, so another case is no change.

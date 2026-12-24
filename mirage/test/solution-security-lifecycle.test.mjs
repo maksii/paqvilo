@@ -145,11 +145,13 @@ test('a managed solution takes its roles, profiles and masking rules along, and 
   assert.deepEqual(counts(org), empty);
 });
 
-const exportOf = async ({ call }, name) => {
+const zipFrom = async ({ call }, name) => {
   const { ExportSolutionFile } = await call('POST', 'ExportSolution', { SolutionName: name, Managed: false });
-  const files = readSolutionAssetEntries(Buffer.from(ExportSolutionFile, 'base64'));
-  return Object.fromEntries(files.map(({ name: file, data }) => [file, data.toString('utf8')]));
+  return Buffer.from(ExportSolutionFile, 'base64');
 };
+const textsOf = (file) =>
+  Object.fromEntries(readSolutionAssetEntries(file).map(({ name, data }) => [name, data.toString('utf8')]));
+const exportOf = async (org, name) => textsOf(await zipFrom(org, name));
 const rootsOf = (files) => [...files['solution.xml'].matchAll(/<RootComponent type="(\d+)"/g)].map(([, type]) => type);
 
 // @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): a patch takes a role and is exported by its own name, its solution.xml names the parent, and the parent is refused while the patch exists
@@ -213,4 +215,75 @@ test('a patch takes components and is exported by its own name, and its parent s
   assert.equal((await exported('ExportSolutionAsync')).error.code, '0x80048538');
   await remove(uniquename);
   assert.deepEqual([await members(), rootsOf(await exportOf(org, uniquename))], [[], []]);
+});
+
+const ruleOf = async ({ list }) => (await list("maskingrules?$filter=name eq 'x_Digits'"))[0];
+/** Exports Tools, imports the ZIP into a new organization and exports it again. */
+async function roundTrip(t, org) {
+  const other = await organization(t, { Fabrikam: FOLDER });
+  await other.importZip(await zipFrom(org, 'Tools'));
+  return { other, again: await zipFrom(other, 'Tools') };
+}
+const RULE_FILE = 'maskingrules/x_Digits/maskingrule.xml';
+
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): the spaces around the description of a role stay in the row, in the export, after the import of that ZIP and in the next export
+test('the spaces around the description of a role stay through an export and an import', async (t) => {
+  const org = await organization(t);
+  await org.importZip(zip('Tools', { role: { Read: 'Global' } }));
+  const description = '  Text of two words  ';
+  await org.call('PATCH', `roles(${ROLE})`, { description }, 204);
+  const { other, again } = await roundTrip(t, org);
+  assert.equal((await other.call('GET', `roles(${ROLE})`)).description, description);
+  assert.ok(textsOf(again)['customizations.xml'].includes(`<Description>${description}</Description>`));
+  // One that loses its spaces is changed.
+  await other.call('PATCH', `roles(${ROLE})`, { description: description.trim() }, 204);
+  const { other: third } = await roundTrip(t, other);
+  assert.equal((await third.call('GET', `roles(${ROLE})`)).description, description.trim());
+});
+
+// @test-kind unproven: recorded for the description of a role only; the texts of a profile and of a masking rule are read by the same rule
+test('the spaces of a masking rule and of the description of a profile stay through an export and an import', async (t) => {
+  for (const [regularexpression, maskedcharacter] of [
+    ['[0-9]', ' '],
+    [' ?[A-Z]', '#'],
+    ['4 ', '#'],
+    [' ', '#'],
+  ]) {
+    const org = await organization(t);
+    await org.importZip(zip('Tools', { files: MASKING }));
+    const { maskingruleid } = await ruleOf(org);
+    const description = ' Reads ';
+    await org.call('PATCH', `maskingrules(${maskingruleid})`, { regularexpression, maskedcharacter }, 204);
+    await org.call('PATCH', `fieldsecurityprofiles(${PROFILE})`, { description }, 204);
+    const { other, again } = await roundTrip(t, org);
+    const rule = await ruleOf(other);
+    assert.deepEqual([rule.regularexpression, rule.maskedcharacter], [regularexpression, maskedcharacter]);
+    assert.equal((await other.call('GET', `fieldsecurityprofiles(${PROFILE})`)).description, description);
+    assert.ok(textsOf(again)[RULE_FILE].includes(`<regularexpression>${regularexpression}</regularexpression>`));
+    // Without its spaces it is another expression.
+    const changed = {
+      regularexpression: `${regularexpression.trim()}x`,
+      maskedcharacter: maskedcharacter.trim() || '*',
+    };
+    await other.call('PATCH', `maskingrules(${rule.maskingruleid})`, changed, 204);
+    const third = await ruleOf((await roundTrip(t, other)).other);
+    assert.deepEqual(
+      [third.regularexpression, third.maskedcharacter],
+      [changed.regularexpression, changed.maskedcharacter],
+    );
+  }
+});
+
+// @test-kind unproven: how Dataverse reads an empty label of a masking rule is not recorded; the import gives what the export wrote
+test('an emptied display name of a masking rule stays empty, and one that the file does not have is its name', async (t) => {
+  const org = await organization(t);
+  await org.importZip(zip('Tools', { files: MASKING }));
+  const { maskingruleid, displayname } = await ruleOf(org);
+  assert.equal(displayname, 'x_Digits');
+  const emptied = { displayname: null, description: null };
+  await org.call('PATCH', `maskingrules(${maskingruleid})`, emptied, 204);
+  const { other, again } = await roundTrip(t, org);
+  const rule = await ruleOf(other);
+  assert.deepEqual([rule.displayname, rule.description], [null, null]);
+  assert.match(textsOf(again)[RULE_FILE], /<displayname default="">/);
 });

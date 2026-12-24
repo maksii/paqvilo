@@ -361,17 +361,23 @@ export function inventoryRecord({
   };
 }
 
-// Attribute or child-element text, matched case-insensitively.
-function value(node, ...names) {
+const childNamed = (node, key) => node.children?.find((item) => item.name.toLowerCase() === key);
+// Attribute or child-element text, matched case-insensitively. An element's text is read by `of`, without its outer spaces unless
+// the caller says otherwise.
+function valueBy(of, node, names) {
   for (const name of names) {
     const key = name.toLowerCase();
     for (const [attribute, text] of Object.entries(node.attrs ?? {}))
       if (attribute.toLowerCase() === key && text !== '') return text;
-    const found = node.children?.find((item) => item.name.toLowerCase() === key);
-    if (found && found.text.trim() !== '') return found.text.trim();
+    const found = childNamed(node, key);
+    if (found && of(found) !== '') return of(found);
   }
   return undefined;
 }
+const value = (node, ...names) => valueBy((item) => item.text.trim(), node, names);
+// A text whose spaces count: Dataverse keeps the ones around the description of a role in the export and the import (recorded
+// 2026-12-24, two runs), and a masking rule may mask with a space or look for one.
+const wholeText = (node, name) => valueBy((item) => item.text, node, [name]);
 // A chart's table, description and data and presentation XML (the chart data service, portal-chart-builder.mjs). The
 // XML is an element child in an unpacked Solution and escaped text elsewhere.
 function chartXml(node, name) {
@@ -398,9 +404,11 @@ function chartDefinition(node) {
     },
   };
 }
-// The text of <displayname default="..."> and its like, or null.
-const defaultText = (node, name) =>
-  node.children?.find((item) => item.name.toLowerCase() === name)?.attrs.default || null;
+// The text of <displayname default="..."> and its like: null for an empty one, undefined where the element is absent.
+function defaultText(node, name) {
+  const found = childNamed(node, name);
+  return found && (found.attrs.default || null);
+}
 const labelOf = (node) => {
   const stack = [...(node.children ?? [])];
   while (stack.length) {
@@ -572,8 +580,8 @@ const ELEMENTS = {
         name: value(node, 'name'),
         displayName: defaultText(node, 'displayname'),
         description: defaultText(node, 'description'),
-        regularExpression: value(node, 'regularexpression') ?? null,
-        maskedCharacter: value(node, 'maskedcharacter') ?? null,
+        regularExpression: wholeText(node, 'regularexpression') ?? null,
+        maskedCharacter: wholeText(node, 'maskedcharacter') ?? null,
       }),
   },
   attributemaskingrule: {
@@ -624,7 +632,7 @@ function descendantsNamed(node, name) {
 function securityPropertiesOf(node) {
   const isInherited = value(node, 'isinherited');
   return statedProperties({
-    description: value(node, 'description'),
+    description: wholeText(node, 'description'),
     isInherited: ['0', '1'].includes(isInherited) ? Number(isInherited) : null,
   });
 }

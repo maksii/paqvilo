@@ -1100,8 +1100,8 @@ function importMaskingRule(store, org, solutionId, rule) {
     solutionid: solutionId ?? rule.solution ?? null,
     body: {
       name: rule.name,
-      displayname: rule.displayName ?? rule.name,
-      description: rule.description,
+      displayname: rule.displayName === undefined ? rule.name : rule.displayName, // null: the file has an emptied one
+      description: rule.description ?? null,
       regularexpression: rule.regularExpression,
       maskedcharacter: rule.maskedCharacter,
       ...ownerOf(rule, solutionId),

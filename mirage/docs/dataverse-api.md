@@ -295,7 +295,8 @@ row yet.
 `ExportSolution` writes the present names, descriptions, privileges and permissions and leaves out deleted roles and
 profiles. A role has the recorded layout, with its privileges sorted by name and a `<Description>` only where it has one. All of them are in `customizations.xml`, also the ones that the source has in files of their own
 (`Roles/*.xml`, `roles/*.yml`, `fieldsecurityprofiles/*.yml`). Where Dataverse writes the description of a profile is not
-recorded: Mirage writes it where the source has it, or else as the attribute `description`. A create or
+recorded: Mirage writes it where the source has it, or else as the attribute `description`. Spaces around a description
+stay in the export and in the import (recorded for roles; profiles follow). A create or
 update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds the role or profile to it, as do
 `AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` with that header, and `AddSolutionComponent` with
 type 20 (role) or 70 (profile). A privilege with a record filter is not written: how Dataverse exports it is not
@@ -1545,7 +1546,9 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     exports had (2026-12-23, one unmanaged and one managed): `maskingrules/<rule>/maskingrule.xml` and, for each column
     of that rule, `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`. Only the folder says which
     rule a link belongs to. A rule changed after its import, also in its name or labels only, stays as it is, as a
-    changed role does. An export writes the present rules and links into the same folders, and an emptied label empty. A rule or link that you create through the Web API is in the export when the request names the Solution in
+    changed role does. An export writes the present rules and links into the same folders, and an emptied label empty: the import then
+    leaves the display name empty. Without a `<displayname>` it is the name of the rule. Spaces in the expression and the
+    mask character count and stay, so a rule can mask with a space. A rule or link that you create through the Web API is in the export when the request names the Solution in
     `MSCRM.SolutionUniqueName`; it then has a `solutioncomponent` row (type 74, a link 9820). The next
     start reads a deleted rule or link from the source again, as it does a deleted role. When the rule of a link is missing or has no expression, the column reads null.
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
