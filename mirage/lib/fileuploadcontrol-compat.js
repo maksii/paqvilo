@@ -272,12 +272,12 @@
       files.map(async (file) => {
         try {
           return await checkedUpload(file);
-        } catch (failure) {
-          const refusals = refusalsOf(failure);
+        } catch (error) {
+          const refusals = refusalsOf(error);
           if (refusals.includes('limit')) limitReached = true;
           failures.push({ name: file.name, refusals });
           showFailures(failures);
-          throw failure;
+          throw error;
         }
       }),
     );

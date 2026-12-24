@@ -1232,6 +1232,12 @@ export function install(api) {
     if (!found || !id) return undefined;
     return streamAnswer(c, { route, direct, mapping, id, found });
   }
+  // The records layer writes the null: a PUT without a body clears the property there.
+  function emptyImage(c, mapping, id, column) {
+    if (c.fileChange) return undefined;
+    const fileChange = sendsUpdates(c, mapping) ? imageRemoval(mapping, id, column, NO_BYTES) : { row: {}, target: {} };
+    return api.records.handle({ ...c, method: 'PUT', fileChange });
+  }
   // The answer of a stream route to the file or image column of a row that exists.
   function streamAnswer(c, { route, direct, mapping, id, found }) {
     if (route.kind === 'property' && c.method === 'GET' && found.kind === 'file' && direct)
@@ -1239,14 +1245,8 @@ export function install(api) {
     if (route.kind === 'value' && direct && found.kind === 'file' && (c.method === 'PATCH' || c.method === 'DELETE'))
       throw valueWriteError();
     if (route.kind === 'value') return c.method === 'GET' ? download(c, { mapping, id, ...found }) : undefined;
-    // The records layer writes the null: a PUT without a body clears the property there.
-    if (direct && (c.method === 'PUT' || c.method === 'PATCH') && emptyImageWrite(c, found.kind)) {
-      if (c.fileChange) return undefined;
-      const fileChange = sendsUpdates(c, mapping)
-        ? imageRemoval(mapping, id, found.column, NO_BYTES)
-        : { row: {}, target: {} };
-      return api.records.handle({ ...c, method: 'PUT', fileChange });
-    }
+    if (direct && (c.method === 'PUT' || c.method === 'PATCH') && emptyImageWrite(c, found.kind))
+      return emptyImage(c, mapping, id, found.column);
     if (c.method === 'PATCH' || (c.method === 'PUT' && direct && (sendsBytes(c) || emptyFileUpload(c, found.kind))))
       return upload(c, { mapping, id, ...found });
     if (c.method === 'DELETE') return clear(c, { mapping, id, ...found });
@@ -1889,6 +1889,9 @@ export function install(api) {
     return puts.length ? Promise.all(puts).then(() => undefined) : undefined;
   }
 
+  // Whether the value of a file column in a portal write is one that beforePortalFile let through.
+  const takenFromPortal = (c, value) => c?.portal && (value == null || filesRead(store)[value]?.entity === null);
+
   // The row as the plug-in steps left it, before it is stored: a file column that a step set in the Target is ignored too.
   // A portal write keeps what beforePortalFile let through: null, or a temporary upload that has no row yet.
   // The change of a file or image route stands, whatever a step sets for the column (not recorded).
@@ -1901,7 +1904,7 @@ export function install(api) {
         delete row[`${column}id`];
       if (Object.hasOwn(change, column)) continue;
       if (kind !== 'file' || (row[column] ?? null) === (previous?.[column] ?? null)) continue;
-      if (c?.portal && (row[column] == null || filesRead(store)[row[column]]?.entity === null)) continue;
+      if (takenFromPortal(c, row[column])) continue;
       if (previous && Object.hasOwn(previous, column)) row[column] = previous[column];
       else delete row[column];
     }

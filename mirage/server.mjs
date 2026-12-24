@@ -2611,8 +2611,12 @@ async function startSimulator(options) {
       .filter(Boolean);
   };
   // The number of dots and blanks behind a blocked extension at the end of a name; 0 for every other name.
-  const endsBlockedName = (name) =>
-    blockedExtensions().includes(attachmentExtension(name)) ? /[. ]*$/.exec(name)[0].length : 0;
+  const endsBlockedName = (name) => {
+    if (!blockedExtensions().includes(attachmentExtension(name))) return 0;
+    let end = name.length;
+    while (end > 0 && '. '.includes(name[end - 1])) end--;
+    return name.length - end;
+  };
   const INVALID_UPLOAD_NAME = {
     ErrorCode: 'AU0009',
     ErrorMessage:
