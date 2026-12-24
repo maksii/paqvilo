@@ -16,7 +16,7 @@ import {
 } from './amqp-client.mjs';
 import { amqp, decodeAmqpMessage, encodeAmqpMap, encodeAmqpMessage } from './functions-amqp.mjs';
 import { entityPath } from './functions-dispatcher.mjs';
-import { loopbackName } from './functions-http.mjs';
+import { loopbackName } from './loopback-url.mjs';
 import { ENTITY_STATE } from './service-bus-endpoint.mjs';
 
 const BATCH_FORMAT = 0x80013700; // one transfer whose data sections each hold a message

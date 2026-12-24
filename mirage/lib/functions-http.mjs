@@ -18,8 +18,6 @@ const HOP_BY_HOP = new Set([
   'upgrade',
 ]);
 
-export const loopbackName = (host) => /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?$/i.test(host ?? '');
-
 /** The route of an HTTP trigger: host.json's prefix, then the trigger's route or the function's name. */
 export function httpRoute({ name, trigger }, host) {
   const prefix = host.extensions?.http?.routePrefix ?? DEFAULT_PREFIX;

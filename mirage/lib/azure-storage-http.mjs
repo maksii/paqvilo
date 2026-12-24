@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { authorizeStorage } from './azure-storage-auth.mjs';
 import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs';
 import { requestChunks } from './http-body.mjs';
+import { foreignCaller } from './loopback-url.mjs';
 import { releaseBody } from './storage-provider.mjs';
 
 // A parser reads a raw carriage return as a line feed, so one that belongs to the text is a character reference (XML 1.0, 2.11).
@@ -70,8 +71,17 @@ export function integerParameter(query, name, { min, max, fallback }) {
   return value;
 }
 
+const FOREIGN = {
+  host: 'The local endpoint answers only under localhost, 127.0.0.1 or [::1].',
+  page: 'The local endpoint does not answer web pages of other sites.',
+};
+/** A valid signature is no proof of a local caller: the emulator keys are public, and any page can send a signed address. */
+function requireLocalCaller(req) {
+  const reason = foreignCaller(req);
+  if (reason) throw new AzureStorageError('AuthorizationFailure', FOREIGN[reason]);
+}
 function requestOf(req) {
-  // The raw target is parsed against a fixed origin: the Host header never decides anything.
+  // The raw target is parsed against a fixed origin: past requireLocalCaller the Host header decides nothing.
   const target = String(req.url);
   if (!target.startsWith('/')) throw new AzureStorageError('InvalidUri');
   const url = new URL(`http://127.0.0.1${target}`);
@@ -145,6 +155,7 @@ export async function listenStorage({ service, accounts, key, host = '127.0.0.1'
     if (req.headers['x-ms-client-request-id'])
       res.setHeader('x-ms-client-request-id', req.headers['x-ms-client-request-id']);
     try {
+      requireLocalCaller(req);
       const request = requestOf(req);
       if (!accounts.has(request.account)) throw new AzureStorageError('AuthenticationFailed');
       const { access, run } = route(request);

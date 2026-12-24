@@ -18,11 +18,12 @@ import {
   messageBody,
 } from './functions-amqp.mjs';
 import { createLocalDispatcher, entityPath } from './functions-dispatcher.mjs';
-import { applyCors, httpRoute, loopbackName, runHttpFunction, traceContext } from './functions-http.mjs';
+import { applyCors, httpRoute, runHttpFunction, traceContext } from './functions-http.mjs';
 import { findRoute } from './functions-routes.mjs';
 import { decodeMessage, encodeMessage, typedData } from './functions-protobuf.mjs';
 import { GRPC, grpcError } from './functions-rpc.mjs';
 import { startFunctionsWorker } from './functions-worker.mjs';
+import { loopbackName } from './loopback-url.mjs';
 import { isAlive } from '../../lense/process-identity.mjs';
 
 // Named by this host for its worker, or belonging to this process only.

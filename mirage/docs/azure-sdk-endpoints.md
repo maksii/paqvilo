@@ -66,6 +66,11 @@ The local [Azure Functions host](azure-functions.md#service-bus) connects its tr
 Generated keys are created once per state directory, in `azure-endpoints/keys.json`, readable by you only. Delete the
 file while the runtime is stopped to get new keys. The `development` keys are public: any local process can use them.
 
+The storage endpoints answer programs and web pages of this machine. A request under a host name other than `localhost`,
+`127.0.0.1` or `[::1]`, or from a web page of another site, gets 403 `AuthorizationFailure`, also with a valid signature.
+They send no CORS headers, so a script of a portal page cannot read their answers. Upload and download files through the
+[portal](storage-providers.md#azure-file-web-api).
+
 ```csharp
 var blobs = new BlobServiceClient(Environment.GetEnvironmentVariable("MIRAGE_AZURE_STORAGE_CONNECTION_STRING"));
 await using var bus = new ServiceBusClient(Environment.GetEnvironmentVariable("MIRAGE_SERVICEBUS_CONNECTION_STRING"));

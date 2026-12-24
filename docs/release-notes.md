@@ -971,6 +971,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `amqp:not-allowed`. A message sent without a message ID is received with a generated one.
 - A blob download link sends the file name in `rscd` as Azure does. Send a name outside Latin-1 percent-encoded, for
   example `filename*=UTF-8''...`.
+- The local Blob, Queue and Table endpoints answer only programs and web pages of this machine. Use `localhost`,
+  `127.0.0.1` or `[::1]` as the host name: another name, or a page of another site, gets 403 `AuthorizationFailure`.
 
 ### What changed
 
