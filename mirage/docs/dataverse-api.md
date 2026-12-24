@@ -660,6 +660,7 @@ When such a 404 names a platform message that Mirage does not run on the Web API
   merged and the first value of a column stays. `statecode` and `statuscode` follow
   [their own steps](dataverse-plugins.md#bulk-messages). Repeating a new primary ID in `UpsertMultiple` fails the request
   with 412 `0x80040237` and leaves all records unchanged.
+- The bulk messages of an elastic table have [steps of their own](dataverse-plugins.md#bulk-messages-of-an-elastic-table).
 - `DeleteMultiple` deletes on elastic tables. On a standard table it validates `Targets` (an empty array returns
   400 `0x80040800`), runs bulk and per-record PreValidation, then answers 405 `0x8004023b` "DeleteMultiple has
   not yet been implemented" and deletes nothing.

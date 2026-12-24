@@ -184,8 +184,8 @@ test('an upsert of a standard table runs the steps of Create and Update, never t
   ]);
 });
 
-// @test-kind unproven: what a step on Upsert or UpsertMultiple changes and refuses on an elastic table was not recorded; it follows the other bulk messages of these tables, where one row fails alone
-test('steps of an elastic UpsertMultiple change the rows, and a refused row leaves the others', async (t) => {
+// @test-kind unproven: what a step on Upsert or UpsertMultiple may change on an elastic table was not recorded; it follows the other bulk messages
+test('steps of an elastic UpsertMultiple change the rows', async (t) => {
   const note = (target, text) => (target.x_name += text);
   let changes = true;
   const f = await stepsOn(
@@ -196,13 +196,10 @@ test('steps of an elastic UpsertMultiple change the rows, and a refused row leav
       if (Stage === 40 || !changes) return;
       if (MessageName === 'UpsertMultiple')
         for (const target of InputParameters.Targets) note(target.attributes ?? target, ` M${Stage}`);
-      else if (InputParameters.Target.x_readingid === id(9)) throw new Error('Refused');
       else note(InputParameters.Target, ` U${Stage}`);
     },
   );
-  const answer = await f.upsertMultiple(id(1), id(9), id(2));
-  assert.equal(answer.status, 400);
-  assert.match(await answer.text(), /Refused/);
+  assert.equal((await f.upsertMultiple(id(1), id(2))).status, 204);
   const rows = f.store.tableRows('x_reading').map((row) => [row.x_readingid, row.x_name]);
   const stored = 'Sent M10 U10 M20 U20';
   assert.deepEqual(rows, [
@@ -257,7 +254,7 @@ test(
       await message(await call('POST', 'fx_readings/Microsoft.Dynamics.CRM.UpsertMultiple', { Targets })),
       'UpsertMultiple: Results UpsertResponse[]',
     );
-    // Recorded is that no transaction runs, not a step that fails: the rows are written before the last stage.
+    // A step that fails at PostOperation leaves the rows that are written (recorded).
     assert.deepEqual(
       app.store
         .tableRows('fx_reading')

@@ -1191,7 +1191,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - An upsert of an elastic table now runs the steps on Upsert and UpsertMultiple, with their recorded order and outputs,
   and no step on Create or Update. For a standard table such a step never runs: the warning
   `PLUGIN_STEP_UPSERT_NOT_RUN` names an exported one without a table
-  ([steps on Upsert](../mirage/docs/dataverse-plugins.md#steps-on-upsert)). Register it on Create and Update.
+  ([steps on Upsert](../mirage/docs/dataverse-plugins.md#steps-on-upsert)). Register it on Create and Update. An
+  `UpsertRequest` that a plug-in sends for an elastic row runs these steps too.
+- `CreateMultiple`, `UpdateMultiple`, `DeleteMultiple` and `UpsertMultiple` of an elastic table run the bulk step once and
+  the step of the single message for each row, stage by stage, as recorded. A step that fails before the rows are written
+  now leaves all of them unwritten, and one that fails afterwards leaves all of them in place. Before, each row stood on
+  its own, and a step on `DeleteMultiple` was refused with 501
+  ([bulk messages of an elastic table](../mirage/docs/dataverse-plugins.md#bulk-messages-of-an-elastic-table)).
 - A plug-in now reads the `EntityName` of an `EntityCollection` parameter that a SOAP request sends to a custom API, also
   of an empty one. An empty collection without a name is refused with `0x80040203`, as recorded online.
 - A change of `isolationmode` of a plug-in assembly to 1, 3 or `null` answers with the errors recorded online.

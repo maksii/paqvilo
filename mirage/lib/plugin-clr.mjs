@@ -89,7 +89,7 @@ import {
 import { formatPipelineTargets, pipelineFormattedValues } from './plugin-formatted-values.mjs';
 import { assertUserEnabled, privilegeDeniedError } from './dataverse-security.mjs';
 import { bridgeTargetInputs, bulkTargetsCollection, writesTargets } from './plugin-single-multiple.mjs';
-import { upsertOutputs } from './plugin-response.mjs';
+import { upsertOutputs, upsertResponse } from './plugin-response.mjs';
 const sha = (value) => createHash('sha256').update(value).digest('hex'),
   uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const fail = (message, code = 'LocalPluginClrConfiguration', status = 409) => {
@@ -2225,7 +2225,7 @@ function assertKnownAttributes(store, entity) {
 
 function sdkMethodTable(message, args) {
   const method = message.method;
-  if (['Create', 'Update'].includes(method)) return args[0]?.logicalName;
+  if (['Create', 'Update', 'Upsert'].includes(method)) return args[0]?.logicalName;
   if (['CreateMultiple', 'UpdateMultiple'].includes(method)) return args[0]?.entities?.[0]?.logicalName;
   if (method === 'RetrieveMultiple')
     return args[0]?.entityName ?? (args[0]?.query ? sdkFetchTables(args[0].query)[0] : undefined);
@@ -2238,6 +2238,7 @@ function sdkMethodDefaults(method, value) {
   else if (method === 'Retrieve') defaults.BusinessEntity = value;
   else if (method === 'RetrieveMultiple') defaults.BusinessEntityCollection = value;
   else if (method === 'CreateMultiple') defaults.Ids = value;
+  else if (method === 'Upsert') Object.assign(defaults, value);
   return defaults;
 }
 
@@ -2265,6 +2266,7 @@ function sdkMethodResult(method, results, captured) {
     return Object.hasOwn(results, 'id') ? results.id : typed('Guid', '00000000-0000-0000-0000-000000000000');
   if (method === 'Retrieve') return results.BusinessEntity ?? null;
   if (method === 'RetrieveMultiple') return results.BusinessEntityCollection ?? null;
+  if (method === 'Upsert') return results;
   return captured.value;
 }
 
@@ -2404,6 +2406,18 @@ const withoutFileValues = (store, entity) =>
       if (awaitIo) yield service.updateAsync(entity.logicalName, entity, values, options);
       else service.update(entity.logicalName, entity, values, options);
       return null;
+    }
+    // An Upsert of an elastic row has steps of its own; that of another row is a Create or an Update (plugin-platform-messages.mjs).
+    case 'Upsert': {
+      const entity = args[0];
+      assertKnownAttributes(store, entity);
+      const values = sdkValueToRecord(withoutFileValues(store, entity));
+      const written = service.elasticUpsert(entity.logicalName, entity, values, {
+        responseToken,
+        awaitIo,
+      });
+      const { created, row } = awaitIo ? yield written : written;
+      return upsertResponse(entity.logicalName, { created, id: row[service.mapping(entity.logicalName).idColumn] });
     }
     case 'Delete':
       if (awaitIo) yield service.removeAsync(args[0], args[1], { responseToken, ...message.requestOptions });

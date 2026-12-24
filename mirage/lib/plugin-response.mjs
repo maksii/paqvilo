@@ -12,7 +12,8 @@ export function populatePluginSystemOutputs(frame, values) {
   frame.outputParameters = { $type: 'ParameterCollection', values: { ...frame.outputParameters?.values, ...values } };
   frame.systemOutputsPopulated = true;
 }
-const upsertResponse = (logicalName, { created, id }) => ({
+/** The RecordCreated and Target of an upserted row. */
+export const upsertResponse = (logicalName, { created, id }) => ({
   RecordCreated: created,
   Target: { $type: 'EntityReference', logicalName, id, name: null },
 });

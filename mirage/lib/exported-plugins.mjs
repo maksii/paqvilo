@@ -1676,6 +1676,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   frameworkInputTarget,
   concurrencyBehavior = 0,
   bulkConcurrencyBehavior,
+  bulkReadBeforeUpdate,
   inheritsRequestTag = true,
   bulkOrigin = false,
   // A single Create/Update/Delete also runs its paired multiple message's steps (plugin-single-multiple.mjs).
@@ -1773,6 +1774,11 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
       value: bulkConcurrencyBehavior,
     };
   }
+  // The UpdateMultiple of an elastic table at PostOperation (elastic-bulk.mjs).
+  if (bulkReadBeforeUpdate !== undefined) {
+    phaseFrame.inputParameters ??= { $type: 'ParameterCollection', values: {} };
+    phaseFrame.inputParameters.values.NoSqlReadBeforeUpdate ??= bulkReadBeforeUpdate;
+  }
   // Native Update and Delete requests carry ConcurrencyBehavior (Default unless an If-Match row version applies); a named
   // message's main-operation Update has none (concurrencyBehavior null).
   if ((operation === 'update' || (operation === 'delete' && stage === 10)) && concurrencyBehavior !== null) {
@@ -1841,7 +1847,8 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   ) {
     if (phaseFrame.inputParameters?.values) {
       delete phaseFrame.inputParameters.values.tag;
-      delete phaseFrame.inputParameters.values.FromSandbox;
+      // An Upsert keeps it at every stage (recorded 2026-12-24 on an elastic table, two runs).
+      if (operation !== 'upsert') delete phaseFrame.inputParameters.values.FromSandbox;
       // Native Delete PreOperation/PostOperation inputs hold only the Target (Update keeps ConcurrencyBehavior).
       if (operation === 'delete') delete phaseFrame.inputParameters.values.ConcurrencyBehavior;
     }
@@ -1880,8 +1887,9 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
     }
     phaseFrame.mainOperationInputs ??= cloneStateData(phaseFrame.inputParameters?.values ?? {});
   }
-  // A sandboxed plug-in's SDK Retrieve is marked FromSandbox as well (recorded native async Depth 2).
-  if (stage === 10 && !asyncExecution && operation === 'retrieve' && sdkFromSandbox) {
+  // A sandboxed plug-in's SDK Retrieve is marked FromSandbox as well (recorded native async Depth 2), and its Upsert of an
+  // elastic row.
+  if (stage === 10 && !asyncExecution && ['retrieve', 'upsert'].includes(operation) && !bulkOrigin && sdkFromSandbox) {
     phaseFrame.inputParameters ??= { $type: 'ParameterCollection', values: {} };
     phaseFrame.inputParameters.values.FromSandbox ??= true;
   }
@@ -2177,8 +2185,9 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
     )
   )
     executionFrames.set(record, {});
-  // An elastic upsert queues its jobs before PostOperation runs, so a job fills the outputs itself.
-  const ownOutputs = !asyncExecution || ['upsert', 'upsertmultiple'].includes(operation);
+  // A write of an elastic table queues its jobs before PostOperation runs, so a job fills the outputs itself.
+  const ownOutputs =
+    !asyncExecution || (!read && entity && entity !== 'none' && store && isElastic(store.resolveMapping(entity)));
   if (stage === 40 && store && ownOutputs && executionFrames.has(record)) {
     const frame = executionFrames.get(record),
       primary = entity && !(customApi && entity === 'none') ? store.resolveMapping(entity).idColumn : null;

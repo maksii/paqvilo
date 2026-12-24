@@ -4746,8 +4746,25 @@ export class DataStore {
       boundary.elasticWrites.set(key, { mapping, row: clone(row), removed });
       boundary.elasticVersion = this.state.rowVersion ?? 0;
     }
-    this.keepElasticEvent(mapping);
     this.elasticCommitSequence = (this.elasticCommitSequence ?? 0) + 1;
+  }
+  /**
+   * Keeps the write of an elastic row and its committed event, which no rollback takes back. `event` records it. A bulk
+   * message takes the event of a row when the PostOperation steps of the row start (elastic-bulk.mjs).
+   */
+  commitElastic(mapping, row, options, event, removed = false) {
+    const record = () => {
+      event();
+      this.keepElasticEvent(mapping);
+    };
+    if (options.bulkRow) options.bulkRow.hold(record);
+    else record();
+    this.checkpointElastic(mapping, row, removed);
+  }
+  /** What the committed event of a row that a bulk message of an elastic table writes says about that message. */
+  bulkRowEvent({ bulkRow }, frame) {
+    if (!bulkRow) return { frame };
+    return { fromBulk: true, frame: { ...frame, bulkOrigin: true, delegatedSourceOperation: bulkRow.parent(40) } };
   }
   /** The last committed event of an elastic table stays when the open transactions roll back. */
   keepElasticEvent(mapping) {
@@ -5105,7 +5122,9 @@ export class DataStore {
     options = {},
     awaitIo = false,
   ) {
-    if (stage !== 10) this.pluginInTransaction = !isElastic(mapping);
+    // A step on an elastic table runs in the transaction of the plug-in that sent the request, and in none without one
+    // (recorded 2026-12-24 for an Upsert, two runs).
+    if (stage !== 10 && !isElastic(mapping)) this.pluginInTransaction = true;
     if (operation === 'update') changedAttributes = Object.keys(target ?? {});
     // The merged bulk driver already ran every selected source step. Public
     // custom-logic bypass instead remains a per-step ownership decision.
@@ -5168,9 +5187,9 @@ export class DataStore {
       ...(options.targetKeyAttributes ? { targetKeyAttributes: options.targetKeyAttributes } : {}),
       // A record a bulk message delegates runs only its own message's steps (plugin-single-multiple.mjs).
       ...(options.bulkOrigin ? { bulkOrigin: true } : {}),
-      // A row of UpsertMultiple on an elastic table (elastic-upsert-multiple.mjs).
-      ...(options.bulkParent
-        ? { bulkOrigin: true, bulkParent: options.bulkParent(stage), inheritsRequestTag: false }
+      // A row of a bulk message on an elastic table (elastic-bulk.mjs).
+      ...(options.bulkRow
+        ? { bulkOrigin: true, bulkParent: options.bulkRow.parent(stage), inheritsRequestTag: false }
         : {}),
       ...concurrencyBehaviorOption(options),
       bypassStepIds: options.bypassStepIds,
@@ -8808,6 +8827,7 @@ export class DataStore {
     delete childOptions.afterPreValidation;
     delete childOptions.activityParties;
     delete childOptions.pendingParent;
+    delete childOptions.bulkRow;
     // Resolve against the submitted child before a collection insert adds its parent lookup to a copy.
     const optionsForChild = (child) => {
       const derived = options.derivedChildColumns?.(child);
@@ -9221,17 +9241,17 @@ export class DataStore {
         );
       }
     }
-    if (isElastic(m)) {
-      this.recordCommittedEvent(m.logicalName, 'create', row, Object.keys(pluginTarget), {
-        target: pluginTarget,
-        previous: null,
-        identity,
-        bypassCustomAsync: options.bypassCustomAsync === true,
-        bypassStepIds: options.bypassStepIds,
-        frame: { ...this.pluginFrames?.get(row), asyncSourceParent },
-      });
-      this.checkpointElastic(m, row);
-    }
+    if (isElastic(m))
+      this.commitElastic(m, row, options, () =>
+        this.recordCommittedEvent(m.logicalName, 'create', row, Object.keys(pluginTarget), {
+          target: pluginTarget,
+          previous: null,
+          identity,
+          bypassCustomAsync: options.bypassCustomAsync === true,
+          bypassStepIds: options.bypassStepIds,
+          ...this.bulkRowEvent(options, { ...this.pluginFrames?.get(row), asyncSourceParent }),
+        }),
+      );
     yield [m, 'create', 40, pluginTarget, row, null, identity, changedAttributes, options];
     if (scopeAfterPostOperation) {
       assertCreateScope();
@@ -9515,18 +9535,18 @@ export class DataStore {
         );
       }
     }
-    if (isElastic(mapping)) {
-      this.recordCommittedEvent(mapping.logicalName, 'update', row, Object.keys(target), {
-        target: committedTarget(),
-        previous,
-        identity,
-        ...(options.omitConcurrencyBehavior ? { omitConcurrencyBehavior: true } : {}),
-        bypassCustomAsync: options.bypassCustomAsync === true,
-        bypassStepIds: options.bypassStepIds,
-        frame: { ...this.pluginFrames?.get(row), asyncSourceParent },
-      });
-      this.checkpointElastic(mapping, row);
-    }
+    if (isElastic(mapping))
+      this.commitElastic(mapping, row, options, () =>
+        this.recordCommittedEvent(mapping.logicalName, 'update', row, Object.keys(target), {
+          target: committedTarget(),
+          previous,
+          identity,
+          ...(options.omitConcurrencyBehavior ? { omitConcurrencyBehavior: true } : {}),
+          bypassCustomAsync: options.bypassCustomAsync === true,
+          bypassStepIds: options.bypassStepIds,
+          ...this.bulkRowEvent(options, { ...this.pluginFrames?.get(row), asyncSourceParent }),
+        }),
+      );
     yield [mapping, 'update', 40, target, row, previous, identity, changedAttributes, options];
     if (!isElastic(mapping) && !options.deferCommittedEvent)
       this.recordCommittedEvent(mapping.logicalName, 'update', row, submitted, {
@@ -9692,14 +9712,14 @@ export class DataStore {
     this.assertAlternateKeys(mapping, row, rows, index);
     if (index < 0) this.insertRow(mapping.logicalName, rows, row);
     else this.writeRow(mapping.logicalName, rows, index, row);
-    this.recordElasticUpsert(mapping, row, { target, previous, identity, attributes, options });
-    this.checkpointElastic(mapping, row);
+    this.commitElastic(mapping, row, options, () =>
+      this.recordElasticUpsert(mapping, row, { target, previous, identity, attributes, options }),
+    );
     yield [mapping, 'upsert', 40, target, row, previous, identity, attributes, options];
     return { created: previous === null, row };
   }
   /** The committed event of a row that elasticUpsertSteps wrote. */
   recordElasticUpsert(mapping, row, { target, previous, identity, attributes, options }) {
-    const parent = options.bulkParent?.(40);
     this.recordCommittedEvent(mapping.logicalName, previous ? 'update' : 'create', row, attributes, {
       target,
       previous,
@@ -9708,12 +9728,10 @@ export class DataStore {
       bypassStepIds: options.bypassStepIds,
       // Only the steps of this message run, not those of the create or the update that the row change is.
       pluginMessage: 'upsert',
-      ...(parent ? { fromBulk: true } : {}),
-      frame: {
+      ...this.bulkRowEvent(options, {
         ...this.pluginFrames?.get(row),
         sessionToken: sessionToken(this, mapping.logicalName),
-        ...(parent ? { bulkOrigin: true, delegatedSourceOperation: parent } : {}),
-      },
+      }),
     });
   }
   async remove(entity, id, identity = {}, options = {}) {
@@ -9805,14 +9823,16 @@ export class DataStore {
     }
     this.applySecondary(effects);
     if (isElastic(mapping)) {
-      this.recordCommittedEvent(mapping.logicalName, 'delete', row, attributes, {
-        target,
-        previous: row,
-        identity,
-        bypassCustomAsync: options.bypassCustomAsync === true,
-        bypassStepIds: options.bypassStepIds,
-      });
-      this.checkpointElastic(mapping, row, true);
+      const event = () =>
+        this.recordCommittedEvent(mapping.logicalName, 'delete', row, attributes, {
+          target,
+          previous: row,
+          identity,
+          bypassCustomAsync: options.bypassCustomAsync === true,
+          bypassStepIds: options.bypassStepIds,
+          ...(options.bulkRow ? this.bulkRowEvent(options, this.pluginFrames?.get(row)) : {}),
+        });
+      this.commitElastic(mapping, row, options, event, true);
     }
     const operationMark = this.operationMark();
     yield [mapping, 'delete', 40, target, row, row, identity, attributes, options];

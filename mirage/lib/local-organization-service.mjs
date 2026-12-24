@@ -833,6 +833,31 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         ),
       );
     },
+    // The Upsert of an elastic row (plugin-clr.mjs executeSdkMethod): one write with the steps of Upsert, not a Create or an
+    // Update. Answers { created, row }, a promise of it with awaitIo.
+    elasticUpsert(entity, target, values, { responseToken, awaitIo = false } = {}) {
+      const key = sdkRecordKey(store, entity, target, values.partitionid);
+      if (store.get(entity, key, localIdentity, { skipPluginRead: true })) prepareUpdate(entity, target, values);
+      else prepareCreate(entity, values, target.id);
+      const writeOptions = {
+        sdkResponseToken: responseToken,
+        sdkFromSandbox: requestOptions.sdkFromSandbox === true,
+      };
+      const localOptions = { ...requestOptions, ...writeOptions, coerce: true };
+      if (awaitIo)
+        return store.sdkMutationAsync(() =>
+          records
+            ? records.elasticUpsertInternal(context(), entity, key, values, { authorizeOwner, writeOptions })
+            : store.elasticUpsertRecordAsync(entity, key, values, localIdentity, localOptions),
+        );
+      return store.sdkMutation(() =>
+        records
+          ? internal('upsert', entity, (options) =>
+              records.elasticUpsertInternal(context(), entity, key, values, { ...options, writeOptions }),
+            )
+          : store.elasticUpsertRecord(entity, key, values, localIdentity, localOptions),
+      );
+    },
     // The Update a named message's main operation performs (plugin-platform-messages.mjs): the caller has authorized the
     // message; writeOptions shape its pipeline (skipPreValidation, omitConcurrencyBehavior, stateMessage).
     messageUpdate(entity, id, values, writeOptions = {}) {

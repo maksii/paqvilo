@@ -44,7 +44,7 @@ import { upsertSourceOperation } from './plugin-delegation.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { bulkTargetsCollection } from './plugin-single-multiple.mjs';
 import { isElastic, recordKey, samePartition, sessionToken } from './dataverse-elastic.mjs';
-import { elasticUpsertMultipleSteps } from './elastic-upsert-multiple.mjs';
+import { elasticBulkSteps } from './elastic-bulk.mjs';
 import {
   cursorText,
   notInTarget,
@@ -6949,6 +6949,13 @@ export function createRecordHandlers({
     };
   }
 
+  const missingForUpdate = (c, mapping, key) =>
+    key.alternate
+      ? missingByKey(c, mapping, key)
+      : new DataError(`Entity '${mapping.logicalName}' With Id = ${key.text} Does Not Exist`, 404, 'NotFound', {
+          innerCode: '0x80040217',
+        });
+
   // Upsert semantics per If-Match / If-None-Match; runs inside the caller's transaction and returns { created, id }.
 
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function upsertNow(
@@ -6969,12 +6976,7 @@ export function createRecordHandlers({
     // writes.r5-upsert-key-if-none-match.absent answered 404 and the key read nothing after).
     if (!key.row && key.alternate && ifNoneMatch === '*') throw missingByKey(c, mapping, key);
     // Native PATCH with If-Match on a missing row: 404 0x80040217, worded "Entity '<table>' With Id = <id> Does Not Exist".
-    if (!key.row && ifMatch != null) {
-      if (key.alternate) throw missingByKey(c, mapping, key);
-      throw new DataError(`Entity '${logical}' With Id = ${key.text} Does Not Exist`, 404, 'NotFound', {
-        innerCode: '0x80040217',
-      });
-    }
+    if (!key.row && ifMatch != null) throw missingForUpdate(c, mapping, key);
     if (isElastic(mapping) && ifMatch == null) {
       const { operation, id, data, options } = await elasticUpsertWrite(c, mapping, key, body, {
         ifMatch,
@@ -8112,62 +8114,66 @@ export function createRecordHandlers({
     return lookupKey(item, item.mapping, String(text));
   }
 
-  // One target of an elastic bulk request in a transaction of its own; answers the ID of the row.
-  async function writeElasticTarget(c, target) {
+  // What the steps of the single message take for one target of an elastic bulk request.
+  async function elasticBulkRow(c, target, deleted) {
     const { mapping, route } = c;
     const { item, text } = elasticTarget(c, target);
     if (route.name === 'CreateMultiple') {
       const data = await createData(item, mapping, target);
-      const row = await store.createRecordAsync(mapping.logicalName, data, c.identity, createOptions(item, {}, data));
-      await afterWrite(item, mapping, { operation: 'create', id: row[mapping.idColumn] });
-      return row[mapping.idColumn];
+      return { item, operation: 'create', data, options: createOptions(item, {}, data) };
     }
     const key = elasticTargetKey(item, text);
-    if (route.name === 'UpdateMultiple') return (await upsertNow(item, mapping, key, target, { ifMatch: '*' })).id;
-    if (!key.row) throw notFoundRecord(mapping.logicalName, key.text);
-    const id = key.row[mapping.idColumn];
+    if (route.name === 'UpsertMultiple') return { item, ...(await elasticUpsertWrite(item, mapping, key, target)) };
+    if (route.name === 'UpdateMultiple') {
+      if (!key.row) throw missingForUpdate(item, mapping, key);
+      authorize(item, mapping.logicalName, 'update', mapping, key.row);
+      const data = await updateData(item, mapping, target, key.row);
+      const options = updateOptions(item, { ifMatch: '*' });
+      return { item, operation: 'update', id: key.row[mapping.idColumn], data, options };
+    }
+    const row = key.row && recordKey(mapping, key.row);
+    if (!row || deleted.has(row)) throw notFoundRecord(mapping.logicalName, key.text);
+    deleted.add(row);
     authorize(item, mapping.logicalName, 'delete', mapping, key.row);
     await beforeWrite(item, mapping, { operation: 'delete', existing: key.row });
-    await store.removeRecordAsync(mapping.logicalName, id, c.identity, updateOptions(item));
-    await afterWrite(item, mapping, { operation: 'delete', id });
-    return id;
+    return { item, operation: 'delete', id: key.row[mapping.idColumn], options: updateOptions(item) };
   }
 
-  // The steps of an elastic UpsertMultiple run stage by stage for all rows, so its rows are written in one pass.
-  async function elasticUpsertMultiple(c, targets, outcomes) {
-    const { mapping } = c;
+  // The steps of an elastic bulk message run stage by stage for all rows, so its rows are written in one pass.
+  async function writeElasticBulk(c, targets, outcomes) {
+    const { mapping, route } = c;
     const writes = [];
+    const deleted = new Set();
     for (const [index, target] of targets.entries())
       await elasticOutcome(outcomes[index], async () => {
-        const { item, text } = elasticTarget(c, target);
-        const write = await elasticUpsertWrite(item, mapping, elasticTargetKey(item, text), target);
-        writes.push({ ...write, item, outcome: outcomes[index] });
+        writes.push({ ...(await elasticBulkRow(c, target, deleted)), outcome: outcomes[index] });
       });
     const written = await store.awaitRecordSteps(
-      elasticUpsertMultipleSteps(store, mapping, writes, c.identity, createOptions(c)),
+      elasticBulkSteps(store, mapping, route.name.toLowerCase(), writes, c.identity, createOptions(c)),
     );
     for (const [index, { result, error }] of written.entries()) {
-      const { item, operation, outcome } = writes[index];
+      const { item, operation, data, outcome } = writes[index];
       await elasticOutcome(outcome, async () => {
-        if (error) throw error;
-        const id = result.row[mapping.idColumn];
+        if (error)
+          await withKeyViolation(mapping, data ?? {}, async () => {
+            throw error;
+          });
+        const upserted = route.name === 'UpsertMultiple';
+        const id = (upserted ? result.row : result)[mapping.idColumn];
         await afterWrite(item, mapping, { operation, id });
-        return { created: result.created, id };
+        return upserted ? { created: result.created, id } : id;
       });
     }
   }
 
-  // Elastic bulk requests commit each successful target independently and continue after failures.
-  // Error codes of individual targets remain native CRUD errors.
+  // A target that is refused for its data leaves the request, and the other rows are written. Its error stays the one of the
+  // single request. A step that fails ends the whole request, without a list of rows (recorded 2026-12-24, two runs).
   async function elasticBulk(c) {
     const { mapping, route } = c;
     const targets = targetsOf(c);
     refuseBulkTargets(mapping, route.name, targets);
     const outcomes = targets.map(() => ({}));
-    if (route.name === 'UpsertMultiple') await runWrite(() => elasticUpsertMultiple(c, targets, outcomes));
-    else
-      for (const [index, target] of targets.entries())
-        await elasticOutcome(outcomes[index], () => runWrite(() => writeElasticTarget(c, target)));
+    await runWrite(() => writeElasticBulk(c, targets, outcomes));
     const failed = outcomes.flatMap(({ error }, index) => (error ? [{ error, index }] : []));
     if (failed.length) {
       const [{ error: first }] = failed;
@@ -8193,8 +8199,10 @@ export function createRecordHandlers({
     const { route } = call;
     const mapping = route.key == null && BULK_WRITES.has(route.name) ? bulkTable(call) : call.mapping;
     const c = mapping === call.mapping ? call : { ...call, mapping };
-    if (route.key == null && route.name === 'DeleteMultiple' && !isElastic(mapping)) return deleteMultipleRefusal(c);
-    assertPluginMessageAdmission(store, route.name, c, mapping.logicalName);
+    const deletes = route.key == null && route.name === 'DeleteMultiple';
+    if (deletes && !isElastic(mapping)) return deleteMultipleRefusal(c);
+    // The steps of an elastic DeleteMultiple run with its rows (elastic-bulk.mjs).
+    if (!deletes) assertPluginMessageAdmission(store, route.name, c, mapping.logicalName);
     if (route.key != null && c.dataverseHttpReader && !c.portal)
       throw new DataError(
         `Resource not found for the segment '${decodeURIComponent(c.url.pathname.split('/').at(-1))}'`,
@@ -9043,6 +9051,46 @@ export function createRecordHandlers({
     return row;
   }
 
+  /**
+   * The Upsert of an elastic row that a plug-in sends: the rules of createInternal for a new row and of updateInternal for
+   * an existing one, and the steps of Upsert. `id` is a primary key or a store key text. Answers { created, row }.
+   */
+  function elasticUpsertInternal(c, logical, id, data, options = {}) {
+    const context = internalContext(c);
+    const run = () => drive(elasticUpsertInternalSteps(context, logical, id, data, options), options);
+    return traced(context, 'upsert', logical, id, options, () => data, run);
+  }
+  function* elasticUpsertInternalSteps(
+    c,
+    logical,
+    id,
+    data,
+    { authorizeOwner = false, writeOptions: extra = {}, sync = false },
+  ) {
+    const mapping = store.resolveMapping(logical);
+    const partition = data.partitionid == null ? {} : { partitionId: data.partitionid };
+    const rows = store.tableRows(mapping.logicalName);
+    const existing = cloneStateData(rows[store.rowIndex(mapping, rows, id, partition)] ?? null);
+    if (asksLookups(c, true, authorizeOwner)) authorizeLookups(c, mapping, data);
+    if (c.user && authorizeOwner) {
+      if (existing) authorizeOwnerChange(c, mapping, data, existing);
+      else authorizeCreatedRow(c, mapping, data);
+    }
+    const operation = existing ? 'update' : 'create';
+    yield* writeHooks('beforeWrite', c, mapping, { operation, data, existing, sync });
+    const write = sync ? store.elasticUpsertRecord : store.elasticUpsertRecordAsync;
+    const given = { ...partition, ...extra };
+    const options = existing ? updateOptions(actorOf(c), given) : createOptions(actorOf(c), given, data);
+    const result = yield {
+      name: 'store',
+      value: withKeyViolation(mapping, data, () =>
+        write.call(store, mapping.logicalName, id, data, c.identity ?? {}, options),
+      ),
+    };
+    yield* writeHooks('afterWrite', c, mapping, { operation, id: result.row[mapping.idColumn], sync });
+    return result;
+  }
+
   /** Deletes one row through the Web API delete rules: delete authorization, the hooks, updateOptions (cascaded rows). */
   function removeInternal(c, logical, id, options = {}) {
     const context = internalContext(c);
@@ -9634,6 +9682,7 @@ export function createRecordHandlers({
     touchInternal,
     systemChangeInternal,
     updateInternal,
+    elasticUpsertInternal,
     removeInternal,
     associateInternal,
     disassociateInternal,

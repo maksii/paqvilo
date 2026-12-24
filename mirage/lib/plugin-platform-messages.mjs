@@ -238,7 +238,7 @@ function messagePrevious(suppliedPrevious, id, empty, storedRow) {
   return null;
 }
 
-function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact) {
+export function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact) {
   return {
     ...frameFacts,
     // The tag stays where values placed it, after the message's own inputs (native named messages: Target, ..., tag),
@@ -651,8 +651,9 @@ export function executePlatformSdkMessage(args) {
       );
     }
     case 'Upsert': {
-      // Native runs no Upsert pipeline for an SDK UpsertRequest: a RetrieveMultiple by the target's key decides
-      // between the Create and Update pipelines (recorded corpus).
+      // Native runs no Upsert pipeline for an SDK UpsertRequest of a standard table: a RetrieveMultiple by the target's key
+      // decides between the Create and Update pipelines (recorded corpus). An elastic row has the steps of Upsert, without
+      // that read (recorded 2026-12-24, two runs).
       const target = parameters.Target;
       if (target?.$type !== 'Entity' || !target.logicalName) fail('SDK Upsert requires a typed Target Entity.');
       const mapping = store.resolveMapping(target.logicalName);
@@ -666,6 +667,10 @@ export function executePlatformSdkMessage(args) {
           'LocalPluginSdkUnsupported',
           501,
         );
+      if (isElastic(mapping)) {
+        const { RecordCreated, Target } = yield* awaitPluginIo(invoke('Upsert', [target]));
+        return respond({ RecordCreated, Target });
+      }
       const conditions = Object.entries(keys ?? { [mapping.idColumn]: { $type: 'Guid', value: target.id } }).map(
         ([attributeName, value]) => ({ attributeName, operatorName: 'Equal', values: [value] }),
       );
@@ -693,16 +698,15 @@ export function executePlatformSdkMessage(args) {
           ]),
         );
         created = !found?.entities?.length;
-        const refusal =
-          keys && !isElastic(mapping)
-            ? upsertRefusal(store, mapping, {
-                id: target.id,
-                key: keys,
-                keyRow: found?.entities?.[0],
-                definitionOf: (name) =>
-                  store.fieldDefinition(mapping.logicalName, name, store.recordPipeline?.readFields),
-              })
-            : null;
+        const refusal = keys
+          ? upsertRefusal(store, mapping, {
+              id: target.id,
+              key: keys,
+              keyRow: found?.entities?.[0],
+              definitionOf: (name) =>
+                store.fieldDefinition(mapping.logicalName, name, store.recordPipeline?.readFields),
+            })
+          : null;
         if (refusal) throw refusal;
         if (delegated) store.pluginMainOperation = delegated;
         if (!keys) yield* awaitPluginIo(invoke(created ? 'Create' : 'Update', [target]));
