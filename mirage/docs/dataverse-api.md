@@ -1151,6 +1151,10 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   natural day was not recorded, because the recording did not last a day; here it does, and the job is Completed after
   as many runs as `COUNT` says. It does not run again once it is canceled or its pattern is cleared.
 
+  The pause of a job that its `COUNT` holds is not recorded yet. Here it waits at once (1/10) with its next date in
+  `postponeuntil`. A resume (0/0) starts it on that date, or at once when the date has passed; missed days are skipped. A
+  canceled one answers 400 `0x80044165`, and one without its pattern 400 `0x80044168`.
+
 - A waiting bulk delete that recurs takes a PATCH of its schedule (recorded). `postponeuntil` is stored as sent and the
   job runs at that time. `recurrencepattern` with `recurrencestarttime` stores both and moves `postponeuntil` to the
   start; `recurrencestarttime` alone moves the job and clears the pattern, so it runs once more. `null` for

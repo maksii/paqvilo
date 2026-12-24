@@ -406,17 +406,38 @@ function checkJobColumns(data, existing) {
       );
   }
   // The runs of a COUNT are counted again from the job whose pattern was written.
-  if (data.recurrencepattern) data.submission = JSON.stringify({ ...JSON.parse(existing.submission), runs: 1 });
+  if (data.recurrencepattern) data.submission = JSON.stringify({ ...storedObject(existing.submission), runs: 1 });
 }
 
-// A job that is being canceled cannot be canceled again.
-function assertNotCanceling(existing, from, to) {
-  if (from !== 2 || to !== 3 || Number(existing.statuscode) !== CANCELING) return;
-  throw invalid(
-    `The state transition requested is not valid for the current state. Current state: ${from}, current status: ${CANCELING}, target state: ${to}.`,
+const cancelingRefusal = (to) =>
+  invalid(
+    `The state transition requested is not valid for the current state. Current state: ${STATE.Locked}, current status: ${CANCELING}, target state: ${to}.`,
     'InvalidRequest',
     { innerCode: '0x80044165' },
   );
+// A job that is being canceled cannot be canceled again.
+function assertNotCanceling(existing, from, to) {
+  if (from === STATE.Locked && to === STATE.Completed && Number(existing.statuscode) === CANCELING)
+    throw cancelingRefusal(to);
+}
+
+// A job that its COUNT holds has no run that could finish a pause: it waits (1/10) at once, with the time of its next run in
+// postponeuntil, as a job without a COUNT does. A resume then starts it at that time, or at once when it has passed. A job
+// that would not run again (canceled, or its pattern cleared) is not paused. None of this is recorded.
+const pausedHeldJob = (existing, postponeuntil) => {
+  const submission = storedObject(existing.submission);
+  delete submission.heldUntil;
+  return {
+    statecode: STATE.Suspended,
+    statuscode: STATUS.Waiting,
+    postponeuntil,
+    submission: JSON.stringify(submission),
+  };
+};
+function pauseHeldJob(data, existing, held) {
+  if (Number(existing.statuscode) === CANCELING) throw cancelingRefusal(STATE.Suspended);
+  if (!existing.recurrencepattern || data.recurrencepattern === null) throw notRecurring();
+  Object.assign(data, pausedHeldJob(existing, data.postponeuntil ?? held));
 }
 
 // Checks an update against the transition table and fills the status the transition writes. `running` is whether the job
@@ -558,9 +579,18 @@ const awaitsStart = (row) =>
   row.statuscode === STATUS.Waiting &&
   Boolean(row.submission && row.postponeuntil) &&
   row.startedon == null;
+// The object a job row keeps as JSON text; an imported state can hold text that is not one, which reads as an empty object.
+function storedObject(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' ? value : {};
+  } catch {
+    return {};
+  }
+}
 // The time of the next run of a job that its COUNT holds In Progress (waitForNextRun), or null.
 const heldUntil = (row) =>
-  row?.submission && Number(row.statecode) === STATE.Locked ? (JSON.parse(row.submission).heldUntil ?? null) : null;
+  row?.submission && Number(row.statecode) === STATE.Locked ? (storedObject(row.submission).heldUntil ?? null) : null;
 // ponytail: a plain POST with no retry; a failed callback is logged and the operation keeps its result.
 const postCallback = (traces, url, body) =>
   tracedFetch(traces, {
@@ -736,14 +766,23 @@ function checkBackgroundSystemWrite(operation, data, existing) {
   Object.assign(data, CANCEL_PATCH);
 }
 
+// A job that its COUNT holds, after a restart: it has no run to finish, and start() waits for its next day. An earlier
+// version left a paused one at Pausing, where nothing finished it.
+function recoverHeldJob(row, held) {
+  if (row.statuscode !== PAUSING) return true;
+  if (row.recurrencepattern) Object.assign(row, pausedHeldJob(row, held));
+  else row.statuscode = STATUS.InProgress;
+  return false;
+}
+
 // One asyncoperation row after a restart. Returns true when the row is Ready again and its job must be started.
 function recoverAsyncOperation(row, stamp) {
   if (row.statecode !== STATE.Ready && row.statecode !== STATE.Locked) return false;
-  // A job that its COUNT holds has no run to finish; start() waits for its next day.
-  if (heldUntil(row)) return true;
+  const held = heldUntil(row);
+  if (held) return recoverHeldJob(row, held);
   // A durable committed-event job keeps its kind and event in data; its own runner recovers it (committed-work.mjs).
   if (row.data != null) return false;
-  if (!row.submission && !row.savedwork) {
+  if (!row.submission && !storedObject(row.savedwork).work) {
     Object.assign(row, {
       statecode: STATE.Completed,
       statuscode: STATUS.Failed,
@@ -979,7 +1018,8 @@ export async function install(
 
   // A system job of an earlier process whose row keeps its work: it starts on that row, also when a user resumes it.
   function keepSavedStart(row) {
-    const { work, input } = JSON.parse(row.savedwork);
+    const { work, input } = storedObject(row.savedwork);
+    if (!work) return;
     const { name, operationtype, regardingobjectid: regarding, ownerid } = row;
     keepSystemStart(row.asyncoperationid, { name, operationtype, regarding, callerId: ownerid?.id ?? ownerid }, () =>
       api.savedJobs[work](input),
@@ -1176,6 +1216,15 @@ export async function install(
     });
   }
 
+  // A bulk delete whose stored request cannot be read, as an imported state can hold one, deletes nothing.
+  const failUnreadable = (jobId) =>
+    setRow('asyncoperation', jobId, {
+      statecode: STATE.Completed,
+      statuscode: STATUS.Failed,
+      completedon: stamp(),
+      message: 'The stored request of this bulk delete cannot be read.',
+    });
+
   // Runs a queued job. A job that is no longer Ready (cancelled or paused) does not start; a postponed job waits for its
   // time, and one that waited for its StartDateTime turns Ready when that time comes. A run stops at its next row when the
   // job leaves Locked or another run has taken over.
@@ -1186,10 +1235,11 @@ export async function install(
     if (row?.statecode !== STATE.Ready && !waited && !held) return;
     const wait = waitFor(api.clock(), held ?? row.postponeuntil);
     if (wait > 0) return planStart(jobId, wait);
+    const submission = storedObject(row.submission);
+    delete submission.heldUntil;
+    if (!Array.isArray(submission.querySet)) return failUnreadable(jobId);
     if (waited)
       await setRow('asyncoperation', jobId, { statecode: STATE.Ready, statuscode: STATUS.WaitingForResources });
-    const submission = JSON.parse(row.submission);
-    delete submission.heldUntil;
     const tables = [...new Set(submission.querySet.map((item) => String(item.EntityName ?? '').toLowerCase()))];
     return runJob(
       store,
@@ -1776,8 +1826,11 @@ export async function install(
     if (operation === 'create') throw invalid('System jobs are created by their actions, not through the Web API.'); // Native message and status not known.
     if (operation !== 'update') return;
     const before = Number(existing?.statecode);
+    const running = active.has(existing.asyncoperationid);
+    const held = running ? null : heldUntil(existing);
     // A job that its COUNT holds In Progress is canceled as a running one, and stays at Canceling (recorded 2026-12-23, twice).
-    checkJobUpdate(data, existing, active.has(existing.asyncoperationid) || heldUntil(existing) !== null);
+    checkJobUpdate(data, existing, running || held !== null);
+    if (held !== null && data.statuscode === PAUSING) pauseHeldJob(data, existing, held);
     // Resume: a system job starts again on the next tick, if the write survives (a rollback leaves it Suspended and its start
     // does nothing); a bulk delete is planned once the write committed (afterWrite).
     if (before === STATE.Suspended && Number(data.statecode) === STATE.Ready) {

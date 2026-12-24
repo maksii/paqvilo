@@ -512,7 +512,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   shorter day.
 - A recurring bulk delete keeps its job: the job waits for its next date (1/10), and each run is a completed job of its
   own with its counts. Do not look for a new waiting job after a run. With a `COUNT` the job stays In Progress (2/20)
-  until its last run.
+  until its last run; a pause makes it wait (1/10) until you resume it.
+- A bulk delete job of an imported state whose stored request cannot be read fails, and Mirage starts without it.
 - A bulk delete job with a recurrence pattern cannot be deleted, also when it has completed or was canceled. Cancel it
   (`statecode` 3), send a PATCH with `recurrencestarttime` alone and then delete it. A waiting job without a recurrence
   can be deleted at once.
