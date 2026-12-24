@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { organizationAllowsTds } from './organization-context.mjs';
+import { organizationAllowsTds } from './organization-settings.mjs';
 
 /** Read admin environment values live; own null/false values intentionally override defaults. */
 export function dataverseEnvironmentValue(store, key, fallback) {

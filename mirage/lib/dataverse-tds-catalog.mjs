@@ -1,7 +1,8 @@
 // Dataverse TDS (SQL) catalog: the columns the read-only SQL endpoint exposes for each store table,
 // and how a Web API formatted row projects onto those SQL column names.
 import { FORMATTED, LOOKUP_LOGICAL } from './webapi-format.mjs';
-import { relationshipsOf } from './dataverse-standard.mjs';
+import { unreadableField } from './dataverse-metadata.mjs';
+import { relationshipsOf, standardFields } from './dataverse-standard.mjs';
 import { decimalParts, decimalText, isExactNumeric, roundNumeric } from './exact-numeric.mjs';
 
 // ponytail: fixed lengths for text and the synthesized name columns; the endpoint's real lengths are not documented.
@@ -96,10 +97,25 @@ function lookupColumns(name, base, targets, { polymorphic, standard }) {
 }
 
 // SQL columns for one Dataverse column; [] when the endpoint does not expose it (file, image, multi-select, partylist, virtual, ...).
-function columnsOf(name, def, logical, related) {
+// A column that no read returns is left out; the label of a yes/no column stays (both recorded for isprivate
+// of account, the value of the label not).
+// written: the column's name as it is defined, which a few standard columns spell with capitals.
+function columnsOf(written, field, logical, related) {
+  const name = written.toLowerCase();
+  const standard = standardFields(logical)?.[written];
+  const def = field ?? standard ?? { dataverseType: 'lookup' };
+  const hidden = unreadableField(def) || unreadableField(standard);
   const base = NAME_BASES[`${logical}.${name}`] ?? NAME_BASES[name] ?? name;
-  const raw = String(def?.dataverseType ?? def?.type ?? 'nvarchar').toLowerCase();
-  const plain = { kind: 'attribute', attribute: name };
+  // The Web API answers an ID column of a standard table as a value, also where a relationship leads from it.
+  const isId = standard?.dataverseType === 'uniqueidentifier';
+  const raw = isId ? 'uniqueidentifier' : String(def?.dataverseType ?? def?.type ?? 'nvarchar').toLowerCase();
+  const plain = { kind: 'attribute', attribute: written };
+  if (hidden) {
+    if (SCALAR[raw]?.[0] !== 'bit') return [];
+    return [column(`${base}name`, 'nvarchar', { kind: 'unrecorded', attribute: name }, { length: CHOICE_NAME_LENGTH })];
+  }
+  if (name === 'regardingobjecttypecode')
+    return [column(name, 'int', { kind: 'lookupType', attribute: '_regardingobjectid_value' })];
   if (LOOKUP_TYPES.has(raw)) {
     const targets = [...(def?.targets ?? []), ...(related ?? []), ...(TARGETS[name] ?? [])];
     const polymorphic = POLYMORPHIC.has(raw) || name === 'ownerid';
@@ -116,10 +132,10 @@ function columnsOf(name, def, logical, related) {
     const label = column(
       `${base}name`,
       'nvarchar',
-      { kind: 'choiceName', attribute: name },
+      { kind: 'choiceName', attribute: written },
       { length: CHOICE_NAME_LENGTH },
     );
-    return def?.validForRead === false ? [label] : [column(name, 'bit', plain), label];
+    return [column(name, 'bit', plain), label];
   }
   if (TEXT_TYPES.has(raw)) return [column(name, 'nvarchar', plain, { length: def?.maxLength ?? TEXT_LENGTH })];
   if (raw === 'image') return [column(name, 'nvarchar', { kind: 'unrecorded', attribute: name }, { length: MAX })];
@@ -179,12 +195,11 @@ export function buildCatalog({ store, metadataFields, metadata, typeCode = () =>
     ];
     for (const [name, def] of Object.entries(fields)) {
       if (name === idColumn || name.includes('@')) continue;
-      columns.push(...columnsOf(name.toLowerCase(), def, key, related.get(name.toLowerCase())));
+      columns.push(...columnsOf(name, def, key, related.get(name.toLowerCase())));
     }
     // Those the field definitions don't have (a standard table's lookup) get their columns too.
     const named = new Set(columns.map((c) => c.name));
-    for (const [name, targets] of related)
-      if (!named.has(name)) columns.push(...columnsOf(name, { dataverseType: 'lookup' }, key, targets));
+    for (const [name, targets] of related) if (!named.has(name)) columns.push(...columnsOf(name, null, key, targets));
     tables.set(key, { logicalName: key, entitySet: mapping.entitySet, idColumn, typeCode, columns: inOrder(columns) });
   }
   return { tables };

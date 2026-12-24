@@ -546,3 +546,30 @@ test('a write of orgdborgsettings keeps the elements it leaves out', async () =>
   assert.match(orgdborgsettings, /<EnableTDSEndpoint>false<\/EnableTDSEndpoint>/);
   await write('<EnableTDSEndpoint>true</EnableTDSEndpoint>');
 });
+
+test('SELECT * of a standard table leaves out a column that no read returns, and keeps the label of a yes/no one', async () => {
+  const namesOf = async (table) =>
+    readTdsReply(await tdsQuery(client, `SELECT TOP 1 * FROM ${table}`))[0].columns.map(({ name }) => name);
+  const names = await namesOf('account');
+  assert.equal(names.includes('isprivate'), false);
+  assert.equal(names.includes('isprivatename'), true);
+});
+
+// @test-kind unproven: the columns of these tables are not recorded; each is one that the Web API reads
+test('SELECT * answers for the other standard tables', async () => {
+  for (const table of [
+    'contact',
+    'systemuser',
+    'team',
+    'businessunit',
+    'annotation',
+    'email',
+    'task',
+    'role',
+    'organization',
+  ]) {
+    const reply = await tdsQuery(client, `SELECT TOP 1 * FROM ${table}`);
+    assert.notEqual(reply[0], ERROR, table);
+    assert.equal(readTdsReply(reply)[0].columns.at(-1).name, 'crm_priceformatstring', table);
+  }
+});

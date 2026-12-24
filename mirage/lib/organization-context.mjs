@@ -13,7 +13,3 @@ export function organizationRecord(storeOrState) {
   const valid = rows.filter((row) => /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(row.organizationid));
   return valid.length === 1 ? valid[0] : undefined;
 }
-
-/** Whether the organization row leaves the SQL (TDS) endpoint on: only EnableTDSEndpoint false switches it off (recorded). */
-export const organizationAllowsTds = (storeOrState) =>
-  !/<EnableTDSEndpoint>\s*false\s*</i.test(organizationRecord(storeOrState)?.orgdborgsettings ?? '');

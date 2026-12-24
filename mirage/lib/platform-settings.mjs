@@ -2,41 +2,22 @@ import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
 import { requiresWindow } from './dataverse-standard.mjs';
 import { parseDateValue } from './dataverse-values.mjs';
-import { parseXmlDocument } from './fetchxml-engine.mjs';
+import { organizationXmlSetting } from './organization-settings.mjs';
 import { PLATFORM_SETTINGS, validatePlatformOverrides } from './platform-setting-definitions.mjs';
 
 // The definitions and their validation live in platform-setting-definitions.mjs, which the settings contract loads alone.
 export { validatePlatformOverrides };
 
-const organizationSettingsCache = new WeakMap();
 export function platformSettingEntries(state) {
   const overrides = validatePlatformOverrides(state.simulator?.platformOverrides);
   const { evidence: configuredEvidence, ...configured } = state.simulator?.platformDefaults ?? {};
   validatePlatformOverrides(configured);
   const org = organizationRecord(state) ?? {};
-  let orgDbOrg;
   const orgValue = (d) => {
-    if (!d.orgDbOrgSetting || !org.orgdborgsettings) return undefined;
-    if (!orgDbOrg) {
-      const cached = organizationSettingsCache.get(org);
-      orgDbOrg = cached?.xml === org.orgdborgsettings ? cached.document : parseXmlDocument(org.orgdborgsettings);
-      organizationSettingsCache.set(org, { xml: org.orgdborgsettings, document: orgDbOrg });
-    }
-    const matches = [];
-    const visit = (node) => {
-      if (node.name.split(':').at(-1) === d.key) matches.push(node.text.trim());
-      for (const child of node.children ?? []) visit(child);
-    };
-    visit(orgDbOrg);
-    if (!matches.length) return undefined;
-    const value = Number(matches[0]);
-    if (
-      matches.length !== 1 ||
-      !/^\d+$/.test(matches[0]) ||
-      !Number.isSafeInteger(value) ||
-      value < d.min ||
-      value > d.max
-    )
+    const text = d.orgDbOrgSetting ? organizationXmlSetting(state, d.key) : undefined;
+    if (text === undefined) return undefined;
+    const value = Number(text);
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < d.min || value > d.max)
       throw new DataError('Invalid organization setting ' + d.key, 400, 'InvalidPlatformSetting');
     return value;
   };

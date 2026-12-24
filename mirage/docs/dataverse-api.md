@@ -1413,7 +1413,8 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
 - **Writing `orgdborgsettings`.** Only the merge is recorded. The text is read as XML: a setting in a comment does not
   count, CDATA and entities keep their text, and a prefix does not make another setting. Not recorded: the exact text
   Dataverse stores (here without comments, CDATA sections and space between the elements) and its answer to a text that
-  is no well-formed `<OrgSettings>` document (here 204, and nothing changes).
+  is no well-formed `<OrgSettings>` document (here 204, and nothing changes). Everything that depends on the text reads it
+  the same way, also in seeded or imported state. A text that cannot be read gives the default of each setting.
 - **Login** takes an Entra access token (FEDAUTH). A SQL login answers 18456 "Login failed: Request is not
   authenticated.", text that is no token 18456 "Login failed: IDX12729: Unable to decode the header ...". Both end with
   the two lines shown below. The answers to other bad tokens, a user outside the organization and a disabled user are
@@ -1500,9 +1501,11 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   primary key stands in its alphabetical place, `crm_moneyformatstring` and `crm_priceformatstring` at the very end. A
   choice, yes/no or state column has a `<column>name`, a lookup a `<lookup>name`. A lookup to a user, a team, an account
   or a contact also has a `<lookup>yominame`, `ownerid` an `owneridtype` (the object type code) and an `owneriddsc`, and
-  the lookups of the standard tables a `<lookup>dsc`.
+  the lookups of the standard tables a `<lookup>dsc`. A column that no read returns, such as `isprivate` of `account`, is
+  left out, but a yes/no one keeps its `<column>name`.
 - The names, order and types of these columns are recorded, their values are not. Here a `<lookup>yominame` repeats the
-  name (NULL for an account), and the `dsc`, the two format strings and `entityimage` are NULL.
+  name (NULL for an account), and the `dsc`, the two format strings, `entityimage` and the name of a left-out yes/no
+  column are NULL. Column lists are recorded for `account` and own tables only.
 
 ## Administration
 

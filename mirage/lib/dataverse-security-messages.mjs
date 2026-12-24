@@ -1,5 +1,6 @@
 import { messageCollection, refId, ref } from './dataverse-message-context.mjs';
 import { organizationRecord } from './organization-context.mjs';
+import { keepsRecordUnits, ownsAcrossUnits } from './organization-settings.mjs';
 // Simulated Dataverse security messages: role privileges, team membership, privilege and share lookups, parent users, the
 // business unit hierarchy, access-team templates and the Microsoft Entra ID user lookups, through the registered operations.
 // Registered as extension operations (dataverse-operations.mjs).
@@ -341,21 +342,12 @@ function assertRoleLink(api, c, link, ids, associate) {
   if (holder === 'systemuser' && associate) assertRoleOfUnit(api.store, ids);
 }
 
-// Record ownership across business units (Learn "Ownership-based security in Microsoft Dataverse"). Only with it a user holds
-// roles of other units, and AlwaysMoveRecordToOwnerBusinessUnit false leaves the rows of a moved user in their unit (Learn
-// "Create or edit business units").
-const acrossUnits = (store) =>
-  /<EnableOwnershipAcrossBusinessUnits>\s*true\s*</i.test(organizationRecord(store)?.orgdborgsettings ?? '');
-const keepsUnits = (store) =>
-  acrossUnits(store) &&
-  /<AlwaysMoveRecordToOwnerBusinessUnit>\s*false\s*</i.test(organizationRecord(store).orgdborgsettings);
-
 // A user holds only roles of its own business unit (recorded).
 function assertRoleOfUnit(store, { systemuser, role }) {
   const userUnit = unitOfRow(store, 'systemuser', systemuser),
     roleUnit = unitOfRow(store, 'role', role);
   if (!userUnit || !roleUnit || sameId(userUnit, roleUnit)) return;
-  if (acrossUnits(store)) return;
+  if (ownsAcrossUnits(store)) return;
   throw invalid(
     "Cannot associate security role because the security role's Business Unit is not the same as the user's Business Unit. " +
       `Details: userid=${key(systemuser)}, userBU=${key(userUnit)}, roleId=${key(role)}, roleBU=${key(roleUnit)}`,
@@ -367,7 +359,7 @@ function assertRoleOfUnit(store, { systemuser, role }) {
 // (recorded). The job changes the unit and the row version only; until it ran, the rows have the unit the user left.
 const UNIT_JOB = { name: 'Update business unit for all records to Owner Business Unit', operationtype: 95 };
 async function startUnitJob(api, c, userId) {
-  if (keepsUnits(api.store)) return;
+  if (keepsRecordUnits(api.store)) return;
   // A restart runs the job again from its row: rows that have the unit already stay as they are.
   const saved = { work: 'ownedUnits', input: userId };
   await api.systemJob?.({ ...UNIT_JOB, callerId: (c.user ?? c.caller)?.systemuserid, saved }, () =>

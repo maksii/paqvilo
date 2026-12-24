@@ -954,6 +954,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `EnableTDSEndpoint` in `orgdborgsettings` of the organization row switches the endpoint off and on. A `PATCH` of
   `orgdborgsettings` keeps the elements it leaves out. The text is read as XML, so a
   setting in a comment is ignored and one with CDATA is kept.
+- `SELECT *` answers for nearly every standard table, such as `account`, `contact` and `systemuser`. It was refused with
+  "Could not find a property named ..." because of a column that no read returns.
 
 #### Plug-ins
 

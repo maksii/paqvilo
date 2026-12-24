@@ -109,7 +109,8 @@ import {
   preferenceApplied,
 } from './dataverse-odata.mjs';
 import { pathProblem, pathSegments, refusedPath, servicePath } from './dataverse-request-path.mjs';
-import { organizationAllowsTds, organizationRecord } from './organization-context.mjs';
+import { organizationRecord } from './organization-context.mjs';
+import { organizationAllowsTds } from './organization-settings.mjs';
 import { apiVersionAnswer, apiVersionProblem, unavailableVersionBody } from './dataverse-api-version.mjs';
 import {
   acceptedType,
