@@ -561,6 +561,12 @@ function consumeRawTag(text, name, position, add) {
   return found.index;
 }
 
+/**
+ * The text of an error on the page. It can quote a text of the visitor, which must not become a tag there. A hosted site
+ * prints the text as it is (recorded 2026-12-24, two runs); this encoding is a safeguard of Mirage.
+ */
+export const errorText = (message) => message.replaceAll(/<(?=[a-z!/?])/gi, '&lt;');
+
 // ---- Variables and filters
 export class Variable {
   constructor(markup) {
@@ -993,11 +999,10 @@ export class LiquidContext {
     const message = error?.message ?? String(error);
     if (error instanceof LiquidSyntaxError) {
       this.diagnostic('liquid-syntax-error', message);
-      return `Liquid syntax error: ${message}`;
+      return `Liquid syntax error: ${errorText(message)}`;
     }
     this.diagnostic(error instanceof LiquidError ? 'liquid-error' : 'liquid-runtime-error', message);
-    // The message can quote a text of the visitor, which must not become a tag of the page.
-    return `Liquid error: ${message.replaceAll(/<(?=[a-z!/?])/gi, '&lt;')}`;
+    return `Liquid error: ${errorText(message)}`;
   }
   checkLimits() {
     if (++this.state.iterations > this.engine.maxIterations) {

@@ -39,6 +39,22 @@ const QUOTED = [
   [`{% include 'a&b "c" d' %}`, '', missing('a&b "c" d'), missing('a&amp;b &quot;c&quot; d')],
   ["{% include 'a{b}' %}", '', missing('a{b}'), missing('a&#123;b}')],
 ];
+const VISITOR_LIQUID = [
+  ['{% <b>x %}', String.raw`Tag '{% <b>x %}' was not properly terminated with regexp: (?-mix:\%\})`],
+  ['{{ <b>x', String.raw`Variable '{{ <b>x' was not properly terminated with regexp: (?-mix:\}\})`],
+  ['{% include "a<b>x" %}', missing('a<b>x')],
+  ['{{ 5 | format: "N2", "a<b>x" }}', culture('a<b>x')],
+  ['{% if 1 zz<b> 2 %}t{% endif %}', 'Liquid error: Unknown operator zz<b>'],
+  ['{% if %}<b>x', "Syntax Error in 'if' tag - Valid syntax: if [expression]"],
+  ['{% for <b> %}', "Syntax Error in 'for' tag - Valid syntax: for [item] in [collection]"],
+  ['{% zz<b>x %}', "Unknown tag 'zz'"],
+  ['{% endif<b> %}', "Unknown tag 'endif'"],
+  ['x{% endfor %}', "Unknown tag 'endfor'"],
+  [
+    '{% assign a = "x" | plus<b> %}',
+    "Liquid syntax error: Error - Filter 'plus' does not have a default value for 'operand' and no value was supplied",
+  ],
+];
 const decoded = (html) =>
   html
     .replaceAll('&lt;', '<')
@@ -73,4 +89,60 @@ test('the other errors do not quote the text', async () => {
     ["{{ visitor | date: 'yyyy' }}", '<b>x</b>'],
   ])
     assert.equal(await render(source, '<b>x</b>'), printed, source);
+});
+
+test('the errors of Liquid that the visitor sent have the recorded words, and no text in them becomes a tag', async () => {
+  for (const [sent, recorded] of VISITOR_LIQUID) {
+    const printed = await render('R[{{ visitor | liquid }}] after', sent);
+    assert.equal(decoded(printed), `R[${recorded}] after`, sent);
+    assert.doesNotMatch(printed, /<[a-z/]/i, sent);
+  }
+  // A block of the visitor that holds a broken one.
+  const nested = await render('{{ visitor | liquid }}', '{% substitution %}{% <b>x %}{% endsubstitution %}');
+  assert.doesNotMatch(nested, /<b/);
+});
+
+const TEXT = `a<b c="1">&&#39;x`;
+test('a filter that takes no text says so without quoting it, for every recorded filter', async () => {
+  const cast = (from, to) => `Liquid error: Invalid cast from 'System.${from}' to '${to}'.`;
+  const DATE =
+    'System.Nullable`1[[System.DateTime, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089]]';
+  const FORMAT = 'Liquid error: Input string was not in a correct format.';
+  const groups = [
+    [
+      'Liquid error: Parameter count mismatch.',
+      [
+        '5 | plus: visitor',
+        '5 | minus: visitor',
+        '5 | times: visitor',
+        '5 | divided_by: visitor',
+        '5 | modulo: visitor',
+      ],
+    ],
+    [
+      FORMAT,
+      ['decimals', 'round', 'take', 'skip', 'truncate', 'truncate_words', 'slice', 'file_size']
+        .concat('invariant_culture_decimal_value')
+        .map((name) => `5 | ${name}: visitor`),
+    ],
+    [
+      FORMAT,
+      ['ceil', 'floor', 'round', "format: 'N2'", 'invariant_culture_decimal_value: 2', 'file_size'].map(
+        (call) => `visitor | ${call}`,
+      ),
+    ],
+    [cast('Int32', 'System.Collections.IEnumerable'), ['5 | batch: visitor', '5 | join: visitor']],
+    [cast('Int32', 'Adxstudio.Xrm.Web.Mvc.Liquid.UserDrop'), ['5 | has_role: visitor']],
+    [cast('Int32', DATE), ['5 | date_add_days: visitor']],
+    [
+      cast('String', DATE),
+      ['date_add_days: 1', 'date_add_months: 1', 'date_to_iso8601', 'date_to_rfc822', 'date_to_utc'].map(
+        (call) => `visitor | ${call}`,
+      ),
+    ],
+    [TEXT, ['visitor | base64_decode', "visitor | date: 'yyyy'", 'visitor | at_least: 1']],
+    ['5', ['5 | at_least: visitor', '5 | split: visitor', '5 | date: visitor', '5 | replace: visitor, visitor']],
+  ];
+  for (const [printed, calls] of groups)
+    for (const call of calls) assert.equal(await render(`{{ ${call} }}`, TEXT), printed, call);
 });

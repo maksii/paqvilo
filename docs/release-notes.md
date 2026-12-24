@@ -288,6 +288,10 @@ Then check the lists below for what your project uses.
 - Liquid in a page title now runs, for `<title>` only, as on a hosted site; `page.title` still prints the source. An empty
   title gives a blank `<title>`, no longer the name of the page. Fill in the title. See
   [the page title](../mirage/docs/liquid-parity.md#pages-and-web-links).
+- Some wrong filter values now answer as on a hosted site: `{{ 5 | take: 'x' }}` and `skip` print `Input string was not in a
+correct format.`, `has_role` on anything but the user is an error, and `base64_decode` hands on a text that is no base64.
+  With `liquidFilterErrors: observed`, `minus`, `times` and `modulo` of an integer and a text print `Parameter count
+mismatch.`. Update tests that compare these.
 - There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,

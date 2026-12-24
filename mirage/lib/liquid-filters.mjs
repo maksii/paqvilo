@@ -722,10 +722,12 @@ function* searchFilterValues(text) {
 }
 
 // ---- Filter catalogue
+const parameterCountMismatch = () =>
+  new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
 function validateObservedTimes(input, operand) {
   const stringArray = Array.isArray(input) && input.length > 0 && input.every((item) => typeof item === 'string');
   if ((numberKind(input) === 'int' && typeof operand === 'string') || (stringArray && numberKind(operand) === 'int'))
-    throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+    throw parameterCountMismatch();
   if (stringArray && numberKind(operand) === 'decimal')
     throw new LiquidError(
       "Unable to cast object of type 'System.String[]' to type 'System.IConvertible'.",
@@ -737,6 +739,11 @@ function validateObservedTimes(input, operand) {
 export function createFilters(host = {}) {
   // host.clock is the runtime clock (wall time when absent): the date filter's now and today, and time-only values.
   const clock = clockFunction(host.clock ?? systemClock);
+  // Recorded 2026-12-24, two runs, for plus, minus, times, divided_by and modulo: an integer takes no text.
+  const refuseText = (input, operand) => {
+    if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
+      throw parameterCountMismatch();
+  };
   const filters = {
     // ---- DotLiquid StandardFilters (DotLiquid20)
     size: (input) => {
@@ -946,18 +953,19 @@ export function createFilters(host = {}) {
     plus(input, operand) {
       // DotLiquid20: a string input concatenates (string.Concat uses object.ToString()).
       if (typeof input === 'string') return input + netToString(operand);
-      if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
-        throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+      refuseText(input, operand);
       return mathOperation(input, operand, 'add');
     },
     minus(input, operand) {
+      refuseText(input, operand);
       if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'int')
-        throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+        throw parameterCountMismatch();
       if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'decimal')
         return mathOperation(toNetDecimal(input), operand, 'subtract');
       return mathOperation(input, operand, 'subtract');
     },
     times(input, operand) {
+      refuseText(input, operand);
       if (host.timesDispatch === 'observed') {
         if (numberKind(input) === 'decimal' && typeof operand === 'string')
           return mathOperation(input, toNetDecimal(operand), 'multiply');
@@ -982,8 +990,7 @@ export function createFilters(host = {}) {
           'Exception has been thrown by the target of an invocation.',
           'System.Reflection.TargetInvocationException',
         );
-      if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
-        throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+      refuseText(input, operand);
       if (
         host.filterErrors === 'observed' &&
         numberKind(input) &&
@@ -995,7 +1002,10 @@ export function createFilters(host = {}) {
         return new NetDouble(toNumber(input) / toNumber(operand));
       return mathOperation(input, operand, 'divide');
     },
-    modulo: (input, operand) => mathOperation(input, operand, 'modulo'),
+    modulo(input, operand) {
+      refuseText(input, operand);
+      return mathOperation(input, operand, 'modulo');
+    },
     uniq(input) {
       if (input == null) return null;
       const list = isEnumerable(input) ? [...toList(input)].flat(Infinity) : [input];
@@ -1040,7 +1050,8 @@ export function createFilters(host = {}) {
       if (input == null) return '';
       const text = asString(input);
       if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 !== 0)
-        throw new LiquidError('Invalid base64 provided to base64_decode', 'System.ArgumentException');
+        // Recorded 2026-12-24, two runs: a text that is no base64 stays as it is.
+        return text;
       return Buffer.from(text, 'base64').toString('utf8');
     },
     base64_url_safe_encode: (input) =>
@@ -1075,6 +1086,11 @@ export function createFilters(host = {}) {
     },
     has_role(user, roleName) {
       if (user == null) return false;
+      if (isConvertible(user))
+        throw new LiquidError(
+          `Invalid cast from '${netTypeName(user)}' to 'Adxstudio.Xrm.Web.Mvc.Liquid.UserDrop'.`,
+          'System.InvalidCastException',
+        );
       if (typeof user.liquidHasRole === 'function') return user.liquidHasRole(asString(roleName));
       const roles = isPlainObject(user) ? user.roles : null;
       return (Array.isArray(roles) ? roles : []).some(
@@ -1092,12 +1108,13 @@ export function createFilters(host = {}) {
     },
 
     // ---- Adxstudio DateFilters
-    date_add_days: (date, value) => addTime(date, asDouble(value) * 86400000),
-    date_add_hours: (date, value) => addTime(date, asDouble(value) * 3600000),
-    date_add_minutes: (date, value) => addTime(date, asDouble(value) * 60000),
-    date_add_seconds: (date, value) => addTime(date, asDouble(value) * 1000),
-    date_add_months: (date, value) => addMonths(date, asInt(value)),
-    date_add_years: (date, value) => addMonths(date, asInt(value) * 12),
+    // The date is read before the number, so a wrong date is the error that shows (recorded 2026-12-24, two runs).
+    date_add_days: (date, value) => addTime(asNullableDate(date), asDouble(value) * 86400000),
+    date_add_hours: (date, value) => addTime(asNullableDate(date), asDouble(value) * 3600000),
+    date_add_minutes: (date, value) => addTime(asNullableDate(date), asDouble(value) * 60000),
+    date_add_seconds: (date, value) => addTime(asNullableDate(date), asDouble(value) * 1000),
+    date_add_months: (date, value) => addMonths(asNullableDate(date), asInt(value)),
+    date_add_years: (date, value) => addMonths(asNullableDate(date), asInt(value) * 12),
     date_to_local: (date) => asNullableDate(date),
     date_to_utc: (date) => asNullableDate(date),
     date_to_iso8601(date) {
@@ -1229,8 +1246,15 @@ export function createFilters(host = {}) {
       }
       return list;
     },
-    skip: (input, count) => (isEnumerable(input) ? toList(input).slice(Math.max(0, asInt(count))) : input),
-    take: (input, count) => (isEnumerable(input) ? toList(input).slice(0, Math.max(0, asInt(count))) : input),
+    // The count is read first, also for an input that is no list (recorded 2026-12-24, two runs).
+    skip(input, count) {
+      const start = Math.max(0, asInt(count));
+      return isEnumerable(input) ? toList(input).slice(start) : input;
+    },
+    take(input, count) {
+      const end = Math.max(0, asInt(count));
+      return isEnumerable(input) ? toList(input).slice(0, end) : input;
+    },
     async where(input, key, value) {
       const list = asEnumerable(input) ?? [];
       const result = [];
@@ -1476,14 +1500,12 @@ export function createFilters(host = {}) {
 function isConvertibleForNumber(value) {
   return typeof value === 'string' || typeof value === 'boolean' || isNumber(value);
 }
-function addTime(date, milliseconds) {
-  const value = asNullableDate(date);
+function addTime(value, milliseconds) {
   if (value == null) return null;
   // DateTime.Add* rounds the double argument to the nearest millisecond.
   return new Date(value.getTime() + Math.round(milliseconds));
 }
-function addMonths(date, months) {
-  const value = asNullableDate(date);
+function addMonths(value, months) {
   if (value == null) return null;
   const year = value.getUTCFullYear(),
     month = value.getUTCMonth() + months;

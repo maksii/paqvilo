@@ -306,16 +306,20 @@ collection on a page.
 `{% assign p = 'x_part' %}{% include p %}` prints `Liquid error: Length cannot be less than zero.` and a line
 `Parameter name: length`, although the template exists. Two letters and more work.
 
-**Error texts.** Two errors quote a value: `Template "…" not found.` of `include`, and `… is an invalid culture identifier.` of
-`format`. The words are the recorded ones. The rest differs on purpose:
+**Error texts.** Some errors quote a value: `Template "…" not found.` of `include`, `… is an invalid culture identifier.` of
+`format`, `decimals` and `max_decimals`, and, for a text that the filter `liquid` runs, `Unknown operator …` and
+`Tag '…' was not properly terminated …`. An error in the syntax of such a text has no `Liquid error:` before it. The words are the recorded ones. The rest differs on purpose:
 
 - The hosted site prints the value as it is. A visitor's `<b>` becomes a real tag of the page there.
 - Mirage encodes the value in these texts, as a safeguard of its own.
 
-> **Warning.** Never pass a visitor's text to `include`, or to `format` as the culture. Compare it with the names you allow, and
+> **Warning.** Never pass a visitor's text to `include`, or to `format` as the culture. Never run it with `liquid`. Compare it with the names you allow, and
 > write the template name or the culture yourself.
 
-The other recorded errors do not quote the value.
+The other recorded errors do not quote the value: `Parameter count mismatch.` for `5 | minus` with a text (with
+[`liquidFilterErrors: observed`](#site-observations)), `Input string was not in a correct format.` for `5 | take` with a text.
+A date filter names a wrong date before a wrong number, `has_role` on anything but the user is an error, and
+`base64_decode` hands on a text that is no base64.
 
 **Quotes do not protect an end mark** (recorded 2026-12-24, two runs). A tag ends at its first `%}`, and an output at its first
 `}}` or `%}`, also inside a quoted text. `X[{{ "a }} b" }}]` prints `X[ b" }}]`. An output that ends at `%}` stops the page:

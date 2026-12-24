@@ -70,6 +70,7 @@ import {
   formatOutput,
   LiquidError,
   LiquidSyntaxError,
+  errorText,
   LIQUID_PROPERTIES,
   LIQUID_HIDDEN,
   isInfrastructureError,
@@ -1111,7 +1112,7 @@ async function renderNested(engine, source, context, sourceRef = null, label = '
   } catch (error) {
     if (error instanceof LiquidSyntaxError) {
       context.diagnostic('liquid-syntax-error', error.message);
-      return error.message;
+      return errorText(error.message);
     }
     throw error;
   }
@@ -1347,7 +1348,7 @@ class SubstitutionTag extends RawBlock {
     } catch (error) {
       if (!(error instanceof LiquidSyntaxError)) throw error;
       context.diagnostic('liquid-syntax-error', error.message);
-      out.push(error.message);
+      out.push(errorText(error.message));
       return;
     }
     // The block reads the current request, also inside a cached header or footer: whether a form tag in it renders is
@@ -2281,7 +2282,7 @@ export function createPortalRenderer(
       } catch (error) {
         if (!(error instanceof LiquidSyntaxError)) throw error;
         context.diagnostic('liquid-syntax-error', error.message);
-        return error.message;
+        return errorText(error.message);
       }
       const buffer = createRenderBuffer(context);
       try {
