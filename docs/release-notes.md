@@ -1189,6 +1189,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   tables and columns. [What goes and what stays](../mirage/docs/dataverse-api.md#uninstalling-a-managed-solution).
 - An import replaces the content of a web resource that you changed by a request. Before, the changed content stayed.
 - An imported role or column security profile is also a component of `Default`, as recorded.
+- Uninstalling a managed solution that is a Solution source also removes the roles, column security profiles and masking
+  rules of its files. Before, they stayed with their privileges and permissions.
 - What `ImportSolution` wrote over a role, column security profile or masking rule of a Solution source stays after a
   restart, until the source itself changes that part. Before, the next start put the source's version back. A state file of
   an earlier version does not hold what the source said: its first start applies the source once more, so import the ZIP

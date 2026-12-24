@@ -649,3 +649,42 @@ test('a reset forgets the layers of the imports it removes', async (t) => {
   await restart();
   await isStarted();
 });
+
+// @test-kind contract: the guide (Solution roles and profiles): uninstalling the last solution that carries a role, profile or masking rule removes it with what it gives. Dataverse has no sources
+test('the uninstall of a managed Solution source takes its roles, profiles and masking rules along', async (t) => {
+  const managed = (name, levels, update) => ({
+    ...MASKING,
+    ...definitions({ role: roleXml(levels), update }),
+    'Other/Solution.xml': manifest(name, 1),
+  });
+  for (const remove of ['uninstall', 'deleteSolution']) {
+    const org = await organization(t, { Contoso: FOLDER, Secured: managed('Secured', { Read: 'Global' }, 4) });
+    await assign(org);
+    await org[remove]('Secured');
+    const left = async () => {
+      await org.call('GET', `roles(${ROLE})`, undefined, 404);
+      await org.call('GET', `fieldsecurityprofiles(${PROFILE})`, undefined, 404);
+      const { maskingrule, attributemaskingrule, fieldpermission, systemuserprofiles } = counts(org);
+      const held = org.rows('systemuserroles').filter((row) => (row.roleid?.id ?? row.roleid) === ROLE);
+      assert.deepEqual(
+        [maskingrule, attributemaskingrule, fieldpermission, systemuserprofiles, held.length],
+        [0, 0, 0, 0, 0],
+        remove,
+      );
+    };
+    await left();
+    await org.restart();
+    await left();
+  }
+  // The layer of another source below it takes effect again.
+  const both = await organization(t, {
+    Contoso: FOLDER,
+    Base: managed('Base', { Read: 'Basic' }, 0),
+    Secured: managed('Secured', { Read: 'Global' }, 4),
+  });
+  await both.uninstall('Secured');
+  const base = { role: { Read: 'Basic' }, update: 0, rule: '[0-9]' };
+  assert.deepEqual(await given(both), base);
+  await both.restart();
+  assert.deepEqual(await given(both), base);
+});
