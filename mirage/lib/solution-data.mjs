@@ -6,6 +6,7 @@ import {
   applyCustomColumns,
   keepColumnFacts,
   keepDeactivatedKeys,
+  numberAddedColumns,
   restoreApiRelationships,
 } from './dataverse-custom-columns.mjs';
 import { reconcilePermissionDiagnostics, compactBuiltinPresets } from './data.mjs';
@@ -470,6 +471,7 @@ export function applySolutionData(
     ...current,
   ];
   applyPresetMappings(result.presets, metadata.mappings);
+  numberAddedColumns(result, metadata.schema);
   return reconcilePermissionDiagnostics(applyCustomColumns(result));
 }
 

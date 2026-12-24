@@ -332,6 +332,20 @@ const LOOKUP_TYPES = new Set(['lookup', 'customer', 'partylist']);
 export const isSecurableLookup = (entity, attribute, type, custom) =>
   LOOKUP_TYPES.has(type) && (custom || SECURABLE_STANDARD_LOOKUPS[entity]?.includes(attribute) === true);
 
+const portalDate = (at) => `/Date(${Date.parse(at)})/`;
+/**
+ * The AttributeMetadata of a list answer with the number, dates, version and form and grid flags of the column's
+ * definition (recorded: contact and custom tables in hosted entity-grid-data answers, dates as /Date(ms)/).
+ * columnFacts(table) answers them by column; a host without it leaves them out.
+ */
+export function withColumnFacts(metadata, columnFacts) {
+  const facts = metadata && columnFacts?.(metadata.EntityLogicalName)?.[metadata.LogicalName];
+  if (!facts) return metadata;
+  const out = { ...metadata, ...facts };
+  for (const key of ['CreatedOn', 'ModifiedOn']) if (facts[key]) out[key] = portalDate(facts[key]);
+  return out;
+}
+
 /**
  * Full AttributeMetadata of one column, or null when the field carries no exported column
  * facts (callers then fall back to their compact shape).

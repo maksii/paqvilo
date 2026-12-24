@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { applyStateDefaults } from './column-options.mjs';
+import { standardTableDef } from './dataverse-standard.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
 
@@ -26,6 +27,60 @@ export function keepColumnFacts(state, logical) {
     delete state.dataverse.tableFacts[logical].attributes;
     if (!Object.keys(state.dataverse.tableFacts[logical]).length) delete state.dataverse.tableFacts[logical];
   }
+}
+
+// How many numbers a created column takes: a file column two (its name column first), an image column five, the column
+// itself the last (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition).
+const COLUMN_WIDTHS = { file: 2, image: 5 };
+export const columnNumberAfter = (last, dataverseType) => last + (COLUMN_WIDTHS[dataverseType] ?? 1);
+
+// The columns added to a standard table are numbered apart from the platform's own ones: 10071 is recorded for one of a
+// solution on contact. Assumed: the first is 10000, and the columns of a solution are numbered in the order it lists them.
+const FIRST_ADDED_COLUMN = 10_000;
+const ADDED_COLUMN = /^[a-z0-9]+_/;
+
+/** Gives a column added to a standard table the next number, unless it has one. A number is never given twice. */
+export function numberAddedColumn(state, logical, name, dataverseType) {
+  const mapping = state.mappings?.[logical];
+  const table = standardTableDef(logical);
+  if (!mapping || !table || isApiTable(mapping) || !ADDED_COLUMN.test(name) || Object.hasOwn(table.attributes, name))
+    return;
+  const facts = factsOf(state, logical);
+  if (!Object.hasOwn(facts.columnNumbers ?? {}, name)) addNumber(facts, mapping, name, dataverseType);
+  showNumber(mapping, name, facts.columnNumbers[name]);
+}
+
+function showNumber(mapping, name, ColumnNumber) {
+  const { attributes, ...metadata } = mapping.dataverseMetadata ?? {};
+  mapping.dataverseMetadata = {
+    ...metadata,
+    attributes: { ...attributes, [name]: { ...attributes?.[name], ColumnNumber } },
+  };
+}
+
+function addNumber(facts, mapping, name, dataverseType) {
+  // The mapping of a state can hold the numbers of its organization (dataverseMetadata.attributes).
+  const stated = mapping.dataverseMetadata?.attributes ?? {};
+  const last = Math.max(
+    facts.lastColumnNumber ?? FIRST_ADDED_COLUMN - 1,
+    ...Object.values(stated).map((column) => column.ColumnNumber ?? 0),
+  );
+  const number = stated[name]?.ColumnNumber ?? columnNumberAfter(last, dataverseType);
+  facts.columnNumbers = { ...facts.columnNumbers, [name]: number };
+  facts.lastColumnNumber = Math.max(last, number);
+  // A column that the metadata API made before columns had numbers.
+  if (facts.attributes?.[name]) facts.attributes[name].ColumnNumber = number;
+}
+
+/** Numbers the columns that the Solutions (`schema`) and the metadata API added to standard tables. */
+export function numberAddedColumns(state, schema) {
+  for (const [logical, table] of Object.entries(schema?.tables ?? {}))
+    for (const { name, type } of Object.values(table.attributes ?? {})) numberAddedColumn(state, logical, name, type);
+  for (const [logical, columns] of Object.entries(state.dataverse?.customColumns ?? {}))
+    for (const [name, field] of Object.entries(columns))
+      // The name column of a file column has the number before it.
+      if (columns[name.replace(/_name$/, '')]?.dataverseType !== 'file' || !name.endsWith('_name'))
+        numberAddedColumn(state, logical, name, field.dataverseType);
 }
 
 /** Keeps a label the API gave such a table, for the same reason. */
@@ -80,7 +135,8 @@ function applyTableFacts(state) {
     const mapping = state.mappings?.[logical];
     if (!mapping) continue;
     applyKeyFacts(facts, mapping);
-    const { attributes, labels } = facts;
+    const { attributes, labels, columnNumbers = {} } = facts;
+    for (const [name, number] of Object.entries(columnNumbers)) showNumber(mapping, name, number);
     if (!(attributes || labels)) continue;
     const metadata = { ...mapping.dataverseMetadata };
     if (attributes) metadata.attributes = { ...metadata.attributes, ...structuredClone(attributes) };

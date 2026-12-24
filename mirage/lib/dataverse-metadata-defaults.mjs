@@ -453,6 +453,30 @@ const SYSTEM = [
     'Exchange rate for the currency associated with the entity with respect to the base currency.',
   ],
 ];
+// The platform's own columns of a standard table, as a hosted list answer recorded them for contact: column number and
+// whether forms and grids take the column. No other column and no other standard table is recorded.
+const RECORDED_COLUMNS = {
+  contact: {
+    contactid: [1, false],
+    jobtitle: [18, true],
+    fullname: [26, true],
+    statecode: [76, true],
+    statuscode: [78, true],
+  },
+};
+/** The recorded creation facts of a platform column of a standard table, or null. */
+export function recordedColumn(logical, name) {
+  const [ColumnNumber, shown] = RECORDED_COLUMNS[logical]?.[name] ?? [];
+  if (ColumnNumber === undefined) return null;
+  return {
+    ColumnNumber,
+    CreatedOn: '1900-01-01T00:00:00Z',
+    ModifiedOn: '1900-01-01T00:00:00Z',
+    IntroducedVersion: '5.0.0.0', // NOSONAR: a solution version, not an address
+    IsValidForForm: shown,
+    IsValidForGrid: shown,
+  };
+}
 const SYSTEM_BY_NAME = new Map(SYSTEM.map((row) => [row[0], row]));
 /** The highest column number of a custom table's system columns: 'user' (or UserOwned) or organization ownership. */
 export const lastSystemColumnNumber = (ownership) => {

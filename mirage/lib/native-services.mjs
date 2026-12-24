@@ -58,7 +58,12 @@ import { sameToken } from './admin-origin.mjs';
 import { handleODataFeed } from './odata-feeds.mjs';
 import { platformBundleFor, localAspNetScript, isManagedFrameworkBundle } from './platform-manifest.mjs';
 import { adapterEnabled } from './local-overrides.mjs';
-import { attributeMetadata, attributeTypeDisplayName, attributeTypeNumber } from './attribute-metadata.mjs';
+import {
+  attributeMetadata,
+  attributeTypeDisplayName,
+  attributeTypeNumber,
+  withColumnFacts,
+} from './attribute-metadata.mjs';
 import {
   calendarSettings,
   calendarLanguageScript,
@@ -1680,7 +1685,16 @@ const CULTURE_DATETIME = 'M/d/yyyy h:mm tt';
 export function attributeEntry(
   name,
   value,
-  { field, settings: _settings, entity, primaryName, timezoneOffset = 0, timeZone = null, currency = () => null },
+  {
+    field,
+    settings: _settings,
+    entity,
+    primaryName,
+    timezoneOffset = 0,
+    timeZone = null,
+    currency = () => null,
+    columnFacts,
+  },
 ) {
   const dataverseType = String(field?.dataverseType ?? '').toLowerCase();
   let type = NET_TYPES[dataverseType];
@@ -1701,9 +1715,11 @@ export function attributeEntry(
     FormattedValue: '',
     DateTimeFormat: 'DateAndTime',
     DisplayValue: inner == null ? '' : String(inner),
-    AttributeMetadata:
+    AttributeMetadata: withColumnFacts(
       attributeMetadata(entity, name.split('.').at(-1), field, { primaryName }) ??
-      compactAttributeMetadata(entity, name.split('.').at(-1), field, primaryName),
+        compactAttributeMetadata(entity, name.split('.').at(-1), field, primaryName),
+      columnFacts,
+    ),
     DateTimeBehavior: null,
   };
   formatAttributeEntry(entry, value, inner, type, field, { timeZone, timezoneOffset, currency });
@@ -1965,6 +1981,7 @@ function pushGridAttribute(attributes, seen, { name, value, row, model, context,
       timezoneOffset: context.timezoneOffset,
       timeZone: context.timeZone,
       currency: () => recordCurrency(context, model.entity, row, id),
+      columnFacts: context.columnFacts,
     }),
   );
 }
@@ -3380,7 +3397,10 @@ function noteAttribute({ name, dataverseType, row, context, zone, regarding, fie
     entity: 'annotation',
     ...zone,
   });
-  entry.AttributeMetadata = attributeMetadata(regarding, name, regardingFields[name]) ?? null;
+  entry.AttributeMetadata = withColumnFacts(
+    attributeMetadata(regarding, name, regardingFields[name]) ?? null,
+    context.columnFacts,
+  );
   // The regarding reference carries no name and no formatted value.
   if (name === 'objectid' && entry.Value) {
     entry.Value.Name = null;

@@ -66,6 +66,7 @@ import {
   MEDIA_COLUMN,
   collectionSchemaName,
   companionColumn,
+  recordedColumn,
   systemColumn,
 } from './dataverse-metadata-defaults.mjs';
 
@@ -266,6 +267,14 @@ export function httpMetadata(value, declared, { root = true } = {}) {
   return out;
 }
 
+const CREATION_FACTS = [
+  'ColumnNumber',
+  'CreatedOn',
+  'ModifiedOn',
+  'IntroducedVersion',
+  'IsValidForForm',
+  'IsValidForGrid',
+];
 const PREFIX = /^[a-z0-9]+_/;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OBJECT_TYPE_CODES = {
@@ -1937,7 +1946,7 @@ export function createMetadataService({
         src.m?.collectionLabel ?? capitalize(src.entitySet),
         lcid,
       ),
-      Description: labelBlock(dm.labels?.Description ?? null, null, lcid),
+      Description: labelBlock({ ...src.s?.descriptionLabels, ...dm.labels?.Description }, null, lcid),
       // Opt-in per table: the flag marks the entity set in $metadata when annotations=true.
       ChangeTrackingEnabled: boolOf(
         src.s?.changeTrackingEnabled ?? src.m?.changeTrackingEnabled ?? dm.ChangeTrackingEnabled ?? false,
@@ -2107,6 +2116,7 @@ export function createMetadataService({
           ? {
               ...def,
               labels: def.labels ?? facts.labels,
+              descriptionLabels: def.descriptionLabels ?? facts.descriptionLabels,
               requiredLevel: def.requiredLevel ?? facts.requiredLevel,
               // A file or image column keeps its SchemaName as sent (live cov10-operations 1797693612364
               // r10-column-put-full-retrieved-definition.doc.typed.read: pqwp_doc).
@@ -2280,13 +2290,38 @@ export function createMetadataService({
     return target === src.logical ? src : source(target);
   }
 
+  // A column of a standard table has its own number, dates, version and form and grid flags too (recorded: the column
+  // metadata of contact in a hosted list answer, for platform columns and for one that a solution added).
+  function withCreationFacts(src, attribute) {
+    const name = attribute.LogicalName;
+    const recorded = src.def ? recordedColumn(src.logical, name) : null;
+    const facts = { ...attribute, ...recorded };
+    // An export states the flags of its columns.
+    if (src.fields[name]?.columnMetadata?.displayMask != null)
+      for (const flag of ['IsValidForForm', 'IsValidForGrid']) facts[flag] = attribute[flag];
+    return Object.assign(facts, columnFacts(src, name));
+  }
+
+  // The columns as the SDK messages answer them: with the facts of the Web API's definitions.
+  function sdkAttributesOf(src) {
+    if (!customTable(src)) return httpAttributesOf(src);
+    const facts = creationFactsOf(src);
+    return attributesOf(src).map((attribute) => ({ ...attribute, ...facts[attribute.LogicalName] }));
+  }
+
+  // What the Web API's definitions say about the creation of each column, where they say something.
+  const creationFactsOf = (src) =>
+    Object.fromEntries(
+      httpAttributesOf(src).map((attribute) => [
+        attribute.LogicalName,
+        Object.fromEntries(CREATION_FACTS.filter((key) => attribute[key] != null).map((key) => [key, attribute[key]])),
+      ]),
+    );
+
   /** The Web API definitions of a table's columns: a custom table's platform columns take their platform definitions. */
   function httpAttributesOf(src) {
     const list = attributesOf(src);
-    // A column added to a standard table has its own dates, version and form and grid flags too (recorded: the column
-    // metadata of contact in a hosted list answer, for a column that a solution added).
-    if (!customTable(src))
-      return list.map((attribute) => ({ ...attribute, ...columnFacts(src, attribute.LogicalName) }));
+    if (!customTable(src)) return list.map((attribute) => withCreationFacts(src, attribute));
     const entity = httpEntity(src, entityOf(src));
     const byName = new Map(list.map((a) => [a.LogicalName, a]));
     const table = {
@@ -3357,6 +3392,11 @@ export function createMetadataService({
     },
 
     objectTypeCode: (logical) => objectTypeCode(logical),
+    /** By column: the number, dates, version and form and grid flags that the column's definition states. */
+    columnCreationFacts(logical) {
+      const src = source(logical);
+      return src ? creationFactsOf(src) : {};
+    },
     displayName: (logical) => {
       const src = source(logical);
       return src ? entityOf(src).DisplayName?.UserLocalizedLabel?.Label : undefined;
@@ -3451,7 +3491,7 @@ export function createMetadataService({
       if (!src) return null;
       const bits = entityFilterBits(entityFilters);
       const out = { '@odata.type': '#Microsoft.Dynamics.CRM.EntityMetadata', ...entityOf(src) };
-      if (bits & 2) Object.assign(out, { Attributes: attributesOf(src), Keys: keysOf(src) });
+      if (bits & 2) Object.assign(out, { Attributes: sdkAttributesOf(src), Keys: keysOf(src) });
       if (bits & 4) Object.assign(out, { Privileges: privilegesOf(src) });
       if (bits & 8)
         Object.assign(out, {
@@ -3493,7 +3533,7 @@ export function createMetadataService({
       if (entityKey != null) sources = [sourceFor(entityKey)];
       else if (GUID.test(String(attributeKey ?? ''))) sources = logicalNames().map((n) => source(n));
       for (const src of sources) {
-        const hit = src && attributeIn(src, attributeKey);
+        const hit = src && attributeAmong(sdkAttributesOf(src), attributeKey);
         if (hit) return { AttributeMetadata: limitLabels(hit, labelLanguages) };
       }
       return null;

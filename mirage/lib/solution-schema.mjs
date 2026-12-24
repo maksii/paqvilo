@@ -2511,6 +2511,8 @@ function mergeEntityFacts(entity, layer, doc, resolveFormula, { ensureTable, dia
   mergeEntityProperties(table, entity, doc.file);
   Object.assign(table.labels, entity.labels);
   Object.assign(table.collectionLabels, entity.collectionLabels);
+  if (Object.keys(entity.descriptionLabels ?? {}).length)
+    table.descriptionLabels = { ...table.descriptionLabels, ...entity.descriptionLabels };
   if (entity.fullDefinition && !table.completeFile) table.completeFile = doc.file;
   mergeEntityAttributes(table, entity, doc.file, resolveFormula);
   mergeEntityKeys(table, entity, doc.file);

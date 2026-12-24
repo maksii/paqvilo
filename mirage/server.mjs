@@ -3223,6 +3223,15 @@ async function startSimulator(options) {
     };
   };
   const localPortalGlobalChoices = () => (config().mode === 'live' ? undefined : portalGlobalChoices());
+  // What the definitions of a table's columns say about their creation, read once per table and request.
+  const portalColumnFacts = () => {
+    if (config().mode === 'live') return undefined;
+    const tables = new Map();
+    return (table) => {
+      if (!tables.has(table)) tables.set(table, organization.metadata.columnCreationFacts(table));
+      return tables.get(table);
+    };
+  };
   const liveJson = async (pathname) => {
     const response = await live.request(pathname, {
       prefer: 'odata.include-annotations="*"',
@@ -4227,6 +4236,7 @@ async function startSimulator(options) {
             portal,
             catalog: codeComponents,
             metadata: modelMetadata(),
+            columnFacts: portalColumnFacts(),
             language: context?.__language ?? portal.language,
             mappings: store.snapshot({ sections: ['mappings'] }).mappings,
             webApi,
@@ -4259,6 +4269,7 @@ async function startSimulator(options) {
                 catalog: codeComponents,
                 platformLibraries: pcfPlatform.libraries,
                 metadata: modelMetadata(),
+                columnFacts: portalColumnFacts(),
                 language: context?.__language ?? portal.language,
                 mappings: store.snapshot({ sections: ['mappings'] }).mappings,
                 diagnostic: (entry) => recordPageFinding(entry, context?.request?.path),
@@ -9490,6 +9501,7 @@ async function startSimulator(options) {
         store,
         readProvider: serviceReadProvider(url.pathname),
         globalChoices: localPortalGlobalChoices(),
+        columnFacts: portalColumnFacts(),
         identity: nativeIdentity,
         // The browser's visitor id, resolved for this request (lib/visitor-session.mjs); null without a visitor cookie.
         visitor: trace.getStore()?.visitor ?? null,
@@ -10168,6 +10180,7 @@ async function startSimulator(options) {
               catalog: codeComponents,
               platformLibraries: pcfPlatform.libraries,
               metadata: modelMetadata(),
+              columnFacts: portalColumnFacts(),
               language: context?.__language ?? portal.language,
               mappings: store.snapshot({ sections: ['mappings'] }).mappings,
               diagnostic: (entry) => recordPageFinding(entry, url.pathname),

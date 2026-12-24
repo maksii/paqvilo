@@ -11,7 +11,14 @@ import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 import { ATTRIBUTE_TYPE_NAMES } from './attribute-metadata.mjs';
 import { randomUUID } from 'node:crypto';
 import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.mjs';
-import { applyCustomColumns, keepColumnFacts, keepKeyFacts, syncBooleanDefault } from './dataverse-custom-columns.mjs';
+import {
+  applyCustomColumns,
+  columnNumberAfter,
+  keepColumnFacts,
+  keepKeyFacts,
+  numberAddedColumn,
+  syncBooleanDefault,
+} from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
@@ -518,8 +525,8 @@ function nameTaken(api, table, mapping, over) {
 // solution states; without one, a new row keeps it empty.
 function finishColumn(api, table, mapping, name, field, { attr, imported }) {
   if (!imported || attr.DefaultValue !== undefined) syncBooleanDefault(mapping, name, field);
-  if (imported) return;
-  stampCreatedColumn(api, mapping, name, field.dataverseType);
+  if (!imported) stampCreatedColumn(api, mapping, name, field.dataverseType);
+  numberAddedColumn(api.store.state, table, name, field.dataverseType);
   keepColumnFacts(api.store.state, table);
 }
 
@@ -1074,9 +1081,8 @@ function createdMediaColumn(mapping, name, field) {
 
 // What the service stamps on a column it creates (live cov10-operations 1797693612364
 // r10-column-put-full-retrieved-definition.*.typed.read): created and modified at the second, version 1.0, valid for forms
-// and grids, and on a table the Web API created the next column number: a file column takes two (its name column first),
-// an image column five, the column itself the last (35, 36, 37, then 39 and 44 after the primary name's 34).
-const COLUMN_WIDTHS = { file: 2, image: 5 };
+// and grids, and on a table the Web API created the next column number (35, 36, 37, then 39 for a file and 44 for an image
+// column after the primary name's 34). numberAddedColumn numbers a column of a standard table.
 const stampOf = (api) => new Date(api.clock?.() ?? Date.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const createdStamps = (api) => {
   const at = stampOf(api);
@@ -1087,8 +1093,10 @@ function stampCreatedColumn(api, mapping, name, dataverseType) {
 
   const facts = { ...createdStamps(api), IsValidForForm: true, IsValidForGrid: true };
   if (dm.createdByMetadataApi === true) {
-    facts.ColumnNumber =
-      (dm.lastColumnNumber ?? lastSystemColumnNumber(mapping.ownership)) + (COLUMN_WIDTHS[dataverseType] ?? 1);
+    facts.ColumnNumber = columnNumberAfter(
+      dm.lastColumnNumber ?? lastSystemColumnNumber(mapping.ownership),
+      dataverseType,
+    );
     dm.lastColumnNumber = facts.ColumnNumber;
   }
   dm.attributes = { ...dm.attributes, [name]: facts };
@@ -1224,6 +1232,7 @@ export function dropColumn(api, logical, name) {
     for (const row of api.store.state.tables?.[logical] ?? []) delete row[column];
   }
   delete mapping.dataverseMetadata?.attributes?.[name];
+  delete api.store.state.dataverse?.tableFacts?.[logical]?.columnNumbers?.[name];
   keepColumnFacts(api.store.state, logical);
   logMetadataChange(api, 'delete', 'attribute', logical, name);
 }

@@ -10,6 +10,7 @@ import {
   organization as callOrganization,
   solutionProject,
 } from './support/solution-project.mjs';
+import { grant, joinedViewSite } from './support/joined-view-site.mjs';
 
 const TYPE = 'Microsoft.Dynamics.CRM.';
 const MINUTE = 60_000;
@@ -288,6 +289,83 @@ for (const [standalone, steps] of [
     assert.deepEqual(await read(), second);
   });
 
+  test(`${host}: a column added to a standard table has a number of its own, never used again`, async (t) => {
+    const site = await project(t);
+    let sim = await site.start(standalone);
+    const columns = `${definition('account')}/Attributes`;
+    const numbers = async () => {
+      const { value } = await organization(sim, 'GET', `${columns}?$select=LogicalName,ColumnNumber`);
+      return Object.fromEntries(
+        value
+          .filter(({ LogicalName }) => LogicalName.startsWith('new_'))
+          .map(({ LogicalName, ColumnNumber }) => [LogicalName, ColumnNumber]),
+      );
+    };
+    const source = (...names) =>
+      site.write({
+        'solution/Entities/account/Entity.xml': table(
+          'account',
+          names.map((name) => attribute(name, 'nvarchar')).join(''),
+        ),
+      });
+    const file = { '@odata.type': `${TYPE}FileAttributeMetadata`, SchemaName: 'new_File', DisplayName: label('File') };
+    assert.deepEqual(await numbers(), { new_rank: 10_000 });
+    await organization(sim, 'POST', columns, textColumn('new_One'));
+    await organization(sim, 'POST', columns, file);
+    await organization(sim, 'DELETE', `${columns}(LogicalName='new_one')`);
+    await organization(sim, 'POST', columns, textColumn('new_One'));
+    const created = { new_file: 10_003, new_file_name: null, new_one: 10_004 };
+    assert.deepEqual(await numbers(), { ...created, new_rank: 10_000 });
+    // A column that the source takes away and brings back keeps its number.
+    await source('new_level');
+    await sim.reload();
+    assert.deepEqual(await numbers(), { ...created, new_level: 10_005 });
+    await source('new_level', 'new_rank');
+    await sim.reload();
+    const all = { ...created, new_level: 10_005, new_rank: 10_000 };
+    assert.deepEqual(await numbers(), all);
+    const written = await site.written();
+    await sim.reload();
+    assert.equal(await site.written(), written);
+    await sim.close();
+    sim = await site.start(standalone);
+    assert.deepEqual(await numbers(), all);
+    if (!standalone) {
+      await admin(sim, 'POST', '/reset');
+      assert.deepEqual(await numbers(), all);
+    }
+  });
+
+  test(`${host}: the description that a Solution gives a table and its columns is served and translated`, async (t) => {
+    const site = await project(t);
+    const text = (words) => `<Descriptions><Description description="${words}" languagecode="1033"/></Descriptions>`;
+    const described = table(
+      'new_item',
+      itemColumns('new_name') +
+        attribute('new_doc', 'file').replace('</attribute>', `${text('The document')}</attribute>`),
+    ).replace('<attributes>', `${text('What is stored')}<attributes>`);
+    await site.write({ 'solution/Entities/new_item/Entity.xml': described });
+    const sim = await site.start(standalone);
+    const read = async (route) =>
+      (await organization(sim, 'GET', definition('new_item') + route)).Description.LocalizedLabels.map(
+        ({ LanguageCode, Label }) => [LanguageCode, Label],
+      );
+    assert.deepEqual(await read(''), [[1033, 'What is stored']]);
+    assert.deepEqual(await read("/Attributes(LogicalName='new_doc')"), [[1033, 'The document']]);
+    for (const [language, words] of [
+      [1031, 'Was gespeichert ist'],
+      [1033, 'Changed'],
+    ])
+      await organization(sim, 'POST', 'ImportFieldTranslation', {
+        TranslationFile: tableLabelFile('new_item', words, { property: 'Description', language }),
+      });
+    await sim.reload();
+    assert.deepEqual(await read(''), [
+      [1031, 'Was gespeichert ist'],
+      [1033, 'Changed'],
+    ]);
+  });
+
   test(`${host}: a state saved by an earlier version keeps the facts its mappings still have`, async (t) => {
     const site = await project(t);
     let sim = await site.start(standalone);
@@ -437,4 +515,48 @@ test('a relationship that the Solution now defines replaces the one the metadata
   await sim.reload();
   const { value } = await organization(sim, 'GET', `${definition('new_item')}/ManyToManyRelationships`);
   assert.equal(value.filter(({ SchemaName }) => SchemaName === 'new_item_account').length, 1);
+});
+
+// @test-kind observation: column metadata of contact in hosted entity-grid-data answers (platform columns 1, 18, 26, 76, 78 of version 5.0.0.0, dated 1900-01-01; one column of a solution from 10000 up)
+test('a portal list describes the columns of contact with number, dates, version and flags', async (t) => {
+  const columns = ['fullname', 'jobtitle', 'x_level'];
+  const site = await joinedViewSite(t, {
+    views: {
+      people: {
+        root: 'contact',
+        columns,
+        fetchXml: `<fetch><entity name="contact">${['contactid', 'statecode', ...columns].map((name) => `<attribute name="${name}"/>`).join('')}</entity></fetch>`,
+      },
+    },
+    files: { 'solution/Entities/contact/Entity.xml': table('contact', attribute('x_level', 'nvarchar')) },
+    edit(state) {
+      state.permissions.push(grant('people', 'contact', 'global'));
+      state.mappings.contact.dataverseMetadata = { attributes: { x_level: { ColumnNumber: 10_071 } } };
+      for (const name of ['jobtitle', 'x_level']) {
+        state.mappings.contact.fields[name] = { dataverseType: 'nvarchar', label: name };
+        for (const row of state.tables.contact) row[name] = 'One';
+      }
+    },
+  });
+  const { body } = await site.list('people');
+  const facts = Object.fromEntries(
+    body.Records[0].Attributes.map(({ Name, AttributeMetadata: column }) => [
+      Name,
+      [
+        column.ColumnNumber,
+        column.CreatedOn,
+        column.ModifiedOn,
+        column.IntroducedVersion,
+        column.IsValidForForm,
+        column.IsValidForGrid,
+      ],
+    ]),
+  );
+  const start = '/Date(-2208988800000)/';
+  const platform = (number, shown) => [number, start, start, '5.0.0.0', shown, shown];
+  assert.deepEqual(
+    [facts.contactid, facts.jobtitle, facts.fullname, facts.statecode],
+    [platform(1, false), platform(18, true), platform(26, true), platform(76, true)],
+  );
+  assert.equal(facts.x_level[0], 10_071);
 });
