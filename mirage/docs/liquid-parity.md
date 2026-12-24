@@ -444,6 +444,20 @@ default.
 
 ## Pages and web links
 
+**The page title** (recorded 2026-12-24, two runs, a page with the website header and footer):
+
+- `<title>` holds the title HTML-encoded once more: `a & b` gives `a &amp; b`, and a stored `&amp;` gives `&amp;amp;`. A line
+  feed, a tab, a no-break space and every character from U+0370 up are numeric references, which a browser shows as usual.
+- Liquid in a title runs for `<title>` only: `Contoso {{ 1 | plus: 1 }}` gives `Contoso 2`. `page.title`, `page.adx_title` and
+  `sitemap.current.title` print the source.
+- The result is encoded as a whole, so a text of the visitor in a title never becomes markup. `{{ params.q }}` is encoded
+  [by its own rule](#text-from-the-request-and-the-user) first: `?q=a%26b` gives `a&amp;amp;b`, and the browser shows
+  `a&amp;b`. `{{ 'x' | append: params.q }}` has no second encoding.
+- `{{ page.title }}` prints the title as it is stored, markup included. Write `{{ page.title | escape }}`.
+- With an empty title, `<title>` is blank, `page.adx_title` is empty, and `page.title` and `sitemap.current.title` give the
+  name of the page. A page without the title column shows its name in `<title>` too.
+- With a [script nonce](content-security-policy.md), a `<script>` in a title gets the nonce, in the text of `<title>` as well.
+
 Liquid `page.id` uses the exported language-content identity when there is one; host navigation keeps the root page
 identity. Compare like authentication contexts: a synthetic signed-in persona gives the local authentication class,
 not equal contact IDs or business data.

@@ -285,6 +285,9 @@ Then check the lists below for what your project uses.
   `mirage inspect` names these places.
 - A request value in a `{% substitution %}` block is encoded twice, as on a hosted site. Write `| escape` there: the value is
   then encoded once.
+- Liquid in a page title now runs, for `<title>` only, as on a hosted site; `page.title` still prints the source. An empty
+  title gives a blank `<title>`, no longer the name of the page. Fill in the title. See
+  [the page title](../mirage/docs/liquid-parity.md#pages-and-web-links).
 - There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,

@@ -132,6 +132,11 @@ const htmlEscape = (value) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
+// Recorded 2026-12-24, two runs: a site writes these characters of a page title as numeric references.
+const TITLE_REFERENCES = /[\t\n\u00a0\u0370-\u{10ffff}]/gu;
+const titleEscape = (value) => htmlEscape(value).replaceAll(TITLE_REFERENCES, (c) => `&#${c.codePointAt(0)};`);
+/** The title of a page as `<title>` and adx_title have it: empty for an empty title (importer.mjs pageTitles). */
+const ownPageTitle = (page) => page.ownTitle ?? page.title ?? '';
 export function renderShellResource(value, kind, { localOnly = false } = {}) {
   const source = typeof value === 'object' ? (value.src ?? value.href) : value;
   if (
@@ -635,6 +640,7 @@ const USER_PROPERTIES = new Set([...ENTITY_PROPERTIES, 'roles', 'role_keys', 'ba
 /** Importer fields that are not attributes of the adx_webpage record. */
 const PAGE_HOST_KEYS = new Set([
   'name',
+  'ownTitle',
   'translations',
   'html',
   'css',
@@ -2769,7 +2775,7 @@ export function createPortalRenderer(
       logical_name: 'adx_webpage',
       adx_webpageid: p.id,
       adx_name: p.name,
-      adx_title: p.title,
+      adx_title: ownPageTitle(p),
       adx_copy: debuggedCopy.text,
       adx_summary: p.summary,
       adx_entityform: p.formId ? pageEntityReference(p.formId, 'adx_entityform') : null,
@@ -2778,6 +2784,7 @@ export function createPortalRenderer(
     };
     setObjectSource(node, ['html', 'mspp_copy', 'copy'], copy);
     setObjectSource(node, ['adx_copy'], debuggedCopy.sourceRef);
+    setObjectSource(node, ['title', 'adx_title'], sourceIndex(languageId).source(p.metadata, 'title'));
     setRecordSources(node, [recordRef(p.metadata?.id ?? p.id, languageId)]);
     Object.defineProperty(node, LIQUID_PROPERTIES, { value: PAGE_PROPERTIES });
     Object.defineProperty(node, LIQUID_HIDDEN, { value: PAGE_HOST_KEYS });
@@ -3245,6 +3252,14 @@ export function createPortalRenderer(
   async function renderSource(source, context, sourceRef = null, slot = null) {
     return (await renderSourceFragment(source, context, sourceRef, slot)).text;
   }
+  /**
+   * The text of `<title>` for a page. Only there a site runs the Liquid of a page title (recorded 2026-12-24, two runs), and
+   * it encodes the whole result: no text of the visitor in it becomes markup.
+   */
+  async function documentTitle(page, context) {
+    const title = await renderSource(ownPageTitle(page), { ...context, __provenance: null }, null, 'page title');
+    return titleEscape(title);
+  }
   async function renderString(source, context = {}) {
     // The snippets object is a global of every Power Pages render; a context without one reads the export's snippets.
     if (!Object.hasOwn(context, 'snippets')) {
@@ -3685,6 +3700,7 @@ export function createPortalRenderer(
         )
           ? `<meta name="description" content="${htmlEscape(description)}">`
           : '';
+      const encodedTitle = await documentTitle(page, context);
       const titleSuffix = await renderSource(
         shellSnippet('Browser Title Suffix', context),
         context,
@@ -3774,7 +3790,7 @@ export function createPortalRenderer(
           'meta',
         ),
         tags('<title>', 'title', titleRefs),
-        `${htmlEscape(page.title)}${encodedTitleSuffix()}</title>`,
+        `${encodedTitle}${encodedTitleSuffix()}</title>`,
         tags(pageDescription, 'meta', [index.source(page.metadata, 'meta_description')?.id]),
         headStartFragment(platform, {
           index,
@@ -3901,7 +3917,7 @@ export function createPortalRenderer(
       context,
       languageCode,
       html: `<html lang="${htmlEscape(languageCode)}" dir="${direction}"${layoutHtmlAttributes(languageCode, context.__language?.lcid)}>`,
-      title: htmlEscape(localizedPortalPage(home ?? page, context.__language?.id).title ?? ''),
+      title: await documentTitle(localizedPortalPage(home ?? page, context.__language?.id), context),
       head: headFragment.text,
       headFragment,
       body: `<body${layoutBodyAttributes(page, context)}>`,

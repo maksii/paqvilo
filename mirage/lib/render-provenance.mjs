@@ -1852,14 +1852,16 @@ function policyElements(tree) {
     const location = node.sourceCodeLocation?.startTag;
     if (!location) continue;
     const script = node.tagName === 'script';
+    const title = node.tagName === 'title' && Boolean(node.sourceCodeLocation.endTag);
     const handlers = (node.attrs ?? [])
       .filter((attr) => EVENT_HANDLER_ATTRIBUTE.test(attr.name))
       .map((attr) => (location.attrs?.[attr.name] ? attr : { ...attr, merged: true }));
-    if (script || handlers.length)
+    if (script || title || handlers.length)
       elements.push({
         node,
         location,
         script,
+        title,
         handlers,
         selectContent: insideSelect.has(node),
         start: [],
@@ -1994,6 +1996,18 @@ function decideScript({ node, location }, decided, { nonce, pending, edits, poli
 }
 
 /**
+ * A site adds the nonce to a script tag of a page title before it encodes the title (recorded 2026-12-24, two runs), so
+ * the text of the platform's own `<title>` shows it. That text runs nothing.
+ */
+function titleScriptEdits({ node, location }, text, nonce) {
+  const inside = text.slice(location.endOffset, node.sourceCodeLocation.endTag.startOffset);
+  return [...inside.matchAll(/&lt;script(?=\s|\/|&gt;)/gi)].map(({ 0: tag, index }) => {
+    const at = location.endOffset + index + tag.length;
+    return { start: at, end: at, text: ` nonce=&quot;${nonce}&quot;` };
+  });
+}
+
+/**
  * The script nonce and handler hash decisions for the elements of a parsed render fragment (parse5 tree with source
  * locations over `fragment.text`). `nonce` is the response's nonce; `pending` names the attribute that marks every
  * script left without it, so nonceInjectedScripts can tell them from scripts the toolkit adds later.
@@ -2023,6 +2037,7 @@ function scriptNonceDecisions(tree, fragment, index, { nonce, pending, everyScri
     const withheldBefore = policy.withheld.length;
     const writer = startTagWriter(element.start, element.location, element.node.tagName, state);
     decideHandlers(element, writer, hashes, policy.withheld, everyScript);
+    if (element.title && writer === 'platform') edits.push(...titleScriptEdits(element, fragment.text, nonce));
     if (element.script)
       decideScript(element, everyScript ? { trusted: true } : scriptDecision(element, writer, state), {
         nonce,

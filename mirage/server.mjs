@@ -8180,7 +8180,7 @@ async function startSimulator(options) {
       const variant = exported ? exported.translations?.[id] : home?.translations?.[id];
       const copy = exported ? variant?.html : copySnippet && localizedSnippet(portal, copySnippet[0], id);
       return {
-        ...(variant?.title ? { title: variant.title } : {}),
+        ...(variant?.title ? { title: variant.title, ownTitle: variant.ownTitle } : {}),
         ...(typeof copy === 'string' ? signInCopy(copy) : {}),
         ...(exported && variant ? { css: variant.css ?? '' } : {}),
       };
@@ -8212,6 +8212,7 @@ async function startSimulator(options) {
       name: exported?.name ?? 'Sign in',
       // Outside the site map the layout title is the home page's (live sign-in: "Home").
       title: exported?.title ?? home?.title ?? 'Sign in',
+      ownTitle: (exported ?? home)?.ownTitle,
       url: '/SignIn/',
       parentId: exported?.parentId ?? home?.id ?? null,
       pageTemplateId: null,

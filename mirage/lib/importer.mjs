@@ -201,6 +201,23 @@ async function containedFile(root, file, resolvedRoot = fs.realpath(root)) {
     return null;
   }
 }
+/**
+ * The title of a page from its records, in order: the first title or name that is not blank, with the spaces the record
+ * holds around it (the portal writes them out). `ownTitle` is what `<title>` shows: the same, but nothing for a title that is
+ * stored as an empty text (recorded 2026-12-24, two runs). A page without a title shows its name there (live captures of the
+ * Search, Page Not Found and Access Denied pages of five sites).
+ */
+function pageTitles(records, lcid) {
+  let empty = false;
+  for (const record of records)
+    for (const key of ['title', 'name']) {
+      const value = field(record, key);
+      const title = String(localized(value, lcid) ?? '');
+      if (title.trim()) return { title, ownTitle: empty ? '' : title };
+      if (key === 'title' && value != null) empty = true;
+    }
+  return { title: '', ownTitle: '' };
+}
 const localized = (value, lcid = 1033) => {
   if (typeof value !== 'string') return value ?? '';
   try {
@@ -1123,10 +1140,7 @@ function effectiveProfileChanges(changes, profile) {
       const metadata = { ...r, ...variant };
       translations[variantLanguage] = {
         ...pageBindings(metadata),
-        title:
-          [field(variant, 'title'), field(variant, 'name'), field(r, 'title'), field(r, 'name')]
-            .map((value) => String(localized(value, lcid) ?? ''))
-            .find((value) => value.trim()) ?? '',
+        ...pageTitles([variant, r], lcid),
         html: await source(variant, 'copy.html', 'copy'),
         css: await source(variant, 'custom_css.css', 'customcss'),
         js: await source(variant, 'custom_javascript.js', 'customjavascript'),
@@ -1147,12 +1161,8 @@ function effectiveProfileChanges(changes, profile) {
     pages.push({
       id: r.id,
       name: field(r, 'name', ''),
-      // The node title is adx_title, else adx_name, of the language content page: the first that is not blank, with
-      // the spaces the record holds around it (the portal writes them out).
-      title:
-        [field(copy, 'title'), field(copy, 'name'), field(r, 'title'), field(r, 'name')]
-          .map((value) => String(localized(value, lcid) ?? ''))
-          .find((value) => value.trim()) ?? '',
+      // The language content page comes first.
+      ...pageTitles([copy, r], lcid),
       url,
       parentId: id(field(r, 'parentpageid')),
       ...pageBindings(merged),
