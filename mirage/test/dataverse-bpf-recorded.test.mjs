@@ -231,3 +231,20 @@ test('the stage rows give the stages of a flow without a readable list', async (
   assert.equal((await move(P2)).status, 204);
   assert.deepEqual(seen(), [P2, path(P1, P2), 0, 1]);
 });
+
+// @test-kind unproven: no recording has a flow whose stages cannot be read; it is finished, abandoned and reactivated, and a sent path is stored
+test('an instance of a flow without readable stages can be finished', async (t) => {
+  const { store, rows, patch, post, order } = await start(t);
+  await order();
+  for (const row of store.state.tables.workflow) row.clientdata = null;
+  store.state.tables.processstage = [];
+  assert.equal((await patch({ traversedpath: path(P1, P2) })).status, 204);
+  assert.equal((await patch({ statecode: 1, statuscode: 2 })).status, 204);
+  const [{ statecode, statuscode, completedon, traversedpath }] = rows();
+  assert.deepEqual([statecode, statuscode, Boolean(completedon), traversedpath], [1, 2, true, path(P1, P2)]);
+  assert.equal((await patch({ statecode: 0, statuscode: 1 })).status, 204);
+  assert.equal((await patch({ statecode: 1, statuscode: 3 })).status, 204);
+  store.state.tables.x_flow = [];
+  const refused = await post(id(90), P1);
+  assert.deepEqual([refused.status, refused.error.code], [400, '0x80060458'], 'no stage is known');
+});

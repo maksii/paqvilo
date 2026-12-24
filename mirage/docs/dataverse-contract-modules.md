@@ -757,6 +757,9 @@ Instances behave as recorded on 2026-12-23, in two runs, for a table with two fl
 | A new instance at a later stage, after the first is deleted | 204, and the path holds every stage up to it.                                                                              |
 | `SetProcess` with a `NewProcess`                            | 204. The row gets an instance of that flow at its first stage. Instances of other flows stay.                              |
 
+A flow whose stages cannot be read (`BPF_DEFINITION_UNPARSED`, and no `processstage` rows) was not recorded. Its
+instances can be finished at any time, and a sent `traversedpath` is stored without a check. A stage is refused.
+
 `createInstance(api, workflowid, targetId)` (exported) does the same as `SetProcess`: it returns the stored instance of
 the record or inserts one, with the platform's admin identity, in a nested transaction. Inside an open write it joins
 that write and rolls back with it. The row goes through the records pipeline, so plug-in steps and write hooks run for

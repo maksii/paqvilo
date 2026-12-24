@@ -328,7 +328,8 @@ function checkInstanceWrite(api, mapping, info) {
   // An empty stage leaves the instance where it is.
   if (stage === '') for (const name of keysOf(data, 'activestageid')) delete data[name];
   const stages = stageListOf(api.store, flow);
-  if (data.traversedpath != null) checkPath(stages, data.traversedpath);
+  // Without a stage that can be read there is nothing to compare a path or a finish with.
+  if (stages.length && data.traversedpath != null) checkPath(stages, data.traversedpath);
   if (stage) moveInstance(stages, stage, data, existing);
   if (existing) changeStatus(api, mapping, { stages, stage: stage || bare(existing.activestageid) }, data, existing);
 }
@@ -352,7 +353,7 @@ const FINISHED = 2;
 function changeStatus(api, mapping, { stages, stage }, data, existing) {
   const status = Number(data.statuscode ?? existing.statuscode);
   if (status === FINISHED && Number(existing.statuscode) !== FINISHED) {
-    if (stage !== stages.at(-1)?.id)
+    if (stages.length && stage !== stages.at(-1).id)
       throw refusal(
         '0x80092002',
         `Invalid change process status request. Current process status is ${Number(existing.statecode ?? 0)}, which cannot transition to Finished.`,
