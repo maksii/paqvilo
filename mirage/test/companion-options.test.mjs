@@ -75,7 +75,7 @@ test('Mirage chooses a free loopback port for a service that states neither port
     companionServices: [unstated],
   });
   assert.equal(preset.companionServices, 'ready');
-  const chosen = await fs.readFile(path.join(root, 'port.txt'), 'utf8');
+  const chosen = Number(await fs.readFile(path.join(root, 'port.txt'), 'utf8'));
   assert.equal(await (await fetch(`http://127.0.0.1:${chosen}/ready`)).text(), 'worker');
 });
 

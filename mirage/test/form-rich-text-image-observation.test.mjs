@@ -17,7 +17,12 @@ const refusals = (html) =>
     ...(/<div[^>]*class="validation-summary[^"]*"[^>]*>[\s\S]*?<\/ul>/.exec(html)?.[0] ?? '').matchAll(
       /<li>[\s\S]*?<\/li>/g,
     ),
-  ].map(([item]) => item.replaceAll(/<[^>]*>/g, '').trim());
+  ].map(([item]) =>
+    [...item.matchAll(/>([^<]+)/g)]
+      .map(([, text]) => text)
+      .join('')
+      .trim(),
+  );
 
 /** A basic Insert form, a basic Edit form or a one-step multistep form; `metadata` maps a column to its form metadata. */
 async function site(t, form, fields, { metadata = {}, row = {} } = {}) {

@@ -106,7 +106,7 @@ export function localResourceSettings(value, label = 'localResources', base = un
 const derivedStandIn = (policy) => (entry) =>
   policy.confinePortalPages === true &&
   policy.externalAssets !== true &&
-  !(entry.standIn === 'report-embed' && (policy.externalFrameOrigins ?? []).includes('https://app.powerbi.com'));
+  !(entry.standIn === 'report-embed' && new Set(policy.externalFrameOrigins).has('https://app.powerbi.com'));
 
 // The local address of an external URL: `{ index, path }`, or null when no entry maps it. `rules` holds one
 // [text, isPrefix, script name] list per entry, without the scheme and its default port. A URL configured without a

@@ -53,8 +53,8 @@ const FILES = {
   ),
 };
 // The row flow reads the row that starts it as this user.
-const IDENTITY = { userId: idOf(8), evidence: 'Invented', grants: [{ entity: 'xx_box', operations: ['read'] }] };
-const PACK = `export default { id: 'contoso-pack', name: 'Contoso', description: 'Invented', matches: () => true, presets: () => ({}), flowIdentities: ${JSON.stringify({ [ROW]: IDENTITY })} };`;
+const IDENTITY = `{ userId: '${idOf(8)}', evidence: 'Invented', grants: [{ entity: 'xx_box', operations: ['read'] }] }`;
+const PACK = `export default { id: 'contoso-pack', name: 'Contoso', description: 'Invented', matches: () => true, presets: () => ({}), flowIdentities: { '${ROW}': ${IDENTITY} } };`;
 const YAML_FILES = {
   'solutions/ContosoYaml/solution.yml': 'SolutionManifest:\n  UniqueName: ContosoYaml\n  Version: 1.0.0.0\n',
   'solutions/ContosoYaml/solutioncomponents.yml': '- Path: modernflows/xx_yamlflow\n',

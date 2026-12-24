@@ -1119,7 +1119,8 @@
       }
       if (address.origin !== location.origin || !['http:', 'https:'].includes(address.protocol)) return false;
       // The frame's address is written without the origin, so a path that names another host is refused.
-      if (address.pathname.startsWith('//')) return false;
+      const local = address.href.slice(address.origin.length);
+      if (!local.startsWith('/') || local.startsWith('//')) return false;
       const loading = modal.querySelector('.form-loading');
       const complete = () => {
         if (loading) loading.style.display = 'none';
@@ -1139,7 +1140,7 @@
         }
       };
       if (title != null) frame.setAttribute('title', title);
-      frame.setAttribute('src', address.pathname + address.search + address.hash);
+      frame.setAttribute('src', local);
       modal.setAttribute('aria-hidden', 'false');
       showModal(modal);
       return true;
