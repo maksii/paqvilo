@@ -337,9 +337,10 @@ takes its marks from the locale data (uncaptured).
   parameter, Mirage sends no Associate.
 - **Lookups of an insert.** The hosted form reads the record that a lookup names by its id, and once more with the filter of
   the table permission unless a Global one applies; then it sends the Create. An empty lookup sends no query, and the
-  Create names it with null. A basic form in insert mode does the same here (recorded 2026-12-24, two runs). A lookup of an
-  edit form or a multistep form sends no such query: that is not recorded. A plug-in step that fails one of these reads
-  fails the save; how the hosted form shows that is not recorded.
+  Create names it with null. A basic form in insert mode does the same here (recorded 2026-12-24, two runs). A hosted edit
+  form or multistep form sends these queries too, also for a lookup that did not change (two runs); Mirage does not. A
+  plug-in step that fails one of these reads fails the save. A hosted site then answers its error page with status 500
+  (two runs); Mirage shows the form again with the message.
 - **Metadata validators.** The multiple choice and rank order groups of basic form metadata are checked on the server:
   `FormMultipleChoiceInvalid` and `FormRankOrderTie` (one message for each tied field) re-render the form with the posted
   values, together with the messages of other fields. A constant sum is checked by the page's script only: a basic form of
@@ -394,8 +395,8 @@ takes its marks from the locale data (uncaptured).
   model a plain or rich text multiline column of a basic form, and a plain one of a multistep form, answer the same
   (recorded 2026-12-24, two runs each, 29 values). A page that prints such a column must encode it, for example with the
   Liquid filter `escape`. Forms and list cells of Mirage show it as text. **The calendar of a list does not:** it shows
-  the markup of an event's title, description and location as it is, so a stored handler runs there. What a live site's
-  calendar does is not recorded. The rich text editor posts its HTML as one JSON string, a hosted site stores the
+  the markup of an event's title, description and location as it is, so a stored handler runs there. A live site's
+  calendar does the same (recorded 2026-12-24, two runs). The rich text editor posts its HTML as one JSON string, a hosted site stores the
   decoded HTML exactly, and a refusal keeps the posted string in the hidden input. A script element that an author types
   is text and is saved; a pasted one is dropped (recorded 2026-12-24, two runs). With `DisableValidationWebTemplate`
   true nothing is refused. The JSON endpoint does not apply request validation.
