@@ -157,7 +157,8 @@ const layout = (cells) => [
 
 /**
  * A running site with a list page and an entityview page for each view of `views`, a page with an edit form of x_item that
- * has a subgrid for each entry of `subgrids` ({ view, relationship }), and a page with an insert form of x_item. Both forms
+ * has a subgrid for each entry of `subgrids` ({ view, relationship }), and pages with an insert form of x_item and an
+ * advanced form whose step inserts one. All forms
  * have a lookup dialog with the view `lookupView`. A
  * subgrid with `associate: true` has the dialog that associates rows, with the same view.
  * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files. With
@@ -208,6 +209,11 @@ export async function joinedViewSite(
     ...page('ref', '{% entityform name: "Ref" %}'),
     'portal/New.basicform.yml': `adx_entityformid: new\nadx_name: New\nadx_entityname: x_item\nadx_mode: 100000000`,
     ...page('new', '{% entityform name: "New" %}'),
+    'portal/wizard.advancedform.yml':
+      'adx_webformid: wizard\nadx_name: wizard\nadx_startstep: one\nadx_authenticationrequired: false',
+    'portal/one.advancedformstep.yml':
+      'adx_webformstepid: one\nadx_name: one\nadx_webform: wizard\nadx_type: 100000001\nadx_mode: 100000000\nadx_targetentitylogicalname: x_item',
+    ...page('wizard', '{% webform name: "wizard" %}'),
     'solution/Other/Solution.xml':
       '<ImportExportXml><SolutionManifest><UniqueName>Synthetic</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
     'solution/Entities/x_ref/Entity.xml': entity('x_ref', JOINED.map((table) => attribute(table, 'lookup')).join('')),
@@ -282,6 +288,20 @@ export async function joinedViewSite(
         mode: 100000000,
         fields: [{ name: 'x_name', label: 'Name' }, ...picker],
         layout: layout([{ name: 'x_name' }, ...picker.map(({ name }) => ({ name }))]),
+      },
+      wizard: {
+        initialStepId: 'one',
+        steps: [
+          {
+            stepId: 'one',
+            nextStepId: null,
+            entity: 'x_item',
+            title: 'One',
+            mode: 100000000,
+            fields: [{ name: 'x_name', label: 'Name' }, ...picker],
+            layout: layout([{ name: 'x_name' }, ...picker.map(({ name }) => ({ name }))]),
+          },
+        ],
       },
       ref: {
         entity: 'x_ref',

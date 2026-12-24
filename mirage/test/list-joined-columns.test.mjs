@@ -397,7 +397,7 @@ const FORMS = [
   [
     'an inner join of the listed table',
     () => view(join('x_case', 'inner')),
-    { outerOnly: ['F1/X1'], lists: ['F1/X1', 'F2/X3'], lookup: ['F1/X1'], events: ['F1', 'F2'] },
+    { outerOnly: ['F1/X1'], lists: ['F1/X1', 'F2/X3'], lookup: ['F1/X1', 'F2/X3'], events: ['F1', 'F2'] },
   ],
   // The outer join of the listed table is recorded, so x_case stays open; the inner one below it drops every row.
   [
@@ -408,7 +408,7 @@ const FORMS = [
   [
     'an outer join inside an inner one',
     () => chain('inner', 'outer'),
-    { outerOnly: ['F1/X1'], lists: ['F1/X1', 'F2/X3'], lookup: ['F1/X1'], events: ['F1', 'F2'] },
+    { outerOnly: ['F1/X1'], lists: ['F1/X1', 'F2/X3'], lookup: ['F1/X1', 'F2/X3'], events: ['F1', 'F2'] },
   ],
 ];
 for (const [form, listed, expected] of FORMS)
@@ -462,11 +462,11 @@ test('the lookup dialog shows the rows of a table without any permission over an
   assert.deepEqual([shownRows(listed), listed.count], [['F1/X1', 'F2/X3'], 2]);
 });
 
-// @test-kind security+unproven: not recorded yet for the lookup dialog, so an inner join to a table under Contact scope keeps the permission
-test('the lookup dialog keeps the permission of a table under Contact scope over an inner join', async (t) => {
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two clean runs: the lookup dialog of a basic form that inserts, over an inner join to a table under Contact scope, offers every row that has a joined one, the visitor's own or not, with its name
+test('the lookup dialog shows foreign joined rows over an inner join', async (t) => {
   const site = await joinedViewSite(t, { lookupView: view(join('x_case', 'inner')) });
   const listed = await site.lookupDialog();
-  assert.deepEqual([shownRows(listed), listed.count], [['F1/X1'], 1]);
+  assert.deepEqual([shownRows(listed), listed.count], [['F1/X1', 'F2/X3'], 2]);
 });
 
 // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the lookup dialog of a basic form that inserts, over an outer join, on a text column, to a table without any permission shows the joined name of every row that has one, counts every row, and a search does not look in the column
@@ -482,12 +482,12 @@ test('the lookup dialog shows the rows of a table without any permission over an
   assert.deepEqual(shownRows(await site.lookupDialog({ search: 'X3' })), []);
 });
 
-// @test-kind security+unproven: the open joins of the lookup dialog were recorded on a basic form that inserts only, so an edit form and a create dialog keep the permission
-test('the lookup dialog keeps the permission of a joined table on an edit form and in a create dialog', async (t) => {
+// @test-kind security+unproven: the open joins of the lookup dialog were recorded on a basic form that inserts only, so an edit form, an advanced form and a create dialog keep the permission
+test('the lookup dialog keeps the permission of a joined table on an edit form, an advanced form and in a create dialog', async (t) => {
   const site = await joinedViewSite(t, { lookupView: view(join('x_none')) });
   assert.deepEqual(shownRows(await site.lookupDialog()), all);
   const dialog = `/_portal/modal-form-template-path/${WEBSITE}?entityformid=new&languagecode=1033`;
-  for (const address of [`/item/?id=${id('11')}`, dialog])
+  for (const address of [`/item/?id=${id('11')}`, '/wizard/', dialog])
     assert.deepEqual(shownRows(await site.lookupDialog({}, { address })), ['F1', 'F2', 'F3'], address);
 });
 

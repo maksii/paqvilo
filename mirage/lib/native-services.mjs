@@ -1219,7 +1219,7 @@ const JOINED_TABLE_READS = {
   list: LIST_VIEW,
   subgrid: LIST_VIEW,
   entityview: LIST_VIEW,
-  lookup: { outer: OR_NONE, inner: ['none'] }, // the dialog of a basic form that inserts
+  lookup: { outer: OR_NONE, inner: OR_NONE }, // the dialog of a basic form that inserts
   associate: { outer: CONTACT, chain: ['none'] }, // the dialog of a many-to-many subgrid
   associateOneToMany: { outer: CONTACT },
   excelDownload: { outer: CONTACT, chain: OR_NONE }, // of a list, and of a subgrid
