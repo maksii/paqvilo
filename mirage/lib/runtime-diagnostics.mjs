@@ -26,8 +26,10 @@ const PROGRESS = new Set([
 // Entries written for every run, successful or not: only one that carries an error is more than information.
 const RUN_RECORDS = new Set(['CONNECTOR_INVOKE', 'FLOW_ACTION']);
 // Findings about a query of the project, raised by every read that runs it. Their other fields and the text can name what
-// one visitor holds, so CAUSE_FIELDS alone tell two causes apart.
+// one visitor or one request holds, so CAUSE_FIELDS alone tell two causes apart.
 const QUERY_FINDINGS = new Set([
+  'CALENDAR_JOINED_COLUMN',
+  'CSV_DOWNLOAD_COLUMNS_MOVED',
   'FETCH_JOIN_LIMIT_EXCEEDED',
   'MASKING_STORED_VALUE_TESTED',
   'ODATA_PERMISSION_QUERY_MODELED',

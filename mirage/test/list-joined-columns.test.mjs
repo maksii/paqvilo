@@ -202,13 +202,16 @@ test('the CSV address without a key answers the error page', async (t) => {
   assert.match(body, /<title>We're sorry, but something went wrong \(500\)<\/title>/);
 });
 
-// @test-kind contract: Mirage tells the developer about values under the header of another column
+// @test-kind contract: Mirage tells the developer about values under the header of another column, once for each view, in its own words
 test('a CSV download whose values move reports it once', async (t) => {
   const site = await joinedViewSite(t, { views: { moved: { ...cases, columns: ['j.x_name', 'x_name'] } } });
   assert.match(await site.download('moved'), /\n"F3",$/);
+  const viewName = `invented ${'x'.repeat(4000)}`;
+  assert.match(await site.download('moved', { viewName }), /\n"F3",$/);
   const [finding, ...others] = await site.findings('CSV_DOWNLOAD_COLUMNS_MOVED');
-  assert.deepEqual([finding.count ?? 1, others], [1, []]);
+  assert.deepEqual([finding.count, finding.table, finding.view, others], [2, 'x_ref', 'moved', []]);
   assert.match(finding.message, /the view "moved" .* In 1 of its rows/);
+  assert.doesNotMatch(JSON.stringify(finding), /invented/);
 });
 
 // @test-kind security+unproven: the CSV download of a subgrid is not recorded, so it keeps the permission of the joined table
@@ -348,8 +351,18 @@ for (const field of ['summary', 'startdate'])
     const { status, type, body } = await site.download(LIST);
     assert.deepEqual([status, type], [500, 'text/html; charset=utf-8']);
     assert.match(body, /<title>We're sorry, but something went wrong \(500\)<\/title>/);
-    const [finding] = await site.findings('CALENDAR_JOINED_COLUMN');
-    assert.match(finding.message, /"j\.x_name", a column of a joined table/);
+    for (let n = 0; n < 2; n++) await site.feed(LIST);
+    await site.download(LIST);
+    // One entry for each of the two addresses, however often each is asked.
+    const findings = await site.findings('CALENDAR_JOINED_COLUMN');
+    assert.deepEqual(
+      findings.map((entry) => [entry.path.endsWith('/icalendar'), entry.count]),
+      [
+        [false, 3],
+        [true, 2],
+      ],
+    );
+    assert.match(findings[0].message, /"j\.x_name", a column of a joined table/);
   });
 
 test('a list with an OData feed answers the Page Not Found page', async (t) => {

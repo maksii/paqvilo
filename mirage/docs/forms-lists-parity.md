@@ -550,8 +550,8 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   download and answers a `sessionKey`; `GET` with `?key=` answers the file as `text/csv` with the name of the view, and
   without a key the site's error page with status 500 (recorded 2026-12-24, two runs, for a list). Every field is quoted and
   followed by a comma, the last one too. An empty value is left out with its place, as in the row `"F3",`, so later values of a row
-  stand under the header of an earlier column. The finding `CSV_DOWNLOAD_COLUMNS_MOVED` says for a download how many
-  rows are affected. Use the Excel download when columns can be empty. Mirage writes a byte order mark and CRLF line ends,
+  stand under the header of an earlier column. The finding `CSV_DOWNLOAD_COLUMNS_MOVED` names the view and says how many
+  rows its latest download has this way; it is listed once for each view. Use the Excel download when columns can be empty. Mirage writes a byte order mark and CRLF line ends,
   and puts `'` before text that a spreadsheet would read as a formula; these three are not recorded. The CSV file of a subgrid has the
   same form, which is not recorded either.
 - A list with its OData feed switched on has no feed: `/_odata`, `/_odata/$metadata` and `/_odata/<entity set>` answer 404 with

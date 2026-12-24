@@ -2173,10 +2173,13 @@ async function readGridPage(fetch, read, kind) {
  * Run one view query with the native grid semantics (relationship, user and
  * metadata filters, quick search, sort, 1-based pages, 5,000 count cap).
  */
+/** The view that a grid request reads: that of its signed layout, else the asked one, else the first of the grid. */
+const gridView = (model, request, secure) =>
+  model.views.find((candidate) => canonical(candidate.id) === canonical(secure?.view ?? request.viewId)) ??
+  model.views[0];
+
 export async function executeGridQuery(model, request, context) {
-  const view =
-    model.views.find((candidate) => canonical(candidate.id) === canonical(context.secure?.view ?? request.viewId)) ??
-    model.views[0];
+  const view = gridView(model, request, context.secure);
   model = { ...model, view };
   const masked = gridMasked(context);
   const layout = buildLayout({
@@ -4245,14 +4248,19 @@ const movesColumns = (cells) => {
   return empty >= 0 && csvRow(cells.slice(empty)) !== '';
 };
 
-/** Tells the developer that the CSV download of a view has values under the header of another column. */
-function reportMovedColumns(table, viewName, context, url) {
+/**
+ * Tells the developer that the CSV download of a view has values under the header of another column. The view is that of the
+ * grid: the viewName of the request only names the file, and can hold any text.
+ */
+function reportMovedColumns(table, { entity, view }, context, url) {
   const rows = table.slice(1).filter(movesColumns).length;
   if (!rows) return;
   context.recordDiagnostic?.({
     code: 'CSV_DOWNLOAD_COLUMNS_MOVED',
     severity: 'warning',
-    message: `The CSV download of the view "${viewName ?? 'export'}" leaves out empty values with their place, as a hosted site does. In ${rows} of its rows, later values stand under the header of an earlier column. Use the Excel download, or a view whose columns always have a value.`,
+    table: entity,
+    view: view.name,
+    message: `The CSV download of the view "${view.name}" leaves out empty values with their place, as a hosted site does. In ${rows} of its rows, later values stand under the header of an earlier column. Use the Excel download, or a view whose columns always have a value.`,
     path: url.pathname,
   });
 }
@@ -4815,7 +4823,8 @@ export function antiForgeryCookie(csrf) {
         (column) => column?.LogicalName && column.Type !== 1 && column.Type !== 2,
       );
       const table = downloadTable(records.slice(0, maximum), columns, { format, context, model });
-      if (format === 'csv') reportMovedColumns(table, body.viewName, context, url);
+      if (format === 'csv')
+        reportMovedColumns(table, { entity: model.entity, view: gridView(model, body, secure) }, context, url);
       const key = randomUUID();
       const downloads = downloadsOf(context);
       downloads.set(key, exportFile(table, { format, viewName: body.viewName, owner: exportOwner(req, context) }));

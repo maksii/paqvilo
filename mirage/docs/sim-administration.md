@@ -1213,9 +1213,10 @@ The Power Pages host also serves the reads that join other facts to an activity.
     `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for each code, `table`, `readTable`, `view` and `path`. So has
     `WEBAPI_COLLECTION_ADDRESS_REFUSED`, whose `path` has `<id>` for the ID of the row, so it is listed once for each
     relationship, `WEBAPI_COLLECTION_CREATE_UNCHECKED`, once for each relationship too, `WEBAPI_NESTED_EXPAND_EMPTY`, once
-    for each `$expand`, and `WEBAPI_ADDRESS_TOO_LONG`, whose `path` has `<id>` too. Two pages or two tables give two
-    entries.
-    Details that depend on the visitor, such as `grantPaths`, are those of the latest occurrence.
+    for each `$expand`, and `WEBAPI_ADDRESS_TOO_LONG`, whose `path` has `<id>` too. So have `CALENDAR_JOINED_COLUMN`, once
+    for each calendar address, and `CSV_DOWNLOAD_COLUMNS_MOVED`, once for each view. Two pages or two tables give two entries.
+    Details that depend on the visitor or the request, such as `grantPaths` or the number of rows in the message, are those
+    of the latest occurrence.
   - The findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
     `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same.
   - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.
