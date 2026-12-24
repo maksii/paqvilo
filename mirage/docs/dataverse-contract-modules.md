@@ -49,8 +49,9 @@ or FetchXML `<order>` on a calculated column whose definition references a paren
 ignored without an error, and so is one on a column that reads `Now`; the next order column still sorts. A column that
 reads only its own row sorts, null first when ascending, and `$filter` works on all of them (recorded 2026-12-23, two
 runs). Add an order on an ordinary column when a list must have a fixed order. The value comes from the column's `FormulaDefinition`, evaluated
-against the stored row. A field reference can follow one N:1 lookup to the parent row. That parent row is read without
-the caller's read privilege, on the assumption that the platform computes the value itself. A decimal or money result
+against the stored row. A field reference can follow one N:1 lookup to the parent row. The value is the
+same for a caller who may not read that parent row, also in `$filter`; an `$expand` of the lookup is still refused with
+403 `0x80040220` (recorded 2026-12-23, two runs). `Now` was recorded for users in the UTC time zone only. A decimal or money result
 is rounded to the column's precision (`Accuracy` in the export, 2 when absent) and a whole number result to an integer.
 
 **Designer XAML.** The calculated-column designer stores `FormulaDefinition` as Windows Workflow XAML, and a Solution

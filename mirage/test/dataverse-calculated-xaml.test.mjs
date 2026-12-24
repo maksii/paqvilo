@@ -729,3 +729,34 @@ test('Now is the time of the request in whole seconds, and a difference to it co
   const [first] = rows;
   assert.notEqual((await read('$select=x_now'))[0].x_now, first.x_now, 'the next read has its own time');
 });
+
+// @test-kind observation: a caller with Read on the orders and none on the parent table (recorded 2026-12-23, two runs)
+test('a calculated column has its value for a caller who may not read the parent row', async (t) => {
+  const org = await calculatedOrders(t, ['admin', 'reader'], []);
+  await org.assign('reader', await org.role('Reads orders', 'Global', { rights: ['Read'] }));
+  const { x_parentid } = await org.must('POST', 'x_parents', { x_name: 'parent', x_amount: 5 });
+  const bind = { 'x_parentid@odata.bind': `/x_parents(${x_parentid})` };
+  const { x_orderid } = await org.must('POST', 'x_orders', { x_name: 'a', x_amount: 3, ...bind });
+  await org.must('POST', 'x_orders', { x_name: 'b', x_amount: 1, ...bind });
+  for (const who of ['admin', 'reader']) {
+    const values = async (query) => (await org.read(query, who)).map((row) => [row.x_name, row.x_fromparent]);
+    assert.deepEqual(
+      await values('$select=x_name,x_fromparent&$orderby=x_name'),
+      [
+        ['a', 8],
+        ['b', 6],
+      ],
+      who,
+    );
+    assert.deepEqual(await values('$select=x_name,x_fromparent&$filter=x_fromparent eq 8'), [['a', 8]], who);
+    const single = await org.call(who, 'GET', `x_orders(${x_orderid})?$select=x_fromparent`);
+    assert.deepEqual([single.status, single.body.x_fromparent], [200, 8], who);
+    const [up, down] = [await values('$orderby=x_fromparent asc'), await values('$orderby=x_fromparent desc')];
+    assert.deepEqual(up, down, `${who}: the order is ignored`);
+  }
+  for (const route of ['x_parents', `x_orders?$expand=x_parentid`]) {
+    const refused = await org.call('reader', 'GET', route);
+    assert.deepEqual([refused.status, refused.body.error.code], [403, '0x80040220'], route);
+    assert.match(refused.body.error.message, /prvReadx_parent/i, route);
+  }
+});
