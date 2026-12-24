@@ -253,7 +253,27 @@ test('a JSON.NET portal routes hosted URL shapes as the hosted Web API does', as
 test('without the JSON.NET observation the local routes keep their answers', async (t) => {
   const { call } = await portal(t, { observed: null });
   assert.equal((await call('GET', `/_api/x_items(${ITEM})/?$select=x_name`)).status, 404);
-  assert.equal((await call('HEAD', `/_api/x_items(${ITEM})?$select=x_name`)).status, 200);
+});
+
+// dec17-portal method-head-entity and method-options, and a later HEAD of a row on another site (two runs each): every
+// recorded hosted site answers 406, so no site setting selects it.
+test('HEAD and OPTIONS of a published table answer 406 without a site observation', async (t) => {
+  const { call } = await portal(t, { observed: null });
+  for (const method of ['HEAD', 'OPTIONS'])
+    for (const route of [`/_api/x_items(${ITEM})?$select=x_name`, '/_api/x_items']) {
+      const answer = await call(method, route);
+      assert.equal(answer.status, 406, `${method} ${route}`);
+      assert.equal(answer.text, '', `${method} ${route}`);
+      assert.equal(answer.headers.get('content-length'), '0', `${method} ${route}`);
+      assert.equal(answer.headers.get('content-type'), null, `${method} ${route}`);
+    }
+});
+
+// @test-kind unproven: neither method was recorded for a table the Web API does not publish
+test('HEAD and OPTIONS of a table that is not published keep their refusals without a site observation', async (t) => {
+  const { call } = await portal(t, { observed: null });
+  assert.equal((await call('HEAD', '/_api/contacts')).status, 404);
+  assert.equal((await call('OPTIONS', '/_api/contacts')).status, 405);
 });
 
 // dec17-portal method-put-entity, method-delete-collection and method-post-entity-key (demo runs a and b of two sessions).

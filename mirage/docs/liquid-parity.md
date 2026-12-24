@@ -277,11 +277,17 @@ name in a `HEAD` or a write. A write with `<`, `>` or `&` that is not part of an
 rule to it. The query and the body are not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. The local
 routes under `/_sim/` do not apply the rule.
 
-The page has the recorded title, heading, error ID and time. The hosted script block is not replayed, so the page is
-shorter than the hosted one.
+The page has the recorded title, heading, error ID and time. It does not have the hosted script block: that is the
+platform's telemetry script, with identifiers of the hosted site and request. Mirage has no telemetry service and no such
+identifiers, and does not copy the platform's script. So the page is shorter than the hosted one (about 1.1 kB, not 3282
+bytes) and sends nothing.
 
-A `HEAD` of a row that asks for JSON answers 406 with no body and no content type (recorded, two runs). Mirage answers so on
-a site with [`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md); without it, 200.
+#### HEAD and OPTIONS of the Web API
+
+`HEAD` and `OPTIONS` answer 406 with no body and no content type, on every site. No recorded hosted site answered 200:
+`HEAD` of a row (two sites) and `OPTIONS` of a table (one site) answered 406, two runs each. A table the Web API does not
+publish was not recorded: it keeps its own refusal (`HEAD` 404, `OPTIONS` 405), and answers 406 on a site with
+[`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md).
 
 The diagnostics list shows `PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
 [`observed.requestValidation: diagnostic`](../../docs/configuration.md) turns the rule off.

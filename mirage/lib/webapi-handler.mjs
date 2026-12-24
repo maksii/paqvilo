@@ -1028,10 +1028,7 @@ function diagnosticEntitySet(pathname) {
     if (url.pathname === '/_api') throw unknownSet('_api');
     throw new DataError('The /_api prefix is case-sensitive.', 500, 'WebApiRoutePrefixCase', { hideInner: true });
   }
-  // HEAD on a JSON.NET portal answers 406 with no body (dec17-portal method-head-entity, two runs), as OPTIONS does
-  // (dec17-portal spare-more method-options, runs a and b).
-  // A rich text image read reaches this handler from another path (server.mjs) and keeps its HEAD.
-  if (jsonNet && ['HEAD', 'OPTIONS'].includes(req.method) && String(req.url).startsWith('/_api/')) {
+  if (answersNotAcceptable(req, url, deps, jsonNet)) {
     // With the gateway's request id and the response code alone, as a write's answer (method-head-entity and spare-more
     // method-options, runs a and b).
     res.writeHead(406, {
@@ -1848,6 +1845,28 @@ function assertPreferWellFormed(header) {
       hideInner: true,
       dataverseFailure: true,
     });
+}
+
+// HEAD and OPTIONS answer 406 with no body on every recorded hosted site: a HEAD of a row (dec17-portal method-head-entity,
+// two runs; a later recording on another site, two runs) and an OPTIONS of a table (dec17-portal spare-more method-options,
+// runs a and b). A rich text image read reaches this handler from another path (server.mjs) and keeps its HEAD. Neither
+// method was recorded for a table the Web API does not publish: only a JSON.NET portal refuses it before the table.
+function answersNotAcceptable(req, url, deps, jsonNet) {
+  if (!['HEAD', 'OPTIONS'].includes(req.method) || !String(req.url).startsWith('/_api/')) return false;
+  return jsonNet || namesPublishedTable(req, url, deps);
+}
+
+function namesPublishedTable(req, url, deps) {
+  try {
+    const target = parseWebApiRoute(url.pathname);
+    if (configurationTable(deps.store, target.set)) return false;
+    const mapping = resolveSet(deps.store, target.set, req.headers['pcf-entity-logical-name']);
+    requestPolicy(deps.store, deps, mapping, target, 'GET');
+    return true;
+  } catch {
+    // The request goes on and answers its own refusal.
+    return false;
+  }
 }
 
 function requestContext(req, res, url, deps, target, method) {

@@ -150,12 +150,14 @@ test('the same requests without an entity read and write', async (t) => {
 });
 
 test('a HEAD of a row that asks for JSON answers 406 without a body or a content type', async (t) => {
-  const { call } = await portal(t);
-  const head = await call('HEAD', ROW + '?$select=x_name', { headers: { accept: 'application/json' } });
-  assert.equal(head.status, 406);
-  assert.equal(head.headers.get('content-length'), '0');
-  assert.equal(head.headers.get('content-type'), null);
-  assert.equal(head.text, '');
+  for (const observed of [HOSTED, null]) {
+    const { call } = await portal(t, observed);
+    const head = await call('HEAD', ROW + '?$select=x_name', { headers: { accept: 'application/json' } });
+    assert.equal(head.status, 406);
+    assert.equal(head.headers.get('content-length'), '0');
+    assert.equal(head.headers.get('content-type'), null);
+    assert.equal(head.text, '');
+  }
 });
 
 // @test-kind unproven: not recorded: a write without a token, an entity in the query string or before the table name
