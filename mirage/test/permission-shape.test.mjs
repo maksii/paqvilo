@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { runDataCommand } from '../lib/data-generation.mjs';
 import { assertPermissionShape } from '../lib/permission-shape.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 
@@ -38,7 +39,7 @@ const WRONG = [
 /** The first value of each field: a request for every value takes too long, and the check of the values is one function. */
 const FIRST = WRONG.filter(([name], index) => WRONG.findIndex(([other]) => other === name) === index);
 
-async function fixture(t) {
+async function fixture(t, options = () => ({})) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-permission-shape-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const sourceDir = path.join(directory, 'portal');
@@ -49,6 +50,7 @@ async function fixture(t) {
     '- adx_webroleid: 40000000-0000-4000-8000-000000000070\n  adx_name: Member\n',
   );
   const app = await createSimulator({
+    ...(await options(directory)),
     sourceDir,
     port: 0,
     watch: false,
@@ -80,7 +82,7 @@ async function fixture(t) {
     assert.equal(body.error.parameter, parameter, `${label}: ${body.error.message}`);
     assert.deepEqual(state(), before, label);
   };
-  return { app, send, state, refused };
+  return { app, send, state, refused, directory, sourceDir };
 }
 
 test('an update or a new permission with a field of another shape is refused', async (t) => {
@@ -137,4 +139,60 @@ test('an absent field is no field of another shape', () => {
   assertPermissionShape({ ...RULE, name: 7, parentPermissionId: { id: 'parent' } });
   assertPermissionShape({ ...RULE, scope: 'unresolved', enabled: false });
   assert.throws(() => assertPermissionShape({ ...RULE, scope: 'unresolved' }), { status: 400, parameter: 'scope' });
+});
+
+test('a dataset file with a permission of another shape is refused at a refresh, by the data command and at a start', async (t) => {
+  let file, module;
+  const write = (permissions) => fs.writeFile(file, JSON.stringify({ version: String(Math.random()), permissions }));
+  const second = { ...RULE, id: 'second' };
+  const { app, send, refused, directory, sourceDir } = await fixture(t, async (root) => {
+    file = path.join(root, 'items.json');
+    module = path.join(root, 'contoso-pack.mjs');
+    await write([second]);
+    await fs.writeFile(
+      module,
+      `import fs from 'node:fs/promises';
+const items = async () => JSON.parse(await fs.readFile(new URL('./items.json', import.meta.url), 'utf8'));
+export default { id: 'contoso', name: 'Contoso', description: 'Invented pack', matches: () => true, presets: () => ({}), datasets: { items }, profiles: { smoke: {} }, dataset: items };
+`,
+    );
+    return {
+      dataPacks: [{ module }],
+      startupProfile: { name: 'team', datasets: [{ id: 'items', pack: 'contoso' }] },
+    };
+  });
+  const ids = () => app.store.state.permissions.map(({ id }) => id);
+  assert.deepEqual(ids(), ['notes', 'second']);
+  const { body: exported } = await send('GET', '/state/export');
+  const stateFile = path.join(directory, 'copy.json');
+  await fs.writeFile(stateFile, JSON.stringify(exported));
+  const generate = () =>
+    runDataCommand(['generate'], {
+      pack: 'contoso',
+      profile: 'smoke',
+      state: stateFile,
+      source: sourceDir,
+      'pack-module': [module],
+    });
+  for (const [name, value] of FIRST) {
+    await write([second, { ...RULE, id: 'third', [name]: value }]);
+    await refused(`refresh ${name}`, name, 'POST', '/datasets/items/refresh', {});
+    const before = await fs.readFile(stateFile, 'utf8');
+    await assert.rejects(generate(), { status: 400, parameter: name }, `data generate ${name}`);
+    assert.equal(await fs.readFile(stateFile, 'utf8'), before);
+  }
+  const started = createSimulator({
+    sourceDir,
+    port: 0,
+    watch: false,
+    stateFile: path.join(directory, 'new.json'),
+    dataPacks: [{ module }],
+    startupProfile: { name: 'team', datasets: [{ id: 'items', pack: 'contoso' }] },
+  });
+  await assert.rejects(started, /Permission \w+ must be .*\(permission "third" of Dataset items\)/);
+  await write([second, { ...RULE, id: 'third' }]);
+  assert.equal((await send('POST', '/datasets/items/refresh', {})).status, 200);
+  assert.deepEqual(ids(), ['notes', 'second', 'third']);
+  await generate();
+  assert.ok(JSON.parse(await fs.readFile(stateFile, 'utf8')).permissions.some(({ id }) => id === 'third'));
 });
