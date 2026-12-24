@@ -970,10 +970,10 @@ function assertUploadable(files, limits, blocked) {
  *     the token (header or field, else the 500 page), Add files' file (else the 500 page), the record (500), the write or
  *     delete permission (400), New folder's empty name (204), the integration (500), then the operation (204; failures as
  *     { Message } with the module's status).
- * Recorded with the integration off for a Contact scope permission (two runs), used for every visitor whose permission
- * reads only some rows: a missing record answers 500 on each service, also on the list, and a delete for an existing
- * record that the visitor cannot read answers "not enabled". With the integration on neither is recorded: the answer
- * stays the refusal, before anything is read or stored.
+ * Recorded with the integration off, alike for a Contact, Account, Parent and Global scope permission (two runs): a
+ * missing record answers 500 on each service, also on the list, and a delete for an existing record that the visitor
+ * cannot read answers "not enabled". With the integration on neither is recorded: the answer stays the refusal, before
+ * anything is read or stored.
  * Local route: GET PORTAL_DOCUMENTS_ROUTE<table>/<id>/<name>[?folder=a/b] answers a listed file's bytes; any other member
  * of it answers 501 PortalDocumentMemberUnsupported.
  */
@@ -1037,9 +1037,11 @@ function assertUploadable(files, limits, blocked) {
     }
     return Boolean(store.allowed?.(mapping.logicalName, 'read', { [mapping.idColumn]: null }, identity));
   };
-  // Whether the answers recorded with the integration off for a visitor who reads only some rows of the table apply.
-  const offForPartialReader = (logicalName, identity) => {
-    if (integrationOn() || tableReadable(logicalName, identity)) return false;
+  // Whether the answers recorded with the integration off apply: the visitor has a read permission on the table, in any
+  // scope (Global, Contact, Account and Parent answered alike).
+  const offForReader = (logicalName, identity) => {
+    if (integrationOn()) return false;
+    if (tableReadable(logicalName, identity)) return true;
     try {
       return store.rules(store.resolveMapping(lower(logicalName)).logicalName, 'read', identity).length > 0;
     } catch {
@@ -1075,8 +1077,9 @@ function assertUploadable(files, limits, blocked) {
     });
     const target = recordOf(regarding.LogicalName, regarding.Id);
     span(target, { transfer: 'list' });
-    if (!target && offForPartialReader(regarding.LogicalName, identity))
-      return message(res, 500, NO_ELEMENTS, 'NotFound');
+    // An earlier recording answered a missing record under Global scope with AccessDenied; two later runs with the same
+    // missing id answered this 500. Why is not recorded; the later one is followed.
+    if (!target && offForReader(regarding.LogicalName, identity)) return message(res, 500, NO_ELEMENTS, 'NotFound');
     if (!target || !store.allowed(target.logical, 'read', target.row, identity))
       return send(res, 200, envelope([], 0, true));
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
@@ -1146,11 +1149,11 @@ function assertUploadable(files, limits, blocked) {
     return addFiles(res, files, fields, { target, path, ensure, limits });
   }
 
-  // A write for a missing record. Recorded: the 500 of New folder for a visitor who reads the whole table, and all four
-  // answers with the integration off for one who reads some rows. Assumed: with the integration off both visitors get the
-  // same answers. Any other visitor gets the permission answer, which does not tell whether a record exists.
+  // A write for a missing record. Recorded with the integration off, for a read permission of each scope: all four answers.
+  // With it on nothing is recorded: a visitor who reads the whole table gets the 500, any other the permission answer,
+  // which does not tell whether a record exists. So does a visitor without a read permission, integration on or off.
   function missingRecord(res, action, { fields, logicalName, identity, denied }) {
-    if (!tableReadable(logicalName, identity) && !offForPartialReader(logicalName, identity)) return denied();
+    if (!tableReadable(logicalName, identity) && !offForReader(logicalName, identity)) return denied();
     if (!integrationOn()) {
       if (action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
       if (action === 'addfolder' && !String(fields.name ?? '')) return errorPage(res, 'NotFound');
@@ -1162,7 +1165,7 @@ function assertUploadable(files, limits, blocked) {
   // the refusal. The visitor had Delete on Document Location; without it the refusal stays (not recorded).
   const deleteReachesIntegration = (target, identity) =>
     !store.allowed(target.logical, 'read', target.row, identity) &&
-    offForPartialReader(target.logical, identity) &&
+    offForReader(target.logical, identity) &&
     store.rules(LOCATION, 'delete', identity).length > 0;
 
   // New folder: the name and the depth limit, then the folder under the record location (created on first use).

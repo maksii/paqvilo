@@ -83,6 +83,7 @@ async function documents(
     wrapStorage = (provider) => provider,
     wrapSharepoint = (sharepoint) => sharepoint,
     diagnostic = null,
+    accountId = null,
   } = {},
 ) {
   const owner = ownedFixture(t);
@@ -110,7 +111,7 @@ async function documents(
     blockedExtensions: () => ['exe'],
     diagnostic,
   });
-  const identity = { id: CONTACT, contactId: CONTACT, roles: ['Member'] };
+  const identity = { id: CONTACT, contactId: CONTACT, accountId, roles: ['Member'] };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (!(await service.handle(req, res, url, { identity, csrf: CSRF, origin: ORIGIN }))) {
@@ -475,8 +476,8 @@ test('F7: a list without the token or X-Requested-With answers the sign-in chall
   );
 });
 
-// @test-kind observation: F7 direct-s0.json data-missing-record, data-other-table, data-no-regarding: a missing or unreadable record answers AccessDenied before the integration check; no regarding answers 500
-test('F7: a list for a missing or unreadable record answers AccessDenied; no regarding answers 500', async (t) => {
+// @test-kind observation: F7 direct-s0.json data-other-table, data-no-regarding: an unreadable record answers AccessDenied before the integration check; no regarding answers 500. F7 data-missing-record had AccessDenied for a missing record too; two later runs (2026-12-24) with the same missing id answered 500 "Sequence contains no elements", which is followed
+test('F7: a list for an unreadable record answers AccessDenied; a missing record and no regarding answer 500', async (t) => {
   const { post } = await documents(t, { permissions: ALL, withStorage: false });
   const denied = {
     SharePointItems: [],
@@ -488,13 +489,13 @@ test('F7: a list for a missing or unreadable record answers AccessDenied; no reg
     ConfigError: false,
   };
   const page = { sortExpression: 'FileLeafRef ASC', page: 1, pageSize: 10, folderPath: '' };
-  for (const target of [
-    { ...regarding, Id: MISSING },
-    { ...regarding, LogicalName: 'x_other', Id: OTHER },
-  ]) {
-    const response = await post('data.json', { regarding: target, ...page });
-    assert.deepEqual([response.status, await response.json()], [200, denied], target.LogicalName);
-  }
+  const unreadable = await post('data.json', {
+    regarding: { ...regarding, LogicalName: 'x_other', Id: OTHER },
+    ...page,
+  });
+  assert.deepEqual([unreadable.status, await unreadable.json()], [200, denied]);
+  const missing = await post('data.json', { regarding: { ...regarding, Id: MISSING }, ...page });
+  assert.deepEqual([missing.status, await missing.json()], [500, { Message: 'Sequence contains no elements' }]);
   const none = await post('data.json', page);
   assert.deepEqual(
     [none.status, await none.json()],
@@ -603,12 +604,42 @@ const contactScope = (childOperations = ['read', 'create', 'update', 'append', '
   },
   child(childOperations),
 ];
+// The case permission of each scope: OWN is linked to the visitor's contact and account and to a parent row that the
+// visitor reads, CASE to nothing or to a parent row that the visitor cannot read.
+const ACCOUNT = '77777777-7777-4777-8777-777777777766';
+const OWN_OTHER = '77777777-7777-4777-8777-777777777767';
+const allDocuments = child(['read', 'create', 'update', 'append', 'delete']);
+const SCOPES = {
+  contact: contactScope(),
+  account: [{ ...contactScope()[0], scope: 'account', field: 'x_accountid' }, allDocuments],
+  parent: [
+    { ...contactScope()[0], id: 'other', entity: 'x_other' },
+    {
+      ...parent(['read', 'appendTo', 'update']),
+      scope: 'parent',
+      parentPermissionId: 'other',
+      relationship: { entity: 'x_other', from: 'x_parentid', to: 'x_otherid' },
+    },
+    allDocuments,
+  ],
+  global: ALL,
+};
 async function contactDocuments(t, { permissions = contactScope(), ...options } = {}) {
-  const service = await documents(t, { permissions, ...options });
+  const service = await documents(t, { permissions, accountId: ACCOUNT, ...options });
+  service.store.state.tables.x_other.push({
+    x_otherid: OWN_OTHER,
+    x_name: 'Invented own parent',
+    x_contactid: { id: CONTACT, logical_name: 'contact' },
+    statecode: 0,
+    statuscode: 1,
+  });
+  service.store.state.tables.x_case[0].x_parentid = { id: OTHER, logical_name: 'x_other' };
   service.store.state.tables.x_case.push({
     x_caseid: OWN,
     x_name: 'Invented own case',
     x_contactid: { id: CONTACT, logical_name: 'contact' },
+    x_accountid: { id: ACCOUNT, logical_name: 'account' },
+    x_parentid: { id: OWN_OTHER, logical_name: 'x_other' },
     statecode: 0,
     statuscode: 1,
   });
@@ -651,29 +682,41 @@ const REFUSED = {
   delete: [400, DELETE_DENIED],
 };
 
-// @test-kind observation: recorded 2026-12-24 in two runs, own table, Contact scope with all rights, child permission with all rights, integration off: the 15 answers for a readable, an unreadable and a missing record
-test('with the integration off a Contact scope visitor gets the recorded answer for each kind of record', async (t) => {
-  for (const variant of [{ withStorage: false }, { observed: { sharePointIntegration: 'off' } }]) {
-    const { answers } = await contactDocuments(t, variant);
-    const notEnabled = [500, NOT_ENABLED];
-    assert.deepEqual(
-      await answers(OWN),
-      { list: notEnabled, folder: notEnabled, emptyFolder: [204, ''], files: notEnabled, delete: notEnabled },
-      'readable',
-    );
-    assert.deepEqual(await answers(CASE), { ...REFUSED, delete: notEnabled }, 'unreadable');
-    assert.deepEqual(
-      await answers(MISSING),
-      {
-        list: [500, NO_ELEMENTS],
-        folder: [500, NO_ELEMENTS],
-        emptyFolder: [500, HTML_ERROR],
-        files: [500, 'PrimaryIdAttribute can not be null.'],
-        delete: [500, NO_ELEMENTS],
-      },
-      'missing',
-    );
-  }
+// @test-kind security+observation: recorded 2026-12-24 in two runs, own tables, the table permission in Contact, Account, Parent and Global scope with all rights, child permission with all rights, integration off: the 15 answers for a readable, an unreadable (none under Global) and a missing record. Read only once in the second run: New folder on the readable record for Account and Parent, and the three lists for Parent
+test('with the integration off each scope gives the recorded answer for each kind of record', async (t) => {
+  const notEnabled = [500, NOT_ENABLED];
+  for (const [scope, permissions] of Object.entries(SCOPES))
+    for (const variant of [{ withStorage: false }, { observed: { sharePointIntegration: 'off' } }]) {
+      const { answers, store } = await contactDocuments(t, { permissions, ...variant });
+      const before = structuredClone(store.state.tables);
+      assert.deepEqual(
+        await answers(OWN),
+        { list: notEnabled, folder: notEnabled, emptyFolder: [204, ''], files: notEnabled, delete: notEnabled },
+        `${scope}: readable`,
+      );
+      if (scope !== 'global')
+        assert.deepEqual(await answers(CASE), { ...REFUSED, delete: notEnabled }, `${scope}: unreadable`);
+      assert.deepEqual(
+        await answers(MISSING),
+        {
+          list: [500, NO_ELEMENTS],
+          folder: [500, NO_ELEMENTS],
+          emptyFolder: [500, HTML_ERROR],
+          files: [500, 'PrimaryIdAttribute can not be null.'],
+          delete: [500, NO_ELEMENTS],
+        },
+        `${scope}: missing`,
+      );
+      assert.deepEqual(store.state.tables, before, `${scope}: nothing is written`);
+    }
+});
+
+// @test-kind security: with the integration on no answer for a missing record is recorded; a visitor who reads the whole table keeps the answers Mirage gave before
+test('with the integration on a Global scope visitor keeps the answers for a missing record', async (t) => {
+  const { answers } = await contactDocuments(t, { permissions: SCOPES.global });
+  const none = [500, NO_ELEMENTS];
+  const expected = { list: [200, LIST_DENIED], folder: none, emptyFolder: none, files: none, delete: none };
+  assert.deepEqual(await answers(MISSING), expected);
 });
 
 // @test-kind security: with the integration on nothing is recorded for an unreadable or a missing record, so each service refuses it before the storage is read or written

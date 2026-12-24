@@ -1057,7 +1057,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   as `filecontent: { text }` or `{ base64 }`.
 - With the SharePoint integration off, the document services answer a missing record, and a delete for a record the visitor
   cannot read, as recorded on a hosted site: the first with 500, also on the list, the second with "not enabled". Before,
-  a visitor who does not read the whole table got the permission answer. Add files for a missing record answers
+  a visitor who does not read the whole table got the permission answer, and a list for a missing record answered 200 with
+  `AccessDenied: true`, also under Global scope. Add files for a missing record answers
   "PrimaryIdAttribute can not be null.". Correct a test that expects the old answers. The
   [SharePoint guide](../mirage/docs/sharepoint.md#power-pages-document-control) lists the answers.
 - Edits of portal content reload quickly, without reading the Solutions again or saving state. Pages keep answering during

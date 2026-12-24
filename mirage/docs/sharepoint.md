@@ -133,8 +133,9 @@ A write's token header is checked before its body is read, and a declared length
 any read; Add files without the header is read within that bound before its form field is checked. An unexpected failure
 answers "Error completing request." and its detail goes to the local diagnostics (`SHAREPOINT_SERVICE_FAILED`).
 
-With the integration off, the record and the permission are checked before the integration. A visitor with a Contact
-scope permission on the table and all rights on document locations was recorded in two runs:
+With the integration off, the record and the permission are checked before the integration. This was recorded in two
+runs, for a visitor with a Contact, Account, Parent or Global scope permission on the table and all rights on document
+locations. The scope changes nothing, but under Global scope no record is unreadable:
 
 | Request                       | Record the visitor reads | Existing record the visitor cannot read | Missing record                            |
 | ----------------------------- | ------------------------ | --------------------------------------- | ----------------------------------------- |
@@ -144,12 +145,16 @@ scope permission on the table and all rights on document locations was recorded 
 | Add files                     | 500 not enabled          | 400 no write permission                 | 500 "PrimaryIdAttribute can not be null." |
 | Delete                        | 500 not enabled          | 500 not enabled                         | 500 "Sequence contains no elements"       |
 
-So with the integration off these answers tell whether a record exists, as on the hosted site. Mirage gives them to every
-visitor whose permission reads only some rows (only Contact scope was recorded). With a Global scope permission a list
-for a missing record answers 200 with `AccessDenied: true` (recorded). New folder answers the 500 of the table
-(recorded), and the other three writes for a missing record are assumed to answer as in the table. A visitor without a
-read permission on the table gets the permission answer for every record. Delete for a record the visitor cannot read
-also needs Delete on document locations to answer "not enabled"; without it the refusal stays (not recorded).
+In the second run some of these were read once only: New folder for the readable record under Account and Parent scope,
+and the list under Parent scope.
+
+So with the integration off these answers tell whether a record exists, as on the hosted site. An earlier recording
+answered a list for a missing record under Global scope with 200 and `AccessDenied: true`. The two later runs, with the
+same missing ID, answered the 500 of the table, and Mirage follows them. Why they differ is not recorded.
+
+A visitor without a read permission on the table gets the permission answer for every record. Delete for a record the
+visitor cannot read also needs Delete on document locations to answer "not enabled"; without it the refusal stays. Both
+are not recorded.
 
 With the integration on none of this is recorded. A record the visitor cannot read is refused before anything is read or
 stored. A missing record gets the same refusal, or, on a write by a visitor who reads the whole table, 500 "Sequence
