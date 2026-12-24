@@ -641,9 +641,15 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   timeline then refuses every file; the start names such a form with `FORM_TIMELINE_KEY_WITHOUT_EFFECT`. And a good file
   beside one that is too big stores the comment although the answer is 500, so sending it again stores it twice.
 
+  The page's `attachmentSettings` are signed and hold for the site, the table and the record that it showed; those of
+  another record answer 403. The rules are read from the form at each comment, so an open page follows reloaded sources.
+  After a restart of Mirage, load the page again: a comment with a file answers 403. **What stays open:** the request does not
+  name the form. When two forms show the same record, a script can send the settings of the one with the wider rules. Give
+  both the same rules, or check the files in a plug-in.
+
   Not recorded: a timeline with metadata of type Notes only (its button follows those settings and its files are not
   checked), `AttachFileRestrictAccept` false, several files that begin with one that is too big (refused with 400 here),
-  Bootstrap 3, and a request whose `attachmentSettings` are missing or changed (refused with 403 here).
+  Bootstrap 3, and a request whose `attachmentSettings` are missing, changed or of another record (refused with 403 here).
 
 - **Activities.** The timeline admits the activity tables named by the activitytypecode conditions of the **Portal
   Timeline View** (the activitypointer view `620cdb5e-d7c9-e511-80d1-00155d20b011`, or that name in the Solutions). The

@@ -22,13 +22,12 @@ const TIMELINE_KEYS_WITHOUT_EFFECT = {
 };
 
 /**
- * The file rules of a timeline's metadata, which the page sends back with a comment. Without AttachFileRestrictAccept the
+ * The file rules of a timeline's metadata. Without AttachFileRestrictAccept the
  * types are restricted, so settings that name no accepted type refuse every file (recorded 2026-12-24, two runs).
  * `text(value, fallback)` reads a localized message.
  */
 export function timelineFileRules(settings, text) {
   return {
-    t: 'timeline-files',
     restrict: settings.AttachFileRestrictAccept !== false,
     accept: String(settings.AttachFileAccept ?? ''),
     extensions: String(settings.AttachFileAcceptExtensions ?? ''),

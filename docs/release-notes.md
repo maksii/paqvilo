@@ -345,8 +345,8 @@ Then check the lists below for what your project uses.
 - A timeline now follows its form metadata of type Timeline and refuses files by type and size, as on a live site. Settings
   under other names than a live site reads refuse every file: correct the keys that the warning
   `FORM_TIMELINE_KEY_WITHOUT_EFFECT` names. It replaces `FORM_TIMELINE_METADATA_UNSUPPORTED`. The control has the class
-  `entity-timeline` instead of `entity-notes` on Bootstrap 5, and a script that posts a file must send the page's
-  `attachmentSettings`.
+  `entity-timeline` instead of `entity-notes` on Bootstrap 5, and a script that posts a file must send the
+  `attachmentSettings` of the page that shows the same record.
 - The frame of an open form dialog of a list or subgrid now has a `src` without the origin, as on a live site, such as
   `/_portal/modal-form-template-path/…`. Correct a script or test that compares the whole address. The details and edit
   frames also have a `title`, and a quick view that never showed a record has no `height: 0px`.

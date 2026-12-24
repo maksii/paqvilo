@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { signInHeaders } from '../testing/session.mjs';
+import { protectConfiguration, unprotectConfiguration } from '../lib/native-services.mjs';
 import { platformChangeDiagnostics } from '../lib/platform-changes.mjs';
 import {
   CONTACT,
@@ -11,6 +12,7 @@ import {
   PERMISSIONS,
   PLAIN,
   SITE,
+  changeTimeline,
   startTimeline,
   storedComments,
 } from './fixtures/timeline-files.mjs';
@@ -54,7 +56,7 @@ async function openTimeline(t, options) {
     });
     return [response.status, await response.text()];
   };
-  return { app, html, comment };
+  return { app, html, settings, comment };
 }
 
 // The two cases with two files and the live site's own messages are from one run; with the form's messages from two.
@@ -173,6 +175,44 @@ test('changed or missing file settings and missing permissions store nothing', a
       assert.match(body, /You don't have the appropriate permissions\./);
     }
     assert.deepEqual(storedComments(refused.app), NOTHING);
+  }
+});
+
+const UNRESTRICTED = { ...PLAIN, AttachFileRestrictAccept: false, AttachFileMaximumSize: undefined };
+const REFUSED = [
+  403,
+  '{"Message":"Invalid_Request","InnerError":{"Message":"Invalid_Request","Code":"Invalid_Request"}}',
+];
+
+// @test-kind security: the signed file settings hold for the record, table and site that the page showed; a request that takes those of another page is refused like changed ones and stores nothing (not recorded)
+test('file settings of another record, table or site store nothing', async (t) => {
+  for (const step of [false, true]) {
+    const open = await openTimeline(t, { timeline: UNRESTRICTED, step });
+    const strict = await openTimeline(t, { step });
+    const otherRecord = '73000000-0000-4000-8000-0000000000a1';
+    const page = unprotectConfiguration(open.settings);
+    assert.deepEqual(await open.comment([TEXT]), [201, ''], 'the own settings of the page');
+    for (const change of [{ parent: otherRecord }, { entity: 'x_claim' }, { w: otherRecord }, { t: 'subgrid' }])
+      assert.deepEqual(
+        await strict.comment([OK], { attachmentSettings: protectConfiguration({ ...page, ...change }) }),
+        REFUSED,
+        JSON.stringify(change),
+      );
+    assert.deepEqual(storedComments(strict.app), NOTHING);
+  }
+});
+
+// @test-kind security: a page that is open while the sources change follows the rules of the changed form, as an open grid does (not recorded)
+test('an open page follows the timeline settings of reloaded sources', async (t) => {
+  for (const step of [false, true]) {
+    const { app, comment } = await openTimeline(t, { timeline: UNRESTRICTED, step });
+    await changeTimeline(app, OWN_TEXTS);
+    assert.deepEqual(await comment([TEXT]), [400, '{"Message":"wrong type"}']);
+    assert.deepEqual(storedComments(app), NOTHING);
+    assert.deepEqual(await comment([OK]), [201, '']);
+    await changeTimeline(app, null);
+    assert.deepEqual(await comment([OK]), REFUSED, 'the form offers no Add any more');
+    assert.deepEqual(storedComments(app), stored(OK));
   }
 });
 

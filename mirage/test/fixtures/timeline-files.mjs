@@ -86,6 +86,16 @@ function siteFiles({ timeline, step, bootstrap5 }) {
   };
 }
 
+const sites = new WeakMap();
+/** Gives the form of a running site another timeline metadata, or none, and loads the sources again. */
+export async function changeTimeline(app, timeline) {
+  const { directory, ...options } = sites.get(app);
+  await fs.rm(path.join(directory, options.step ? 'one.advancedformmetadata.yml' : 'order.basicformmetadata.yml'));
+  for (const [name, body] of Object.entries(siteFiles({ timeline, ...options })))
+    await fs.writeFile(path.join(directory, name), body);
+  await app.reload();
+}
+
 export async function startTimeline(
   t,
   { timeline = PLAIN, step = false, bootstrap5 = true, permissions = PERMISSIONS, defaultTab = 'ActivitiesTab' } = {},
@@ -140,6 +150,7 @@ export async function startTimeline(
     },
   });
   owned.add(() => app.close());
+  sites.set(app, { directory: path.join(root, 'site'), step, bootstrap5 });
   return app;
 }
 

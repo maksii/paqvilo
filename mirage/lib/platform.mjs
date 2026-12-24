@@ -4580,17 +4580,26 @@ function prepopulateValue(row, identity, now) {
       continue;
     }
     if (cell.type === 'notes') {
-      // A notescontrol whose default tab is ActivitiesTab is the activity timeline: it lists the record's activities
-      // instead of its notes and adds portal comments, not notes.
-      const timeline = String(cell.defaultTab ?? '').toLowerCase() === 'activitiestab';
-      const settings = { ...cell.settings, ...notesControlSettings(metadataRows, timeline) };
+      const timeline = isTimelineCell(cell);
+      const settings = notesCellSettings(metadataRows, cell, timeline);
       const createConfigured = settings.CreateEnabled === true;
       const target = { objectid: { id, logical_name: schema.entity } };
       // A form whose notes allow adding carries its note attachment settings, even when the
       // visitor may not add.
       if (settings.CreateEnabled === true)
         settings.attachmentToken = timeline
-          ? timelineAttachmentToken(metadataRows, settings, formLanguage)
+          ? // Signed as a grid's configuration is: it names the form, and the service reads the rules from the sources.
+            protectConfiguration({
+              t: 'timeline-files',
+              w: websiteId,
+              kind,
+              form: schemaSourceId ?? definition?.id ?? name,
+              step: schema.stepId ?? null,
+              control: cell.id,
+              entity: schema.entity,
+              parent: canonicalId(id),
+              lcid: formLanguage.lcid,
+            })
           : noteAttachmentToken(definition?.id ?? name, settings);
       for (const [flag, operation] of [
         ['CreateEnabled', 'create'],
@@ -6083,14 +6092,22 @@ function notesControlSettings(rows, timeline) {
   );
 }
 
+const notesCellSettings = (rows, cell, timeline) => ({ ...cell.settings, ...notesControlSettings(rows, timeline) });
+/** Whether a notes control is the activity timeline: it lists the record's activities and adds portal comments, not notes. */
+export const isTimelineCell = (cell) =>
+  cell.type === 'notes' && String(cell.defaultTab ?? '').toLowerCase() === 'activitiestab';
+
 /**
- * The file rules that a timeline's page sends back with a comment, signed: the service trusts them. The platform encrypts
- * them. A timeline with Notes metadata only was not recorded: its files stay unchecked.
+ * The rules for the files of a timeline comment from the form's metadata as it is now, or null for a timeline that offers
+ * no Add. A timeline with Notes metadata only was not recorded: its files stay unchecked.
  */
-function timelineAttachmentToken(rows, settings, language) {
-  const text = (value, fallback) => formText(value, fallback, language);
-  const rules = timelineFileRules(settings, text);
-  return protectConfiguration(timelineMetadata(rows) ? rules : { ...rules, restrict: false, maximumSize: 0 });
+export function timelineCommentRules({ portal, kind, definition, stepId, cell, lcid }) {
+  const rows = formMetadataRows(portal, kind === 'webform' ? null : definition, stepId);
+  const settings = notesCellSettings(rows, cell, true);
+  if (settings.CreateEnabled !== true) return null;
+  const language = requestLanguage({ __language: { lcid } }, portal);
+  const rules = timelineFileRules(settings, (value, fallback) => formText(value, fallback, language));
+  return timelineMetadata(rows) ? rules : { ...rules, restrict: false, maximumSize: 0 };
 }
 
 const TIMELINE_ADD_LABEL = 'Add a Comment';

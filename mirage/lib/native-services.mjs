@@ -47,7 +47,7 @@ import {
   PAGE_HEADERS,
   contentDisposition,
 } from './response-headers.mjs';
-import { contextualViewFetchXml, portalCommentAllowed } from './platform.mjs';
+import { contextualViewFetchXml, isTimelineCell, portalCommentAllowed, timelineCommentRules } from './platform.mjs';
 import {
   NATIVE_STATE_ACTIONS,
   assertActionSource,
@@ -3788,11 +3788,28 @@ function commentLookup(context, column, target, id) {
     : { [column]: { id: canonical(id), logical_name: target.logicalName } };
 }
 
-/** The file rules that the page's form metadata gave, from the setting text that the page sends back unchanged. */
-function submittedFileRules(token) {
-  const rules = unprotectConfiguration(token);
-  if (rules?.t !== 'timeline-files') fail('Invalid_Request', 403, 'Invalid_Request');
-  return rules;
+/**
+ * The rules for the files of a comment. The page sends back signed settings that name the form and the record they were
+ * written for; settings of another record or site are refused as changed ones are. The rules are read from the sources.
+ */
+function submittedFileRules(token, context, { target, id }) {
+  const secure = unprotectConfiguration(token);
+  const { portal, schemas } = context;
+  if (
+    secure?.t !== 'timeline-files' ||
+    canonical(secure.w) !== canonical(portal.website?.id) ||
+    canonical(secure.entity) !== canonical(target.logicalName) ||
+    canonical(secure.parent) !== canonical(id)
+  )
+    fail('Invalid_Request', 403, 'Invalid_Request');
+  const { kind, form, step: stepId, control, lcid } = secure;
+  const definition = formDefinition(portal, kind, form);
+  if (!definition) fail('The form of the timeline is not exported', 404, 'FormNotFound');
+  const cell = formCells(formSchema(schemas, definition, stepId)).find(
+    (candidate) => candidate.id === control && isTimelineCell(candidate),
+  );
+  const rules = cell && timelineCommentRules({ portal, kind, definition, stepId, cell, lcid });
+  return rules || fail('Invalid_Request', 403, 'Invalid_Request');
 }
 
 const fileBytes = (file) => Buffer.from(String(file.content ?? ''), 'base64').length;
@@ -3858,7 +3875,7 @@ async function submittedComment(req, context) {
 async function handleAddPortalComment(req, res, context) {
   if (req.method !== 'POST') fail('AddPortalComment accepts POST only', 405, 'MethodNotAllowed');
   const { body, files, native, contact, id, text, target, regarding } = await submittedComment(req, context);
-  const rules = files.length ? submittedFileRules(body.attachmentSettings) : null;
+  const rules = files.length ? submittedFileRules(body.attachmentSettings, context, { target, id }) : null;
   if (files.some((file) => !timelineFileAccepted(rules, file)))
     return sendCommentFileRefusal(res, 400, rules.typeMessage);
   const fits = (file) => timelineFileFits(rules, fileBytes(file));
