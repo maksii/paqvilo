@@ -124,7 +124,8 @@ metadata and packs supply project behaviour. State writes follow the
   their activation rows, plug-in registrations, and Dataverse Functions from `fxexpressions/`; see
   [Dataverse plug-ins](dataverse-plugins.md)), removes rows a previous seed wrote whose definition is gone (state
   `dataverse.sourceSeeded` records them) and reports `SOURCE_EXTENSIONS_REFRESHED`. A reload equals a restart for these
-  registrations. A definition that cannot be read fails the whole reload: the table permissions and other compiled state
+  registrations. What you changed on them [stays](dataverse-api.md#components-that-a-request-adds) until the source changes
+  that column. A definition that cannot be read fails the whole reload: the table permissions and other compiled state
   stay as they were too.
 - When Mirage applies the Solutions again (a reload, a changed environment variable, a preset, a state import, a restart),
   what the platform adds to a table stays: the columns and answers of platform tables such as `sharepointdocument`,

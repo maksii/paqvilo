@@ -1060,9 +1060,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A new role has [nine Global privileges](../mirage/docs/dataverse-api.md#users-roles-and-privileges), and `ImportSolution`
   puts the four for SharePoint into every role of its ZIP, as Dataverse does. Before, a new role was empty. Correct a test
   that counts the privileges of a role. Roles of a Solution source and of an earlier state stay as they are.
-- Descriptions of web resources, forms, views, apps, plug-in assemblies, steps and connection references are read from a
-  Solution source, and the ones of web resources, forms, views and apps also by `ImportSolution`. Before, they were empty.
-  A description that you change stays after a restart.
+- Descriptions of web resources, forms, views, apps, processes, plug-in assemblies, steps and connection references are
+  read from a Solution source, and the ones of web resources, forms, views, apps and processes also by `ImportSolution`.
+  Before, they were empty. A description that you change stays after a restart.
+- What you change on a plug-in assembly, type, step, step image or connection reference of a Solution source
+  [stays after a restart](../mirage/docs/dataverse-api.md#components-that-a-request-adds) until the source changes that
+  column. Before, each start put the values of the source back: a step that you switched off ran again. Switch it on again,
+  or reset the state, where you relied on this. A source step that you move to another message, table or handler runs there
+  at once; before, it ran where the source has it.
 - Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection

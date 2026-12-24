@@ -10,7 +10,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { zipOf } from '../lib/dataverse-solutions.mjs';
-import { childText, descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
+import { childText, descendants, parseSolutionXml, serializeXml } from '../lib/solution-xml.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { assemblyBase64, fakePublicKey } from './clr-assembly-fixture.mjs';
 import { envelope } from '../lib/dataverse-soap-xml.mjs';
@@ -127,11 +127,13 @@ const FLOW = JSON.stringify({
   properties: { connectionReferences: {}, definition: { triggers: {}, actions: {} } },
   schemaVersion: '1.0.0.0',
 });
-const ASSEMBLY = assemblyBase64({
-  ...{ name: 'Contoso.Rules', version: '1.0.0.0', publicKey: fakePublicKey },
-  typeRefs: ['Microsoft.Xrm.Sdk.IPlugin'],
-  typeDefs: [{ full: 'Contoso.Rules.Check', interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] }],
-});
+const assemblyOf = (version) =>
+  assemblyBase64({
+    ...{ name: 'Contoso.Rules', version, publicKey: fakePublicKey },
+    typeRefs: ['Microsoft.Xrm.Sdk.IPlugin'],
+    typeDefs: [{ full: 'Contoso.Rules.Check', interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] }],
+  });
+const ASSEMBLY = assemblyOf('1.0.0.0');
 const API_PART = { name: 'xx_Do', displayname: 'Do it', description: 'Does it' };
 
 /** The rows of each component table, as [set, body]; the step needs the platform's ids of its message and filter. */
@@ -1017,10 +1019,10 @@ test('a description of a Solution source is read, and the one that a person gave
   assert.deepEqual(await descriptionsOf(emptied), eachDescribed(null));
 });
 
-test('ImportSolution reads the description of a web resource, form, view and app', async (t) => {
+test('ImportSolution reads the description of a web resource, form, view, app and process', async (t) => {
   const org = await withSolution(t);
   await org.call('POST', 'EntityDefinitions', TABLE, 204, IN_CONTOSO);
-  const kinds = ['webresourceset', 'systemforms', 'savedqueries', 'appmodules'];
+  const kinds = ['webresourceset', 'systemforms', 'savedqueries', 'appmodules', 'workflows'];
   for (const [set, body] of rows(messageOf(org)).filter(([name]) => kinds.includes(name)))
     await org.call('POST', set, { ...body, description: WORDS }, 204, IN_CONTOSO);
   await org.call('POST', 'PublishAllXml', {}, 204);
@@ -1034,7 +1036,8 @@ test('ImportSolution reads the description of a web resource, form, view and app
   await importFile();
   const described = async () => {
     const found = [];
-    for (const [set, , filter] of TEXTS.filter(([name]) => kinds.includes(name)))
+    const flow = ['workflows', 'workflowid', `workflowid eq ${ID.flow}`];
+    for (const [set, , filter] of [...TEXTS, flow].filter(([name]) => kinds.includes(name)))
       found.push((await target.call('GET', `${set}?$filter=${filter}`, undefined, 200)).value[0].description);
     return found;
   };
@@ -1043,4 +1046,83 @@ test('ImportSolution reads the description of a web resource, form, view and app
     kinds.map(() => WORDS),
   );
   assert.equal(countOf(await target.exported(), new RegExp(WORDS, 'g')), kinds.length);
+});
+
+// The components that a start writes again from their source: the set, the id, what a person changes and its value there.
+const REWRITTEN = {
+  assembly: ['pluginassemblies', ID.assembly, { content: assemblyOf('1.0.0.7'), description: 'Own words' }],
+  type: ['plugintypes', ID.type, { friendlyname: 'Own check' }],
+  step: [
+    'sdkmessageprocessingsteps',
+    ID.step,
+    { name: 'Own step', rank: 3, configuration: 'lenient', filteringattributes: 'name,telephone1', statecode: 1 },
+  ],
+  image: ['sdkmessageprocessingstepimages', ID.image, { attributes: 'telephone1' }],
+  reference: [
+    'connectionreferences',
+    ID.reference,
+    { connectionreferencedisplayname: 'Own mail', connectionid: 'own' },
+  ],
+  flow: ['workflows', ID.flow, { description: 'Own words' }],
+};
+/** What the columns that a person can change have now, by component; the image and the reference have another id in a source. */
+const rewritten = async (org) => {
+  const found = {};
+  for (const [name, [set, key, changes]] of Object.entries(REWRITTEN)) {
+    const columns = Object.keys(changes);
+    const { value } = await org.call('GET', `${set}?$select=${columns.join(',')}`, undefined, 200);
+    const [idColumn] = Object.keys(value[0]).filter((column) => /id$/.test(column) && !columns.includes(column));
+    const row = value.find((item) => item[idColumn] === key) ?? value[0];
+    assert.ok(row[idColumn] === key || (['image', 'reference'].includes(name) && value.length === 1), name);
+    found[name] = Object.fromEntries(columns.map((column) => [column, row[column]]));
+    found[name].id = row[idColumn];
+  }
+  return found;
+};
+
+// @test-kind contract: the guide's rule of a changed registration of a Solution source (Components that a request adds): it stays at a start until the source changes that column
+test('a changed assembly, step, connection reference or process description stays until its source changes that column', async (t) => {
+  const org = await withSolution(t);
+  const wanted = ['pluginassemblies', 'plugintypes', 'sdkmessageprocessingsteps', 'sdkmessageprocessingstepimages'];
+  for (const [set, body] of rows(messageOf(org)))
+    if ([...wanted, 'connectionreferences', 'workflows'].includes(set)) {
+      const described = ['workflows', 'pluginassemblies'].includes(set) ? { description: WORDS } : {};
+      await org.call('POST', set, { ...body, ...described }, 204, IN_CONTOSO);
+    }
+  const { files, xml: tree } = await org.exported();
+  // A start reads a process from a file of its own, as an unpacked Solution has it.
+  const [process] = descendants(tree('customizations.xml'), 'Workflow');
+  files['Workflows/Boxflow.json.data.xml'] = Buffer.from(serializeXml(process));
+  const source = (change = (xml) => xml) =>
+    zipOf(
+      Object.entries(files).map(([name, data]) => ({
+        name,
+        data: name.endsWith('.xml') ? Buffer.from(change(data.toString('utf8'))) : data,
+      })),
+    );
+  let target = await organization(t, [source()]);
+  const restart = async (zip) => {
+    await target.sim.close();
+    target = await organization(t, [zip], { dir: target.dir });
+    return rewritten(target);
+  };
+  const before = await rewritten(target);
+  assert.deepEqual([before.assembly.description, before.flow.description], [WORDS, WORDS]);
+  const expected = structuredClone(before);
+  for (const [name, [set, , changes]] of Object.entries(REWRITTEN)) {
+    await target.call('PATCH', `${set}(${before[name].id})`, changes);
+    Object.assign(expected[name], changes);
+  }
+  assert.deepEqual(await rewritten(target), expected);
+  assert.deepEqual(await restart(source()), expected);
+  assert.deepEqual(await restart(source()), expected, 'a second start');
+
+  // The source changes the rank of the step, the name of the reference and the description of the process: only these are its own.
+  const changed = source((xml) =>
+    xml.replace('<Rank>7</Rank>', '<Rank>9</Rank>').replaceAll('"Mail"', '"New mail"').replace('>Mail<', '>New mail<'),
+  );
+  expected.step.rank = 9;
+  expected.reference.connectionreferencedisplayname = 'New mail';
+  assert.deepEqual(await restart(changed), expected);
+  assert.deepEqual(await restart(changed), expected, 'a second start');
 });

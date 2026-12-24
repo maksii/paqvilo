@@ -22,7 +22,8 @@ import { DataError } from './data-error.mjs';
 import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
-import { descendants, parseSolutionXml } from './solution-xml.mjs';
+import { descendants, describedIn, parseSolutionXml } from './solution-xml.mjs';
+import { withKeptDescription } from './kept-source-columns.mjs';
 import { workflowActivities, unsupportedActivity } from './classic-workflow-activities.mjs';
 import {
   FAILED_STEP_CODE,
@@ -245,6 +246,7 @@ function workflowFact(file, byName, publisherPrefix) {
     sourceFile: ((xaml !== null && companionFile(byName, xamlName)) || file).name,
     name: fieldOf(node, 'Name') ?? fieldOf(node, 'UniqueName') ?? id,
     uniquename: fieldOf(node, 'UniqueName'),
+    ...describedIn(node),
     customizationLevel: numeric(fieldOf(node, 'CustomizationLevel'), null),
     category: numeric(fieldOf(node, 'Category'), json !== null ? CATEGORY_MODERN_FLOW : CATEGORY_WORKFLOW),
     type: numeric(fieldOf(node, 'Type'), TYPE.definition),
@@ -314,6 +316,7 @@ export async function readSolutionWorkflows(layers = [], { diagnostic = () => {}
 // The definition row and, when activated, its activation row (type 2, parentworkflowid = the definition).
 function rowsOfFacts(store, facts, organizationId) {
   const rows = [];
+  const stored = new Map(rowsOf(store, 'workflow').map((row) => [bare(row.workflowid), row]));
   for (const fact of facts) {
     const activationId = activationOf(store, fact.id)?.workflowid ?? activationIdOf(store, organizationId, fact.id);
     const active = fact.state === STATE_ACTIVATED;
@@ -322,6 +325,7 @@ function rowsOfFacts(store, facts, organizationId) {
       workflowid: fact.id,
       workflowidunique: uuidV5(organizationId, `workflowidunique:${fact.id}`),
       ...common,
+      ...withKeptDescription(fact, stored.get(fact.id)),
       type: fact.type,
       statecode: fact.state,
       statuscode: active ? STATUS.activated : STATUS.draft,

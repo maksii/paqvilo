@@ -19,7 +19,7 @@ import {
 } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import { forgetClosing, isSwitchedOff, resolveScopedRelationship } from './permissions.mjs';
-import { withKeptDescription } from './source-description.mjs';
+import { withKeptChanges } from './kept-source-columns.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
@@ -704,15 +704,13 @@ function removeDepartedSeedRows(table, key, before, current) {
 // while ownership, version stamps and other Dataverse-managed columns survive.
 const OPTIONAL_SEED_FIELDS = {
   [ENV_DEFINITION]: ['displayname', 'description', 'type', 'defaultvalue', 'isrequired', 'secretstore', 'valueschema'],
-  [CONNECTION_REFERENCE]: ['connectionreferencedisplayname', 'connectorid'],
 };
 
 function refreshedSeedRow(previous, row, entity) {
+  if (entity === CONNECTION_REFERENCE) return withKeptChanges(row, previous);
   const merged = { ...previous, ...row };
   for (const field of OPTIONAL_SEED_FIELDS[entity] ?? []) if (!Object.hasOwn(row, field)) delete merged[field];
-  return entity === CONNECTION_REFERENCE
-    ? withKeptDescription({ ...merged, description: row.description }, previous)
-    : merged;
+  return merged;
 }
 
 function upsertSeedRows(table, rows, key, entity) {
@@ -727,7 +725,7 @@ function upsertSeedRows(table, rows, key, entity) {
     if (index >= 0) table[index] = refreshedSeedRow(table[index], row, entity);
     else {
       positions.set(rowId, table.length);
-      table.push(entity === CONNECTION_REFERENCE ? withKeptDescription(row) : row);
+      table.push(entity === CONNECTION_REFERENCE ? withKeptChanges(row) : row);
     }
   }
 }

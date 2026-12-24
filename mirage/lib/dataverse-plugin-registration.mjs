@@ -22,7 +22,7 @@ import { InvalidAssembly, inspectAssembly, inspectPackage, inspectSigningCertifi
 import { isLoopbackUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMessage } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
-import { withKeptDescription } from './source-description.mjs';
+import { withKeptChanges } from './kept-source-columns.mjs';
 import { stepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
 
 const NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // same as dataverse-api.mjs DATAVERSE_NAMESPACE
@@ -735,7 +735,7 @@ function customApiContracts(store) {
  * - a Solution step whose row matches the seeded row (and its images) keeps its Solution object unchanged, so zero API writes
  *   gives the Solution's own list;
  * - a Solution step whose row changed takes the row's mutable fields (enabled, stage, mode, rank, filtering attributes,
- *   images, supported deployment, impersonation);
+ *   images, supported deployment, impersonation, name), and one with another message, table or handler is a registered step;
  * - a Solution step whose row was deleted is dropped;
  * - a row with no Solution step is a registered step (stepFromRow).
  * ponytail: recomputed on every call; memoise on store.dataRevision() if step counts grow (it does not bump inside a transaction).
@@ -756,6 +756,11 @@ export function overlayRegisteredSteps(plugins, store) {
       (key) =>
         key === 'description' || // it changes nothing of what runs
         (key === 'configuration' ? row[key] === expected[key] : norm(row[key]) === norm(expected[key])),
+    );
+  // Another message, table or handler makes it another step: its row says all of it.
+  const isMoved = (row, expected) =>
+    ['sdkmessageid', 'sdkmessagefilterid', 'eventhandler'].some(
+      (key) => norm(idOfValue(row[key])) !== norm(expected[key]),
     );
   // A Solution step whose bare EventHandler named no exported plug-in type (eventHandlerId) resolves against the organization's
   // rows: a serviceendpoint row makes it a service endpoint step, a plugintype row of a registered assembly a plug-in step;
@@ -818,7 +823,11 @@ export function overlayRegisteredSteps(plugins, store) {
       steps.push(step);
       continue;
     }
-    const next = { ...step, ...mutableOf(row, images) };
+    if (isMoved(row, seededStep.get(id))) {
+      steps.push(stepFromRow(store, row, images, contractOf));
+      continue;
+    }
+    const next = { ...step, name: row.name ?? step.name, ...mutableOf(row, images) };
     steps.push({ ...next, unsupported: pluginUnsupported(next) });
   }
   for (const row of stepRows) {
@@ -866,20 +875,21 @@ function replaceMessages(store) {
   }
 }
 
-// The Solution's rows as a start writes them: an assembly and a step keep the description that a person gave them.
-function sourcePluginRows(store, plugins, org) {
+// The Solution's rows as a start writes them, with the columns that a person changed; a reset (`restore`) keeps none of these.
+function sourcePluginRows(store, plugins, org, restore) {
   const rows = solutionPluginRows(plugins, { organizationId: org });
-  for (const logical of ['pluginassembly', 'sdkmessageprocessingstep']) {
+  for (const logical of Object.keys(rows)) {
     const idOf = (row) => String(row[`${logical}id`]).toLowerCase();
-    const stored = new Map(store.tableRows(logical).map((row) => [idOf(row), row]));
-    rows[logical] = rows[logical].map((row) => withKeptDescription(row, stored.get(idOf(row))));
+    const stored = new Map(restore ? [] : store.tableRows(logical).map((row) => [idOf(row), row]));
+    rows[logical] = rows[logical].map((row) => withKeptChanges(row, stored.get(idOf(row))));
   }
   return rows;
 }
 
 // Seeds sdkmessage and sdkmessagefilter, then the Solution rows when given. Runs inside a store transaction.
-const seed = (api, plugins = null) => withUnchangedMetadata(api, () => seedRegistrations(api, plugins));
-function seedRegistrations(api, plugins) {
+const seed = (api, plugins = null, rows = {}) =>
+  withUnchangedMetadata(api, () => seedRegistrations(api, plugins, rows));
+function seedRegistrations(api, plugins, solutionRows) {
   const { store } = api;
   const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
   const stepMessages = (plugins?.steps ?? []).map((step) => step.message).filter(Boolean);
@@ -901,9 +911,7 @@ function seedRegistrations(api, plugins) {
   upsert(store, 'sdkmessagefilter', 'sdkmessagefilterid', filterRows(store, org, availability), { fresh: true });
   store.state.dataverse ??= {};
   store.state.dataverse.customApiMessages = rememberedApiNames(store);
-  if (plugins)
-    for (const [logical, rows] of Object.entries(sourcePluginRows(store, plugins, org)))
-      upsert(store, logical, `${logical}id`, rows);
+  for (const [logical, rows] of Object.entries(solutionRows)) upsert(store, logical, `${logical}id`, rows);
   addTypeExportKeys(store);
 }
 
@@ -1890,14 +1898,14 @@ function reset(api) {
 // is gone from the sources; it returns { table: { added, changed, removed } }.
 export function solutionPluginExtension(plugins) {
   const pluginsOf = () => (typeof plugins === 'function' ? plugins() : plugins);
-  const sync = (api) => {
+  const sync = (api, { restore = false } = {}) => {
     const { store } = api,
       current = pluginsOf();
     store.state.dataverse ??= {};
     store.state.dataverse.sourceSeeded ??= {};
     const seeded = store.state.dataverse.sourceSeeded;
     const org = organizationOf(store) || String(api.settings?.organizationId ?? '').toLowerCase();
-    const rows = current ? sourcePluginRows(store, current, org) : {};
+    const rows = current ? sourcePluginRows(store, current, org, restore) : {};
     const changes = {};
     // Images before steps before types before assemblies, so no removed row is left pointing at a removed parent.
     for (const logical of [
@@ -1927,17 +1935,17 @@ export function solutionPluginExtension(plugins) {
       seeded[key] = [...next];
       changes[logical] = counts;
     }
-    seed(api, current ?? null);
+    seed(api, current ?? null, rows);
     return changes;
   };
-  const seedSolution = (api) =>
+  const seedSolution = (api, options) =>
     api.store.transact(() => {
-      sync(api);
+      sync(api, options);
     });
   return {
     name: 'dataverse-plugin-registration-solution',
-    install: seedSolution,
-    reset: seedSolution,
+    install: (api) => seedSolution(api),
+    reset: (api) => seedSolution(api, { restore: true }),
     sync,
     describe: () => ({
       name: 'dataverse-plugin-registration-solution',

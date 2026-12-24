@@ -196,13 +196,14 @@ function appendEntityComponents(containers, add, title, described) {
   }
 }
 
-function appendWorkflowComponents(root, add, title) {
+function appendWorkflowComponents(root, add, title, described) {
   for (const node of [...nodes(root, 'Workflow'), ...nodes(root, 'workflow')])
     add(
       'workflow',
       value(node, 'WorkflowId', 'workflowid'),
       {
         name: title(node),
+        ...described(node),
         primaryentity: lower(value(node, 'PrimaryEntity', 'primaryentity')),
         xaml: xmlOf(child(node, 'Xaml') ?? child(node, 'xaml')),
         category: Number(value(node, 'Category', 'category') ?? 0),
@@ -251,7 +252,7 @@ export function solutionDocumentComponents(xml, { name = '', entityDir, entity: 
   appendAppModules(root, out, add, title, described);
   appendSiteMaps(root, add, title);
   appendEntityComponents(solutionEntityContainers(root, name, entityDir, enclosingEntity), add, title, described);
-  appendWorkflowComponents(root, add, title);
+  appendWorkflowComponents(root, add, title, described);
   appendWebResources(root, add, described);
   return out;
 }

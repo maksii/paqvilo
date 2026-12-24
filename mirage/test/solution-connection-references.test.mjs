@@ -42,8 +42,10 @@ test('Solution connection references are seeded as unbound rows with a diagnosti
   assert.equal(state.mappings.connectionreference.idColumn, 'connectionreferenceid');
   assert.equal(state.tables.connectionreference.length, 2);
   assert.deepEqual(
-    { ...row(state, 'x_unboundref'), connectionreferenceid: undefined },
+    // __simSource, which holds what the source said last, is no column of the table.
+    { ...row(state, 'x_unboundref'), connectionreferenceid: undefined, __simSource: undefined },
     {
+      __simSource: undefined,
       connectionreferenceid: undefined,
       connectionreferencelogicalname: 'x_unboundref',
       connectionreferencedisplayname: 'Unbound reference',

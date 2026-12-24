@@ -948,6 +948,26 @@ describe('plug-in registration: zero API writes keep the Solution step list', ()
     );
     assert.deepStrictEqual(overlayRegisteredSteps(RESOLVED, store).steps, RESOLVED.steps);
   });
+
+  // @test-kind contract: the comment of overlayRegisteredSteps: rows are the source of truth of what the pipeline runs
+  it('a Solution step that a person moved to another message or renamed runs as its row says', async () => {
+    const steps = store.state.tables.sdkmessageprocessingstep;
+    const { sdkmessageid, sdkmessagefilterid, name } = steps[0];
+    const { entity } = RESOLVED.steps[0];
+    const message = store.tableRows('sdkmessage').find((row) => row.name === 'Delete').sdkmessageid;
+    const filter = store
+      .tableRows('sdkmessagefilter')
+      .find((row) => row.sdkmessageid === message && row.primaryobjecttypecode === entity).sdkmessagefilterid;
+    const change = (columns) => store.transact(() => store.mutateRow('sdkmessageprocessingstep', steps, 0, columns));
+    const running = () =>
+      overlayRegisteredSteps(RESOLVED, store).steps.map((step) => [step.id, step.name, step.message]);
+    await change({ name: 'Own name' });
+    assert.deepEqual(running(), [[STEP, 'Own name', RESOLVED.steps[0].message]]);
+    await change({ sdkmessageid: { id: message }, sdkmessagefilterid: { id: filter } });
+    assert.deepEqual(running(), [[STEP, 'Own name', 'Delete']]);
+    await change({ sdkmessageid, sdkmessagefilterid, name });
+    assert.deepStrictEqual(overlayRegisteredSteps(RESOLVED, store).steps, RESOLVED.steps);
+  });
 });
 
 // API-registered steps run through the pipeline the server installs (store.setPluginPipeline). Trusted pack handlers are
