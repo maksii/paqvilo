@@ -60,11 +60,13 @@ const escapeHtml = (value) =>
  */
 export function formErrorPanel(outcome, { v5 = false, closeButton = '' } = {}) {
   const message = escapeHtml(outcome?.message);
-  // Request validation's panel carries the error classes the page's not-found panel uses (hosted F2 class list).
+  const paragraph = `<p class="text-danger"><span class="fa fa-exclamation-triangle" aria-hidden="true"></span> ${message}</p>`;
+  // Request validation's panel carries the error classes the page's not-found panel uses (hosted F2 class list). On
+  // Bootstrap 5 its message stands in the danger paragraph (recorded 2026-12-24, two runs); Bootstrap 3 is not recorded.
   if (outcome?.panel === 'request-validation')
-    return `<div id="MessagePanel" class="message alert error alert alert-danger" role="alert">${v5 ? closeButton : ''}<span id="MessageLabel">${message}</span></div>`;
+    return `<div id="MessagePanel" class="message alert error alert alert-danger" role="alert">${v5 ? closeButton : ''}<span id="MessageLabel">${v5 ? paragraph : message}</span></div>`;
   if (v5 && !outcome?.markup)
-    return `<div id="MessagePanel" class="message alert alert-danger" role="alert">${closeButton}<span id="MessageLabel" aria-live="polite" aria-atomic="true"><p class="text-danger"><span class="fa fa-exclamation-triangle" aria-hidden="true"></span> ${message}</p></span></div>`;
+    return `<div id="MessagePanel" class="message alert alert-danger" role="alert">${closeButton}<span id="MessageLabel" aria-live="polite" aria-atomic="true">${paragraph}</span></div>`;
   const markup = outcome?.markup === 'paragraph' ? `<p>${message}</p>` : message;
   return `<div id="MessagePanel" class="message alert alert-danger" role="alert"><span id="MessageLabel">${markup}</span></div>`;
 }

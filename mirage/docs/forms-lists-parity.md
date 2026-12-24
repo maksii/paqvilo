@@ -303,14 +303,19 @@ takes its marks from the locale data (uncaptured).
   text and repeated value included; a post to a form missing from the sources is checked as a whole. A refused post
   re-renders the form with HTTP 200, saves nothing and shows "Request validation has detected potentially dangerous
   input value(s) such as HTML, or script. Please review the input value(s) and try again." in `#MessagePanel`
-  (classes `message alert error alert alert-danger`). By default (`Site/DisableFormDataSafeHtmlValidation` absent or
-  true, as [Learn](https://learn.microsoft.com/power-pages/configure/basic-forms#request-validation) documents) only a
+  (classes `message alert error alert alert-danger`). The panel is above the form, which keeps the posted text, and on
+  Bootstrap 5 the message is in a `p.text-danger` with a warning icon. By default
+  (`Site/DisableFormDataSafeHtmlValidation` absent or true, as [Learn](https://learn.microsoft.com/power-pages/configure/basic-forms#request-validation) documents) only a
   script block is refused, on a basic form and on a multistep step alike; other markup, event handlers, `javascript:`
-  links and frames included, is stored as posted, as a hosted site on the standard data model stores it. With that
-  setting false the safe-HTML rule refuses script blocks and event-handler attributes (an `onerror` handler is refused
-  and `<p><strong>` saved, as observed on a hosted site); its refusal of `javascript:`, `vbscript:` and
-  `data:text/html` URLs, entity-encoded text inside a tag and `iframe`, `object`, `embed` and `frame` elements is
-  inferred from Learn and not observed. The rich text editor posts its HTML as one JSON string, and a hosted site stores
+  links and frames included, is stored as posted, as a hosted site on the standard data model stores it. On the enhanced
+  data model a plain multiline column of a basic form answers the same (recorded 2026-12-24, two runs, 29 values). A page
+  that prints such a column must encode it, for example with the Liquid filter `escape`. Forms and list cells of Mirage
+  show it as text. **The calendar of a list does not:** it shows the markup of an event's title, description and location
+  as it is, so a stored handler runs there. What a live site's calendar does is not recorded. With that setting false
+  the safe-HTML rule refuses script blocks and event-handler attributes (an `onerror` handler is refused and
+  `<p><strong>` saved, as observed on a hosted site); its refusal of `javascript:`, `vbscript:` and `data:text/html`
+  URLs, entity-encoded text inside a tag and `iframe`, `object`, `embed` and `frame` elements is inferred from Learn and
+  not observed. The rich text editor posts its HTML as one JSON string, and a hosted site stores
   the decoded HTML exactly (recorded 2026-12-24, two runs). Mirage checks that string like any other field. This is
   inferred: no markup that the rules refuse was posted through the hosted editor, whose toolbar has no source view. With `DisableValidationWebTemplate` true nothing is
   refused. The JSON endpoint does not apply request validation.

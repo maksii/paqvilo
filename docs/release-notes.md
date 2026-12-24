@@ -1238,6 +1238,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - File and image columns of a form can be chosen, replaced and deleted, and are saved with the record. Attach File handles
   refused files, several files and the `json` form transport. It refuses a file over the form's size or of another type in
   the page, names each refused file with its reason, and disables Submit while files go up.
+- A form that refuses a script block shows the message in a danger paragraph with a warning icon on Bootstrap 5, as on a live
+  site. Other markup is stored as posted: encode it where a page prints it. The
+  [forms guide](../mirage/docs/forms-lists-parity.md) names the calendar of a list, which shows it as markup.
 - Refused values show the form again with the message and the entered values. Associations of several rows are all or
   nothing, and subgrid records keep their parent.
 - A lookup value that a form cannot bind names the column, the table and the candidate relationships.
