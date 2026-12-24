@@ -234,7 +234,7 @@ test('describe(api): operations the registered provider implements are behaviour
 
 // Host level (createSimulator standalone, the default EXTENSIONS order, not the fixture, which installs the module last): the
 // provider's external write is the last beforeWrite, so a refusal by an earlier hook (here a status transition the pack's
-// transitions export does not allow) never reaches provider.update.
+// transitions export does not allow, checked because the write names the state) never reaches provider.update.
 test('a PATCH another write hook refuses never calls provider.update (host extension order)', async (t) => {
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
@@ -309,7 +309,7 @@ export default { id: "invented-virtual", name: "Invented virtual", description: 
   const created = await api('POST', '/x_remotes', { x_name: 'Remote row' });
   assert.equal(created.status, 204, await created.text());
   assert.deepEqual(calls, ['create']);
-  const refused = await api('PATCH', `/x_remotes(${ROW})`, { statuscode: 5 });
+  const refused = await api('PATCH', `/x_remotes(${ROW})`, { statecode: 0, statuscode: 5 });
   assert.equal(refused.status, 400, await refused.text());
   assert.deepEqual(calls, ['create'], 'the refused write never reached the provider');
   const allowed = await api('PATCH', `/x_remotes(${ROW})`, { statuscode: 2 });
