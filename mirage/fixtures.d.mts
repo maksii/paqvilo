@@ -73,7 +73,14 @@ export interface PermissionModel extends JsonObject {
 export function buildPermissionModel(
   portal: Portal,
   state: JsonObject,
-  options?: { relationships?: JsonObject; source?: string; shared?: boolean; observed?: JsonObject },
+  options?: {
+    relationships?: JsonObject;
+    source?: string;
+    shared?: boolean;
+    observed?: JsonObject;
+    /** The active web roles of every website that uses the state (`id`, `name`). Default: those of `portal`. */
+    webRoles?: JsonObject[];
+  },
 ): PermissionModel;
 export function comparePermissionModels(
   before: PermissionModel,

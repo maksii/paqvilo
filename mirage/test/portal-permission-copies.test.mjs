@@ -259,3 +259,49 @@ test('without a grant source of its own, a group uses the exported permissions a
   }
   assert.deepEqual(await open(), ALL);
 });
+
+test('a stored rule whose web roles differ counts on each site for the ones in both lists', async (t) => {
+  const { start, stateFile } = await fixture(t);
+  await (await start('contoso', 'fabrikam')).app.close();
+  const stored = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+  const rule = (name, table, lists) => ({ id: name, entity: table, operations: ['read'], scope: 'global', ...lists });
+  const rules = [
+    rule('second', 'x_a1', { roleIds: [roleId('b')] }),
+    rule('apart', 'x_a2', { roles: ['Member'], roleIds: [otherRoleId('a'), otherRoleId('b')] }),
+    rule('mixed', 'x_b2', { roles: ['Member', 'Other'], roleIds: [roleId('a')] }),
+  ];
+  // The copies are gone, so only these rules grant anything.
+  stored.permissions = rules;
+  delete stored.configuredPermissions;
+  await fs.writeFile(stateFile, JSON.stringify(stored));
+  for (const order of [
+    ['contoso', 'fabrikam'],
+    ['fabrikam', 'contoso'],
+  ]) {
+    const { app, apps, open } = await start(...order);
+    assert.deepEqual(await open(), { contoso: 'x_b2', fabrikam: 'x_a1' }, order.join());
+    // Web roles chosen by name open no more: the ID in "second" is no web role of the first site.
+    for (const [site, table, status] of [
+      ['contoso', 'x_a1', 403],
+      ['fabrikam', 'x_a1', 200],
+      ['contoso', 'x_a2', 403],
+      ['fabrikam', 'x_b2', 403],
+    ]) {
+      const { cookieHeader: cookie } = apps[site].signIn(ME, { roles: ['Member'] });
+      const response = await fetch(`${apps[site].url}/_api/${table}s?$select=x_name`, { headers: { cookie } });
+      await response.arrayBuffer();
+      assert.equal(response.status, status, `${order.join()}: ${site} ${table}`);
+    }
+    for (const site of order) {
+      const named = apps[site].state().diagnostics.filter(({ code }) => code === 'PERMISSION_ROLES_CONTRADICT');
+      assert.deepEqual(named.map(({ id: name }) => name).sort(), ['apart', 'mixed'], `${order.join()}: ${site}`);
+    }
+    await app.close();
+    const saved = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    const kept = new Map(
+      [...saved.permissions, ...(saved.configuredPermissions ?? [])].map((entry) => [entry.id, entry]),
+    );
+    for (const { id: name, roles, roleIds } of rules)
+      assert.deepEqual([kept.get(name).roles, kept.get(name).roleIds], [roles, roleIds], name);
+  }
+});

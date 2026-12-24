@@ -171,8 +171,14 @@ import { observedPageErrorResponse, platformErrorDocument } from './lib/page-err
 import { importedPermissions, initialState } from './lib/bootstrap.mjs';
 import { refreshReferencedTables } from './lib/referenced-tables.mjs';
 import { permissionCopyFinding } from './lib/permission-copies.mjs';
+import { assertLocalRoles } from './lib/local-permission-roles.mjs';
 import { applyRoleEdit } from './lib/permission-role-edit.mjs';
-import { assertPermissionList, assertPermissionShape, assertStatePermissions } from './lib/permission-shape.mjs';
+import {
+  assertPermissionList,
+  assertPermissionShape,
+  assertStatePermissions,
+  statePermissionLists,
+} from './lib/permission-shape.mjs';
 import { configuredRules, permissionSections, restoreConfiguredRules } from './lib/permission-source.mjs';
 import { addWebsiteCopies, replaceWebsiteCopies, websitePermissionState } from './lib/website-permission-copies.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
@@ -868,12 +874,13 @@ function changedDefinition(previous, method, { $remove: removed = [], ...body })
   const kept = Object.entries(previous ?? {}).filter(([name]) => !removed.includes(name));
   return { ...Object.fromEntries(kept), ...body };
 }
-function keyedConfigurationValue(target, { kind, key, method, body }, generatedPresets) {
+function keyedConfigurationValue(target, { kind, key, method, body }, { generatedPresets, webRoles }) {
   const previous =
     kind === 'presets' && method === 'PATCH' ? resolvePreset(target, key, generatedPresets) : target[kind][key];
   const value = changedDefinition(previous, method, body);
   if (kind === 'presets') {
     assertPermissionList(value.permissions, 'the preset');
+    assertLocalRoles(value.permissions, webRoles, 'the preset');
     value.userConfigured = true;
   }
   delete value.id;
@@ -887,7 +894,7 @@ function keyedConfigurationValue(target, { kind, key, method, body }, generatedP
   return value;
 }
 // Mappings and presets are kept by identifier.
-function editKeyedConfiguration(target, request, generatedPresets) {
+function editKeyedConfiguration(target, request, sources) {
   const { kind, key, method } = request;
   target[kind] ??= {};
   assertConfigurationTarget(method, Object.hasOwn(target[kind], key));
@@ -895,7 +902,7 @@ function editKeyedConfiguration(target, request, generatedPresets) {
     delete target[kind][key];
     return;
   }
-  target[kind][key] = keyedConfigurationValue(target, request, generatedPresets);
+  target[kind][key] = keyedConfigurationValue(target, request, sources);
   if (kind === 'mappings') {
     target.tables ??= {};
     target.tables[key] ??= [];
@@ -918,8 +925,8 @@ function assertPermissionEditable(source, item, key, portal) {
 // For a permission, `source` is the grant source in force, `portal` the website of the permission, and `portals` every
 // website of the organization, where a local permission counts.
 function editListedConfiguration(target, { kind, key, method, body }, { source, portal, portals } = {}) {
-  // The copies of every website are the permissions while they change.
-  if (source === 'configured') restoreConfiguredRules(target);
+  // The configured rules, as they were written, are the permissions while they change.
+  if (source) restoreConfiguredRules(target);
   const owner = kind === 'endpoints' ? target.simulator : target;
   owner[kind] ??= [];
   const index = owner[kind].findIndex((x) => x.id === key);
@@ -934,7 +941,7 @@ function editListedConfiguration(target, { kind, key, method, body }, { source, 
   if (kind === 'endpoints') validateEndpoint(value);
   if (kind === 'permissions') {
     assertPermissionShape(value);
-    const webRoles = (value.imported ? [portal] : portals).flatMap((site) => portalWebRoles(site));
+    const webRoles = (value.imported ? [portal] : portals).flatMap(portalWebRoles);
     applyRoleEdit(value, owner[kind][index], body, webRoles);
     applyPermissionEdit(value, owner[kind][index], body);
   }
@@ -1240,6 +1247,7 @@ async function createPortalGroup(options, runtime) {
       members.push(member);
     }
     // All listeners and scoped datasets must be ready before starting any service.
+    group.complete = true;
     await group.launchCompanions(group.companionPortals);
     if (!options.signal?.aborted) group.organizationHost.resume();
     ready = true;
@@ -1973,6 +1981,10 @@ async function startSimulator(options) {
   };
   const startPermissionIds = new Set(importedPermissions(portal).map((rule) => rule.id));
   const organizationPortals = () => portalGroup?.portals.map((read) => read()) ?? [portal];
+  const organizationWebRoles = () => organizationPortals().flatMap(portalWebRoles);
+  // While the portals of a group start, a web role can belong to one that is still missing.
+  const refuseContradictingRoles = (permissions, source) =>
+    assertLocalRoles(permissions, organizationWebRoles(), source, portalGroup?.complete ?? true);
   // Several portals in one organization use the exported permissions and the local rules by default.
   const permissionSourceOf = (state) => state.simulator?.permissionSource ?? (portalGroup ? 'combined' : 'configured');
   // `state` holds the configured rules as its permissions (restoreConfiguredRules).
@@ -1984,7 +1996,7 @@ async function startSimulator(options) {
     const visible = websitePermissionState(source.portal, state, { source: inForce, shared: Boolean(portalGroup) });
     const model = buildPermissionModel(source.portal, visible, {
       relationships: source.solutionData.relationships,
-      ...(portalGroup ? { source: inForce, shared: true } : {}),
+      ...(portalGroup ? { source: inForce, shared: true, webRoles: organizationWebRoles() } : {}),
     });
     if (model.source === 'configured') {
       const finding = permissionCopyFinding(source.portal, visible, model.permissions, {
@@ -2099,6 +2111,7 @@ async function startSimulator(options) {
       records: store.recordContext(),
       portal,
       metadata: solutionData,
+      refuseContradictingRoles,
     }),
     refreshDatasets,
     refreshRules,
@@ -4812,6 +4825,7 @@ async function startSimulator(options) {
       dataverse: previous.dataverse,
     };
     assertPermissionList(preset.permissions, `the preset ${name}`);
+    refuseContradictingRoles(preset.permissions, `the preset ${name}`);
     identifyPresetRows(name, preset, previous.mappings);
     for (const key of PRESET_SECTIONS)
       // resolvePreset returned a detached graph owned by this operation.
@@ -4851,6 +4865,7 @@ async function startSimulator(options) {
       records: store.recordContext(),
       portal,
       metadata: solutionData,
+      refuseContradictingRoles,
     });
   };
   portalGroup?.datasetLayers.push(portalGroup.bind(addOwnDatasets));
@@ -7003,6 +7018,7 @@ async function startSimulator(options) {
           throw error('State import must be a simulator state object.');
         assertStateSections(imported);
         assertStatePermissions(imported);
+        for (const permissions of statePermissionLists(imported)) refuseContradictingRoles(permissions, 'the state');
         // Saved scenario definitions are workspace tooling and survive a state import.
         const scenarios = config().scenarios;
         const next = imported;
@@ -7456,7 +7472,8 @@ async function startSimulator(options) {
         const edit = (target) => {
           target.simulator ??= config();
           const request = { kind, key, method, body };
-          if (kind === 'mappings' || kind === 'presets') editKeyedConfiguration(target, request, generatedPresets);
+          if (kind === 'mappings' || kind === 'presets')
+            editKeyedConfiguration(target, request, { generatedPresets, webRoles: organizationWebRoles() });
           else if (kind === 'permissions')
             editListedConfiguration(target, request, {
               source: permissionSourceOf(target),

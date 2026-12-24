@@ -446,6 +446,9 @@ permission, audit and trace routes also refuse these with 400 and the `parameter
 - The web roles of a local permission that has `roleIds`, in the same cases, and an ID that is no active web role of the
   organization's websites. Without any web role a local permission is open to every visitor: Mirage refuses an edit that
   empties one list, and takes `"roles": [], "roleIds": []`. A local permission with `roles` only can name any web role.
+- Two lists that name different web roles in a local permission of a state import, a preset or a dataset. A state that
+  already holds such a permission starts: the permission grants only the web roles that both lists name, and the finding
+  `PERMISSION_ROLES_CONTRADICT` names it until you set its web roles.
 - An option that a record list cannot apply: `InvalidQueryParameter`. `sort` and `order` (`asc` or `desc`) order the
   complete list (`value`) as they order the paged one (`items`, with `page`, `pageSize` or `search`). `order` needs
   `sort`; `focus` and `partitionid` need `search`. None of these options goes together with an OData option or FetchXML:

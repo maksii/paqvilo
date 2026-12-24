@@ -42,6 +42,8 @@ export function sharedOrganizationHost() {
     bindStore,
     current,
     projections,
+    // Every portal is loaded.
+    complete: false,
     companionPortals: [],
     datasetLayers: [],
     portals: [],

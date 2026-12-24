@@ -346,14 +346,19 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `PATCH /_sim/api/permissions/<id>` with `roles` now changes the web roles of an exported permission's local copy. Before,
   it answered 200 and the earlier web roles kept their access. A name that no active web role has, and `roles` that
   contradict `roleIds`, are refused with 400. Check the copies whose web roles you changed by name.
-- Several portals in one organization with the grant source `configured`: each portal now has the local copies of its own
-  exported permissions. Before, only the first portal had copies, and starting another one first deleted them. A portal
-  without copies in your state gets them at the next start, so its tables open as in its export: check the permissions
-  that it should not grant. When you chose no grant source, an edit of an exported permission is now refused with 409, as
-  with `combined`; before, it answered 200 and changed nothing in force.
+- Several portals in one organization with the grant source `configured`: each portal now has the local copies of its
+  own exported permissions. Before, only the first portal had copies, and starting another one first deleted them. A
+  portal without copies in your state gets them at the next start, so its tables open as in its export: check the
+  permissions that it should not grant. If you deleted every copy in the state of a single portal, and first open that
+  state in a group where another portal starts first, the copies come back: delete them again. When you chose no grant
+  source, an edit of an exported permission is now refused with 409, as with `combined`; before, it answered 200 and
+  changed nothing in force.
 - `roles` and `roleIds` of a local table permission now say the same. An edit of one list changes the other, and lists that
   name different web roles are refused with 400. Before, the IDs counted for a contact's web roles and the names for web
-  roles chosen by name, and a permission with `roleIds` only was open to every visitor of the second kind.
+  roles chosen by name, and a permission with `roleIds` only was open to every visitor of the second kind. A state
+  import, a preset and a dataset with lists that differ are refused too. A permission that your state already holds stays
+  as it is written, and grants only the web roles that both lists name. The finding `PERMISSION_ROLES_CONTRADICT` names
+  it: set its web roles in `/_sim/`.
 - A table permission with a field of another shape is refused with 400, also in a state import, a preset and a dataset.
   Before, `"operations": "read"` answered 500, and `"enabled": "false"` was stored and left the permission on. Correct the
   permissions in your saved presets and datasets that Mirage now names.

@@ -2,6 +2,7 @@ import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { addDatasetPermissions, isDatasetPermission } from './dataset-permissions.mjs';
 import { configuredRules } from './permission-source.mjs';
+import { applyLocalRoles } from './local-permission-roles.mjs';
 import { portalField } from './importer.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
@@ -385,6 +386,7 @@ export function buildPermissionModel(
     source = state.simulator?.permissionSource ?? 'configured',
     shared = false,
     observed = portal.observed ?? {},
+    webRoles,
     ...unknown
   } = {},
 ) {
@@ -393,6 +395,7 @@ export function buildPermissionModel(
     'source',
     'shared',
     'observed',
+    'webRoles',
   ]);
   if (!['configured', 'exported', 'combined'].includes(source)) throw new Error('Unknown permissionSource.');
   const identityModel = membershipModel(portal, state),
@@ -470,6 +473,12 @@ export function buildPermissionModel(
     rule.disabledCode = code;
     diagnostics.push({ code, id: rule.id, entity: rule.entity, ...details, message });
   };
+  applyLocalRoles(permissions, {
+    own: identityModel.webRoles,
+    webRoles: webRoles ?? identityModel.webRoles,
+    disable,
+    diagnostics,
+  });
   const enhancedAuthorization =
     Number(scalar(portalField(portal.website ?? {}, 'enhancedauthorization'))) === CUSTOM_ACCESS_ENABLED_STATE;
   // The web roles linked to a child itself. The roles of its parent, which it can hold too, are not among them.

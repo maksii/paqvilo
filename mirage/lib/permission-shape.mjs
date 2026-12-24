@@ -93,3 +93,11 @@ export function assertStatePermissions(state) {
   for (const [id, slice] of Object.entries(state.datasetPermissions ?? {}))
     assertPermissionList(slice?.permissions, `the dataset ${id}`);
 }
+
+/** The lists that assertStatePermissions checked. */
+export const statePermissionLists = (state) =>
+  [
+    state.permissions,
+    state.configuredPermissions,
+    ...Object.values(state.datasetPermissions ?? {}).map((slice) => slice?.permissions),
+  ].filter(Boolean);

@@ -12,6 +12,7 @@ import { DataStore, validatePlugin } from './data.mjs';
 import { mergeDatasetPermissions } from './dataset-permissions.mjs';
 import { restoreConfiguredRules } from './permission-source.mjs';
 import { assertPermissionList } from './permission-shape.mjs';
+import { assertLocalRoles } from './local-permission-roles.mjs';
 import { assertDatasetProfile, datasetApplied, datasetVersion, startupDataset } from './startup-dataset.mjs';
 import { finishRecordSources } from './record-sources.mjs';
 import { sliceDrift, sliceOptions, sliceRecorder } from './dataset-receipt.mjs';
@@ -22,7 +23,7 @@ import { discoverPacks, presetLibrary } from './preset-registry.mjs';
 import { resolvePreset } from './presets.mjs';
 import { fieldIndexFromMappings, formatViolations, schemaViolations } from './schema-validation.mjs';
 import { validatePersonaCatalog, mergePersonaCatalogs } from './persona-catalog.mjs';
-import { membershipsForRoles } from './permissions.mjs';
+import { membershipsForRoles, portalWebRoles } from './permissions.mjs';
 import { grantContactRoles } from './site-tables.mjs';
 import { assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
 import { guidKey } from './dataverse-values.mjs';
@@ -346,6 +347,7 @@ function validateMerge(
   fragment,
   {
     basePreset,
+    portal,
     sliceId,
     materializePersonaMemberships = false,
     patchRows = fragment?.patchRows,
@@ -362,6 +364,12 @@ function validateMerge(
   validateDatasetBody(fragment, 'Dataset');
   validateDatasetPlugins(fragment.plugins);
   if (basePreset !== undefined && basePreset !== null) validateDatasetBody(basePreset, 'Base preset');
+  if (portal?.records) {
+    // An unknown ID can name a web role of another website that uses the state.
+    const webRoles = portalWebRoles(portal);
+    assertLocalRoles(fragment.permissions, webRoles, 'Dataset', false);
+    assertLocalRoles(basePreset?.permissions, webRoles, 'Base preset', false);
+  }
   if (typeof materializePersonaMemberships !== 'boolean')
     throw new Error('materializePersonaMemberships must be a boolean');
   if (sliceId !== undefined && (typeof sliceId !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(sliceId)))
@@ -509,7 +517,7 @@ export async function applyStartupDatasets(state, datasets, sources) {
   }
 }
 
-async function loadDataset(state, item, { packs, library, records, portal, metadata }) {
+async function loadDataset(state, item, { packs, library, records, portal, metadata, refuseContradictingRoles }) {
   const { packId, fragment: supplied, version } = await startupDataset(packs, item, { portal, metadata, ...records });
   const fragment = finishRecordSources(supplied);
   withDatasetCode(() => validateDatasetBody(fragment, 'Dataset ' + item.id));
@@ -519,6 +527,8 @@ async function loadDataset(state, item, { packs, library, records, portal, metad
       DATASET_ERRORS.invalid,
       `Dataset '${item.id}' of data pack '${packId}' names the base preset '${fragment.base}', which is unavailable. Available: ${nameList(Object.keys(library ?? {}))}.`,
     );
+  for (const { permissions } of [fragment, basePreset ?? {}])
+    refuseContradictingRoles?.(permissions, 'Dataset ' + item.id);
   return { packId, fragment, version, basePreset };
 }
 
