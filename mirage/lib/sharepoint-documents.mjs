@@ -87,7 +87,7 @@ const lower = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => lower(a) === lower(b);
 // The rights and the table permission scopes of the document service recordings with the integration off.
 const EVERY_RIGHT = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
-const RECORDED_SCOPES = ['global', 'contact', 'account'];
+const RECORDED_SCOPES = new Set(['global', 'contact', 'account']);
 const refId = (ref) => (ref && typeof ref === 'object' ? ref.id : ref) ?? null;
 
 // Storage keys accept [a-z0-9-_./]: every other character (and "_") becomes _<hex>_, so the mapping is unique and
@@ -1047,7 +1047,7 @@ function assertUploadable(files, limits, blocked) {
   // on document locations below that permission.
   const recordedScope = (grant) => {
     const scope = grant.scope ?? 'global';
-    return scope === 'parent' ? parentGrant(store, grant)?.scope === 'contact' : RECORDED_SCOPES.includes(scope);
+    return scope === 'parent' ? parentGrant(store, grant)?.scope === 'contact' : RECORDED_SCOPES.has(scope);
   };
   const offAsRecorded = (logicalName, identity) => {
     if (integrationOn()) return false;
