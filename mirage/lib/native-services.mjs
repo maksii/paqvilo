@@ -1188,10 +1188,13 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
 
 /**
  * A grid whose search and sort name columns of the listed table only (recorded 2026-12-23, the lookup and the associate
- * dialog 2026-12-24). The portal search and the grid of a dataset code component are not recorded.
+ * dialog 2026-12-24). The dataset code component of a list posts to the list's service: a sort by a joined column sends no
+ * order (recorded 2026-12-24, two runs); its search is not recorded and follows the list. The portal search and the code
+ * component of a subgrid are not recorded.
  */
 const isViewGrid = (model, context) =>
-  ['list', 'subgrid', 'entityview', 'lookup', 'associate'].includes(model.kind) && !context.secure?.pcf;
+  ['list', 'subgrid', 'entityview', 'lookup', 'associate'].includes(model.kind) &&
+  (model.kind === 'list' || !context.secure?.pcf);
 
 /**
  * What the portal does with the tables that the view of a grid joins: 'unchecked' reads their rows without a table
@@ -1210,7 +1213,8 @@ const JOINED_TABLE_READS = {
   iCalendar: 'unchecked', // the iCalendar address of a list (recorded 2026-12-24, two runs)
   associateOneToMany: null, // the dialog of a one-to-many subgrid
   view: null, // the portal search
-  codeComponent: null, // a dataset code component, which can send conditions of its own
+  codeComponentList: 'unchecked', // the dataset code component of a list (recorded 2026-12-24, two runs)
+  codeComponent: null, // the dataset code component of another grid
   calendar: null, // a calendar of another grid
   download: null, // the CSV download of a subgrid, and every download of another grid
 };
@@ -1223,8 +1227,8 @@ const NESTED_JOIN_GRIDS = new Set(['list', 'subgrid', 'entityview', 'associate',
 
 /** The kind of a grid read, as JOINED_TABLE_READS names it. */
 function gridReadKind(model, request, context) {
-  if (context.secure?.pcf) return 'codeComponent';
   const isList = model.kind === 'list';
+  if (context.secure?.pcf) return isList ? 'codeComponentList' : 'codeComponent';
   if (context.calendarWindow && isList) return context.calendarWindow.feed ? 'calendarFeed' : 'iCalendar';
   if (context.calendarWindow) return 'calendar';
   if (request.download) return downloadKind(model.kind, request.download);

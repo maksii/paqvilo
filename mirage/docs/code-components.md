@@ -310,6 +310,17 @@ signed configuration, `sortExpression` (one column, `<column> ASC|DESC`), `searc
 subgrid adds `entityId`, the parent record. A subgrid scopes its rows to the parent record through its one-to-many
 relationship or the intersect table of a many-to-many relationship.
 
+The code component of a list on a view with a joined column (recorded 2026-12-24, two runs, outer link) shows the joined
+values also of rows that the visitor may not read
+([joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview)):
+
+- To filter by the joined column, set the alias: `attributeName: 'x_name'`, `entityAliasName: 'a_case'`. It finds those rows,
+  also foreign ones.
+- `attributeName: 'a_case.x_name'` is posted as it is and answers 500: the listed table has no column of that name.
+- A sort by `a_case.x_name` sends the view without any order.
+
+The same requests of a subgrid's code component are not recorded.
+
 ### Columns and values
 
 `columns` lists the property-set columns first (`name` null, `displayName` and `alias` the property-set name,

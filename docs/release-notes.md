@@ -475,6 +475,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   subgrid keep the permission, because they were not recorded.
   In a list, a subgrid, an `entityview`, that dialog, an Excel download and the calendar this includes a join inside a join, also to a table without any permission. A sort
   by a column of such a join now orders the listed table by its column of the same name.
+- The dataset code component of a list now shows the joined values of its view also for rows that the visitor may not
+  read, as on a hosted site, and can filter by them with the alias of the join. A filter attribute written as
+  `alias.column` answers 500, and a sort by a joined column sends no order. Correct tests that expect empty values or that
+  order.
 - With `tablePermissionQueryPipeline: native-classic`, Mirage checks no joined table of a view, also in nested joins, links
   in a filter, downloads, feeds and the portal search. `PERMISSION_VIEW_JOIN_UNCHECKED` now names each of
   these tables. The rows did not change. Check the views it names, and remove a join that shows values that must stay

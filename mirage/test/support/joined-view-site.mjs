@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
-import { writeFixtureFiles } from './pcf-fixture-files.mjs';
+import { rowsDatasetControl, writeFixtureFiles } from './pcf-fixture-files.mjs';
 import { readSolutionAssetEntries } from '../../lib/dataverse-solution-assets.mjs';
 
 export const id = (tail) => `00000000-0000-4000-8000-0000000000${tail}`;
@@ -137,6 +137,17 @@ const attribute = (name, type) =>
   `<attribute PhysicalName="${name}"><Name>${name}</Name><LogicalName>${name}</LogicalName><Type>${type}</Type><displaynames><displayname description="${name}" languagecode="1033"/></displaynames></attribute>`;
 const entity = (name, columns = '') =>
   `<Entity><Name>${name}</Name><EntityInfo><entity><attributes>${attribute(`${name}id`, 'primarykey')}${attribute('x_name', 'nvarchar')}${columns}</attributes></entity></EntityInfo></Entity>`;
+// The dataset code component as the grid control of x_ref.
+const datasetHost = () => ({
+  'solution/Entities/x_ref/Entity.xml': entity(
+    'x_ref',
+    JOINED.map((table) => attribute(table, 'lookup')).join(''),
+  ).replace(
+    '</Entity>',
+    '<CustomControlDefaultConfigs><CustomControlDefaultConfig><CustomControlDefaultConfigXml><customControl name="tst_Synthetic.Rows" formFactor="0"/></CustomControlDefaultConfigXml></CustomControlDefaultConfig></CustomControlDefaultConfigs></Entity>',
+  ),
+  ...rowsDatasetControl("ComponentFramework.registerControl('Synthetic.Rows',class{});"),
+});
 const viewId = (index) => `a0000000-0000-4000-8000-0000000000${10 + index}`;
 const formId = 'b0000000-0000-4000-8000-000000000001';
 const layout = (cells) => [
@@ -147,7 +158,8 @@ const layout = (cells) => [
  * A running site with a list page and an entityview page for each view of `views`, and a page with a form of x_item that
  * has a subgrid for each entry of `subgrids` ({ view, relationship }) and a lookup dialog with the view `lookupView`. A
  * subgrid with `associate: true` has the dialog that associates rows, with the same view.
- * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files.
+ * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files. With
+ * `codeComponent` the lists show an invented dataset code component in place of the grid.
  */
 export async function joinedViewSite(
   t,
@@ -158,6 +170,7 @@ export async function joinedViewSite(
     observed,
     edit,
     list = '',
+    codeComponent = false,
     enhanced = false,
     liquid = {},
     files: more = {},
@@ -193,6 +206,7 @@ export async function joinedViewSite(
     ),
   };
   for (const [key, source] of Object.entries(liquid)) Object.assign(files, page(key, source));
+  if (codeComponent) Object.assign(files, datasetHost());
   const associate = JSON.stringify({ ViewActions: [{ Type: 'CrmEntityFormView-AssociateAction' }] });
   for (const [key, subgrid] of Object.entries(subgrids))
     if (subgrid.associate)
@@ -203,7 +217,7 @@ export async function joinedViewSite(
     files[`solution/Entities/${root}/SavedQueries/${saved}.xml`] =
       `<savedquery><savedqueryid>${saved}</savedqueryid><querytype>0</querytype><LocalizedNames><LocalizedName description="${key}" languagecode="1033"/></LocalizedNames><fetchxml>${fetchXml}</fetchxml><layoutxml><grid><row>${columns.map((name) => `<cell name="${name}" width="100"/>`).join('')}</row></grid></layoutxml></savedquery>`;
     files[`portal/${key}.list.yml`] =
-      `adx_entitylistid: list-${key}\nadx_name: ${key}\nadx_entityname: ${root}\nadx_view: ${saved}\nadx_searchenabled: true\n${list}`;
+      `adx_entitylistid: list-${key}\nadx_name: ${key}\nadx_entityname: ${root}\nadx_view: ${saved}\nadx_searchenabled: true\nadx_iscodecomponent: ${codeComponent}\n${list}`;
     Object.assign(
       files,
       page(`${key}-list`, `{% assign key = '${key}' %}{% entitylist key: key %}{% endentitylist %}`),
@@ -346,6 +360,13 @@ export async function joinedViewSite(
     async list(key, request = {}) {
       const [layoutOfView] = layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
       return data('entity-grid-data.json', layoutOfView.Base64SecureConfiguration, request);
+    },
+    /** The data request of the dataset code component of a list: the list's data request with the members it posts. */
+    async component(key, request = {}) {
+      const { body } = await get(`/${key}-list/`);
+      const start = body.indexOf('__paqviloPcf.mount(') + '__paqviloPcf.mount('.length;
+      const [binding] = JSON.parse(body.slice(start, body.indexOf(', document.currentScript', start))).datasets;
+      return data('entity-grid-data.json', binding.secure, { sortExpression: '', pcfFilter: '', ...request });
     },
     /** The text of the CSV download of a list, or of a subgrid, or the answer that refuses it. */
     async download(key, { subgrid = false, viewName = key } = {}) {

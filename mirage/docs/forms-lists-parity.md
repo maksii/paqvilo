@@ -544,7 +544,8 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   many-to-many subgrid show the joined columns of a view for rows that the visitor may not read, and the
   finding `PERMISSION_VIEW_JOIN_UNCHECKED` names the joined table. The search uses columns of the listed table only, and
   a sort by a joined column sends no order. The dialog that associates rows searches and sorts in the same way, and it
-  offers rows that are associated already. See
+  offers rows that are associated already. The dataset code component of a list shows these values too, filters by
+  them and sorts by none of them ([code components](code-components.md#data-transport)). See
   [joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview).
 - A calendar shows columns of the listed table only. When a calendar field of the list names a joined column, such as
   `a_case.x_name`, the feed answers `{"success": 0, "error": "There was a problem loading data for this calendar."}` and the

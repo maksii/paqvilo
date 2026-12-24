@@ -255,7 +255,7 @@ lambda inside `or`, `not` or another lambda and a lambda in the `$filter` of an 
 The view of a list, a subgrid, an `entityview` or the lookup dialog of a form (recorded 2026-12-24, two runs) gets no
 permission filter for a table that it joins. The same holds for the dialog that associates rows of a many-to-many subgrid, the Excel download of a list
 and the calendar of a list with its iCalendar address (recorded 2026-12-24, two runs), the CSV download of a list and the Excel download of a subgrid
-(recorded 2026-12-24, two runs). A permission on the
+(recorded 2026-12-24, two runs), and the dataset code component of a list (recorded 2026-12-24, two runs, an outer link). A permission on the
 joined table does not help here, unlike in Liquid `fetchxml` and the portal Web API: the joined column shows the values of
 rows that the visitor may not read, also when the visitor has no permission on that table. A view that only filters on the
 joined table, or joins it with an inner join, lists rows by such values. The finding `PERMISSION_VIEW_JOIN_UNCHECKED` names
@@ -275,6 +275,9 @@ with 403 `90040120`.
   This also holds for the dialog that associates rows (recorded 2026-12-24, two runs, for a many-to-many subgrid).
   A sort by a column of a join inside a join orders the listed table by its own column of that name. When the listed table
   has no such column, the order of the view stays (recorded 2026-12-24, two runs).
+- The dataset code component of a list posts to the same service. A filter on the alias of the join (`entityname`) finds
+  the rows of that joined value, also foreign ones. A filter whose attribute reads `alias.column` answers 500, and a sort
+  by a joined column sends no order (recorded 2026-12-24, two runs). Its search is not recorded and follows the list.
 - When the requested page of a list or a subgrid has no rows but the grid has some, the site asks once for the page before
   it and answers those rows with the requested page number. So the page after the last one shows the last page again, and a
   later one stays empty.
@@ -295,8 +298,8 @@ with 403 `90040120`.
 
 The default pipeline keeps the permissions of the joined table where nothing was recorded: the dialog that
 associates rows of a one-to-many subgrid, the portal search, the CSV
-download of a subgrid, dataset code components, a join inside a join of a
-lookup dialog, a CSV download or the iCalendar address, a many-to-many join, a join back to the listed table, a link
+download of a subgrid, the dataset code component of a subgrid, a join inside a join of a
+lookup dialog, a CSV download, the iCalendar address or the code component of a list, a many-to-many join, a join back to the listed table, a link
 in a `<filter>`, the joins inside these three, and enhanced authorization.
 
 The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site

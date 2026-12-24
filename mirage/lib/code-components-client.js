@@ -922,12 +922,19 @@
       const field = parts.length === 2 ? fieldOf(parts[1], parts[0]) : own(binding.fields, name);
       return field ?? dataset.columns.find((item) => item.name === name);
     };
+    // A list's or subgrid's grid takes a joined column of the view by its "alias.column" name as it takes it: the service
+    // answers 500 for it (recorded 2026-12-24, two runs, for a list).
+    const joinedColumnName = (name) =>
+      transport === 'grid' && String(name).includes('.') && dataset.columns.some((item) => item.name === name);
     const scope = {
-      filterable: (name, alias) =>
-        datasetIdentifier.test(String(name ?? '')) &&
-        (alias == null
-          ? dataset.columns.some((item) => item.name === name) || Boolean(own(binding.fields, name))
-          : Boolean(fieldOf(name, alias))),
+      filterable: (name, alias) => {
+        if (alias != null) return datasetIdentifier.test(String(name ?? '')) && Boolean(fieldOf(name, alias));
+        if (joinedColumnName(name)) return true;
+        return (
+          datasetIdentifier.test(String(name ?? '')) &&
+          (dataset.columns.some((item) => item.name === name) || Boolean(own(binding.fields, name)))
+        );
+      },
     };
     const unbound = () => {
       throw new TypeError("Cannot read properties of undefined (reading '0')");
