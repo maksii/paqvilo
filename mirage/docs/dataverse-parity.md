@@ -473,9 +473,9 @@ permissions through the same lookup by one permission that covers them, or read 
 An authored join to the parent table also holds the filters of that table's permissions, and they count with the joins. With 13
 Parent permissions one such join works (14 joins and 13 filter links) and two fail; with 14 permissions one fails (recorded
 2026-12-24, two runs). With 2 permissions one and two such joins work, and each row shows its joined parent. The `any` links that a
-query writes itself count in the same way: beside 5 permissions 22 work and 23 fail in Liquid (both recorded 2026-12-24, one
-run). In the address of `/_api/<set>?fetchXml=` such a long query fails earlier on the hosted site: an address of 6,050
-characters answered 404 with an empty body, one of 3,710 was served (one run). Mirage has no such limit.
+query writes itself count in the same way: beside 5 permissions 22 work and 23 fail in Liquid (both recorded 2026-12-24, two
+runs). In the address of `/_api/<set>?fetchXml=` such a long query fails earlier on the hosted site: an address of 6,050
+characters answered 404 with an empty body, one of 3,710 was served (two runs). Mirage has no such limit.
 
 Every portal read gives this finding: Liquid `fetchxml`, `entities`, the relation of a record, `entityview`, forms, lists,
 subgrids, lookup dialogs, downloads and the Web API.
@@ -493,8 +493,7 @@ Dataverse" is `Number of link entity: 16 exceed limit 15. isReport=False.`
 
 With 15 such permissions the relation, the `entityview` and the form work, and the form of a row that no path allows says "You
 don't have the appropriate permissions." (recorded 2026-12-24, two runs). A subgrid has a join of its own to the parent row, so it
-fails with 15 (two runs) and works with 14 (seen once). A lookup dialog also works with 14 (seen once); that it works with 15
-is assumed, because its query has no join of its own.
+works with 14 and fails with 15. A lookup dialog has no such join and works with 15 (both recorded 2026-12-24, two runs).
 
 These cases over the limit were not recorded:
 

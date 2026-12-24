@@ -145,7 +145,7 @@ test('a subgrid adds a join to its parent row, so it fails with fifteen permissi
   assert.deepEqual([authoredLinks, generatedLinks, totalLinks], [1, 15, 16]);
 });
 
-// @test-kind observation: recorded live 2026-12-24: the joins of a subgrid in two runs; the answer with fourteen paths seen once
+// @test-kind observation: recorded live 2026-12-24, two runs: a subgrid under fourteen Parent permissions and the joins of its query
 test('a subgrid works with fourteen permission paths, whose joins count from the join to the parent row', async (t) => {
   const site = await openSite(t, 14);
   const listed = await site.subgrid('Refs');
@@ -157,6 +157,22 @@ test('a subgrid works with fourteen permission paths, whose joins count from the
     ...Array.from({ length: 14 }, (_, index) => [`generated_alias_x_item_${index + 1}`, 'outer']),
   ]);
   assert.equal((await site.lookupDialog()).status, 200);
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: the first page of a lookup dialog with 16 rows under fourteen and fifteen Parent permissions
+test('a lookup dialog shows its first page and the number of all rows with fourteen and fifteen permission paths', async (t) => {
+  const names = Array.from({ length: 16 }, (_, index) => `F${String(index + 1).padStart(2, '0')}`);
+  for (const count of [14, 15]) {
+    const site = await openSite(t, count);
+    site.app.store.state.tables.x_ref = names.map((x_name, index) => ({
+      x_refid: id(`${index + 40}`),
+      x_name,
+      x_item: { id: id('11'), logical_name: 'x_item' },
+    }));
+    const listed = await site.lookupDialog();
+    assert.deepEqual([listed.status, listed.rows, listed.count], [200, names.slice(0, 10), 16], String(count));
+    assert.deepEqual(await exceeded(site), []);
+  }
 });
 
 // @test-kind unproven: a lookup dialog under fifteen paths is assumed to work, because its query has no join of its own
