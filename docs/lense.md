@@ -288,6 +288,10 @@ A page title is compared as text. The hosted `<title>` holds a dash or a Greek o
 `&#8212;`, and a heading holds the letter itself. Lense finds the title in both and writes the new one as that place does.
 Markup in a title shows as text. A web link name or snippet in such a form, for example in a tooltip, is found as well.
 
+A title of one or two characters is changed in `<title>` only. A heading that encodes the title, as the standard page
+header does, changes too. A heading that prints a title with `&`, `<`, `>`, `"` or `'` as it is (`{{ page.title }}`)
+keeps its old text until you deploy: the hosted page writes these characters there unencoded, as markup.
+
 HEAD is pinned as the baseline when a target activates, so a later commit does not erase it; an explicit `--baseline`
 ref stays explicit. The panel reports Git drift and can pin a fresh HEAD. Create the initial source commit before
 previewing literal markup; this local baseline does not identify the deployed commit. Without a baseline (sources

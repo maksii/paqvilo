@@ -1183,10 +1183,12 @@ function referenceView(page) {
   return { text, inPage };
 }
 
-// The text of the <title> element that `offset` stands in, up to that offset; null outside one.
+// The text of the document's <title> that `offset` stands in, up to that offset; null outside it. The <title> of an
+// icon comes later in the page and is not it.
 function titleTextBefore(page, offset) {
-  const tag = page.slice(page.lastIndexOf('<', offset - 1), offset);
-  return /^<title(?:\s[^>]*)?>([^>]*)$/i.exec(tag)?.[1] ?? null;
+  const open = page.lastIndexOf('<', offset - 1);
+  const text = /^<title(?:\s[^>]*)?>([^>]*)$/i.exec(page.slice(open, offset))?.[1];
+  return text !== undefined && page.search(/<title[\s>]/i) === open ? text : null;
 }
 
 /**
@@ -1219,7 +1221,12 @@ function referenceForm(page, start, end) {
   return { eol, write: (text) => encode(htmlDecode(text)) };
 }
 
-function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages = []) {
+// With less literal text than this a change is not looked for in a page.
+const LEAST_WEIGHT = 3;
+// A page title of one or two characters is found by its element: <title> holds nothing else on that line.
+const leastWeightOf = (src) => (src.encoding && src.pageField ? 1 : LEAST_WEIGHT);
+
+function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages, leastWeight) {
   const oldCore = baseLines.slice(hunk.aStart, hunk.aEnd);
   const added = newLines.slice(hunk.bStart, hunk.bEnd);
   const where = `line ${hunk.bStart + 1}`;
@@ -1244,7 +1251,7 @@ function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages = []) {
     otherLanguages.some((text) => findMatches(pattern, text).some((match) => standsAlone(pattern, text, match)));
   const good = () =>
     pattern.anchored &&
-    pattern.weight >= 3 &&
+    pattern.weight >= leastWeight &&
     findMatches(pattern, baseText, 2, true).length === 1 &&
     !sharedLanguageAnchor();
   let unique = good();
@@ -1256,7 +1263,8 @@ function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages = []) {
     pattern = buildPattern(baseLines, hunk, before, after);
     unique = good();
   }
-  if (!pattern.anchored || pattern.weight < 3) return { where, error: noAnchorReason(baseText, baseLines, hunk) };
+  if (!pattern.anchored || pattern.weight < leastWeight)
+    return { where, error: noAnchorReason(baseText, baseLines, hunk) };
   if (sharedLanguageAnchor())
     return {
       where,
@@ -1331,7 +1339,8 @@ function prepareLiteralSegment(oldLines, newLines, baseText, otherLanguages) {
     anchored: !!oldText,
     weight: oldText.replace(/\s+/g, '').length,
   };
-  if (!pattern.anchored || pattern.weight < 3 || findMatches(pattern, baseText, 2, true).length !== 1) return null;
+  if (!pattern.anchored || pattern.weight < LEAST_WEIGHT || findMatches(pattern, baseText, 2, true).length !== 1)
+    return null;
   if (otherLanguages.some((text) => findMatches(pattern, text).some((match) => standsAlone(pattern, text, match))))
     return null;
   const gapStart = after.gaps
@@ -1775,7 +1784,7 @@ export class HtmlRewriter {
             .map(normEol);
     const prepared = [];
     for (const [index, hunk] of hunks.entries()) {
-      const p = prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages);
+      const p = prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages, leastWeightOf(src));
       if (p.twinLines) p.alike = changedAlike(baseLines, newLines, hunks, index, p.twinLines);
       if (!p.error) prepared.push(p);
       // The patch of the value itself has said so.
@@ -2327,7 +2336,9 @@ export class HtmlRewriter {
     if (patch.referencesOnly) all = all.filter((match) => formOf(match));
     if (!all.length) return [];
     const alone = all.filter(
-      (match) => standsAlone(hunk.pattern, text, match) || (patch.encoding && fillsTitle(text, match)),
+      (match) =>
+        (hunk.pattern.weight >= LEAST_WEIGHT && standsAlone(hunk.pattern, text, match)) ||
+        (patch.encoding && fillsTitle(text, match)),
     );
     const found = this.#ownMatches(patch, hunk, alone, original, notes, places);
     const edits = [];

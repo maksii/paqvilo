@@ -42,12 +42,9 @@ const changeField = (file, field, after) =>
     new PortalModel(fx.dir).inlineSources.find((item) => item.file === fx.file(file) && item.field === field),
     () => after,
   );
-const rewrite = (html, options) =>
-  new HtmlRewriter({ model: new PortalModel(fx.dir), site, baseline: new GitBaseline(fx.dir, 'HEAD') }).rewrite(
-    html,
-    '/contact/',
-    options,
-  );
+const rewriter = () =>
+  new HtmlRewriter({ model: new PortalModel(fx.dir), site, baseline: new GitBaseline(fx.dir, 'HEAD') });
+const rewrite = (html, options) => rewriter().rewrite(html, '/contact/', options);
 
 // [what, title in the export, the same in the page, new title, the same in the page]
 const RECORDED_FORMS = [
@@ -95,6 +92,27 @@ test('a short title is found between the line breaks and tabs of <title>, and on
   assert.equal(rewrite(elsewhere).html, elsewhere);
 });
 
+// @test-kind contract: <title> holds the title and nothing else on its line, so a title too short to look for in a page is found there and only there.
+test('a title of one or two characters is found in <title> and nowhere else', () => {
+  const suffix = '\n\t\t‧  Contoso Portal';
+  const body = '<nav><a href="/">QA</a></nav><h1>QA</h1><p title="QA">\n\tQA\n</p><svg><title>QA</title></svg>';
+  changedTitle('QA', 'Q — A');
+  assert.deepEqual(rewriter().unsupported, []);
+  assert.equal(rewrite(page(title('QA'), body)).html, page(title('Q &#8212; A'), body));
+  assert.equal(rewrite(page(title('QA' + suffix), body)).html, page(title('Q &#8212; A' + suffix), body));
+  for (const other of ['QA team', 'Our QA', 'QA &#8212; Contoso', 'FAQA'])
+    assert.equal(rewrite(page(title(other), body)).html, page(title(other), body));
+});
+
+for (const [before, served, after, written] of [
+  ['首页', '&#39318;&#39029;', '主页', '&#20027;&#39029;'],
+  ['Ω', '&#937;', '<b>', '&lt;b&gt;'],
+])
+  test(`a title as short as ${before} is found in its references`, () => {
+    changedTitle(before, after);
+    assert.equal(rewrite(page(title(served))).html, page(title(written)));
+  });
+
 test('with the export index the title edit lands in a <title> with references', async () => {
   changedTitle('Contact — Contoso', 'Write — Contoso');
   const sourceIndex = await createSourceInspector({ sourceDir: fx.dir }).sourceIndexFor('/contact/');
@@ -109,9 +127,21 @@ test('a heading keeps its raw form beside the <title> of the same page', () => {
 });
 
 test('a heading that escapes the title keeps the references of the escape filter', () => {
-  changedTitle('Café menu', 'Thé — menu');
-  const result = rewrite(page(title('Café menu'), '<h1>Caf&#233; menu</h1>'));
-  assert.equal(result.html, page(title('Thé &#8212; menu'), '<h1>Th&#233; — menu</h1>'));
+  changedTitle('Café & menu', "Thé — <i>Ada's</i>");
+  const result = rewrite(page(title('Café &amp; menu'), '<h1>Caf&#233; &amp; menu</h1>'));
+  assert.equal(
+    result.html,
+    page(title('Thé &#8212; &lt;i&gt;Ada&#39;s&lt;/i&gt;'), '<h1>Th&#233; — &lt;i&gt;Ada&#39;s&lt;/i&gt;</h1>'),
+  );
+});
+
+test('a heading that prints a title with markup characters as they are is left alone', () => {
+  changedTitle('Food & drink', 'Food <b>first</b>');
+  const heading = '<h1>Food & drink</h1>';
+  assert.equal(
+    rewrite(page(title('Food &amp; drink'), heading)).html,
+    page(title('Food &lt;b&gt;first&lt;/b&gt;'), heading),
+  );
 });
 
 // @test-kind contract: named and hexadecimal references, in either case, name the same characters as decimal ones (HTML standard); a title with a raw dash keeps it.
