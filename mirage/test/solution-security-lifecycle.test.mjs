@@ -567,3 +567,42 @@ test('definitions match by id where both have one, and else by name', () => {
     [ROLE, 'x Clerk', 'S0,S2'],
   ]);
 });
+
+const definitions = ({ role = roleXml({ Read: 'Global' }), update = 4 } = {}) => ({
+  'Other/Customizations.xml': `<ImportExportXml><Roles>${role}</Roles>${profileXml(update)}</ImportExportXml>`,
+});
+const digitsRule = (expression) => ({ [RULE_FILE]: MASKING[RULE_FILE].replace('[0-9]', expression) });
+/** What a role, a profile and a masking rule give now. */
+const given = async (org) => ({ ...(await org.access()), rule: (await ruleOf(org)).regularexpression });
+
+// @test-kind contract: the guide's rule of a start (Solution roles and profiles): a role, profile or rule that is not changed takes what the source changed. Dataverse has no sources
+test('a role, profile or rule whose change is taken back gets what the source said meanwhile', async (t) => {
+  const wide = { Read: 'Global', Write: 'Global' };
+  const org = await organization(t, {
+    Contoso: { ...FOLDER, ...MASKING, ...definitions({ role: roleXml(wide) }) },
+  });
+  const { call, restart, write, list } = org;
+  const { maskingruleid } = await ruleOf(org);
+  const [permission] = await list('fieldpermissions?$select=fieldpermissionid');
+  const [read, writes] = await Promise.all(
+    ['Read', 'Write'].map(
+      async (right) => (await list(`privileges?$filter=name eq 'prv${right}xx_box'`))[0].privilegeid,
+    ),
+  );
+  const change = async ({ levels, update, expression }) => {
+    const Privileges = Object.entries(levels).map(([right, Depth]) => ({
+      ...{ Depth, PrivilegeId: right === 'Read' ? read : writes },
+      BusinessUnitId: '00000000-0000-0000-0000-000000000000',
+    }));
+    await call('POST', `roles(${ROLE})/Microsoft.Dynamics.CRM.ReplacePrivilegesRole`, { Privileges }, 204);
+    await call('PATCH', `fieldpermissions(${permission.fieldpermissionid})`, { canupdate: update }, 204);
+    await call('PATCH', `maskingrules(${maskingruleid})`, { regularexpression: expression }, 204);
+  };
+  await change({ levels: { Read: 'Basic' }, update: 0, expression: '7' });
+  await write('Contoso', { ...definitions({ update: 0 }), ...digitsRule('[0-9A-Z]') });
+  await restart();
+  assert.deepEqual(await given(org), { role: { Read: 'Basic' }, update: 0, rule: '7' }, 'the change stays');
+  await change({ levels: wide, update: 4, expression: '[0-9]' });
+  await restart();
+  assert.deepEqual(await given(org), { role: { Read: 'Global' }, update: 0, rule: '[0-9A-Z]' });
+});

@@ -1126,7 +1126,8 @@ function applyDefinition(store, record, id, { body, managed, imported, unstated 
   if (present && unstated) record.applied = applyStated(store, record.kind, id, { applied, body, unstated });
   else if (!customized)
     record.applied = present && !imported ? applyChanged(store, record, id, body) : security.apply(store, id, body);
-  if (!imported) record.defined = security.parts(id, body);
+  // What a source says is only noted once it is applied: a changed component takes it at the first start after the change is undone.
+  if (!imported && !customized) record.defined = security.parts(id, body);
   record.activeOnTop = customized && !(managed && unstated); // a managed definition that won over the change has none on top
 }
 
