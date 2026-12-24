@@ -1,4 +1,4 @@
-// @test-kind security: ownership by the user or one of its teams admits a row at every depth, and a manager reaches what a report reaches by ownership or share
+// @test-kind security: ownership by the user or one of its teams admits a row at every depth of a role of its own, and a manager reaches the rows that a report owns
 // Row access through ownership: member inheritance of team roles, rows outside the user's business unit and the manager
 // hierarchy. Microsoft Learn states the rules in "How access to a record is determined", "Security roles and privileges" and
 // "Hierarchy security". Invented tables, applications and loopback only.
@@ -41,13 +41,40 @@ describe('a Basic role that a user holds only through a team', () => {
     await org.order('sales', `teams(${sales})`);
     const shared = await org.order('helpers', `teams(${helpers})`);
     const stranger = await org.order('stranger', `systemusers(${org.uid.bob})`);
+    // Each team's rows come from the role of that team.
     assert.deepEqual(await org.list('ann'), ['ann', 'helpers', 'sales']);
     assert.equal((await org.call('ann', 'GET', `x_orders(${stranger})`)).status, 403);
-    // The write comes from the role of the first team, the row belongs to the second one, whose role only reads.
-    assert.ok((await org.call('ann', 'PATCH', `x_orders(${shared})`, { x_name: 'helpers' })).status < 300);
     assert.equal((await org.call('bob', 'PATCH', `x_orders(${shared})`, { x_name: 'taken' })).status, 403);
     // Impersonation: the rows of the impersonated user that the caller reaches too.
     assert.deepEqual(await org.list('delegate', { MSCRMCallerID: org.uid.ann }), ['ann', 'helpers', 'sales']);
+  });
+
+  // @test-kind security+unproven: recorded for a member of one team (2026-12-23, two runs: its own rows and that team's); for the rows of the member's other teams no recording exists, so the role of the first team does not reach them
+  test('reaches no row of another team of the member, whose own role decides', async () => {
+    const other = await org.team('Others', ['ann'], await org.role('Other readers', 'Basic', { rights: ['Read'] }));
+    const row = await org.order('others', `teams(${other})`);
+    const path = `x_orders(${row})`;
+    const statuses = async () => {
+      const answers = [];
+      for (const [method, body] of [['GET'], ['PATCH', { x_name: 'others' }], ['DELETE']])
+        answers.push((await org.call('ann', method, path, body)).status);
+      return answers;
+    };
+    // The other team's role reads, and gives nothing else.
+    assert.deepEqual(await statuses(), [200, 403, 403]);
+    const create = { x_name: 'new', 'ownerid@odata.bind': `/teams(${other})` };
+    assert.equal((await org.call('ann', 'POST', 'x_orders', create)).status, 403);
+    const roles = (await org.must('GET', `teams(${other})/teamroles_association?$select=roleid`)).value;
+    await org.must('DELETE', `teams(${other})/teamroles_association(${roles[0].roleid})/$ref`);
+    assert.deepEqual(await statuses(), [403, 403, 403]);
+    assert.ok(!(await org.list('ann')).includes('others'));
+    assert.doesNotMatch(await org.access(`systemusers(${org.uid.ann})`, row), /ReadAccess|WriteAccess|DeleteAccess/);
+    // A role of ann's own at Basic reaches the rows of every team of ann.
+    const own = await org.role('Own orders', 'Basic', { rights: ['Read'] });
+    await org.assign('ann', own);
+    assert.deepEqual(await statuses(), [200, 403, 403]);
+    await org.must('DELETE', `systemusers(${org.uid.ann})/systemuserroles_association(${own})/$ref`);
+    await org.must('DELETE', path);
   });
 
   test('gives the team itself no row of a member', async () => {
@@ -107,8 +134,10 @@ describe('a Local or Deep role', () => {
   });
 });
 
+// @test-kind security+unproven: Microsoft Learn "Hierarchy security"; no recording of the manager hierarchy exists, so a manager reaches only the rows that a report owns, not the documented rows of its teams and shares
 describe('the manager hierarchy', () => {
   let org;
+  const findings = [];
   let organization;
   const rows = {};
   const manages = (manager, report) =>
@@ -131,37 +160,55 @@ describe('the manager hierarchy', () => {
     rows.write = await org.order('shared with crew to write', dee);
     rows.deeper = await org.order('shared with cal to write', dee);
     rows.stranger = await org.order('dee', dee);
+    rows.second = await org.order('cal', `systemusers(${org.uid.cal})`);
     await org.share(rows.read, 'systemuser', org.uid.bob, 'ReadAccess');
     await org.share(rows.write, 'team', crew, 'ReadAccess, WriteAccess');
     await org.share(rows.deeper, 'systemuser', org.uid.cal, 'ReadAccess, WriteAccess');
+    org.store.onFinding = (finding) => findings.push(finding);
   });
   after(() => org?.close());
 
   const setModel = (values) => org.must('PATCH', `organizations(${organization})`, values);
-  const DIRECT = ['bob', 'crew', 'shared with bob to read', 'shared with crew to write'];
+  const DIRECT = ['bob'];
+  const BELOW = ['bob', 'cal'];
 
   test('is off until the organization turns it on', async () => {
     assert.deepEqual(await org.list('ann'), []);
     await setModel({ ishierarchicalsecuritymodelenabled: true });
-    assert.deepEqual(await org.list('ann'), [...DIRECT, 'shared with cal to write'].sort());
+    assert.deepEqual(await org.list('ann'), BELOW);
   });
 
   test('follows the depth of the organization row', async () => {
     await setModel({ ishierarchicalsecuritymodelenabled: true, maxdepthforhierarchicalsecuritymodel: 1 });
     assert.deepEqual(await org.list('ann'), DIRECT);
     await setModel({ maxdepthforhierarchicalsecuritymodel: 3 });
-    assert.deepEqual(await org.list('ann'), [...DIRECT, 'shared with cal to write'].sort());
+    assert.deepEqual(await org.list('ann'), BELOW);
   });
 
-  test('gives a manager no more than the share gives the report, and reads only below a direct report', async () => {
+  test('gives a manager no row of a team of the report and no shared row, and reads only below a direct report', async () => {
     await setModel({ ishierarchicalsecuritymodelenabled: true, maxdepthforhierarchicalsecuritymodel: 3 });
     const update = async (row, x_name) => (await org.call('ann', 'PATCH', `x_orders(${row})`, { x_name })).status;
     assert.ok((await update(rows.own, 'bob')) < 300);
-    assert.ok((await update(rows.team, 'crew')) < 300);
-    assert.ok((await update(rows.write, 'shared with crew to write')) < 300);
-    for (const name of ['read', 'deeper', 'stranger']) assert.equal(await update(rows[name], 'taken'), 403, name);
+    for (const name of ['team', 'read', 'write', 'deeper', 'second', 'stranger'])
+      assert.equal(await update(rows[name], 'taken'), 403, name);
+    const read = async (name) => (await org.call('ann', 'GET', `x_orders(${rows[name]})`)).status;
+    for (const name of ['own', 'second']) assert.equal(await read(name), 200, name);
+    for (const name of ['team', 'read', 'write', 'deeper', 'stranger']) {
+      assert.equal(await read(name), 403, name);
+      assert.doesNotMatch(await org.access(`systemusers(${org.uid.ann})`, rows[name]), /ReadAccess|WriteAccess/, name);
+    }
     for (const name of ['own', 'team', 'write'])
       assert.equal((await org.call('ann', 'DELETE', `x_orders(${rows[name]})`)).status, 403, name);
+  });
+
+  test('says once how it differs from the documentation', () => {
+    const [finding, ...more] = findings.filter(({ code }) => code === 'MANAGER_HIERARCHY_OWN_ROWS_ONLY');
+    assert.deepEqual(more, []);
+    assert.equal(finding.severity, 'warning');
+    assert.match(
+      finding.message,
+      /only the rows that a report owns itself\. .*a team of the report owns .*shared with/,
+    );
   });
 
   test('widens the rows of a privilege that the manager holds, and gives none', async () => {
@@ -190,7 +237,7 @@ describe('the manager hierarchy', () => {
       const ann = org.store.state.tables.systemuser.find((user) => user.systemuserid === org.uid.ann);
       ann.parentsystemuserid = { id: org.uid.cal, logical_name: 'systemuser' };
     });
-    assert.deepEqual(await org.list('ann'), [...DIRECT, 'shared with cal to write'].sort());
+    assert.deepEqual(await org.list('ann'), BELOW);
   });
 
   test('does not apply when the organization uses positions or turns it off', async () => {

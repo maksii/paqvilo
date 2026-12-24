@@ -1443,8 +1443,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `$select` and `$filter`.
 - In the Dataverse Web API, aggregates that Dataverse refuses for every caller answer its errors: `min` and `max` of
   text 400 `0x8004112f`, counts of a money column 400 `0x80060888`.
-- A user reaches rows that it or one of its teams owns with a role of any depth, and with a Basic role held through a
-  team with member inheritance. A role with team privileges only (`isinherited` 0) keeps to the team's rows at
+- A user reaches rows that it or one of its teams owns with a role of its own of any depth. A Basic role held through a team
+  with member inheritance reaches the rows of the user and of that team. The rows of the user's other teams are not recorded
+  for it and stay closed: give the other team, or the user, a role too. A role with team privileges only (`isinherited` 0)
+  keeps to the team's rows at
   Basic depth only.
 - A Local or Deep role of a team covers the rows of the team's business unit, with any `isinherited`. A member of another
   unit no longer reads its own rows through it: give the user a role of its own.
@@ -1453,8 +1455,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `AddPrivilegesRole` needs `prvReadSolution` and `prvWriteSolution` when the organization lists them. A refused change of
   a role's privileges names the caller, the action and the missing privileges, as Dataverse does.
 - Manager hierarchy reads the platform's organization columns (`ishierarchicalsecuritymodelenabled`,
-  `maxdepthforhierarchicalsecuritymodel`, `usepositionhierarchy`), and covers rows of the reports' teams and rows shared
-  with them.
+  `maxdepthforhierarchicalsecuritymodel`, `usepositionhierarchy`). A manager reaches the rows that a report owns itself. The
+  documented access to rows of the reports' teams and to rows shared with them is not recorded: Mirage refuses it and says so
+  once with the finding `MANAGER_HIERARCHY_OWN_ROWS_ONLY`.
 - An assignment is checked for the Assign privilege, for access to the row before the change and for Read on the table
   of the new owner; the caller may lose the row by it. SOAP Assign now needs the Assign privilege and Read on the row
   too.

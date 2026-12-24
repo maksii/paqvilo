@@ -375,8 +375,9 @@ A role that a team holds covers rows by its depth and the business unit **of the
 | Deep   | Every row of that unit and the units below it                               | The same                               |
 | Global | Every row                                                                   | The same                               |
 
-A member in another unit therefore does not read its own row through a Local or Deep role of the team. The rows of the
-member's other teams were not recorded: they count as its own rows, at Basic only. The other rights were not recorded at
+A member in another unit therefore does not read its own row through a Local or Deep role of the team. This is recorded for a
+member of one team. The rows of the member's other teams are not recorded: the role does not reach them at Basic, only a role
+of that other team or of the user does. The other rights were not recorded at
 Local and Deep, because the role gave Read only; they follow the same rule. `RetrieveUserPrivileges` reports the grants of the first kind as Basic and leaves out those of the second at every
 depth. The four `RetrieveUserPrivilegeBy...` and `RetrieveUserSetOfPrivilegesBy...` functions list both; with
 `ExcludeTeamBasic=true` they list the first kind and the Global grants of the second. `RetrieveUsersPrivilegesThroughTeams`
@@ -422,12 +423,17 @@ Mirage has a value for are given.
 
 **Manager hierarchy.** Set `ishierarchicalsecuritymodelenabled` to true on the organization row to turn it on, and
 `maxdepthforhierarchicalsecuritymodel` for the number of levels (3 without a value). A manager
-(`systemuser.parentsystemuserid`) with at least Basic Read on the table reaches the rows that a direct report or one of
-its teams owns for Read, Write, Append and AppendTo, and the rows shared with either for the shared rights among those;
-reports further down give Read only. The hierarchy widens the rows of a privilege and gives none: a manager without
+(`systemuser.parentsystemuserid`) with at least Basic Read on the table reaches the rows that a direct report owns for
+Read, Write, Append and AppendTo; reports further down give Read only. The hierarchy widens the rows of a privilege and
+gives none: a manager without
 Write on the table updates nothing, and a role of team privileges only does not count. The report must be in the
 manager's business unit or below it. The position hierarchy is not simulated: with `usepositionhierarchy` true neither
 model applies. Tables excluded from hierarchy security are not simulated either.
+
+The manager hierarchy is built from the Microsoft documentation and is not recorded. The documentation also gives a manager
+the rows that a team of the report owns, and the rows shared with the report or its teams. Mirage refuses these rows until a
+recording confirms them, and says so once with the finding `MANAGER_HIERARCHY_OWN_ROWS_ONLY`. If a test needs such a row,
+share it with the manager.
 
 **Sharing** adds to depth: a row shared with the caller or one of its teams is accessible for the rights in the share's
 mask, but the table privilege is still required. `GrantAccess` and `ModifyAccess` take

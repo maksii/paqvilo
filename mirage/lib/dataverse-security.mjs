@@ -2070,7 +2070,7 @@ function buildIndex(store) {
     roleSets: new Map(),
     grantSets: new Map(),
     chains: new Map(),
-    // Manager hierarchy: the direct reports of each user, and per manager the principals it reaches.
+    // Manager hierarchy: the direct reports of each user, and per manager the reports it reaches.
     reports: new Map(),
     managed: new Map(),
     shares: new Map(),
@@ -2374,17 +2374,18 @@ function directLists(idx, user, depth, row) {
 }
 
 // A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by the team's business unit, whoever owns the
-// row. Member inheritance (isinherited 1) adds the rows of the member `uid` and of its teams at Basic only: at Local and Deep a
-// member of another unit does not read its own row (recorded 2026-12-23, two runs). The team as the subject passes no uid.
+// row. Member inheritance (isinherited 1) adds the rows of the member `uid` at Basic only: at Local and Deep a member of another
+// unit does not read its own row (recorded 2026-12-23, two runs). The rows of the member's other teams are not recorded: this
+// grant does not reach them. The team as the subject passes no uid.
 // A grant that keeps to the team's rows (teamRows) reaches just those; a record filter narrows them as any other grant.
-function teamAdmits(idx, team, row, logical, uid = null) {
+function teamAdmits(idx, team, row, logical, uid = '') {
   const owner = key(refId(row.ownerid));
   if (team.teamRows && owner !== team.id) return false;
   if (team.depth === RECORD_FILTER_DEPTH)
     return recordFilterGrantAdmits(idx, null, [team.recordFilterId], logical, row);
   if (team.teamRows) return true;
   if (team.depth >= DEPTH.Global || owner === team.id) return true;
-  if (team.depth < DEPTH.Local) return Boolean(uid) && ownsRow(idx, uid, row);
+  if (team.depth < DEPTH.Local) return Boolean(uid) && owner === uid;
   return buAdmits(idx, team.depth, rowBusinessUnit(idx, row), team.bu);
 }
 
@@ -2473,7 +2474,7 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
       admits: (row) => teamAdmits(idx, grant, row, logical, uid),
     });
   }
-  const manager = hierarchy ? managerGrant(idx, user, name, logical) : null;
+  const manager = hierarchy ? managerGrant(idx, user, name) : null;
   if (manager) out.push(manager);
   return out;
 }
@@ -2493,21 +2494,36 @@ function holdsAsOwn(idx, uid, name) {
 // privilege and gives none: the manager holds the privilege of the operation, and Read on the table, as its own.
 const MANAGER_RIGHTS = ['prvAppendTo', 'prvAppend', 'prvWrite', 'prvRead'];
 
-function managerGrant(idx, user, name, logical) {
+function managerGrant(idx, user, name) {
   const prefix = idx.hierarchy.enabled ? MANAGER_RIGHTS.find((p) => name.startsWith(p)) : undefined;
   if (!prefix) return null;
   const uid = key(user.systemuserid);
   if (![name, `prvRead${name.slice(prefix.length)}`].every((held) => holdsAsOwn(idx, uid, held))) return null;
-  const idColumn = logical ? (idx.store.state.mappings[logical]?.idColumn ?? `${logical}id`) : null;
-  return { depth: DEPTH.Deep, direct: false, admits: (row) => managerAdmits(idx, user, prefix, row, idColumn) };
+  if (managedReports(idx, user).size) reportManagerRows(idx.store);
+  return { depth: DEPTH.Deep, direct: false, admits: (row) => managerAdmits(idx, user, prefix, row) };
+}
+
+// The stores that have reported what the manager hierarchy leaves out.
+const managerRowsReported = new WeakSet();
+function reportManagerRows(store) {
+  if (!store.onFinding || managerRowsReported.has(store)) return;
+  managerRowsReported.add(store);
+  store.onFinding({
+    code: 'MANAGER_HIERARCHY_OWN_ROWS_ONLY',
+    severity: 'warning',
+    message:
+      'The manager hierarchy is on. In Mirage a manager reaches only the rows that a report owns itself. By the Microsoft ' +
+      'documentation a manager also reaches the rows that a team of the report owns and the rows shared with the report or ' +
+      'its teams. No recording confirms this, so Mirage refuses these rows. Dataverse may show them.',
+  });
 }
 
 /**
- * The principals whose rows a manager reaches, with the level of the nearest report: each report down to the configured depth
- * and the teams it belongs to. ManagersMustBeInSameOrParentBusinessUnitAsReports (default true): a report counts only when its
- * unit is the manager's or below it; the reports under it are still walked. A cycle of managers ends at the repeated user.
+ * The reports whose rows a manager reaches, each with its level, down to the configured depth.
+ * ManagersMustBeInSameOrParentBusinessUnitAsReports (default true): a report counts only when its unit is the manager's or
+ * below it; the reports under it are still walked. A cycle of managers ends at the repeated user.
  */
-function managedPrincipals(idx, user) {
+function managedReports(idx, user) {
   const manager = key(user.systemuserid);
   if (idx.managed.has(manager)) return idx.managed.get(manager);
   const reached = new Map(),
@@ -2519,25 +2535,18 @@ function managedPrincipals(idx, user) {
     for (const report of frontier) {
       seen.add(report);
       if (!buAdmits(idx, DEPTH.Deep, key(refId(idx.users.get(report)?.businessunitid)), unit)) continue;
-      for (const id of [report, ...teamsOf(idx, report)]) if (!reached.has(id)) reached.set(id, level);
+      reached.set(report, level);
     }
   }
   idx.managed.set(manager, reached);
   return reached;
 }
 
-// Level 1 = direct report (all four rights); levels 2..depth = nondirect reports in the chain (Read only). A manager reaches the
-// rows that the report or one of its teams owns, and by the shared rights the rows shared with either.
-function managerAdmits(idx, user, prefix, row, idColumn) {
-  const reached = managedPrincipals(idx, user),
-    covers = (principal) => {
-      const level = reached.get(principal);
-      return level === 1 || (level !== undefined && prefix === 'prvRead');
-    };
-  if (covers(key(refId(row.ownerid)))) return true;
-  if (!idColumn || row[idColumn] == null) return false;
-  const right = ACCESS_RIGHTS[prefix.slice('prv'.length)];
-  return (idx.shares.get(key(row[idColumn])) ?? []).some((share) => share.mask & right && covers(share.principal));
+// Level 1 = direct report (all four rights); levels 2..depth = nondirect reports in the chain (Read only). Only the rows that
+// the report owns itself: those of its teams and the shared ones are documented and not recorded.
+function managerAdmits(idx, user, prefix, row) {
+  const level = managedReports(idx, user).get(key(refId(row.ownerid)));
+  return level === 1 || (level !== undefined && prefix === 'prvRead');
 }
 
 /**
