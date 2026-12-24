@@ -173,8 +173,8 @@
     ]
       .filter(Boolean)
       .join(', ') || '*';
-  // A size and a type refusal open a dialog, where the form's own message replaces the text; both can be open. How the
-  // text names two files of one selection was not recorded.
+  // A size and a type refusal open a dialog, where the form's own message replaces the text; both can be open. One text
+  // names every file of the selection with that refusal (recorded 2026-12-24, two runs).
   const DIALOGS = {
     size: {
       modal: 'ModalToShowErrorForFileSize',
@@ -193,30 +193,38 @@
   // FormAttachmentType is the local answer for a type outside the form's; the hosted one was not recorded.
   // An invalid name (AU0009) shows the text of an empty file (recorded 2026-12-24, two runs).
   const REFUSALS = { AU0009: 'empty', AU00010: 'empty', AU00029: 'type', AU00038: 'size', FormAttachmentType: 'type' };
-  const refusalOf = (failure) => {
-    if (typeof failure === 'string') return failure;
+  const refusalsOf = (failure) => {
+    if (Array.isArray(failure)) return failure;
     try {
-      return REFUSALS[JSON.parse(failure.responseText).ErrorCode];
+      return [REFUSALS[JSON.parse(failure.responseText).ErrorCode] ?? 'other'];
     } catch {
-      return undefined;
+      return ['other'];
     }
   };
-  // The red line. The second text was recorded for a refused block (AU00036) and a failed note (AU00016); other failures show it too, not recorded.
-  const lineOf = ({ name, refusal }) =>
-    refusal === 'empty'
-      ? `${name} could not be uploaded because it has null size.`
-      : `${name} could not be uploaded because it doesn’t match the file storage configuration.`;
+  // The red line names the files in the order of the answers. The second text was recorded for one refused block (AU00036)
+  // and one failed note (AU00016). Not recorded: other failures, which show it too, several files of it, and both texts.
+  const LINES = {
+    empty: (names) => `${names} could not be uploaded because it has null size.`,
+    other: (names) => `${names} could not be uploaded because it doesn’t match the file storage configuration.`,
+  };
+  const namesOf = (failures, refusal) =>
+    failures
+      .filter(({ refusals }) => refusals.includes(refusal))
+      .map(({ name }) => name)
+      .join(' , ');
   const showFailures = (failures) => {
     for (const [refusal, dialog] of Object.entries(DIALOGS)) {
-      const names = failures.filter((failure) => failure.refusal === refusal).map(({ name }) => name);
-      if (!names.length) continue;
+      const names = namesOf(failures, refusal);
+      if (!names) continue;
       const body = byId(dialog.body);
-      if (body)
-        body.textContent = byId('AttachFile')?.getAttribute?.(dialog.own)?.trim() || dialog.text(names.join(', '));
+      if (body) body.textContent = byId('AttachFile')?.getAttribute?.(dialog.own)?.trim() || dialog.text(names);
       const modal = byId(dialog.modal);
       if (modal) modal.style.display = 'block';
     }
-    const lines = failures.filter(({ refusal }) => !DIALOGS[refusal]).map(lineOf);
+    const lines = Object.entries(LINES)
+      .map(([refusal, text]) => [namesOf(failures, refusal), text])
+      .filter(([names]) => names)
+      .map(([names, text]) => text(names));
     const error = lines.length ? document.querySelector('.errordiv.generic') : null;
     if (!error) return;
     const text = error.querySelector?.('.retrySpanforgeneric');
@@ -235,33 +243,49 @@
     };
     return !entries.length || entries.some(matches);
   };
-  // The rendered limit is in bytes, whatever its name says; 0 is no limit. A file that breaks both limits was not
-  // recorded; it shows the size.
+  // The rendered limit is in bytes, whatever its name says; 0 is no limit. A file that breaks both limits opens both
+  // dialogs (recorded 2026-12-24, two runs).
   const checkedUpload = async (file) => {
     const limit = limitOf();
-    if (limit > 0 && file.size > limit) throw 'size'; // NOSONAR: the refusal, read by refusalOf
-    if (formConfig().restrictsFiles && !accepts(file)) throw 'type'; // NOSONAR: the refusal, read by refusalOf
+    const refusals = [];
+    if (limit > 0 && file.size > limit) refusals.push('size');
+    if (formConfig().restrictsFiles && !accepts(file)) refusals.push('type');
+    if (refusals.length) throw refusals; // NOSONAR: the refusals, read by refusalsOf
     return upload(file);
+  };
+  // Uploads the files of a selection; a refusal shows with its answer, so the red line grows.
+  const uploadAll = (files) => {
+    const failures = [];
+    return Promise.allSettled(
+      files.map(async (file) => {
+        try {
+          return await checkedUpload(file);
+        } catch (failure) {
+          failures.push({ name: file.name, refusals: refusalsOf(failure) });
+          showFailures(failures);
+          throw failure;
+        }
+      }),
+    );
   };
   // Each file of a selection succeeds or fails for itself: a stored one is in the postback, a failed one leaves the list
   // and gives its place back.
   const settle = (files, items, results) => {
-    const failures = [];
+    let failed = false;
     for (const [index, result] of results.entries()) {
       if (result.status === 'fulfilled') {
         uploaded.push(result.value);
         continue;
       }
-      failures.push({ name: files[index].name, refusal: refusalOf(result.reason) });
+      failed = true;
       chosen.splice(chosen.indexOf(files[index]), 1);
       items[index].remove?.();
     }
     const ids = byId('AttachFile_HiddenField_AnnotationIds');
     if (ids) ids.value = uploaded.length ? JSON.stringify(uploaded) : '';
-    if (failures.length) {
+    if (failed) {
       failedSelections += 1;
       updateButton();
-      showFailures(failures);
     }
   };
   globalThis.chooseAttachment = function () {
@@ -289,10 +313,7 @@
     input.value = '';
     updateButton();
     pending += 1;
-    globalThis.__ppAttachUploads = Promise.all([
-      globalThis.__ppAttachUploads,
-      Promise.allSettled(offered.map(checkedUpload)),
-    ])
+    globalThis.__ppAttachUploads = Promise.all([globalThis.__ppAttachUploads, uploadAll(offered)])
       .then(([, results]) => settle(offered, items, results))
       .finally(() => {
         pending -= 1;

@@ -137,6 +137,10 @@ takes its marks from the locale data (uncaptured).
     | Empty                             | `InitializeFileUpload` 400 `{"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}` | red line `<file> could not be uploaded because it has null size.`                                |
     | Block with another upload token   | `UploadFileBlock` 400 `AU00036`, message null                                                         | red line `<file> could not be uploaded because it doesn’t match the file storage configuration.` |
 
+  - Several files of one selection with the same problem share one text, with their names separated by `,`: one size
+    dialog, one type dialog, and one red line for empty files, which grows with each answer. A file that is over the size
+    and of another type opens both dialogs (recorded 2026-12-24, two runs). The hosted page sends its requests at once, so
+    the red line names the files in the order of the answers. Mirage sends one after the other.
   - Submit is disabled from the first opened file until every opened file is complete. **A refused block leaves Submit
     disabled until the page is loaded again**, and its staged note stays on the record without a file and keeps a slot: the
     page sends no `DELETE`. Remove such notes yourself. A file that is refused before it is opened does neither.
@@ -156,9 +160,7 @@ takes its marks from the locale data (uncaptured).
     stored. A note that is written through Dataverse [has other rules](dataverse-api.md#files-and-images).
 
   - More files than the remaining count upload none. `observed.nativeFormTransport: json` saves the same uploaded files.
-  - Not recorded, and local choices: other failures of an upload show the text of the refused block; two refused files of
-    one kind share one dialog text; a file over the size and of another type shows the size dialog; a type outside the
-    form's in a request sent anyway answers `FormAttachmentType`; a Submit pressed before the first file is opened waits,
+  - Not recorded, and local choices: other failures of an upload show the text of the refused block; several failures of other kinds share one red line; a type outside the form's in a request sent anyway answers `FormAttachmentType`; a Submit pressed before the first file is opened waits,
     and is given back when that file is refused. An upload of another visitor answers 404 like an unknown one.
 - **Required columns.** The page's own validators check every required column, and a form that fails them sends no post.
   When page script hides a column and removes its entries from `Page_Validators`, the server decides, by column kind, as

@@ -291,6 +291,7 @@ const GOOD = png('good.png');
 const ANY = 'adx_attachfileaccept: "*/*"\nadx_attachfilemaxsize: 2';
 const PNG_ONLY =
   'adx_attachfileaccept: image/png\nadx_attachfileacceptextensions: .png\nadx_attachfilerestrictaccept: true';
+const LIMIT = '\nadx_attachfilemaxsize: 2';
 const SIZE = 'You’re over the file size limit';
 const TYPE = 'Unsupported file formats';
 const OPENED = ['POST good.png 200', 'PUT good.png 204'];
@@ -335,6 +336,26 @@ const CASES = {
     form: `${PNG_ONLY}\nadx_attachfilemaxsize: 2\nadx_attachfiletypeerrormessage: Contoso takes pictures\nadx_attachfilesizeerrormessage: Contoso takes small files`,
     files: [GOOD, text('words.txt'), png('large.png', 5000)],
     dialogs: { [SIZE]: 'Contoso takes small files', [TYPE]: 'Contoso takes pictures' },
+  },
+  'two files over the size': {
+    form: PNG_ONLY + LIMIT,
+    files: [GOOD, png('large1.png', 5000), png('large2.png', 6000)],
+    dialogs: { [SIZE]: sizeRefusal('large1.png , large2.png', '2.0 KB') },
+  },
+  'two files of another type': {
+    form: PNG_ONLY + LIMIT,
+    files: [GOOD, text('one.txt'), { ...text('two.csv'), mimeType: 'text/csv' }],
+    dialogs: { [TYPE]: 'one.txt , two.csv are not supported. You can upload png, .png files.' },
+  },
+  'a file that is over the size and of another type': {
+    form: PNG_ONLY + LIMIT,
+    files: [{ ...png('large.txt', 5000), mimeType: 'text/plain' }],
+    dialogs: {
+      [SIZE]: sizeRefusal('large.txt', '2.0 KB'),
+      [TYPE]: 'large.txt are not supported. You can upload png, .png files.',
+    },
+    sent: [],
+    notes: [],
   },
   'an empty file': {
     form: ANY,
@@ -449,6 +470,35 @@ for (const [
     assert.equal(saved.length - notes.length, emptyNotes);
     assert.deepEqual(errors, []);
   });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: one POST for each empty file, and one red line that grows in the order of the answers. The hosted page sends the requests at once and the second answer came first; Mirage sends one after the other, so the first file is named first
+test('Attach File on an edit form: two empty files share one red line', async (t) => {
+  const lines = [];
+  const { site, page, errors, shown, sent } = await chooseFiles(t, {
+    form: PNG_ONLY + LIMIT,
+    files: [png('empty1.png', 0), png('empty2.png', 0)],
+    before: async (visited) => {
+      await visited.exposeFunction('noteLine', (line) => lines.push(line));
+      await visited.addInitScript(() =>
+        document.addEventListener('DOMContentLoaded', () => {
+          const line = document.querySelector('.retrySpanforgeneric');
+          if (line)
+            new MutationObserver(() => globalThis.noteLine(line.textContent)).observe(line, { childList: true });
+        }),
+      );
+    },
+  });
+  const line = (names) => `${names} could not be uploaded because it has null size.`;
+  assert.deepEqual(lines, [line('empty1.png'), line('empty1.png , empty2.png')]);
+  assert.deepEqual(shown, { dialogs: {}, lines: [line('empty1.png , empty2.png')] });
+  const refused = '400 {"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}';
+  assert.deepEqual(sent, [`POST empty1.png ${refused}`, `POST empty2.png ${refused}`]);
+  assert.deepEqual((await control(page)).listed, []);
+  assert.equal(await button(page).isDisabled(), false);
+  await save(page, '#UpdateButton');
+  assert.deepEqual(site.rows('annotation'), []);
+  assert.deepEqual(errors, []);
+});
 
 // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, the block of the page's own request sent with an invented continuation token: no DELETE follows, Submit stays disabled, Upload does not, and the staged note stays empty
 test('Attach File on an edit form: a refused block leaves Submit disabled and an empty note', async (t) => {
