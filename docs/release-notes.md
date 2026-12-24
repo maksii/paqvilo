@@ -1170,8 +1170,6 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   pipeline and reported as `ODATA_PERMISSION_QUERY_MODELED`. It answered 501, for example for a table with two permissions, for
   `not (...)` in `$filter`, or for a path of a lookup and a many-to-many relationship, which it called cyclic. The [refusals that stay](../mirage/docs/dataverse-parity.md#odata-permission-queries) are
   listed in the guide.
-- In the native-classic profile, a signed-in visitor without an account gets no rows under an Account permission, or a Parent
-  permission below one. An OData list answered 501, and a `fetchXml` join to such a table 403 `90040120`.
 - The Excel download of a list or a subgrid shows no more than its grid. A request that named a column outside the view as a
   number got its stored value, and a masked whole number was written unmasked in the standard data model.
 - A list and its downloads show the masked text of a masked whole number instead of `NaN`.

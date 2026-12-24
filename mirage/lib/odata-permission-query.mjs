@@ -569,13 +569,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
         'an end other than a Contact, Account or Self permission',
       );
     const value = visitorId(identity, grant.scope);
-    if (!value)
-      fail(
-        'OData permission terminal has no applicable identity GUID.',
-        grant.scope === 'account'
-          ? 'an Account permission and the visitor has no account'
-          : 'a permission that needs an ID which the visitor does not have',
-      );
+    if (!value) fail('OData permission terminal has no applicable identity GUID.');
     const field = permissionGrantColumn(grant, primary(grant.entity));
     const terminals = [
       ...(anyallalias ? [condition(primary(grant.entity), 'not-null')] : []),

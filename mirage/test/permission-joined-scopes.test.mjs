@@ -297,21 +297,31 @@ test('a visitor who meets no permission of the joined table gets none of its row
       });
 });
 
-// @test-kind security+unproven: Mirage's own rule for a signed-in visitor without an account, in every lane the same; recorded are only visitors who are not signed in, on the table itself
-test('a join to a table under an Account permission has no rows for a visitor without an account', () => {
+// @test-kind security+unproven: Mirage's own rules for a signed-in visitor without an account; the hosted answer is not recorded, so the native-classic profile refuses the join in the Web API
+test('a visitor without an account gets no row of a join to a table under an Account permission', () => {
   const nobody = { ...visitor, accountId: undefined };
   const count = `<fetch aggregate="true"><entity name="x_item"><attribute name="x_itemid" alias="n" aggregate="count"/>${part('alias="p"', '')}</entity></fetch>`;
+  const queries = ['inner', 'outer'].map((type) => items(name + part(`alias="p" link-type="${type}"`)));
   for (const scope of ['account', 'parent of an account'])
     each((label, observed, options) => {
       const store = open(scopes[scope][0], observed);
-      const rows = (type) => joined(read(store, items(name + part(`alias="p" link-type="${type}"`)), options, nobody));
-      assert.deepEqual(rows('inner'), [], `${scope}, ${label}`);
-      assert.deepEqual(
-        rows('outer'),
-        names.map((row) => [`Item ${row}`, null]),
-        `${scope}, ${label}`,
-      );
-      assert.equal(read(store, count, options, nobody).entities[0].n, 0, `${scope}, ${label}`);
+      const run = (xml) => read(store, xml, options, nobody);
+      if (observed && !options.liquidTag)
+        for (const xml of [...queries, count])
+          assert.throws(
+            () => run(xml),
+            (error) => error.status === 403 && error.code === 'PermissionDenied',
+            `${scope}, ${label}`,
+          );
+      else {
+        const outer = names.map((row) => [`Item ${row}`, null]);
+        assert.deepEqual(
+          queries.map((xml) => joined(run(xml))),
+          [[], outer],
+          `${scope}, ${label}`,
+        );
+        assert.equal(run(count).entities[0].n, 0, `${scope}, ${label}`);
+      }
       store.close();
     });
 });

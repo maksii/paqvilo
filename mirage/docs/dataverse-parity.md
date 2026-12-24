@@ -217,9 +217,10 @@ them is Global. The filter stands before the joins nested in that join, and each
 
 The join then returns only rows in the scope of a permission: an inner join drops the other rows, and an outer join leaves
 their columns empty. A visitor who meets no permission, for example an Account permission without an account, gets no row
-of the joined table: an inner join has no rows then and a count is 0. This is Mirage's rule in Liquid and in the portal Web
-API. What the hosted site answers to a signed-in visitor without an account is not recorded, neither for a join nor for the
-table itself. The filter is the same for a visitor who owns no parent: such a join has no rows and its count is 0.
+of the joined table: an inner join has no rows then and a count is 0. This is Mirage's rule in Liquid and in the default
+profile of the portal Web API. With `tablePermissionQueryPipeline: "native-classic"` the Web API answers 403 `90040120`. What the hosted site answers to a
+signed-in visitor without an account is not recorded, neither for a join nor for the table itself. The filter is the same
+for a visitor who owns no parent: such a join has no rows and its count is 0.
 
 The portal Web API applies the same scopes to joins and to `$expand`, and writes the same filters into a `fetchXml` query.
 Through a many-to-many relationship the filter stands in the link of the target table; the link of the intersect table has
@@ -1093,7 +1094,6 @@ permissions allow, and the finding `ODATA_PERMISSION_QUERY_MODELED` names the ta
   `odataSameTableParentAnchor` when it has more than one step;
 - a Parent path with a parent table that points at its children further up, or with a lookup after a many-to-many
   relationship, also when a lookup stands before that relationship too, which is not recorded;
-- an Account permission, or a Parent path that ends at one, for a signed-in visitor without an account: the list has no rows;
 - a `$filter` with more than comparisons of a column with a value, such as `not (...)` or `Microsoft.Dynamics.CRM.In`.
 
 These reads stay refused under `native-classic`:
@@ -1102,10 +1102,12 @@ These reads stay refused under `native-classic`:
   `0x80040216`: the hosted site refuses them;
 - an `odataPermissionGrantOrder` that does not match the permissions or does not list one of them, 501
   `PermissionGrantOrderUnqualified`;
+- a list under an Account permission, or under a Parent path that ends at one, for a signed-in visitor without an account,
+  which is not recorded, 501 `ODataPermissionQueryUnsupported`;
 - any other `$filter`, `$select` or `$orderby` that the profile cannot convert, for example a path over a relationship that
   no source describes, 501 `ODataPermissionQueryUnsupported`.
 
-The error of the last two names the setting. Set `odataPermissionQueryPipeline` to `modeled`, the default, to have every
+The error of the last three names the setting. Set `odataPermissionQueryPipeline` to `modeled`, the default, to have every
 list answered by the local pipeline.
 
 Cross-table lookup Parent paths preserve the captured nullable guards: two lookups produce three links, including a `not
