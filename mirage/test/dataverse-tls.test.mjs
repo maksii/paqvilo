@@ -212,26 +212,32 @@ function substitute(t, object, name, implementation) {
   };
 }
 
+/** Has temporary files made in `folder`; answers how to undo that. */
+function temporaryFilesIn(folder) {
+  const before = ['TEMP', 'TMP'].map((name) => [name, process.env[name]]);
+  for (const [name] of before) process.env[name] = folder;
+  return () => {
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  };
+}
+
 // @test-kind security: a certificate file ends private to the current user also when the check for its present permissions cannot be made
 for (const [obstacle, hinder] of [
-  [
-    'no temporary file can be made',
-    (t, dir) => {
-      const before = ['TEMP', 'TMP'].map((name) => [name, process.env[name]]);
-      for (const [name] of before) process.env[name] = join(dir, 'no-such-folder');
-      return () => {
-        for (const [name, value] of before)
-          if (value === undefined) delete process.env[name];
-          else process.env[name] = value;
-      };
-    },
-  ],
+  ['no temporary file can be made', (t, dir) => temporaryFilesIn(join(dir, 'no-such-folder'))],
   [
     'a temporary folder cannot be removed',
-    (t) =>
-      substitute(t, fs, 'rmSync', (target) => {
-        throw Object.assign(new Error(`EPERM: operation not permitted, rm '${target}'`), { code: 'EPERM' });
-      }),
+    (t, dir) => {
+      // What stays goes with the folder of the test.
+      const undo = [
+        temporaryFilesIn(dir),
+        substitute(t, fs, 'rmSync', (target) => {
+          throw Object.assign(new Error(`EPERM: operation not permitted, rm '${target}'`), { code: 'EPERM' });
+        }),
+      ];
+      return () => undo.forEach((restore) => restore());
+    },
   ],
   [
     'the tools that read permissions do not start',
