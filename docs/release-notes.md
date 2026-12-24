@@ -1039,6 +1039,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   instead. `UnMaskedData=true` beside `fetchXml` answers 400 `0x80060888`, and the rows of `$expand=children` stay masked in a
   collection read with `UnMaskedData=true`.
 - A `RetrieveMultiple` plug-in step on a table no longer gives plug-ins and flows the stored values of its masked columns.
+- When a `RetrieveMultiple` plug-in step adds a `link-entity` on another table, a plug-in that reads the rows now gets them, as
+  the Web API and SOAP do. Before, it got no rows. The caller needs Read on the added table, otherwise the read answers 403.
 - When a `RetrieveMultiple` plug-in step orders a query by a column that the caller reads masked, the paging cookie no longer
   shows the stored values. This applies to the Web API, SOAP, plug-ins, Liquid `fetchxml` and `/_api`. On a portal it also
   applies to a hidden column and to `@odata.nextLink`. Such a FetchXML answer has no usable paging cookie: ask for the next

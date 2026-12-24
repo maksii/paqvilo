@@ -744,12 +744,15 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       if (typeof xml !== 'string') fail('FetchXML must be a string.');
       const tables = sdkFetchTables(xml);
       const grants = new Map();
-      for (const name of tables) {
-        const logical = store.resolveMapping(name).logicalName;
-        grants.set(logical, readGrants(logical));
-      }
-      // A virtual table in the query is refused before the store reads its mirror (no request shape carries FetchXML).
-      for (const name of tables) virtualRead(name, { fetchXml: true });
+      const admit = (names) => {
+        for (const name of names) {
+          const logical = store.resolveMapping(name).logicalName;
+          if (!grants.has(logical)) grants.set(logical, readGrants(logical));
+        }
+        // A virtual table in the query is refused before the store reads its mirror (no request shape carries FetchXML).
+        for (const name of names) virtualRead(name, { fetchXml: true });
+      };
+      admit(tables);
       const backendRowsFilter = (logical, row) =>
         (grants.get(logical) ?? []).some((g) => !g.predicate || g.predicate(cloneStateData(row), 'read') === true);
       const secured = records?.secureInternal?.(context(), tables[0], { fetchXml: xml, unmask, sdk: true }) ?? {};
@@ -761,6 +764,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
           bypassCustomPlugins: requestOptions.bypassCustomPlugins === true,
           bypassStepIds: requestOptions.bypassStepIds,
           backendRowsFilter,
+          // A RetrieveMultiple step can link a table that the asked query does not name; the caller needs Read on it too.
+          beforeFetch: (executed) => {
+            if (executed !== xml) admit(sdkFetchTables(executed));
+          },
           // Queried columns are checked against the organization schema, as the Dataverse Web API checks them.
           ...(records?.readFields ? { columnMetadata: records.readFields } : {}),
           ...secured,

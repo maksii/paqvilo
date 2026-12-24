@@ -1186,6 +1186,9 @@ and column.
 The paging cookie of a query ordered by a masked column is not recorded. Mirage leaves the values out and pages by number, also
 when only a `RetrieveMultiple` plug-in step adds the order, and for the queries of a portal.
 
+When the primary name column of a table is masked, the label of a lookup to that table shows the stored name in Mirage; what
+Dataverse shows there is not recorded.
+
 Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.
 

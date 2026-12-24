@@ -10904,6 +10904,8 @@ export class DataStore {
     const validated = options.fetchCache
       ? options.fetchCache.plan(JSON.stringify([xml, planOptions]), buildPlan)
       : buildPlan();
+    // The check of the tables of the query that runs, after its steps (local-organization-service.mjs fetch).
+    options.beforeFetch?.(xml);
     // A visitor who may not read the table gets an empty result without that check (recorded 2026-12-23, two runs).
     if (
       options.portalRequest === true &&
