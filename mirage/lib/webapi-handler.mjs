@@ -2630,7 +2630,7 @@ function assertListLimit(t, mapping, { apply, ids, expand }) {
   store.assertListQuery(mapping.logicalName, deps.identity, lookups, uncountedReporter(t));
 }
 // The rows of a collection in $expand: a list reads them with a query of their own, which joins the listed rows; for one row
-// their filters travel in the read of that row (recorded 2026-12-23), as do those of a lookup (recorded 2026-12-24, one run).
+// their filters travel in the read of that row (recorded 2026-12-23), as do those of a lookup (recorded 2026-12-24, two runs).
 // The permissions of the listed table do not count there. A list counts its lookups in assertListLimit.
 // An $expand inside another was not recorded, nor was one whose list has no rows.
 function assertChildrenLimit(t, mapping, specs, rows = null) {

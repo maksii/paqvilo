@@ -371,8 +371,9 @@ the listed table do not count in these queries (both recorded 2026-12-23, two ru
 
 By ID, the filters travel in the read of the parent row, without a join. A one-to-many `$expand` works with 27 and fails with
 28 (recorded 2026-12-23, two runs). A many-to-many `$expand` and a lookup in `$expand` have the same limit: 27 paths of one
-step work and 28 fail (recorded 2026-12-24, one run; 27 for the lookup in two runs). The permissions of the row's own table do
-not count there. They have a check of their own, which fails first with 500 `9004010A` when they need more than 15 joins.
+step work and 28 fail (recorded 2026-12-24, two runs), so of the paths of two steps 9 work and 10 fail. The permissions of
+the row's own table do not count there. They have a check of their own, which fails first with 500 `9004010A` when they need
+more than 15 joins, for example with 9 paths of two steps (both recorded 2026-12-24, two runs).
 
 Mirage counts these permission paths of an OData list and of its `$expand`:
 
@@ -384,8 +385,11 @@ Mirage counts these permission paths of an OData list and of its `$expand`:
 | Parent permission of one step whose parent table points at its children              | 1                                                   |
 | Parent permission of one step on the same table                                      | 1; 0 with `odataSameTableParentAnchor: shared-root` |
 
-The last two are recorded 2026-12-24, one run: 27 such permissions answer a list and 28 do not. In the other reads each is one
-join. Over the limit, Mirage refuses the list; below it, a plug-in step on the read gets a query of Mirage's own.
+The last two are recorded 2026-12-24, two runs: 27 such permissions answer a list and 28 do not. In the other reads each is one
+join. The query of the list is the recorded one, also for a plug-in step: a parent that points at its children has its filter
+link on the ID of the child, with `anyallalias="<parent>1"` and a `not-null` condition on the ID of the parent inside. A
+permission on the same table has the filter of a lookup. Liquid and the entity list were not recorded for it, nor were 15 and
+16 joins of either form.
 
 It does not count these, because the filter that the portal sends for them is not recorded:
 
@@ -492,8 +496,9 @@ joined row.
 | 6 Parent permissions of two steps and a lookup in `$expand`                            | Recorded 2026-12-24, two runs |
 | A lookup in `$expand` of a list, 26 and 27 paths of one step on the expanded table     | Recorded 2026-12-24, two runs |
 | The `@odata.nextLink` of an expanded list, as given and without its `$filter`          | Recorded 2026-12-24, two runs |
-| 27 and 28 paths of one step in a many-to-many `$expand` by ID, 28 in one of a lookup   | Recorded 2026-12-24, one run  |
-| 27 and 28 paths of one step to a table that points at its children, or on one table    | Recorded 2026-12-24, one run  |
+| 27 and 28 paths of one step in a many-to-many `$expand` by ID, 28 in one of a lookup   | Recorded 2026-12-24, two runs |
+| 9 and 10 paths of two steps in a one-to-many `$expand` by ID, and on the row's table   | Recorded 2026-12-24, two runs |
+| 27 and 28 paths of one step to a table that points at its children, or on one table    | Recorded 2026-12-24, two runs |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |
@@ -888,7 +893,7 @@ Supported scalar portal OData reads can pass through a local query-to-FetchXML a
 `odataPermissionQueryPipeline: "native-classic"` profile constructs the bounded captured compact FetchExpression
 contract from the authored scalar OData AST and source permissions. It preserves the observed authored boolean writer
 order, independently ordered permission alternatives (`odataPermissionGrantOrder`), uppercase braced identity GUIDs and
-scoped any/inner joins; the captured same-table Parent anchor requires `odataSameTableParentAnchor: "shared-root"`.
+scoped any/inner joins; a same-table Parent permission of more than one step requires `odataSameTableParentAnchor: "shared-root"`, the captured anchor.
 Compiler-owned `anyallalias` annotations carry exact filter-position sidecars; they do not relax authored FetchXML
 grammar. Initial default Web API pages execute this query through the actual RetrieveMultiple pipeline; unsupported
 conversion contracts fail explicitly.
@@ -1460,7 +1465,8 @@ collection is false. A collection read's collection-valued `$expand` carries, in
 its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`. That link cannot be followed, as
 given or without its `$filter`: it is a collection-valued navigation, so it answers the 403 above (recorded 2026-12-24, two
 runs). The finding `WEBAPI_COLLECTION_ADDRESS_REFUSED` names what to use instead, once for each relationship: a list of the
-child table with a `$filter` on its lookup. In a keyed read, the row of a
+child table with a `$filter` on its lookup. When the fields setting of the listed table is `*`, the list itself and the
+address of the link answer 403 `90040122`, so there is no link (recorded 2026-12-24, two runs). In a keyed read, the row of a
 single-valued `$expand` carries its `@odata.etag`; in a collection read, and below the first level, it does not.
 
 ### `top` and order in portal FetchXML

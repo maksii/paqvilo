@@ -7003,6 +7003,7 @@ export class DataStore {
         globalGrantParentPaths: this.observed?.odataGlobalGrantParentPaths,
         resolveAttribute,
         columnType: (table, attribute) => fieldKind(this.fieldDefinition(table, attribute, options.metadata)),
+        returnTotal: params.$count === 'true',
         ...compile,
       },
     );
@@ -7087,7 +7088,12 @@ export class DataStore {
         return this.queryCore(entity, params, identity, paging, options);
       const permissionQuery = observedQuery ?? this.portalODataQuery(mapping, p, identity, options);
       // The query selects no key, and the answer has the key and the ETag of each row, as without a step.
-      const webApiOptions = { ...options, profile: 'webapi', keepsRowKey: options.includeKeys === true };
+      const webApiOptions = {
+        ...options,
+        profile: 'webapi',
+        keepsRowKey: options.includeKeys === true,
+        returnTotal: Boolean(paging) || p.$count === 'true',
+      };
       const answer = yield* this.limitedPermissionFetch(permissionQuery.xml, identity, webApiOptions, permissionQuery);
       const result = { value: answer.entities };
       if (p.$count === 'true') result['@odata.count'] = answer.total_record_count;
@@ -10385,7 +10391,7 @@ export class DataStore {
    * The rows of an $expand of a collection. In a list they are a list of their own, whose joins to the listed rows hold no
    * filters: one for a one-to-many $expand (recorded 2026-12-23, two runs), two through the intersect table for a many-to-many
    * one (recorded 2026-12-23, two runs). For one row the filters travel in the read of that row, without a join (one-to-many
-   * recorded 2026-12-23, two runs; many-to-many and a lookup 2026-12-24, one run). `parents`: { entity, from, to } of each join.
+   * recorded 2026-12-23, two runs; many-to-many and a lookup 2026-12-24, two runs). `parents`: { entity, from, to } of each join.
    */
   assertChildrenQuery(entity, identity = {}, { kind, parents = [] }, report) {
     if (!this.sendsListQuery(entity, identity)) return;
@@ -10528,7 +10534,7 @@ export class DataStore {
   recordCheckQuery(mapping, id, identity) {
     const key = xmlEscapeAttribute(mapping.idColumn);
     return compilePermissionFetchXml(
-      `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${key}"/><filter><condition attribute="${key}" operator="eq" value="${xmlEscapeAttribute(String(id))}"/></filter></entity></fetch>`,
+      `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${key}"/><filter type="and"><condition attribute="${key}" operator="eq" value="${xmlEscapeAttribute(String(id))}"/></filter></entity></fetch>`,
       {
         permissions: this.portalPermissions ?? this.state.permissions,
         identity,

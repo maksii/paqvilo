@@ -984,7 +984,7 @@ test('a many-to-many $expand adds two joins to the filters of its rows in a list
   assert.match(finding.message, /many-to-many \$expand with a join to x_parent_child and a join to x_parent/);
 });
 
-// @test-kind observation: recorded live 2026-12-24, one run: a many-to-many and a lookup $expand of one row with 27 and 28 paths of one step
+// @test-kind observation: recorded live 2026-12-24, two runs: a many-to-many and a lookup $expand of one row with 27 and 28 paths of one step
 test('a many-to-many and a lookup $expand of one row are refused with 28 filter links', async (t) => {
   const linked = `x_parents(${id('a1')})?$select=x_name&$expand=x_linked($select=x_name)`;
   const line = `x_lines(${id('e1')})?$select=x_name&$expand=x_child($select=x_name)`;
@@ -1006,6 +1006,56 @@ test('a many-to-many and a lookup $expand of one row are refused with 28 filter 
   }
 });
 
+// @test-kind observation: recorded live 2026-12-23 and 2026-12-24, two runs or more: $expand of one row and of a list with paths of two steps
+test('an $expand counts three filter links for each path of two steps of its table and none of the listed table', async (t) => {
+  const line = `x_lines(${id('e1')})?$select=x_name&$expand=x_child($select=x_name)`;
+  const child = `x_children(${id('b1')})?$select=x_name&$expand=x_lines($select=x_name)`;
+  const list = 'x_children?$select=x_name&$expand=x_lines($select=x_name)';
+  // 21 filter links and a join, beside 7 filter links of the listed rows.
+  const seven = await openLineSite(t, 7);
+  assert.equal((await seven.api(line)).body.x_child.x_name, 'Both');
+  assert.deepEqual(
+    (await seven.api(list)).body.value.map((row) => row.x_lines.map((item) => item.x_name)),
+    [['Line']],
+  );
+  const nine = await openLineSite(t, 9);
+  assert.equal((await nine.api(child)).body.x_lines[0].x_name, 'Line');
+  const ten = await openLineSite(t, 10);
+  assert.deepEqual(await ten.api(child), budgetError);
+  // The check of the row itself has 18 and 20 joins.
+  for (const { api } of [nine, ten]) assert.deepEqual(await api(line), checkError);
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: a table whose Webapi fields setting is * refuses each read, so no list has a next link
+test('a table with * as its columns refuses a list, an $expand, a $filter, a read by ID and the next link', async (t) => {
+  const { state } = open(t, ['x_c1'], [['x_c1', 'x_parent']]);
+  for (const row of state.tables.x_parent) row.x_name = 'Parent';
+  state.mappings.x_parent.relationships = {
+    x_children: { entity: 'x_child', from: 'x_parentid', to: 'x_parent', many: true },
+  };
+  const { api } = await openSite(t, state, null, {
+    'ParentEnabled.sitesetting.yml': 'adx_name: Webapi/x_parent/enabled\nadx_value: true',
+    'ParentFields.sitesetting.yml': "adx_name: Webapi/x_parent/fields\nadx_value: '*'",
+  });
+  const row = `x_parents(${id('a1')})`;
+  for (const read of [
+    'x_parents?$select=x_name',
+    'x_parents?$select=x_name&$expand=x_children($select=x_name)',
+    'x_parents?$select=x_name&$filter=x_name ne null',
+    `${row}?$select=x_name`,
+    `${row}/x_children?$select=x_name`,
+    `${row}/x_children?$select=x_name&$filter=(_x_parent_value  ne null and x_parent/_x_c1_value  eq ${contact.id})`,
+  ])
+    assert.deepEqual(
+      await api(read),
+      {
+        status: 403,
+        body: { error: { code: '90040122', message: 'You are unauthorized to process this request.' } },
+      },
+      read,
+    );
+});
+
 const ONE_STEP = {
   // The parent row holds the lookup to its child.
   'to a table that points at its children': [
@@ -1018,7 +1068,7 @@ const ONE_STEP = {
   ],
 };
 for (const [name, [relationship, link]] of Object.entries(ONE_STEP))
-  // @test-kind observation: recorded live 2026-12-24, one run: 2, 27 and 28 paths of one step to a table that points at its children, and as many within one table
+  // @test-kind observation: recorded live 2026-12-24, two runs: 2, 27 and 28 paths of one step to a table that points at its children, and as many within one table
   test(`a permission path ${name} costs one filter link in a list and one join elsewhere`, async (t) => {
     const own = relationship.entity === 'x_child';
     const open = (count) =>
@@ -1528,4 +1578,187 @@ test('the sixteenth Parent permission exceeds the join budget and the finding na
   const names = same.map((_, index) => `Child ${index}`);
   assert.deepEqual(finding.repeatedJoins, [{ tables: ['x_child', 'x_parent'], permissions: names }]);
   assert.ok(finding.message.endsWith(` These permissions each add the same join: ${names.join(', ')}.`));
+});
+
+/** A site whose Web API and Liquid reads of one table are kept as a plug-in step sees them, and its check of a read by ID. */
+async function openQuerySite(t, state, entity) {
+  const list = `<fetch><entity name="${entity}"><attribute name="x_name"/><order attribute="x_name"/></entity></fetch>`;
+  const count = `<fetch aggregate="true"><entity name="${entity}"><attribute name="${entity}id" alias="n" aggregate="count"/></entity></fetch>`;
+  const { app, api } = await openSite(t, state, null, {
+    'ParentEnabled.sitesetting.yml': 'adx_name: Webapi/x_parent/enabled\nadx_value: true',
+    'ParentFields.sitesetting.yml': 'adx_name: Webapi/x_parent/fields\nadx_value: x_parentid,x_name',
+  });
+  const { entitySet } = state.mappings[entity];
+  const names = (rows) => rows.map((row) => row.x_name);
+  const sent = [];
+  app.store.setPluginPipeline(
+    ({ stage, query }) => {
+      if (stage === 10 && query.query) sent.push(query.query.replace(/>\s+</g, '><'));
+    },
+    ({ operation, entity: read }) => operation === 'retrievemultiple' && read === entity,
+  );
+  const odata = async (options) => {
+    sent.length = 0;
+    const { status, body } = await api(`${entitySet}?$select=x_name&$orderby=x_name${options}`);
+    assert.equal(status, 200);
+    return { names: names(body.value), count: body['@odata.count'], queries: [...sent] };
+  };
+  const byFetchXml = async (query) => {
+    sent.length = 0;
+    const { status, body } = await api(`${entitySet}${byFetch(query)}`);
+    assert.equal(status, 200);
+    return { value: body.value, queries: [...sent] };
+  };
+  const inLiquid = (query) => app.store.fetchXml(query, visitor, liquid);
+  const compact = (xml) => xml.replace(/>\s+</g, '><');
+  const check = (row) => compact(app.store.recordCheckQuery(app.store.resolveMapping(entity), row, visitor).xml);
+  return { api, entitySet, odata, byFetchXml, inLiquid, compact, check, list, count, names };
+}
+const comparison = (attribute, value, joined = '') =>
+  `<condition ${joined}attribute="${attribute}" operator="eq" value="${value}" />`;
+const braced = `{${contact.id.toUpperCase()}}`;
+const listQuery = (entity, filter, count = false) =>
+  `<fetch distinct="false" useraworderby="true" no-lock="false" mapping="logical" page="1" count="5000"${count ? ' returntotalrecordcount="true"' : ''}>` +
+  `<entity name="${entity}"><attribute name="x_name" />${filter}<order attribute="x_name" descending="false" /></entity></fetch>`;
+/** The query with one outer join for each path, in Liquid or in the Web API. */
+const joinQuery = (attributes, entity, columns, permissions) =>
+  `<fetch mapping="logical" ${attributes}distinct="true"><entity name="${entity}">${columns}${permissions}</entity></fetch>`;
+const namedRows = '<attribute name="x_name" /><order attribute="x_name" />';
+const countedRows = (entity) => `<attribute name="${entity}id" alias="n" aggregate="count" />`;
+const paged = 'count="5000" page="1" ';
+const totalled = 'aggregate="true" ';
+const outer = (from, to) =>
+  [0, 1]
+    .map(
+      (index) =>
+        `<link-entity name="x_parent" from="${from}" to="${to}" alias="generated_alias_x_parent_${index}" link-type="outer" />`,
+    )
+    .join('');
+const joinedComparison = (index) =>
+  comparison(`x_c${index + 1}`, contact.id, `entityname="generated_alias_x_parent_${index}" `);
+const union = (conditions) => group('and', `<filter type="or" hint="union">${conditions.join('')}</filter>`);
+
+/** Compares every read of `entity` with the recorded queries: `any` holds the filter of a list, `joins` that of a query. */
+async function assertRecordedQueries(site, entity, { any, joins, rows, narrowed, own, foreign }) {
+  const { api, entitySet, odata, byFetchXml, check, list, count, names } = site;
+  assert.deepEqual(await odata('&$count=true'), {
+    names: rows,
+    count: rows.length,
+    queries: [listQuery(entity, any, true)],
+  });
+  assert.deepEqual((await odata('')).queries, [listQuery(entity, any)]);
+  const [option, condition, found] = narrowed;
+  const filtered = await odata(`&$filter=${option}`);
+  assert.deepEqual(filtered.names, found);
+  assert.deepEqual(filtered.queries, [listQuery(entity, group('and', condition, any))]);
+  const listed = await byFetchXml(list);
+  assert.deepEqual(names(listed.value), rows);
+  assert.deepEqual(listed.queries, [joinQuery('', entity, namedRows, joins)]);
+  const total = await byFetchXml(count);
+  assert.equal(total.value[0].n, rows.length);
+  assert.deepEqual(total.queries, [joinQuery(totalled, entity, countedRows(entity), joins)]);
+  const key = `${entity}id`;
+  assert.equal(
+    check(own),
+    joinQuery('', entity, `<attribute name="${key}" />`, group('and', comparison(key, own)) + joins),
+  );
+  assert.equal((await api(`${entitySet}(${own})?$select=x_name`)).status, 200);
+  const denied = await api(`${entitySet}(${foreign})?$select=x_name`);
+  assert.deepEqual([denied.status, denied.body.error.code], [403, '90040120']);
+}
+
+// @test-kind observation: recorded live 2026-12-24, two runs: the queries and rows of two Parent permissions whose parent table points at its children
+test('a list, fetchXml, Liquid and a read by ID send the recorded queries for a parent that points at its children', async (t) => {
+  const { state } = open(t, ['x_c1', 'x_c2'], twoPermissions);
+  const relationship = { entity: 'x_parent', from: 'x_childid', to: 'x_down', many: true };
+  for (const permission of state.permissions)
+    if (permission.entity === 'x_child') Object.assign(permission, { relationship });
+  const down = (tail) => ({ id: id(tail), logical_name: 'x_child' });
+  state.tables.x_child = ['BOTH', 'R01', 'R02', 'R03'].map((name, index) => ({
+    x_childid: id(`b${index + 1}`),
+    x_name: name,
+  }));
+  state.tables.x_parent = [
+    { x_parentid: id('a1'), x_c1: contact, x_c2: contact, x_down: down('b1') },
+    { x_parentid: id('a2'), x_c1: contact, x_down: down('b2') },
+    { x_parentid: id('a3'), x_c2: contact, x_down: down('b3') },
+    { x_parentid: id('a4'), x_down: down('b4') },
+  ];
+  const any = group(
+    'or',
+    ...['x_c1', 'x_c2'].map((column) =>
+      group(
+        'and',
+        '<link-entity name="x_parent" to="x_childid" from="x_down" link-type="any"><filter type="and" anyallalias="x_parent1">' +
+          `<condition attribute="x_parentid" operator="not-null" />${comparison(column, braced)}</filter></link-entity>`,
+      ),
+    ),
+  );
+  const joins = union([joinedComparison(0), joinedComparison(1)]) + outer('x_down', 'x_childid');
+  const rows = ['BOTH', 'R01', 'R02'];
+  const site = await openQuerySite(t, state, 'x_child');
+  await assertRecordedQueries(site, 'x_child', {
+    any,
+    joins,
+    rows,
+    narrowed: ["x_name eq 'R02'", comparison('x_name', 'R02'), ['R02']],
+    own: id('b1'),
+    foreign: id('b4'),
+  });
+  const { inLiquid, compact, list, count, names } = site;
+  const shown = inLiquid(list);
+  assert.deepEqual(names(shown.entities), rows);
+  assert.equal(compact(shown.xml), joinQuery(paged, 'x_child', namedRows, joins));
+  const total = inLiquid(count);
+  assert.equal(total.entities[0].n, 3);
+  assert.equal(compact(total.xml), joinQuery(paged + totalled, 'x_child', countedRows('x_child'), joins));
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: the queries and rows of two Parent permissions within one table, each below a Contact permission
+test('a list, fetchXml and a read by ID send the recorded queries for a permission path within one table', async (t) => {
+  const { state } = open(t, ['x_c1', 'x_c2'], twoPermissions);
+  const relationship = { entity: 'x_parent', from: 'x_up', to: 'x_parentid', many: false };
+  const [first, second, below, belowSecond] = state.permissions;
+  for (const permission of [below, belowSecond]) Object.assign(permission, { entity: 'x_parent', relationship });
+  state.permissions.splice(0, 4, first, below, second, belowSecond);
+  state.tables.x_parent = [
+    ['P01', { x_c1: contact }],
+    ['P02', { x_c2: contact }],
+    ['PB', { x_c1: contact, x_c2: contact }],
+    ['U01', { x_up: parent('a1') }],
+    ['U02', { x_up: parent('a2') }],
+    ['UB', { x_up: parent('a3') }],
+    ['X', {}],
+  ].map(([x_name, columns], index) => ({ x_parentid: id(`a${index + 1}`), x_name, ...columns }));
+  const up = (column) =>
+    group(
+      'and',
+      '<condition attribute="x_up" operator="not-null" />',
+      group(
+        'and',
+        `<link-entity name="x_parent" to="x_up" from="x_parentid" link-type="any">${group('and', comparison(column, braced))}</link-entity>`,
+      ),
+    );
+  // or(or(or(c1, below 1), c2), below 2), with the conditions of a filter before its inner filters.
+  const any = group(
+    'or',
+    group('or', comparison('x_c2', braced), group('or', comparison('x_c1', braced), up('x_c1'))),
+    up('x_c2'),
+  );
+  const conditions = ['x_c1', 'x_c2'].flatMap((column, index) => [
+    comparison(column, contact.id),
+    joinedComparison(index),
+  ]);
+  await assertRecordedQueries(await openQuerySite(t, state, 'x_parent'), 'x_parent', {
+    any,
+    joins: union(conditions) + outer('x_parentid', 'x_up'),
+    rows: ['P01', 'P02', 'PB', 'U01', 'U02', 'UB'],
+    narrowed: [
+      "startswith(x_name,'U')",
+      '<condition attribute="x_name" operator="like" value="U%" />',
+      ['U01', 'U02', 'UB'],
+    ],
+    own: id('a4'),
+    foreign: id('a7'),
+  });
 });

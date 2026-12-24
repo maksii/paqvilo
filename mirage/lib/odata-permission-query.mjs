@@ -257,8 +257,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
  * navigation binding failures occur before a FetchExpression is admitted.
  * `skipUnrecorded` leaves out each permission without a recorded filter and
  * names it in `unrecorded` with an estimate of its links: the links that are
- * known can then be counted. Only for this count, a path of one step to a table
- * that points at its children, or within one table, has its recorded filter. */
+ * known can then be counted. */
 /* NOSONAR */ export function compileODataPermissionQuery(
   authoredXml,
   {
@@ -443,10 +442,10 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
         generated.add(parentLink);
         return filter([intersection]);
       }
-      // One step to a table that points at its children, or within one table: one filter link (recorded 2026-12-24, one run).
-      const oneStep = skipUnrecorded && parent.scope !== 'parent' && !anyallalias && visiting.size === 0;
+      // One step to a table that points at its children, or within one table: one filter link (recorded 2026-12-24, two runs).
+      const oneStep = parent.scope !== 'parent' && !anyallalias && visiting.size === 0;
       const sameTable = grant.entity === parent.entity;
-      if (oneStep && !sameTable && relation.many === true) {
+      if (oneStep && !sameTable && relation.many === true && key(relation.from) === key(primary(grant.entity))) {
         const nested = render(parent, relation.entity + '1', visited);
         const link = node(
           'link-entity',
@@ -653,7 +652,8 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
       mapping: 'logical',
       page: String(page),
       count: String(count),
-      returntotalrecordcount: returnTotal ? 'true' : 'false',
+      // A list without $count does not name it (recorded 2026-12-24, two runs).
+      ...(returnTotal && { returntotalrecordcount: 'true' }),
     },
     [node('entity', { name: table }, [...attrs, ...(rootFilter ? [rootFilter] : []), ...orders])],
   );
