@@ -4,120 +4,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { createSimulator } from '../server.mjs';
-import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { zipOf } from '../lib/dataverse-solutions.mjs';
 import { childText, descendants, parseSolutionXml, serializeXml } from '../lib/solution-xml.mjs';
-import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { assemblyBase64, fakePublicKey } from './clr-assembly-fixture.mjs';
-import { envelope } from '../lib/dataverse-soap-xml.mjs';
+import {
+  IN_CONTOSO,
+  TABLE,
+  id,
+  label,
+  metadata,
+  organization,
+  text,
+  withSolution,
+} from './support/solution-organization.mjs';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
 import { clrSolution } from './support/clr-solution.mjs';
-import { clientCredentialsCall, clientCredentialsSoap } from './support/web-api.mjs';
 
-const APP = '55555555-5555-4555-8555-555555555555';
-const IN_CONTOSO = { 'MSCRM.SolutionUniqueName': 'Contoso' };
-const id = (digits) => `77777777-7777-4777-8777-${digits.padStart(12, '0')}`;
 const ID = {
   ...{ publisher: id('1'), solution: id('2'), script: id('3'), form: id('4'), view: id('5'), flow: id('6') },
   ...{ assembly: id('7'), type: id('8'), step: id('9'), image: id('a'), reference: id('b'), variable: id('c') },
   ...{ value: id('d'), app: id('e'), api: id('f'), parameter: id('10'), property: id('11'), classic: id('12') },
 };
-const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
-const metadata = (type, body) => ({ '@odata.type': `#Microsoft.Dynamics.CRM.${type}`, ...body });
-const text = (SchemaName, extra = {}) =>
-  metadata('StringAttributeMetadata', {
-    ...{ SchemaName, MaxLength: 100, DisplayName: label(SchemaName), FormatName: { Value: 'Text' } },
-    ...{ RequiredLevel: { Value: 'None' }, ...extra },
-  });
-const TABLE = metadata('EntityMetadata', {
-  ...{ SchemaName: 'xx_box', DisplayName: label('Box'), DisplayCollectionName: label('Boxes') },
-  ...{ OwnershipType: 'UserOwned', IsActivity: false, HasActivities: false, HasNotes: false },
-  Attributes: [text('xx_name', { IsPrimaryName: true })],
-});
-
-/** An organization over the Solution files `zips`, with an administrator's `call` that answers the body of the response. */
-async function organization(t, zips = [], { dir } = {}) {
-  if (!dir) {
-    dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'solution-membership-'));
-    ownedFixture(t).remove(() => removeFixtureDirectory(dir));
-  }
-  const solutionRoots = zips.map((_zip, index) => path.join(dir, `source-${index}.zip`));
-  for (const [index, zip] of zips.entries()) await fs.writeFile(solutionRoots[index], zip);
-  const variable = `PAQVILO_MEMBERSHIP_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
-  process.env[variable] = 'invented';
-  ownedFixture(t).add(() => {
-    delete process.env[variable];
-  });
-  const sim = await createSimulator({
-    ...{ runtime: { kind: 'dataverse-api' }, solutionRoots, solutionOrder: 'explicit', port: 0, watch: false },
-    stateFile: path.join(dir, 'state/state.json'),
-    dataverse: {
-      ...{ enabled: true, port: 0 },
-      applications: [
-        { appId: APP, displayName: 'Invented', secretEnvironmentVariable: variable, roles: ['System Administrator'] },
-      ],
-    },
-  });
-  ownedFixture(t).add(() => sim.close());
-  const send = await clientCredentialsCall(sim.dataverse, APP, 'invented');
-  const call = async (method, route, body, status = 204, headers = {}) => {
-    const answer = await send(method, route, body, headers);
-    const content = await answer.text();
-    assert.equal(answer.status, status, `${method} ${route}: ${content}`);
-    return content ? JSON.parse(content) : null;
-  };
-  const post = await clientCredentialsSoap(sim.dataverse, APP, 'invented');
-  return {
-    dir,
-    sim,
-    call,
-    /** The Execute answer of the message `name` with its typed parameters. */
-    soap: async (name, parameters, status = 200) => {
-      const items = Object.entries(parameters).map(
-        ([key, value]) =>
-          `<a:KeyValuePairOfstringanyType><b:key>${key}</b:key>${value}</a:KeyValuePairOfstringanyType>`,
-      );
-      const answer = await post(
-        'Execute',
-        envelope(
-          `<svc:Execute xmlns:m="http://schemas.microsoft.com/xrm/2011/Metadata"><svc:request i:type="a:OrganizationRequest"><a:Parameters>${items.join('')}</a:Parameters><a:RequestId i:nil="true"/><a:RequestName>${name}</a:RequestName></svc:request></svc:Execute>`,
-        ),
-      );
-      const content = await answer.text();
-      assert.equal(answer.status, status, `${name}: ${content.slice(content.indexOf('<s:Body'))}`);
-      return content;
-    },
-    /** The type and id of each member of `solution`. */
-    members: async (solution = ID.solution) =>
-      (await call('GET', `solutioncomponents?$filter=_solutionid_value eq ${solution}`, undefined, 200)).value.map(
-        (row) => `${row.componenttype} ${row.objectid}`,
-      ),
-    exported: async (name = 'Contoso') => {
-      const answer = await call('POST', 'ExportSolution', { SolutionName: name, Managed: false }, 200);
-      const zip = Buffer.from(answer.ExportSolutionFile, 'base64');
-      const files = Object.fromEntries(readSolutionAssetEntries(zip).map(({ name, data }) => [name, data]));
-      return { zip, files, xml: (file) => parseSolutionXml(files[file].toString('utf8')) };
-    },
-  };
-}
-
-async function withSolution(t, zips, options) {
-  const org = await organization(t, zips, options);
-  await org.call('POST', 'publishers', {
-    ...{ publisherid: ID.publisher, uniquename: 'contoso', friendlyname: 'Contoso', customizationprefix: 'xx' },
-    customizationoptionvalueprefix: 10000,
-  });
-  await org.call('POST', 'solutions', {
-    ...{ solutionid: ID.solution, uniquename: 'Contoso', friendlyname: 'Contoso', version: '1.2.0.0' },
-    'publisherid@odata.bind': `/publishers(${ID.publisher})`,
-  });
-  return org;
-}
-
 const SCRIPT = Buffer.from('Contoso.run();').toString('base64');
 const FORM_XML = '<form><tabs><tab name="general" /></tabs></form>';
 const FETCH = '<fetch><entity name="xx_box"><attribute name="xx_name" /></entity></fetch>';

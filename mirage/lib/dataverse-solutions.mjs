@@ -344,6 +344,10 @@ const limitsXml = (f, type) =>
     ? el('MaxValue', f.maxSizeInKB ?? f.maxValue) // the size limit of a file or image, in KB
     : el('MinValue', f.minValue) + el('MaxValue', f.maxValue);
 
+// A column that the platform gives a table, such as the name of an account.
+const isPlatformColumn = (logical, name, { isCustomField }) =>
+  isCustomField === false || Object.hasOwn(standardTableDef(logical)?.attributes ?? {}, name);
+
 function attributeXml(mapping, logical, name, { primary = false, formulas }) {
   const field = mapping.fields[name];
   const f = exportedFacts(field, name);
@@ -359,7 +363,7 @@ function attributeXml(mapping, logical, name, { primary = false, formulas }) {
     el('LogicalName', name),
     el('RequiredLevel', f.requiredLevel),
     el('DisplayMask', displayMaskOf(name, field, primary, mapping.dataverseMetadata?.attributes?.[name])),
-    el('IsCustomField', 1),
+    el('IsCustomField', isPlatformColumn(logical, name, f) ? 0 : 1),
     optionalBooleanXml(f.isAuditEnabled, 'IsAuditEnabled'),
     optionalBooleanXml(isSecuredField(field) || f.isSecured, 'IsSecured'),
     formula ? el('SourceType', f.sourceType) : '',
