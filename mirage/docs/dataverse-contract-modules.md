@@ -757,6 +757,10 @@ Instances behave as recorded on 2026-12-23, in two runs, for a table with two fl
 | A new instance at a later stage, after the first is deleted | 204, and the path holds every stage up to it.                                                                              |
 | `SetProcess` with a `NewProcess`                            | 204. The row gets an instance of that flow at its first stage. Instances of other flows stay.                              |
 
+A second instance needs the same privileges as a first one. The PreValidation steps on the Create run before the stored
+instance answers, and later steps do not. This order was not recorded. The bulk messages and an upsert were not recorded
+either: they store the row they are sent, after the same checks of its stage and path.
+
 A flow whose stages cannot be read (`BPF_DEFINITION_UNPARSED`, and no `processstage` rows) was not recorded. Its
 instances can be finished at any time, and a sent `traversedpath` is stored without a check. A stage is refused.
 

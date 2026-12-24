@@ -339,9 +339,18 @@ const isLookupValue = (value) =>
   value.id != null &&
   value.logical_name != null;
 
+/** Ends a create after its PreValidation steps: the stored row answers it (info.keep). */
+class KeptRow extends Error {
+  constructor(row) {
+    super('The stored row answers the create.');
+    this.row = row;
+  }
+}
+
 // Records hooks (api.recordHooks.add(name, fn)). Several functions may share a name and run in the order added.
 // query and stream answer with the first result that is not undefined; project, source, beforeWrite and afterWrite run them all.
 // A beforeWrite hook of a single create may set info.keep to a stored row: that row answers the create, and nothing is written.
+// The PreValidation steps of the create still run, and a caller who may not create is refused (keepingRow).
 // checksLookup (mapping, column) answers true for a lookup whose missing row a beforeWrite hook of the same module refuses.
 // source (c, mapping, { single, id }) runs, awaited, before a Web API read answers from the store: a collection, $count or
 // navigation read (single false; c.url carries the query options) or a single record, property or $value read (single true,
@@ -6640,6 +6649,8 @@ export function createRecordHandlers({
   const derivedCreateColumns = new WeakMap();
   // A create's privilege refusal, raised after its PreValidation stage (privilegeRefusal).
   const createRefusals = new WeakMap();
+  // The data of a single create -> the stored row that answers it (info.keep).
+  const keptRows = new WeakMap();
   // The creates whose owner is checked, each with the check that waits for its PreValidation stage (deferCreatedRow) or null.
   const createOwnerChecks = new WeakMap();
   // The place of a lone column among the parameters of the row's statement; a bulk message copies rows without parameters.
@@ -6658,6 +6669,7 @@ export function createRecordHandlers({
         ...extra,
         refusal: createRefusals.get(data),
         ownerCheck: createOwnerChecks.get(data),
+        keptRow: keptRows.get(data),
       }),
       sdkResponseToken: extra.sdkResponseToken ?? c.sdkResponseToken,
       sdkCreateId: extra.sdkCreateId ?? c.sdkCreateId,
@@ -6695,8 +6707,23 @@ export function createRecordHandlers({
     });
   };
 
-  const keptRows = new WeakMap(); // the data of a create -> the stored row that answers it (info.keep)
-  async function createData(c, mapping, body) {
+  // The write of a create that a stored row answers (info.keep). With steps on the Create it runs through PreValidation, where
+  // a deferred refusal is raised too (phaseValidation), and ends there.
+  function keepingRow(c, mapping, data, write) {
+    if (!keptRows.has(data)) return write();
+    if (!messageStepsRun(c, mapping, 'create')) return keptRows.get(data);
+    const answer = (error) => {
+      if (error instanceof KeptRow) return error.row;
+      throw error;
+    };
+    try {
+      const written = write();
+      return typeof written?.then === 'function' ? written.catch(answer) : written;
+    } catch (error) {
+      return answer(error);
+    }
+  }
+  async function createData(c, mapping, body, { keeps = false } = {}) {
     const data = createPayload(mapping, body, c.method === 'PATCH' && !c.embedded);
     deferCreateRefusal(c, mapping, data);
     bindsOf(c, mapping, data, null);
@@ -6709,7 +6736,7 @@ export function createRecordHandlers({
     const info = { operation: 'create', data, existing: null, linkedKeys: linkedKeys.get(data) };
     await beforeWrite(c, mapping, info);
     if (parent) assertNestedLink(c, parent, data[mapping.idColumn]);
-    if (info.keep) keptRows.set(data, info.keep);
+    if (keeps && info.keep) keptRows.set(data, info.keep);
     return data;
   }
 
@@ -7012,16 +7039,18 @@ export function createRecordHandlers({
       }
     }
     const row = await runWrite(async () => {
-      const data = await createData(c, mapping, body);
-      if (keptRows.has(data)) return keptRows.get(data);
-      const created = await withKeyViolation(mapping, data, () =>
-        store.createRecordAsync(
-          mapping.logicalName,
-          data,
-          c.identity,
-          createOptions(c, { ifNoneMatch: c.headers['if-none-match'] }, data),
+      const data = await createData(c, mapping, body, { keeps: true });
+      const created = await keepingRow(c, mapping, data, () =>
+        withKeyViolation(mapping, data, () =>
+          store.createRecordAsync(
+            mapping.logicalName,
+            data,
+            c.identity,
+            createOptions(c, { ifNoneMatch: c.headers['if-none-match'] }, data),
+          ),
         ),
       );
+      if (keptRows.has(data)) return created;
       await afterWrite(c, mapping, { operation: 'create', id: created[mapping.idColumn] });
       return created;
     });
@@ -8766,11 +8795,12 @@ export function createRecordHandlers({
   // Platform validation after PreValidation observes the current Target, while
   // preserving the established earlier beforeWrite extension hook contract.
   function phaseValidation(c, extra) {
-    if (!hooks.list('afterPreValidation').length && !extra.afterPreValidation && !extra.refusal && !extra.ownerCheck)
-      return undefined;
+    const checks = extra.refusal || extra.ownerCheck || extra.keptRow;
+    if (!hooks.list('afterPreValidation').length && !extra.afterPreValidation && !checks) return undefined;
     return (entity, operation, target, previous) => {
       if (extra.refusal) throw extra.refusal;
       extra.ownerCheck?.(target);
+      if (extra.keptRow) throw new KeptRow(extra.keptRow);
       extra.afterPreValidation?.(entity, operation, target, previous);
       return drive(
         writeHooks('afterPreValidation', c, store.resolveMapping(entity), {
@@ -8897,16 +8927,17 @@ export function createRecordHandlers({
       linkedKeys: assertNestedCreates(c, mapping, data),
     };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
-    if (hookInfo.keep) return hookInfo.keep;
+    if (hookInfo.keep) keptRows.set(data, hookInfo.keep);
     const write = sync ? store.createRecord : store.createRecordAsync;
     const options = createOptions(actorOf(c), extra, data);
     if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;
     const row = yield {
       name: 'store',
-      value: withKeyViolation(mapping, data, () =>
-        write.call(store, mapping.logicalName, data, c.identity ?? {}, options),
+      value: keepingRow(c, mapping, data, () =>
+        withKeyViolation(mapping, data, () => write.call(store, mapping.logicalName, data, c.identity ?? {}, options)),
       ),
     };
+    if (hookInfo.keep) return row;
     if (postWriteEffects)
       postWriteEffects.push((options) =>
         drive(writeHooks('afterWrite', c, mapping, { operation: 'create', id: row[mapping.idColumn], sync }), options),
