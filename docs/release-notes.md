@@ -509,6 +509,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   permission, and an inner join to a table without any permission. A row that it offers through such an inner join, or
   through a filter on the joined column, is refused when the form is saved (not recorded on a live site).
 - For a visitor who is not signed in, Mirage asks the permission wherever an open read was recorded for a signed-in
+  too: an inner join to a table that is not under `Contact` scope, a table under `Self`, `Parent` or Custom Access, and a
+  join inside a join unless it and every join around it are outer joins. The lookup dialog opens an outer join of the
+  listed table to a `Contact` table or to a table without any permission, and an inner join only to a table without any
+  permission.
+- A Liquid `fetchxml` join shows no row of a table on which the visitor has only a permission that gives nothing: an ignored
+  Custom Access permission, a Parent permission below one, or one whose parent is missing. Mirage showed every row. What a
+  hosted site shows is not recorded, so do not rely on this. The new finding `PERMISSION_JOIN_NOT_RECORDED` names the
+  table: add a working permission, or remove the join.
+- A visitor who is not signed in sees a table without any permission in two Liquid reads, as on a hosted site: an outer join
+  of a table with a Global permission, and a `link-type="any"` link in its filter, both by columns that are no lookup.
+  A join that follows a lookup stays closed for this visitor, with the finding `PERMISSION_JOIN_NOT_RECORDED`.
+- For a visitor who is not signed in, Mirage otherwise asks the permission wherever an open read was recorded for a signed-in
   contact only: joined tables of every grid and of the lookup dialog, a Liquid join to a table without a permission, a
   `link-type="any"` link and the name that a lookup control of a form shows. Give the anonymous web role the permission
   where a page needs these values. A table that a `link-type="any"` link joins further keeps its permission for everyone.

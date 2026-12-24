@@ -141,6 +141,7 @@ import {
   filledLookup,
   isAnonymous,
   holdsNoPermissionRow,
+  isRecordedAnonymousLink,
   isOuterLink,
   openViewJoins,
   DIRECT_PARENT_OF_READ,
@@ -2092,6 +2093,7 @@ function permissionChainTop(store, rule) {
   return current ? { scope: current.scope ?? 'global', levels: chain.length, chain: [...chain, current] } : {};
 }
 
+const isGlobal = (rule) => (rule.scope ?? 'global') === 'global';
 function permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation }) {
   const relationship = rule.relationship;
   if (!relationship?.entity || !relationship.from || !relationship.to)
@@ -5628,10 +5630,8 @@ export class DataStore {
   }
   /**
    * The permissions that give `identity` an operation on a table, or that a read may pass through (parentRight).
-   * `unusable` adds those that the visitor's roles hold and that can grant nothing: Custom Access outside enhanced
-   * authorization, and scopes that need a contact for a visitor without one.
    */
-  rules(entity, operation, identity = {}, { unusable = false } = {}) {
+  rules(entity, operation, identity = {}) {
     // Recorded under standard authorization only: a mapped security role still needs Read on the parent table.
     if (isParentOfRead(operation) && this.enhancedAuthorization()) return this.rules(entity, 'read', identity);
     // "Disable anonymous access", a tenant governance
@@ -5655,7 +5655,7 @@ export class DataStore {
     const granted = (this.portalPermissions ?? this.state.permissions).filter(
       (p) =>
         p.enabled !== false &&
-        (unusable || p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
+        (p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
         (p.entity === entity || p.entity === '*') &&
         grantsRight(p, operation) &&
         recordedRequest(p, operation, identity) &&
@@ -5667,7 +5667,6 @@ export class DataStore {
     const usable = this.portalAuthorization
       ? this.portalAuthorization.filterRules(granted, entity, operation, identity)
       : granted;
-    if (unusable) return usable;
     // First which permissions decide, then what they give a visitor without a contact: one that gives nothing still closes
     // the rights that it shares with a permission directly below an inactive one.
     const deciding = decidingGrants(usable, operation);
@@ -10544,7 +10543,7 @@ export class DataStore {
       portalView: view ? { ...view, openLinks: (root) => this.openViewLinks(root, identity, options) } : null,
       rowsChecked: this.observed?.tablePermissionQueryPipeline !== 'native-classic',
       tableOf: (name) => this.resolveMapping(name).logicalName,
-      holdsUnusableGrant: (table) => this.rules(table, 'read', identity, { unusable: true }).length > 0,
+      opensLink: (link, root) => this.opensLiquidLink(link, root, identity, options),
       principalExists: (table, id) => {
         if (!own(this.state.mappings, table)) return false;
         const mapping = this.resolveMapping(table);
@@ -10563,6 +10562,32 @@ export class DataStore {
    */
   opensUncheckedReads(options, identity) {
     return !isAnonymous(identity) && this.readsByStandardModel(options);
+  }
+  /**
+   * Whether the visitor's web roles hold a table permission with Read on a table, also one that gives nothing: an ignored
+   * Custom Access permission, one below it, or one whose parent is missing.
+   */
+  holdsReadRow(table, identity) {
+    const permissions = (this.portalPermissions ?? this.state.permissions).filter((rule) => grantsRight(rule, 'read'));
+    return !holdsNoPermissionRow(permissions, table, identity);
+  }
+  /**
+   * Whether a Liquid query reads the table of `link` without a permission. Recorded for a signed-in contact without a
+   * permission on the table, or without Read on it (2026-12-23, two runs). For a visitor who is not signed in: below a
+   * Global permission on the listed table, no permission of any web role on the joined one (isRecordedAnonymousLink).
+   */
+  opensLiquidLink(link, root, identity, options) {
+    if (options.liquidTag !== true || !this.readsByStandardModel(options)) return false;
+    const joined = this.resolveMapping(link.attrs.name);
+    if (!isAnonymous(identity)) return !this.holdsReadRow(joined.logicalName, identity);
+    const listed = this.resolveMapping(root.attrs.name);
+    return (
+      isRecordedAnonymousLink(link, root, { listed, joined }) &&
+      this.rules(listed.logicalName, 'read', identity).some(isGlobal) &&
+      !(this.portalPermissions ?? this.state.permissions).some(({ entity }) =>
+        [joined.logicalName, '*'].includes(entity),
+      )
+    );
   }
   /** Whether a query is a portal read under the standard permission model. Enhanced authorization was not recorded. */
   readsByStandardModel(options) {
@@ -10608,8 +10633,8 @@ export class DataStore {
     // An "all" link asks whether any row exists before its filter applies, so the filter of the permissions in the link
     // cannot hide one: the rows of a table with scoped permissions are checked instead.
     if (node.attrs['link-type'] === 'all') {
-      const held = this.rules(this.resolveMapping(node.attrs.name).logicalName, 'read', identity, { unusable: true });
-      if (held.length > 0 && !held.some((rule) => (rule.scope ?? 'global') === 'global')) return false;
+      const table = this.resolveMapping(node.attrs.name).logicalName;
+      if (this.holdsReadRow(table, identity) && !this.rules(table, 'read', identity).some(isGlobal)) return false;
     }
     // Retain the store predicate for Custom Access even if an observed legacy pipeline is configured
     // and a trusted query observer replaces the compiler's root/linked filters.
@@ -10656,14 +10681,10 @@ export class DataStore {
     if (!options.permissionQuery?.permissionGranted) return [];
     const open = this.openViewLinks(plan.root, identity, options);
     if (open) return [...open.keys()].filter((link) => !permissionLinkNodes.has(link));
-    if (!this.opensUncheckedReads(options, identity)) return [];
-    const any = new Set(anyFilterLinks(plan.fetch));
-    const heldRules = (link) =>
-      this.rules(this.resolveMapping(link.attrs.name).logicalName, 'read', identity, { unusable: true });
+    const any = new Set(this.opensUncheckedReads(options, identity) ? anyFilterLinks(plan.fetch) : []);
     return plan.links.filter(
       (link) =>
-        !permissionLinkNodes.has(link) &&
-        (any.has(link) || (options.liquidTag === true && heldRules(link).length === 0)),
+        !permissionLinkNodes.has(link) && (any.has(link) || this.opensLiquidLink(link, plan.root, identity, options)),
     );
   }
   /**

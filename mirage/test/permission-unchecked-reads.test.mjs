@@ -437,3 +437,81 @@ for (const [pipeline, observed] of Object.entries(PIPELINES))
     for (const code of ['PERMISSION_JOIN_WITHOUT_READ', 'PERMISSION_ANY_LINK_UNCHECKED'])
       assert.deepEqual(await findings(code), [], code);
   });
+
+/** The state for a visitor who is not signed in: Global Read on x_item, and x_none holds rows with the names I1 and I3. */
+function anonymousState(edit = () => {}) {
+  const state = initial();
+  for (const permission of state.permissions)
+    if (['x_item', 'x_case'].includes(permission.entity)) permission.roles = ['Member', 'Anonymous Users'];
+  [state.tables.x_none[0].x_name, state.tables.x_none[2].x_name] = ['I1', 'I3'];
+  edit(state);
+  return state;
+}
+/** A link by the names of the two tables, as it was recorded: no lookup leads from one to the other. */
+const byName = (type, body = NAME, alias = ' alias="j"') =>
+  `<link-entity name="x_none" from="x_name" to="x_name"${alias} link-type="${type}">${body}</link-entity>`;
+const FILLED = '<filter><condition attribute="x_name" operator="not-null"/></filter>';
+const testedByName = (type, group = 'and', other = '') =>
+  named(`<filter type="${group}">${other}${byName(type, FILLED, '')}</filter>`);
+const OPEN_WITHOUT_SIGN_IN = {
+  outer: [named(byName('outer')), 'I1/I1;I2;I3/I3;I4;'],
+  'any-and': [testedByName('any'), 'I1;I3;'],
+  'any-or': [testedByName('any', 'or', '<condition attribute="x_name" operator="eq" value="I2"/>'), 'I1;I2;I3;'],
+};
+const queriesOf = (cases) => Object.fromEntries(Object.entries(cases).map(([key, [xml]]) => [key, xml]));
+const nested = `<link-entity name="x_case" from="x_name" to="x_name" link-type="outer">${byName('outer')}</link-entity>`;
+/** The same reads in a form or a state that was not recorded for this visitor, and what the page then shows. */
+const CLOSED_WITHOUT_SIGN_IN = {
+  inner: [named(byName('inner')), ''],
+  exists: [named(byName('exists', '')), ''],
+  lookup: [named(link('x_none', 'outer')), 'I1;I2;I3;I4;'],
+  'any-lookup': [inFilter('x_none', 'any', FILLED), ''],
+  nested: [named(nested), 'I1;I2;I3;I4;'],
+};
+
+for (const [pipeline, observed] of Object.entries(PIPELINES)) {
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a visitor who is not signed in, Global Read on the listed table and no permission of any web role on the joined one
+  test(`without a sign-in Liquid reads an outer join and an any-link to a table without any permission (${pipeline})`, async (t) => {
+    const { liquid } = await site(t, queriesOf(OPEN_WITHOUT_SIGN_IN), {
+      observed,
+      state: anonymousState(),
+      anonymous: true,
+    });
+    for (const [key, [, rows]] of Object.entries(OPEN_WITHOUT_SIGN_IN)) {
+      const answer = await liquid(key);
+      assert.equal(answer.rows, rows, key);
+      assert.doesNotMatch(answer.xml, /operator="null"|distinct/, key);
+    }
+  });
+
+  // @test-kind security+unproven: another link type, a link by a lookup or inside another link, a Contact permission on the listed table and a permission of another web role on the joined one are not recorded for this visitor
+  test(`without a sign-in every other Liquid join to a table without a permission shows no value (${pipeline})`, async (t) => {
+    const forms = await site(t, queriesOf(CLOSED_WITHOUT_SIGN_IN), {
+      observed,
+      state: anonymousState(),
+      anonymous: true,
+    });
+    for (const [key, [, rows]] of Object.entries(CLOSED_WITHOUT_SIGN_IN))
+      assert.equal((await forms.liquid(key)).rows, rows, key);
+    assert.deepEqual(await forms.findings('PERMISSION_JOIN_WITHOUT_READ'), []);
+    // The developer is told for each page that the closed join is not recorded, and what to do.
+    const told = await forms.findings('PERMISSION_JOIN_NOT_RECORDED');
+    const pages = told.filter(({ table }) => table === 'x_none').map((entry) => entry.path);
+    assert.deepEqual(
+      pages.toSorted(),
+      Object.keys(CLOSED_WITHOUT_SIGN_IN)
+        .map((key) => `/${key}/`)
+        .toSorted(),
+    );
+    assert.match(told[0].message, /is not recorded.*Add a table permission with Read on x_none/);
+
+    const otherRole = await site(t, queriesOf(OPEN_WITHOUT_SIGN_IN), {
+      observed,
+      state: anonymousState((state) => state.permissions.push(grant('none', 'x_none', 'global'))),
+      anonymous: true,
+    });
+    assert.equal((await otherRole.liquid('outer')).rows, 'I1;I2;I3;I4;');
+    assert.equal((await otherRole.liquid('any-and')).rows, '');
+    assert.equal((await otherRole.liquid('any-or')).rows, 'I2;');
+  });
+}

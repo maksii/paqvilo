@@ -196,7 +196,7 @@ export function compilePermissionFetchXml(
     writeLinkedPermissions = false,
     rowsChecked = false,
     tableOf = (name) => name,
-    holdsUnusableGrant = () => false,
+    opensLink = () => false,
     principalExists = () => true,
     checksAnyLinks = true,
     portalView = null,
@@ -224,7 +224,7 @@ export function compilePermissionFetchXml(
     maxPathDepth,
     rowsChecked,
     tableOf,
-    holdsUnusableGrant,
+    opensLink,
     principalExists,
     checksAnyLinks,
     portalView,
@@ -236,7 +236,9 @@ export function compilePermissionFetchXml(
     normalizeQuery: false,
   };
   if (bypass || identity.admin) return finishPermissionQuery(context, true);
-  context.uncheckedLinks = new Set(checksAnyLinks ? [] : uncheckedFilterLinks(tree));
+  context.uncheckedLinks = new Set(
+    checksAnyLinks ? anyFilterLinks(tree).filter((link) => opensLink(link, root)) : uncheckedFilterLinks(tree),
+  );
   context.normalizeQuery = true;
   // Native scoped FetchExpression serialization supplies these defaults and
   // writes order nodes before filters. Explicit DISTINCT is retained unless
@@ -358,6 +360,19 @@ function hasCheckedPairs({ intersects, parentOf }, link) {
   };
   const parent = parentOf.get(link);
   return checked(link) || (checked(parent) && parent.children.includes(link));
+}
+/**
+ * Whether a link has the form in which a visitor who is not signed in was recorded to read a table without a permission in
+ * Liquid (2026-12-24, two runs): an outer join of the listed table, or a link with link-type="any" in its filter, by two
+ * columns that are no lookup relationship. `listed` and `joined` are the mappings of the two tables.
+ */
+export function isRecordedAnonymousLink(link, root, { listed, joined }) {
+  const { from, to, 'link-type': type } = link.attrs;
+  if (!from || !to || from === joined.idColumn || to === listed.idColumn) return false;
+  if (root.children.includes(link)) return isOuterLink(link);
+  const filters = (node) => node.children.filter((child) => child.name === 'filter');
+  const inFilter = (filter) => filter.children.includes(link) || filters(filter).some(inFilter);
+  return type === 'any' && filters(root).some(inFilter);
 }
 /**
  * Whether the visitor's web roles really hold no table permission row for a table: none of any scope or right, enabled or
@@ -584,20 +599,30 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
  * checks the rows itself gets the recorded shape only: local data may lack the contact or account row that shape needs.
  */
 function writeLinkFilters(context) {
-  const open = [];
+  const open = new Set(),
+    closed = new Set();
+  const pairs = manyToManyJoins(context);
+  /** Whether a link without a usable permission gets no filter. Notes its table for the findings. */
+  const staysOpen = (link, table) => {
+    if (onlyLeadsOn(pairs, link)) return true;
+    const opened = context.opensLink(link, context.root);
+    (opened ? open : closed).add(table);
+    return opened;
+  };
   for (const link of context.authoredLinks) {
     if (context.uncheckedLinks.has(link)) continue;
     const table = context.tableOf(link.attrs.name);
     const grants = selectPermissionGrants(context, table, 'read');
-    if (context.liquidTag && !grants.length && !context.holdsUnusableGrant(table) && !isAnonymous(context.identity))
-      open.push(link);
-    if (needsLinkFilter(context, table, grants) && !addLinkedAlternatives(context, link, grants))
+    if (!grants.length && staysOpen(link, table)) continue;
+    if (needsLinkFilter(context, grants) && !addLinkedAlternatives(context, link, grants))
       addLinkFilter(link, [node('condition', { attribute: primaryPermissionKey(context, table), operator: 'null' })]);
   }
-  if (!open.length) return;
-  const pairs = manyToManyJoins(context);
-  const reported = open.filter((link) => !onlyLeadsOn(pairs, link));
-  for (const table of new Set(reported.map((link) => context.tableOf(link.attrs.name))))
+  reportOpenLinks(context, open);
+  if (context.liquidTag) reportClosedLinks(context, closed);
+}
+
+function reportOpenLinks(context, tables) {
+  for (const table of tables)
     context.diagnostics.push({
       code: 'PERMISSION_JOIN_WITHOUT_READ',
       severity: 'warning',
@@ -606,8 +631,18 @@ function writeLinkFilters(context) {
     });
 }
 
-function needsLinkFilter(context, table, grants) {
-  if (!grants.length) return !context.rowsChecked && context.holdsUnusableGrant(table);
+function reportClosedLinks(context, tables) {
+  for (const table of tables)
+    context.diagnostics.push({
+      code: 'PERMISSION_JOIN_NOT_RECORDED',
+      severity: 'warning',
+      table,
+      message: `The query joins ${table}, which no table permission lets the visitor read. What a hosted site shows of ${table} in this query is not recorded, and it can be every row. Mirage shows none. Add a table permission with Read on ${table} for the visitor's web role, or remove the join.`,
+    });
+}
+
+function needsLinkFilter(context, grants) {
+  if (!grants.length) return !context.rowsChecked;
   if (grants.some(opensEveryRow)) return false;
   return !(context.rowsChecked && grants.some((grant) => principalMissing(context, grant)));
 }

@@ -1213,8 +1213,8 @@ The Power Pages host also serves the reads that join other facts to an activity.
   the other findings out. `count` says how often it occurred, `time` when it did first and `lastTime` when it did last. The
   other fields, `traceId` and `spanId` included, are those of the latest occurrence. `status.diagnostics` (`total`,
   `byCode`) counts these entries. A reload of the sources removes the entries, and their counts start again.
-  - `PERMISSION_JOIN_WITHOUT_READ`, `PERMISSION_ANY_LINK_UNCHECKED`, `PERMISSION_LAMBDA_UNCHECKED`,
-    `PERMISSION_VIEW_JOIN_UNCHECKED`, `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED`,
+  - `PERMISSION_JOIN_WITHOUT_READ`, `PERMISSION_JOIN_NOT_RECORDED`, `PERMISSION_ANY_LINK_UNCHECKED`,
+    `PERMISSION_LAMBDA_UNCHECKED`, `PERMISSION_VIEW_JOIN_UNCHECKED`, `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED`,
     `PERMISSION_QUERY_DISTINCT_FORCED`, `ODATA_PERMISSION_QUERY_MODELED`, `MASKING_STORED_VALUE_TESTED` and
     `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for each code, `table`, `readTable`, `view` and `path`. So has
     `WEBAPI_COLLECTION_ADDRESS_REFUSED`, whose `path` has `<id>` for the ID of the row, so it is listed once for each

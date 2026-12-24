@@ -247,8 +247,20 @@ relationship and the link goes on to the other table. That table needs no permis
 finding does name it when its link returns a column of its own or goes on to no other table. The other table of the
 relationship is named like any joined table.
 
-Each of these was recorded for a signed-in contact. For a visitor who is not signed in, the default pipeline asks the
-permission. A table that a `link-type="any"` link joins further keeps its permission; the intersect table of a many-to-many
+Each of these was recorded for a signed-in contact. In Liquid the visitor's web roles then have no permission with Read on
+the joined table. A permission with Read that gives nothing is not recorded and keeps the join closed: an ignored Custom
+Access permission, a Parent permission below one, and one whose parent is missing.
+
+For a visitor who is not signed in, two reads in Liquid were recorded (2026-12-24, two runs): an outer join of the listed
+table, and a link with `link-type="any"` in its filter. The listed table had a Global permission, the joined table had no
+permission of any web role, and the link compared two text columns. Mirage opens these two and asks the permission in every
+other case: another link type, a link that follows a lookup, a link inside a link, another permission on either table, and
+the portal Web API. The hosted site may show more rows there.
+
+Where Mirage keeps such a Liquid join closed, the finding `PERMISSION_JOIN_NOT_RECORDED` names the joined table. Give the
+visitor's web role a permission with Read on it, or remove the join.
+
+A table that a `link-type="any"` link joins further keeps its permission; the intersect table of a many-to-many
 join needs none.
 
 Do not put a secret into a table that a page joins this way, and give the joined table a permission. With enhanced
