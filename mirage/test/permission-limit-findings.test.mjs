@@ -206,6 +206,34 @@ const PATHS = {
     }),
     grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_line', from: 'x_parent', to: 'x_lineid' })),
   ],
+  // The line points at an order, which is linked to notes in a many-to-many relationship.
+  lookupThenMany: (index) => [
+    grant(`top-${index}`, 'x_note', 'contact', { field: `x_v${index}` }),
+    grant(`up-${index}`, 'x_order', 'parent', {
+      parentPermissionId: `top-${index}`,
+      relationship: {
+        entity: 'x_note',
+        from: 'x_orderid',
+        to: 'x_noteid',
+        many: true,
+        intersect: { entity: 'x_order_note', from: 'x_orderid', to: 'x_noteid' },
+      },
+    }),
+    grant(`line-${index}`, 'x_line', 'parent', under(index, { entity: 'x_order', from: 'x_order', to: 'x_orderid' })),
+  ],
+  // The order points at a note that points back at the order.
+  cyclic: (index) => {
+    const step = (name, table, above, parent) =>
+      grant(`${name}-${index}`, table, 'parent', {
+        parentPermissionId: `${above}-${index}`,
+        relationship: { entity: parent, from: parent, to: `${parent}id` },
+      });
+    return [
+      step('top', 'x_note', 'up', 'x_order'),
+      step('up', 'x_order', 'top', 'x_note'),
+      step('line', 'x_line', 'up', 'x_order'),
+    ];
+  },
 };
 function openStore(t, counts, more = []) {
   let index = 0;
@@ -291,6 +319,8 @@ test('a list with more than 15 paths names the permissions that it could not cou
   for (const [path, reason] of [
     ['twoReversed', 'a parent table that points at its children'],
     ['twoSameTable', 'a parent permission on the same table'],
+    ['lookupThenMany', 'a many-to-many relationship after a lookup'],
+    ['cyclic', 'Cyclic or excessive OData permission parent path.'],
   ]) {
     const [finding, ...rest] = listed(openStore(t, { [path]: 16 }));
     assert.deepEqual(rest, []);

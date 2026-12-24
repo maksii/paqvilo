@@ -511,7 +511,8 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
       if (current.scope === 'parent') {
         // Validate the complete N:N tail before classifying its provider fault.
         // The generated scalar null guards bind before the collection lambda.
-        render(current, undefined, seen);
+        // `seen` holds this permission too: without it, rendering it is no cycle.
+        render(current, undefined, new Set([...seen].filter((entry) => entry !== key(current.id))));
         if (chain.length > 3)
           navigationFailure(
             '$filter clauses with more than 1 nested lookup are not supported.',
