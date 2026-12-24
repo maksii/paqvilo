@@ -1,6 +1,7 @@
-// Plug-in registrations, connection references and the descriptions of processes are written again from the Solution source at
-// each start. A column that a person changed stays until the source says something else of it. For this the row holds what the
-// source said last, without the columns that it left empty.
+// The rows of a Solution source are written again at each start. A column that a person changed stays until the source says
+// something else of it. For this Mirage keeps what the source said last, without the columns that it left empty: in the row
+// itself for plug-in registrations, connection references and processes, and beside the changes of a person for the
+// components of dataverse-source-components.mjs.
 import { createHash } from 'node:crypto';
 
 const FROM_SOURCE = '__simSource';
@@ -20,7 +21,10 @@ function noted(value) {
     ? `sha256:${createHash('sha256').update(text).digest('hex')}`
     : text;
 }
-const notedRow = (row) =>
+/** The `columns` that go together with `column`, itself included. */
+export const togetherWith = (column) => TOGETHER.find((columns) => columns.includes(column)) ?? [column];
+/** What a source says in its `row`: each column that is not empty, a long text as its hash. */
+export const notedRow = (row) =>
   Object.fromEntries(
     Object.entries(row)
       .filter(([, value]) => value != null)
@@ -35,19 +39,9 @@ export function withKeptChanges(row, stored) {
   const { [FROM_SOURCE]: last = {}, ...kept } = stored;
   const isChanged = (column) => last[column] !== now[column];
   for (const column of new Set([...Object.keys(last), ...Object.keys(row)])) {
-    const group = TOGETHER.find((columns) => columns.includes(column)) ?? [column];
-    if (!group.some(isChanged)) continue;
+    if (!togetherWith(column).some(isChanged)) continue;
     if (Object.hasOwn(row, column)) kept[column] = row[column];
     else delete kept[column];
   }
   return { ...kept, ...mark };
 }
-
-/** The same for the description alone, of a row whose other columns are always the source's. */
-export const withKeptDescription = ({ description = null }, stored) => {
-  const kept = withKeptChanges(
-    { description },
-    stored && { description: stored.description ?? null, [FROM_SOURCE]: stored[FROM_SOURCE] },
-  );
-  return kept.description === null && !kept[FROM_SOURCE] ? {} : kept;
-};

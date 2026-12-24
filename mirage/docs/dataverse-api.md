@@ -977,14 +977,19 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
   processes. An unmanaged ZIP wins over a change; a ZIP without the element leaves the description as it is. An import
   makes no rows of plug-in assemblies, steps or connection references: use a source for these. A source brings the
   processes of its `Workflows/*.data.xml` files, not the ones that only `customizations.xml` holds.
-- A changed web resource, form, view or app of a source stays at a start, also when the source changes. A changed plug-in
-  assembly, type, step, step image or connection reference, and a changed description of a process, stays column by
-  column: your value counts until the source changes that column. Then the source wins, and your other changes stay. Some
-  columns go together: the state with its status, the message with its filter, the handler with its plug-in type, and the
-  content of an assembly with its version, culture and key. A changed step runs with its changed values. The other
-  columns of a process are written again from the source at each start. This is a rule of Mirage: Dataverse has no sources.
-  A reload counts as a start. A [reset](bootstrap-and-sources.md) puts the source's values back. At the first start with a state of an earlier version the
-  source wins, except where it leaves a column empty.
+- You can change a row that comes from a source: a web resource, form, view, app, site map, process, plug-in assembly,
+  type, step, step image or connection reference. Your value stays at a start, column by column, until the source changes
+  that column. Then the source wins, and your other changes stay. A column that you did not change always follows the
+  source, also while Mirage runs. The content of a web resource follows its file. A change of an app, view or form that waits for a publish counts from its publish on. A deleted web resource, form, view or
+  app stays deleted.
+- Some columns go together: the state with its status, the message with its filter, the handler with its plug-in type, and
+  the content of an assembly with its version, culture and key. A changed step or classic workflow runs with its changed
+  values. A cloud flow follows a changed state, but its steps always run from the JSON file of the source, also when you
+  change `clientdata`.
+- This is a rule of Mirage: Dataverse has no sources. A reload counts as a start. A
+  [reset](bootstrap-and-sources.md) puts the source's values back. A state of an earlier version does not say what the
+  source said before. At its first start, a changed web resource, form, view or app stays; for the other kinds the source
+  wins, except where it leaves a column empty.
 - A site map can be created without a source that has one: its table is a [standard table](#standard-tables).
 - Component types above 10000 differ between organizations: custom APIs with their parts, connection references and app
   settings. `solutioncomponentdefinitions` gives the `solutioncomponenttype` for each `name`. The numbers in Mirage are its

@@ -898,6 +898,7 @@ function profileDefaultLocation({ setup, project }) {
     sourceComponents = createSourceSolutionComponentStorage({
       store,
       components: () => sources.metadata.sourceComponents,
+      layers: () => sources.metadata.layers,
       entityId: (logical, state) =>
         state.mappings[logical] ? uuidV5(organization.organizationId, `entity:${logical}`) : null,
     });

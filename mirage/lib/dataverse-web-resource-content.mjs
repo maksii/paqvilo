@@ -31,23 +31,39 @@ function* filesBelow(dir, relative) {
   }
 }
 
-function fromFolder(row, dir) {
-  const folder = fs.readdirSync(dir).find((name) => lower(name) === 'webresources');
-  for (const name of folder ? filesBelow(dir, folder) : [])
-    if (isContentOf(row, name)) return fs.readFileSync(path.join(dir, name)).toString('base64');
-  return null;
+// The content of each of `rows` that the source `layer` has a file for, as [row, base64].
+function contentsIn(layer, rows) {
+  try {
+    if (layer.type === 'zip') {
+      const entries = readSolutionAssetEntries(fs.readFileSync(layer.dir), {
+        include: (name) => rows.some((row) => isContentOf(row, name)),
+      });
+      return rows
+        .map((row) => [row, entries.find(({ name }) => isContentOf(row, name))])
+        .filter(([, entry]) => entry)
+        .map(([row, entry]) => [row, entry.data.toString('base64')]);
+    }
+    if (!fs.statSync(layer.dir).isDirectory()) return [];
+    const folder = fs.readdirSync(layer.dir).find((name) => lower(name) === 'webresources');
+    const names = folder ? [...filesBelow(layer.dir, folder)] : [];
+    return rows
+      .map((row) => [row, names.find((name) => isContentOf(row, name))])
+      .filter(([, name]) => name)
+      .map(([row, name]) => [row, fs.readFileSync(path.join(layer.dir, name)).toString('base64')]);
+  } catch {
+    return []; // the source moved or is being written: the row reads without content, as before
+  }
 }
 
-function fromSource(row, layer) {
-  try {
-    if (layer.type !== 'zip') return fs.statSync(layer.dir).isDirectory() ? fromFolder(row, layer.dir) : null;
-    const [entry] = readSolutionAssetEntries(fs.readFileSync(layer.dir), {
-      include: (name) => isContentOf(row, name),
-    });
-    return entry?.data.toString('base64') ?? null;
-  } catch {
-    return null; // the source moved or is being written: the row reads without content, as before
+/** The content (base64) of the web resources `rows` in the files of the source `layers`, by id; the last layer wins. */
+export function sourceContents(layers, rows) {
+  const found = new Map();
+  for (const layer of (layers ?? []).toReversed()) {
+    const missing = rows.filter((row) => !found.has(lower(row.webresourceid)));
+    if (!missing.length) break;
+    for (const [row, content] of contentsIn(layer, missing)) found.set(lower(row.webresourceid), content);
   }
+  return found;
 }
 
 /** The content (base64) of a web resource whose row holds none, or null. */
@@ -57,11 +73,7 @@ export function contentOf(api, row) {
     if (entry) return entry.content;
   }
   const schema = typeof api.schema === 'function' ? api.schema() : api.schema;
-  for (const layer of (schema?.layers ?? []).toReversed()) {
-    const content = fromSource(row, layer);
-    if (content !== null) return content;
-  }
-  return null;
+  return sourceContents(schema?.layers, [row]).get(lower(row.webresourceid)) ?? null;
 }
 
 export const EXTENSION = {

@@ -119,3 +119,22 @@ test('the metadata checks of a seed do not depend on the number of workflow rows
   assert.equal(reloads[1], reloads[0]);
   assert.equal(resets[1], resets[0]);
 });
+
+test('a changed column of a workflow stays at a reload until the source changes it, and a reset takes it back', async (t) => {
+  const app = await generatedProject(t, { workflows: 2 }),
+    runtime = await app.startPortal(),
+    definition = () => runtime.store.state.tables.workflow.find((row) => row.type === 1),
+    { workflowid, name } = definition();
+  const change = (data) => runtime.store.update('workflow', workflowid, data, { admin: true });
+  await change({ name: 'Own name' });
+  await runtime.reload();
+  assert.equal(definition().name, 'Own name');
+  await renameWorkflows(app.solutionRoot, () => true);
+  await runtime.reload();
+  assert.equal(definition().name, name.replace('Invented', 'Renamed'));
+  await change({ name: 'Own name' });
+  const headers = { 'x-sim-csrf': runtime.csrf };
+  assert.equal((await fetch(`${runtime.url}/_sim/api/reset`, { method: 'POST', headers })).status, 200);
+  assert.equal(definition().name, name.replace('Invented', 'Renamed'));
+  await settled(runtime);
+});

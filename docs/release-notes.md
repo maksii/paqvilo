@@ -1168,11 +1168,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Descriptions of web resources, forms, views, apps, processes, plug-in assemblies, steps and connection references are
   read from a Solution source, and the ones of web resources, forms, views, apps and processes also by `ImportSolution`.
   Before, they were empty. A description that you change stays after a restart.
-- What you change on a plug-in assembly, type, step, step image or connection reference of a Solution source
+- What you change on a row of a Solution source
   [stays after a restart](../mirage/docs/dataverse-api.md#components-that-a-request-adds) until the source changes that
-  column. Before, each start put the values of the source back: a step that you switched off ran again. Switch it on again,
-  or reset the state, where you relied on this. A source step that you move to another message, table or handler runs there
-  at once; before, it ran where the source has it.
+  column. This is now one rule for web resources, forms, views, apps, processes, plug-in assemblies, types, steps, step
+  images and connection references. Before, each start put the source's values back on a process, step or connection
+  reference: a step or workflow that you switched off ran again. Switch it on again, or reset the state, where you relied
+  on this. And a changed web resource, form, view or app never took a later change of the same column from the source.
+  Now it does: make your change in the source too if you want to keep it. A source step that you move to another message,
+  table or handler runs there at once; before, it ran where the source has it.
 - Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection

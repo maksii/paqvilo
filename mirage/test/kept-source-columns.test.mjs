@@ -1,7 +1,7 @@
 // @test-kind contract: the guide's rule of a changed registration of a Solution source (Components that a request adds): it stays at a start until the source changes that column
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { withKeptChanges, withKeptDescription } from '../lib/kept-source-columns.mjs';
+import { withKeptChanges } from '../lib/kept-source-columns.mjs';
 
 /** The row of a table after one start for each of `sources`; `change` is what a person writes after the first one. */
 const after = (change, ...sources) => {
@@ -51,14 +51,13 @@ test('a row of an earlier version gets what the source says, and keeps what the 
   });
 });
 
-test('the description alone is kept beside columns that are always of the source', () => {
-  assert.deepEqual(withKeptDescription({ name: 'Flow' }), {});
-  assert.deepEqual(withKeptDescription({ name: 'Flow' }, { name: 'Own', description: 'Own words' }), {
+test('a description that the source does not have stays, an emptied one stays empty until the source changes it', () => {
+  assert.deepEqual(columnsOf(withKeptChanges({ name: 'Flow' })), { name: 'Flow' });
+  assert.deepEqual(columnsOf(withKeptChanges({ name: 'Flow' }, { name: 'Own', description: 'Own words' })), {
+    name: 'Flow',
     description: 'Own words',
   });
-  const first = withKeptDescription({ name: 'Flow', description: 'Words' });
-  assert.equal(first.description, 'Words');
-  const emptied = withKeptDescription({ description: 'Words' }, { ...first, description: null });
-  assert.equal(emptied.description, null);
-  assert.equal(withKeptDescription({ description: 'New words' }, emptied).description, 'New words');
+  const words = { name: 'Flow', description: 'Words' };
+  assert.equal(after({ description: null }, words, words).description, null);
+  assert.equal(after({ description: null }, words, words, { ...words, description: 'New' }).description, 'New');
 });

@@ -23,7 +23,7 @@ import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, describedIn, parseSolutionXml } from './solution-xml.mjs';
-import { withKeptDescription } from './kept-source-columns.mjs';
+import { withKeptChanges } from './kept-source-columns.mjs';
 import { workflowActivities, unsupportedActivity } from './classic-workflow-activities.mjs';
 import {
   FAILED_STEP_CODE,
@@ -313,27 +313,40 @@ export async function readSolutionWorkflows(layers = [], { diagnostic = () => {}
   return [...facts.values()];
 }
 
-// The definition row and, when activated, its activation row (type 2, parentworkflowid = the definition).
-function rowsOfFacts(store, facts, organizationId) {
+// The definition row as the source describes it.
+function definitionRowOf(fact, organizationId) {
+  return {
+    workflowid: fact.id,
+    workflowidunique: uuidV5(organizationId, `workflowidunique:${fact.id}`),
+    ...Object.fromEntries(COMMON.map((key) => [key, fact[key] ?? null])),
+    ...(fact.description === undefined ? {} : { description: fact.description }),
+    type: fact.type,
+    statecode: fact.state,
+    statuscode: fact.state === STATE_ACTIVATED ? STATUS.activated : STATUS.draft,
+    ...(fact.xaml !== null ? { xaml: fact.xaml } : {}),
+    ...(fact.clientdata !== null ? { clientdata: fact.clientdata } : {}),
+  };
+}
+
+// The definition row, with the columns that a person changed, and, when activated, its activation row (type 2,
+// parentworkflowid = the definition). A reset (`restore`) keeps no change.
+function rowsOfFacts(store, facts, organizationId, restore) {
   const rows = [];
-  const stored = new Map(rowsOf(store, 'workflow').map((row) => [bare(row.workflowid), row]));
+  // Of a definition that a state holds twice, the first row is the one that was read and changed.
+  const stored = new Map(
+    restore
+      ? []
+      : rowsOf(store, 'workflow')
+          .map((row) => [bare(row.workflowid), row])
+          .toReversed(),
+  );
   for (const fact of facts) {
-    const activationId = activationOf(store, fact.id)?.workflowid ?? activationIdOf(store, organizationId, fact.id);
-    const active = fact.state === STATE_ACTIVATED;
-    const common = Object.fromEntries(COMMON.map((key) => [key, fact[key] ?? null]));
-    rows.push({
-      workflowid: fact.id,
-      workflowidunique: uuidV5(organizationId, `workflowidunique:${fact.id}`),
-      ...common,
-      ...withKeptDescription(fact, stored.get(fact.id)),
-      type: fact.type,
-      statecode: fact.state,
-      statuscode: active ? STATUS.activated : STATUS.draft,
-      ...(fact.xaml !== null ? { xaml: fact.xaml } : {}),
-      ...(fact.clientdata !== null ? { clientdata: fact.clientdata } : {}),
-      activeworkflowid: active ? lookup('workflow', activationId) : null,
-    });
-    if (active) rows.push(activationRowOf(fact, fact.id, activationId));
+    const activation = activationOf(store, fact.id);
+    const activationId = activation?.workflowid ?? activationIdOf(store, organizationId, fact.id);
+    const definition = withKeptChanges(definitionRowOf(fact, organizationId), stored.get(fact.id));
+    const active = Number(definition.statecode) === STATE_ACTIVATED;
+    rows.push({ ...definition, activeworkflowid: active ? lookup('workflow', activationId) : null });
+    if (active) rows.push({ ...(restore ? {} : activation), ...activationRowOf(definition, fact.id, activationId) });
   }
   return rows;
 }
@@ -382,11 +395,12 @@ function activationRowOf(definition, id, activationId) {
   };
 }
 
-// Solution rows win on reseed: a Solution definition's row, and the activation rows of a Solution definition, are replaced
-// when they differ. An unchanged row is not written, so a restart without source changes leaves the table as it is.
+// A Solution definition's row, and the activation rows of a Solution definition, are replaced when they differ from what the
+// source and the changes of a person (rowsOfFacts) make of them. An unchanged row is not written, so a restart without
+// source changes leaves the table as it is.
 // A definition an earlier seed wrote (state.dataverse.sourceSeeded.workflow) that is gone from the sources is removed with its
 // activation rows, as a Solution upgrade removes absent components. Returns { added, changed, removed }.
-function seedWorkflows(store, facts) {
+function seedWorkflows(store, facts, restore) {
   const organizationId = organizationIdOf(store);
   const counts = { added: 0, changed: 0, removed: 0 };
   if (!organizationId) return counts;
@@ -406,7 +420,7 @@ function seedWorkflows(store, facts) {
   const present = new Set(
     table.filter((row) => Number(row.type) !== TYPE.activation).map((row) => bare(row.workflowid)),
   );
-  const pending = new PendingRows(rowsOfFacts(store, facts, organizationId)),
+  const pending = new PendingRows(rowsOfFacts(store, facts, organizationId, restore)),
     replaced = new Set();
   removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts);
   // A gone definition whose row the Solution data import already dropped still counts once (its activation was removed above).
@@ -2302,10 +2316,11 @@ export function workflowExtension(config = {}) {
     return facts;
   };
   const factsOf = (store, facts = solutionFacts()) => withInvitationProcesses(store, facts);
-  const seedRows = (api, facts) => withUnchangedMetadata(api, () => seedWorkflows(api.store, indexBypass(api, facts)));
-  const seed = (api) =>
+  const seedRows = (api, facts, restore = false) =>
+    withUnchangedMetadata(api, () => seedWorkflows(api.store, indexBypass(api, facts), restore));
+  const seed = (api, restore = false) =>
     api.store.transact(() => {
-      seedRows(api, factsOf(api.store));
+      seedRows(api, factsOf(api.store), restore);
       seedLaterMessages(api);
       syncProcessActionMessages(api);
     });
@@ -2409,7 +2424,7 @@ export function workflowExtension(config = {}) {
       return seed(api);
     },
     reset(api) {
-      return seed(api);
+      return seed(api, true);
     },
   };
 }

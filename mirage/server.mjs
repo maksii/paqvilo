@@ -2340,6 +2340,7 @@ async function startSimulator(options) {
     createSourceSolutionComponentStorage({
       store,
       components: () => sources().solutionMetadata.sourceComponents,
+      layers: () => sources().solutionMetadata.layers,
       entityId: (logical, state) =>
         state.mappings[logical] ? uuidV5(dataverseOrganizationId(dataverseConfig), `entity:${logical}`) : null,
     });

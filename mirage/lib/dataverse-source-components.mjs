@@ -1,10 +1,13 @@
 // Source metadata rows share the Dataverse record pipeline. Source files remain
-// immutable: local writes are sparse, persisted deltas over a source snapshot.
+// immutable: local writes are sparse, persisted deltas over a source snapshot. A changed column counts until the source
+// changes it: `from` of a delta is what the source said of its columns.
 import { isDeepStrictEqual, types } from 'node:util';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { ensureSolutionComponentMapping, withSolutionAppMembers } from './dataverse-solution-components.mjs';
 import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
+import { sourceContents } from './dataverse-web-resource-content.mjs';
+import { notedRow, togetherWith } from './kept-source-columns.mjs';
 
 const lower = (value) =>
   String(value ?? '')
@@ -34,6 +37,26 @@ function deltaOf(source, row, idColumn) {
   }
   return { values, unset };
 }
+const columnsOf = (delta) => [...Object.keys(delta?.values ?? {}), ...(delta?.unset ?? [])];
+/** The delta with what `source` says of its columns now; `content` is the file of a web resource, which its row leaves out. */
+function withSource({ values, unset }, source, content) {
+  const columns = new Set(columnsOf({ values, unset }).flatMap(togetherWith));
+  if (!columns.size) return { values, unset };
+  const said = { ...source, content: source?.content ?? content };
+  return { values, unset, from: notedRow(Object.fromEntries([...columns].map((name) => [name, said[name]]))) };
+}
+/** The delta without the columns that `source` changed since. One of an earlier version holds nothing to compare with. */
+function followingSource(delta, source, content) {
+  if (!columnsOf(delta).length) return delta;
+  const next = withSource(delta, source, content);
+  if (!delta.from) return next;
+  // A web resource whose file cannot be read now says nothing.
+  if (own(delta.from, 'content') && !own(next.from, 'content')) next.from.content = delta.from.content;
+  const stays = (name) => togetherWith(name).every((column) => delta.from[column] === next.from[column]);
+  if (columnsOf(delta).every(stays)) return delta;
+  const values = Object.fromEntries(Object.entries(delta.values).filter(([name]) => stays(name)));
+  return withSource({ values, unset: delta.unset.filter(stays) }, source, content);
+}
 const applyDelta = (source, delta) => {
   if (delta === null) return null;
   const row = { ...copy(source), ...copy(delta?.values ?? {}) };
@@ -41,7 +64,7 @@ const applyDelta = (source, delta) => {
   return row;
 };
 
-export function createSourceSolutionComponentStorage({ store, components, entityId }) {
+export function createSourceSolutionComponentStorage({ store, components, entityId, layers = () => [] }) {
   // Workflow rows have one writer, dataverse-workflows.mjs (exported activation state and activation rows): materializing the
   // Draft source shape here would revert them on every state replacement. Workflow components still count for app membership.
   const selectedOf = (state) =>
@@ -59,6 +82,16 @@ export function createSourceSolutionComponentStorage({ store, components, entity
     if (!sourceComponents.has(baseline)) sourceComponents.set(baseline, selectedOf(state));
     return sourceComponents.get(baseline);
   };
+  // The files of the web resources, of [source, delta] pairs, whose content a person changed.
+  const changedContents = (pairs) => {
+    const rows = pairs.filter(([source, delta]) => source?.webresourceid && own(delta?.values ?? {}, 'content'));
+    return rows.length
+      ? sourceContents(
+          layers(),
+          rows.map(([source]) => source),
+        )
+      : new Map();
+  };
   const observe = (event) => {
     const settings = settingsOf(store.state),
       idColumn = idOf(event.entity),
@@ -69,7 +102,15 @@ export function createSourceSolutionComponentStorage({ store, components, entity
       return;
     const component = before.row ? null : sourceComponentsOf(store.state).get(key);
     const source = before.row ?? (component && { ...component.row, [idColumn]: lower(component.id) });
-    settings.overlays[key] = event.operation === 'delete' ? null : deltaOf(source, event.row, idColumn);
+    if (event.operation === 'delete') {
+      settings.overlays[key] = null;
+      return;
+    }
+    const delta = deltaOf(source, event.row, idColumn),
+      // What the file said when its content was changed first: the source may have changed since, unread.
+      content =
+        settings.overlays[key]?.from?.content ?? changedContents([[source, delta]]).get(lower(source?.webresourceid));
+    settings.overlays[key] = withSource(delta, source, content);
   };
   const unsubscribe = store.addMutationObserver(observe, {
     matches: (event) =>
@@ -133,7 +174,8 @@ export function createSourceSolutionComponentStorage({ store, components, entity
     }
   };
 
-  const reconcileComponent = ({ state, settings, previous, key, component, indexOf, compact, deleted, next }) => {
+  const reconcileComponent = (context) => {
+    const { state, settings, previous, key, component, indexOf, compact, deleted, next, contents } = context;
     const table = component.logical,
       idColumn = idOf(table),
       id = lower(component.id);
@@ -151,6 +193,11 @@ export function createSourceSolutionComponentStorage({ store, components, entity
     }
     if (!own(settings.overlays, key) && current)
       settings.overlays[key] = deltaOf(before?.row ?? source, current, idColumn);
+    const delta = settings.overlays[key];
+    if (delta) {
+      const followed = followingSource(delta, source, contents.get(id));
+      if (followed !== delta) settings.overlays[key] = followed;
+    }
     let row = applyDelta(source, settings.overlays[key]);
     if (row && current) copySystemProperties(row, current);
     row = updateReconciledRow(state, row, current);
@@ -185,8 +232,13 @@ export function createSourceSolutionComponentStorage({ store, components, entity
       return indexes.get(table);
     };
     const next = {};
+    const contents = changedContents(
+      [...selected]
+        .filter(([, component]) => component.logical === 'webresource')
+        .map(([key, component]) => [{ ...component.row, webresourceid: lower(component.id) }, settings.overlays[key]]),
+    );
     for (const [key, component] of selected) {
-      reconcileComponent({ state, settings, previous, key, component, indexOf, compact, deleted, next });
+      reconcileComponent({ state, settings, previous, key, component, indexOf, compact, deleted, next, contents });
     }
     for (const table of compact) state.tables[table] = state.tables[table].filter((row) => row !== deleted);
     settings.baseline = next;
