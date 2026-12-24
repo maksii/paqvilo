@@ -124,6 +124,11 @@ function unreadParameter(url, method, jsonNet) {
   return undefined;
 }
 
+// The tag of a create or an update, which Dataverse hands to its plug-ins, is refused by name (recorded 2026-12-24, two
+// runs): nothing is written. The headers `tag` and `MSCRM.tag` are ignored. Other names on a write were not recorded.
+const writesTag = (url, method, { kind }) =>
+  ['POST', 'PATCH'].includes(method) && ['collection', 'entity'].includes(kind) && url.searchParams.has('tag');
+
 // An empty or blank $filter, or an empty $orderby on a collection, reaches the service, which refuses it: 400 9004010D,
 // cdscode 0x80060888; an empty $select or $expand is ignored (dec17-portal r12-spare-query-forms-a-1797704164279 and
 // -b-1797704244209 empty-option-values, the keyed $filter included).
@@ -1094,14 +1099,14 @@ function diagnosticEntitySet(pathname) {
   // savedQuery with a real, a random and a malformed id, on a keyed read and on /$count, and userQuery). The first such
   // option in the URL is named, also before a table the Web API does not enable (dec17-portal spare-more2-a-1797640261018
   // and spare-more2-b-1797640448536 precedence-unsupported-option-vs-table-not-enabled: $skip on such a table answered it).
-  const unsupported = [...url.searchParams.keys()].find((key) => UNSUPPORTED_OPTIONS.has(key));
-  if (unsupported ?? unread)
-    throw new DataError(
-      `The ${unsupported ?? unread} query parameter is not supported`,
-      400,
-      'WebApiQueryOptionNotSupported',
-      { option: unsupported ?? unread },
-    );
+  const unsupported =
+    [...url.searchParams.keys()].find((key) => UNSUPPORTED_OPTIONS.has(key)) ??
+    unread ??
+    (writesTag(url, method, target) ? 'tag' : undefined);
+  if (unsupported)
+    throw new DataError(`The ${unsupported} query parameter is not supported`, 400, 'WebApiQueryOptionNotSupported', {
+      option: unsupported,
+    });
   const t = requestContext(req, res, url, deps, target, method);
   const traces = deps.store.traces;
   const span = traces?.start({

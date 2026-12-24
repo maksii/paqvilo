@@ -256,6 +256,8 @@ Then check the lists below for what your project uses.
 - A portal Web API request with `<`, `>` or `&` in its path answers the same 500 page and changes nothing, for every
   method, for example a key such as `x_items(x_code='a%26b')` or an HTML entity such as `&lt;`. Read the row by its ID or
   with `$filter`. Correct tests that expect a JSON refusal or a 406 for such a path.
+- A create or an update through the portal Web API with `?tag=x` answers 400 `9004010B` and writes nothing, as on a hosted
+  site. A portal request cannot hand a `tag` to a plug-in. Send it straight to Dataverse.
 - `HEAD` and `OPTIONS` to any table address of the portal Web API answer 406 with no body, as hosted sites do, also for a
   table that is not enabled or does not exist. Before, without `observed.webApiReadResponse: jsonnet-indented`, they
   answered 200, 400, 404 or 405. Change a health check or a test that sends `HEAD` to a row: send `GET` with `$select`, or to

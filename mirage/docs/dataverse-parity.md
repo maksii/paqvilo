@@ -1409,6 +1409,10 @@ The portal Web API runs `$apply` (`groupby`, `aggregate` and `filter` transforma
 `<option>` query parameter is not supported" on every read route, whatever its value (inner error type
 `QueryParamNotSupported`).
 
+A create or an update with `?tag=x` answers the same for `tag` and writes nothing. The headers `tag` and `MSCRM.tag` are
+ignored: no plug-in finds a `tag` in its `SharedVariables` after a portal write. Only `?tag=x` straight to Dataverse sets
+it (recorded 2026-12-24, two runs).
+
 An empty `$select=` counts as no `$select`. A blank one (`$select=%20`) answers 403 `90040101` "Attribute All Columns in
 table `<table>` is not enabled for Web Api."
 
