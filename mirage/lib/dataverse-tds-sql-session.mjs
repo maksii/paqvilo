@@ -19,16 +19,24 @@ const LANGUAGES = [
 export const DEFAULT_LANGUAGE = LANGUAGES[0];
 const DATE_ORDERS = new Set(['mdy', 'dmy', 'ymd', 'ydm', 'myd', 'dym']);
 
-// One format per language above and part of a date, made when it is first used: making one is slow.
+// The date formats made last, kept because making one is slow. FORMAT takes the culture from the query, so their number and
+// the length of a kept culture name have a limit; the one unused the longest goes first.
+const MOST_FORMATS = 64;
+const LONGEST_LOCALE = 64;
 const formats = new Map();
-function formatOf(locale, part) {
-  const key = `${locale} ${part}`;
-  if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat(locale, { timeZone: 'UTC', [part]: 'long' }));
-  return formats.get(key);
+/** The format of a date in UTC with these options of Intl.DateTimeFormat. */
+export function dateFormatOf(locale, options) {
+  const key = `${locale} ${JSON.stringify(options)}`;
+  const format = formats.get(key) ?? new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options });
+  if (locale.length > LONGEST_LOCALE) return format;
+  formats.delete(key);
+  formats.set(key, format);
+  if (formats.size > MOST_FORMATS) formats.delete(formats.keys().next().value);
+  return format;
 }
 const nameIn = (date, language, part) => {
   const { locale, capital } = LANGUAGES.find(({ name }) => name === language) ?? DEFAULT_LANGUAGE;
-  const text = formatOf(locale, part).format(date);
+  const text = dateFormatOf(locale, { [part]: 'long' }).format(date);
   return capital ? text[0].toUpperCase() + text.slice(1) : text;
 };
 /** The names DATENAME gives a date in the language of the batch. */

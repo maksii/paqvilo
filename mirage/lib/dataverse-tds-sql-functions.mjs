@@ -1,7 +1,7 @@
 import { groupDigitRuns } from './group-digit-runs.mjs';
 import { likeTokens, likeTokensMatch, likeTokensSuffixStart } from './dataverse-values.mjs';
 import { checksumOf } from './dataverse-tds-sql-checksum.mjs';
-import { DEFAULT_LANGUAGE, dayName, monthName } from './dataverse-tds-sql-session.mjs';
+import { DEFAULT_LANGUAGE, dateFormatOf, dayName, monthName } from './dataverse-tds-sql-session.mjs';
 // Dataverse SQL scalar function library with T-SQL semantics for the TDS endpoint.
 // Independent of the parser: callers pass evaluated argument values. The parser maps
 // CAST(x AS t) to castValue(x, t); CONVERT and TRY_CONVERT are registered as functions.
@@ -915,16 +915,24 @@ const dateFormatTokens = /yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|
 function dateFormat(d, pattern, locale) {
   const { y, mo, day, h, mi, s, ms } = fields(d);
   const h12 = h % 12 || 12;
-  const named = (opts) => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...opts }).format(d);
+  const named = (opts) => dateFormatOf(locale, opts).format(d);
   const map = {
     yyyy: pad(y, 4),
     yy: pad(y % 100),
-    MMMM: named({ month: 'long' }),
-    MMM: named({ month: 'short' }),
+    get MMMM() {
+      return named({ month: 'long' });
+    },
+    get MMM() {
+      return named({ month: 'short' });
+    },
     MM: pad(mo),
     M: String(mo),
-    dddd: named({ weekday: 'long' }),
-    ddd: named({ weekday: 'short' }),
+    get dddd() {
+      return named({ weekday: 'long' });
+    },
+    get ddd() {
+      return named({ weekday: 'short' });
+    },
     dd: pad(day),
     d: String(day),
     HH: pad(h),
@@ -1124,7 +1132,7 @@ def('FORMAT', 2, 3, TEXT, ([v, fmt, culture]) => {
   const pattern = textOf(fmt);
   if (v instanceof Date) {
     return Object.hasOwn(DATE_STANDARD, pattern)
-      ? new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...DATE_STANDARD[pattern] }).format(v)
+      ? dateFormatOf(locale, DATE_STANDARD[pattern]).format(v)
       : dateFormat(v, pattern, locale);
   }
   if (typeof v === 'string' || typeof v === 'boolean') {

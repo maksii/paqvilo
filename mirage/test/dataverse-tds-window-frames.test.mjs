@@ -207,25 +207,68 @@ test('the work of a moving frame grows with the partition, not with its square',
   assert.equal(steps, n);
 });
 
-test('DATENAME makes one format per language and part of a date', async (t) => {
+const MOST_FORMATS = 64; // as many as are kept
+// Counts the date formats made until the end of the test.
+function countFormats(t) {
   const { DateTimeFormat } = Intl;
-  let made = 0;
+  const count = { made: 0 };
   t.mock.method(
     Intl,
     'DateTimeFormat',
     class extends DateTimeFormat {
       constructor(...args) {
         super(...args);
-        made += 1;
+        count.made += 1;
       }
     },
   );
-  const days = Array.from({ length: 28 }, (_, i) => `('2026-03-${String(i + 1).padStart(2, '0')}')`);
+  return count;
+}
+const DAYS = Array.from({ length: 28 }, (_, i) => `('2026-03-${String(i + 1).padStart(2, '0')}')`);
+
+test('DATENAME makes one format per language and part of a date', async (t) => {
+  const count = countFormats(t);
   for (const language of ['Polish', 'Dutch', 'Polish']) {
     const rows = await rowsOf(
-      `SET LANGUAGE ${language}; SELECT DATENAME(month, d), DATENAME(weekday, d) FROM (VALUES ${days}) AS q(d)`,
+      `SET LANGUAGE ${language}; SELECT DATENAME(month, d), DATENAME(weekday, d) FROM (VALUES ${DAYS}) AS q(d)`,
     );
     assert.deepEqual(rows[1], language === 'Dutch' ? ['maart', 'maandag'] : ['marzec', 'poniedziałek']);
   }
-  assert.equal(made, 4);
+  assert.equal(count.made, 4);
+});
+
+test('FORMAT makes one format per culture and name, and keeps a limited number of them', async (t) => {
+  const count = countFormats(t);
+  const format = (pattern, culture) =>
+    rowsOf(`SELECT FORMAT(CAST(d AS date), '${pattern}', '${culture}') FROM (VALUES ${DAYS}) AS q(d)`);
+  assert.deepEqual((await format('yyyy-MM', 'fr-FR'))[1], ['2026-03']);
+  assert.equal(count.made, 0, 'a pattern without names needs none');
+  for (let round = 0; round < 2; round += 1) {
+    assert.deepEqual((await format('dddd d MMMM yyyy', 'fr-FR'))[1], ['lundi 2 mars 2026']);
+    assert.deepEqual((await format('ddd MMM', 'en-US'))[1], ['Mon Mar']);
+    assert.deepEqual((await format('d', 'en-US'))[1], ['03/02/2026']);
+  }
+  assert.equal(count.made, 5);
+
+  // The name of a culture comes from the query: more names than the limit push the first ones out.
+  const cultures = Array.from({ length: MOST_FORMATS }, (_, i) => `de-x-c${i}`);
+  count.made = 0;
+  for (const culture of cultures) assert.deepEqual((await format('MMMM', culture))[1], ['März']);
+  assert.equal(count.made, MOST_FORMATS);
+  await format('MMMM', cultures[0]);
+  assert.equal(count.made, MOST_FORMATS, 'as many as the limit are kept');
+  await format('MMMM', 'fr-FR');
+  assert.equal(count.made, MOST_FORMATS + 1, 'the one from before is gone');
+  await format('MMMM', cultures[0]);
+  assert.equal(count.made, MOST_FORMATS + 1, 'the one used last stays');
+  await format('MMMM', cultures[1]);
+  assert.equal(count.made, MOST_FORMATS + 2, 'the one unused the longest went');
+
+  // A very long name works and is not kept.
+  count.made = 0;
+  const long = `de-x-${Array.from({ length: 30 }, () => 'contoso').join('-')}`;
+  assert.deepEqual((await format('MMMM', long))[1], ['März']);
+  assert.equal(count.made, DAYS.length);
+  await format('MMMM', cultures[0]);
+  assert.equal(count.made, DAYS.length);
 });

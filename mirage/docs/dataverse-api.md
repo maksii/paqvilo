@@ -1630,6 +1630,8 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   aggregates with `OVER ([PARTITION BY ...] [ORDER BY ...])`, with a frame in `ROWS`, or in `RANGE` between `UNBOUNDED`
   and `CURRENT ROW`. Refused, as recorded: `RANK`, `DENSE_RANK`, `NTILE`, `COUNT(DISTINCT ...) OVER`, a frame without
   `ORDER BY`, `RANGE` with a number, a named window (`WINDOW w AS`) and `PERCENTILE_CONT`.
+  `STDEV`, `STDEVP`, `VAR`, `VARP` and sums of `float` values cost more on large moving frames, because each frame is added
+  up again to keep the values exact.
 - Aggregates: `APPROX_COUNT_DISTINCT`, `AVG`, `CHECKSUM_AGG`, `COUNT`, `COUNT_BIG`, `GROUPING`, `MAX`, `MIN`,
   `STRING_AGG`, `SUM`, `STDEV`, `STDEVP`, `VAR`, `VARP`. `DATEADD`, `DATEDIFF`, `DATEPART` and `DATENAME` take the
   datepart as a bare name or an abbreviation (`day`, `dd`). Scalar functions model T-SQL semantics (string, date, math,
