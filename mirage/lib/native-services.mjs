@@ -1665,6 +1665,8 @@ const NET_TYPES = {
   uniqueidentifier: 'System.Guid',
   primarykey: 'System.Guid',
 };
+const NUMERIC_TYPES = ['int', 'bigint', 'decimal', 'float', 'money'];
+const NUMERIC_NET_TYPES = new Set(NUMERIC_TYPES.map((dataverseType) => NET_TYPES[dataverseType]));
 
 const pad = (value, length = 2) => String(value).padStart(length, '0');
 /** .NET custom date format subset used by portal DateTime/* site settings. */
@@ -1818,10 +1820,15 @@ export function attributeEntry(
   return entry;
 }
 
+/** Whether a numeric column holds the text of its masking rule, which the visitor sees instead of the number. */
+const isMaskText = (type, inner) =>
+  NUMERIC_NET_TYPES.has(type) && typeof inner === 'string' && inner !== '' && Number.isNaN(Number(inner));
+
 function formatAttributeEntry(entry, value, inner, type, field, { timeZone, timezoneOffset, currency }) {
   if (type === NET_TYPES.lookup) return formatLookupEntry(entry, value, field);
   if (type === NET_TYPES.picklist) return formatPicklistEntry(entry, value, inner, field);
   if (type === NET_TYPES.multiselectpicklist) return formatMultiPicklistEntry(entry, value, inner, field);
+  if (isMaskText(type, inner)) return Object.assign(entry, { Value: null, FormattedValue: String(inner) });
   if (type === 'Microsoft.Xrm.Sdk.Money') return formatMoneyEntry(entry, inner, field, currency);
   if (type === 'System.Boolean') return formatBooleanEntry(entry, inner, field);
   if (type === 'System.DateTime') return formatDateEntry(entry, inner, field, timeZone, timezoneOffset);
@@ -2340,9 +2347,7 @@ const downloadText = (attribute) =>
 
 // Numeric download columns by the metadata AttributeType the grid's layout sends: whole number, decimal,
 // floating point and currency.
-const NUMERIC_TYPES = ['int', 'bigint', 'decimal', 'float', 'money'];
 const NUMERIC_ATTRIBUTE_TYPES = new Set(NUMERIC_TYPES.map((dataverseType) => attributeTypeNumber(dataverseType)));
-const NUMERIC_NET_TYPES = new Set(NUMERIC_TYPES.map((dataverseType) => NET_TYPES[dataverseType]));
 const isNumericColumn = (column) => NUMERIC_ATTRIBUTE_TYPES.has(Number(column?.Metadata?.AttributeType));
 
 // A numeric cell value: a finite number, or the decimal text of an exact numeric or numeric text; null when

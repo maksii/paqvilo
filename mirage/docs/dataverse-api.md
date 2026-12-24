@@ -1542,6 +1542,8 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   - **Unreadable lookups.** A lookup column can be secured. For a caller who cannot read it, the lookup is null in every
     join, condition, order, group and expansion, also when the related row is readable
     ([secured lookups](dataverse-parity.md#secured-lookup-columns)).
+  - **Masked whole numbers in lists.** A list, a subgrid, a dialog and their downloads show the masked text, for example
+    `****50`. How a hosted list shows it is not recorded.
   - **Masked columns in queries.** Only a condition written on a masked column of a table in the query is refused, and only
     without `CanReadUnmasked` All Records: 400 `0x80041155` "Filtering on masked attributes without the read unmasked
     column permission is not allowed." Everything else runs on the stored values, and the result is masked. The Web API,

@@ -1060,6 +1060,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `WEBAPI_COLLECTION_ADDRESS_REFUSED` says how to read the rows instead: list the child table with a filter on its lookup.
 - The Excel download of a list or a subgrid shows no more than its grid. A request that named a column outside the view as a
   number got its stored value, and a masked whole number was written unmasked in the standard data model.
+- A visitor with a Parent table permission can create a row through the collection of its parent
+  (`POST <set>(<id>)/<navigation>`) and remove an own row from it (`DELETE .../$ref`). Mirage answered 403 to both. The
+  create needs the rights of a create that names its parent with `@odata.bind`.
+- A list and its downloads show the masked text of a masked whole number instead of `NaN`.
 - The CSV and Excel downloads of a subgrid refuse a visitor who may not read the row of the form, as the subgrid does.
 - An outer join through a many-to-many relationship keeps the row of a pair whose target the visitor may not read, with
   empty columns. A Liquid aggregate over a table that the visitor may not read is empty.

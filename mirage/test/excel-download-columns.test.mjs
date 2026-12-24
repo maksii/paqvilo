@@ -12,12 +12,14 @@ const claimed = (LogicalName, AttributeType = WHOLE_NUMBER) => ({
   Metadata: { AttributeType },
 });
 const secured = (dataverseType) => ({ dataverseType, columnMetadata: { isSecured: true } });
+const KIND_OPTIONS =
+  '<optionset Name="x_kind"><OptionSetType>picklist</OptionSetType><options><option value="7"><labels><label description="Open" languagecode="1033"/></labels></option></options></optionset>';
 const attributes = [
   ['x_refid', 'primarykey'],
   ['x_name', 'nvarchar'],
   ['x_code', 'nvarchar'],
   ['x_rank', 'int'],
-  ['x_state', 'picklist'],
+  ['x_kind', 'picklist', KIND_OPTIONS],
   ['x_salary', 'int', '<IsSecured>1</IsSecured>'],
   ['x_hidden', 'int'],
 ];
@@ -28,7 +30,7 @@ const entityXml = `<Entity><Name>x_ref</Name><EntityInfo><entity><attributes>${a
   )
   .join('')}</attributes></entity></EntityInfo></Entity>`;
 
-const shown = ['x_code', 'x_rank', 'x_state', 'x_salary'];
+const shown = ['x_code', 'x_rank', 'x_kind', 'x_salary'];
 const body = `${shown.map((name) => `<attribute name="${name}"/>`).join('')}${join('x_case', 'outer', '<attribute name="x_name"/><attribute name="x_count"/>')}`;
 const listed = view(body, { columns: ['x_name', ...shown, 'j.x_count'] });
 
@@ -71,7 +73,7 @@ async function downloadSite(t, { enhanced = false } = {}) {
       Object.assign(mappings.x_ref.fields, {
         x_code: { dataverseType: 'nvarchar' },
         x_rank: { dataverseType: 'int' },
-        x_state: { dataverseType: 'picklist' },
+        x_kind: { dataverseType: 'picklist' },
         x_salary: secured('int'),
         x_hidden: { dataverseType: 'int' },
       });
@@ -80,7 +82,7 @@ async function downloadSite(t, { enhanced = false } = {}) {
         Object.assign(row, {
           x_code: `004${index}`,
           x_rank: 1500 + index,
-          x_state: 7,
+          x_kind: 7,
           x_salary: 123450 + index,
           x_hidden: 987650 + index,
         });
@@ -161,12 +163,15 @@ for (const kind of Object.keys(GRIDS)) {
 
   test(`the Excel download of a ${kind} shows a column that is claimed to be a number as the ${kind} does`, async (t) => {
     const grid = await gridOf(await downloadSite(t), kind);
-    const names = ['x_code', 'x_state'];
+    const names = ['x_code', 'x_kind'];
     assert.deepEqual(
       await grid.cells(names.map((name) => claimed(name))),
       names.map((name) => grid.text(name)),
     );
-    assert.equal(grid.text('x_code'), '0040');
+    assert.deepEqual(
+      names.map((name) => grid.text(name)),
+      ['0040', 'Open'],
+    );
   });
 
   for (const enhanced of [false, true])
@@ -183,4 +188,15 @@ test('the Excel download of a list has a number cell for the number of the list 
   const grid = await gridOf(await downloadSite(t), 'list');
   assert.equal(grid.text('j.x_count'), '2,500');
   assert.deepEqual(await grid.cells([claimed('x_rank'), claimed('j.x_count')]), [1500, 2500]);
+});
+
+// @test-kind unproven: how a hosted list shows a masked whole number is not recorded; Mirage shows the text of the masking rule
+test('a list and its downloads show the text of the masking rule for a masked whole number', async (t) => {
+  for (const enhanced of [false, true]) {
+    const site = await downloadSite(t, { enhanced });
+    const grid = await gridOf(site, 'list');
+    assert.equal(grid.text('x_salary'), '****50');
+    assert.deepEqual(await grid.cells([claimed('x_salary')]), ['****50']);
+    assert.match(await site.download('refs'), /^F1,0040,"1,500",Open,\*{4}50,/m);
+  }
 });
