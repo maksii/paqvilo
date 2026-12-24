@@ -193,12 +193,12 @@ const ROW_FORM = [
   },
   BANNER,
 ];
-/** The page's four dialogs in order; `open` changes the frame of one of them. */
+/** The page's four dialogs in order; `open` changes the frame of one of them. Only the load of the details form changes aria-hidden. */
 const dialogs = (open, frame) =>
   ['modal-form-insert', 'modal-form-edit', 'modal-form-details', 'modal-form-createrecord'].map((name) => ({
     dialog: name,
     ...CLOSED,
-    ...(name === 'modal-form-details' ? { 'aria-hidden': 'false' } : {}),
+    ...(name === 'modal-form-details' ? { 'aria-hidden': String(open !== name) } : {}),
     ...(name === open ? frame : {}),
   }));
 const address = (form, row) => `${DIALOG}?${row ? `id=${row}&` : ''}entityformid=${form}&languagecode=1033`;
@@ -247,11 +247,85 @@ for (const [name, link, dialogName, frame] of DIALOGS)
       await inside.frameLocator('#quickview_parent').locator('#x_name').waitFor();
       await inside.locator('#quickview_parent[style*="height"][src*="entityprimarykeyname=&"]').waitFor();
     }
+    if (name === 'details') await page.locator('.modal-form-details iframe[aria-hidden="false"]').waitFor();
     const frames = JSON.parse(
       JSON.stringify(await page.evaluate(readFrames)).replaceAll(/height: [1-9]\d*px;/g, 'height: (measured)px;'),
     );
     assert.deepEqual(frames, dialogs(dialogName, frame));
   });
+
+const attributesOf = (page) =>
+  page.evaluate(() =>
+    Object.fromEntries(
+      ['insert', 'edit', 'details', 'createrecord'].map((name) => {
+        const frame = document.querySelector(`.modal-form-${name} iframe`);
+        return [name, ['src', 'title', 'aria-hidden'].map((attribute) => frame.getAttribute(attribute))];
+      }),
+    ),
+  );
+const UNOPENED = {
+  insert: ['about:blank', null, null],
+  edit: ['about:blank', null, null],
+  details: ['about:blank', null, 'true'],
+  createrecord: ['about:blank', null, null],
+};
+/** Presses a link, waits until the dialog is shown and its form has loaded, and closes the dialog. */
+async function openAndClose(page, link, name) {
+  const modal = page.locator(`.modal-form-${name}`);
+  // The dialog events are jQuery events; each wait begins before the click that causes it.
+  await modal.evaluate(async (element, selector) => {
+    const loaded = new Promise((resolve) => element.querySelector('iframe').addEventListener('load', resolve));
+    const shown = new Promise((resolve) => globalThis.jQuery(element).one('shown.bs.modal', resolve));
+    document.querySelector(selector).click();
+    await Promise.all([loaded, shown]);
+  }, link);
+  const open = await attributesOf(page);
+  await modal.evaluate(async (element) => {
+    const hidden = new Promise((resolve) => globalThis.jQuery(element).one('hidden.bs.modal', resolve));
+    element.querySelector('.modal-header [data-bs-dismiss]').click();
+    await hidden;
+  });
+  return { open, closed: await attributesOf(page) };
+}
+
+test('details and edit keep the address and the title of their frame after closing, create empties its address', async (t) => {
+  const page = await openList(t);
+  assert.deepEqual(await attributesOf(page), UNOPENED);
+
+  const edit = { ...UNOPENED, edit: [address(EDIT, ROW), 'Edit', null] };
+  assert.deepEqual(await openAndClose(page, '.view-grid a.edit-link', 'edit'), { open: edit, closed: edit });
+
+  const byName = { ...edit, details: [address(READ, ROW), 'Order one', 'false'] };
+  assert.deepEqual(await openAndClose(page, '.view-grid a.details-link:not([role="menuitem"])', 'details'), {
+    open: byName,
+    closed: byName,
+  });
+  // The text of the menu item, not its own title attribute.
+  const byMenu = { ...edit, details: [address(READ, ROW), 'View', 'false'] };
+  assert.deepEqual(await openAndClose(page, '.view-grid a.details-link[role="menuitem"]', 'details'), {
+    open: byMenu,
+    closed: byMenu,
+  });
+  assert.deepEqual(await openAndClose(page, 'a.create-action', 'insert'), {
+    open: { ...byMenu, insert: [address(INSERT), null, null] },
+    closed: { ...byMenu, insert: ['', null, null] },
+  });
+});
+
+test('the details frame gets aria-hidden="false" when its form has loaded, not when the dialog opens', async (t) => {
+  const page = await openList(t);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(`**${DIALOG}?*`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await press(page, '.view-grid a.details-link:not([role="menuitem"])');
+  await page.locator('.modal-form-details.show').waitFor();
+  assert.deepEqual((await attributesOf(page)).details, [address(READ, ROW), 'Order one', 'true']);
+  release();
+  await page.locator('.modal-form-details iframe[aria-hidden="false"]').waitFor();
+});
 
 // @test-kind security: the frame's address has no origin, so a path that a browser would read as another host never opens
 test('a dialog refuses an address whose path names another host', async (t) => {

@@ -551,11 +551,15 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   lists only other columns.
 - The page of a list with form dialogs holds four frames in this order: `modal-form-insert`, `modal-form-edit`,
   `modal-form-details` and `modal-form-createrecord`, as recorded on 2026-12-24 (two runs, Bootstrap 5). An open one has
-  the address of its form without the origin. The details and edit frames have the text of the pressed link as `title`,
-  the create frame has none. The frames of the form follow inside: the three closed dialogs of a subgrid, a quick view
-  and a web resource, in the order of the form. A quick view without a record is `about:blank` with `tabindex="-1"`. A
-  live site was read only with a dialog open: the details frame then has `aria-hidden="false"`, also when another dialog
-  is the open one. The `title` after **View details** in the row menu is not recorded.
+  the address of its form without the origin. The details and edit frames have the text of the pressed link as `title`:
+  the name of the row for its name link, `View` or `Edit` for a menu item with that text, never the `title` attribute of
+  the link. The create frame has none. The frames of the form follow inside: the three closed dialogs of a subgrid, a quick
+  view and a web resource, in the order of the form. A quick view without a record is `about:blank` with `tabindex="-1"`.
+- Every frame of these dialogs is served with `src="about:blank"` and without a `title` (recorded 2026-12-24, two runs, as
+  the rest of this entry). Only the details frame has `aria-hidden`, served as `"true"`. It becomes `"false"` when its
+  form has loaded, not when the dialog opens, and never `"true"` again. After closing, the details and edit frames keep
+  `src` and `title`, so the closed form stays in the page; the create frame gets an empty `src`. Subgrids and Bootstrap 3
+  lists keep and empty the address the same way here, which is not recorded.
 - A lookup dialog restores the current selection only when both record ID and table match a row of the authorized grid
   query. Selecting a row updates the control; the record changes only after a successful save.
   **New** is available when the selected view has an enabled insert action for a configured insert form on its table

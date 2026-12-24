@@ -1003,7 +1003,7 @@
       if (href !== '#' && window.parent !== globalThis) link.target = '_top'; // NOSONAR: window and globalThis are compared deliberately
       if (action.Target === 0 && action.EntityForm) {
         const modal = this.child('.modal-form-insert');
-        if (modal) this.bindFormModal(modal, link);
+        if (modal) this.bindFormModal(modal, link, { empties: true });
         onClick(link, (event) => {
           event.preventDefault();
           if (!modal) return;
@@ -1047,13 +1047,14 @@
       return withQuery(url, { refentity: entity, refid: id, refrel: rel, refrelrole: role || undefined });
     }
 
-    bindFormModal(modal, focusTarget) {
+    // Only the create dialog empties the address of its frame when it is hidden; details and edit keep theirs, and their
+    // title (recorded 2026-12-24, two runs, on a list).
+    bindFormModal(modal, focusTarget, { empties = false } = {}) {
       const $ = jq();
       const reset = () => {
         focusTarget?.parentElement?.querySelector('#notificationDiv')?.remove();
         modal.setAttribute('aria-hidden', 'true');
-        const frame = modal.querySelector('iframe');
-        if (frame) frame.setAttribute('src', '');
+        if (empties) modal.querySelector('iframe')?.setAttribute('src', '');
         // A fading form can finish closing after focus has moved into the next dialog's iframe.
         if (focusTarget?.isConnected && !document.activeElement?.closest('.modal.in, .modal.show')) focusTarget.focus();
       };
@@ -1095,6 +1096,8 @@
       frame.onerror = complete;
       frame.onload = () => {
         complete();
+        // Only the details frame has aria-hidden. The load of its form turns it to "false", and nothing turns it back.
+        if (frame.hasAttribute('aria-hidden')) frame.setAttribute('aria-hidden', 'false');
         try {
           const form = frame.contentDocument?.getElementById('EntityFormControl');
           if (form) form.style.display = '';
@@ -1102,11 +1105,8 @@
           /* cross-origin frames are not inspected */
         }
       };
-      frame.setAttribute('src', address.pathname + address.search + address.hash);
       if (title != null) frame.setAttribute('title', title);
-      // Only the details frame carries aria-hidden; with an open dialog of the grid it reads "false".
-      for (const hidden of this.element?.querySelectorAll('.modal-form iframe[aria-hidden]') ?? [])
-        hidden.setAttribute('aria-hidden', 'false');
+      frame.setAttribute('src', address.pathname + address.search + address.hash);
       modal.setAttribute('aria-hidden', 'false');
       showModal(modal);
       return true;

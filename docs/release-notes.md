@@ -375,7 +375,9 @@ XMLHttpRequest` or without the anti-forgery token they get the 500 error page an
   `attachmentSettings` of the page that shows the same record.
 - The frame of an open form dialog of a list or subgrid now has a `src` without the origin, as on a live site, such as
   `/_portal/modal-form-template-path/…`. Correct a script or test that compares the whole address. The details and edit
-  frames also have a `title`, and a quick view that never showed a record has no `height: 0px`.
+  frames also have a `title`, and a quick view that never showed a record has no `height: 0px`. After closing, the
+  details and edit frames keep their `src` and `title`: a test that waits for an empty frame must wait for the hidden
+  dialog instead.
 
 #### Queries and Web API
 
