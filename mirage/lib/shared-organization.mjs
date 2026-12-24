@@ -270,10 +270,3 @@ export function sharedProfileBindings(providers) {
   }
   return { environmentVariables: Object.fromEntries(variables), connectionReferences: [...references.values()] };
 }
-
-// Configured rules may include grants imported by a previously selected site.
-export function websitePermissionState(portal, state) {
-  if (state.simulator?.permissionSource !== 'configured') return state;
-  const ids = new Set(portal.records.filter((row) => row.kind === 'tablepermission').map((row) => row.id));
-  return { ...state, permissions: (state.permissions ?? []).filter((rule) => !rule.imported || ids.has(rule.id)) };
-}

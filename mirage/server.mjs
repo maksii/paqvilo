@@ -173,7 +173,8 @@ import { refreshReferencedTables } from './lib/referenced-tables.mjs';
 import { permissionCopyFinding } from './lib/permission-copies.mjs';
 import { applyRoleEdit } from './lib/permission-role-edit.mjs';
 import { assertPermissionList, assertPermissionShape, assertStatePermissions } from './lib/permission-shape.mjs';
-import { permissionSections, restoreConfiguredRules } from './lib/permission-source.mjs';
+import { configuredRules, permissionSections, restoreConfiguredRules } from './lib/permission-source.mjs';
+import { addWebsiteCopies, replaceWebsiteCopies, websitePermissionState } from './lib/website-permission-copies.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
 import { withFileSourceMap, identityMapUrl } from '../lense/source-map.mjs';
 import { runWithSourceDebugging } from './lib/source-debug.mjs';
@@ -322,7 +323,6 @@ import { powerPagesTables, managementOverlay } from './lib/model-driven/power-pa
 import {
   portalDeploymentPin,
   sharedProfileBindings,
-  websitePermissionState,
   sharedManagementTables,
   sharedOrganizationHost,
   sharedPortalOptions,
@@ -901,13 +901,13 @@ function editKeyedConfiguration(target, request, generatedPresets) {
     target.tables[key] ??= [];
   }
 }
-function assertPermissionEditable(target, item, key, portal) {
+function assertPermissionEditable(source, item, key, portal) {
   if (isDatasetPermission(item))
     throw error('Edit a dataset permission in its source slice.', 409, 'SOURCE_PERMISSION_READ_ONLY');
-  if ((target.simulator.permissionSource ?? 'configured') === 'configured') return;
+  if (source === 'configured') return;
   const imported =
     item?.imported || portal.records.some((record) => record.kind === 'tablepermission' && record.id === key);
-  if (target.simulator.permissionSource === 'exported' || imported)
+  if (source === 'exported' || imported)
     throw error(
       'Imported grants are source controlled. Select configured local rules to edit their local copies, or combined mode to add separate local grants.',
       409,
@@ -915,12 +915,15 @@ function assertPermissionEditable(target, item, key, portal) {
     );
 }
 // Plug-in rules, permissions and endpoints are lists of items with an id; endpoints belong to the simulator section.
-// `portal`: the website of a permission, `portals`: every website of the organization, where a local permission counts.
-function editListedConfiguration(target, { kind, key, method, body }, portal, portals = [portal]) {
+// For a permission, `source` is the grant source in force, `portal` the website of the permission, and `portals` every
+// website of the organization, where a local permission counts.
+function editListedConfiguration(target, { kind, key, method, body }, { source, portal, portals } = {}) {
+  // The copies of every website are the permissions while they change.
+  if (source === 'configured') restoreConfiguredRules(target);
   const owner = kind === 'endpoints' ? target.simulator : target;
   owner[kind] ??= [];
   const index = owner[kind].findIndex((x) => x.id === key);
-  if (kind === 'permissions') assertPermissionEditable(target, owner[kind][index], key, portal);
+  if (kind === 'permissions') assertPermissionEditable(source, owner[kind][index], key, portal);
   assertConfigurationTarget(method, index >= 0);
   if (method === 'DELETE') {
     if (kind === 'plugins') forgetDatasetPlugin(target, key);
@@ -1969,15 +1972,19 @@ async function startSimulator(options) {
     return refreshReferencedTables(applied, portalGroup ? portalGroup.portals.map((read) => read()) : [site], metadata);
   };
   const startPermissionIds = new Set(importedPermissions(portal).map((rule) => rule.id));
+  const organizationPortals = () => portalGroup?.portals.map((read) => read()) ?? [portal];
+  // Several portals in one organization use the exported permissions and the local rules by default.
+  const permissionSourceOf = (state) => state.simulator?.permissionSource ?? (portalGroup ? 'combined' : 'configured');
   // `state` holds the configured rules as its permissions (restoreConfiguredRules).
   const compilePermissions = (state) => {
     // Compile imported permissions from the requesting website even if a different site led a previous start.
     // The local rules (without imported: true) remain available across the organization.
     const source = sources();
-    const visible = portalGroup ? websitePermissionState(source.portal, state) : state;
+    const inForce = permissionSourceOf(state);
+    const visible = websitePermissionState(source.portal, state, { source: inForce, shared: Boolean(portalGroup) });
     const model = buildPermissionModel(source.portal, visible, {
       relationships: source.solutionData.relationships,
-      ...(portalGroup ? { source: state.simulator?.permissionSource ?? 'combined', shared: true } : {}),
+      ...(portalGroup ? { source: inForce, shared: true } : {}),
     });
     if (model.source === 'configured') {
       const finding = permissionCopyFinding(source.portal, visible, model.permissions, {
@@ -1986,14 +1993,7 @@ async function startSimulator(options) {
       });
       if (finding) model.diagnostics.push(finding);
     }
-    return {
-      model,
-      state: {
-        ...state,
-        ...permissionSections(state, model),
-        settings: { ...state.settings, ...model.settings },
-      },
-    };
+    return { model, state: { ...state, settings: { ...state.settings, ...model.settings } } };
   };
   // A sibling can add a slice, replace the shared preset or choose another grant source. Prepare each website's new grant
   // list before committing, keeping the owner's compiled permissions in the shared checkpoint regardless of the caller.
@@ -2005,10 +2005,9 @@ async function startSimulator(options) {
   };
   portalGroup?.permissionViews.push(permissionView);
   const preparePermissionViews = (candidate, configured) => {
-    const views = portalGroup?.permissionViews;
-    if (!views) return () => permissionView.publish(candidate.model);
+    const views = portalGroup?.permissionViews ?? [permissionView];
     const models = views.map((view) => (view === permissionView ? candidate.model : view.compile(configured).model));
-    Object.assign(candidate.state, permissionSections(configured, models[0]));
+    Object.assign(candidate.state, permissionSections(configured, models[0], models));
     return () => views.forEach((view, index) => view.publish(models[index]));
   };
   // Every replacement keeps solution-derived mappings, column metadata and seeded rows current.
@@ -2027,12 +2026,10 @@ async function startSimulator(options) {
     const before = inPlace
       ? { ...store.state, mappings: { ...store.state.mappings }, provenance: structuredClone(store.state.provenance) }
       : store.state;
-    const applied = applySolutions(
-      state.configuredPermissions === undefined ? state : restoreConfiguredRules({ ...state }),
-      {
-        owned: owned || inPlace || store.isInitializing() || store.snapshotRevision(state) !== undefined,
-      },
-    );
+    const rules = state.configuredPermissions === undefined ? state : restoreConfiguredRules({ ...state });
+    const applied = applySolutions(portalGroup ? addWebsiteCopies(rules, organizationPortals()) : rules, {
+      owned: owned || inPlace || store.isInitializing() || store.snapshotRevision(state) !== undefined,
+    });
     (organization ?? sharedOrganization?.organization)?.seedMappings(applied);
     if (turn) await turn();
     const candidate = compilePermissions(applied);
@@ -4825,6 +4822,7 @@ async function startSimulator(options) {
     if (via === 'startup' && storageAdapter)
       preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
     resetDatasetSlices(state, preset);
+    if (portalGroup && preset.permissions) replaceWebsiteCopies(state);
     applyPresetSections(state, preset, name);
     recordPresetRules(state, name, preset, [generatedPresets, builtinPresets]);
     recordPresetVersion(state, name, preset, [generatedPresets, builtinPresets]);
@@ -7460,23 +7458,27 @@ async function startSimulator(options) {
           const request = { kind, key, method, body };
           if (kind === 'mappings' || kind === 'presets') editKeyedConfiguration(target, request, generatedPresets);
           else if (kind === 'permissions')
-            editListedConfiguration(target, request, permissionPortal(key), organizationPortals());
-          else editListedConfiguration(target, request, portal);
+            editListedConfiguration(target, request, {
+              source: permissionSourceOf(target),
+              portal: permissionPortal(key),
+              portals: organizationPortals(),
+            });
+          else editListedConfiguration(target, request);
         };
         if (kind === 'permissions') assertPermissionTable(body);
         await saveEdit(edit);
         void json(
           res,
           method === 'POST' ? 201 : 200,
-          exposedConfig()[kind].find((x) => x.id === key) ?? {
-            deleted: key,
-          },
+          exposedConfig()[kind].find((x) => x.id === key) ?? otherWebsiteCopy(kind, key) ?? { deleted: key },
         );
       });
     }
     throw adminEndpointNotFound();
   }
-  const organizationPortals = () => portalGroup?.portals.map((read) => read()) ?? [portal];
+  // The page shows the permissions of its own website, and an edit can name a copy of another one.
+  const otherWebsiteCopy = (kind, key) =>
+    kind === 'permissions' ? configuredRules(store.state).find((rule) => rule.id === key) : undefined;
   // The website whose export has the table permission: several portals of one organization share the local copies.
   const permissionPortal = (key) =>
     organizationPortals().find((site) =>

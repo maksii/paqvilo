@@ -42,6 +42,7 @@ const FIELDS = {
   userConfigured: flag,
   field: text,
   relationshipName: text,
+  websiteId: text,
   permissionFetchXml: text,
   disabledReason: text,
   disabledCode: text,

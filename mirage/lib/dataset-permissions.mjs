@@ -7,7 +7,8 @@ const key = (value) =>
     .replace(/[{}]/g, '')
     .trim()
     .toLowerCase();
-const website = (portal) => {
+/** The ID of the website of an export, or empty text. */
+export const portalWebsiteId = (portal) => {
   const site = portal?.website;
   return key(site?.id ?? site?.adx_websiteid ?? site?.mspp_websiteid);
 };
@@ -21,12 +22,12 @@ export function assertDatasetPermissionWebsite(state, dataset, portal) {
     );
   // An empty receipt records the opt-in, but there are no website grants to isolate.
   if (!saved?.permissions?.length) return;
-  if (saved?.websiteId && saved.websiteId !== website(portal))
+  if (saved?.websiteId && saved.websiteId !== portalWebsiteId(portal))
     throw datasetError(
       DATASET_ERRORS.conflict,
       'Dataset ' + dataset.id + ' grants permissions to another website. Use a distinct slice ID.',
     );
-  if (dataset.additivePermissions && saved?.websiteId === '' && website(portal))
+  if (dataset.additivePermissions && saved?.websiteId === '' && portalWebsiteId(portal))
     throw datasetError(
       DATASET_ERRORS.conflict,
       'Dataset ' + dataset.id + ' has no saved website binding. Use a distinct slice ID.',
@@ -76,7 +77,7 @@ export function mergeDatasetPermissions(
   }
   if (!additivePermissions) return added;
   if (typeof sliceId !== 'string' || !sliceId.trim()) throw new Error('additivePermissions requires a sliceId.');
-  const websiteId = website(portal);
+  const websiteId = portalWebsiteId(portal);
   const grants = slicePermissions(permissions, existingPermissionIds(state, websiteId));
   state.datasetPermissions = {
     ...state.datasetPermissions,
@@ -87,7 +88,7 @@ export function mergeDatasetPermissions(
 
 export function addDatasetPermissions(permissions, portal, state, shared) {
   if (!state.datasetPermissions) return;
-  const current = website(portal);
+  const current = portalWebsiteId(portal);
   const existing = new Set(permissions.map((rule) => key(rule.id)));
   for (const [sliceId, slice] of Object.entries(state.datasetPermissions)) {
     if (slice.websiteId ? slice.websiteId !== current : shared) continue;
