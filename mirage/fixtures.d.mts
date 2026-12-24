@@ -174,21 +174,29 @@ export interface PortalRenderer extends JsonObject {
   renderPage(url: string, extra?: JsonObject): Promise<any>;
 }
 type Callback = (...values: any[]) => unknown;
+/** Writes an amount; `toFixedString` gives its digits as .NET states them. */
+type MoneyText = (amount: { toFixedString(): string }) => string | null;
 /** Renders exported templates with the Power Pages tags and objects. */
 export function createPortalRenderer(
   portal: Portal,
   options?: {
-    /** The symbol that the filter `base_currency` prints; `$` without it. */
-    baseCurrencySymbol?: () => string | null | undefined;
+    /** The currency row whose symbol and decimals the filter `base_currency` prints; the symbol is `$` without it. */
+    baseCurrency?: () => JsonObject | null | undefined;
     clock?: Clock | (() => number);
     codeCatalogue?: unknown;
-    /** The symbol that the filter `currency` prints for a money column of a record, null for another column. */
-    currencySymbol?: (record: { row: JsonObject; table: string; id: string | null }, column: string) => unknown;
     entity?: Callback;
     entityMembers?: Callback;
     fetchXml?: Callback;
     knowledgeArticleAccess?: Callback;
     metadata?: unknown;
+    /**
+     * How the filter `currency` writes an amount for a column of a record: a function of the amount, or null for a column
+     * that holds no money. The filter prints nothing without it.
+     */
+    moneyFormat?: (
+      record: { row: JsonObject; table: string; id: string | null },
+      column: string,
+    ) => MoneyText | null | Promise<MoneyText | null>;
     observationOrigin?: string | null;
     observed?: JsonObject | null;
     previewFetchXml?: Callback;
