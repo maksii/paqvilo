@@ -80,7 +80,7 @@ export const FILTER_SIGNATURES = Object.freeze({
   ceil: ['value'],
   compact: ['input'],
   concat: ['first, second'],
-  // Recorded 2026-11-08 and 2026-12-22: no overload takes a culture alone.
+  // Recorded 2026-11-08, 2026-12-22 and 2026-12-24: no overload takes a culture, a record or a column alone.
   currency: ['@context, value, record, attribute, format?'],
   current_sort: ['sortExpression, attribute'],
   date: ['@context, input, format'],
@@ -733,27 +733,6 @@ function validateObservedTimes(input, operand) {
 }
 
 /** `this` is the LiquidContext for every filter. */
-/** The decimal a currency filter formats: a number, or a numeric string (dollar signs and spaces ignored); null otherwise. */
-function currencyAmount(input) {
-  if (isNumber(input)) return NetDecimal.from(input);
-  try {
-    return toNetDecimal(String(input).replaceAll(/[$\s]/g, ''));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * currency(value, record, attribute). What a portal prints for it was not recorded: the second value is read as a culture
- * name, and a record is refused.
- */
-function currencyInCulture(input, tag) {
-  const culture = numberCulture(tag);
-  const amount = currencyAmount(input);
-  if (amount === null) return formatItem(input);
-  return formatNetNumber(amount, 'C', culture);
-}
-
 export function createFilters(host = {}) {
   // host.clock is the runtime clock (wall time when absent): the date filter's now and today, and time-only values.
   const clock = clockFunction(host.clock ?? systemClock);
@@ -1083,10 +1062,11 @@ export function createFilters(host = {}) {
         throw new LiquidError('Invalid base64 provided to base64_url_safe_decode', 'System.ArgumentException');
       return Buffer.from(text, 'base64').toString('utf8');
     },
-    currency(input, languageTag) {
-      if (input == null) return null;
-      const tag = languageTag == null ? '' : asString(languageTag);
-      return currencyInCulture(input, tag ?? '');
+    // Recorded 2026-12-24, two runs: the en-US format with the symbol of the record's currency, whatever the format argument
+    // says. A name that is no money column of the record's table prints nothing; an empty value is 0.
+    async currency(value, record, attribute) {
+      const symbol = await host.currencySymbol?.(record, asString(attribute));
+      return symbol == null ? null : formatEnglishCurrency(toNetDecimal(value), symbol);
     },
 
     // ---- Adxstudio Filters

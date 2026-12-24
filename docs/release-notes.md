@@ -231,7 +231,9 @@ Then check the lists below for what your project uses.
   yourself. `paqvilo mirage liquid-inventory --portal <export>` lists the uses. See
   [The json filter](../mirage/docs/liquid-parity.md#the-json-filter).
 - The Liquid filter `currency` with a culture alone answers a `Liquid syntax error`. Write `format: 'C', 'de-DE'` instead
-  of `currency: 'de-DE'`.
+  of `currency: 'de-DE'`. For the currency of a row, write `{{ row.x_money | currency: row, 'x_money' }}`: it prints the
+  value with the symbol of the row's currency, as on a hosted site. See
+  [Filters and HTML](../mirage/docs/liquid-parity.md#filters-and-html).
 - There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,

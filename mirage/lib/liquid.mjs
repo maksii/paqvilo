@@ -76,6 +76,7 @@ import {
   httpUtilityUrlEncode,
   uriToDisplayString,
   htmlEncode,
+  netTypeName,
 } from './liquid-dotnet.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { hasWebFileSource, webFileBytes } from './web-file-source.mjs';
@@ -538,6 +539,7 @@ export function choiceColumnsOf(metadata, entity) {
   // columns too (see liquidRecord).
   return Object.assign((name) => type(name) === 'multiselectpicklist', {
     dateTime: (name) => type(name) === 'datetime',
+    table: entity ?? null,
   });
 }
 /**
@@ -555,7 +557,18 @@ function choiceText(value, multiSelect) {
 }
 /** A row with each multi-select column read as its comma text (see choiceText). */
 export function choiceTextRow(row, multiSelect) {
-  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, multiSelect(key))]));
+  const out = Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, multiSelect(key))]));
+  recordTables.set(out, { table: multiSelect.table, id: row.id });
+  return out;
+}
+/** The table and the id of a record that a template holds, for a filter that takes a record (`currency`). */
+const recordTables = new WeakMap();
+function recordOf(value) {
+  if (value instanceof EntityRecordDrop) return { row: value.record, table: value.table, id: value.id };
+  if (!value || typeof value !== 'object') return null;
+  const known = recordTables.get(value);
+  const table = known?.table ?? value.logical_name;
+  return table ? { row: value, table, id: known?.id ?? value.id } : null;
 }
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 /**
@@ -585,6 +598,7 @@ export function liquidRecord(record, properties = ENTITY_PROPERTIES, { multiSele
   }
   // EntityDrop: Dataverse attribute names are exact; drop properties are not.
   Object.defineProperty(out, LIQUID_PROPERTIES, { value: properties });
+  recordTables.set(out, { table: multiSelect.table, id: record.id });
   return out;
 }
 const ENTITY_PROPERTIES = new Set([
@@ -2044,6 +2058,7 @@ export function createPortalRenderer(
     'baseCurrencySymbol',
     'clock',
     'codeCatalogue',
+    'currencySymbol',
     'entity',
     'entityMembers',
     'fetchXml',
@@ -2188,9 +2203,20 @@ export function createPortalRenderer(
     const ref = sourceIndex(context.environments[0]?.get('__language')?.id).renderSources.get(span.sourceRefId);
     return ref && !ref.ambiguous && !ref.offsetMap && ref.text === source ? ref : null;
   }
+  /** The currency symbol for a money column of a record, for the filter `currency`: null for another column or no record. */
+  async function currencySymbol(value, column) {
+    if (value != null && typeof value !== 'object')
+      throw new LiquidError(
+        `Invalid cast from '${netTypeName(value)}' to 'Adxstudio.Xrm.Web.Mvc.Liquid.EntityDrop'.`,
+        'System.InvalidCastException',
+      );
+    const record = recordOf(value);
+    return record ? options.currencySymbol?.(record, column) : null;
+  }
   const filterHost = {
     clock,
     baseCurrencySymbol: options.baseCurrencySymbol,
+    currencySymbol,
     decimalStringMultiply: (options.observed ?? portal.observed)?.liquidDecimalStringMultiply,
     timesDispatch: (options.observed ?? portal.observed)?.liquidTimesDispatch,
     filterErrors: (options.observed ?? portal.observed)?.liquidFilterErrors,

@@ -432,8 +432,8 @@ import {
   securityStampInterval,
 } from './lib/external-login.mjs';
 import { dataverseHostStatus, dataverseSettings, managedIdentityStatusReader } from './lib/dataverse-settings.mjs';
-import { baseCurrencyRow, uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
-import { organizationRecord } from './lib/organization-context.mjs';
+import { uuidV5, createApplicationUser } from './lib/dataverse-security.mjs';
+import { baseCurrencySymbol, recordCurrencySymbol } from './lib/record-currency.mjs';
 import { withoutLinkTokens } from './lib/dataverse-security-messages2.mjs';
 import { portalApplicationUserName } from './lib/plugin-portal-caller.mjs';
 import { ensureCertificate } from './lib/dataverse-tls.mjs';
@@ -4132,10 +4132,17 @@ async function startSimulator(options) {
     createPortalRenderer(source, {
       sourceIndexCache,
       clock: store.clock,
-      baseCurrencySymbol: mutableRenderInput(
-        () =>
-          baseCurrencyRow(store, organizationRecord(store)?.organizationid)?.currencysymbol ??
-          store.state.settings.currencySymbol,
+      baseCurrencySymbol: mutableRenderInput(() => baseCurrencySymbol(store)),
+      currencySymbol: mutableRenderInput((record, column) =>
+        recordCurrencySymbol(
+          {
+            store,
+            metadata: modelMetadata(),
+            read: config().mode === 'live' ? (table, id) => readProvider.get(table, id, currentIdentity()) : null,
+          },
+          record,
+          column,
+        ),
       ),
       provenance: false,
       traces,

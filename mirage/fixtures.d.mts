@@ -175,6 +175,8 @@ export function createPortalRenderer(
     baseCurrencySymbol?: () => string | null | undefined;
     clock?: Clock | (() => number);
     codeCatalogue?: unknown;
+    /** The symbol that the filter `currency` prints for a money column of a record, null for another column. */
+    currencySymbol?: (record: { row: JsonObject; table: string; id: string | null }, column: string) => unknown;
     entity?: Callback;
     entityMembers?: Callback;
     fetchXml?: Callback;

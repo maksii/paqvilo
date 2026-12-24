@@ -113,11 +113,19 @@ A precision has at most two digits: `N100` is a custom format, and `1.5` prints 
 `max_decimals` follows the published portal source, which removes zeros only when the text holds a `.`, the en-US
 separator: in de-DE `1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
 
-**Currency and percent**, recorded on 2026-12-22:
+**Currency and percent**, recorded on 2026-12-22 and 2026-12-24:
 
-- `currency` needs a record and a column. `{{ 5 | currency }}` and `{{ 5 | currency: 'de-DE' }}` print a
-  `Liquid syntax error` that names the missing parameter. Write `{{ 5 | format: 'C', 'de-DE' }}` for a culture. What
-  `currency` prints with a record and a column was not recorded.
+- `currency` needs a record **and** the name of a money column: `{{ row.x_money | currency: row, 'x_money' }}`. With less,
+  such as `currency`, `currency: row`, `currency: 'x_money'` or `currency: 'de-DE'`, it prints a `Liquid syntax error` that
+  names the missing parameter. Write `{{ 5 | format: 'C', 'de-DE' }}` for a culture.
+  - It formats the value before the `|`; the record gives only the symbol of its currency. The format is English with two
+    decimals: `€1,234.50`, `($1,234.56)`, and `1,234.50` for a record without a currency. An empty value prints as
+    `€0.00`. The query need not select `transactioncurrencyid`.
+  - `'x_money_base'` prints the symbol of the base currency. A third argument changes nothing. Upper and lower case of the
+    column name do not matter.
+  - It prints nothing for a missing record, and for a name that is no money column of the table. A text that is no number
+    prints `Liquid error: Input string was not in a correct format.`
+  - Not recorded: a currency or a column with another precision than two. Mirage prints two decimals.
 - `base_currency` prints the symbol of the organization's base currency in the English format, `€1,234.50` or
   `(€1,234.50)`. It ignores its argument.
 - There is no `percent` filter: the number stays as it is. Write `{{ 0.5 | format: 'P0' }}`.
