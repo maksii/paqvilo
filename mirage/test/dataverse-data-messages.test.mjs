@@ -825,6 +825,28 @@ test('without a retention store a retained read and export are refused, and an e
   assert.doesNotMatch(message, /LayoutXml/);
 });
 
+// @test-kind security: the fetch element of a retained export is read in linear time, also with very long whitespace.
+test('a retained export reads long whitespace in the fetch element without rescanning', async (t) => {
+  const h = await startServer({
+    extendState: (state) => {
+      (state.dataverse ??= {}).retained = {};
+    },
+  });
+  ownedFixture(t).add(() => h.close());
+  const spaces = ' '.repeat(100_000);
+  const exported = async (opening) => {
+    const FetchXml = `${opening}<entity name="contoso_widget"><attribute name="name"/></entity></fetch>`;
+    const started = performance.now();
+    const response = await h.send('POST', '/ExportRetainedData', { FetchXml });
+    // Reading the whitespace again from each of its characters takes far longer than this.
+    assert.ok(performance.now() - started < 3000, `answered after ${Math.round(performance.now() - started)} ms`);
+    return [response.status, (await response.json()).error?.code];
+  };
+  assert.deepEqual(await exported(`<fetch${spaces}datasource="retained">`), [200, undefined]);
+  assert.deepEqual(await exported(`<fetch${spaces}>`), [400, '0x80040265']);
+  assert.equal((await exported(`<fetch${spaces}x>`))[0], 400);
+});
+
 test("retained FetchXML applies the caller's record ownership filter", async (t) => {
   const h = await startServer({
     roles: ['Basic User'],
