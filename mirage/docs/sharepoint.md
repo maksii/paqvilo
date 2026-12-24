@@ -159,15 +159,20 @@ permission on document locations or documents, never gets "not enabled" (recorde
 | Add files                     | 400 no write permission          | 500 "PrimaryIdAttribute can not be null." |
 | Delete                        | 400 no delete permission         | 400 no delete permission                  |
 
-So with the integration off some answers tell these two visitors whether a record exists, as on the hosted site. Which
-missing right makes the difference, Write on the table or the rights on document locations, is not recorded.
+With all rights on the table in Contact scope, still without any permission on document locations, the list and Delete
+answer as in this table, for a readable and for a missing record (recorded in two runs). So without a right on document
+locations these two are refused before the record is looked for. The other requests of this visitor are not recorded: each
+is refused, also for a missing record.
 
-Every other visitor is not recorded: Read only on the table with Read on document locations, all rights on the table
-without document locations, Read only in another scope or in two permissions, any rights between these two visitors, Self or
-Custom scope, or no sign-in. Such a visitor gets the refusals of the unreadable record for a missing one too (Delete: 400
-no delete permission), so the answers do not tell whether a record exists. A list for a record that such a visitor reads
-answers "not enabled". Only a write by a visitor who reads the whole table answers a missing record with 500 "Sequence
-contains no elements".
+With the integration off some answers tell a visitor with all rights on both, or with Read only, whether a record exists,
+as on the hosted site.
+
+Every other visitor is not recorded: Read only on the table with any right on document locations, all rights on the table
+with only some on document locations, another scope without a right on document locations, two permissions, any rights
+between Read only and all, Self or Custom scope, or no sign-in. Such a visitor gets the refusals of the unreadable record
+for a missing one too (Delete: 400 no delete permission), so the answers do not tell whether a record exists. A list for a
+record that such a visitor reads answers "not enabled". Only a write by a visitor who reads the whole table answers a
+missing record with 500 "Sequence contains no elements".
 
 With the integration on none of this is recorded. A record the visitor cannot read is refused before anything is read or
 stored. A missing record gets the same refusal, or, on a write by a visitor who reads the whole table, 500 "Sequence

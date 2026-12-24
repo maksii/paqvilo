@@ -1066,22 +1066,25 @@ function assertUploadable(files, limits, blocked) {
       (grant) => parents.has(grant) && recordedScope(grant),
     );
   };
-  // The second visitor recorded with the integration off: a signed-in contact with one permission on the table, Read only in
-  // Contact scope, on a site without any permission on document locations or documents. The rights are asked first, so
-  // "not enabled" never comes. Which of the missing rights decides is not recorded: no other visitor is treated so.
-  const offReadOnly = (logicalName, identity) => {
-    if (integrationOn() || !identity.contactId || tableReadable(logicalName, identity)) return false;
+  // Two more visitors recorded with the integration off, on a site without any permission on document locations or
+  // documents: a signed-in contact with one permission on the table, in Contact scope, with Read only ('read') or with
+  // every right ('all'). The missing right on document locations decides first, so "not enabled" never comes. No other
+  // visitor is recorded: null.
+  const offWithoutDocuments = (logicalName, identity) => {
+    if (integrationOn() || !identity.contactId || tableReadable(logicalName, identity)) return null;
     let logical;
     try {
       logical = store.resolveMapping(lower(logicalName)).logicalName;
     } catch {
-      return false;
+      return null;
     }
     const documents = new Set([LOCATION, 'sharepointdocument', '*']);
     const permissions = store.portalPermissions ?? store.state.permissions;
-    if (permissions.some((item) => item.enabled !== false && documents.has(lower(item.entity)))) return false;
+    if (permissions.some((item) => item.enabled !== false && documents.has(lower(item.entity)))) return null;
     const [read, ...others] = EVERY_RIGHT.map((right) => store.rules(logical, right, identity));
-    return read.length === 1 && read[0].scope === 'contact' && others.every((grants) => !grants.length);
+    if (read.length !== 1 || read[0].scope !== 'contact') return null;
+    if (others.every((grants) => !grants.length)) return 'read';
+    return others.every((grants) => grants.length === 1 && grants[0] === read[0]) ? 'all' : null;
   };
   const span = (target, facts) => {
     const current = store.traces?.enabled ? store.traces.current() : null;
@@ -1112,12 +1115,12 @@ function assertUploadable(files, limits, blocked) {
     });
     const target = recordOf(regarding.LogicalName, regarding.Id);
     span(target, { transfer: 'list' });
-    // Recorded: with all rights a missing record answers this 500, with Read only on the table AccessDenied.
+    // Recorded: with all rights on both a missing record answers this 500, without one on document locations AccessDenied.
     if (!target && offAsRecorded(regarding.LogicalName, identity)) return message(res, 500, NO_ELEMENTS, 'NotFound');
     if (
       !target ||
       !store.allowed(target.logical, 'read', target.row, identity) ||
-      offReadOnly(target.logical, identity)
+      offWithoutDocuments(target.logical, identity)
     )
       return send(res, 200, envelope([], 0, true));
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
@@ -1187,12 +1190,12 @@ function assertUploadable(files, limits, blocked) {
     return addFiles(res, files, fields, { target, path, ensure, limits });
   }
 
-  // A write for a missing record: the recorded answers for the two recorded visitors. Any other gets the permission answer, which
+  // A write for a missing record: the recorded answers for the recorded visitors. Any other gets the permission answer, which
   // does not tell whether a record exists, or the 500 when it reads the whole table and so knows that already.
   function missingRecord(res, action, { fields, logicalName, identity, denied }) {
     const recorded = offAsRecorded(logicalName, identity);
     const emptyName = action === 'addfolder' && !String(fields.name ?? '');
-    const readOnly = action !== 'deleteitem' && !emptyName && offReadOnly(logicalName, identity);
+    const readOnly = action !== 'deleteitem' && !emptyName && offWithoutDocuments(logicalName, identity) === 'read';
     if (!recorded && !readOnly && !tableReadable(logicalName, identity)) return denied();
     if ((recorded || readOnly) && action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
     if (recorded && emptyName) return errorPage(res, 'NotFound');

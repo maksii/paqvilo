@@ -1183,8 +1183,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   cannot read, as recorded on a hosted site: the first with 500, also on the list, the second with "not enabled". This is
   for a signed-in visitor with all rights on the table and on document locations. One with Read only on the table in
   Contact scope, on a site without permissions on document locations or documents, is refused before the "not enabled"
-  answer, and a missing record answers New folder and Add files with 500. Any other visitor gets the same refusals as
-  before. Before, a visitor who does not read the whole table got the permission answer, and a list for a missing record
+  answer, and a missing record answers New folder and Add files with 500. With all rights on the table in the same
+  state the list answers `AccessDenied: true`. Any other visitor gets the same refusals as before. Before, a visitor who does not read the whole table got the permission answer, and a list for a missing record
   answered 200 with `AccessDenied: true`, also under Global scope. Add files for a missing record answers
   "PrimaryIdAttribute can not be null.". Correct a test that expects the old answers. The [SharePoint
   guide](../mirage/docs/sharepoint.md#power-pages-document-control) lists the answers.

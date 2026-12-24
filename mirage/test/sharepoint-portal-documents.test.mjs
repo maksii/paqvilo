@@ -733,6 +733,22 @@ test('with the integration off a visitor with Read only gets the recorded refusa
     }
 });
 
+// @test-kind security+observation: recorded 2026-12-24 in two runs, integration off: a signed-in contact with every right on the table in Contact scope, on a site without a permission on document locations: list and Delete are refused for a readable and a missing record alike. The unreadable record, New folder and Add files are not recorded and keep the refusal
+test('with the integration off all rights on the table alone do not tell a missing record', async (t) => {
+  const own = contactScope()[0];
+  for (const variant of [{ withStorage: false }, { observed: { sharePointIntegration: 'off' } }]) {
+    const { answers, store } = await contactDocuments(t, { permissions: [own], ...variant });
+    const before = structuredClone(store.state.tables);
+    for (const id of [OWN, CASE, MISSING]) assert.deepEqual(await answers(id), REFUSED, id);
+    assert.deepEqual(store.state.tables, before, 'nothing is written');
+  }
+  // Not recorded, so the list of a readable record keeps its answer: a right on document locations, or another scope.
+  for (const permissions of [[own, child(['read'])], [{ ...own, scope: 'account', field: 'x_accountid' }]]) {
+    const { answers } = await contactDocuments(t, { permissions, withStorage: false });
+    assert.deepEqual((await answers(OWN)).list, [500, NOT_ENABLED]);
+  }
+});
+
 // @test-kind security: the neighbours of the recorded visitor with Read only are not recorded: each gets one refusal for an unreadable and a missing record
 test('a neighbour of the visitor with Read only cannot tell a missing record', async (t) => {
   const documentsOf = (entity, roles) => ({ ...child(['read']), entity, roles });
