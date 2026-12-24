@@ -491,9 +491,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   page number, as on a hosted site; Mirage answered no rows. Any later page has no rows. In a grid record, the columns of joined tables follow all columns of the
   listed table. Read the columns by name, not by position.
 - A list with a dynamic filter on a choices (multi-select) column shows no filter panel at all, as on a hosted site, and
-  its grid request finds only rows that hold exactly the chosen option. A fixed filter option with `contain-values` on
-  such a column answers 500. Use a fixed filter set with `eq`, or
-  [filter another column](../mirage/docs/forms-lists-parity.md#form-selection-and-metadata).
+  its grid request finds only rows that hold exactly the chosen option. A fixed filter option with `contain-values` or
+  `not-contain-values` on such a column answers 500, and the grid then hides its pager. Use a fixed filter set with
+  `eq`, or [filter another column](../mirage/docs/forms-lists-parity.md#form-selection-and-metadata).
 - `webApiFetchXmlLinkTypes` and `liquidFetchXmlLinkTypes` default to `portal-classic`. In portal FetchXML, `exists`, `in`
   and `matchfirstrowusingcrossapply` then work as inner joins that repeat rows, and `not any`, `all` and `not all` fail.
   Add `distinct="true"` or rewrite the query. For a site that shows the documented link types, set both to `dataverse`.

@@ -48,14 +48,19 @@ actions and saved results against an explicitly registered dataset.
   outside the list fails event validation; a posted choices value outside it is refused as Dataverse refuses it
   (`PicklistValueOutOfRange`) and nothing is written.
 - **List filters on a choices column.** A dynamic filter group on a choices (multi-select) column removes the whole filter
-  panel of the list, with the groups of all other columns and the Apply button. Use a fixed filter set with the operator
-  `eq`, or filter another column. The list shows its rows unfiltered (recorded 2026-12-24, two runs, as the rest of this
-  entry). A grid request that names a value anyway compares it with `eq`: only a row that holds exactly this one choice is
-  found, not a row that holds it beside another. Two values are two `eq` conditions of an `or` (one run). A fixed filter
-  set on such a column is drawn. With `contain-values` its request answers 500
-  `{"InternalServerError":500,"Message":"The value passed for ConditionOperator.ContainValues is empty. …"}`, and the grid
-  shows the text without rows. When the definition says `"distinct": true`, a query with a chosen filter has
-  `distinct="true"`. Not recorded: a definition without it, and `not-contain-values`, which Mirage refuses the same way.
+  panel of the list, with the groups of all other columns, the text and lookup groups and the Apply button. Use a fixed
+  filter set with the operator `eq`, or filter another column. The list shows its rows unfiltered (recorded 2026-12-24,
+  two runs, as the rest of this entry). The address parameter still filters such a list: `?mf=0%3D771200001` and
+  `?mf=0=771200001` choose the value 771200001 of group 0. The request compares it with `eq`: only a row that holds
+  exactly this one choice is found, not a row that holds it beside another. Two values are two `eq` conditions of an `or`
+  (one run). A fixed filter set on such a column is drawn. With `contain-values` or `not-contain-values` its request
+  answers 500 `{"InternalServerError":500,"Message":"The value passed for ConditionOperator.ContainValues is empty. …"}`
+  (`DoesNotContainValues` for the second).
+- **Distinct rows of a filtered list.** A list's query has `distinct="true"` only when the filter definition says
+  `"distinct": true` and the visitor has chosen a filter (recorded 2026-12-24, two runs).
+- **A refused grid request.** The grid shows the message of the answer in `div.alert.alert-block.alert-danger`, keeps its
+  head and has no rows. The pager is hidden with `style="display: none;"`, and its old pages stay inside (recorded
+  2026-12-24, two runs, on a Bootstrap 5 list; subgrids, lookup grids and Bootstrap 3 do the same here, not recorded).
 - **Read security.** A form or advanced form step reads its record as Dataverse answers the reading principal: the
   site's application user under standard authorization, the visitor's mapped Dataverse user under enhanced authorization
   ([enhanced authorization](dataverse-parity.md#enhanced-authorization)). Unreadable secured columns are empty, masked

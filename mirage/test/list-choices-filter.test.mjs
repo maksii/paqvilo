@@ -72,3 +72,42 @@ test('a fixed filter set on a choices column is drawn; eq compares and contain-v
     `{"InternalServerError":500,"Message":"The value passed for ConditionOperator.ContainValues is empty. Attribute Name: x_colours, Attribute Id: ${id}"}`,
   );
 });
+
+test('a query is distinct only when the definition says so and a filter is chosen', async (t) => {
+  const { ask, queries } = await choicesFilterSite(t);
+  for (const [list, chosen] of [
+    ['One', true],
+    ['NotDistinct', false],
+  ]) {
+    await ask(list);
+    assert.equal(distinct(queries[0]), false, `${list}, nothing chosen`);
+    assert.deepEqual(names(await ask(list, '0=771200001')), ['Holds red']);
+    assert.equal(distinct(queries[0]), chosen, `${list}, one option chosen`);
+  }
+});
+
+test('a fixed filter set with not-contain-values is drawn, and one or two chosen options answer 500', async (t) => {
+  const { page, ask } = await choicesFilterSite(t);
+  assert.deepEqual(boxes(await page('Excluded')), ['0 0 Red', '0 1 Green', '0 2 Blue']);
+  for (const chosen of ['0=0', '0=0&0=1']) {
+    const refused = await ask('Excluded', chosen);
+    assert.equal(refused.status, 500, chosen);
+    assert.match(
+      refused.text,
+      /^\{"InternalServerError":500,"Message":"The value passed for ConditionOperator\.DoesNotContainValues is empty\. Attribute Name: x_colours, Attribute Id: [0-9a-f-]{36}"\}$/,
+    );
+  }
+});
+
+test('a dynamic filter on a choices column removes a text and a lookup group beside it', async (t) => {
+  const { page } = await choicesFilterSite(t);
+  const groups = (html) => [...html.matchAll(/data-filter-id="(\d)"/g)].map(([, id]) => id);
+  const others = await page('Others');
+  assert.deepEqual(groups(others), ['0', '1'], 'without the choices group both are drawn');
+  assert.equal(APPLY.test(others), true);
+  const beside = await page('Beside');
+  assert.equal(beside.includes('data-view-layouts="'), true);
+  assert.deepEqual(groups(beside), []);
+  assert.equal(PANEL.test(beside), false);
+  assert.equal(APPLY.test(beside), false);
+});

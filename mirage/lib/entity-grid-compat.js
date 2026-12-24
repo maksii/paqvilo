@@ -1338,12 +1338,16 @@
       // A denied grid announces no record count and hides its pager.
       if (data?.AccessDenied) {
         this.child("[id^='SearchCountText']")?.remove();
-        const pager = this.child('.view-pagination');
-        if (pager) pager.style.display = 'none';
+        this.hidePager();
       }
       if (!data?.AccessDenied) this.child('.view-empty').style.display = 'block';
       this.renderRows({ Records: [] });
       trigger(this.element, 'loaded');
+    }
+
+    hidePager() {
+      const pager = this.child('.view-pagination');
+      if (pager) pager.style.display = 'none';
     }
 
     bindDisabledCreateActions(data) {
@@ -1377,8 +1381,10 @@
       this.showMessage('.view-error');
       const details = this.child('.view-error')?.querySelector('.details');
       if (details) details.textContent = error.message;
-      // Recorded 2026-12-24, two runs, a list whose chosen filter was refused: the message shows and no rows.
+      // Recorded 2026-12-24, two runs, a list whose chosen filter was refused: the message shows, the head stays without
+      // rows, and the pager is hidden with its old pages inside.
       this.renderRows({ Records: [] });
+      this.hidePager();
       console.error(error);
     }
 

@@ -1355,8 +1355,8 @@ function applyMetaFilter(fetch, metaFilter, definition, checkCondition) {
     if (!selected.length) continue;
     applyMetaGroup(entity, group, selected, checkCondition);
   }
-  // Recorded 2026-12-24, two runs: a query with a chosen filter asks for distinct rows, the one without does not. Every
-  // recorded definition says distinct; one that does not say it was not recorded.
+  // Recorded 2026-12-24, two runs: only a query with a chosen filter asks for distinct rows, and only when the definition
+  // says distinct.
   if (entity.children.length > filters && metaFilterDistinct(definition)) fetch.attrs.distinct = 'true';
 }
 
@@ -1416,8 +1416,8 @@ const CHOICES_OPERATORS = new Set(['contain-values', 'not-contain-values']);
 const METAFILTER_REFUSED = 'MetaFilterRefused';
 /**
  * The check of a fixed filter option. The portal writes its value as an attribute, and contain-values reads only <value>
- * elements, so Dataverse refuses the query as one without a value (recorded 2026-12-24, two runs; not-contain-values
- * follows the same rule of Dataverse and was not recorded on a list). The grid answers the text as its 500 body.
+ * elements, so Dataverse refuses the query as one without a value, and not-contain-values likewise (recorded 2026-12-24,
+ * two runs). The grid answers the text as its 500 body.
  */
 const fixedConditionCheck =
   (table, { metadata, attributeId }) =>

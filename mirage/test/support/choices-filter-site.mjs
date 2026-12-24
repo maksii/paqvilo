@@ -43,27 +43,68 @@ const fixed = (id, operator) => ({
     value: String(value),
   })),
 });
+const text = (id) => ({
+  'adx.filtertype': 'textfilter',
+  'adx.id': id,
+  'adx.uiorder': id,
+  'adx.attribute': 'x_name',
+  'adx.uiname': 'x_name',
+  type: 'or',
+  conditions: [{ 'adx.id': 0, attribute: 'x_name', operator: 'like', value: '' }],
+});
+const lookup = (id) => ({
+  'adx.filtertype': 'dynamiclookupset',
+  'adx.id': id,
+  'adx.uiorder': id,
+  'adx.uiname': 'x_customerref',
+  'adx.uiselectionmode': 'Multiple',
+  name: 'x_customer',
+  from: 'x_customerid',
+  to: 'x_customerref',
+  filters: [
+    {
+      type: 'or',
+      conditions: [
+        {
+          'adx.id': 0,
+          'adx.uiinputtype': 'dynamic',
+          'adx.labelcolumn': 'x_name',
+          attribute: 'x_customerid',
+          operator: 'eq',
+          value: '',
+        },
+      ],
+    },
+  ],
+});
 const LISTS = {
   One: [dynamic(0, 'x_colour')],
   Many: [dynamic(0, 'x_colours')],
   Both: [dynamic(0, 'x_colour'), dynamic(1, 'x_colours'), dynamic(2, 'x_colours', 'Dropdown')],
   Fixed: [fixed(0, 'eq'), fixed(1, 'contain-values')],
+  Excluded: [fixed(0, 'not-contain-values')],
+  NotDistinct: [dynamic(0, 'x_colour')],
+  Beside: [text(0), dynamic(2, 'x_colours')],
+  Others: [text(0)],
 };
+const LINKS = { Beside: [lookup(1)], Others: [lookup(1)] };
+const PAGE_SIZES = { Excluded: 2 };
 const listSource = (name, filters, index) =>
   [
     `adx_entitylistid: ${rowId('f', index + 1)}`,
     `adx_name: ${name}`,
     'adx_entityname: x_ticket',
+    `adx_pagesize: ${PAGE_SIZES[name] ?? 10}`,
     'adx_filter_enabled: true',
     'adx_filter_definition: |-',
     `  ${JSON.stringify({
       'xmlns.adx': 'http://schemas.adxstudio.com/fetch/',
-      distinct: true,
-      entity: { name: 'x_ticket', 'all-attributes': true, filters, links: [] },
+      ...(name === 'NotDistinct' ? {} : { distinct: true }),
+      entity: { name: 'x_ticket', 'all-attributes': true, filters, links: LINKS[name] ?? [] },
     })}`,
   ].join('\n');
 
-/** The site: `/?list=<One|Many|Both|Fixed>` shows a list; `ask` sends its grid request, `queries` holds the list queries. */
+/** The site: `/?list=<name of LISTS>` shows a list; `ask` sends its grid request, `queries` holds the list queries. */
 export async function choicesFilterSite(t) {
   const site = await ticketSite(t, {
     liquid: "{% include 'entity_list' key: request.params.list %}",
