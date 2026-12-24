@@ -50,6 +50,9 @@ async function build(root, name, source, { into = '.', ...options } = {}) {
 }
 
 const version = (value) => `[assembly: System.Reflection.AssemblyVersion("${value}")]`;
+// The sandbox's text for a strong-named Ctso.Helper that it does not find.
+const notFound = (value, token) =>
+  `Could not load file or assembly 'Ctso.Helper, Version=${value}, Culture=neutral, PublicKeyToken=${token}' or one of its dependencies. The system cannot find the file specified.`;
 const plugin = (body) => `using System; using Microsoft.Xrm.Sdk;
 namespace Contoso { public sealed class Probe : IPlugin { public void Execute(IServiceProvider services) {
   var trace = (ITracingService)services.GetService(typeof(ITracingService)); ${body}
@@ -141,7 +144,7 @@ const descriptor = (root, overrides = {}) => ({
   ...overrides,
 });
 
-// @test-kind observation: recorded on a hosted environment (2026-12-23, two runs; the subfolder case one run): the sandbox takes the file <assembly name>.dll beside the plug-in, whatever version it has
+// @test-kind observation: recorded on a hosted environment (2026-12-23, two runs; a file only in a subfolder again on 2026-12-24): the sandbox takes the file <assembly name>.dll beside the plug-in, whatever version it has, and a plug-in that catches the exception for a missing one reads the sandbox's text
 test(
   'a reference binds the file of its name in the package, in any version, and no file of another name or folder',
   { skip: CLR_SKIP },
@@ -171,7 +174,7 @@ test(
         root,
         'Contoso.Plugins',
         plugin(
-          'foreach (var call in new Func<string>[] { Ctso.MidOld.Helper, Ctso.MidNew.Helper }) try { trace.Trace(call()); } catch (System.IO.FileNotFoundException) { trace.Trace("not found"); }',
+          'foreach (var call in new Func<string>[] { Ctso.MidOld.Helper, Ctso.MidNew.Helper }) try { trace.Trace(call()); } catch (System.IO.FileNotFoundException e) { trace.Trace(e.Message); }',
         ),
         { into: signing, references: [clrSdk(), ...middles] },
       );
@@ -180,6 +183,7 @@ test(
     const signed = await packageOf('signed', { keyFile }),
       unsigned = await packageOf('unsigned', {});
     const beside = (value) => ({ value, as: 'Ctso.Helper.dll' });
+    const token = inspectAssembly(await fs.readFile(signed.helpers[older])).publicKeyToken;
     for (const [build, files, expected] of [
       [signed, [beside(newer)], newer],
       [signed, [beside(older)], older],
@@ -194,7 +198,10 @@ test(
     ]) {
       const packaged = [...build.middles, ...files.map(({ value, as }) => ({ file: build.helpers[value], as }))];
       const { traces } = await runUploaded(root, build.assembly, { packaged });
-      assert.deepEqual(traces, [expected, expected], JSON.stringify(files));
+      // Each call asks for the version that its own assembly was built against.
+      const read =
+        expected === 'not found' ? [older, newer].map((value) => notFound(value, token)) : [expected, expected];
+      assert.deepEqual(traces, read, JSON.stringify(files));
     }
     const trusted = descriptor(root, {
       assembly: 'signed/Contoso.Plugins.dll',
@@ -224,10 +231,7 @@ test(
     for (let call = 0; call < 2; call++)
       await assert.rejects(runUploaded(root, assembly, { packaged: [] }), (error) => {
         assert.deepEqual([error.status, error.details.innerCode], [400, '0x80040224']);
-        assert.equal(
-          error.message,
-          `Could not load file or assembly 'Ctso.Helper, Version=2.0.0.0, Culture=neutral, PublicKeyToken=${token}' or one of its dependencies. The system cannot find the file specified.`,
-        );
+        assert.equal(error.message, notFound('2.0.0.0', token));
         assert.equal(error.details.sourceException.type, 'System.IO.FileNotFoundException');
         return true;
       });

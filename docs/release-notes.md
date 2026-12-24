@@ -1404,7 +1404,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   flags of Dataverse, and every platform message has its `categoryname`. An exported step that names such a message by its
   id only is now recognized. Saved steps move to the new ids at the next start.
 - A plug-in now gets the file `<assembly name>.dll` of its package in any version, as recorded online. A file that is older
-  than the reference was refused before. A dependency that is not found fails with the text of the Dataverse sandbox
+  than the reference was refused before. A dependency that is not found fails with the text of the Dataverse sandbox,
+  which a plug-in that catches the exception now reads on macOS and Linux too
   ([versions](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)).
 - A custom API from Solution files now runs the plug-in type that `<plugintypeid>` names as its main operation, by
   `plugintypeexportkey` (the id of the type) or by id; an id wins over a key. A custom API that names a plug-in type no

@@ -806,9 +806,9 @@ no matching file, the call fails with 400 `0x80040224`:
 Could not load file or assembly 'Contoso.Helper, Version=2.0.0.0, Culture=neutral, PublicKeyToken=…' or one of its dependencies. The system cannot find the file specified.
 ```
 
-This is what the Dataverse sandbox does, recorded on 2026-12-23 in two runs (the subfolder in one run). A plug-in that
-catches the exception on macOS or Linux reads .NET's own text, without "or one of its dependencies". The files in
-`dependencies` of a trusted descriptor follow the same rule.
+This is what the Dataverse sandbox does, recorded on 2026-12-23 in two runs, and for a file in a subfolder again on
+2026-12-24. A plug-in that catches the `System.IO.FileNotFoundException` reads the same text on every platform. The files
+in `dependencies` of a trusted descriptor follow the same rule.
 
 An upload of a package whose plug-in assembly has no `TargetFrameworkAttribute` is refused with 400 `0x80040265`, as in
 Dataverse (one run for each of eight packages). A normal SDK build adds the attribute; a build with `csc` alone needs it

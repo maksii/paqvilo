@@ -589,6 +589,9 @@ public static class PaqviloPluginHost {
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
   AppDomain.CurrentDomain.AssemblyResolve+=LastResort;
+#if PAQVILO_CORECLR
+  AppDomain.CurrentDomain.FirstChanceException+=WordNotFound;
+#endif
   SandboxCulture();InstallOutboundPolicy();SequentialGuids();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
   // enters this process while its caller waits in an SDK call (native depth: nested steps run on the same worker process).
@@ -875,13 +878,17 @@ public static class PaqviloPluginHost {
  }
  // .NET Framework can wrap the exception of a handler, and a static initializer that needs the dependency hides it.
  sealed class DependencyPathTooLong:PathTooLongException{public DependencyPathTooLong(string message):base(message){}}
- // Modern .NET words an assembly that is not found in another way than .NET Framework, whose text the sandbox answers.
- static string FailureText(Exception cause){
+ // Modern .NET words an assembly that it does not find in another way than .NET Framework, whose text the sandbox answers,
+ // also to a plug-in that catches the exception (recorded 2026-12-23 and 2026-12-24, two runs). So the message is set
+ // while the exception is thrown, before any catch reads it.
 #if PAQVILO_CORECLR
-  if(cause is FileNotFoundException)return System.Text.RegularExpressions.Regex.Replace(cause.Message,@"^(Could not load file or assembly '[^']*')\. (The system cannot find the file specified\.)\s*$","$1 or one of its dependencies. $2");
-#endif
-  return cause.Message;
+ static readonly FieldInfo ExceptionMessage=typeof(Exception).GetField("_message",BindingFlags.NonPublic|BindingFlags.Instance);
+ static void WordNotFound(object sender,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs raised){
+  var missing=raised.Exception as FileNotFoundException;if(missing==null||ExceptionMessage==null)return;
+  var text=System.Text.RegularExpressions.Regex.Replace(missing.Message,@"^(Could not load file or assembly '[^']*')\. (The system cannot find the file specified\.)\s*$","$1 or one of its dependencies. $2");
+  if(text!=missing.Message)ExceptionMessage.SetValue(missing,text);
  }
+#endif
  static int ExecuteLine(Dictionary<string,object> input){
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
    PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
@@ -899,7 +906,7 @@ public static class PaqviloPluginHost {
    pluginExecuting=true;((IPlugin)plugin).Execute(new Services(context,lease));
 #endif
    pluginExecuting=false;var parameters=(ParameterCollection)context["InputParameters"];Send(new {kind="result",invocationId=invocationId,target=parameters.Contains("Target")?Wire(parameters["Target"]):null,inputParameters=Wire(parameters),outputParameters=Wire(context["OutputParameters"]),sharedVariables=Wire(context["SharedVariables"]),assemblyFullName=type.Assembly.FullName,sdkFullName=typeof(IPlugin).Assembly.FullName});return 0;
-  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;if(cause is FileLoadException||cause is TypeInitializationException)cause=cause.GetBaseException() as DependencyPathTooLong??cause;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=FailureText(cause),exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
+  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;if(cause is FileLoadException||cause is TypeInitializationException)cause=cause.GetBaseException() as DependencyPathTooLong??cause;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
  }
 }
 #if PAQVILO_IDENTITY
