@@ -107,6 +107,27 @@ test('the Windows watcher compares the sources after an event without a name and
   assert.deepEqual(await next((watch) => watch.emit('error', failure)), ['change', path.join(portal, 'b.yml')]);
 });
 
+for (const kind of ['file', 'folder']) {
+  // A link to a file needs a privilege on Windows.
+  const links = { timeout: SCENARIO_HANG_GUARD_MS, skip: kind === 'file' && process.platform === 'win32' };
+  test(`the Windows watcher reports a root that is a link when it leads to another ${kind}`, links, async (t) => {
+    const inside = kind === 'folder' ? '/a.yml' : '';
+    const { root } = await workspace(t, { [`one${inside}`]: 'one', [`two${inside}`]: 'two', 'links/z.yml': 'z' });
+    const link = path.join(root, 'links/current');
+    await fs.symlink(path.join(root, 'one'), link, 'junction');
+    const { watcher, handle } = windowsWatcher(t, link);
+    await once(watcher, 'ready');
+    await watcher.check();
+    const first = handle();
+    await fs.rm(link);
+    await fs.symlink(path.join(root, 'two'), link, 'junction');
+    const announced = once(watcher, 'all');
+    handle(path.join(root, 'links')).listener('rename', 'current');
+    assert.deepEqual((await announced).slice(0, 2), [kind === 'file' ? 'add' : 'addDir', link]);
+    if (kind === 'folder') assert.notEqual(handle(), first, 'the new target is watched');
+  });
+}
+
 test('the Windows watcher reports a file as removed when its folder became a file', async (t) => {
   const { root, write } = await workspace(t, { 'portal/sub/a.yml': 'one' });
   const portal = path.join(root, 'portal');

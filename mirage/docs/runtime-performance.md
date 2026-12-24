@@ -20,7 +20,8 @@ which store indexes keep large writes linear. State file formats and persistence
   still resolves the complete inventory. Opening a source checks its current contents against the recorded revision.
 - **Source watching.** On Windows, watching uses one recursive OS notification per distinct root, filtered to the
   watched sources and debounced until files settle; each folder above a root is also watched (without subfolders) to
-  notice a replaced root. Other platforms use chokidar and compare the identity of each root once a second. On macOS a
+  notice a replaced root. Other platforms use chokidar and compare the identity of each root once a second, for a
+  root that is a link also where it leads: point it elsewhere, and the new target is loaded and watched. On macOS a
   source that is a symbolic link, and a linked folder or file inside a source, is watched by its real path with one watch,
   so a stop takes no longer than without links. Changes are still reported with the path as you configured it.
   When such a link inside a source has no target yet, macOS notices the target within a second. Other systems

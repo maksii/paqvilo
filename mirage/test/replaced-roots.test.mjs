@@ -8,6 +8,7 @@ import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import chokidar from 'chokidar';
 import { createSimulator } from '../server.mjs';
+import { watchPaths } from '../../lense/watch-files.mjs';
 import { watchReplacedRoots } from '../lib/replaced-roots.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
@@ -130,6 +131,108 @@ test('a link that leads to another folder is reported', chokidarOnly, async (t) 
   while (!t.signal.aborted && !events.includes(root)) await pause(20);
   await reported(t, events, path.join(root, 'one.xml'), (text) => write('second/one.xml', text));
 });
+
+/** `current` is a root that is a link to `first`, a file or a folder. `edit(name)` changes the content of that target. */
+async function linkedRoot(t, kind) {
+  const { dir, owned, write } = await workspace(t);
+  const at = (name) => path.join(dir, name);
+  const inside = kind === 'folder' ? '/one.xml' : '';
+  const edit = (name) => write(`${name}${inside}`, `a later edit of ${name}`);
+  // The next target is older than the one before.
+  for (const name of ['third', 'second', 'first']) await write(`${name}${inside}`, name);
+  await fs.mkdir(at('links'));
+  const root = at('links/current');
+  const lead = async (name) => {
+    await fs.rm(root, { force: true });
+    await fs.symlink(at(name), root, 'junction');
+  };
+  await lead('first');
+  return { at, owned, root, edited: path.join(root, inside), inside, edit, lead };
+}
+/** A stand-in for chokidar.watch(). Its watch stays with what each path led to when it began, as those of the system do.
+ * While `gate.closed`, a new watcher does not begin before `gate.open()`. */
+function watchesOfTargets() {
+  const live = new Set();
+  const waiting = [];
+  const gate = {
+    closed: false,
+    open() {
+      gate.closed = false;
+      for (const begin of waiting.splice(0)) begin();
+    },
+  };
+  const watch = (paths) => {
+    const watcher = Object.assign(new EventEmitter(), {
+      getWatched: () => ({}),
+      close: async () => live.delete(watcher),
+    });
+    const begin = () => {
+      watcher.targets = paths.map((name) => [name, fsSync.realpathSync.native(name)]);
+      live.add(watcher);
+      watcher.emit('ready');
+    };
+    if (gate.closed) waiting.push(begin);
+    else queueMicrotask(begin);
+    return watcher;
+  };
+  /** The system reports a change of the real path `file`. */
+  const changed = (file) => {
+    for (const watcher of live)
+      for (const [name, target] of watcher.targets)
+        if (file === target || file.startsWith(target + path.sep))
+          watcher.emit('all', 'change', path.join(name, path.relative(target, file)));
+  };
+  return { watch, live, gate, changed };
+}
+
+for (const platform of ['darwin', 'linux'])
+  for (const kind of ['file', 'folder']) {
+    // A link to a file needs a privilege on Windows.
+    const links = { ...guarded, skip: kind === 'file' && process.platform === 'win32' };
+    test(`a root that is a link is followed to another ${kind} (${platform})`, links, async (t) => {
+      const { at, owned, root, edited, inside, edit, lead } = await linkedRoot(t, kind);
+      const looks = [];
+      t.mock.method(fsSync, 'watchFile', (_file, _options, look) => looks.push(look));
+      const { watch, live, gate, changed } = watchesOfTargets();
+      const watcher = watchReplacedRoots([root], (paths) =>
+        watchPaths(paths, { ignoreInitial: true }, { platform, watch }),
+      );
+      owned.add(() => watcher.close());
+      const events = [];
+      watcher.on('all', (event, file) => events.push([event, file]));
+      await once(watcher, 'ready');
+      const look = () => Promise.all(looks.map((each) => each()));
+      const followsOnly = async (target) => {
+        for (const name of ['first', 'second', 'third']) {
+          await edit(name);
+          changed(at(name) + inside.split('/').join(path.sep));
+          assert.deepEqual(events.splice(0), name === target ? [['change', path.normalize(edited)]] : [], name);
+        }
+      };
+      const found = [kind === 'file' ? 'add' : 'addDir', root];
+      await look();
+      await followsOnly('first');
+      await look();
+      assert.deepEqual(events, [], 'an edit is no replacement');
+      await lead('second');
+      await look();
+      assert.deepEqual(events.splice(0), [found]);
+      await followsOnly('second');
+      // Once more, while the watch of the new target begins.
+      await lead('first');
+      gate.closed = true;
+      const looked = look();
+      while (live.size && !t.signal.aborted) await new Promise((resolve) => setImmediate(resolve));
+      await lead('third');
+      const again = look();
+      gate.open();
+      await Promise.all([looked, again]);
+      assert.deepEqual(events.pop(), found);
+      events.length = 0;
+      await followsOnly('third');
+      assert.equal(live.size, 1);
+    });
+  }
 
 const MANIFEST =
   '<ImportExportXml><SolutionManifest><UniqueName>Contoso</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>';
