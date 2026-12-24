@@ -1271,6 +1271,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   file. To remove a file, send `DELETE`. The same request to an image column answers 204 and removes the image; Mirage
   answered 400 when it was sent as `application/octet-stream`. Send no empty body when the image must stay. The token of
   an unfinished upload as the value of a file column answers 400 too.
+- In the Dataverse Web API, removing an image, putting one into an empty column and committing a chunked file upload now
+  run the `Update` plug-in steps. A step that fails refuses the request. An image that replaces another one runs none and
+  keeps the row version and `modifiedon`. Check steps and tests that relied on the old behaviour. See
+  [files and images](../mirage/docs/dataverse-api.md#files-and-images).
 - In Dataverse Web API `fetchXml`, a file column in a `matchfirstrowusingcrossapply` link answers only the name of the
   file, as `<column>_Name`, and an alias on it answers 500 `0x80044150`. `<column>_name` of an elastic row is null.
 - A Liquid query can join a child table to the parent that grants it no Read, `comparePermissionModels` follows this, and

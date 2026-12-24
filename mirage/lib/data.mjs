@@ -9544,6 +9544,9 @@ export class DataStore {
     this.assertUpdatedRow(m, rows[index], row, identity);
     this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);
     for (const name of blanks) changes[name] = '';
+    // A file or image route changes columns of the row that its Target can leave out (dataverse-files.mjs updateFile).
+    Object.assign(row, options.fileChange?.row);
+    Object.assign(changes, options.fileChange?.target);
     return yield* this.commitUpdateSteps(m, rows, index, row, identity, changes, options, data);
   }
   /** The systemColumns option: a plain object, or a function (mapping, row) => columns evaluated per row. */

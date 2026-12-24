@@ -1155,6 +1155,10 @@ export function sdkValueToRecord(value) {
       return exactNumeric(value.value, value.$type);
     case 'Int64':
       return exactNumeric(value.value, 'Int64');
+    // The empty byte array of a removed image in a Target (dataverse-files.mjs NO_BYTES).
+    case 'Bytes':
+      if (value.value !== '') fail('Unsupported SDK value type: ' + value.$type);
+      return cloneStateData(value);
     case 'Double':
       return sdkDoubleToRecord(value.value);
     case 'OptionSetValueCollection':

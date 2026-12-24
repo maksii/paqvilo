@@ -7770,7 +7770,8 @@ export function createRecordHandlers({
     runWrite(async () => {
       const { mapping } = c;
       const data = await updateData(c, mapping, change, key.row);
-      await store.updateRecordAsync(mapping.logicalName, key.row[mapping.idColumn], data, c.identity, updateOptions(c));
+      const options = updateOptions(c, c.fileChange ? { fileChange: c.fileChange } : {});
+      await store.updateRecordAsync(mapping.logicalName, key.row[mapping.idColumn], data, c.identity, options);
       await afterWrite(c, mapping, { operation: 'update', id: key.row[mapping.idColumn] });
     });
   // A PUT that asks for a representation answers the columns the row holds, under the property's own context.

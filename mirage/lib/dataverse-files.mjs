@@ -539,6 +539,8 @@ const THUMBNAILS = {
   'image/gif': gifThumbnail,
   'image/bmp': bmpThumbnail,
 };
+/** The value a Target shows for an image that a write without a byte removed: an empty byte array. */
+const NO_BYTES = { $type: 'Bytes', value: '' };
 /** The thumbnail the platform makes of an image, or null for a type it keeps as it is. */
 const thumbnailOf = (type, bytes) => (Object.hasOwn(THUMBNAILS, type) ? THUMBNAILS[type](bytes) : null);
 /** True when an image as a row answers it and one in base64 read the same. */
@@ -1005,13 +1007,39 @@ export function install(api) {
       if (released.length) storage()?.released(released);
     }
   };
-  // Puts a file on its row. The column's own routes advance the row like any update (native: a new row version and modifiedon).
-  const placeOn = (c, mapping, { id, column, kind, entry, fileId }) =>
+  // The Update message of a file or image route: `row` holds the columns it stores, `target` what the steps see of them.
+  const updateFile = (c, mapping, id, fileChange) =>
+    api.records.updateInternal(c, mapping.logicalName, id, {}, { authorized: true, writeOptions: { fileChange } });
+  // The requests whose messages were recorded (2026-12-24, two runs): the Web API's PUT and DELETE of an image column that
+  // keeps the full image. A PATCH with the bytes is taken for the PUT, not recorded. Not recorded either, and without a message: a thumbnail-only column, a chunked image, an elastic row,
+  // the PUT and DELETE of a file column, the portal, the flow connector and the file calls of a handler.
+  const imageMessages = (c, mapping, { kind, def }) =>
+    kind === 'image' &&
+    def?.canStoreFullImage === true &&
+    Boolean(c.dataverseHttpReader) &&
+    !c.portal &&
+    !isElastic(mapping);
+  // Puts a file on its row. `messages` marks a request whose Update was recorded: an image on an empty column shows only
+  // <column>id in the Target, and one over another image sends no message and leaves the row version and modifiedon.
+  // Every other route takes a new row version and modifiedon.
+  const placeOn = (c, mapping, { id, column, kind, entry, fileId, messages = false }) =>
     writeFiles((released) => {
       const row = recordOf(store, mapping, id);
+      if (messages && (kind === 'file' || row[column] == null)) {
+        filesOf(store)[fileId] = entry;
+        return updateFile(c, mapping, id, {
+          row: { [column]: fileId, ...(kind === 'file' ? { [`${column}_name`]: entry.name } : {}) },
+          target: { [kind === 'file' ? column : `${column}id`]: fileId },
+        });
+      }
       place(store, mapping, row, { column, kind, entry, fileId }, released);
-      api.records.touchInternal(c, mapping.logicalName, row);
+      if (!messages) api.records.touchInternal(c, mapping.logicalName, row);
     });
+  // Removing an image shows `value` in the Target, and <column>id when there was one.
+  const imageRemoval = (mapping, id, column, value) => ({
+    row: { [column]: null },
+    target: { [column]: value, ...(recordOf(store, mapping, id)[column] == null ? {} : { [`${column}id`]: null }) },
+  });
   // Stores a prepared entry's bytes: provider put under files/<fileId>, or base64 on the entry.
   const keep = async (entry, fileId, bytes) => {
     if (!routed(fileKey(fileId))) entry.data = bytes.toString('base64');
@@ -1150,8 +1178,13 @@ export function install(api) {
       throw valueWriteError();
     if (route.kind === 'value') return c.method === 'GET' ? download(c, { mapping, id, ...found }) : undefined;
     // The records layer writes the null: a PUT without a body clears the property there.
-    if (direct && (c.method === 'PUT' || c.method === 'PATCH') && emptyImageWrite(c, found.kind))
-      return c.method === 'PUT' ? undefined : api.records.handle({ ...c, method: 'PUT' });
+    if (direct && (c.method === 'PUT' || c.method === 'PATCH') && emptyImageWrite(c, found.kind)) {
+      if (c.fileChange) return undefined;
+      const fileChange = imageMessages(c, mapping, found)
+        ? imageRemoval(mapping, id, found.column, NO_BYTES)
+        : { row: {}, target: {} };
+      return api.records.handle({ ...c, method: 'PUT', fileChange });
+    }
     if (c.method === 'PATCH' || (c.method === 'PUT' && direct && (sendsBytes(c) || emptyFileUpload(c, found.kind))))
       return upload(c, { mapping, id, ...found });
     if (c.method === 'DELETE') return clear(c, { mapping, id, ...found });
@@ -1268,7 +1301,8 @@ export function install(api) {
         fileId,
         bytes,
       );
-      await placeOn(c, mapping, { id, column, kind, entry, fileId });
+      const messages = imageMessages(c, mapping, { kind, def });
+      await placeOn(c, mapping, { id, column, kind, entry, fileId, messages });
     } finally {
       unhold();
     }
@@ -1462,10 +1496,12 @@ export function install(api) {
     };
   }
 
-  async function clear(c, { mapping, id, column, kind }) {
+  async function clear(c, { mapping, id, column, kind, def }) {
     authorize(c, mapping, 'update', recordOf(store, mapping, id));
     authorizeColumn(c, mapping, column, 'update', id);
     await writeFiles((released) => {
+      if (imageMessages(c, mapping, { kind, def }))
+        return updateFile(c, mapping, id, imageRemoval(mapping, id, column, null));
       const row = recordOf(store, mapping, id);
       // Native advances the row for every image DELETE, an empty column's too, and leaves it alone for an empty file column.
       const touches = kind === 'image' || row[column] != null;
@@ -1774,9 +1810,15 @@ export function install(api) {
 
   // The row as the plug-in steps left it, before it is stored: a file column that a step set in the Target is ignored too.
   // A portal write keeps what beforePortalFile let through: null, or a temporary upload that has no row yet.
-  function keepFiles(c, mapping, { row, previous }) {
+  // The change of a file or image route stands, whatever a step sets for the column (not recorded).
+  function keepFiles(c, mapping, { row, previous, options }) {
     if (!store.pluginPipeline) return;
+    const change = options?.fileChange?.row ?? {};
+    Object.assign(row, change);
     for (const { column, kind } of mediaColumns(mapping)) {
+      if (kind === 'image' && Object.hasOwn(options?.fileChange?.target ?? {}, `${column}id`))
+        delete row[`${column}id`];
+      if (Object.hasOwn(change, column)) continue;
       if (kind !== 'file' || (row[column] ?? null) === (previous?.[column] ?? null)) continue;
       if (c?.portal && (row[column] == null || filesRead(store)[row[column]]?.entity === null)) continue;
       if (previous && Object.hasOwn(previous, column)) row[column] = previous[column];
@@ -2282,7 +2324,14 @@ export function install(api) {
         if (joined.bytes) entry.data = joined.bytes.toString('base64');
         else entry.key = session.key;
         if (mapping)
-          await placeOn(c, mapping, { id: session.id, column: session.column, kind: session.kind, entry, fileId });
+          await placeOn(c, mapping, {
+            id: session.id,
+            column: session.column,
+            kind: session.kind,
+            entry,
+            fileId,
+            messages: session.kind === 'file' && !c.portal && !isElastic(mapping),
+          });
         else
           await writeFiles(() => {
             filesOf(store)[fileId] = { ...entry, creator: session.creator };

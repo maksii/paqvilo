@@ -842,6 +842,27 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   type or none. The row takes a new version even when it had no image. Check in your code that there are bytes before you
   send them. One byte that is no image answers 400 `0x80072553`, `{"value":""}` answers 400 `0x80040216`, and both keep
   the image (recorded 2026-12-24, two runs).
+- These Web API requests run the `Update` plug-in steps, at `PreOperation` and `PostOperation` alike (recorded 2026-12-24,
+  two runs, on an image column that keeps the full image and on a file column). A step that fails leaves the file and the
+  row as they were.
+
+  | Request                                     | `Target`, besides the modification columns        | Step filtered on the column |
+  | ------------------------------------------- | ------------------------------------------------- | --------------------------- |
+  | `DELETE` of an image                        | `<column>` null, `<column>id` null                | runs                        |
+  | `DELETE` of an empty image column           | `<column>` null                                   | runs                        |
+  | `PUT` of an image column without a byte     | `<column>` an empty `byte[]`, `<column>id` null   | runs                        |
+  | `PUT` of an image into an **empty** column  | only `<column>id`                                 | **does not run**            |
+  | `PUT` of an image over **another image**    | no message; the row version and `modifiedon` stay | does not run                |
+  | `CommitFileBlocksUpload` of a file column   | `<column>` the file id                            | runs                        |
+  | `InitializeFileBlocksUpload`, `UploadBlock` | no message                                        | does not run                |
+
+  An image that replaces another one therefore keeps the `ETag` of the row and shows no change in change tracking. Do not
+  wait for a step there: clear the column first, or write the row too. Not recorded: cloud flows, workflows and auditing.
+  Mirage starts them with the same messages, so none of them for a replaced image. A `PATCH` with the bytes is treated as
+  the `PUT`. These requests still run no steps in Mirage, and take a new row version, because no recording exists: an image
+  column that keeps a thumbnail only, a chunked upload of an image, the `PUT` or `PATCH` and the `DELETE` of a file column,
+  `DeleteFile`, elastic tables, the portal and the file calls of a plug-in handler.
+
 - A note whose `filename` has a blocked extension answers 400 `0x80043e09`, also as `.exe`, `x.exe.`, `x.exe..` or with
   a blank at the end. The note `x.exe::$DATA` is accepted and **stored as `x.exe$DATA`** (recorded 2026-12-24, two runs).
   Mirage removes the colons of every note name; only this name was recorded. It refuses `x.exe::$DATA` for a file column

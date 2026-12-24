@@ -1355,7 +1355,9 @@ const storedRowById = (store, mapping, id, partitionId) => {
           ? value.replace(/(?:Z|[+-]\d{2}:\d{2})$/i, '')
           : value,
       );
-    else if (type === 'uniqueidentifier' || key === mapping.idColumn) attributes[key] = typed('Guid', value);
+    // A Target shows an uploaded file by its id (recorded 2026-12-24, two runs).
+    else if (type === 'uniqueidentifier' || key === mapping.idColumn || (type === 'file' && columns.target))
+      attributes[key] = typed('Guid', value);
     else attributes[key] = cloneStateData(value);
     if (attributes[key]?.$type === 'EntityReference' && typeof attributes[key].name === 'string')
       formattedValues[key] = attributes[key].name;

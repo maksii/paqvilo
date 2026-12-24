@@ -67,6 +67,13 @@ function harness({ denyUpdate = false, denyRead = false, secured = [], permitted
       touchInternal: (c, logical, row) => {
         row.versionnumber = (row.versionnumber ?? 0) + 1;
       },
+      updateInternal: (c, logical, id, data, { writeOptions }) => {
+        const mapping = store.state.mappings[logical];
+        const row = store.state.tables[logical].find((item) => item[mapping.idColumn] === id);
+        hooks.beforeWrite(c, mapping, { operation: 'update', data, existing: { ...row } });
+        Object.assign(row, writeOptions.fileChange.row, { versionnumber: (row.versionnumber ?? 0) + 1 });
+        hooks.afterWrite(c, mapping, { operation: 'update', id });
+      },
     },
   };
   install(api);
