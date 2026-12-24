@@ -45,6 +45,7 @@ import {
   takeBackOptions,
 } from './dataverse-metadata-relationships.mjs';
 import { dropColumn, dropTable, replaceColumn, updateTable } from './dataverse-metadata-tables.mjs';
+import { isPrimary, keptFromSource } from './managed-takeover.mjs';
 import { removeSolutionAssetLayers, reassignSolutionAssetLayers } from './dataverse-solution-assets.mjs';
 import { releaseCustomApiMessages } from './dataverse-plugin-registration.mjs';
 import { isStateColumn } from './column-options.mjs';
@@ -769,10 +770,18 @@ function sourcedOnlyBy(api, uniquename) {
     Boolean(item) &&
     !elsewhere(item) &&
     (item.sources ?? [item.source]).some((file) => own.some((layer) => inSource(file, layer)));
-  const introduced = Object.entries(schema.tables).filter(
-    ([logical, table]) => !standardTable(logical) && ours(table.attributes[table.primaryIdAttribute]),
+  const { mappings } = api.store.state;
+  const { isKept, isUnclaimed, isKeptChoice } = keptFromSource(
+    api.store.state,
+    own.flatMap((layer) => layer.rootComponents ?? []),
   );
-  const choices = new Set(Object.keys(schema.optionSets ?? {}).filter((name) => ours(schema.optionSets[name])));
+  const introduced = Object.entries(schema.tables).filter(
+    ([logical, table]) =>
+      !standardTable(logical) && !isKept(logical) && ours(table.attributes[table.primaryIdAttribute]),
+  );
+  const choices = new Set(
+    Object.keys(schema.optionSets ?? {}).filter((name) => ours(schema.optionSets[name]) && !isKeptChoice(name)),
+  );
   // Another Solution source that builds on one of the tables or choices depends on it.
   const uses = (table) =>
     Object.values(table.attributes).some(
@@ -782,10 +791,12 @@ function sourcedOnlyBy(api, uniquename) {
     throw dependenciesExist();
   const tables = new Set(introduced.map(([logical]) => logical));
   const columns = Object.entries(schema.tables).flatMap(([logical, table]) =>
-    tables.has(logical)
+    tables.has(logical) || isUnclaimed(logical)
       ? []
       : Object.values(table.attributes)
-          .filter((attribute) => attribute.isCustomField && ours(attribute))
+          .filter(
+            (attribute) => attribute.isCustomField && !isPrimary(mappings[logical], attribute.name) && ours(attribute),
+          )
           .map((attribute) => [logical, attribute.name]),
   );
   const added = new Set(columns.map(([logical, column]) => `${logical}.${column}`));
@@ -799,7 +810,7 @@ function sourcedOnlyBy(api, uniquename) {
         const relationship = schema.relationships[lower(c.name)];
         return (
           tables.has(logical) ||
-          ours(relationship) ||
+          (ours(relationship) && !isUnclaimed(logical)) ||
           (tables.has(lower(c.rel.entity)) && Boolean(relationship) && !elsewhere(relationship))
         );
       }

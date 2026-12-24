@@ -978,8 +978,11 @@ state before you try this with data that you need.
   connection references and masking rules. An upgrade follows it too: it deletes what the new version no longer has.
 - A component stays while another managed solution has it. What the platform itself has stays too, such as the table
   `account` and its own columns.
-- A table that the managed solution has only as a shell (`behavior="2"`) is not taken over: it stays unmanaged, with its
-  rows and its primary columns (recorded).
+- A table is taken over only when `solution.xml` lists it with all its parts (`behavior="0"`). A ZIP also names a table for a
+  view, a form or a column of it: with `behavior="1"` or `"2"`, or without a root component. Such a table stays unmanaged,
+  with its rows, its key and its primary name (recorded for `behavior="2"`).
+- Columns, keys, relationships and choices that a ZIP lists without a root component for their table, or for the choice, stay
+  too. This is Mirage's own safeguard.
 - A component that a configured Solution source defines cannot go while its files are there. It gets the definition of the
   source back (a role or profile at the next start at the latest), and a column loses its data. A whole table of a source keeps its rows. Dataverse has no sources, so this is
   a rule of Mirage.

@@ -1184,8 +1184,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   solution again if a test needs the role after that.
 - **Uninstalling a managed solution now deletes more, with the data.** As recorded in Dataverse, a managed import takes over the
   unmanaged components of the same name or id, also with `OverwriteUnmanagedCustomizations` false, and its uninstall deletes
-  them, although an unmanaged solution has them too: columns and tables go with their data. Before, they stayed. Copy the
-  state before you uninstall a managed solution over components that you need. The `message` of the uninstall job names the
+  them, although an unmanaged solution has them too: columns and tables go with their data. Before, they stayed. A table of
+  which the ZIP has only a view, a form or a column stays with its rows. Copy the state before you uninstall a managed solution over components that you need. The `message` of the uninstall job names the
   tables and columns. [What goes and what stays](../mirage/docs/dataverse-api.md#uninstalling-a-managed-solution).
 - An import replaces the content of a web resource that you changed by a request. Before, the changed content stayed.
 - An imported role or column security profile is also a component of `Default`, as recorded.

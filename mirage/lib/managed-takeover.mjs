@@ -3,6 +3,7 @@
 // 2026-12-24, two runs, for a column security profile, a web resource, a view, a column, a global choice and an environment
 // variable with its value). What a Solution source defines cannot go while its files are there: it gets the definition of the
 // source back, and a column loses its data. Dataverse has no sources; this is Mirage's own rule.
+import { isApiTable } from './dataverse-custom-columns.mjs';
 import { inSource, layerStack, managedLayerOf } from './dataverse-metadata-relationships.mjs';
 import { managedSolutionIds } from './dataverse-solution-components.mjs';
 import { standardGlobalOptionSets, standardTableDef } from './dataverse-standard.mjs';
@@ -62,7 +63,7 @@ function sourceOf(schema, kind, logical, name) {
  * `unmanaged` for one that only the organization itself or unmanaged solutions have, `source` for one of these that an unmanaged
  * Solution source defines, and '' for a part of the platform, of a managed solution or of a managed Solution source.
  */
-export function partOwners(api) {
+function partOwners(api) {
   const { state } = api.store;
   const schema = typeof api.schema === 'function' ? api.schema() : api.schema;
   const layers = schema?.layers ?? [];
@@ -77,6 +78,53 @@ export function partOwners(api) {
     if (sources.some(isManagedSource)) return '';
     return sources.length ? 'source' : 'unmanaged';
   };
+}
+
+/** The key or the primary name of a table, which goes only with the table. */
+export const isPrimary = (mapping, name) =>
+  name === mapping?.idColumn || mapping?.fields?.[name]?.columnMetadata?.isPrimaryName === true;
+
+/**
+ * What the managed Solution `archive` takes over of an organization (partOwners), and what of it the archive only names.
+ *
+ * A Solution lists a table in its XML also when it has no more than a view, a form or a column of it. Such a table is not the
+ * Solution's: only one with all its parts (behavior 0) is taken over. Its key and its primary name are the table's. A column
+ * or a key is the Solution's when solution.xml names its table with any behavior, a many-to-many relationship when it names one
+ * of the two tables or the relationship, any other when it names the table of the lookup, and a choice when it names the choice.
+ * Everything else stays as it is: an uninstall would delete it with its data.
+ *
+ * takes(kind, logical, name) is the owner that loses the part, or ''. isOnlyNamed tells the parts of the organization that the
+ * archive names and does not take. isMember tells which of the imported members are components of the Solution.
+ */
+export function takeoverRules(api, archive) {
+  if (archive.solution.managed !== true) return { takes: () => '', isOnlyNamed: () => false, isMember: () => true };
+  const { state } = api.store;
+  const ownerOf = partOwners(api);
+  const roots = archive.manifest?.solution?.rootComponents ?? [];
+  const behaviors = tableBehaviors(roots);
+  const named = new Set(roots.map(({ type, schemaName }) => `${type}|${lower(schemaName)}`));
+  const hasRelationship = (name) => {
+    const rel = archive.relationships.find(({ schemaName }) => lower(schemaName) === lower(name));
+    if (rel?.type !== 'many-to-many') return behaviors.has(lower(rel?.referencingEntity));
+    return (
+      named.has(`10|${lower(name)}`) || [rel.entity1, rel.entity2].some((logical) => behaviors.has(lower(logical)))
+    );
+  };
+  const isTable = (kind, logical, name) =>
+    kind === 'entity' || (kind === 'attribute' && isPrimary(state.mappings[logical], name));
+  const has = (kind, logical, name) => {
+    if (isTable(kind, logical, name)) return behaviors.get(lower(logical)) === 0;
+    if (kind === 'optionset') return named.has(`9|${lower(logical)}`);
+    return kind === 'relationship' ? hasRelationship(name) : behaviors.has(lower(logical));
+  };
+  const ownerOfPart = (kind, logical, name) =>
+    isTable(kind, logical, name) ? ownerOf('entity', logical) : ownerOf(kind, logical, name);
+  const takes = (kind, logical, name = null) => (has(kind, logical, name) ? ownerOfPart(kind, logical, name) : '');
+  const isOnlyNamed = (kind, logical, name = null) =>
+    !has(kind, logical, name) && ownerOfPart(kind, logical, name) !== '';
+  const isMember = ({ kind, logical, name, created }) =>
+    created || (kind !== 'optionset' && behaviors.has(lower(logical))) || !isOnlyNamed(kind, logical, name);
+  return { takes, isOnlyNamed, isMember };
 }
 
 /**
@@ -99,5 +147,21 @@ export function rowOwners(api) {
     if (managed.has(guid(componentOrigin?.[guid(id)]))) return '';
     if ((solutionPayloads?.[guid(id)]?.layers ?? []).some((layer) => managed.has(guid(layer.solutionId)))) return '';
     return sourceSolutionComponents?.baseline?.[key] || seeded.has(key) ? ofSource : 'unmanaged';
+  };
+}
+
+/**
+ * The same doubt for the uninstall of a managed Solution source: a table or a global choice that the organization made itself is
+ * its own unless `rootComponents`, of the source, claim it. isKept(logical) tells it of a table as a whole, isUnclaimed(logical)
+ * of its columns and relationships, isKeptChoice(name) of a choice.
+ */
+export function keptFromSource(state, rootComponents) {
+  const behaviors = tableBehaviors(rootComponents);
+  const choices = new Set(rootComponents.filter(({ type }) => type === 9).map(({ schemaName }) => lower(schemaName)));
+  const made = new Set(Object.keys(state.dataverse?.globalOptionSets ?? {}).map(lower));
+  return {
+    isKept: (logical) => isApiTable(state.mappings[logical]) && behaviors.get(logical) !== 0,
+    isUnclaimed: (logical) => isApiTable(state.mappings[logical]) && !behaviors.has(logical),
+    isKeptChoice: (name) => made.has(lower(name)) && !choices.has(lower(name)),
   };
 }

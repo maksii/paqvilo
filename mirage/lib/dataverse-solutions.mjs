@@ -58,7 +58,7 @@ import { archivePlugins, pluginComponents } from './solution-plugin-import.mjs';
 import { addStepMessages, registrationOrganization } from './dataverse-plugin-registration.mjs';
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
-import { isPlatformColumn, partOwners, rowOwners, tableBehaviors } from './managed-takeover.mjs';
+import { isPlatformColumn, rowOwners, tableBehaviors, takeoverRules } from './managed-takeover.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
   installSolutionDelete,
@@ -1640,7 +1640,9 @@ function applyEntityMetadata(state, entity, attributes, outcome, existed, overwr
   copyEntityAttributeMetadata(state, mapping, logical, attributes, outcome);
 }
 
+// Answers the names of the keys it created.
 function applyEntityKeys(c, key, mapping, entity, logical, members) {
+  const created = new Set();
   for (const sourceKey of entity.keys ?? []) {
     const exists = (mapping.alternateKeys ?? []).some((item) => lower(item.name) === lower(sourceKey.name));
     if (!exists)
@@ -1649,16 +1651,18 @@ function applyEntityKeys(c, key, mapping, entity, logical, members) {
         KeyAttributes: sourceKey.attributes,
         DisplayName: blockOf(sourceKey.labels),
       });
+    if (!exists) created.add(sourceKey.name);
     members.push({ kind: 'key', logical, name: sourceKey.name, created: !exists });
   }
+  return created;
 }
 
-function applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, shell, layers }) {
-  const { outcome, existed, tableReplaced } = table;
+function applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, isOnlyNamed, layers }) {
+  const { outcome, existed, tableReplaced, createdKeys } = table;
   const primary = (attribute) => attribute.name === entity.primaryNameAttribute || attribute.isPrimaryName === true;
   const entityKept = existed && !tableReplaced && unmanagedOnTop('entity', logical);
-  // A shell brings nothing of the table itself, so a table that is there stays whose it is (recorded).
-  if (!(shell && existed))
+  // What the archive only names stays whose it is (recorded for a shell).
+  if (!(existed && isOnlyNamed('entity', logical)))
     layers.push({
       kind: 'entity',
       logical,
@@ -1671,6 +1675,7 @@ function applyEntityLayers({ entity, logical, attributes, choices, table, unmana
   // Every column of the table takes its layer, the primary name column included (its body keeps IsPrimaryName).
   for (const attribute of attributes) {
     const kept = outcome.get(attribute.name) === 'kept';
+    if (kept && isOnlyNamed('attribute', logical, attribute.name)) continue;
     const choice = choices.get(attribute.name);
     layers.push({
       kind: 'attribute',
@@ -1687,12 +1692,13 @@ function applyEntityLayers({ entity, logical, attributes, choices, table, unmana
   for (const [name, choice] of choices)
     if (choice.system)
       layers.push({ kind: 'attribute', logical, name, body: null, applied: !choice.kept, kept: choice.kept, choice });
-  for (const sourceKey of entity.keys ?? [])
-    layers.push({ kind: 'key', logical, name: lower(sourceKey.name), body: null, applied: true, kept: false });
+  for (const { name } of entity.keys ?? [])
+    if (createdKeys.has(name) || !isOnlyNamed('key', logical, name))
+      layers.push({ kind: 'key', logical, name: lower(name), body: null, applied: true, kept: false });
 }
 
 function applyEntity({ c, state, entity, managed, overwrite, rules, log, members, layers }) {
-  const { replaces, takes, unmanagedOnTop, isShell } = rules;
+  const { replaces, takes, unmanagedOnTop, isOnlyNamed } = rules;
   const logical = entity.logicalName;
   const attributes = importableAttributes(entity);
   const table = applyEntityTable({ c, state, entity, attributes, replaces, takes, managed, log });
@@ -1700,7 +1706,7 @@ function applyEntity({ c, state, entity, managed, overwrite, rules, log, members
   const mapping = state.mappings[logical];
   applyEntityMetadata(state, entity, attributes, table.outcome, table.existed, overwrite || takes('entity', logical));
   const choices = applyColumnOptions({ api: c.api, entity, table, managed, replaces, unmanagedOnTop });
-  applyEntityKeys(c, table.key, mapping, entity, logical, members);
+  table.createdKeys = applyEntityKeys(c, table.key, mapping, entity, logical, members);
   for (const attribute of attributes)
     members.push({
       kind: 'attribute',
@@ -1708,8 +1714,7 @@ function applyEntity({ c, state, entity, managed, overwrite, rules, log, members
       name: attribute.name,
       created: table.outcome.get(attribute.name) === 'created',
     });
-  if (managed)
-    applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, shell: isShell(logical), layers });
+  if (managed) applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, isOnlyNamed, layers });
 }
 
 function applyEntities({ c, state, entities, relationships, managed, overwrite, rules, log, members, layers }) {
@@ -1739,7 +1744,7 @@ function createRelationship(api, state, rel, { kind, body, entity }, attribute, 
   copyRelationshipFacts(relationshipSides(state, rel.schemaName), rel);
 }
 
-function applyRelationships(api, state, archive, managed, log, members, layers) {
+function applyRelationships({ api, state, archive, managed, isOnlyNamed, log, members, layers }) {
   const attributes = new Map(
     archive.entities.flatMap((entity) => entity.attributes.map((a) => [`${entity.logicalName}.${a.name}`, a])),
   );
@@ -1753,7 +1758,7 @@ function applyRelationships(api, state, archive, managed, log, members, layers) 
     if (!existed) createRelationship(api, state, rel, bodies, attribute, created);
     log.push({ kind: 'relationship', name: rel.schemaName, action: existed ? 'kept' : 'created' });
     members.push({ kind: 'relationship', logical: entity, name: rel.schemaName, created: !existed });
-    if (managed)
+    if (managed && !(existed && isOnlyNamed('relationship', entity, rel.schemaName)))
       layers.push({
         kind: 'relationship',
         logical: entity,
@@ -1839,9 +1844,6 @@ function applyManagedLayers(api, state, archive, ownId, layers) {
   projectManagedFlags(api);
 }
 
-const isPrimary = (mapping, name) =>
-  name === mapping?.idColumn || mapping?.fields?.[name]?.columnMetadata?.isPrimaryName === true;
-
 function apply(api, archive, { overwrite, origin, version, caller }, log) {
   const state = api.store.state;
   const c = { api, origin, version, headers: {}, caller, imported: true };
@@ -1851,17 +1853,8 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
   const ownId =
     (state.tables.solution ?? []).find((s) => lower(s.uniquename) === lower(archive.solution.uniqueName))?.solutionid ??
     null;
-  const behaviors = tableBehaviors(archive.manifest?.solution?.rootComponents);
-  const isShell = (logical) => behaviors.get(logical) === 2;
-  const ownerOf = partOwners(api);
-  // A managed import takes over the parts that no managed solution has, also without `overwrite` (managed-takeover.mjs). The key
-  // and the primary name of a table are the table's.
-  const takes = (kind, logical, name = null) => {
-    if (!managed) return '';
-    const isTable = kind === 'entity' || (kind === 'attribute' && isPrimary(state.mappings[logical], name));
-    if (isTable && isShell(logical)) return '';
-    return isTable ? ownerOf('entity', logical) : ownerOf(kind, logical, name);
-  };
+  // A managed import takes over the parts that no managed solution has, also without `overwrite` (managed-takeover.mjs).
+  const { takes, isOnlyNamed, isMember } = takeoverRules(api, archive);
   const unmanagedOnTop = (kind, logical, name = null) => {
     const layer = managedLayerOf(api, kind, logical, name);
     return layerStack(layer).length ? activeOnTop(api, layer) : !takes(kind, logical, name);
@@ -1873,7 +1866,7 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
   };
   const replaces = (kind, logical, name = null) => {
     if (!managed) return overwrite;
-    if (kind === 'entity' && isShell(logical)) return false;
+    if (isOnlyNamed(kind, logical, name)) return false;
     return becomesTop(kind, logical, name) && (overwrite || !unmanagedOnTop(kind, logical, name));
   };
   applyOptionSets({
@@ -1893,12 +1886,12 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
     relationships: archive.relationships,
     managed,
     overwrite,
-    rules: { replaces, takes, unmanagedOnTop, isShell },
+    rules: { replaces, takes, unmanagedOnTop, isOnlyNamed },
     log,
     members,
     layers,
   });
-  applyRelationships(api, state, archive, managed, log, members, layers);
+  applyRelationships({ api, state, archive, managed, isOnlyNamed, log, members, layers });
   for (const member of members) member.taken = member.created ? '' : takes(member.kind, member.logical, member.name);
   // The uninstall empties a column of a Solution source that is taken over on its own. A whole table of a source keeps its rows:
   // what Dataverse would do is not recorded.
@@ -1907,8 +1900,9 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
       layer.kind === 'attribute' &&
       takes('attribute', layer.logical, layer.name) === 'source' &&
       !takes('entity', layer.logical);
+  const own = members.filter(isMember);
   if (managed) applyManagedLayers(api, state, archive, ownId, layers);
-  return members;
+  return own;
 }
 
 // The publisher row of an imported solution: found by unique name or created, then refreshed from the archive.
