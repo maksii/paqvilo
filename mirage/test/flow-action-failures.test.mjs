@@ -140,7 +140,7 @@ test('a retried 503 that never recovers fails the action with every attempt jour
   );
 });
 
-// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: a child flow that answered 500 fails its action with the code InternalServerError, read with result(); the answer of the parent flow is that of Mirage
+// @test-kind observation: a child flow in a hosted Power Automate environment, recorded 2026-12-23, two runs: its Response of 500 fails the parent action with the code InternalServerError. The answer of the parent run is Mirage's own.
 test('a child flow Response of 500 fails the parent Workflow action', async () => {
   const definition = withHandlers({
     type: 'Workflow',

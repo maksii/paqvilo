@@ -803,7 +803,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
     the same time. The publish gives both one new version and keeps `modifiedon`.
   - `statecode` and `statuscode` count at once, without a publish.
   - A change back to the published values waits too: `componentstate` stays 1 until the publish.
-  - Not recorded: the images of a step, and the version that `If-Match` takes while a change waits. Mirage takes both.
+  - Not recorded, because it is outside the purpose of a local development tool: the images of a step, and the version
+    that `If-Match` takes while a change waits. Mirage takes both.
   - An edit in `/_sim/` shows at once and replaces what waits for the same columns. Column security hides a value that
     waits as it hides the stored one.
 - `CopySystemForm` always makes a new form, which is published at once. `Target` gives its `formid` and `name`; other
@@ -960,8 +961,8 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
 - An import adds the plug-in assemblies, types, steps and images of the zip as rows, as a Solution source does. The
   enabled steps then [run](dataverse-plugins.md#uploaded-assemblies-run-by-default) when they are called.
   [`PublishWorkflows` decides](dataverse-plugins.md#plug-in-steps-of-an-import) which steps are enabled. An assembly in
-  another isolation than Sandbox or above 16 MB is refused with the answer of an upload, and nothing is imported (a local
-  choice, not recorded for an import).
+  another isolation than Sandbox or above 16 MB is refused with the answer of an upload, and nothing is imported (a
+  local choice; the answer of an import is outside the purpose of a local development tool and not recorded).
 - `ImportSolution` and `ImportSolutionAsync` refuse a custom API whose plug-in type is neither in the organization nor in
   the zip, and leave nothing behind, as recorded: 400 `0x80040216` for an unknown export key, 404
   `0x80040217` for an unknown id, and 500 `0x80048033` when `solution.xml` lists the type in `MissingDependencies`. An
@@ -1659,7 +1660,7 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     The last cannot be recorded: the recorded organization has no store for retained data, and Dataverse answers 400
     "Insights store database is not provisioned for this organization.".
   - The flow action List rows follows the Web API. How Dataverse answers it to a caller who reads the column masked is not
-    recorded.
+    recorded: it needs a connection signed in as that caller and is outside the purpose of a local development tool.
   - **Masked columns in SQL (TDS).** A System Administrator reads stored values with their own types and may use the
     columns anywhere. How Dataverse answers other callers is not recorded. Mirage shows them the masked value, as text
     (`nvarchar`) also for a number, and refuses the column with error 50000 and the message above in `WHERE`,

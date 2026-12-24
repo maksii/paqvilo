@@ -164,13 +164,13 @@ test("Site/EnableCustomPluginError true shows the plug-in's exception message ex
   ]);
 });
 
-// @test-kind unproven: other casings of the setting were not captured; the case-insensitive parse follows the toolkit's other Boolean site settings (Site/BootstrapV5Enabled)
+// @test-kind observation: hosted basic forms, recorded 2026-12-24, two runs: with the setting TRUE the panel shows the plug-in's message. That recording shows it with false and without the setting too, so it does not prove how the text is read.
 test('Site/EnableCustomPluginError is read case-insensitively', async (t) => {
   const { post } = await fixture(t, { customPluginError: 'TRUE' });
   await refused(await post('InsertButton', { title: 'ab' }), REFUSAL);
 });
 
-// @test-kind compatibility: Microsoft Learn, Display plug-in error (https://learn.microsoft.com/power-pages/admin/view-portal-error-log#display-plugin-error): absent is false; an explicit false was not captured
+// @test-kind compatibility: Microsoft Learn, Display plug-in error (https://learn.microsoft.com/power-pages/admin/view-portal-error-log#display-plugin-error): absent is false. The recordings differ: on 2026-11-15 a refusal in PreValidation showed the unknown failure without the setting; on 2026-12-24 (two runs) a refusal in PreOperation showed the plug-in's message without the setting and with false
 test('Site/EnableCustomPluginError false keeps the unknown failure text', async (t) => {
   const { post } = await fixture(t, { customPluginError: 'false' });
   const response = await post('InsertButton', { title: 'ab' });

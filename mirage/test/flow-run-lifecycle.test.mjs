@@ -1,7 +1,7 @@
 // Flow run lifecycle (flow-runtime.mjs runTrackedFlow, flow-runs.mjs createHostFlowRuns): approval waits answered through
 // /_sim/api/flow-waits on a standalone runtime, delay and timeout waits on a manual scheduler, restart re-arming from the state
 // file, secure outputs, connector retry policies, child flows and CancelAllCloudFlowRuns.
-// @test-kind unproven: local model of waits, retries, child flows and cancellation of a run; no recording of a live run backs these statuses.
+// @test-kind unproven: local model of waits, retries and cancellation of a run, and of a child flow that waits; no recording of a live run backs these statuses. What a parent reads of a child flow is recorded, see the tests with their own tag.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

@@ -1,4 +1,4 @@
-// @test-kind unproven: local model of the designer steps of a custom process action; Learn places them in the main operation (https://learn.microsoft.com/power-apps/developer/data-platform/workflow-custom-actions), no recorded run exists
+// @test-kind unproven: local model of the designer steps of a custom process action; Learn places them in the main operation (https://learn.microsoft.com/power-apps/developer/data-platform/workflow-custom-actions), the recorded runs (custom-action-assigned-outputs.test.mjs) show only steps that assign outputs
 // The steps are the shapes classic-workflow-xaml.mjs reads; WF expressions name an argument like a variable. All names are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';

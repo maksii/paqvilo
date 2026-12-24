@@ -398,9 +398,11 @@ takes its marks from the locale data (uncaptured).
   rule, a step handler's `reject(message)`, a plug-in type's throw or a CLR plug-in), the form re-renders with status
   200 and `An unknown failure has occurred. Error ID # [<id>]`; `<id>` is a new GUID also sent as `x-ms-request-id` and
   recorded as the diagnostic's `errorId`. With site setting `Site/EnableCustomPluginError` `true` (any case) the panel
-  shows the plug-in's message as escaped text. The trace and diagnostic always keep the message. Multistep steps answer
-  the simulator's request error page with the error's status, and lists keep their grid error message, even though
-  Microsoft documents the setting for them.
+  shows the plug-in's message as escaped text. The recordings differ here: a refusal in PreValidation showed the unknown
+  failure without the setting (recorded 2026-11-15), a refusal in PreOperation showed the plug-in's message without it
+  and with `false` (recorded 2026-12-24, two runs). Mirage follows the first for every stage. The trace and diagnostic
+  always keep the message. Multistep steps answer the simulator's request error page with the error's status, and lists
+  keep their grid error message, even though Microsoft documents the setting for them.
 - **Other write failures**, including an ordinary plug-in exception (0x80040224), show "An error occurred while
   processing your request. Please try again." unless the site sets `observed.formSubmissionErrorMessage` with
   `evidence`; that setting never changes a plug-in refusal. A permission failure inside the write uses the portal

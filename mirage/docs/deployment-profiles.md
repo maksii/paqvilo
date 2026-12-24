@@ -286,8 +286,8 @@ secrets:
   - 400 `0x80040216` for an unknown name and for a variable of another type; 400 `0x80040203` for an empty name; 400
     `0x80048d19` for a `null` name.
   - The refused action is `Failed` and has no `error`: read `body('<action>')?['error']`, not `actions('<action>')?['error']`.
-  - Not recorded: a flow whose user has no rights in Dataverse (403 here) or no role on the vault. Without a `secrets` map
-    Mirage answers 501.
+  - Not recorded, because it is outside the purpose of a local development tool: a flow whose user has no rights in
+    Dataverse (403 here) or no role on the vault. Without a `secrets` map Mirage answers 501.
 - `NotifyEnvironmentVariableSecretChange` only validates its arguments.
 - `RetrieveEnvironmentVariables`, OData reads of `environmentvariablevalues` and `/_sim/api/environment` return the
   reference only. The environment table omits `value` and `effectiveValue` for secret definitions, reports `defaultValue` as

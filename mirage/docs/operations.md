@@ -384,7 +384,7 @@ first. A flow with no Response action returns 202 while delayed work continues. 
 | Response 501, 505 or 599 (another 5xx follows)                                                                                          | That status, `00000007` `ServerError`                                                                                                                                           |
 | No Response action in the definition, however the run ends                                                                              | 202 `0000000B` `Default`                                                                                                                                                        |
 | The run ends without answering its Response (a failed action, a computed 3xx, `Terminate` with any status, a cancelled run)             | 400 `IncorrectPayload`, "The server did not receive a response from an upstream server. Request tracking id '<runId>'."                                                         |
-| No Response within 120 seconds of the request (also a data pack's cloud-flow handler that does not answer within 120 seconds: inferred) | 400 `IncorrectPayload` `BadGateway`                                                                                                                                             |
+| No Response within 120 seconds of the request (also a data pack's cloud-flow handler that does not answer within 120 seconds: own rule) | 400 `IncorrectPayload` `BadGateway`                                                                                                                                             |
 
 A run ends Succeeded also when its Response has a status of 400 or above. Online, a Response 205 is answered only after about two
 minutes, and sometimes with "Content length mismatch"; Mirage answers it at once.
@@ -597,7 +597,8 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
     `InvalidTemplate`. Its error is described under [failed actions](#failed-actions-and-expressions).
   - An `Http` action or a child flow that answered an error status has the reason phrase as its code (`NotFound`,
     `InternalServerError`), the answer as its `outputs` and no `error`. Status 429 is `429` for `Http` and `TooManyRequests` for a
-    child flow. A connector action follows the child flow here (not recorded).
+    child flow. A connector action does the same: `BadRequest`, `Forbidden` and `NotFound` were recorded with the
+    Dataverse connector (2026-12-24, two runs), its other statuses follow the child flow.
   - A `ParseJson` that does not match its schema has the code `ValidationFailed` and `{ "errors": [...] }` as its `outputs`.
     Mirage lists the first mismatch, and only the text of a wrong type is the one of the service.
   - A `Scope`, `If`, `Switch` or loop with a failed action has the code and the error code `ActionFailed` and no `outputs`.
@@ -709,7 +710,8 @@ The refusals are those of Power Automate (recorded 2026-12-23):
 | `All`, or none   | A token and no `sig`                             | 401 `OAuthAccessPolicyNotFound`                   |
 | Any              | A malformed token, or one with a wrong signature | 401 with the text `MISE unauthorized.`, no JSON   |
 
-An expired token answers like one with a wrong signature here (not recorded). A token of another tenant was not recorded.
+An expired token answers like one with a wrong signature here. The hosted answer to it and to a token of another tenant is
+outside the purpose of a local development tool and not recorded.
 
 A runtime without a local Dataverse API issues no tokens. It keeps the signature in every URL, does not read the
 `Authorization` header, runs the flow and reports `FLOW_TRIGGER_CALLER_UNCHECKED`. `POST /_sim/api/flow-triggers/<flowId>` is

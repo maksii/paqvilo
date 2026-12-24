@@ -202,13 +202,14 @@ whether a step executes.
 and workflow flags and `none` filter: the request messages of the official SDK assemblies plus the data, bulk, retention
 and archive messages, and the queue, e-mail, recurrence, sharing and Replicate messages. Their ids, flags and
 `categoryname` were read online on 2026-12-23, in two runs. Only the private messages InviteUser, PromoteToAdmin and
-SetDevErrors, whose id is not recorded, get a local id. Web API actions whose message has another name (AddMembersTeam is AddMembers, SetParentTeam and
-SetParentSystemUser are SetParent, AddPrivilegesRole is AddPrivileges, RemovePrivilegeRole is RemovePrivilege,
-ReplacePrivilegesRole is ReplacePrivileges, ...) seed no message: a step registers on the message, and a step that names
-the action is reported as unsupported with the name to use. A saved state moves its steps from a local id to the recorded
-one at the next start. Other Web API operation names seed a message with a local id. Messages a Microsoft solution
-installs come from the exported Solution or the project's `observed.sdkMessages`. A custom API created, renamed, rebound
-or deleted at runtime gets, replaces or loses its `sdkmessage` row and filter at once.
+SetDevErrors get a local id. Their ids are outside the purpose of a local development tool and not recorded. Web API
+actions whose message has another name (AddMembersTeam is AddMembers, SetParentTeam and SetParentSystemUser are
+SetParent, AddPrivilegesRole is AddPrivileges, RemovePrivilegeRole is RemovePrivilege, ReplacePrivilegesRole is
+ReplacePrivileges, ...) seed no message: a step registers on the message, and a step that names the action is reported
+as unsupported with the name to use. A saved state moves its steps from a local id to the recorded one at the next
+start. Other Web API operation names seed a message with a local id. Messages a Microsoft solution installs come from
+the exported Solution or the project's `observed.sdkMessages`. A custom API created, renamed, rebound or deleted at
+runtime gets, replaces or loses its `sdkmessage` row and filter at once.
 
 **Filters per table.**
 
@@ -365,7 +366,7 @@ UpdateMultiple step runs. As recorded:
   named twice and with a step that fails.
 - A POST, and a PATCH with `If-Match: *`, run the steps of Create and Update (recorded in one run).
 
-Not recorded:
+Not recorded, because it is outside the purpose of a local development tool:
 
 - Whether an **asynchronous** step without a filter runs. Dataverse would have written a system job for every upsert of
   the organization during the recording, also those of other apps. Mirage runs it like the synchronous ones.
@@ -407,13 +408,14 @@ Not recorded:
   | `{statecode: 1, statuscode: 2}`, `{statuscode: 1}`     | 400, 2 is not a valid status code                 |
   | both columns in both entries                           | 204, the state and reason of the last entry apply |
 
-  Entries for different rows do not affect each other: each row gets its own columns in any order, and a `statuscode` alone
-  is checked against the stored state of its own row, whatever state another entry sets. The metadata of `statuscode` names
-  the state of each reason, added ones included. A refused request writes nothing: every row keeps its values, `modifiedon`
-  and row version. This was recorded on the Web API, the last line of the table also through `IOrganizationService`; SOAP runs
-  the same message. Every Update step sees the columns of its own entry in Target, also a state that is not applied. Not
-  recorded: a `statuscode` alone before an entry without state columns, and two different reasons that both fit. Mirage
-  follows the steps above there.
+  Entries for different rows do not affect each other: each row gets its own columns in any order, and a `statuscode`
+  alone is checked against the stored state of its own row, whatever state another entry sets. The metadata of
+  `statuscode` names the state of each reason, added ones included. A refused request writes nothing: every row keeps
+  its values, `modifiedon` and row version. This was recorded on the Web API, the last line of the table also through
+  `IOrganizationService`; SOAP runs the same message. Every Update step sees the columns of its own entry in Target,
+  also a state that is not applied. Not recorded, because it is outside the purpose of a local development tool: a
+  `statuscode` alone before an entry without state columns, and two different reasons that both fit. Mirage follows the
+  steps above there.
 
   UpsertMultiple merges the columns of an existing row named twice, and a new row named twice answers 412 `0x80040237`
   "A record with matching key values already exists." with nothing written (both recorded). For the same column twice, and
@@ -449,9 +451,9 @@ asynchronous steps too. This was recorded on 2026-12-24 in two runs.
   written. In stage 40 every row stays, also the refused one. The steps of the rows after it do not run, and the
   asynchronous steps run for the bulk message and for the rows up to the refused one.
 
-Not recorded: the value of `NoSqlReadBeforeUpdate` (Mirage answers true) and whether the asynchronous step has it (in
-Mirage it does not), a step on another message than `Upsert` that fails, and these messages sent by a plug-in, which Mirage
-refuses with 501 `LocalPluginBulkUnsupported`.
+Not recorded, because it is outside the purpose of a local development tool: the value of `NoSqlReadBeforeUpdate`
+(Mirage answers true) and whether the asynchronous step has it (in Mirage it does not), a step on another message than
+`Upsert` that fails, and these messages sent by a plug-in, which Mirage refuses with 501 `LocalPluginBulkUnsupported`.
 
 ## Execution context
 
@@ -819,9 +821,9 @@ This is what the Dataverse sandbox does, recorded on 2026-12-23 in two runs, and
 in `dependencies` of a trusted descriptor follow the same rule.
 
 An upload of a package whose plug-in assembly has no `TargetFrameworkAttribute` is refused with 400 `0x80040265`, as in
-Dataverse (eight packages, recorded on 2026-12-23 and again on 2026-12-24). A normal SDK build adds the attribute; a build with `csc` alone needs it
-in the source. Dataverse accepts `.NETFramework,Version=v4.6.2`; its answer to other frameworks is not recorded, and
-Mirage accepts them.
+Dataverse (eight packages, recorded on 2026-12-23 and again on 2026-12-24). A normal SDK build adds the attribute; a
+build with `csc` alone needs it in the source. Dataverse accepts `.NETFramework,Version=v4.6.2`; its answer to other
+frameworks is outside the purpose of a local development tool and not recorded. Mirage accepts them.
 
 A reference to an older version of the SDK or of this `Newtonsoft.Json` binds the version that is supplied. A reference to
 a newer version than the supplied one is refused; what Dataverse does with it is not recorded. On Windows this applies to
