@@ -900,7 +900,8 @@ only the rights that it gives itself (recorded 2026-12-24, two runs, with a seco
 | Read              | Those of the second permission | **All rows**                   | **All rows**                  |
 | Read and Write    | Those of the second permission | Those of the second permission | **All rows**                  |
 
-**Warning:** a second permission with Read hides rows, but it does not protect them against changes and deletion. To protect the
+**Warning:** a second permission with Read hides rows, but it does not protect them against `PATCH` and `DELETE` through
+`/_api`. A read of a hidden row answers 403 `90040120`, while a `PATCH` or `DELETE` of the same row answers 204. To protect the
 rows, switch the permission below the inactive one off, or take its Write and Delete rights away. The finding below names each
 such second permission of the export.
 
@@ -972,17 +973,19 @@ The query compares with `00000000-0000-0000-0000-000000000000`, in an OData list
 lookup does not match. Below a Self permission, an OData list compares the lookup itself and joins no contact. Mirage sends
 that form for signed-in visitors too, which is not recorded.
 
-**Warning:** a permission directly below an inactive one gives such a visitor each of its rights on **every row** of the table:
-they can change and delete all rows and create new ones. That stays so when a Contact permission with only Read hides the
-rows from them: a table that looks empty to them is not protected (recorded 2026-12-24, two runs, for the portal Web API). In
-Mirage the same rights apply to the Delete and Deactivate services and to a create form.
+A permission directly below an inactive one also gives such a visitor its Create, Write and Delete rights, on every row
+(recorded 2026-12-24, two runs, through `/_api`):
 
-Check each permission that has the web role for anonymous users and a parent permission:
+| Permissions with the role                        | `PATCH` and `DELETE`                        | `POST` without a parent |
+| ------------------------------------------------ | ------------------------------------------- | ----------------------- |
+| The one below the inactive permission            | 204 for **every row**                       | 204, row created        |
+| That one and a Contact permission with only Read | 204 for **every row**, also the hidden ones | 204, row created        |
 
-- Look for `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` in `mirage inspect`. The text names what these visitors can do.
-- Switch the permission off together with its parent permission, or remove the web role for anonymous users from it.
-- Give Create, Write and Delete to that web role only where everyone may change the table.
-- Do not rely on an empty list, or on `observed.tablePermissionOrphans: closed`: that setting closes the table in Mirage only.
+As for every visitor, a write without the anti-forgery token answers 401 `90040107` and changes nothing. In Mirage the same
+rights apply to the Delete and Deactivate services and to a create form.
+
+To close such a table to these visitors, switch the permission off or remove the web role for anonymous users from it.
+`observed.tablePermissionOrphans: closed` closes it in Mirage only.
 
 These cases are not recorded:
 
