@@ -1578,6 +1578,20 @@ function webTemplateManifestIssue(value) {
     return 'Web template component manifest parameters need distinct IDs.';
   return null;
 }
+/** `data` of a server logic that returned a JSON object: it prints nothing, and a text filter refuses it by this type. */
+class ServerLogicDataDrop extends LiquidDrop {
+  static netTypeName = 'Adxstudio.Xrm.Web.Mvc.Liquid.ServerLogicDataDrop';
+  #data;
+  constructor(data) {
+    super();
+    this.#data = data;
+  }
+  async liquidGet(key, context) {
+    return (await lookupMember(this.#data, key, context)).value;
+  }
+}
+const isJsonObject = (data) => data !== null && typeof data === 'object' && !Array.isArray(data);
+
 /**
  * {% serverlogic name: 'record', operation: 'function', input: value, output: variable %} (the
  * output object has success, status_code, data and raw_result).
@@ -1602,7 +1616,8 @@ class ServerLogicTag extends Tag {
         context: context.snapshot(),
       });
       if (result) {
-        if (output) context.assignGlobal(output, result);
+        const data = isJsonObject(result.data) ? new ServerLogicDataDrop(result.data) : result.data;
+        if (output) context.assignGlobal(output, { ...result, data });
         return;
       }
     }

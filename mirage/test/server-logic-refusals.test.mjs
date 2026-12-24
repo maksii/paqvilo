@@ -170,6 +170,57 @@ test('a file with a syntax error or the delete operator answers 400, and the sam
   assert.match(finding.message, /x_word\.js, line 3/);
 });
 
+// @test-kind observation: paqvilo-developer online-behaviour-parity list-zt-other section 2, two agreeing runs
+test('the serverlogic tag gives the recorded success and status code, and the page renders on', async (t) => {
+  const calls = [
+    ["name:'x_logic', operation:'get'", 'true|200|get|{"ran":"get"}'],
+    ["name:'x_logic', operation:'post'", 'true|200|post|{"ran":"post"}'],
+    ["name:'x_logic', operation:'fail'", 'false|500||'],
+    ["name:'x_logic', operation:'nothing'", 'false|500||'],
+    ["name:'x_logic'", 'false|400||'],
+    ["name:'x_absent', operation:'get'", 'false|404||'],
+    ["name:'x_none', operation:'get'", 'false|403||'],
+    ["name:'x_other', operation:'get'", 'false|403||'],
+    ["name:'x_off', operation:'get'", 'false|404||'],
+    ["name:'x_syntax', operation:'get'", 'false|500||'],
+    ["name:'x_word', operation:'get'", 'false|500||'],
+  ];
+  const page =
+    calls
+      .map(
+        ([args]) =>
+          `{% serverlogic ${args}, output: r %}{{ r.success }}|{{ r.status_code }}|{{ r.data.ran }}|{{ r.raw_result }}\n`,
+      )
+      .join('') + 'end';
+  const logics = [
+    { name: 'x_logic', code: `${GET}\nasync ${POST}\nfunction fail(){throw new Error('invented');}` },
+    { name: 'x_none', roles: [] },
+    { name: 'x_other', roles: [OTHER] },
+    { name: 'x_off', inactive: true },
+    { name: 'x_syntax', code: "function get(){return JSON.stringify({ran:'get'};}" },
+    { name: 'x_word', code: WORD },
+  ];
+  for (const serverLogicResponse of ['hosted', 'local']) {
+    const { app, findings } = await site(t, logics, { page, serverLogicResponse });
+    const response = await fetch(app.url);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), [...calls.map(([, printed]) => printed), 'end'].join('\n'));
+    // Only the two calls that succeed ran.
+    assert.equal((await findings('SERVER_LOGIC_LOG')).length, 2);
+  }
+});
+
+// @test-kind observation: paqvilo-developer online-behaviour-parity list-zt-other section 2, two agreeing runs
+test('data of a serverlogic tag is an object: it prints nothing and a text filter names its type', async (t) => {
+  const page =
+    "{% serverlogic name:'x_logic', operation:'get', output: r %}[{{ r.data }}]\n[{{ r.data | escape }}]\n[{% if r.success == true %}true{% endif %}{% if r.status_code == 200 %}200{% endif %}]";
+  const { app } = await site(t, [{ name: 'x_logic' }], { page });
+  assert.equal(
+    await (await fetch(app.url)).text(),
+    "[]\n[Liquid error: Object of type 'Adxstudio.Xrm.Web.Mvc.Liquid.ServerLogicDataDrop' cannot be converted to type 'System.String'.]\n[true200]",
+  );
+});
+
 // @test-kind contract: the local response mode keeps its own envelope and says why; who may call and what runs is the same
 test('the local response mode refuses the same calls in its own envelope', async (t) => {
   const { call } = await site(

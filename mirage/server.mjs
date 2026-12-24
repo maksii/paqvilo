@@ -4004,6 +4004,8 @@ async function startSimulator(options) {
     assertServerLogicEnabled(portal, (entry) => recordDiagnostic({ ...entry, name: record.name }));
     const identity = currentIdentity();
     assertServerLogicRole(record, identity);
+    // Only the Liquid tag passes an operation: without one it answers 400 and runs nothing (recorded, two runs).
+    if (operation === '') throw error('The serverlogic tag names no operation.', 400, 'SERVER_LOGIC_OPERATION_MISSING');
     const item = operations().find((item) => item.kind === 'server-logic' && item.id === record.id);
     if (item.mode === 'placeholder') operationPlaceholder(item);
     if (item.mode === 'disabled') throw error('This backend operation is explicitly disabled locally.', 503);
@@ -4282,7 +4284,10 @@ async function startSimulator(options) {
       serverLogic: mutableRenderInput(async ({ name, operation, input }) => {
         try {
           const raw = await executeServerLogic({ name, operation, input });
-          if (raw === null) return null;
+          if (raw === null && config().mode === 'live') return null;
+          // An unknown name and a deactivated server logic (recorded, two runs).
+          if (raw === null)
+            throw error(`The export has no active server logic named "${name}".`, 404, 'SERVER_LOGIC_NOT_FOUND');
           let data;
           try {
             data = JSON.parse(raw);

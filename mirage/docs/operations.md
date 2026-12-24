@@ -204,6 +204,22 @@ says 400.
 | `HEAD` or `OPTIONS` (in both modes)                              | 406    | No body and no content type                             |
 | The file has a syntax error, or uses the `delete` operator       | 400    | `Exception occurred while processing this request`      |
 
+The Liquid tag `{% serverlogic name: 'x_logic', operation: 'get', output: r %}` leaves the page at 200 and lets it render
+on. Its output says what happened (recorded, two runs), in both modes:
+
+| Tag                                                                                            | `r.success` | `r.status_code` |
+| ---------------------------------------------------------------------------------------------- | ----------- | --------------- |
+| The function returns                                                                           | true        | 200             |
+| No `operation`                                                                                 | false       | 400             |
+| No web role, or none that the visitor holds                                                    | false       | 403             |
+| Unknown name, or a deactivated server logic                                                    | false       | 404             |
+| The function throws or does not exist, or the file has a syntax error or the `delete` operator | false       | 500             |
+
+- After a failure `r.data` and `r.raw_result` are empty. The reason is in the diagnostics.
+- When the function returns a JSON object, read its members: `{{ r.data.total }}`. `{{ r.data }}` prints nothing, and
+  `{{ r.data | escape }}` prints a Liquid error, because the object is no text. `r.raw_result` is the returned text.
+  `r.data` for any other result was not recorded.
+- A tag without `operation` was recorded for a visitor who holds the web role. Mirage checks the web role first.
 - A deactivated server logic stays off when a Solution in `solutionRoots` has an active copy of it.
 - The `delete` operator was recorded inside the called function. Mirage takes it as a rule for the file: one operator
   anywhere stops every function, and `SERVER_LOGIC_DELETE_REFUSED` names the file and the line. Set the property to

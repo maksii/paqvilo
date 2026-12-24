@@ -270,6 +270,9 @@ Then check the lists below for what your project uses.
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,
   `#.##` writes `.5` for 0.5, and a comma at the end of a format divides by 1000.
+- `{% serverlogic %}` without `operation` gives `status_code` 400, not 500, and an unknown or deactivated server logic 404,
+  not 501. Name the function in `operation`, and correct templates that compare these codes. The guide lists
+  [every code](../mirage/docs/operations.md#calls-that-a-hosted-site-refuses).
 - A Liquid tag ends at its first `%}`, and an output at its first `}}` or `%}`, also inside quotes. A `%}` in an output
   stops the whole page. Assign a text with `}}` in a tag first, and move a `%}` out of a quoted text.
 - A page request with markup in a query value (`<b`, `&#`) or with `<`, `>` or `&` in its path answers 500, as a hosted
