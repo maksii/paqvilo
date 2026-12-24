@@ -87,7 +87,8 @@ helpers (`testing/session.mjs`) is a tool identity: it carries no stamp and no l
 Each exported provider signs in through the runtime's local identity provider with its own protocol. The local
 identity provider answers under its local authority (`GET /_sim/api/session` lists it as
 `identityProvider.providers[].localAuthority`), never at the exported `MetadataAddress` or online endpoints, and uses
-invented local keys only.
+invented local keys only. It answers 403 to a host name other than `localhost`, `127.0.0.1` or `[::1]`, so a tunnel must
+send `localhost` as the host name.
 
 - **OAuth 2.0** (`Authentication/OpenAuth/<Name>/ClientId`, `ConsumerKey` or `AppId`): the portal redirects to the
   authorize page with `response_type=code` and `Scope` (comma-separated in the setting, space-separated in the

@@ -863,7 +863,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `AZURE_POD_IDENTITY_AUTHORITY_HOST` or `AZURE_CLIENT_ID` in `env` or `passEnv`. Remove your own token setup.
 - A companion that refuses calls to other hosts gets no proxy settings, not even for a proxy on loopback.
   `COMPANION_PROXY_IGNORED` names the variables. Let such a service connect to its local endpoints directly. The guard
-  also refuses .NET sockets, name lookups and Node.js datagrams.
+  also refuses .NET sockets, name lookups and Node.js datagrams, and a Node.js `lookup` function that sends `localhost`
+  to another address.
 - An unknown placeholder of a companion service, such as `${dataverseorigin}`, now fails the start and names the
   service, the setting and the known placeholders. Write `$${name}` where the text `${name}` itself is meant, for
   example `$${longdate}`; a `$${...}` that you already use now loses its first `$`. A name in capitals, such as
@@ -984,9 +985,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   example `filename*=UTF-8''...`.
 - The local Blob, Queue and Table endpoints answer only programs and web pages of this machine. Use `localhost`,
   `127.0.0.1` or `[::1]` as the host name: another name, or a page of another site, gets 403 `AuthorizationFailure`.
+  This includes a link to a local blob in web mail: copy the address into the browser instead.
 - `mirage functions-host` answers 403 to a web page of another site and to a host name other than `localhost`,
   `127.0.0.1` or `[::1]`, also for HTTP functions. List the origin of such a page in `Host.CORS` of
   `local.settings.json`, and let a tunnel send `localhost` as the host name.
+- The local identity provider answers 403 to a host name other than `localhost`, `127.0.0.1` or `[::1]`. Let a tunnel
+  send `localhost` as the host name. The SharePoint fixture server refuses such names and web pages of other sites with
+  403 `accessDenied`.
 - The output of a companion service masks every value of `passEnv`, and in `env` also single words and numbers of six or
   more characters. List the names of ordinary settings in `plainEnv` to read them in the log.
 

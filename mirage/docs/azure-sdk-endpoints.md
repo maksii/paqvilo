@@ -68,7 +68,8 @@ file while the runtime is stopped to get new keys. The `development` keys are pu
 
 The storage endpoints answer programs and web pages of this machine. A request under a host name other than `localhost`,
 `127.0.0.1` or `[::1]`, or from a web page of another site, gets 403 `AuthorizationFailure`, also with a valid signature.
-They send no CORS headers, so a script of a portal page cannot read their answers. Upload and download files through the
+This includes a link in web mail: copy the address into the browser instead. The endpoints send no CORS
+headers, so a script of a portal page cannot read their answers. Upload and download files through the
 [portal](storage-providers.md#azure-file-web-api).
 
 ```csharp
