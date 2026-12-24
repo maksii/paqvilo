@@ -898,6 +898,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The text of a refused write of a secured column starts with "Caller user with Id" instead of "SystemUser user with Id".
 - A `POST` that sets a secured lookup to null needs no create permission on it.
 - `Disassociate` empties the lookup of a one-to-many relationship also when it names another row.
+- The `@odata.etag` of a row without a `versionnumber`, such as a row of a data pack, is now different after each start of
+  Mirage. Before, a caller could check guesses of a hidden column against it. `If-Match` works as before. If a write
+  answers 412 after a restart, read the row again. Do not store such an ETag in a test.
 - Column metadata reports that custom lookups, custom customer columns and some standard lookups can be secured. A `PUT`
   of the definition of a lookup you created through the Web API answers 204 instead of 400.
 - In the Dataverse Web API, some reads of a hidden column through a `link-entity` or a lookup answer the error every

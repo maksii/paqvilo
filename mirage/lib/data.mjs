@@ -4,7 +4,7 @@ import { parseDataverseDecimalString } from './dataverse-decimal-input.mjs';
 import { remainingPageTop } from './dataverse-top.mjs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve, basename } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { cloneStateData } from './state-clone.mjs';
@@ -2154,6 +2154,9 @@ function unmappedTable(store, entity) {
   if (!alias) throw new DataError(`No mapping or local table for ${entity}`, 404, 'UnknownEntity');
   return { logical: alias, mapping: store.state.mappings[alias] };
 }
+
+// The key of the ETags of rows without a stored version (DataStore.etag), new in every process.
+const ROW_VERSION_KEY = randomBytes(32);
 
 export class DataStore {
   static {
@@ -8459,7 +8462,9 @@ export class DataStore {
     if (row?.versionnumber != null) return `W/"${scalar(row.versionnumber)}"`;
     // Rows without a stored version get a content-derived version that changes
     // whenever the row changes (Dataverse increments versionnumber instead).
-    const digest = createHash('sha256')
+    // The content holds columns the caller may not read: the key keeps a guess
+    // of their values from being checked outside this process.
+    const digest = createHmac('sha256', ROW_VERSION_KEY)
       .update(JSON.stringify(row ?? {}))
       .digest('hex');
     return `W/"${Number.parseInt(digest.slice(0, 13), 16)}"`;
