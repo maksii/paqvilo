@@ -406,10 +406,15 @@ for (const pipeline of [null, 'native-classic']) {
     await assertLists(read);
     assert.deepEqual(await budgetFindings(app), []);
     for (const row of ['b1', 'b4']) assert.deepEqual(await read(`(${id(row)})?$select=x_name`), checkError);
-    assert.equal((await budgetFindings(app)).length, 2);
+    // The reads by ID of all rows are one entry: its path has no key.
+    const byId = await budgetFindings(app);
+    assert.deepEqual(
+      byId.map(({ path, count }) => [path.endsWith('(<id>)'), count]),
+      [[true, 2]],
+    );
     assert.equal(await page('/one/'), 'one[]absent');
     const findings = await budgetFindings(app);
-    assert.equal(findings.length, 3);
+    assert.equal(findings.length, 2);
     for (const { table: name, authoredLinks, generatedLinks, setting, limit, repeatedJoins } of findings) {
       assert.deepEqual([name, authoredLinks, generatedLinks], ['x_child', 0, 16]);
       assert.deepEqual([setting, limit], ['QueryLinkEntityLimit', 15]);
