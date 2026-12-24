@@ -7050,8 +7050,7 @@ export function createRecordHandlers({
           ),
         ),
       );
-      if (keptRows.has(data)) return created;
-      await afterWrite(c, mapping, { operation: 'create', id: created[mapping.idColumn] });
+      if (!keptRows.has(data)) await afterWrite(c, mapping, { operation: 'create', id: created[mapping.idColumn] });
       return created;
     });
     const id = row[mapping.idColumn];

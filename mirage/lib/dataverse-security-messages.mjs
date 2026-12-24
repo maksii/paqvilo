@@ -270,13 +270,13 @@ function revokeGrants(store, roleId, privilegeId) {
 const MISSING_LISTED = 5;
 // The common end of the two refusals below (recorded 2026-12-23, two runs): who tried what, and the privileges it lacks.
 function lackedPrivileges(user, action, missing) {
-  const listed = missing.slice(0, MISSING_LISTED);
+  const listed = missing.slice(0, MISSING_LISTED).map((g) => `${g.name}(${g.id})/${depthName(g.mask)}/${g.unit} \r\n`);
   return (
     `Calling user (systemuserid=${user.systemuserid}, UserBU=${refId(user.businessunitid) ?? ''}) attempted ` +
     `action='${action}' doesn't have ${missing.length} privilege(s). Please add missing privilege(s) to user either by ` +
     'assigning a role with those privileges or by adding user to a team with the privileges for the action to succeed. ' +
     `First ${listed.length} missed role privilege(s) in format PrivilegeName(PrivilegeId)/Depth/BusinessUnitId are: ` +
-    `${listed.map((g) => `${g.name}(${g.id})/${depthName(g.mask)}/${g.unit} \r\n`).join('')}.`
+    `${listed.join('')}.`
   );
 }
 
@@ -320,8 +320,9 @@ function assertCallerHoldsRoles(api, c, roleIds, unit, action) {
 }
 // Giving or taking a role needs prvAssignRole besides the rights on the two rows (recorded 2026-12-23, two runs).
 function assertCallerAssignsRoles(api, c) {
-  if (limitedByRoles(c) && !(api.principals.privileges(c.user).get('prvAssignRole') > 0))
-    throw api.principals.deniedError(c.user, 'prvAssignRole', 'role');
+  if (!limitedByRoles(c)) return;
+  const granted = api.principals.privileges(c.user).get('prvAssignRole') > 0;
+  if (!granted) throw api.principals.deniedError(c.user, 'prvAssignRole', 'role');
 }
 const rolesOfTeam = (store, teamId) =>
   tableOf(store, 'teamroles')

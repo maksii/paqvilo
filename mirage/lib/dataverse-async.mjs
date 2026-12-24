@@ -409,6 +409,16 @@ function checkJobColumns(data, existing) {
   if (data.recurrencepattern) data.submission = JSON.stringify({ ...JSON.parse(existing.submission), runs: 1 });
 }
 
+// A job that is being canceled cannot be canceled again.
+function assertNotCanceling(existing, from, to) {
+  if (from !== 2 || to !== 3 || Number(existing.statuscode) !== CANCELING) return;
+  throw invalid(
+    `The state transition requested is not valid for the current state. Current state: ${from}, current status: ${CANCELING}, target state: ${to}.`,
+    'InvalidRequest',
+    { innerCode: '0x80044165' },
+  );
+}
+
 // Checks an update against the transition table and fills the status the transition writes. `running` is whether the job
 // has a live run: a cancel or pause of a running job writes its transitional status (see TRANSITIONAL).
 function checkJobUpdate(data, existing, running) {
@@ -423,12 +433,7 @@ function checkJobUpdate(data, existing, running) {
     return;
   }
   const key = `${from}>${to}`;
-  if (key === '2>3' && Number(existing.statuscode) === CANCELING)
-    throw invalid(
-      `The state transition requested is not valid for the current state. Current state: ${from}, current status: ${CANCELING}, target state: ${to}.`,
-      'InvalidRequest',
-      { innerCode: '0x80044165' },
-    );
+  assertNotCanceling(existing, from, to);
   const status = TRANSITIONS[key];
   if (status === undefined) throw invalid(`A system job cannot move from state ${from} to state ${to}.`);
   if ('statuscode' in data && Number(data.statuscode) !== status)
@@ -1183,7 +1188,8 @@ export async function install(
     if (wait > 0) return planStart(jobId, wait);
     if (waited)
       await setRow('asyncoperation', jobId, { statecode: STATE.Ready, statuscode: STATUS.WaitingForResources });
-    const { heldUntil: _held, ...submission } = JSON.parse(row.submission);
+    const submission = JSON.parse(row.submission);
+    delete submission.heldUntil;
     const tables = [...new Set(submission.querySet.map((item) => String(item.EntityName ?? '').toLowerCase()))];
     return runJob(
       store,
