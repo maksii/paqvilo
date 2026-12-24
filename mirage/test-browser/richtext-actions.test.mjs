@@ -60,6 +60,21 @@ test('auto mode follows the rendered editor: the native managed frame or the loc
   );
 });
 
+test('every mode reaches an editor that stands in the page', async (t) => {
+  const page = await browser.newPage();
+  ownedFixture(t).add(() => page.context().close());
+  await page.setContent(
+    `<div class="control" data-logical-name="summary"><div class="ck-editor__editable" role="textbox" contenteditable="true" onblur="setTimeout(()=>{document.getElementById('summary').value=JSON.stringify(this.innerHTML)},80)"></div><input id="summary" type="hidden" value='""'></div>`,
+  );
+  for (const mode of [undefined, 'auto', 'page', 'native', 'adapter']) {
+    const text = `Text by ${mode}`;
+    assert.equal(await editRichText(page, 'summary', text, { mode }), 'page');
+    assert.equal(await page.inputValue('#summary'), JSON.stringify(text));
+    await assertRichText(page, 'summary', text, { mode });
+  }
+  await assert.rejects(editRichText(page, 'summary', 'x', { mode: 'other' }), /Unsupported rich text control mode/);
+});
+
 test('typing waits for a hosting modal to finish showing, so its focus handoff cannot cut the text', async (t) => {
   const page = await browser.newPage();
   ownedFixture(t).add(() => page.context().close());

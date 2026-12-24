@@ -10,9 +10,8 @@ import { AssetCache } from '../lib/asset-cache.mjs';
 import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
-// The hosted frame chain: the editor chrome in iframe.fullPageContentEditorFrame, the editable body in its nested frame.
-const editorChrome = (page) => page.frameLocator('iframe.fullPageContentEditorFrame');
-const editorBody = (page) => editorChrome(page).frameLocator('iframe.cke_wysiwyg_frame').locator('body');
+const editorToolbar = (page) => page.getByRole('toolbar', { name: 'Editor', exact: true });
+const editorBody = (page) => page.locator('.ck-editor__editable');
 async function fixture(
   t,
   {
@@ -196,35 +195,28 @@ for (const emptyValue of ['json-string', 'absent'])
     assert.deepEqual(errors, []);
   });
 
-test('the compatibility toolbar fits a constrained form and all five commands persist at desktop and narrow widths', async (t) => {
+test('the compatibility toolbar fits a constrained form and its commands persist at desktop and narrow widths', async (t) => {
   const { app, page, errors } = await fixture(t, { compatibility: true, mode: 100000001 });
   const url = app.url + '/?id=11111111-1111-4111-8111-111111111111';
   const control = page.locator('[data-sim-richtext-editor][data-mounted=ready]');
-  const toolbar = editorChrome(page).getByRole('toolbar', { name: 'Compatibility editor formatting' });
-  const frame = page.locator('iframe.fullPageContentEditorFrame');
+  const toolbar = editorToolbar(page);
   const body = editorBody(page);
   const commands = [
     ['Bold', 'b,strong', '<strong>'],
     ['Italic', 'i,em', '<i>'],
     ['Underline', 'u', '<u>'],
-    ['Bulleted list', 'ul li', '<ul style='],
-    ['Numbered list', 'ol li', '<ol style='],
+    ['Bulleted List', 'ul li', '<ul style='],
+    ['Numbered List', 'ol li', '<ol style='],
   ];
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(url);
     await control.waitFor();
     await page.addStyleTag({ content: '#EntityFormPanel { width: min(520px, 54vw); }' });
-    // As the hosted frames: same-origin documents the page writes, without a sandbox or srcdoc.
-    assert.deepEqual(
-      await frame.evaluate((element) => [element.hasAttribute('sandbox'), element.hasAttribute('srcdoc')]),
-      [false, false],
-    );
     const bounds = await control.boundingBox();
     assert.ok(bounds.width < width);
-    for (const surface of [toolbar, frame]) {
+    for (const surface of [toolbar, body]) {
       const box = await surface.boundingBox();
-      // A frame's viewport has whole-pixel width: the chrome inside it may round the control's width.
       assert.ok(Math.abs(box.x - bounds.x) < 1);
       assert.ok(Math.abs(box.width - bounds.width) < 1);
     }
@@ -233,17 +225,18 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
       boxes: [...element.children].map((button) => button.getBoundingClientRect().toJSON()),
     }));
     assert.ok(layout.gap > 0);
-    assert.equal(new Set(layout.boxes.map(({ y }) => y)).size > 1, width === 390);
-    for (const box of layout.boxes) assert.ok(box.left >= 0 && box.right <= Math.ceil(bounds.width)); // in the chrome frame, at the control's edge
+    assert.ok(new Set(layout.boxes.map(({ y }) => y)).size > 1);
+    for (const box of layout.boxes) assert.ok(box.left >= bounds.x && box.right <= Math.ceil(bounds.x + bounds.width));
     await toolbar.evaluate((element) => {
       const before = document.createElement('button');
       before.textContent = 'Before toolbar';
       element.before(before);
       before.focus();
     });
-    for (const [name] of commands) {
+    for (const button of await toolbar.getByRole('button').all()) {
       await page.keyboard.press('Tab');
-      const focus = await toolbar.getByRole('button', { name }).evaluate((button) => {
+      const name = await button.textContent();
+      const focus = await button.evaluate((button) => {
         const { outlineStyle, outlineWidth } = getComputedStyle(button);
         return [document.activeElement === button, outlineStyle, outlineWidth];
       });
@@ -252,7 +245,7 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
 
     await body.evaluate((element) => {
       element.innerHTML =
-        '<p>Bold</p><p>Italic</p><p>Underline</p><p>Bulleted list</p><p>Separator</p><p>Numbered list</p>';
+        '<p>Bold</p><p>Italic</p><p>Underline</p><p>Bulleted List</p><p>Separator</p><p>Numbered List</p>';
       element.dispatchEvent(new Event('input', { bubbles: true }));
     });
     for (const [name, selector, markup] of commands) {
@@ -293,7 +286,7 @@ for (const styleSources of ["'self'", "'unsafe-inline'"]) {
     await control.evaluate((element) => {
       element.style.width = '76px';
     });
-    const toolbar = editorChrome(page).getByRole('toolbar', { name: 'Compatibility editor formatting' });
+    const toolbar = editorToolbar(page);
     const toolbarLayout = await toolbar.evaluate((element) => {
       const style = getComputedStyle(element);
       return {
@@ -304,15 +297,13 @@ for (const styleSources of ["'self'", "'unsafe-inline'"]) {
       };
     });
     assert.deepEqual(toolbarLayout, { display: 'flex', wraps: 'wrap', width: 74, content: 74 });
-    assert.equal((await page.locator('iframe.fullPageContentEditorFrame').boundingBox()).width, 76);
-    const frame = editorChrome(page).locator('iframe.cke_wysiwyg_frame');
-    assert.equal((await frame.boundingBox()).width, 76);
-    const button = toolbar.getByRole('button', { name: 'Numbered list' });
+    const body = editorBody(page);
+    assert.equal((await body.boundingBox()).width, 76);
+    const button = toolbar.getByRole('button').last();
     await button.focus();
     assert.equal(await button.evaluate((element) => getComputedStyle(element).outlineWidth), '2px');
     await page.keyboard.press('Tab');
-    assert.equal(await frame.evaluate((element) => element === document.activeElement), true);
-    const body = editorBody(page);
+    assert.equal(await body.evaluate((element) => element === document.activeElement), true);
     assert.equal(await body.evaluate((element) => getComputedStyle(element).outlineWidth), '2px');
     const text = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     await page.keyboard.insertText(text);
@@ -379,7 +370,7 @@ test('read-only compatibility forms prevent typing and formatting and retain the
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   const body = editorBody(page);
   assert.equal(await body.getAttribute('contenteditable'), 'false');
-  assert.equal(await editorChrome(page).locator('.sim-richtext-toolbar button:enabled').count(), 0);
+  assert.equal(await editorToolbar(page).locator('button:enabled').count(), 0);
   await body.click();
   await page.keyboard.type('Forbidden edit');
   assert.equal(await body.innerHTML(), html);
@@ -421,10 +412,9 @@ test('native adapter change feedback does not create an attribute-mutation loop 
 });
 
 test('authored jQuery consumers read the compatibility source textarea and bound JSON control across edit, postback and reopen cycles', async (t) => {
-  // A native-shaped authored consumer: the field's last id-prefixed control is the
-  // editor's replaced source textarea (HTML; CKEditor keeps it), the bound control is
-  // the JSON string, and the HTML is parsed with jQuery ($(html) is a fragment).
-  const script = `$(function(){if(!$("#narrative").length)return;window.richReads=[];const read=(event)=>{const html=$('[id^=narrative]').last().val();window.richReads.push({event,html,bound:$('#narrative').val()?JSON.parse($('#narrative').val()):'',text:html?$(html).text():'',nested:$('<div>').html(html).find('p p').length});};read('ready');$('#narrative').on('change',()=>read('change'));});`;
+  // A native-shaped authored consumer: the source textarea that the editor replaced holds the HTML, the bound control,
+  // which is the field's last id-prefixed one, the JSON string, and jQuery parses the HTML ($(html) is a fragment).
+  const script = `$(function(){if(!$("#narrative").length)return;window.richReads=[];const read=(event)=>{const html=$('#narrative_editor').val();window.richReads.push({event,html,bound:$('[id^=narrative]').last().val()?JSON.parse($('#narrative').val()):'',text:html?$(html).text():'',nested:$('<div>').html(html).find('p p').length});};read('ready');$('#narrative').on('change',()=>read('change'));});`;
   const { app, page, errors } = await fixture(t, { compatibility: true, mode: 100000001, script });
   const url = app.url + '/?id=11111111-1111-4111-8111-111111111111';
   const reopen = async () => {
@@ -565,7 +555,7 @@ test('a compatibility editor failure after mounting reports its message in the c
   const { app, page, errors } = await fixture(t, { compatibility: true });
   const failures = [];
   page.on('console', (message) => message.type() === 'error' && failures.push(message.text()));
-  // An authored editor registry that throws once the editor frame is in place.
+  // An authored editor registry that throws once the editor is in place.
   await page.addInitScript(() =>
     Object.defineProperty(window, 'CKEDITOR', {
       configurable: true,

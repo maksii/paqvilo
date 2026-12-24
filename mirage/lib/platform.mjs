@@ -5263,6 +5263,7 @@ function prepopulateValue(row, identity, now) {
     );
   const richTextReady = await richTextRuntime(fields, {
     portal,
+    readyEvent: observedSite?.richTextReadyEvent === 'sent',
     managedControls,
     richTextCompatibility,
     store,
@@ -6944,7 +6945,7 @@ function richTextInput(field, current, { portal, managedControls, nameAttr, empt
     };
     return `<div id="${attr(hostId)}" data-sim-managed-control data-control-view="${attr(controlContext.UniqueId)}" data-field="${attr(fieldId)}"><span id="${attr(fieldId)}_Container" class="flexbox"><div id="${attr(controlContext.UniqueId)}" class="flexbox"></div></span><span id="PcfControlConfig_${attr(fieldId)}" data-pcf-control="${attr(JSON.stringify(definition.manifest))}" pcf-controlcontext="${attr(JSON.stringify(controlContext))}" hidden></span><input type="hidden" ${attrs}${richTextHiddenValue(valueText, emptyValue)} data-sim-richtext-value></div>`;
   }
-  return `<input type="hidden" ${attrs}${richTextHiddenValue(valueText, emptyValue)} data-sim-richtext-value><div id="${attr(hostId)}" data-sim-richtext-editor data-field="${attr(fieldId)}"${field.readOnly ? ' data-read-only="true"' : ''}><textarea id="${attr(fieldId)}_editor" aria-label="${attr(field.label ?? field.name)}">${escape(valueText)}</textarea><p role="alert" data-sim-richtext-error hidden></p></div>`;
+  return `<div id="${attr(hostId)}" data-sim-richtext-editor data-field="${attr(fieldId)}"${field.readOnly ? ' data-read-only="true"' : ''}><textarea id="${attr(fieldId)}_editor" aria-label="${attr(field.label ?? field.name)}">${escape(valueText)}</textarea><p role="alert" data-sim-richtext-error hidden></p></div><input type="hidden" ${attrs}${richTextHiddenValue(valueText, emptyValue)} data-sim-richtext-value>`;
 }
 
 // The rich text file table and image column of a field's configuration (Learn, rich-text-editor-control: imageEntity,
@@ -6988,7 +6989,10 @@ function richTextImages(configuration, { portal, store, entity, recordId }) {
   };
 }
 
-async function richTextRuntime(fields, { portal, managedControls, richTextCompatibility, store, entity, recordId }) {
+async function richTextRuntime(
+  fields,
+  { portal, managedControls, richTextCompatibility, readyEvent, store, entity, recordId },
+) {
   const settings = {};
   for (const field of fields.filter((candidate) => candidate.richText && !managedControls[candidate.richText.name])) {
     const configUrl = field.richText.configUrl;
@@ -7016,6 +7020,7 @@ async function richTextRuntime(fields, { portal, managedControls, richTextCompat
       // A column's value is written as the hosted editor writes it; the note dialogs' post was not recorded.
       wrapper: true,
       entity: entity ?? null,
+      readyEvent,
       images:
         richTextCompatibility && !field.readOnly
           ? richTextImages(configuration, { portal, store, entity, recordId })

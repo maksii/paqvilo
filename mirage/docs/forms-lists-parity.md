@@ -294,13 +294,23 @@ takes its marks from the locale data (uncaptured).
     in its place (native CKEditor when captured, otherwise the compatibility editor) and reports
     `RICHTEXT_HOSTED_V2_CONTROL`. The compatibility toolbar wraps within the form control and shows a focus outline
     for each formatting button during keyboard navigation.
-  - The compatibility editor renders the hosted control's structure (hosted form captures): inside
-    `PcfControl_<hex>`, `<column>_Container`, `<column>_ControlView`, `td.fullPageEditorContainer` and
-    `iframe.fullPageContentEditorFrame`, whose document holds the toolbar (`.cke`, `.cke_top`) and `iframe.cke_wysiwyg_frame` with the editable
-    `body.cke_editable`. Both documents are written from the page (no `src`, no `srcdoc`, no sandbox), so portal scripts
-    that reach the editing body through the frames, readiness checks that read the first frame's text, and Lense (which
-    then names the chrome and body as the host column) work unchanged. What stays local: the toolbar is Mirage's
-    five formatting commands plus Image, not CKEditor's; the hosted frame's `src` and its scripts were not captured.
+  - The compatibility editor stands in the page, without a frame, as recorded on a hosted site in two runs: inside
+    `PcfControl_<hex>`, `<column>_Container` and `<column>_ControlView` come `#RichTextEditorControlV2`,
+    `.fui-FluentProvider`, the toolbar (`role="toolbar"`, "Editor") and the text box, a
+    `div.ck.ck-content.ck-editor__editable.ck-editor__editable_inline` with `role="textbox"`, the label
+    "Rich Text Editor Control <table> value" and a height of 200 pixels. The hidden input follows the host. CSS and
+    scripts of the page therefore reach the text, as on the hosted site. How these elements nest inside the view was not
+    recorded. The "Compatibility editor" label, the hidden `<column>_editor` textarea and `CKEDITOR.instances` are
+    Mirage's own.
+  - The toolbar offers these hosted commands: Bold, Italic, Underline, Strikethrough, Remove Format, Bulleted List,
+    Numbered List, Block Quote, Subscript, Superscript, File Attachment, and Create or modify a link. Not offered: Undo (its key
+    works), Format Painter, Font Family, Font Size, the two color commands, Outdent, Indent, alignment, Text direction,
+    Insert Table and Accessibility Instructions. The hosted toolbar has no Image command, and neither has
+    Mirage's.
+  - Stored, pasted and script-set markup is sanitized before it is in the page. The text box also leaves out `<style>` and
+    form controls, so a changed text loses them. It holds `id`, `name`, `for` and `data-*` attributes under another name
+    while the text is shown and writes them back with the value, so the text cannot replace an element of the page. A
+    fixed or absolute position stays inside the text box.
   - The hidden input holds the HTML as one JSON string, the form posts that text and the decoded HTML is stored exactly
     (recorded in two runs). What the input holds depends on the author:
 
@@ -320,12 +330,14 @@ takes its marks from the locale data (uncaptured).
     is taken without a wrapper. The note dialogs and a captured native editor write no wrapper either.
   - Every line sits in a block: text or inline markup beside a block becomes a paragraph, so a changed value always starts
     with a tag, as the hosted editor's does.
-  - When the editor is ready it dispatches `rteEditorReady` on `window.top` with `detail.parentEntity` naming
-    `typeName` (table) and `fieldName` (column), as Learn documents for the control; this event was not observed on a
-    hosted portal page.
-  - Image: when the configuration does not set `disableImages` and the site enables `Webapi/<table>/enabled` for the
+  - The hosted editor did not send `rteEditorReady` in 16 recorded page loads, so Mirage does not send it. A site where you
+    observed the event sets `observed.richTextReadyEvent: sent` (with evidence). The editor then dispatches it on
+    `window.top` with `detail.parentEntity` naming `typeName` (table) and `fieldName` (column), as
+    [Learn](https://learn.microsoft.com/power-apps/maker/model-driven-apps/rich-text-editor-control#frequently-asked-questions)
+    documents.
+  - File Attachment: when the configuration does not set `disableImages` and the site enables `Webapi/<table>/enabled` for the
     configuration's `imageEntity` (default `msdyn_richtextfiles`, `msdyn_imageblob`, `msdyn_parentid`), the toolbar
-    has Image. It sends the sequence the Power Pages rich text editor tutorial describes (no hosted capture of it):
+    has File Attachment for images. It sends the sequence the Power Pages rich text editor tutorial describes (no hosted capture of it):
     `POST /_api/msdyn_richtextfiles` with
     `msdyn_parententityname`, `msdyn_parententity_fieldname` and the parent row id, `PUT` of the raw bytes to
     `/_api/msdyn_richtextfiles(<id>)/msdyn_imageblob`, then inserts
@@ -333,8 +345,8 @@ takes its marks from the locale data (uncaptured).
     answers that `/api/data` image read (only that path, GET/HEAD) as the `/_api` read, with the same table
     permissions; the image column must store full images (`CanStoreFullImage`), else the read is empty (204). Without
     the table in the Web API, or when the runtime's schema does not declare its image column (the standard table
-    catalogue does not carry `msdyn_richtextfile` columns; a project declares them), there is no Image command. On a
-    form that creates its row Image is disabled ("Save the record to insert images."), which was not observed hosted. Drag and drop and paste of image files are not modelled;
+    catalogue does not carry `msdyn_richtextfile` columns; a project declares them), there is no such command. On a
+    form that creates its row the command is disabled, which was not observed hosted. Drag and drop and paste of image files are not modelled;
     pasted markup is sanitized.
   - The hosted control reads `/api/data/v9.1/EntityDefinitions(...)` from the page and gets 403 with an empty body.
     Mirage answers the same status from its apps-origin gate, whose body is its JSON refusal (`AppsOriginRequired`);

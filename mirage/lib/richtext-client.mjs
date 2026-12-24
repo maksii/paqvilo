@@ -39,16 +39,18 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     return true;
   };
   const clean = (html) => purifier.sanitize(html, { USE_PROFILES: { html: true } });
-  const installStyles = (targetDocument) => {
-    const stylesheet = new targetDocument.defaultView.CSSStyleSheet();
+  const installStyles = () => {
+    const stylesheet = new CSSStyleSheet();
     stylesheet.replaceSync(compatibilityStyles);
-    targetDocument.adoptedStyleSheets.push(stylesheet);
+    document.adoptedStyleSheets.push(stylesheet);
     return stylesheet;
   };
+  // Only with observed.richTextReadyEvent "sent": the hosted editor did not send the event in 16 recorded page loads.
   // Learn (model-driven-apps/rich-text-editor-control, FAQ): the control announces a ready editor on window.top with
   // rteEditorReady, detail.parentEntity naming the table (typeName) and the column (fieldName). A top window of another
   // origin cannot receive it from this page.
-  const announceReady = (field, entity) => {
+  const announceReady = (field, { readyEvent, entity }) => {
+    if (!readyEvent) return;
     let top;
     try {
       top = window.top.document ? window.top : null;
@@ -119,12 +121,35 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     holder.append(content);
     return WRAPPER + holder.innerHTML + '</div>';
   };
+  // The text is edited in the page of the form. Its own form controls and styles would act on that page and are left out
+  // there; its ids, names and data attributes would name things there and wait under another name until it is written.
+  const PAGE_ELEMENTS = 'style,form,input,button,select,textarea,option,optgroup,datalist,fieldset,dialog'.split(',');
+  const HELD = 'data-sim-held-';
+  const pageContent = (html) => {
+    const content = template(purifier.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: PAGE_ELEMENTS }));
+    for (const element of content.querySelectorAll('*'))
+      for (const { name, value } of [...element.attributes]) {
+        if (!/^(?:id|name|for|data-(?!list-item-id$|wrapper$).*)$/.test(name)) continue;
+        element.removeAttribute(name);
+        // The held name itself never comes from outside: a value could bring a handler back under it.
+        if (!name.startsWith(HELD)) element.setAttribute(HELD + name, value);
+      }
+    return content;
+  };
+  const release = (root) => {
+    for (const element of root.querySelectorAll('*'))
+      for (const { name, value } of [...element.attributes]) {
+        if (!name.startsWith(HELD)) continue;
+        element.removeAttribute(name);
+        element.setAttribute(name.slice(HELD.length), value);
+      }
+  };
   /** The content of a stored value without the wrapper, so that a change does not wrap it twice. */
-  const unwrapped = (html) => {
-    const { childNodes, firstElementChild } = template(html);
-    return childNodes.length === 1 && firstElementChild?.matches('div[data-wrapper="true"]')
-      ? firstElementChild.innerHTML
-      : html;
+  const unwrap = (content) => {
+    const { childNodes, firstElementChild } = content;
+    if (childNodes.length === 1 && firstElementChild?.matches('div[data-wrapper="true"]'))
+      content.replaceChildren(...firstElementChild.childNodes);
+    return content;
   };
   /** Whether the author left nothing: no text, and at most one line that holds formatting only. */
   const isEmptied = (body) =>
@@ -153,7 +178,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
   // A browser types a space beside formatted text as a no-break space. The hosted editor keeps an ordinary space between
   // two words of a line; only a space at the end of a line or beside another space stays a no-break space.
   const plainSpaces = (nodes, isLoaded) => {
-    const lineOf = (node) => node?.parentElement.closest(BLOCKS + ',li,td,th,body');
+    const lineOf = (node) => node?.parentElement.closest(BLOCKS + ',li,td,th');
     const inWord = (character) => Boolean(character) && !/\s/.test(character);
     for (const [index, node] of nodes.entries()) {
       if (isLoaded(index)) continue;
@@ -169,25 +194,33 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         .join('');
     }
   };
+  // What the browser's commands write and what the hosted editor writes for it (strikethrough was not recorded).
+  const COMMAND_ELEMENTS = [
+    ['b', 'strong'],
+    ['strike', 's'],
+  ];
   /**
    * The body's markup as the hosted editor writes it: bold that the author set is a strong element, a stored b element
-   * stays one. `loaded` holds the b elements and the texts with no-break spaces that the stored value brought.
+   * stays one. `loaded` holds these elements and the texts with no-break spaces that the stored value brought.
    */
   const authoredHtml = (body, loaded) => {
     const copy = body.cloneNode(true);
     const texts = textNodes(body);
     plainSpaces(textNodes(copy), (index) => loaded.has(texts[index]));
-    const bold = [...body.querySelectorAll('b')];
-    for (const [index, element] of [...copy.querySelectorAll('b')].entries()) {
-      if (loaded.has(bold[index])) continue;
-      const strong = element.ownerDocument.createElement('strong');
-      strong.append(...element.childNodes);
-      element.replaceWith(strong);
+    for (const [written, hosted] of COMMAND_ELEMENTS) {
+      const shown = body.querySelectorAll(written);
+      for (const [index, element] of [...copy.querySelectorAll(written)].entries()) {
+        if (loaded.has(shown[index])) continue;
+        const renamed = document.createElement(hosted);
+        renamed.append(...element.childNodes);
+        element.replaceWith(renamed);
+      }
     }
     // A browser puts a new list into the paragraph of its first item; markup knows no block in a paragraph.
     for (const paragraph of copy.querySelectorAll('p'))
       if ([...paragraph.children].some((child) => child.matches(BLOCKS)))
         paragraph.replaceWith(...paragraph.childNodes);
+    release(copy);
     return copy.innerHTML;
   };
   const antiForgeryToken = async () => {
@@ -224,8 +257,8 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     if (!uploaded.ok) throw new Error('The image could not be uploaded (' + uploaded.status + ').');
     return '/api/data/v9.1/' + images.entitySet + '(' + row + ')/' + images.column + '/$value?size=full';
   };
-  const compatibilityEditor = async (id, input, container, configuration) => {
-    state.richTextCompatibilityStyle ||= installStyles(document);
+  const compatibilityEditor = (id, input, container, configuration) => {
+    state.richTextCompatibilityStyle ||= installStyles();
     // The replaced textarea stays hidden in the control, as CKEditor leaves it,
     // and carries the editor's HTML for page scripts that read it.
     const source = document.getElementById(id + '_editor');
@@ -233,45 +266,47 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     if (source) source.style.display = 'none';
     const readOnly = container.dataset.readOnly === 'true';
     const images = configuration.images ?? null;
-    // The hosted control's structure, which portal scripts and Lense address: <column>_Container > <column>_ControlView >
-    // td.fullPageEditorContainer > iframe.fullPageContentEditorFrame, whose document holds the editor chrome (toolbar)
-    // and the nested iframe.cke_wysiwyg_frame with the editable body. Both documents are written from this page, so they
-    // are same-origin, as the hosted frames are.
-    const controlHost = document.createElement('span');
-    controlHost.id = id + '_Container';
-    controlHost.className = 'flexbox';
-    const view = document.createElement('div');
-    view.id = id + '_ControlView';
-    view.className = 'flexbox';
-    const badge = document.createElement('span');
-    badge.className = 'sim-compatibility-badge';
-    badge.textContent = 'Compatibility editor';
-    const layout = document.createElement('table');
-    layout.className = 'sim-richtext-layout';
-    layout.setAttribute('role', 'presentation');
-    const cell = layout.createTBody().insertRow().insertCell();
-    const cellSuffix = globalThis.crypto?.randomUUID?.() ?? String(Math.random()).slice(2); // NOSONAR: a DOM id suffix, not a secret
-    cell.id = 'fullPageEditorId' + cellSuffix.replaceAll('-', '');
-    cell.className = 'fullPageEditorContainer';
-    const frame = document.createElement('iframe');
-    frame.className = 'fullPageContentEditorFrame';
-    frame.title = 'Rich text editor';
-    cell.append(frame);
-    view.append(badge, layout);
-    controlHost.append(view);
-    // The replaced textarea follows the editor, so it stays the column's last id-prefixed control.
-    container.replaceChildren(
-      controlHost,
-      ...container.querySelectorAll(':scope > textarea, :scope > [data-sim-richtext-error]'),
+    // The hosted control's structure, recorded 2026-12-24: RichTextEditorControlV2 draws its toolbar and its text box into
+    // the page, without a frame. How the parts of the view nest was not recorded.
+    const make = (tag, attributes = {}, ...children) => {
+      const element = document.createElement(tag);
+      for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+      element.append(...children);
+      return element;
+    };
+    const toolbar = make('div', { role: 'toolbar', 'aria-label': 'Editor', class: 'sim-richtext-toolbar' });
+    const editing = make('div', {
+      class: 'ck ck-content ck-editor__editable ck-editor__editable_inline',
+      role: 'textbox',
+      contenteditable: String(!readOnly),
+      'aria-label': 'Rich Text Editor Control ' + (configuration.entity ?? id) + ' value',
+      'aria-multiline': 'true',
+      'aria-readonly': String(readOnly),
+      'data-placeholder': 'Enter text...',
+    });
+    const controlHost = make(
+      'span',
+      { id: id + '_Container', class: 'flexbox' },
+      make('span', { id: 'PcfControlConfig_' + id }),
+      make(
+        'div',
+        { id: id + '_ControlView', class: 'flexbox' },
+        make('span', { class: 'sim-compatibility-badge' }, 'Compatibility editor'),
+        make(
+          'div',
+          { id: 'RichTextEditorControlV2', role: 'presentation' },
+          make('div', { class: 'fui-FluentProvider' }, toolbar, editing),
+        ),
+      ),
     );
+    // The replaced textarea stays behind the editor in the control.
+    container.prepend(controlHost);
     container.dataset.simEditorMode = 'compatibility';
-    let inner = null,
-      // The value, the body markup that belongs to it, the nodes the stored value brought and whether the author changed it.
-      current = paragraphs(clean(initial)),
+    // The value, the markup shown for it, the nodes the stored value brought and whether the author changed it.
+    let current = paragraphs(clean(initial)),
       shown = '',
       loaded = new WeakSet(),
       changed = false;
-    const body = () => inner?.contentDocument?.body;
     const listeners = new Map();
     const fire = (name, data = {}) => {
       for (const callback of listeners.get(name) || []) callback({ name, editor, ...data });
@@ -282,12 +317,15 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     };
     // Takes over what the author changed; focus alone, or a key that changes nothing, leaves the stored value as it is.
     const read = () => {
-      const editing = body();
-      if (!editing || editing.innerHTML === shown) return;
+      if (editing.innerHTML === shown) return;
       if (configuration.wrapper) {
         nameListItems(editing);
         current = isEmptied(editing) ? '' : wrapped(paragraphs(clean(authoredHtml(editing, loaded))));
-      } else current = paragraphs(clean(editing.innerHTML));
+      } else {
+        const copy = editing.cloneNode(true);
+        release(copy);
+        current = paragraphs(clean(copy.innerHTML));
+      }
       shown = editing.innerHTML;
       changed = true;
     };
@@ -299,14 +337,21 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       read();
       return current;
     };
-    /** Shows the current value in the editing body. */
+    // Markup that a script of the page writes into the text box is cleaned before it is part of the page, too.
+    const { get } = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    Object.defineProperty(editing, 'innerHTML', {
+      configurable: true,
+      get,
+      set(html) {
+        editing.replaceChildren(pageContent(String(html)));
+      },
+    });
+    /** Shows the current value in the text box. */
     const show = () => {
-      const editing = body();
-      if (!editing) return;
-      editing.innerHTML = unwrapped(clean(current));
+      editing.replaceChildren(unwrap(pageContent(current)));
       shown = editing.innerHTML;
       loaded = new WeakSet([
-        ...editing.querySelectorAll('b'),
+        ...editing.querySelectorAll('b,strike'),
         ...textNodes(editing).filter((node) => node.data.includes('\u00a0')),
       ]);
     };
@@ -318,146 +363,103 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       }
       console.error(error);
     };
+    const run = (command, value = null) => document.execCommand(command, false, value); // NOSONAR: deprecated API kept for compatibility
     // Pasted or dropped markup enters through the sanitizer, as setData does.
     const insertClean = (event, data) => {
       const html = data?.getData('text/html');
       const text = data?.getData('text/plain');
       if (!html && !text) return;
       event.preventDefault();
-      const doc = event.currentTarget.ownerDocument;
-      if (html)
-        doc.execCommand('insertHTML', false, clean(html)); // NOSONAR: deprecated API kept for compatibility
-      else doc.execCommand('insertText', false, text); // NOSONAR: deprecated API kept for compatibility
+      if (html) run('insertHTML', make('div', {}, pageContent(html)).innerHTML);
+      else run('insertText', text);
     };
-    const write = (target, markup) => {
-      const doc = target.contentDocument;
-      doc.open();
-      doc.write(markup);
-      doc.close();
-      return doc;
+    /** The caret of the text box; at the end of its last line while the selection is elsewhere in the page. */
+    const caret = () => {
+      const selection = document.getSelection();
+      const inside = selection.rangeCount && editing.contains(selection.getRangeAt(0).commonAncestorContainer);
+      if (!inside) {
+        const last = editing.lastElementChild;
+        selection.selectAllChildren(last?.matches(BLOCKS) ? last : editing);
+        selection.collapseToEnd();
+      }
+      editing.focus();
+      return document.getSelection().getRangeAt(0);
     };
-    const commands = [
+    const button = (label, action, disabled = readOnly) => {
+      const element = make('button', { type: 'button', 'aria-label': label }, label);
+      element.disabled = disabled;
+      element.addEventListener('mousedown', (event) => event.preventDefault());
+      element.addEventListener('click', action);
+      toolbar.append(element);
+      return element;
+    };
+    const commandButton = ([label, command, value]) =>
+      button(label, () => {
+        caret();
+        run(command, value);
+      });
+    const insertLink = () => {
+      const address = globalThis.prompt('Link address');
+      const link = template(clean(make('a', { href: address ?? '' }).outerHTML)).firstElementChild?.getAttribute(
+        'href',
+      );
+      if (!link) return;
+      const selection = document.getSelection();
+      // Without a selected text the address is the text of the link.
+      if (caret().collapsed) {
+        run('insertText', link);
+        const { focusNode, focusOffset } = selection;
+        selection.setBaseAndExtent(focusNode, focusOffset - link.length, focusNode, focusOffset);
+      }
+      run('createLink', link);
+      selection.collapseToEnd();
+    };
+    const insertImage = async (file) => {
+      if (!file) return;
+      try {
+        const image = make('img', { src: await storeImage(images, id, file) });
+        const range = caret();
+        range.deleteContents();
+        range.insertNode(image);
+        document.getSelection().collapse(image.parentNode, [...image.parentNode.childNodes].indexOf(image) + 1);
+        sync();
+      } catch (error) {
+        report(error);
+      }
+    };
+    [
       ['Bold', 'bold'],
       ['Italic', 'italic'],
       ['Underline', 'underline'],
-      ['Bulleted list', 'insertUnorderedList'],
-      ['Numbered list', 'insertOrderedList'],
-    ];
-    const toolbarOf = (outer) => {
-      const toolbar = outer.createElement('span');
-      toolbar.className = 'sim-richtext-toolbar cke_toolbox';
-      toolbar.setAttribute('role', 'toolbar');
-      toolbar.setAttribute('aria-label', 'Compatibility editor formatting');
-      const button = (label, run, disabled = readOnly) => {
-        const element = outer.createElement('button');
-        element.type = 'button';
-        element.disabled = disabled;
-        element.textContent = label;
-        element.setAttribute('aria-label', label);
-        element.addEventListener('mousedown', (event) => event.preventDefault());
-        element.addEventListener('click', run);
-        toolbar.append(element);
-        return element;
+      ['Strikethrough', 'strikeThrough'],
+      ['Remove Format', 'removeFormat'],
+      ['Bulleted List', 'insertUnorderedList'],
+      ['Numbered List', 'insertOrderedList'],
+      ['Block Quote', 'formatBlock', 'blockquote'],
+      ['Subscript', 'subscript'],
+      ['Superscript', 'superscript'],
+    ].forEach(commandButton);
+    if (images) {
+      const attach = () => {
+        const picker = make('input', { type: 'file', accept: '*' });
+        picker.addEventListener('change', () => insertImage(picker.files[0]));
+        picker.click();
       };
-      for (const [label, command] of commands)
-        button(label, () => {
-          inner.contentDocument.execCommand(command, false, null); // NOSONAR: deprecated API kept for compatibility
-          inner.contentWindow.focus();
-        });
-      if (images) {
-        const picker = outer.createElement('input');
-        picker.type = 'file';
-        picker.accept = 'image/png,image/jpeg,image/gif';
-        picker.hidden = true;
-        picker.dataset.simRichtextImage = '';
-        picker.addEventListener('change', async () => {
-          const file = picker.files?.[0];
-          picker.value = '';
-          if (!file) return;
-          try {
-            const src = await storeImage(images, id, file);
-            const editing = inner.contentDocument;
-            const selection = editing.getSelection();
-            let range = selection.rangeCount ? selection.getRangeAt(0) : null;
-            // Without a caret in the text the image goes to the end of the last block.
-            if (!range || !editing.body.contains(range.commonAncestorContainer)) {
-              range = editing.createRange();
-              range.selectNodeContents(editing.body.lastElementChild ?? editing.body);
-              range.collapse(false);
-            }
-            const image = editing.createElement('img');
-            image.src = src;
-            range.deleteContents();
-            range.insertNode(image);
-            range.setStartAfter(image);
-            range.collapse(true);
-            selection.removeAllRanges();
-            selection.addRange(range);
-            inner.contentWindow.focus();
-            sync();
-          } catch (error) {
-            report(error);
-          }
-        });
-        toolbar.append(picker);
-        const image = button('Image', () => picker.click(), readOnly || !images.parentId);
-        // The image belongs to a saved row: a form creating its row has none yet.
-        if (!images.parentId) image.title = 'Save the record to insert images.';
-      }
-      return toolbar;
-    };
-    const chromeMarkup =
-      '<!doctype html><html><head><meta charset="utf-8"></head><body class="sim-richtext-chrome"><div class="cke cke_reset cke_chrome" role="application"><div class="cke_inner cke_reset"><span class="cke_top cke_reset_all"></span><div class="cke_contents cke_reset"></div></div></div></body></html>';
-    const editingMarkup =
-      '<!doctype html><html><head><meta charset="utf-8"></head><body class="cke_editable cke_editable_themed sim-richtext-content" contenteditable="' +
-      !readOnly +
-      '" role="textbox" aria-label="Rich text content" aria-readonly="' +
-      readOnly +
-      '" aria-multiline="true"></body></html>';
-    // Writes both documents; again after an authored DOM move reloaded the frame with an empty document.
-    // Closing a written document can fire the frame's load at once: a build in progress is not started again.
-    let building = false;
-    const build = () => {
-      const outer = frame.contentDocument;
-      if (building || !outer || outer.body?.dataset.simRichtextFor === id) return false;
-      building = true;
-      try {
-        write(frame, chromeMarkup);
-        outer.body.dataset.simRichtextFor = id;
-        compose(outer);
-      } finally {
-        building = false;
-      }
-      return true;
-    };
-    const compose = (outer) => {
-      installStyles(outer);
-      const root = outer.querySelector('.cke');
-      root.id = 'cke_' + id + '_editor';
-      root.setAttribute('aria-label', 'Rich text editor, ' + id);
-      outer.querySelector('.cke_top').append(toolbarOf(outer));
-      inner = outer.createElement('iframe');
-      inner.className = 'cke_wysiwyg_frame cke_reset';
-      inner.title = 'Compatibility rich text editor';
-      inner.setAttribute('aria-label', inner.title);
-      outer.querySelector('.cke_contents').append(inner);
-      const editing = write(inner, editingMarkup);
-      installStyles(editing);
-      // A line the author starts is a paragraph, as in the hosted editor.
-      editing.execCommand('defaultParagraphSeparator', false, 'p'); // NOSONAR: deprecated API kept for compatibility
-      show();
-      editing.body.addEventListener('input', sync);
-      editing.body.addEventListener('blur', sync);
-      editing.body.addEventListener('paste', (event) => insertClean(event, event.clipboardData));
-      editing.body.addEventListener('drop', (event) => insertClean(event, event.dataTransfer));
-      const fit = () => {
-        frame.style.height = Math.ceil(root.getBoundingClientRect().height) + 'px';
-      };
-      new outer.defaultView.ResizeObserver(fit).observe(root);
-      fit();
-    };
-    frame.addEventListener('load', build);
-    if (!build()) await new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+      button('File Attachment', attach, readOnly || !images.parentId);
+    }
+    button('Create or modify a link', insertLink);
+    show();
+    editing.addEventListener('input', sync);
+    editing.addEventListener('blur', sync);
+    editing.addEventListener('paste', (event) => insertClean(event, event.clipboardData));
+    editing.addEventListener('drop', (event) => insertClean(event, event.dataTransfer));
+    // A line the author starts is a paragraph, as in the hosted editor. The setting belongs to the page, so it is given back.
+    let separator = 'div';
+    editing.addEventListener('focus', () => {
+      separator = document.queryCommandValue('defaultParagraphSeparator'); // NOSONAR: deprecated API kept for compatibility
+      run('defaultParagraphSeparator', 'p');
+    });
+    editing.addEventListener('blur', () => run('defaultParagraphSeparator', separator));
     const editor = {
       name: id + '_editor',
       config: {},
@@ -487,14 +489,13 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         return editor;
       },
       focus() {
-        body()?.focus();
+        editing.focus();
         return editor;
       },
       editable() {
-        return body();
+        return editing;
       },
       destroy() {
-        frame.removeEventListener('load', build);
         controlHost.remove();
         delete globalThis.CKEDITOR.instances[editor.name];
         return editor;
@@ -514,7 +515,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         new CustomEvent('sim:richtext-ready', { bubbles: true, detail: { field: id, mode: 'compatibility' } }),
       );
       fire('instanceReady');
-      announceReady(id, configuration.entity);
+      announceReady(id, configuration);
     });
     console.info(
       'Local rich text compatibility editor active for ' + id + '; native CKEditor assets were not captured.',
@@ -527,7 +528,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       if (!input || !container || container.dataset.mounted) return;
       container.dataset.mounted = 'loading';
       try {
-        if (configuration.compatibility) return await compatibilityEditor(id, input, container, configuration);
+        if (configuration.compatibility) return compatibilityEditor(id, input, container, configuration);
         const libraryPromise = loadEditor();
         let globalConfigurationPromise = state.richTextGlobalConfiguration;
         if (!globalConfigurationPromise) {
@@ -554,7 +555,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
           sync();
           container.dataset.mounted = 'ready';
           container.dispatchEvent(new CustomEvent('sim:richtext-ready', { bubbles: true, detail: { field: id } }));
-          announceReady(id, configuration.entity);
+          announceReady(id, configuration);
         });
       } catch (error) {
         container.dataset.mounted = 'failed';

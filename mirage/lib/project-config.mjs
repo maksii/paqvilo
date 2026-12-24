@@ -230,6 +230,9 @@ export const OBSERVED_CHOICES = {
   // hosted RichTextEditorControls rendered it; lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs) or
   // "json-string" (value="&quot;&quot;", the editor's HTML as a JSON string).
   richTextEmptyValue: ['json-string', 'absent'],
+  // The rich text editor's rteEditorReady event on window.top: "absent" (default: no recorded page load sent it) or "sent"
+  // (as Learn describes it; the hosted control holds it behind a feature check; lib/richtext-client.mjs announceReady).
+  richTextReadyEvent: ['absent', 'sent'],
   // View cells with disableSorting="1": "honoured" (default: their grid headers cannot sort and the grid service refuses
   // the order, as a live Contact form ActionCards subgrid showed) or "ignored" (the headers sort server-side like any
   // other column, as two hosted basic-form subgrids carrying the flag did; lib/native-services.mjs buildLayout).

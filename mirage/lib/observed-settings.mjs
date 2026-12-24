@@ -59,6 +59,7 @@ const DEFAULTS = {
   registrationDuplicateMessages: 'generic',
   requestValidation: 'aspnet-query',
   richTextEmptyValue: 'absent',
+  richTextReadyEvent: 'absent',
   rollupCreateState: 'calculated',
   scriptNonceScope: 'proven',
   searchUnpublishedPages: 'excluded',

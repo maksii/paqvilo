@@ -312,6 +312,12 @@ Then check the lists below for what your project uses.
   `<div class="ck-content" data-wrapper="true" …>`, with a style on each paragraph and bold as `<strong>`. Text that
   nobody changed is posted as it is stored, and an emptied column stores null. Change tests that compare the whole
   value, and read text from the parsed HTML in scripts.
+- Mirage's own rich text editor stands in the page, without a frame, as the hosted one does. Scripts, CSS and tests that
+  reached its text through `iframe.fullPageContentEditorFrame` must select `.ck-editor__editable` instead. A test that
+  calls `richTextBody` passes the `mode` that `resolveRichTextMode` returns, now `page`.
+- The rich text editor no longer sends `rteEditorReady`, because the recorded hosted editor never did. A script that
+  waited for it does not run: look for `.ck-editor__editable` instead. If your site sends the event, set
+  `observed.richTextReadyEvent: sent` with your evidence.
 - Basic and multistep forms accept a posted date only as a time with seven decimals, such as
   `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset, in every kind of date column, and save the date or time
   that a hosted form saves. Change tests that post another form, and update tests that compare the old date format

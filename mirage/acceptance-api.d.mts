@@ -217,7 +217,8 @@ export function escapeXmlAttribute(value: unknown): string;
 /** Query values without secrets, in the form they were given in. */
 export function auditQuery(value: unknown): any;
 
-export type RichTextMode = 'native' | 'adapter';
+/** `page`: the text box in the page; `native`: the frames of the older control; `adapter`: a frame in the control. */
+export type RichTextMode = 'page' | 'native' | 'adapter';
 /** The editable body, as a locator of the page or frame that you pass. */
 export function richTextBody<Page extends FrameLike>(
   page: Page,

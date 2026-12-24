@@ -36,13 +36,12 @@ async function open(t, form, stored = null, options = {}) {
   await signInContext(page.context(), site.app, CONTACT, { roles: ['Member'] });
   await page.goto(site.app.url + (form === 'edit' ? `/?id=${RECORD}` : '/'));
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
-  const chrome = page.frameLocator('iframe.fullPageContentEditorFrame');
-  const body = chrome.frameLocator('iframe.cke_wysiwyg_frame').locator('body');
+  const body = page.locator('.ck-editor__editable');
   return {
     page,
     body,
     stored: () => site.rows('x_ticket')[0].x_rich ?? null,
-    press: (name) => chrome.getByRole('button', { name }).click(),
+    press: (name) => page.getByRole('button', { name }).click(),
     /** Presses the form's button: the posted text of the column and the stored value. */
     save: async () => {
       const sent = page.waitForRequest((request) => request.method() === 'POST' && request.isNavigationRequest());
@@ -104,21 +103,16 @@ test('bold, markup characters, a bulleted list and a link', async (t) => {
   await press('Bold');
   await page.keyboard.type(' end & <i>');
   await page.keyboard.press('Enter');
-  await press('Bulleted list');
+  await press('Bulleted List');
   await page.keyboard.type('one');
   await page.keyboard.press('Enter');
   await page.keyboard.type('two');
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
   const address = 'https://example.com/a?b=1&c=2';
-  await page.keyboard.type('See ' + address);
-  // The local toolbar has no link command yet: the browser's own makes the typed address a link.
-  await body.evaluate((element, length) => {
-    const selection = element.ownerDocument.getSelection();
-    const { focusNode, focusOffset } = selection;
-    selection.setBaseAndExtent(focusNode, focusOffset - length, focusNode, focusOffset);
-    element.ownerDocument.execCommand('createLink', false, selection.toString());
-  }, address.length);
+  await page.keyboard.type('See ');
+  page.once('dialog', (dialog) => dialog.accept(address));
+  await press('Create or modify a link');
   const { posted, stored } = await save();
   assert.equal(posted, JSON.stringify(stored));
   const ids = [...stored.matchAll(/data-list-item-id="(e[0-9a-f]{32})"/g)].map(([, id]) => id);
@@ -165,6 +159,53 @@ test('a changed value that already has the wrapper gets no second one', async (t
   await caretToEnd(body);
   await page.keyboard.type(' again');
   assert.deepEqual(await save(), written(wrappedRichText('<p style="margin: 0;">Hello again</p>')));
+});
+
+// @test-kind unproven: the hosted toolbar has these commands, but what they write was not recorded
+test('the other commands format the text of the editor, also when another field has the selection', async (t) => {
+  const { page, press, save, body } = await open(t, 'edit', '<p>Stored</p>');
+  await caretToEnd(body);
+  await page.keyboard.press('Enter');
+  for (const name of ['Italic', 'Underline', 'Strikethrough', 'Subscript', 'Superscript']) {
+    await press(name);
+    await page.keyboard.type(name);
+    await press(name);
+  }
+  await page.keyboard.press('Enter');
+  await press('Block Quote');
+  await page.keyboard.type('Quote');
+  const { stored } = await save();
+  assert.equal(
+    stored,
+    wrappedRichText(
+      '<p style="margin: 0;">Stored</p><p style="margin: 0;"><i>Italic</i><u>Underline</u><s>Strikethrough</s><sub>Subscript</sub><sup>Superscript</sup></p><blockquote>Quote</blockquote>',
+    ),
+  );
+});
+
+// @test-kind security: the link command takes an address only as far as the sanitizer lets it, and changes nothing outside the editor
+test('the link command writes no script address and leaves the page outside the editor alone', async (t) => {
+  const { page, body, press } = await open(t, 'edit', '<p>Stored</p>');
+  const outside = await page.evaluate(() => {
+    const text = document.createElement('p');
+    text.contentEditable = 'true';
+    text.id = 'outside';
+    text.textContent = 'Outside';
+    document.body.append(text);
+    getSelection().selectAllChildren(text);
+    return text.outerHTML;
+  });
+  for (const address of ['javascript:window.ran=1', ' JaVaScRiPt:window.ran=1', 'data:text/html,<script>1</script>']) {
+    page.once('dialog', (dialog) => dialog.accept(address));
+    await press('Create or modify a link');
+  }
+  assert.equal(await body.locator('a').count(), 0);
+  page.once('dialog', (dialog) => dialog.accept('https://example.com/'));
+  await press('Create or modify a link');
+  await press('Bold');
+  await page.keyboard.type('bold');
+  assert.equal(await page.evaluate(() => document.getElementById('outside').outerHTML), outside);
+  assert.equal(await body.locator('p').innerText(), 'Storedhttps://example.com/bold');
 });
 
 // @test-kind contract: the local JSON transport saves an untouched empty editor and an emptied one as null, as the form post does

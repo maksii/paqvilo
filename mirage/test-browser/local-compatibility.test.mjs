@@ -242,7 +242,7 @@ test('clean source-only forms use local date and rich-text compatibility assets 
   });
   assert.equal(await page.locator('#effective').inputValue(), '2025-02-03T00:00:00.0000000');
   assert.equal(await page.locator('#effective_datepicker_description').inputValue(), '2/3/2025');
-  // The editor mode is marked before its frame loads; the instance exists once the container reports it ready.
+  // The editor mode is marked first; the instance exists once the container reports it ready.
   await page.locator('[data-sim-editor-mode=compatibility][data-mounted=ready]').waitFor();
   assert.equal(await page.locator('.sim-compatibility-badge').innerText(), 'Compatibility editor');
   assert.equal(
@@ -253,13 +253,12 @@ test('clean source-only forms use local date and rich-text compatibility assets 
     ),
     true,
   );
-  const chrome = page.locator('iframe.fullPageContentEditorFrame').contentFrame();
-  await chrome.locator('iframe.cke_wysiwyg_frame').contentFrame().locator('body').fill('Compatibility formatted text');
+  await page.locator('.ck-editor__editable').fill('Compatibility formatted text');
   assert.equal(
     await page.evaluate(() => window.CKEDITOR.instances.narrative_editor.getData()),
     authoredRichText('<p>Compatibility formatted text</p>'),
   );
-  await chrome.locator('button[aria-label=Bold]').click();
+  await page.locator('button[aria-label=Bold]').click();
   assert.equal(
     await page.evaluate(
       () =>

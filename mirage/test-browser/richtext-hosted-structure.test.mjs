@@ -1,4 +1,4 @@
-// @test-kind observation: hosted captures (2026-12-04/05, a form page's rich text control host):PcfControl_<hex> > <column>_Container > <column>_ControlView > td.fullPageEditorContainer > iframe.fullPageContentEditorFrame holding the editor chrome and iframe.cke_wysiwyg_frame; the Image flow follows the Power Pages rich text editor tutorial (Learn: msdyn_richtextfiles row naming the parent table, column and row, msdyn_imageblob upload, full-size image read on the /api/data path), not a hosted capture; restated on an invented table
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs (16 page loads): RichTextEditorControlV2 draws its toolbar and text box into the page inside PcfControl_<hex> > <column>_Container > <column>_ControlView, without a frame, before the hidden input, and never sends rteEditorReady; the image requests follow the Power Pages rich text editor tutorial on Learn; restated on an invented table
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -28,7 +28,10 @@ const RICH_TEXT_FILE = {
   },
 };
 
-async function fixture(t, { mode = 100000001, richTextFiles = true, body = '<p>Saved text.</p>' } = {}) {
+async function fixture(
+  t,
+  { mode = 100000001, richTextFiles = true, body = '<p>Saved text.</p>', observed = undefined } = {},
+) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'rte-hosted-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const settings = richTextFiles
@@ -75,6 +78,7 @@ async function fixture(t, { mode = 100000001, richTextFiles = true, body = '<p>S
       },
     },
     richTextCompatibility: true,
+    ...(observed ? { observed } : {}),
   });
   await page.addInitScript(() => {
     window.readyEvents = [];
@@ -84,64 +88,51 @@ async function fixture(t, { mode = 100000001, richTextFiles = true, body = '<p>S
   return { app, page, errors, url };
 }
 
-const chrome = (page) => page.frameLocator('iframe.fullPageContentEditorFrame');
-const editing = (page) => chrome(page).frameLocator('iframe.cke_wysiwyg_frame').locator('body');
+const command = (page, name) => page.getByRole('toolbar', { name: 'Editor' }).getByRole('button', { name });
+const editing = (page) => page.getByRole('textbox', { name: 'Rich Text Editor Control x_note value' });
 
-test('the local editor has the hosted host, frame chain and readiness that portal scripts address', async (t) => {
+test('the local editor stands in the page as the hosted one does, and sends no ready event', async (t) => {
   const { page, errors, url } = await fixture(t);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   const structure = await page.evaluate(
     (control) => {
       const host = document.getElementById('PcfControl_' + control);
-      const frame = host?.querySelector(
-        ':scope > span#x_body_Container > div#x_body_ControlView td.fullPageEditorContainer > iframe.fullPageContentEditorFrame',
-      );
-      // As an authored script reaches the editing body: the outer frame's first nested frame, then its body.
-      const nested = frame?.contentWindow.document.querySelectorAll('iframe')[0];
-      const body = nested?.contentWindow.document.querySelector('body');
+      const view = host?.querySelector(':scope > span#x_body_Container.flexbox > div#x_body_ControlView');
+      const text = view?.querySelector('div#RichTextEditorControlV2[role=presentation] div.fui-FluentProvider .ck');
       return {
         logicalControl: host?.closest('div.control')?.getAttribute('data-logical-name') ?? null,
-        sandboxed: [frame, nested].map((item) => item?.hasAttribute('sandbox') || item?.hasAttribute('srcdoc')),
-        origins: [frame, nested].map((item) => item?.contentWindow.location.origin === location.origin),
-        chrome: Boolean(frame?.contentDocument.querySelector('.cke .cke_contents > iframe.cke_wysiwyg_frame')),
-        editable: body?.matches('.cke_editable[contenteditable=true]') ?? false,
-        text: body?.innerText,
+        config: Boolean(host?.querySelector(':scope > #x_body_Container > span#PcfControlConfig_x_body')),
+        frames: document.querySelectorAll('iframe').length,
+        next: [host?.nextElementSibling?.id, host?.nextElementSibling?.type],
+        lastOfColumn: [...document.querySelectorAll('[id^=x_body]')].at(-1).id,
+        classes: text?.className,
+        attributes: ['role', 'contenteditable', 'aria-label'].map((name) => text?.getAttribute(name)),
+        height: text && getComputedStyle(text).height,
+        text: text?.innerText,
       };
     },
     CONTROL.replaceAll('-', ''),
   );
   assert.deepEqual(structure, {
     logicalControl: 'x_body',
-    sandboxed: [false, false],
-    origins: [true, true],
-    chrome: true,
-    editable: true,
+    config: true,
+    frames: 0,
+    next: ['x_body', 'hidden'],
+    lastOfColumn: 'x_body',
+    classes: 'ck ck-content ck-editor__editable ck-editor__editable_inline',
+    attributes: ['textbox', 'true', 'Rich Text Editor Control x_note value'],
+    height: '200px',
     text: 'Saved text.',
   });
-  // The portal's readiness check: the first editor element in the container renders text once the saved data is bound.
-  const ready = await page.evaluate(() => {
-    const container = document.querySelector('div.control[data-logical-name="x_body"]');
-    const first = container.querySelector('.cke_editable, [contenteditable="true"], iframe');
-    return first.tagName === 'IFRAME' ? first.contentDocument.body.innerText.trim().length > 0 : false;
-  });
-  assert.equal(ready, true);
-  // Learn: the editor announces itself on window.top with the parent table and column.
-  assert.deepEqual(await page.evaluate(() => window.readyEvents), [
-    { parentEntity: { typeName: 'x_note', fieldName: 'x_body' } },
-  ]);
-  // An authored move of the editor reloads its frame; the editor writes its documents again with the current text.
-  await editing(page).evaluate((body) => {
-    body.innerHTML = '<p>Moved text.</p>';
-    body.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  assert.equal(await command(page, 'Image').count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.readyEvents), []);
+  // An authored move of the editor keeps the text and the editor working.
   await page.evaluate(() => {
-    const cell = document.querySelector('td.fullPageEditorContainer');
-    const frame = cell.querySelector('iframe');
-    frame.remove();
-    cell.append(frame);
+    const view = document.getElementById('RichTextEditorControlV2');
+    view.parentElement.prepend(view);
   });
-  await editing(page).getByText('Moved text.').waitFor();
+  await editing(page).fill('Moved text.');
   assert.equal(
     await page.evaluate(() => window.CKEDITOR.instances.x_body_editor.getData()),
     authoredRichText('<p>Moved text.</p>'),
@@ -149,7 +140,20 @@ test('the local editor has the hosted host, frame chain and readiness that porta
   assert.deepEqual(errors, []);
 });
 
-test('Image stores a rich text file for the row and column, uploads its bytes and inserts the full-size image the portal serves', async (t) => {
+// @test-kind contract: observed.richTextReadyEvent "sent" sends the event as Learn describes it, on window.top with the parent table and column in its detail
+test('a site that observed the ready event can have it sent', async (t) => {
+  const { page, errors, url } = await fixture(t, {
+    observed: { richTextReadyEvent: 'sent', evidence: 'Invented observation' },
+  });
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.readyEvents), [
+    { parentEntity: { typeName: 'x_note', fieldName: 'x_body' } },
+  ]);
+  assert.deepEqual(errors, []);
+});
+
+test('File Attachment stores a rich text file for the row and column, uploads its bytes and inserts the full-size image the portal serves', async (t) => {
   const { app, page, errors, url } = await fixture(t);
   const requests = [];
   page.on('request', (request) => {
@@ -159,7 +163,7 @@ test('Image stores a rich text file for the row and column, uploads its bytes an
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   const chooser = page.waitForEvent('filechooser');
-  await chrome(page).getByRole('button', { name: 'Image' }).click();
+  await command(page, 'File Attachment').click();
   await (await chooser).setFiles({ name: 'invented.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForFunction(() => /<img /.test(document.getElementById('x_body').value));
   const [rowFile] = app.store.snapshot().tables.msdyn_richtextfile;
@@ -214,25 +218,21 @@ test('Image stores a rich text file for the row and column, uploads its bytes an
   assert.deepEqual(errors, []);
 });
 
-test('without the rich text file table in the Web API there is no image command; a form creating its row cannot insert one yet', async (t) => {
+test('without the rich text file table in the Web API there is no file command; a form creating its row cannot insert one yet', async (t) => {
   {
     const { page, errors, url } = await fixture(t, { richTextFiles: false });
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
-    assert.equal(await chrome(page).getByRole('button', { name: 'Bold' }).count(), 1);
-    assert.equal(await chrome(page).getByRole('button', { name: 'Image' }).count(), 0);
+    assert.equal(await command(page, 'Bold').count(), 1);
+    assert.equal(await command(page, 'File Attachment').count(), 0);
     assert.deepEqual(errors, []);
   }
   {
     const { page, errors, url } = await fixture(t, { mode: 100000000 });
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
-    const image = chrome(page).getByRole('button', { name: 'Image' });
+    const image = command(page, 'File Attachment');
     assert.equal(await image.isDisabled(), true);
-    assert.equal(await image.getAttribute('title'), 'Save the record to insert images.');
-    assert.deepEqual(await page.evaluate(() => window.readyEvents), [
-      { parentEntity: { typeName: 'x_note', fieldName: 'x_body' } },
-    ]);
     assert.deepEqual(errors, []);
   }
 });

@@ -69,6 +69,7 @@ test('default values and values without an effect are reported, observations are
     ['subgridLabelMarkup', 'sanitized'],
     ['powerBiOutput', 'placeholder'],
     ['richTextEmptyValue', 'absent'],
+    ['richTextReadyEvent', 'absent'],
     ['hostDirectories', 'host-answers'],
     ['legacyJqueryUiScript', 'empty'],
     ['servicesAbout', 'status-page'],

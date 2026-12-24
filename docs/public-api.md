@@ -579,7 +579,7 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
   | `visible`                                | an element, (`visible`, default `true`)                                                                |
   | `text`                                   | an element, `value`; no `value` is needed when `text`, `label` or `role` with `name` finds the element |
   | `value`                                  | an element, `value`, (`contains: true` for a part of it)                                               |
-  | `richtext`, `richtextText`               | `field`, `value`, (`mode`: `native` or `adapter`)                                                      |
+  | `richtext`, `richtextText`               | `field`, `value`, (`mode`: the rendered editor's is used)                                              |
   | `record`, `waitRecord`, `rememberRecord` | `entity`, (`fields`, `contains`, `count`, default 1; `variable`, `idColumn`)                           |
   | `identity`                               | (`contactId`, `roles`, `waitUntil`)                                                                    |
   | `preset`                                 | `id`                                                                                                   |
@@ -823,10 +823,10 @@ Without a qualified capture (or a legacy core plus language resources), rich-tex
 serialization (scripts, event handlers, `javascript:` URLs, frames, objects, SVG and MathML are removed),
 keeps paragraphs, tables and preformatted blocks stable across save/reopen, writes nothing for unchanged
 content and stays read-only for read-only fields. A captured native editor uses CKEditor's own filtering.
-The compatibility editor renders the hosted frame chain (`iframe.fullPageContentEditorFrame` >
-`iframe.cke_wysiwyg_frame`), so `resolveRichTextMode` reports `native` for it and `richTextBody` reaches its
-body the same way; its hosted parity and image command are described in
-[forms and lists parity](../mirage/docs/forms-lists-parity.md).
+The compatibility editor stands in the page, as the hosted `RichTextEditorControlV2` does: `resolveRichTextMode` reports
+`page` for it. `editRichText` and `assertRichText` find the rendered editor whatever `mode` a flow names. `richTextBody`
+returns a locator at once and needs the mode: `richTextBody(page, field, { mode: await resolveRichTextMode(page, field) })`.
+[Forms and lists parity](../mirage/docs/forms-lists-parity.md) describes the editor.
 
 Runner helpers: `richTextBody`, `resolveRichTextMode`, `settleHostModal`, `editRichText` and
 `assertRichText`. Read-only observation helpers: `extractManagedRichTextControls(html)` (static control
