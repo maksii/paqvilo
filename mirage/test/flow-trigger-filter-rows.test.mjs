@@ -101,7 +101,7 @@ test('a text function of the filter rows counts what it is compared with and kee
   assert.deepEqual(await answers(t, rows), rows);
 });
 
-// @test-kind observation: recorded on hosted flows, 2026-12-23, one run
+// @test-kind observation: recorded on hosted flows, 2026-12-23, one run, and 2026-12-24, two more runs with the same answers
 test('a column of the filter rows compares with letter case, and ne takes the row without a value', async (t) => {
   const rows = [
     ["false eq startswith(x_name,'A')", ['alpha', 'Beta', 'Zlph']],

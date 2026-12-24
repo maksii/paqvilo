@@ -378,9 +378,12 @@ the zone across daylight-saving changes, no sooner than `startTime`, with unset 
 moment the host was armed); otherwise occurrences follow `startTime` in whole intervals. Missed occurrences are not
 back-filled.
 
-**Row triggers.** An unchanged submitted update column still matches selection; Create and Delete ignore update select
-columns; lookup-column selection needs metadata and is otherwise ignored. Other ownership scopes, runAs, Delete-filter
-payload semantics and unsupported source settings are reported unsupported. A row-triggered run can succeed without an
+**Row triggers.** Without select columns every update starts a run, also one with the old value or with an empty body `{}`. With
+select columns an update starts a run when it writes one of them, also with its old value; added and deleted rows start one anyway.
+A trigger condition that is not met, and a change set that is rolled back, start none (all recorded 2026-12-24, two runs, for the
+scope Organization). Lookup-column selection needs metadata and is otherwise ignored. Rows written while the flow is off are not
+recorded. A row that was deleted before its creation was processed started no run, seen once; Mirage runs the flow. Other ownership
+scopes, runAs and unsupported source settings are reported unsupported. A row-triggered run can succeed without an
 HTTP Response; a request-triggered run cannot invent one. The trigger body is the saved row as a Dataverse Web API row
 (see [Dataverse provider](#dataverse-provider)) plus `SdkMessage`, so `triggerOutputs()?['body/_<lookup>_value']` reads
 the lookup id.

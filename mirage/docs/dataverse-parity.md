@@ -843,12 +843,13 @@ ignored, as recorded: `startswith(name,'A') eq false` answers the rows that do s
 `not startswith(name,'A')` for the others; it includes the rows without a value. Mirage reads the `$filter` of List rows
 in a cloud flow, of server logic and of the `activitypointer` view in the same way.
 
-The filter rows of a Dataverse flow trigger follow other rules, recorded on 2026-12-23 for new rows and text columns:
+The filter rows of a Dataverse flow trigger follow other rules, recorded on 2026-12-23 and 2026-12-24 for text columns:
 
 - `eq false` and `ne true` count: `startswith(x_name,'A') eq false` starts the flow for the rows that do not start with `A`,
   as `not startswith(x_name,'A')` does.
 - Letter case matters, also for `eq`: `x_name eq 'ALPHA'` does not take `Alpha`.
 - A row without the value meets neither a text function nor its negation. `x_name eq null` and `x_name ne 'Alpha'` take it.
+- For a modified row they read the row after the change.
 
 A FetchXML query that is not well-formed XML fails in every lane. Examples are a `<` in an attribute value (write `&lt;`), a
 quote that ends the value early, and an `&` that starts no entity:
