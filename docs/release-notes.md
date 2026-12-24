@@ -344,6 +344,10 @@ Then check the lists below for what your project uses.
   bare `<filter>`, invalid XML or a fetch on another table no longer fails the whole grid: every row has the action, with
   the finding `GRID_ACTION_FILTER_UNRESOLVED`. A criterion with `aggregate="true"` takes the action from every row. Write
   the criterion as a full fetch on the table of the grid.
+- The criterion of a form, list or subgrid action is no longer limited by the visitor's table permissions, so one that
+  joins a table without a permission can now offer the button. A grid answer also holds an entry with the id of the
+  signed-in contact when the grid has a Deactivate action with a criterion: change a test that counts
+  `DisabledItemActionLinks`.
 - The `FilterCriteria` of a Delete, Deactivate or Activate action of a basic form only hides the button, as on a live
   site. Whoever holds the table right can send the request for any row in its reach, where Deactivate and the button of
   Activate answered 403 before. Protect the

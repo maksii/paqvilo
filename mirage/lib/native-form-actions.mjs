@@ -185,11 +185,12 @@ export function connectedCriterionFetchXml(xml, idColumn) {
 }
 
 /**
- * The rows that a criterion query answers. It carries no permission filter (recorded 2026-12-24, two runs); the identity
- * still names the visitor for the operators on the current user.
+ * The rows that a criterion query answers. The table permission does not limit it: it was checked before, when the form or
+ * the grid read its rows (recorded 2026-12-24, two runs). Only that is lifted. A caller tells the visitor only which buttons
+ * are offered, never a row or a value of the answer.
  */
 export async function criterionRows(query, { readProvider, identity }) {
-  const result = await readProvider.fetchXml(query, { ...identity, admin: true }, { actionCriterion: true });
+  const result = await readProvider.fetchXml(query, identity, { actionCriterion: true, uncheckedRows: true });
   return result.entities ?? result.value ?? [];
 }
 

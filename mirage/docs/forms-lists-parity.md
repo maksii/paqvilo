@@ -409,8 +409,8 @@ takes its marks from the locale data (uncaptured).
   status in one atomic write. Status values need exported state/status metadata; unsupported actions and unresolved
   metadata keep diagnostics. Confirmation, labels and redirects come from the source.
 - The `FilterCriteria` of a Delete or Deactivate action hides the button only when the portal asks the criterion and gets
-  no row (recorded 2026-12-24, two runs). A full fetch on the form table is asked without a permission filter (recorded
-  2026-12-24, two runs), without its columns and with the row as its last filter; `aggregate="true"` stays, so an aggregate works as a plain
+  no row (recorded 2026-12-24, two runs). A full fetch on the form table is asked without its columns and with the row as
+  its last filter; `aggregate="true"` stays, so an aggregate works as a plain
   filter. Two actions with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on
   another table are not asked, and a query that fails hides nothing: the button is shown for every row, with the finding
   `FORM_ACTION_FILTER_UNRESOLVED`. A hidden button is in the page with the class `hidden` and `style="display: none;"`.
@@ -428,6 +428,14 @@ takes its marks from the locale data (uncaptured).
   row. The grid data answer names the rows without an action in `DisabledItemActionLinks`. It also holds one entry with
   the id of the signed-in contact for the Deactivate action. On a subgrid, Mirage's own row delete still requires a
   criterion that matches the row.
+- **The query of a criterion is not limited by the visitor's table permissions**, on forms, lists and subgrids (recorded
+  2026-12-24, two runs, for a form and a list). The permission is checked before, when the form or the grid reads its rows,
+  so only rows in reach are asked. A criterion with a join finds rows of a table that the visitor may not read. The visitor
+  learns only whether the button is offered, never a row or a value: do not write a criterion whose answer is itself a
+  secret. A column that column security hides from the visitor matches no row (not recorded). On a hosted site the
+  criterion is also asked for a row out of reach, whose form is then not shown; Mirage does not send that query. The
+  request of a list's workflow action, and a delete through Mirage's own subgrid endpoint, still ask the criterion with the
+  permission (not recorded).
 - **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete,
   Deactivate or Activate request for any row in its reach, whether the button is shown or hidden. The request names no
   form, asks no criterion and answers 204 (recorded 2026-12-24, two runs). Protect the rows with table permissions. The start reports

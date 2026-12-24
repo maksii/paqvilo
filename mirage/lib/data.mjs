@@ -3171,13 +3171,25 @@ export class DataStore {
   }
   async withProviderReadSources(
     identity,
-    { table, id = null, fetchXml, expand, navigation, queryPaths, right, params = null, onProviderRows = null },
+    {
+      table,
+      id = null,
+      fetchXml,
+      expand,
+      navigation,
+      queryPaths,
+      right,
+      params = null,
+      onProviderRows = null,
+      uncheckedRows = false,
+    },
     fn,
   ) {
     const source = this.recordPipeline?.virtualProviders;
     if (!source) return fn();
     const permitted = (logical, operation = 'read') =>
       identity?.admin ||
+      uncheckedRows ||
       this.state.settings.permissionMode === 'permissive' ||
       this.rules(logical, operation, identity).length;
     const requests = new Map();
@@ -10914,12 +10926,13 @@ export class DataStore {
       identity,
       mappings: this.state.mappings,
       rules: this.rules.bind(this),
-      bypass: this.state.settings.permissionMode === 'permissive',
+      // The criterion of a button is asked without the visitor's permission (recorded 2026-12-24, two runs). Its caller
+      // may tell the visitor only whether the button is offered.
+      bypass: this.state.settings.permissionMode === 'permissive' || options.uncheckedRows === true,
       linkedPermissionOrdinals,
       grantOrder: this.observed?.tablePermissionGrantOrder,
       defaultDistinct: true,
-      defaultGlobalDistinct:
-        options.profile !== 'webapi' && options.liquidTag !== true && options.actionCriterion !== true,
+      defaultGlobalDistinct: options.profile !== 'webapi' && options.liquidTag !== true,
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission || options.liquidTag === true,
       liquidTag: options.liquidTag === true,

@@ -33,7 +33,7 @@ async function grid(filter) {
   const findings = [];
   const readProvider = {
     fetchXml(xml, identity, options) {
-      if (options?.actionCriterion) asked.push({ xml, identity });
+      if (options?.actionCriterion) asked.push({ xml, identity, options });
       return store.fetchXml(xml, identity, options);
     },
     get: (...args) => store.get(...args),
@@ -74,7 +74,9 @@ test('a criterion is asked once for the rows of the page, and only the matching 
         `<condition attribute="childkey" operator="in">${ids}</condition></filter></entity></fetch>`,
     ],
   );
-  assert.equal(answer.asked[0].identity.admin, true);
+  // The table permission is lifted for the query, and nothing else: the identity stays the visitor's.
+  assert.deepEqual(answer.asked[0].options, { actionCriterion: true, uncheckedRows: true });
+  assert.ok(!answer.asked[0].identity.admin);
   assert.deepEqual(answer.findings, []);
 });
 
@@ -126,11 +128,11 @@ test('an aggregate criterion is sent and takes the actions from every row, match
 // @test-kind observation: the query of a form button's criterion carries no permission filter, two recorded runs
 test('the criterion of a form button is asked without a permission filter', async () => {
   const asked = [];
-  const readProvider = { fetchXml: (xml, identity) => (asked.push(identity), { entities: [] }) };
+  const readProvider = { fetchXml: (xml, identity, options) => (asked.push([identity, options]), { entities: [] }) };
   const shown = await nativeFormActionShown(
     { Type: 'DeleteAction', FilterCriteria: criterion(named) },
     { entity: 'child', idColumn: 'childkey', recordId: acceptedId, readProvider, identity: { contactId: CONTACT } },
   );
   assert.equal(shown, false);
-  assert.deepEqual(asked, [{ contactId: CONTACT, admin: true }]);
+  assert.deepEqual(asked, [[{ contactId: CONTACT }, { actionCriterion: true, uncheckedRows: true }]]);
 });

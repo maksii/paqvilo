@@ -3447,13 +3447,15 @@ async function startSimulator(options) {
   };
   const localPortalFetch = (xml, identity, fetchOptions = {}) => {
     const metadata = solutionMetadata;
+    const { right, uncheckedRows } = fetchOptions;
     return readPortalData(async () =>
       normalizeMockLiquidFetchXml(
-        await store.withPortalReadSources(identity, { fetchXml: xml, right: fetchOptions.right }, () =>
+        await store.withPortalReadSources(identity, { fetchXml: xml, right, uncheckedRows }, () =>
           store.fetchXml(xml, identity, {
             platformLanguageCode: fetchOptions.language?.code ?? 'en-US',
             portalRequest: true,
-            right: fetchOptions.right,
+            right,
+            uncheckedRows,
             fetchCache: fetchOptions.fetchCache,
             diagnostic: fetchOptions.diagnostic ?? reportLimit,
             liquidTag: fetchOptions.liquidTag,
