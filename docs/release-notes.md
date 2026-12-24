@@ -978,6 +978,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `ExportSolution` writes roles, column security profiles, masking rules and their links as they are now. Before, it wrote
   them as they were imported, so an import of the export undid a change. It also writes the ones that a request added to
   the Solution with [`MSCRM.SolutionUniqueName`](../mirage/docs/dataverse-api.md#security-messages-and-field-security).
+  Roles and profiles from YAML files are written to `customizations.xml`, and an emptied label of a rule is written empty.
 - `isinherited` and the descriptions of [Solution roles and profiles](../mirage/docs/dataverse-api.md#users-roles-and-privileges)
   are imported and exported. Before, a role with `isinherited="0"` also gave its members access to their own rows. Correct a
   test that relied on this access.

@@ -3,7 +3,8 @@
 // keeps its text except for what its rows say otherwise; one without a row was deleted since and is left out; a row that a
 // request added to the solution (joinSolution) is written new. The layout of the masking files is recorded from two exports.
 import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
-import { classifyInventoryPath, maskingRuleOf } from './solution-inventory.mjs';
+import { readYaml, yamlNode } from './solution-yaml.mjs';
+import { classifyInventoryPath, maskingRuleOf, SECURITY_YAML_ROOTS } from './solution-inventory.mjs';
 import { DEPTH, INHERITED_DEFAULT } from './dataverse-security.mjs';
 
 const LANGUAGE = '1033';
@@ -120,18 +121,48 @@ function writeProfile(node, state, profile) {
 }
 
 const COMPONENTS = {
-  Roles: { type: 20, table: 'role', node: 'Role', id: 'id', write: writeRole },
+  Roles: { type: 20, table: 'role', kind: 'securityrole', node: 'Role', id: 'id', write: writeRole },
   FieldSecurityProfiles: {
     type: 70,
     table: 'fieldsecurityprofile',
+    kind: 'fieldsecurityprofile',
     node: 'FieldSecurityProfile',
     id: 'fieldsecurityprofileid',
     write: writeProfile,
   },
 };
-const idOf = (node, { id, table }) => read(node, id, `${table}id`);
+// The id of a role or profile element. A file without one names what its import wrote.
+const idOf = (state, node, { id, table, kind }) =>
+  read(node, id, `${table}id`) ||
+  Object.values(state.dataverse?.managedLayers ?? {}).find(
+    (record) => record.kind === kind && lower(record.name) === lower(read(node, 'name')),
+  )?.logical;
 
-/** Whether a role or profile (component type 20 or 70) has no row: an import creates the row of each one it brings. */
+const isYaml = (name) => /\.ya?ml$/i.test(name);
+const fileNode = ({ name, data }, component) =>
+  isYaml(name)
+    ? yamlNode(data.toString('utf8'), SECURITY_YAML_ROOTS[component])
+    : parseSolutionXml(data.toString('utf8'));
+
+/**
+ * The roles and profiles of a file of their own (Roles/<name>.xml, or roles/ and fieldsecurityprofiles/ of a YAML repository)
+ * where customizations.xml has them, or null for any other file and for one that cannot be read.
+ */
+export function securityDocument({ name, data }) {
+  const { component } = classifyInventoryPath(name.split('/'), lower(name).split('/')) ?? {};
+  const [list, { node: tag }] = Object.entries(COMPONENTS).find(([, item]) => item.table === component) ?? [null, {}];
+  if (!list) return null;
+  const node = readYaml(() => fileNode({ name, data }, component));
+  const nodes = (node ? [node, ...node.children] : []).filter((item) => lower(item.name) === lower(tag));
+  if (!nodes.length) return null;
+  for (const item of nodes) item.name = tag;
+  return element('ImportExportXml', {}, '', [element(list, {}, '', nodes)]);
+}
+
+/**
+ * Whether a role or profile (component type 20 or 70) has no part in an export: it has no row, for an import creates the row
+ * of each one it brings.
+ */
 export function isDeletedSecurity(state, type, id) {
   const component = Object.values(COMPONENTS).find((item) => item.type === Number(type));
   return Boolean(component && id) && !rowById(state, component.table, id);
@@ -151,14 +182,16 @@ export function writePresentSecurity(root, state, solutionId = null) {
       .filter(Boolean);
     const list = added.length ? listOf(root, name) : childNamed(root, name);
     if (!list) continue;
+    const written = new Set();
     list.children = list.children.filter((node) => {
-      const id = idOf(node, component);
+      const id = idOf(state, node, component);
       if (lower(node.name) !== lower(component.node) || !id) return true;
-      const row = rowById(state, component.table, id);
-      if (row) component.write(node, state, row, privileges);
-      return Boolean(row);
+      // Two imports of one role under two names leave two elements.
+      if (written.has(guid(id)) || isDeletedSecurity(state, component.type, id)) return false;
+      written.add(guid(id));
+      component.write(node, state, rowById(state, component.table, id), privileges);
+      return true;
     });
-    const written = new Set(list.children.map((node) => guid(idOf(node, component))));
     for (const row of added) {
       const id = guid(row[`${component.table}id`]);
       if (written.has(id)) continue;
@@ -169,12 +202,12 @@ export function writePresentSecurity(root, state, solutionId = null) {
   }
 }
 
-/** Answers whether a root component (type, id) is a role or profile that `root` defines and that was deleted since. */
+/** Answers whether a root component (type, id) is a role or profile that `root` defines and that has no part in the export. */
 export function deletedSecurityOf(root, state) {
   const deleted = new Set(
     Object.entries(COMPONENTS).flatMap(([name, component]) =>
       ((root && childNamed(root, name)?.children) ?? [])
-        .map((node) => idOf(node, component))
+        .map((node) => idOf(state, node, component))
         .filter((id) => isDeletedSecurity(state, component.type, id))
         .map((id) => `${component.type}|${guid(id)}`),
     ),
@@ -201,8 +234,8 @@ function maskingRowOf(state, table, name) {
 
 export function writeLabel(node, name, text) {
   if (text == null) return;
+  if (((childNamed(node, name) && read(childNamed(node, name), 'default')) ?? '') === text) return;
   const item = listOf(node, name);
-  if ((read(item, 'default') ?? '') === text) return;
   const labels = item.children.filter((entry) => lower(entry.name) === 'label');
   let label =
     labels.find((entry) => entry.attrs.description === item.attrs.default) ??
@@ -221,15 +254,17 @@ const customizable = (row) => ((row.iscustomizable?.Value ?? row.iscustomizable)
 const userOf = (value) => (refId(value) ? `{${guid(refId(value))}}` : null);
 
 const MASKING_WRITERS = {
+  // A column that was emptied is written empty: its former text would come back with the next import.
   maskingrule(node, row) {
     writeValues(node, [
       ['name', row.name],
       ['modifiedby', userOf(row.modifiedby)],
-      ['maskedcharacter', row.maskedcharacter],
-      ['regularexpression', row.regularexpression],
+      ...['maskedcharacter', 'regularexpression']
+        .filter((name) => (read(node, name) ?? '') !== (row[name] ?? ''))
+        .map((name) => [name, row[name] ?? '']),
     ]);
-    writeLabel(node, 'description', row.description);
-    writeLabel(node, 'displayname', row.displayname);
+    writeLabel(node, 'description', row.description ?? '');
+    writeLabel(node, 'displayname', row.displayname ?? '');
   },
   attributemaskingrule(node, row) {
     // Names of tables and columns compare without case, so another case is no change.
@@ -264,12 +299,12 @@ const maskingTableOf = (name) => {
 };
 
 function presentMaskingFile(state, table, row, file) {
-  const node = file ? parseSolutionXml(file.data.toString('utf8')) : newMaskingNode(table, row);
-  const before = file && serializeXml(node);
+  const node = file ? fileNode(file, table) : newMaskingNode(table, row);
+  const before = file && !isYaml(file.name) && serializeXml(node);
   MASKING_WRITERS[table](node, row);
   const text = serializeXml(node);
-  const name = maskingPath(state, table, row, file?.name);
-  return { ...file, name, data: file && text === before ? file.data : Buffer.from(text) };
+  const name = maskingPath(state, table, row, file?.name.replace(/\.ya?ml$/i, '.xml'));
+  return { ...file, name, data: text === before ? file.data : Buffer.from(text) };
 }
 
 /** The files of an export with the masking rules and links in their present state, and the ones of `solutionId` added. */

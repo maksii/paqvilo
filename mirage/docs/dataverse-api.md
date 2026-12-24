@@ -261,7 +261,8 @@ or field permissions and its user and team associations. Masking rules and their
 ([masking rules of a Solution](#security-messages-and-field-security)).
 
 `ExportSolution` writes the present names, descriptions, `isinherited`, privileges and permissions and leaves out deleted
-roles and profiles. Where Dataverse writes a description is not recorded: Mirage
+roles and profiles. All of them are in `customizations.xml`, also the ones that the source has in files of their own
+(`Roles/*.xml`, `roles/*.yml`, `fieldsecurityprofiles/*.yml`). Where Dataverse writes a description is not recorded: Mirage
 writes it where the source has it, or else as the attribute `description`. A create or
 update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds the role or profile to it, as do
 `AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` with that header, and `AddSolutionComponent` with
@@ -1433,7 +1434,7 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     exports had (2026-12-23, one unmanaged and one managed): `maskingrules/<rule>/maskingrule.xml` and, for each column
     of that rule, `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`. Only the folder says which
     rule a link belongs to. A rule changed after its import, also in its name or labels only, stays as it is, as a
-    changed role does. An export writes the present rules and links into the same folders. A rule or link that you create through the Web API is in the export when the request names the Solution in
+    changed role does. An export writes the present rules and links into the same folders, and an emptied label empty. A rule or link that you create through the Web API is in the export when the request names the Solution in
     `MSCRM.SolutionUniqueName`; it gets no `solutioncomponent` row, because its component type is not recorded. The next
     start reads a deleted rule or link from the source again, as it does a deleted role. When the rule of a link is missing or has no expression, the column reads null.
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets

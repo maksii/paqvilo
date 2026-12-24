@@ -313,7 +313,7 @@ export function classifyInventoryPath(parts, lower) {
 // Learn solution-source-control-yaml-format: security roles and field security profiles are stored as XML internally and
 // converted to YAML, so a YAML role or profile file is read through yamlNode into the same element the XML parser reads.
 // No YAML repository with a masking rule was recorded; its file is read by the same rule.
-const SECURITY_YAML_ROOTS = {
+export const SECURITY_YAML_ROOTS = {
   role: 'Role',
   fieldsecurityprofile: 'FieldSecurityProfile',
   maskingrule: 'maskingrule',

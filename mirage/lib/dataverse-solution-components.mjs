@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { cloneStateData } from './state-clone.mjs';
-import { presentMaskingFiles, writePresentSecurity } from './solution-security-export.mjs';
+import { presentMaskingFiles, securityDocument, writePresentSecurity } from './solution-security-export.mjs';
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const guid = (value) => lower(value).replace(/[{}]/g, '');
@@ -702,6 +702,11 @@ export function mergeSolutionCustomizationEntries(
   let root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
   const retained = new Map();
   for (const entry of entries) {
+    const security = securityDocument(entry);
+    if (security) {
+      root = mergeSolutionXml(root, security);
+      continue;
+    }
     const schema = isCustomizationSchema(entry.name);
     if (!schema) {
       retainNonSchemaEntry(entry, state, retained);

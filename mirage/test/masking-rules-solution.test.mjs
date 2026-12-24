@@ -509,9 +509,10 @@ test('changed and added roles and column security profiles are exported as they 
   );
 });
 
+const YAML_MANIFEST = 'solutions/Contoso/solution.yml';
 // The YAML form of Entities/xx_box and of the two masking files. No recording shows the masking files of a YAML repository.
 const YAML_REPOSITORY = {
-  'solutions/Contoso/solution.yml':
+  [YAML_MANIFEST]:
     'SolutionManifest:\n  UniqueName: Contoso\n  Version: 1.0.0.0\n  Managed: 0\n  Publisher:\n    UniqueName: invented\n    CustomizationPrefix: xx\n',
   'Entities/xx_box/Entity.xml': TABLE,
   'maskingrules/x_Digits/maskingrule.yml':
@@ -695,4 +696,60 @@ test('a state file with the older marks takes a new definition and keeps what a 
   };
   assert.deepEqual(await older(), ['New', 1, 'New', 'New']);
   assert.deepEqual(await older(({ role }) => Object.assign(role[0], { isinherited: 0 })), [null, 0, 'New', 'New']);
+});
+
+// @test-kind contract: an export writes the present labels of a rule, so that its import into another organization gives the same rule
+test('an emptied label of a masking rule is exported empty', async (t) => {
+  const { call, exported } = await organization(t, { Contoso: { ...FOLDER, ...MASKING } });
+  const [{ maskingruleid }] = (await call('GET', 'maskingrules')).value;
+  await call('PATCH', `maskingrules(${maskingruleid})`, { description: null }, 204);
+  const { zip, files } = await exported('Contoso');
+  assert.doesNotMatch(files[RULE_FILE], /Hides digits/);
+  const target = await organization(t, { Fabrikam: FOLDER });
+  await target.importZip(zip);
+  const [copy] = (await target.call('GET', 'maskingrules')).value;
+  assert.deepEqual([copy.displayname, copy.description], ['Digits', null]);
+});
+
+// The same role and profile as files of a YAML repository, and as the files that an unpacked role has.
+const YAML_SECURITY = {
+  ...YAML_REPOSITORY,
+  'roles/x Clerk.yml': `Role:\n  '@id': '{${ROLE}}'\n  '@name': x Clerk\n  RolePrivileges:\n    RolePrivilege:\n      - '@name': prvReadxx_box\n        '@level': Global\n`,
+  'fieldsecurityprofiles/x Readers.yml': `FieldSecurityProfile:\n  '@fieldsecurityprofileid': '{${PROFILE}}'\n  '@name': x Readers\n  FieldPermissions:\n    FieldPermission:\n      - '@entityname': xx_box\n        '@attributelogicalname': xx_text\n        '@canread': '4'\n        '@cancreate': '0'\n        '@canupdate': '0'\n`,
+};
+const fileNames = (files) => Object.keys(files).filter((name) => /^(?:roles|fieldsecurityprofiles)\//i.test(name));
+// @test-kind contract: the role and profile files of a YAML repository, and the role files of an archive, export as customizations.xml holds them, in their present state
+test('changed and deleted roles and profiles of files of their own are exported as they are now', async (t) => {
+  const change = async ({ call }) => {
+    const [write] = (await call('GET', "privileges?$filter=name eq 'prvWritexx_box'")).value;
+    const [unit] = (await call('GET', 'businessunits?$select=businessunitid')).value;
+    const Privileges = [{ PrivilegeId: write.privilegeid, Depth: 'Deep', BusinessUnitId: unit.businessunitid }];
+    await call('POST', `roles(${ROLE})/Microsoft.Dynamics.CRM.AddPrivilegesRole`, { Privileges }, 204);
+  };
+  const grants = { 'x Clerk': ['prvreadxx_box Global', 'prvwritexx_box Deep'] };
+  // A folder in the XML layout may hold the same files.
+  const mixed = await organization(t, { Contoso: { ...YAML_SECURITY, ...FOLDER, [YAML_MANIFEST]: '' } });
+  const kept = (await mixed.exported('Contoso')).files;
+  assert.deepEqual([fileNames(kept), Object.keys(securityOf(kept).roles)], [[], ['x Clerk']]);
+  assert.deepEqual(maskingFiles(kept).sort(), [LINK_FILE, RULE_FILE].sort());
+  const source = await organization(t, { Contoso: YAML_SECURITY });
+  await change(source);
+  const [permission] = (await source.call('GET', 'fieldpermissions')).value;
+  await source.call('PATCH', `fieldpermissions(${permission.fieldpermissionid})`, { canupdate: 4 }, 204);
+  const { zip, files } = await source.exported('Contoso');
+  assert.deepEqual(fileNames(files), []);
+  assert.deepEqual(securityOf(files).roles, grants);
+  const target = await organization(t, { Fabrikam: FOLDER });
+  await target.importZip(zip);
+  const copy = await stateOf(target);
+  assert.deepEqual(copy.grants, grants['x Clerk']);
+  assert.deepEqual(copy.permissions, [['xx_text', 4, 4]]);
+  await removeBoth(source);
+  assert.deepEqual(securityOf((await source.exported('Contoso')).files), { roles: {}, profiles: {} });
+
+  const other = await organization(t, { Fabrikam: FOLDER });
+  await other.importZip(solutionZip('Tools', { 'Roles/x Clerk.xml': roleXml(['prvReadxx_box', 'Global']) }));
+  await change(other);
+  const again = (await other.exported('Tools')).files;
+  assert.deepEqual([fileNames(again), securityOf(again).roles], [[], grants]);
 });
