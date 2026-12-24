@@ -78,8 +78,8 @@ joined nearly all text in code, with template strings:
 
 | Startup preset                                          | After the start | After three changesets | After the reset | Largest heap after a full collection | Enough for all steps |
 | ------------------------------------------------------- | --------------: | ---------------------: | --------------: | -----------------------------------: | -------------------: |
-| `load()`                                                |          617 MB |                 977 MB |          627 MB |                             1,448 MB |             1,640 MB |
-| `createOwned()` with arrays                             |          522 MB |                 535 MB |          532 MB |                             1,640 MB |             1,700 MB |
+| `load()`                                                |          617 MB |                 977 MB |          627 MB |                             1,462 MB |             1,640 MB |
+| `createOwned()` with arrays                             |          522 MB |                 535 MB |          532 MB |                             1,648 MB |             1,700 MB |
 | `createOwned()` with `records.table()` and `primaryKey` |           79 MB |                  90 MB |           93 MB |                               108 MB |               524 MB |
 
 Text that code joined takes several times its size until the runtime gets the rows, which then keeps the plain text only.

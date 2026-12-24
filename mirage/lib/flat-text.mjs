@@ -8,7 +8,7 @@ import { pagedRecordsOf } from './record-tables.mjs';
 // V8 keeps shorter text flat when code joins it.
 const JOINED_LENGTH = 13;
 const BATCH = 1000;
-// One joined column takes about 30 bytes in each row when it is read, a batch without joined text less than 2.
+// One joined column takes about 30 bytes in each row when it is read, flat text nothing.
 const JOINED_BYTES = 8;
 
 const plain = (value) => value !== null && typeof value === 'object' && !types.isProxy(value);
@@ -22,13 +22,13 @@ function readText(owner, key, text) {
 // Splitting at a character that the text does not hold answers the flat text itself, without wrapper and without a copy.
 function replaceText(owner, key, text) {
   const parts = text.split('\0', 2);
-  if (parts.length === 1) owner[key] = parts[0];
+  if (parts.length === 1 && Object.hasOwn(owner, key)) owner[key] = parts[0];
 }
 
 // Visits the text of one object and answers the objects in it, added to `found`. A row has nearly always none.
 function visitMembers(value, visit, found) {
   let nested = found;
-  for (const key of Object.keys(value)) {
+  for (const key in value) {
     const member = value[key];
     if (typeof member === 'string') {
       if (member.length >= JOINED_LENGTH) visit(value, key, member);
@@ -59,17 +59,23 @@ export function flattenRow(row) {
   return row;
 }
 
-const heapUsed = () => v8.getHeapStatistics().used_heap_size;
+// How much the heap grows while the text of `rows` is read.
+function readingTakes(rows) {
+  const before = v8.getHeapStatistics().used_heap_size;
+  for (const row of rows) visitRow(row, readText);
+  return v8.getHeapStatistics().used_heap_size - before;
+}
 
 // Replacing takes several times as long as reading, and most of it is wasted on text that is flat already. Reading joined
-// text allocates its flat form, so the heap tells whether a batch had any. What this misses is small: its parts are gone.
+// text allocates its flat form, but only the first time; what the walk itself allocates, it allocates again. So the heap
+// tells whether a batch had joined text. A batch that this misses keeps the small wrappers, its parts are gone.
 function holdsJoinedText(rows) {
   if (rows.length < BATCH) return true;
-  const before = heapUsed();
-  for (const row of rows) visitRow(row, readText);
-  const grown = heapUsed() - before;
-  // Less than before: the garbage was collected meanwhile.
-  return grown < 0 || grown > JOINED_BYTES * rows.length;
+  const limit = JOINED_BYTES * rows.length,
+    first = readingTakes(rows);
+  if (first >= 0 && first <= limit) return false;
+  // Clearly below zero, other work of the process took part, such as a collection. Replacing is right in any case.
+  return first < 0 || Math.abs(first - readingTakes(rows)) > limit;
 }
 
 /** flattenRow for every row of `tables`. Paged tables and record sources hold no rows in memory. */

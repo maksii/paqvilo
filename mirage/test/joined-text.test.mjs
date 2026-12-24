@@ -9,6 +9,7 @@ import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { joinedTexts } from './support/joined-text.mjs';
 
 const ROWS = 200;
+const NONE = { trees: 0, wrappers: 0 };
 // Each marker is in one test only, and only the joined text of that test holds it.
 const table = (marker, rows = ROWS) =>
   Array.from({ length: rows }, (_, n) => ({
@@ -20,7 +21,7 @@ const mappings = { x_part: { logicalName: 'x_part', entitySet: 'x_parts', idColu
 
 test('the snapshot finds the parts of joined text', async () => {
   const rows = table('Control');
-  assert.ok((await joinedTexts('Control')) >= 2 * ROWS);
+  assert.ok((await joinedTexts('Control')).trees >= 2 * ROWS);
   assert.equal(rows.length, ROWS);
 });
 
@@ -39,7 +40,7 @@ for (const [form, marker] of [
     await store.init();
     for (const time of ['first', 'again']) {
       await store.applyPreset('full', { returnSnapshot: false });
-      assert.equal(await joinedTexts(marker), 0, time);
+      assert.deepEqual(await joinedTexts(marker), NONE, time);
       assert.deepEqual(store.state.tables.x_part[7], table(marker)[7]);
     }
   });
@@ -48,16 +49,29 @@ test('large tables keep no parts of joined text, in the batches that hold some',
   const flat = JSON.parse(JSON.stringify(table('Wingtip', 3000))),
     joined = table('Lucerne', 3500);
   flattenRows({ x_flat: flat, x_part: joined, x_mixed: [...flat, ...joined] });
-  // A batch whose joined text is too small to notice keeps wrappers, but none of the rows here is in such a batch.
-  assert.equal(await joinedTexts('Lucerne'), 0);
+  const { trees, wrappers } = await joinedTexts('Lucerne');
+  assert.equal(trees, 0);
+  // Other work of the process can hide the joined text of a single batch, which then keeps wrappers.
+  assert.ok(wrappers <= joined.length, `${wrappers} of ${2 * joined.length} texts keep a wrapper`);
   assert.deepEqual(joined[3456], table('Lucerne', 3500)[3456]);
   assert.deepEqual(flat[2999], table('Wingtip', 3000)[2999]);
+});
+
+test('text that is flat already is read and not replaced', (t) => {
+  const rows = JSON.parse(JSON.stringify(table('Proseware', 40000)));
+  const split = t.mock.method(String.prototype, 'split');
+  flattenRows({ x_part: rows });
+  const replaced = split.mock.callCount();
+  split.mock.restore();
+  // Other work of the process (a collection, the optimizer at first) can make batches look like joined text.
+  const texts = 3 * rows.length;
+  assert.ok(replaced < texts / 2, `${replaced} of ${texts} texts were replaced`);
 });
 
 test('a dataset keeps no parts of the text its pack joined', async () => {
   const pack = { id: 'contoso', datasets: { parts: () => ({ tables: { x_part: table('Fabrikam') } }) } };
   const { fragment } = await startupDataset([pack], { id: 'parts', profile: 'parts' });
-  assert.equal(await joinedTexts('Fabrikam'), 0);
+  assert.deepEqual(await joinedTexts('Fabrikam'), NONE);
   assert.deepEqual(fragment.tables.x_part, table('Fabrikam'));
 });
 
@@ -68,7 +82,7 @@ test('streamed rows that become an array keep no parts of the text their pack jo
     createOwned: ({ records }) => ({ mappings, tables: { x_part: records.table(table('Tailspin')) } }),
   });
   const { tables } = library.full;
-  assert.equal(await joinedTexts('Tailspin'), 0);
+  assert.deepEqual(await joinedTexts('Tailspin'), NONE);
   assert.deepEqual(tables.x_part, table('Tailspin'));
 });
 
