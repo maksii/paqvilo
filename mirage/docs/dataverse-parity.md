@@ -270,6 +270,9 @@ with 403 `90040120`.
 - When the requested page of a list or a subgrid has no rows but the grid has some, the site asks once for the page before
   it and answers those rows with the requested page number. So the page after the last one shows the last page again, and a
   later one stays empty.
+- An Excel download shows only values that the rows of its grid hold. A column that the request adds stays empty. A masked
+  column shows what the grid shows. This is a safeguard of Mirage; what a hosted site answers to such a request is not
+  recorded.
 - A record names the columns of the listed table first, its ID and state included, then those of the joined tables.
 - A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
   view form of such a lookup is checked.

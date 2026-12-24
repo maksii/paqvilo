@@ -7,10 +7,11 @@ import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
 import { writeFixtureFiles } from './pcf-fixture-files.mjs';
+import { readSolutionAssetEntries } from '../../lib/dataverse-solution-assets.mjs';
 
 export const id = (tail) => `00000000-0000-4000-8000-0000000000${tail}`;
 export const VISITOR = id('0c');
-const WEBSITE = id('99');
+export const WEBSITE = id('99');
 const ROLE = id('98');
 const text = { dataverseType: 'nvarchar', label: 'Name' };
 const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
@@ -144,7 +145,8 @@ const layout = (cells) => [
 
 /**
  * A running site with a list page and an entityview page for each view of `views`, and a page with a form of x_item that
- * has a subgrid for each entry of `subgrids` ({ view, relationship }) and a lookup dialog with the view `lookupView`.
+ * has a subgrid for each entry of `subgrids` ({ view, relationship }) and a lookup dialog with the view `lookupView`. A
+ * subgrid with `associate: true` has the dialog that associates rows, with the same view.
  * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files.
  */
 export async function joinedViewSite(
@@ -191,6 +193,11 @@ export async function joinedViewSite(
     ),
   };
   for (const [key, source] of Object.entries(liquid)) Object.assign(files, page(key, source));
+  const associate = JSON.stringify({ ViewActions: [{ Type: 'CrmEntityFormView-AssociateAction' }] });
+  for (const [key, subgrid] of Object.entries(subgrids))
+    if (subgrid.associate)
+      files[`portal/${key}.basicform.basicformmetadata.yml`] =
+        `adx_entityform: item\nadx_subgrid_name: ${key}\nadx_subgrid_settings: ${JSON.stringify(associate)}`;
   Object.entries(views).forEach(([key, { root, columns, fetchXml }], index) => {
     const saved = viewId(index);
     files[`solution/Entities/${root}/SavedQueries/${saved}.xml`] =
@@ -341,8 +348,28 @@ export async function joinedViewSite(
       if (!body.sessionKey) return { status, body };
       return (await get(`/_services/download-as-csv/${WEBSITE}?key=${body.sessionKey}`)).body;
     },
+    /** The Excel download of a list with the columns of its grid: the answer that starts it and the first sheet as XML. */
+    async excel(key) {
+      const [layoutOfView] = layoutsOf((await get(`/${key}-list/`)).body, 'class="entity-grid');
+      const started = await data('download-as-excel', layoutOfView.Base64SecureConfiguration, {
+        columns: layoutOfView.Columns,
+        viewName: key,
+        pageSize: 1,
+      });
+      const address = `${app.url}/_services/download-as-excel/${WEBSITE}?key=${started.body.sessionKey}`;
+      const file = await fetch(address, { headers: { cookie } });
+      const entries = readSolutionAssetEntries(Buffer.from(await file.arrayBuffer()));
+      const sheet = entries.find(({ name }) => name === 'xl/worksheets/sheet1.xml').data.toString('utf8');
+      return { body: started.body, sent: started.sent, sheet };
+    },
     async subgrid(key, request = {}) {
       const [layoutOfView] = layoutsOf((await get(`/item/?id=${id('11')}`)).body, `id="${key}"`);
+      return data('entity-subgrid-data.json', layoutOfView.Base64SecureConfiguration, request);
+    },
+    /** The data request of the dialog that associates rows, with the configuration of the dialog's own grid. */
+    async associateDialog(key, request = {}) {
+      const { body } = await get(`/item/?id=${id('11')}`);
+      const [layoutOfView] = layoutsOf(body.slice(body.indexOf(`id="${key}"`)), 'entity-grid associate-lookup');
       return data('entity-subgrid-data.json', layoutOfView.Base64SecureConfiguration, request);
     },
     async lookupDialog(request = {}) {
