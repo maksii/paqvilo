@@ -36,6 +36,7 @@ import { guardProvider, MAX_KEY_LENGTH } from './storage-provider.mjs';
 import { clockFunction, storeScheduler, systemClock } from './runtime-clock.mjs';
 import { createThroughPipeline } from './dataverse-files.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
+import { grantsOfEvery, parentGrant } from './permissions.mjs';
 import { requestChunks } from './http-body.mjs';
 
 const ROUTE = 'sharepointDocuments';
@@ -84,6 +85,9 @@ function seed(store) {
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => lower(a) === lower(b);
+// The rights and the table permission scopes of the document service recordings with the integration off.
+const EVERY_RIGHT = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+const RECORDED_SCOPES = ['global', 'contact', 'account'];
 const refId = (ref) => (ref && typeof ref === 'object' ? ref.id : ref) ?? null;
 
 // Storage keys accept [a-z0-9-_./]: every other character (and "_") becomes _<hex>_, so the mapping is unique and
@@ -972,8 +976,9 @@ function assertUploadable(files, limits, blocked) {
  *     { Message } with the module's status).
  * Recorded with the integration off, alike for a Contact, Account, Parent and Global scope permission (two runs): a
  * missing record answers 500 on each service, also on the list, and a delete for an existing record that the visitor
- * cannot read answers "not enabled". With the integration on neither is recorded: the answer stays the refusal, before
- * anything is read or stored.
+ * cannot read answers "not enabled". The visitor had all rights on the table and on document locations. For any other
+ * visitor, and with the integration on, neither is recorded: the answer stays the refusal, before anything is read or
+ * stored, and does not tell a missing record from an unreadable one.
  * Local route: GET PORTAL_DOCUMENTS_ROUTE<table>/<id>/<name>[?folder=a/b] answers a listed file's bytes; any other member
  * of it answers 501 PortalDocumentMemberUnsupported.
  */
@@ -1037,16 +1042,29 @@ function assertUploadable(files, limits, blocked) {
     }
     return Boolean(store.allowed?.(mapping.logicalName, 'read', { [mapping.idColumn]: null }, identity));
   };
-  // Whether the answers recorded with the integration off apply: the visitor has a read permission on the table, in any
-  // scope (Global, Contact, Account and Parent answered alike).
-  const offForReader = (logicalName, identity) => {
+  // Whether the answers recorded with the integration off apply. The recorded visitor: a signed-in contact with every right
+  // on the table, in Global, Contact or Account scope or in Parent scope below a Contact scope permission, and every right
+  // on document locations below that permission.
+  const recordedScope = (grant) => {
+    const scope = grant.scope ?? 'global';
+    return scope === 'parent' ? parentGrant(store, grant)?.scope === 'contact' : RECORDED_SCOPES.includes(scope);
+  };
+  const offAsRecorded = (logicalName, identity) => {
     if (integrationOn()) return false;
-    if (tableReadable(logicalName, identity)) return true;
+    let logical;
     try {
-      return store.rules(store.resolveMapping(lower(logicalName)).logicalName, 'read', identity).length > 0;
+      logical = store.resolveMapping(lower(logicalName)).logicalName;
     } catch {
       return false;
     }
+    const parents = new Set(
+      grantsOfEvery(store, LOCATION, EVERY_RIGHT, identity)
+        .filter((grant) => grant.scope === 'parent')
+        .map((grant) => parentGrant(store, grant)),
+    );
+    return grantsOfEvery(store, logical, EVERY_RIGHT, identity).some(
+      (grant) => parents.has(grant) && recordedScope(grant),
+    );
   };
   const span = (target, facts) => {
     const current = store.traces?.enabled ? store.traces.current() : null;
@@ -1077,9 +1095,9 @@ function assertUploadable(files, limits, blocked) {
     });
     const target = recordOf(regarding.LogicalName, regarding.Id);
     span(target, { transfer: 'list' });
-    // An earlier recording answered a missing record under Global scope with AccessDenied; two later runs with the same
-    // missing id answered this 500. Why is not recorded; the later one is followed.
-    if (!target && offForReader(regarding.LogicalName, identity)) return message(res, 500, NO_ELEMENTS, 'NotFound');
+    // An earlier recording answered a missing record under Global scope with AccessDenied; two later runs with all rights
+    // and the same missing id answered this 500. Why is not recorded; any other visitor keeps the earlier answer.
+    if (!target && offAsRecorded(regarding.LogicalName, identity)) return message(res, 500, NO_ELEMENTS, 'NotFound');
     if (!target || !store.allowed(target.logical, 'read', target.row, identity))
       return send(res, 200, envelope([], 0, true));
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
@@ -1149,24 +1167,20 @@ function assertUploadable(files, limits, blocked) {
     return addFiles(res, files, fields, { target, path, ensure, limits });
   }
 
-  // A write for a missing record. Recorded with the integration off, for a read permission of each scope: all four answers.
-  // With it on nothing is recorded: a visitor who reads the whole table gets the 500, any other the permission answer,
-  // which does not tell whether a record exists. So does a visitor without a read permission, integration on or off.
+  // A write for a missing record: the recorded answers for the recorded visitor. Any other gets the permission answer, which
+  // does not tell whether a record exists, or the 500 when it reads the whole table and so knows that already.
   function missingRecord(res, action, { fields, logicalName, identity, denied }) {
-    if (!tableReadable(logicalName, identity) && !offForReader(logicalName, identity)) return denied();
-    if (!integrationOn()) {
-      if (action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
-      if (action === 'addfolder' && !String(fields.name ?? '')) return errorPage(res, 'NotFound');
-    }
+    const recorded = offAsRecorded(logicalName, identity);
+    if (!recorded && !tableReadable(logicalName, identity)) return denied();
+    if (recorded && action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
+    if (recorded && action === 'addfolder' && !String(fields.name ?? '')) return errorPage(res, 'NotFound');
     return message(res, 500, NO_ELEMENTS, 'NotFound');
   }
 
   // Recorded with the integration off: a delete for a record that the visitor cannot read answers "not enabled" and not
-  // the refusal. The visitor had Delete on Document Location; without it the refusal stays (not recorded).
+  // the refusal, for the recorded visitor.
   const deleteReachesIntegration = (target, identity) =>
-    !store.allowed(target.logical, 'read', target.row, identity) &&
-    offForReader(target.logical, identity) &&
-    store.rules(LOCATION, 'delete', identity).length > 0;
+    !store.allowed(target.logical, 'read', target.row, identity) && offAsRecorded(target.logical, identity);
 
   // New folder: the name and the depth limit, then the folder under the record location (created on first use).
   async function addFolder(res, fields, path, ensure) {

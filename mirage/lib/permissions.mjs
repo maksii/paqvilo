@@ -905,6 +905,25 @@ function associationMode(source, state, permissions) {
 }
 
 /**
+ * The table permissions that each give a signed-in contact every one of `rights` on a table. For an answer that is recorded
+ * only for a visitor with these rights: with fewer, or without a sign-in, there is none.
+ */
+export function grantsOfEvery(store, entity, rights, identity = {}) {
+  if (!identity.contactId) return [];
+  const [first, ...others] = rights.map((right) => store.rules(entity, right, identity));
+  return first.filter((grant) => others.every((grants) => grants.includes(grant)));
+}
+
+/** The table permission that a Parent scope permission is below, or null. */
+export function parentGrant(store, grant) {
+  const id = String(grant.parentPermissionId ?? grant.parentId ?? '').toLowerCase();
+  const found = (store.portalPermissions ?? store.state.permissions).find(
+    (item) => String(item.id).toLowerCase() === id,
+  );
+  return found && found.enabled !== false ? found : null;
+}
+
+/**
  * Power Pages document control permissions (Learn, configure/manage-sharepoint-documents, step 5): the parent table
  * permission needs Read and Append To (Write to upload); the child permission on Document Location needs Read to list,
  * Create, Write and Append to upload, and Delete to delete. `location` is the record's active document location, or null

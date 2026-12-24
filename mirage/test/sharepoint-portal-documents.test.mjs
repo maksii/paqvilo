@@ -476,8 +476,8 @@ test('F7: a list without the token or X-Requested-With answers the sign-in chall
   );
 });
 
-// @test-kind observation: F7 direct-s0.json data-other-table, data-no-regarding: an unreadable record answers AccessDenied before the integration check; no regarding answers 500. F7 data-missing-record had AccessDenied for a missing record too; two later runs (2026-12-24) with the same missing id answered 500 "Sequence contains no elements", which is followed
-test('F7: a list for an unreadable record answers AccessDenied; a missing record and no regarding answer 500', async (t) => {
+// @test-kind observation: F7 direct-s0.json data-missing-record, data-other-table, data-no-regarding: a missing or unreadable record answers AccessDenied before the integration check; no regarding answers 500
+test('F7: a list for a missing or unreadable record answers AccessDenied; no regarding answers 500', async (t) => {
   const { post } = await documents(t, { permissions: ALL, withStorage: false });
   const denied = {
     SharePointItems: [],
@@ -489,13 +489,13 @@ test('F7: a list for an unreadable record answers AccessDenied; a missing record
     ConfigError: false,
   };
   const page = { sortExpression: 'FileLeafRef ASC', page: 1, pageSize: 10, folderPath: '' };
-  const unreadable = await post('data.json', {
-    regarding: { ...regarding, LogicalName: 'x_other', Id: OTHER },
-    ...page,
-  });
-  assert.deepEqual([unreadable.status, await unreadable.json()], [200, denied]);
-  const missing = await post('data.json', { regarding: { ...regarding, Id: MISSING }, ...page });
-  assert.deepEqual([missing.status, await missing.json()], [500, { Message: 'Sequence contains no elements' }]);
+  for (const target of [
+    { ...regarding, Id: MISSING },
+    { ...regarding, LogicalName: 'x_other', Id: OTHER },
+  ]) {
+    const response = await post('data.json', { regarding: target, ...page });
+    assert.deepEqual([response.status, await response.json()], [200, denied], target.LogicalName);
+  }
   const none = await post('data.json', page);
   assert.deepEqual(
     [none.status, await none.json()],
@@ -593,13 +593,14 @@ test('a missing and an unreadable record answer alike unless the visitor reads t
 
 // A visitor who reads only the case linked to its contact (OWN), with all rights on document locations.
 const OWN = '77777777-7777-4777-8777-777777777765';
-const contactScope = (childOperations = ['read', 'create', 'update', 'append', 'delete']) => [
+const EVERY = ['read', 'create', 'update', 'append', 'appendTo', 'delete'];
+const contactScope = (childOperations = EVERY, operations = EVERY) => [
   {
     id: 'case',
     entity: 'x_case',
     scope: 'contact',
     roles: ['Member'],
-    operations: ['read', 'appendTo', 'update'],
+    operations,
     field: 'x_contactid',
   },
   child(childOperations),
@@ -608,21 +609,21 @@ const contactScope = (childOperations = ['read', 'create', 'update', 'append', '
 // visitor reads, CASE to nothing or to a parent row that the visitor cannot read.
 const ACCOUNT = '77777777-7777-4777-8777-777777777766';
 const OWN_OTHER = '77777777-7777-4777-8777-777777777767';
-const allDocuments = child(['read', 'create', 'update', 'append', 'delete']);
+const allDocuments = child(EVERY);
 const SCOPES = {
   contact: contactScope(),
   account: [{ ...contactScope()[0], scope: 'account', field: 'x_accountid' }, allDocuments],
   parent: [
     { ...contactScope()[0], id: 'other', entity: 'x_other' },
     {
-      ...parent(['read', 'appendTo', 'update']),
+      ...parent(EVERY),
       scope: 'parent',
       parentPermissionId: 'other',
       relationship: { entity: 'x_other', from: 'x_parentid', to: 'x_otherid' },
     },
     allDocuments,
   ],
-  global: ALL,
+  global: [parent(EVERY), allDocuments],
 };
 async function contactDocuments(t, { permissions = contactScope(), ...options } = {}) {
   const service = await documents(t, { permissions, accountId: ACCOUNT, ...options });
@@ -754,13 +755,53 @@ test('with the integration on a record the visitor cannot read is refused before
   assert.ok(calls.includes('createFolder'));
 });
 
-// @test-kind security: the recorded answers are for a visitor with a read permission on the table and Delete on document locations; without them the refusal stays
-test('with the integration off a visitor without the permissions of the recording stays refused', async (t) => {
-  const none = await contactDocuments(t, { permissions: [], withStorage: false });
-  assert.deepEqual(await none.answers(CASE), REFUSED, 'no permission, existing record');
-  assert.deepEqual(await none.answers(MISSING), REFUSED, 'no permission, missing record');
-  const noDelete = await contactDocuments(t, { permissions: contactScope(['read']), withStorage: false });
-  assert.deepEqual(await noDelete.answers(CASE), REFUSED, 'no Delete on document locations');
+// @test-kind security: the recorded answers are for a signed-in contact with every right on the table and on document locations, in Contact, Account, Parent or Global scope. Any other visitor who does not read the whole table gets one refusal for an unreadable and a missing record, so it cannot tell whether a record exists
+test('with the integration off a visitor without the permissions of the recording cannot tell a missing record', async (t) => {
+  const without = (right) => EVERY.filter((item) => item !== right);
+  const [own] = contactScope();
+  const selfScope = { ...own, scope: 'self', field: undefined };
+  const custom = {
+    ...own,
+    scope: 'custom',
+    field: undefined,
+    permissionFetchXml:
+      '<fetch><entity name="x_case"><filter><condition attribute="x_name" operator="eq" value="None"/></filter></entity></fetch>',
+  };
+  const [grandparent, below, documentsBelow] = SCOPES.parent;
+  const visitors = {
+    'no permission': [],
+    'Read only on both': contactScope(['read'], ['read']),
+    'no permission on document locations': [own],
+    'rights split over two permissions': [...contactScope(without('delete')), { ...child(['delete']), id: 'more' }],
+    'document locations below another permission': [
+      own,
+      { ...SCOPES.global[0], id: 'none', roles: ['Other'] },
+      {
+        ...allDocuments,
+        parentPermissionId: 'none',
+      },
+    ],
+    'Self scope': [selfScope, allDocuments],
+    'Custom scope': [custom, allDocuments],
+    'Parent scope below a Self scope': [{ ...grandparent, scope: 'self', field: undefined }, below, documentsBelow],
+    ...Object.fromEntries(EVERY.map((right) => [`no ${right} on the table`, contactScope(EVERY, without(right))])),
+    ...Object.fromEntries(EVERY.map((right) => [`no ${right} on document locations`, contactScope(without(right))])),
+  };
+  for (const [name, permissions] of Object.entries(visitors)) {
+    const { answers, store } = await contactDocuments(t, { permissions, withStorage: false });
+    const before = structuredClone(store.state.tables);
+    assert.deepEqual(await answers(CASE), REFUSED, `${name}: unreadable`);
+    assert.deepEqual(await answers(MISSING), REFUSED, `${name}: missing`);
+    assert.deepEqual(store.state.tables, before, `${name}: nothing is written`);
+  }
+});
+
+// @test-kind security: a visitor without the recorded rights who reads the whole table has no unreadable record; it keeps the answers from before the recording of all rights (F7 for New folder and the list)
+test('with the integration off a Global scope visitor with fewer rights keeps the earlier answers', async (t) => {
+  const { answers } = await contactDocuments(t, { permissions: ALL, withStorage: false });
+  const none = [500, NO_ELEMENTS];
+  const expected = { list: [200, LIST_DENIED], folder: none, emptyFolder: none, files: none, delete: none };
+  assert.deepEqual(await answers(MISSING), expected);
 });
 
 // @test-kind security: a write's token header is checked before its body is read, and a declared length over the limit is refused before the body is read
