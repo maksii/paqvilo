@@ -309,20 +309,20 @@ for (const [standalone, steps] of [
         ),
       });
     const file = { '@odata.type': `${TYPE}FileAttributeMetadata`, SchemaName: 'new_File', DisplayName: label('File') };
-    assert.deepEqual(await numbers(), { new_rank: 10_000 });
+    assert.deepEqual(await numbers(), { new_rank: 10_001 });
     await organization(sim, 'POST', columns, textColumn('new_One'));
     await organization(sim, 'POST', columns, file);
     await organization(sim, 'DELETE', `${columns}(LogicalName='new_one')`);
     await organization(sim, 'POST', columns, textColumn('new_One'));
-    const created = { new_file: 10_003, new_file_name: null, new_one: 10_004 };
-    assert.deepEqual(await numbers(), { ...created, new_rank: 10_000 });
+    const created = { new_file: 10_004, new_file_name: null, new_one: 10_005 };
+    assert.deepEqual(await numbers(), { ...created, new_rank: 10_001 });
     // A column that the source takes away and brings back keeps its number.
     await source('new_level');
     await sim.reload();
-    assert.deepEqual(await numbers(), { ...created, new_level: 10_005 });
+    assert.deepEqual(await numbers(), { ...created, new_level: 10_006 });
     await source('new_level', 'new_rank');
     await sim.reload();
-    const all = { ...created, new_level: 10_005, new_rank: 10_000 };
+    const all = { ...created, new_level: 10_006, new_rank: 10_001 };
     assert.deepEqual(await numbers(), all);
     const written = await site.written();
     await sim.reload();
@@ -437,6 +437,116 @@ for (const [standalone, steps] of [
         targets.join(),
       );
     }
+  });
+
+  // @test-kind observation: columns made, changed and deleted on account in a developer organization, 2026-12-24, three runs (numbers, versions of the named solution, members that a PUT changes)
+  test(`${host}: a column added to account is described and numbered like the organization's`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(standalone);
+    await organization(sim, 'POST', 'publishers', {
+      publisherid: '44444444-4444-4444-8444-444444444444',
+      uniquename: 'contoso',
+      friendlyname: 'Contoso',
+      customizationprefix: 'new',
+      customizationoptionvalueprefix: 10_000,
+    });
+    await organization(sim, 'POST', 'solutions', {
+      uniquename: 'new_parts',
+      friendlyname: 'Parts',
+      version: '2.3.4.5',
+      'publisherid@odata.bind': '/publishers(44444444-4444-4444-8444-444444444444)',
+    });
+    const columns = `${definition('account')}/Attributes`;
+    const read = (name) => organization(sim, 'GET', `${columns}(LogicalName='${name}')/${TYPE}StringAttributeMetadata`);
+    await organization(sim, 'POST', columns, textColumn('new_One', { MaxLength: 100 }), {
+      'MSCRM.SolutionUniqueName': 'new_parts',
+    });
+    const first = await read('new_one');
+    assert.deepEqual(
+      [first.IntroducedVersion, first.ColumnNumber, first.DatabaseLength, first.Settings, first.FormulaDefinition],
+      ['2.3.4.5', 10_002, 200, [], ''],
+    );
+    const { '@odata.context': _context, ...body } = first;
+    for (const [MaxLength, changes] of [
+      [150, { MaxLength: 150, DatabaseLength: 300 }],
+      [150, {}],
+    ]) {
+      const before = await read('new_one');
+      site.time.ahead += MINUTE;
+      const type = `#${TYPE}StringAttributeMetadata`;
+      await organization(sim, 'PUT', `${columns}(LogicalName='new_one')`, { ...body, '@odata.type': type, MaxLength });
+      const after = await read('new_one');
+      assert.ok(after.ModifiedOn > before.ModifiedOn);
+      assert.deepEqual(after, { ...before, ...changes, ModifiedOn: after.ModifiedOn });
+    }
+    // The lower one, the highest one, the same name again.
+    const steps = [
+      ['new_one', 'new_Two', 10_003],
+      ['new_two', 'new_Three', 10_004],
+      ['new_three', 'new_Three', 10_005],
+    ];
+    for (const [gone, SchemaName, number] of steps) {
+      await organization(sim, 'DELETE', `${columns}(LogicalName='${gone}')`);
+      await organization(sim, 'POST', columns, textColumn(SchemaName));
+      const { ColumnNumber, IntroducedVersion } = await read(SchemaName.toLowerCase());
+      assert.deepEqual([ColumnNumber, IntroducedVersion], [number, '1.0']);
+    }
+  });
+
+  // @test-kind observation: PUT of the labels of a standard table (base language 1033, 1031 provisioned) in a developer organization, 2026-12-24, two runs with 61 equal answers
+  test(`${host}: a PUT of a standard table changes its labels by the rules of the organization`, async (t) => {
+    const site = await project(t);
+    const labels = (tag, item, text) =>
+      `<${tag}><${item} description="${text}" languagecode="1033"/><${item} description="${text} DE" languagecode="1031"/></${tag}>`;
+    await site.write({
+      'solution/Entities/fax/Entity.xml': table('fax', '').replace(
+        /<LocalizedNames>.*<\/LocalizedNames>/,
+        labels('LocalizedNames', 'LocalizedName', 'Fax') + labels('Descriptions', 'Description', 'About'),
+      ),
+    });
+    const sim = await site.start(standalone);
+    const read = async () => {
+      const { '@odata.context': _context, ...answer } = await organization(sim, 'GET', definition('fax'));
+      return answer;
+    };
+    const textsOf = ({ LocalizedLabels }) =>
+      Object.fromEntries(LocalizedLabels.map(({ LanguageCode, Label }) => [LanguageCode, Label]));
+    const original = await read();
+    assert.equal(original.IsManaged, true);
+    const labelsOf = (texts) => ({
+      LocalizedLabels: Object.entries(texts).map(([code, Label]) => ({ Label, LanguageCode: Number(code) })),
+    });
+    let last = original;
+    for (const [merge, sent, name, description] of [
+      [true, { 1031: 'DE' }, ['DE', 'DE'], ['About', 'DE']],
+      [true, { 1033: 'EN' }, ['EN', 'DE'], ['EN', 'DE']],
+      [true, { 1036: 'FR' }, ['FR', 'DE'], ['EN', 'DE']],
+      [false, { 1031: 'DE2', 1033: 'EN2' }, ['EN2', 'DE2'], ['EN2', 'DE2']],
+      [false, { 1033: 'EN3' }, ['EN3', 'Fax DE'], ['EN3', 'About DE']],
+      [false, { 1031: 'DE3' }, ['DE3', 'DE3'], ['EN3', 'DE3']],
+      [false, { 1033: 'EN4', 1036: 'FR4' }, ['EN4', 'Fax DE'], ['EN4', 'About DE']],
+      [false, { 1036: 'FR5' }, ['FR5', 'Fax DE'], ['EN4', 'About DE']],
+    ]) {
+      const change = { DisplayName: labelsOf(sent), Description: labelsOf(sent) };
+      const headers = merge ? { 'MSCRM.MergeLabels': 'true' } : {};
+      await organization(sim, 'PUT', definition('fax'), { ...last, ...change }, headers);
+      const answer = await read();
+      const expected = ([base, german]) => ({ 1031: german, 1033: base });
+      assert.deepEqual(textsOf(answer.DisplayName), expected(name), JSON.stringify(sent));
+      assert.deepEqual(textsOf(answer.Description), expected(description), JSON.stringify(sent));
+      assert.equal(answer.DisplayName.UserLocalizedLabel.Label, name[0]);
+      assert.deepEqual(
+        { ...answer, DisplayName: null, Description: null },
+        { ...last, DisplayName: null, Description: null },
+      );
+      last = answer;
+    }
+    await sim.reload();
+    assert.deepEqual(await read(), last);
+    await organization(sim, 'PUT', definition('fax'), original);
+    assert.deepEqual(await read(), original);
+    const refused = await callOrganization(sim, 'PUT', definition('fax'), { ...original, HasNotes: true });
+    assert.equal(refused.status, 400);
   });
 
   test(`${host}: a state saved by an earlier version keeps the facts its mappings still have`, async (t) => {
@@ -590,7 +700,7 @@ test('a relationship that the Solution now defines replaces the one the metadata
   assert.equal(value.filter(({ SchemaName }) => SchemaName === 'new_item_account').length, 1);
 });
 
-// @test-kind observation: column metadata of contact in hosted entity-grid-data answers (platform columns 1, 18, 26, 76, 78 of version 5.0.0.0, dated 1900-01-01; one column of a solution from 10000 up)
+// @test-kind observation: column metadata of contact in hosted entity-grid-data answers (platform columns 1, 18, 26, 76, 78 of version 5.0.0.0, dated 1900-01-01; one column of a solution above 10000)
 test('a portal list describes the columns of contact with number, dates, version and flags', async (t) => {
   const columns = ['fullname', 'jobtitle', 'x_level'];
   const site = await joinedViewSite(t, {

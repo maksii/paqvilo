@@ -4,7 +4,7 @@ import { standardTableDef } from './dataverse-standard.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
 
-const isApiTable = (mapping) => mapping?.dataverseMetadata?.createdByMetadataApi === true;
+export const isApiTable = (mapping) => mapping?.dataverseMetadata?.createdByMetadataApi === true;
 const factsOf = (state, logical) => {
   state.dataverse ??= {};
   state.dataverse.tableFacts ??= {};
@@ -34,9 +34,10 @@ export function keepColumnFacts(state, logical) {
 const COLUMN_WIDTHS = { file: 2, image: 5 };
 export const columnNumberAfter = (last, dataverseType) => last + (COLUMN_WIDTHS[dataverseType] ?? 1);
 
-// The columns added to a standard table are numbered apart from the platform's own ones: 10071 is recorded for one of a
-// solution on contact. Assumed: the first is 10000, and the columns of a solution are numbered in the order it lists them.
-const FIRST_ADDED_COLUMN = 10_000;
+// The columns added to a standard table are numbered from 10001 up, each with the highest number ever given plus one: a
+// deleted column's number or name brings no number back (recorded 2026-12-24 on account and contact, three runs). Assumed:
+// the columns of a solution are numbered in the order it lists them.
+const FIRST_ADDED_COLUMN = 10_001;
 const ADDED_COLUMN = /^[a-z0-9]+_/;
 
 /** Gives a column added to a standard table the next number, unless it has one. A number is never given twice. */
@@ -81,6 +82,17 @@ export function numberAddedColumns(state, schema) {
       // The name column of a file column has the number before it.
       if (columns[name.replace(/_name$/, '')]?.dataverseType !== 'file' || !name.endsWith('_name'))
         numberAddedColumn(state, logical, name, field.dataverseType);
+}
+
+/** Puts the labels of one property that a PUT gives such a table in place of the ones an earlier write gave it. */
+export function replaceTableLabels(state, logical, property, labels) {
+  const facts = factsOf(state, logical);
+  const mapping = state.mappings[logical];
+  const metadata = mapping.dataverseMetadata ?? {};
+  const shown = { ...metadata.labels?.[property] };
+  for (const language of Object.keys(facts.labels?.[property] ?? {})) delete shown[language];
+  facts.labels = { ...facts.labels, [property]: labels };
+  mapping.dataverseMetadata = { ...metadata, labels: { ...metadata.labels, [property]: { ...shown, ...labels } } };
 }
 
 /** Keeps a label the API gave such a table, for the same reason. */

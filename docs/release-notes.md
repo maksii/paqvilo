@@ -1240,11 +1240,19 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   they go when it is deleted. Before, a reload was needed for both.
 - The definition of a column that the metadata API adds to a standard table such as `account` shows its `CreatedOn`,
   `ModifiedOn` and `IntroducedVersion`, and `IsValidForForm` and `IsValidForGrid` are `true`, as on a custom table.
-- A column that a Solution or the metadata API adds to a standard table such as `contact` has a `ColumnNumber` from 10000
-  up. It keeps the number after a reload and a restart, and no other column gets it later. The state file of a project
-  with such columns is written once more after the update.
-- The platform's own columns of `contact` that are recorded (`contactid`, `jobtitle`, `fullname`, `statecode` and
-  `statuscode`) show their number, 1900-01-01 as `CreatedOn` and `ModifiedOn`, and version 5.0.0.0.
+- A column that a Solution or the metadata API adds to a standard table such as `contact` has a `ColumnNumber` from
+  10001 up. It keeps the number after a reload and a restart, and no other column gets it later. The state file of a
+  project with such columns is written once more after the update.
+- The recorded platform columns of `account` and `contact` show their number, 1900-01-01 as `CreatedOn` and
+  `ModifiedOn`, and version 5.0.0.0. The [reload rules](../mirage/docs/bootstrap-and-sources.md) list them.
+- A column or table that the metadata API makes has the version of the solution in `MSCRM.SolutionUniqueName` as its
+  `IntroducedVersion`, and 1.0 without the header. A changed `MaxLength` changes the `DatabaseLength` as well.
+- A `PUT` of a standard table, or of a table that a Solution defines, changes its labels. Before, it was refused. Without
+  `MSCRM.MergeLabels: true` a language that you leave out shows its original label again. A display name without a label
+  in the base language replaces the base language label too. A language that is not provisioned is ignored. Other
+  changes to such a table are still refused.
+- `IsManaged` of a standard table and of its labels is `true`. Check a client that tells your own tables from the
+  platform's by it.
 - The rows of a portal list or subgrid, the notes of a record and the data set of a code component describe a column with
   the same number, dates, version and form and grid flags as its definition. So do the SDK messages `RetrieveEntity`,
   `RetrieveAllEntities` and `RetrieveAttribute`.

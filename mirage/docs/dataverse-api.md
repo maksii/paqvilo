@@ -692,9 +692,10 @@ Metadata writes need the message's metadata privilege (`prv*Entity` or `prv*Attr
 System Customizer hold, and a [simulation level](simulation-levels.md) that allows schema changes: in dry run they
 answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 
-- Tables: `EntityDefinitions` POST, PUT, DELETE. A created table is user-configured and `dataverseOnly`; seeded and
-  Solution tables are read-only at table level. `IsAuditEnabled` (`{ "Value": true }`) in a POST or PUT turns table
-  auditing on or off; without it a new table is not audited.
+- Tables: `EntityDefinitions` POST, PUT, DELETE. A created table is user-configured and `dataverseOnly`. A PUT of a
+  standard or Solution table changes its labels only (`DisplayName`, `DisplayCollectionName`, `Description`); a change
+  of its other settings answers 400. `IsAuditEnabled` (`{ "Value": true }`) in a POST or PUT turns table auditing on or
+  off; without it a new table is not audited.
 - Columns: `Attributes` POST, PUT, DELETE; they are kept with the table across Solution refreshes. PUT and DELETE
   address the column as `Attributes(<MetadataId>)` or `Attributes(LogicalName='…')`. `IsSecured` and `IsAuditEnabled`
   in a POST or PUT turn column security and column auditing on or off. A file or image column's `MaxSizeInKB` (a

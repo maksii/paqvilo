@@ -453,20 +453,23 @@ const SYSTEM = [
     'Exchange rate for the currency associated with the entity with respect to the base currency.',
   ],
 ];
-// The platform's own columns of a standard table, as a hosted list answer recorded them for contact: column number and
-// whether forms and grids take the column. No other column and no other standard table is recorded.
+// The platform's own columns of a standard table, as hosted list answers and definitions recorded them (2026-12-24, three
+// equal reads): column number and whether forms and grids take the column. The other columns are not recorded.
 const RECORDED_COLUMNS = {
+  account: { accountid: [1, false], name: [22, true], emailaddress1: [35, true] },
   contact: {
     contactid: [1, false],
+    accountid: [14, false, { IsLogical: true }],
     jobtitle: [18, true],
     fullname: [26, true],
+    emailaddress1: [42, true],
     statecode: [76, true],
     statuscode: [78, true],
   },
 };
 /** The recorded creation facts of a platform column of a standard table, or null. */
 export function recordedColumn(logical, name) {
-  const [ColumnNumber, shown] = RECORDED_COLUMNS[logical]?.[name] ?? [];
+  const [ColumnNumber, shown, more] = RECORDED_COLUMNS[logical]?.[name] ?? [];
   if (ColumnNumber === undefined) return null;
   return {
     ColumnNumber,
@@ -475,6 +478,7 @@ export function recordedColumn(logical, name) {
     IntroducedVersion: '5.0.0.0', // NOSONAR: a solution version, not an address
     IsValidForForm: shown,
     IsValidForGrid: shown,
+    ...more,
   };
 }
 const SYSTEM_BY_NAME = new Map(SYSTEM.map((row) => [row[0], row]));

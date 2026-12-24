@@ -1905,6 +1905,14 @@ export function createMetadataService({
     let tableType = 'Standard';
     if (src.isVirtual) tableType = 'Virtual';
     else if (elastic) tableType = 'Elastic';
+    // The platform's own tables are managed, and so are their labels, changed ones too (recorded 2026-12-24 on account,
+    // contact and fax).
+    const platform = Boolean(src.def);
+    const tableLabels = (labels, fallback) => {
+      const block = labelBlock(labels, fallback, lcid);
+      for (const label of [...block.LocalizedLabels, block.UserLocalizedLabel]) if (label) label.IsManaged = platform;
+      return block;
+    };
     const shape = {
       TableType: tableType,
       DataSourceId: null,
@@ -1936,17 +1944,15 @@ export function createMetadataService({
       HasChanged: null,
       // A translated label replaces the one of its language that a Solution or the platform gives the table.
       // Labels the table writer (dataverse-metadata-tables.mjs) stores are dataverseMetadata.labels = { DisplayName, DisplayCollectionName, Description } of lcid maps.
-      DisplayName: labelBlock(
+      DisplayName: tableLabels(
         { ...(src.s?.labels ?? src.def?.labels), ...dm.labels?.DisplayName },
         src.m?.label ?? capitalize(src.logical),
-        lcid,
       ),
-      DisplayCollectionName: labelBlock(
+      DisplayCollectionName: tableLabels(
         { ...(src.s?.collectionLabels ?? src.def?.collectionLabels), ...dm.labels?.DisplayCollectionName },
         src.m?.collectionLabel ?? capitalize(src.entitySet),
-        lcid,
       ),
-      Description: labelBlock({ ...src.s?.descriptionLabels, ...dm.labels?.Description }, null, lcid),
+      Description: tableLabels({ ...src.s?.descriptionLabels, ...dm.labels?.Description }, null),
       // Opt-in per table: the flag marks the entity set in $metadata when annotations=true.
       ChangeTrackingEnabled: boolOf(
         src.s?.changeTrackingEnabled ?? src.m?.changeTrackingEnabled ?? dm.ChangeTrackingEnabled ?? false,
@@ -1963,8 +1969,9 @@ export function createMetadataService({
     // EntityMetadata has no such property).
     if (elastic) Object.assign(shape, { CanCreateCharts: false, IsDuplicateDetectionEnabled: false });
     const result = withOverrides(shape, dm);
-    // EntityMetadata.IsManaged: true while a managed layer holds the table (dataverse-metadata-relationships.mjs projectManagedFlags).
-    result.IsManaged = dm.managedLayer === true;
+    // EntityMetadata.IsManaged: a platform table, or one that a managed layer holds (dataverse-metadata-relationships.mjs
+    // projectManagedFlags).
+    result.IsManaged = platform || dm.managedLayer === true;
     if (src.isVirtual) result.TableType = 'Virtual';
     else result.TableType = elastic ? 'Elastic' : 'Standard';
     for (const [property, field] of [
@@ -2299,7 +2306,10 @@ export function createMetadataService({
     // An export states the flags of its columns.
     if (src.fields[name]?.columnMetadata?.displayMask != null)
       for (const flag of ['IsValidForForm', 'IsValidForGrid']) facts[flag] = attribute[flag];
-    return Object.assign(facts, columnFacts(src, name));
+    const added = columnFacts(src, name);
+    Object.assign(facts, added);
+    // A column added to the table (recorded 2026-12-24 on account): its labels have ids, and Settings is an empty list.
+    return added.ColumnNumber ? withLabelIds({ ...facts, Settings: facts.Settings ?? [] }, '') : facts;
   }
 
   // The columns as the SDK messages answer them: with the facts of the Web API's definitions.

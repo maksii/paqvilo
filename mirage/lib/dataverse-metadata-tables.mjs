@@ -14,9 +14,11 @@ import { calculatedDefinitionError, isCalculatedXaml } from './calculated-xaml.m
 import {
   applyCustomColumns,
   columnNumberAfter,
+  isApiTable,
   keepColumnFacts,
   keepKeyFacts,
   numberAddedColumn,
+  replaceTableLabels,
   syncBooleanDefault,
 } from './dataverse-custom-columns.mjs';
 import { addStateColumns } from './column-options.mjs';
@@ -33,6 +35,7 @@ import {
   leaveSolutions,
   withSolutionMembership,
   solutionHeadersOf,
+  solutionVersionOf,
   echoedDefinition,
   assertNotManaged,
   managedLayerOf,
@@ -526,9 +529,9 @@ function nameTaken(api, table, mapping, over) {
 
 // The default of a new column's rows and the stamps of a created one. An imported Yes/No column has the default its
 // solution states; without one, a new row keeps it empty.
-function finishColumn(api, table, mapping, name, field, { attr, imported }) {
+function finishColumn(api, table, mapping, name, field, { attr, imported, version }) {
   if (!imported || attr.DefaultValue !== undefined) syncBooleanDefault(mapping, name, field);
-  if (!imported) stampCreatedColumn(api, mapping, name, field.dataverseType);
+  if (!imported) stampCreatedColumn(api, mapping, name, { dataverseType: field.dataverseType, version });
   numberAddedColumn(api.store.state, table, name, field.dataverseType);
   keepColumnFacts(api.store.state, table);
 }
@@ -540,7 +543,7 @@ function addColumn(
   mapping,
   table,
   attr,
-  { primary = false, system = false, imported = false, over = false } = {},
+  { primary = false, system = false, imported = false, over = false, version } = {},
 ) {
   const type = typeOf(attr);
   // A lookup is a relationship: its column comes from RelationshipDefinitions, not from an Attributes write.
@@ -577,7 +580,7 @@ function addColumn(
   delete api.store.state.dataverse?.editedOptions?.[table]?.[name];
   if (mapping.editedOptions?.[name]) mapping.editedOptions = { ...mapping.editedOptions, [name]: undefined };
   remember(api.store.state, table, mapping, name, field);
-  if (!system) finishColumn(api, table, mapping, name, field, { attr, imported });
+  if (!system) finishColumn(api, table, mapping, name, field, { attr, imported, version });
   if (field.columnMetadata?.isPrimaryImage === true) claimPrimaryImage(api.store.state, table, mapping, name);
   if (dataverseType === 'file') {
     remember(api.store.state, table, mapping, `${name}_name`, {
@@ -793,6 +796,7 @@ export function createTable(c, body) {
   // stays the default plural, which no longer routes (.a.read, .a.default.list 404).
   const logicalCollectionName = pluralizeEntitySetName(logical);
   const entitySet = entitySetNameOf(body, logical) ?? logicalCollectionName;
+  const version = solutionVersionOf(api, c.headers);
 
   const mapping = {
     logicalName: logical,
@@ -818,14 +822,14 @@ export function createTable(c, body) {
       ...optionalTableFlags(body),
       // Created and modified at the second, version 1.0 (live cov10-operations 1797693612364
       // r10-column-put-full-retrieved-definition.table.typed.read; neither a column create nor a table PUT moves it).
-      ...createdStamps(api),
+      ...createdStamps(api, version),
       createdByMetadataApi: true,
     },
   };
   logMetadataChange(api, 'add', 'entity', logical);
-  mapping.nameColumn = addColumn(api, mapping, logical, primary, { primary: true });
+  mapping.nameColumn = addColumn(api, mapping, logical, primary, { primary: true, version });
   for (const attr of attributes)
-    if (attr !== primary) addColumn(api, mapping, logical, attr, { imported: c.imported === true });
+    if (attr !== primary) addColumn(api, mapping, logical, attr, { imported: c.imported === true, version });
   if (isElastic(mapping)) {
     for (const attr of SYSTEM_ATTRIBUTES) addColumn(api, mapping, logical, attr, { system: true });
     mapping.alternateKeys = [builtInKey(mapping.idColumn)];
@@ -840,7 +844,8 @@ export function createTable(c, body) {
 }
 
 export function updateTable(c, key, body) {
-  const { logical, mapping } = userTable(c.api, key);
+  const { logical, mapping } = anyTable(c.api, key);
+  if (!isApiTable(mapping)) return updateSourceTable(c, logical, body);
   // Another schema name or ownership in the definition is accepted and left as it is (live cov2-operations-defs
   // def-put-table-ownership-change and its schema-name step answer 204; the table keeps its name).
   const merge = mergeHeader(c.headers);
@@ -864,6 +869,57 @@ export function updateTable(c, key, body) {
   mapping.dataverseMetadata = { ...dm, labels, ...flags };
   logMetadataChange(c.api, 'change', 'entity', logical);
   return { status: 204 };
+}
+
+const plainValue = (value) => (value !== null && typeof value === 'object' ? value.Value : value);
+const TABLE_LABELS = ['DisplayName', 'DisplayCollectionName', 'Description'];
+const TABLE_SETTINGS = [
+  'EntitySetName',
+  'IsActivity',
+  'HasActivities',
+  'HasNotes',
+  'ChangeTrackingEnabled',
+  'IsAuditEnabled',
+];
+
+// A PUT of a table that the platform or a Solution defines changes its labels and nothing else: ModifiedOn and IsManaged
+// stay (recorded 2026-12-24 on fax, two runs, 61 equal answers). Another change is refused here.
+function updateSourceTable(c, logical, body) {
+  const { api } = c;
+  const current = ids(api).entity(`LogicalName='${logical}'`, { http: true });
+  const changed = TABLE_SETTINGS.find(
+    (name) => body[name] !== undefined && plainValue(body[name]) !== plainValue(current[name]),
+  );
+  if (changed)
+    throw fail(`${changed} of ${logical}, a system or solution table, cannot be changed through the Web API.`);
+  const base = String(api.settings?.localeId ?? DEFAULT_LCID);
+  const provisioned = new Set([
+    base,
+    ...(api.store.state.dataverse?.languages?.provisioned ?? []).map(String),
+    ...TABLE_LABELS.flatMap((name) => current[name].LocalizedLabels.map((label) => String(label.LanguageCode))),
+  ]);
+  for (const name of TABLE_LABELS) {
+    const sent = labelMap(body[name]) ?? {};
+    if (!Object.keys(sent).length) continue;
+    const own = api.store.state.dataverse?.tableFacts?.[logical]?.labels?.[name] ?? {};
+    const options = { base, provisioned, merge: mergeHeader(c.headers), description: name === 'Description' };
+    replaceTableLabels(api.store.state, logical, name, sourceTableLabels(own, sent, options));
+  }
+  logMetadataChange(api, 'change', 'entity', logical);
+  return { status: 204 };
+}
+
+// The own labels of such a table after a PUT (same recording). A language that is not provisioned is dropped. Without
+// MSCRM.MergeLabels a language that is left out shows its original label again. Without a label in the base language a name
+// takes the sent one for it (assumed: the first of several, and the plural name like the name); a description keeps the
+// one it has.
+function sourceTableLabels(own, sent, { base, provisioned, merge, description }) {
+  const labels = merge ? { ...own } : {};
+  for (const [language, text] of Object.entries(sent)) if (provisioned.has(language)) labels[language] = text;
+  if (Object.hasOwn(sent, base)) return labels;
+  if (!description) labels[base] = Object.values(sent)[0];
+  else if (Object.hasOwn(own, base)) labels[base] = own[base];
+  return labels;
 }
 
 function deleteTable(c, key) {
@@ -919,6 +975,7 @@ function createColumn(c, key, body, options = {}) {
     primary: options.primary === true,
     imported: c.imported === true,
     over: options.over === true,
+    version: solutionVersionOf(c.api, c.headers),
   });
   return createdDefinition(
     c,
@@ -1087,14 +1144,16 @@ function createdMediaColumn(mapping, name, field) {
 // and grids, and on a table the Web API created the next column number (35, 36, 37, then 39 for a file and 44 for an image
 // column after the primary name's 34). numberAddedColumn numbers a column of a standard table.
 const stampOf = (api) => new Date(api.clock?.() ?? Date.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
-const createdStamps = (api) => {
+// The version is that of the solution the request names, else of the Default solution, 1.0 (recorded 2026-12-24 for columns
+// of account, two runs; assumed for a table).
+const createdStamps = (api, version = '1.0') => {
   const at = stampOf(api);
-  return { CreatedOn: at, ModifiedOn: at, IntroducedVersion: '1.0' };
+  return { CreatedOn: at, ModifiedOn: at, IntroducedVersion: version };
 };
-function stampCreatedColumn(api, mapping, name, dataverseType) {
+function stampCreatedColumn(api, mapping, name, { dataverseType, version }) {
   const dm = (mapping.dataverseMetadata ??= {});
 
-  const facts = { ...createdStamps(api), IsValidForForm: true, IsValidForGrid: true };
+  const facts = { ...createdStamps(api, version), IsValidForForm: true, IsValidForGrid: true };
   if (dm.createdByMetadataApi === true) {
     facts.ColumnNumber = columnNumberAfter(
       dm.lastColumnNumber ?? lastSystemColumnNumber(mapping.ownership),
@@ -1163,11 +1222,17 @@ function unknownColumnProperty(body, property, type = String(body['@odata.type']
   );
 }
 
+// The DatabaseLength of a changed text column, whatever the PUT says of it (recorded 2026-12-24 on account, three runs).
+function followMaxLength(facts) {
+  if (facts.type === 'nvarchar' && facts.databaseLength != null) facts.databaseLength = 2 * facts.maxLength;
+}
+
 function updateColumnLimits(body, name, field, facts) {
   if (body.RequiredLevel !== undefined) facts.requiredLevel = requiredLevelOf(body.RequiredLevel);
   if (body.MaxLength !== undefined) {
     if (!TEXT.has(field.dataverseType)) throw unknownColumnProperty(body, 'MaxLength');
     facts.maxLength = checkMaxLength(name, field.dataverseType, body.MaxLength);
+    followMaxLength(facts);
   }
   if (body.MinValue !== undefined || body.MaxValue !== undefined) {
     if (!NUMERIC.has(field.dataverseType)) throw fail(`MinValue and MaxValue apply to numeric columns, not ${name}.`);

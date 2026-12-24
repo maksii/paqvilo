@@ -287,6 +287,12 @@ export function solutionRowOf(store, uniquename, { create = false } = {}) {
   }
   return row ?? null;
 }
+/** The version of the solution that a metadata write names, else of the Default solution. */
+export function solutionVersionOf(api, headers) {
+  const name = solutionHeaderOf(headers) ?? DEFAULT_SOLUTION;
+  const layer = schemaOfApi(api)?.layers?.find(({ solution }) => lower(solution) === lower(name));
+  return solutionRowOf(api.store, name)?.version ?? layer?.version ?? '1.0';
+}
 function addSolutionComponentRows(api, solution, entries, { defaultSolution = true } = {}) {
   const store = api.store;
   const rows = (store.state.tables.solutioncomponent ??= []);

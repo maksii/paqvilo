@@ -131,16 +131,17 @@ metadata and packs supply project behaviour. State writes follow the
   the `Failed` status of an alternate key with repeated values. A key that a reload adds is checked as at a start
   (`ALTERNATE_KEY_DUPLICATES`).
 - What the metadata API made stays as well: a column of a Solution or standard table with its `CreatedOn`, `ModifiedOn`
-  and `IntroducedVersion`, the default of a Yes/No column, a table label from a translation file, a deactivated
-  alternate key (until `ReactivateEntityKey`, or until the Solution changes its columns), and the relationships to
-  tables that the API created. A relationship that a Solution defines under the same schema name replaces the one made
-  through the API. A reset (`POST /_sim/api/reset`) and an imported state without `mappings` keep the columns, keys,
-  labels and choices; the tables that the API created, and their relationships, go.
-- A column added to a standard table has a `ColumnNumber` from 10000 up; a file column takes two numbers and an image
-  column five. The start and the order (the columns of the Solutions first, as they list them) are assumptions, so the
-  numbers of your organization differ. A column that a Solution gives to its own table has no number. Of the platform's
-  own columns only `contactid`, `jobtitle`, `fullname`, `statecode` and `statuscode` of `contact` are recorded with
-  number, dates and version; the others, and those of all other standard tables, answer `null`.
+  and `IntroducedVersion`, the default of a Yes/No column, a table label from a `PUT` or a translation file, a
+  deactivated alternate key (until `ReactivateEntityKey`, or until the Solution changes its columns), and the
+  relationships to tables that the API created. A relationship that a Solution defines under the same schema name
+  replaces the one made through the API. A reset (`POST /_sim/api/reset`) and an imported state without `mappings` keep
+  the columns, keys, labels and choices; the tables that the API created, and their relationships, go.
+- A column added to a standard table has a `ColumnNumber` from 10001 up, which no other column gets later; a file column
+  takes two numbers and an image column five. The order (the columns of the Solutions first, as they list them) is an
+  assumption, so the numbers of your organization differ. A column that a Solution gives to its own table has no number.
+  Of the platform's own columns these are recorded with number, dates and version: `accountid`, `name` and
+  `emailaddress1` of `account`, and `contactid`, `accountid`, `jobtitle`, `fullname`, `emailaddress1`, `statecode` and
+  `statuscode` of `contact`. All others answer `null`.
 - A table that the Solutions no longer define, or no longer name in a relationship, is reported as
   `SOLUTION_MAPPING_REMOVED`. A platform table gets the platform's own definition back; any other table keeps an inferred
   one. Its rows stay, and so do the columns and the name column that a data pack declared on a table that the Solutions
