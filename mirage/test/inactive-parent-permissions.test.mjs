@@ -927,17 +927,51 @@ for (const [name, change, rights, { read, update, remove }] of [
     assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, 204);
   });
 
-// @test-kind observation: recorded 2026-12-24 on a Power Pages site, one run: beside a second permission with only Read, the check before a write has the empty filter
-test('the check before a write has no condition of a second permission with only Read', () => {
-  const contact = { ...PART, id: 'own', scope: 'contact', field: 'x_person', relationship: undefined };
-  const permissions = [{ ...EVERY_ROW, operations: ['read', 'update', 'delete'] }, contact];
-  const identity = { contactId: ME, roles: ['Member'] };
-  for (const operation of ['update', 'delete']) {
-    const { xml } = compilePermissionFetchXml(rowsOf('x_part'), { permissions, identity, operation });
-    assert.ok(xml.replace(/>\s+</g, '><').includes(permissionFilter), xml);
-    assert.doesNotMatch(xml, /link-entity|<condition/);
-  }
-});
+const EMPTY = '<filter type="or" hint="union" />';
+const oneOf = (condition) => `<filter type="or" hint="union">${condition}</filter>`;
+const VISITOR = oneOf(`<condition attribute="x_person" operator="eq" value="${ME}" />`);
+const FILLED_STEP = oneOf('<condition attribute="x_step" operator="not-null" />');
+const OWN_ACCOUNT = oneOf(
+  `<condition entityname="generated_alias_x_acct_0" attribute="x_account" operator="eq" value="${id('0a')}" />`,
+);
+for (const [name, change, second, { update, remove = update, links = [] }] of [
+  ['directly below the inactive one, without a second one', middleInactive, null, { update: EMPTY }],
+  ['directly below the inactive one, the second with Read', middleInactive, {}, { update: EMPTY }],
+  [
+    'directly below the inactive one, the second with Read and Write',
+    middleInactive,
+    { adx_write: true },
+    { update: VISITOR, remove: EMPTY },
+  ],
+  ['two levels below the inactive one, the second with Read', undefined, {}, { update: FILLED_STEP }],
+  ['every level is active, the second with Read', allActive, {}, { update: OWN_ACCOUNT, links: ['x_step', 'x_acct'] }],
+])
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: the query that decides a PATCH and a DELETE of one row, compared with the query that Mirage builds for the right
+  test(`the query that decides a write (${name})`, async (t) => {
+    const records = writable(change);
+    if (second) records.own = { ...SECOND.contact.records.own, ...second };
+    const { app } = await start(t, await writeExport(t, records));
+    const { store } = app;
+    const row = id('71');
+    const byId = `<fetch><entity name="x_part"><attribute name="x_partid"/><filter type="and"><condition attribute="x_partid" operator="eq" value="${row}"/></filter></entity></fetch>`;
+    for (const [operation, filter] of Object.entries({ update, delete: remove })) {
+      const { xml } = compilePermissionFetchXml(byId, {
+        permissions: store.state.permissions,
+        identity: { contactId: ME, accountId: id('0a'), roles: ['Member'] },
+        mappings: store.state.mappings,
+        rules: store.rules.bind(store),
+        operation,
+      });
+      const [query, ...joined] = xml.replace(/>\s+</g, '><').split(/(?=<link-entity )/);
+      const distinct = filter === EMPTY ? '' : ' distinct="true"';
+      const frame = `<fetch mapping="logical"${distinct}><entity name="x_part"><attribute name="x_partid" /><filter type="and"><condition attribute="x_partid" operator="eq" value="${row}" /></filter><filter type="and">${filter}</filter>`;
+      assert.equal(query, links.length ? frame : `${frame}</entity></fetch>`, operation);
+      assert.deepEqual(
+        joined.map((link) => /^<link-entity name="(\w+)".* link-type="outer"/.exec(link)?.[1]),
+        links,
+      );
+    }
+  });
 
 // @test-kind unproven: no recording has Append or Append To on both permissions; the rule recorded for Read, Write and Delete is applied
 test('a second permission with Append also decides which rows a lookup can name', async (t) => {
