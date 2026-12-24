@@ -146,6 +146,14 @@ for (const count of [2, 6, 7, 13, 14, 25, 26, 27])
     assert.deepEqual(await findings('PERMISSION_LIST_LIMIT_UNCHECKED'), []);
   });
 
+// @test-kind observation: recorded live 2026-12-24, two runs: beside two paths, a list with x_down and x_up in $expand, x_up holding the same again, k deep
+test('a chain of nested $expands answers three deep and passes the link limit from four', async (t) => {
+  const { api } = await openNestedSite(t, 2);
+  const chain = (depth) => (depth === 1 ? DOWN : `${DOWN},${inside('x_up', chain(depth - 1))}`);
+  assert.equal((await api(list(chain(3)))).status, 200);
+  for (const depth of [4, 10]) assert.deepEqual(await api(list(chain(depth))), refused, `${depth} deep`);
+});
+
 const COUNT = '@Microsoft.Dynamics.CRM.totalrecordcount';
 const NEXT = 'x_parent_x_child@odata.nextLink';
 const row = ({ body }, name) => body.value.find((item) => item.x_name === name);

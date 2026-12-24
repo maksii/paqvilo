@@ -378,10 +378,19 @@ With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two
 | Liquid `fetchxml`                                    | The page is 200. Each use of `q.results` prints `Liquid error: Exception has been thrown by the target of an invocation.`; `q.xml` still has the whole query |
 | Liquid `entities['x_child'][id]`                     | Nothing, as for a record that does not exist                                                                                                                 |
 
-With a long address the hosted site answers the `fetchXml` refusal with `cdscode` `9004010D` in place of `0x8004430d`, and
-with status 414 for a still longer one (recorded 2026-12-24, two runs: beside 13 permissions and two joins of the query, a
-condition of 1,300 letters kept `0x8004430d` and one of 1,350 did not, while with `+`, sent as `%2B`, 265 kept it, 298 did
-not and 1,026 gave 414). The border differs between the measured cases, so Mirage always answers 400 with `0x8004430d`.
+A refusal of a long query has another answer, and Mirage does not model it: it always answers 400 with `0x8004430d`. The
+length that decides is that of the query which the portal sends to Dataverse, encoded. Mirage does not build that query
+byte for byte, and the recordings do not give the limit. Recorded 2026-12-24 in two runs:
+
+- `fetchXml`, beside 13 permissions and two joins of the query, only the text of a condition growing: with letters,
+  `cdscode` is `0x8004430d` up to 1,300 and `9004010D` from 1,350 (tested to 3,200); with `+`, sent as `%2B`, it is
+  `0x8004430d` up to 265, `9004010D` from 298 to 993, and the status is 414 from 1,026. Both series fit a text that is
+  encoded twice, with the border between 1,325 and 1,350 encoded characters of text. This is a calculation on a range,
+  and the length of the rest of the query is not recorded.
+- A list with a nested `$expand` of a lookup and of the path's own table, k deep, beside two permissions: k = 3 answers
+  200 and k = 4 to 10 answers 400 with `0x8004430d`, as Mirage does. k = 11 to 13 answered 414 with `cdscode`
+  `9004010D`. Mirage answers 400 there, with `0x8004430d` at k = 11 and, from k = 12, `9004010A` for its own bound of 10
+  levels of `$expand`. At k = 10 a longer condition also gave `9004010D`; where that starts differed between the runs.
 
 An OData list has its own limit, because its permissions are filter links: with 28 Parent permissions of one step the list
 answers 400 `9004010D` with `cdscode` `0x8004430d`, also with `$count` or `$filter` (recorded 2026-12-23, two runs). A path of two
