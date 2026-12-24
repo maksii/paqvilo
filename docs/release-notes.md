@@ -1139,6 +1139,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   again after the upgrade.
 - An import, a start and an export with many Solution roles read the role privileges once, not once for each role. With 150
   roles of 400 privileges each, a start took 23 seconds before and takes under one second now.
+- An ID in the `roleIds` of a local table permission counts in any spelling, also with braces or capitals. Before, such a
+  permission was closed for a contact who has the web role. It opens nothing for anyone else.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,

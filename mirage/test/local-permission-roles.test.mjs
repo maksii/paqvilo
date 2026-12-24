@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { contactId, contoso, packStateFixture } from './fixtures/pack-state.mjs';
-import { assertLocalRoles } from '../lib/local-permission-roles.mjs';
+import { applyLocalRoles, assertLocalRoles } from '../lib/local-permission-roles.mjs';
 
 const roleId = (n) => `66666666-6666-4666-8666-${String(n).padStart(12, '0')}`;
 /** Contact 1 has the web role Member, contact 2 Other and contact 3 Third. */
@@ -130,6 +130,36 @@ test('a stored permission grants only the web roles that both lists name, and st
   assert.match(message, /Edit the permission in \/_sim\//);
   await app.close();
   assert.deepEqual(await written(), byTable(0));
+});
+
+/** The same ID as an export or a person can write it. */
+const braced = (roleIds) => roleIds?.map((item) => `{${item.toUpperCase()}}`);
+test('an ID with braces or capitals grants what the plain ID grants, and nothing more', async (t) => {
+  const { start, store, written } = await fixture(t);
+  await store(RULES.map((rule) => ({ ...rule, ...(rule.roleIds && { roleIds: braced(rule.roleIds) }) })));
+  const app = await start();
+  assert.deepEqual(await app.readers(), byTable(1));
+  assert.deepEqual(app.named(), NAMED);
+  for (const table of TABLES) {
+    const response = await fetch(`${app.url}/_api/${table}s?$select=x_name`);
+    assert.equal(response.status, 403, `${table} without a sign-in`);
+  }
+  await app.close();
+  assert.deepEqual((await written()).x_overlap.roleIds, braced([OTHER, THIRD]), 'the state keeps what was written');
+
+  // Every pair of lists, on a website with all the web roles and on ones with a part of them.
+  const subsets = (items) => items.reduce((sets, item) => [...sets, ...sets.map((set) => [...set, item])], [[]]);
+  const webRoles = [MEMBER, OTHER, THIRD].map((item, index) => ({ id: item, name: ROLES[index] }));
+  const applied = (roles, roleIds, own) => {
+    const rule = { id: 'x', name: 'x', entity: 'x', roles, roleIds };
+    const disable = (target, disabledCode) => Object.assign(target, { enabled: false, disabledCode });
+    applyLocalRoles([rule], { own, webRoles, disable, diagnostics: [] });
+    return { enabled: rule.enabled, roles: rule.roles, roleIds: rule.enabled === false ? null : rule.roleIds };
+  };
+  for (const own of subsets(webRoles))
+    for (const roles of subsets([...ROLES, 'Nobody']))
+      for (const roleIds of subsets([MEMBER, OTHER, THIRD, UNKNOWN]).filter((ids) => ids.length))
+        assert.deepEqual(applied(roles, braced(roleIds), own), applied(roles, roleIds, own));
 });
 
 test('an edit of a stored permission with lists that differ settles them', async (t) => {

@@ -51,7 +51,8 @@ function commonRoles(rule, own, webRoles) {
   const dropped = new Set(byId.filter((role) => !common.includes(role)).map((role) => role.id));
   return {
     roles: [...namesOf(common)],
-    roleIds: common.length ? rule.roleIds.filter((roleId) => !dropped.has(key(roleId))) : [],
+    // As the web roles of a visitor are written, so that `{ID}` and capitals count for the same web role.
+    roleIds: common.length ? rule.roleIds.map(key).filter((roleId) => !dropped.has(roleId)) : [],
   };
 }
 
