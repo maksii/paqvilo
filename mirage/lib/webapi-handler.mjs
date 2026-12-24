@@ -27,7 +27,7 @@ import {
   webApiPagingCookie,
   xmlEscapeAttribute,
 } from './fetchxml-engine.mjs';
-import { anyFilterLinks, compilePermissionFetchXml, readsEveryRow } from './permission-query.mjs';
+import { anyFilterLinks, compilePermissionFetchXml, opensEveryRow } from './permission-query.mjs';
 import { permissionGrantColumn } from './odata-permission-query.mjs';
 import { prepareODataPage } from './odata-paging.mjs';
 import {
@@ -2574,7 +2574,7 @@ function permissionPredicateColumns(t, mapping) {
   const { store, deps } = t;
   if (deps.identity?.admin || store.state.settings?.permissionMode === 'permissive') return null;
   const grants = store.rules(mapping.logicalName, 'read', deps.identity);
-  if (!grants.length || grants.some(readsEveryRow)) return null;
+  if (!grants.length || grants.some(opensEveryRow)) return null;
   const columns = [];
   for (const grant of grants) {
     if (!['contact', 'account'].includes(grant.scope)) continue;
@@ -3567,6 +3567,16 @@ function assertBindOrigins(t, body, mapping = t.mapping) {
     const navigation = mapping?.relationships?.[key.slice(0, -'@odata.bind'.length)];
     const lookupTable = navigation?.many === false ? navigation.entity : null;
     for (const item of Array.isArray(value) ? value : [value]) {
+      // The portal cannot read a bind of null in an update (recorded 2026-12-24, two runs); a DELETE $ref empties a lookup.
+      if (item == null && lookupTable && t.method === 'PATCH')
+        throw new DataError(
+          `${key} is null. Send DELETE to its $ref to empty the lookup.`,
+          500,
+          'WebApiInvalidReference',
+          {
+            hideInner: true,
+          },
+        );
       if (item != null) assertBindSet(t, item, key);
       if (item != null || t.deps.portal?.observed?.webApiReferenceErrors === 'unexpected')
         checkReferenceOrigin(t, item, key, lookupTable);
@@ -4470,6 +4480,10 @@ async function removeSingleReference(t, id, rel) {
     throw badRequest('A single-valued navigation reference is removed without a key.', 'InvalidLookup', '0x0');
   if (unsetLookup(t, rel)) return sendNoContent(t);
   const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
+  // The association rights come before Write on the row (recorded 2026-12-24, two runs).
+  const row = t.store.associationEnforced() && t.store.findByKey(mapping, id, { readOnly: true });
+  const denial = row && t.store.associationDenial(mapping, row, rel, t.deps.identity);
+  if (denial) throw denial;
   await portalWrite(t, () => portalUpdate(t, mapping, id, prepared, { coerce: false }));
   return sendNoContent(t);
 }

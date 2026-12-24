@@ -51,12 +51,32 @@ const state = ({ rootScope = 'global', rootEnabled = true } = {}) => ({
   ],
 });
 
-// @test-kind security: privilege check: without observed.parentScopeUnboundCreate (and with parent-required) a Parent-scope create grant does not admit a new row that names no parent, even under an active Global root
-test('by default a Parent-scope create grant refuses a new row that names no parent', async () => {
-  for (const observed of [null, { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' }]) {
-    const store = await storeOf({}, observed);
+// @test-kind security: privilege check: with observed.parentScopeUnboundCreate parent-required a Parent-scope create grant does not admit a new row that names no parent, even under an active Global root; by default it still needs the parent below a Contact root and below a permission that is switched off
+test('parent-required refuses a new row that names no parent, and so does the default outside the recorded roots', async () => {
+  const required = { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' };
+  for (const [options, observed] of [
+    [{}, required],
+    [{ rootScope: 'contact' }, null],
+    [{ rootEnabled: false }, null],
+  ]) {
+    const store = await storeOf(options, observed);
     await assert.rejects(store.create('note', { title: 'unbound' }, member), (e) => e.code === 'PermissionDenied');
     assert.equal(store.snapshot().tables.note.length, 0);
+  }
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: a POST without a parent lookup answered 204 under an active Account permission; an earlier capture shows the same under a Global one
+test('by default a Parent-scope create grant admits a new row that names no parent', async () => {
+  for (const [rootScope, observed, admitted] of [
+    ['global', null, true],
+    ['account', null, true],
+    ['account', { parentScopeUnboundCreate: 'global-chain', evidence: 'Invented observation' }, false],
+  ]) {
+    const store = await storeOf({ rootScope }, observed);
+    const created = store.create('note', { title: 'unbound' }, member);
+    if (admitted) await created;
+    else await assert.rejects(created, (e) => e.code === 'PermissionDenied');
+    assert.equal(store.snapshot().tables.note.length, admitted ? 1 : 0, rootScope);
   }
 });
 

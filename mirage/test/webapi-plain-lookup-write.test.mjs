@@ -287,12 +287,15 @@ test('a lookup column takes a reference only through its bind, a deep insert or 
     [{ x_party: null }, 'x_party', undefined],
     [{ x_customerref: null }, 'x_customerref', undefined],
     [{ 'x_customerref@odata.bind': `/x_customers(${customer})` }, 'x_customerref', customer],
-    [{ 'x_customerref@odata.bind': null }, 'x_customerref', undefined],
   ]) {
     const written = await site.api(ticket, 'PATCH', body);
     assert.equal(written.status, 204, `${JSON.stringify(body)}: ${written.text}`);
     assert.equal(site.rows('x_ticket')[0][column]?.id, expected, JSON.stringify(body));
   }
+  // Recorded 2026-12-24, two runs: a bind of null is answered with 500, and the lookup stays.
+  const cleared = await site.api(ticket, 'PATCH', { 'x_customerref@odata.bind': null });
+  assert.deepEqual([cleared.status, cleared.json.error.code], [500, '9004010A'], cleared.text);
+  assert.equal(site.rows('x_ticket')[0].x_customerref?.id, customer);
   const inserted = await site.api('/_api/x_tickets', 'POST', {
     x_name: 'Deep',
     x_customerref: { x_name: 'Northwind' },

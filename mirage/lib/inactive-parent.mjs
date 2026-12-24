@@ -7,10 +7,12 @@
  * - Each level further down asks for a filled lookup to the level above it (recorded for three levels).
  * - A permission without a web role of its own lives from the role of its parent only while that parent is active. Directly
  *   below the inactive level it has no effect, and neither has a permission below it.
+ * - Read, write and delete reach the same rows (2026-12-24, two runs that agree). A right on the parent row of an association
+ *   comes only from an active permission on that table.
  * Two runs agree on the rows of each case. How often each query was seen: mirage/docs/dataverse-parity.md#inactive-parents.
  *
- * observed.tablePermissionOrphans: by default Mirage does the same for reads. "unrestricted" also keeps what it did before
- * the recording in the cases below that say so. "closed" keeps the tables closed.
+ * observed.tablePermissionOrphans: by default Mirage does the same. "unrestricted" also opens the cases below that say so,
+ * as before the recording. "closed" keeps the tables closed.
  */
 const quoted = (rule) => `"${rule.name || rule.id}"`;
 const NOT_KNOWN = 'what the live site does then is not recorded.';
@@ -70,6 +72,15 @@ function effectOf(facts, gap) {
   return above ? 'filled' : 'all';
 }
 
+/** What the same rows are also open to. The portal checks a write and a delete as it checks a read. */
+function changes({ rule }) {
+  const verbs = [
+    ['update', 'change'],
+    ['delete', 'delete'],
+  ].flatMap(([operation, verb]) => ((rule.operations ?? []).includes(operation) ? [verb] : []));
+  return verbs.length ? ` They can also ${verbs.join(' and ')} these rows.` : '';
+}
+
 function liveSite(facts, effect, gap) {
   const { rule, parent, above, relationship } = facts;
   if (effect === 'none')
@@ -78,13 +89,13 @@ function liveSite(facts, effect, gap) {
       : `${quoted(rule)} has no active web role of its own, so it has no effect.`;
   if (effect === 'unknown') return gap.why(facts);
   const holders = `to every visitor who holds the permission ${quoted(rule)}`;
-  if (effect === 'all') return `The live site then shows ALL rows of ${rule.entity} ${holders}.`;
+  if (effect === 'all') return `The live site then shows ALL rows of ${rule.entity} ${holders}.${changes(facts)}`;
   const rows = `all rows of ${rule.entity} with a filled ${relationship.referencingAttribute} lookup, whoever they belong to,`;
   if (above.depth > 1)
-    return `A chain this deep is not recorded. By the recorded rule the live site shows ${rows} ${holders}, if the lookups above are filled too.`;
+    return `A chain this deep is not recorded. By the recorded rule the live site shows ${rows} ${holders}, if the lookups above are filled too.${changes(facts)}`;
   if (!facts.ownRoleIds.length)
-    return `${quoted(rule)} has no active web role of its own, which is not recorded here. By the recorded rule it has the role of ${quoted(parent)}, and the live site shows ${rows} ${holders}.`;
-  return `The live site then shows ${rows} ${holders}.`;
+    return `${quoted(rule)} has no active web role of its own, which is not recorded here. By the recorded rule it has the role of ${quoted(parent)}, and the live site shows ${rows} ${holders}.${changes(facts)}`;
+  return `The live site then shows ${rows} ${holders}.${changes(facts)}`;
 }
 
 /** Why Mirage keeps the permission closed although the live site opens it, or null. */
@@ -101,12 +112,9 @@ function mirageAnswer(facts, effect, open) {
     const reason = effect === 'unknown' ? null : closedBecause(facts);
     return reason ? ` Mirage keeps the table closed, because ${reason}.` : ' Mirage keeps this permission closed.';
   }
-  if (facts.setting === 'unrestricted')
-    return effect === 'unknown'
-      ? ' Mirage opens it, because observed.tablePermissionOrphans is "unrestricted".'
-      : ' Mirage does the same.';
-  const writes = (facts.rule.operations ?? []).some((operation) => operation !== 'read');
-  return ` Mirage does the same.${writes ? ' Its create, write, delete and append rights are not recorded, and Mirage refuses them.' : ''}`;
+  return effect === 'unknown'
+    ? ' Mirage opens it, because observed.tablePermissionOrphans is "unrestricted".'
+    : ' Mirage does the same.';
 }
 
 /**

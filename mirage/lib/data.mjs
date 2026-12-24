@@ -135,11 +135,12 @@ import {
   compilePermissionFetchXml,
   withNestedLinks,
   grantsRight,
-  opensEveryRow,
+  belowInactiveParent,
+  filledLookup,
   openViewJoins,
   PARENT_OF_READ,
   parentRight,
-  readsEveryRow,
+  opensEveryRow,
   permissionPathTables,
   repeatedPermissionJoins,
   serializePermissionFetchXml,
@@ -1942,12 +1943,11 @@ function concurrencyBehaviorOption(options) {
   if (scope === 'global') return true;
   if (!row) return false;
   if (scope === 'custom') return memo.customFilter(rule, mapping)(row);
-  // Below an inactive permission. The parent row of a write is asked with `read` too, further down the chain.
-  const direct = nextChain.size === 1;
-  if (rule.observedOrphanParent?.field)
-    return (direct && opensEveryRow(rule, operation)) || field(row, rule.observedOrphanParent.field) != null;
-  if (rule.observedOrphanAncestor?.field && (operation === PARENT_OF_READ || (direct && operation === 'read')))
-    return field(row, rule.observedOrphanAncestor.field) != null;
+  const unbound = unboundParentCreate(store, operation, row, rule);
+  if (unbound != null) return unbound;
+  // Below an inactive permission. A row further down the chain asks its parent row for the filled lookup.
+  if (belowInactiveParent(rule)) return nextChain.size === 1 || field(row, rule.observedOrphanParent.field) != null;
+  if (filledLookup(rule)) return field(row, filledLookup(rule)) != null;
   if (rule.identityRelationship) return permissionIdentityRelationshipAllows(store, rule, row, identity, memo);
   const column = permissionGrantColumn(rule, mapping.idColumn);
   if (scope === 'contact' && contactlessCreate(store, operation, row, column)) return true;
@@ -1956,13 +1956,7 @@ function concurrencyBehaviorOption(options) {
   if (scope === 'self' || scope === 'contact')
     return Boolean(identity.contactId || identity.id) && equal(value, identity.contactId ?? identity.id);
   if (scope === 'account') return Boolean(identity.accountId) && equal(value, identity.accountId);
-  if (scope === 'parent')
-    return creatingRow(store, operation, row) &&
-      store.observed?.parentScopeUnboundCreate === 'global-chain' &&
-      rule.relationship?.from &&
-      field(row, rule.relationship.from) == null
-      ? permissionParentChainActive(store, rule)
-      : permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation });
+  if (scope === 'parent') return permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation });
   throw new DataError(`Unsupported permission scope ${scope}`);
 }
 
@@ -1997,15 +1991,30 @@ function permissionIdentityRelationshipAllows(store, rule, row, identity, memo) 
   return memo.related(row, relationship, mapping.logicalName, rule.entity).some((target) => people.has(target));
 }
 
-// observed.parentScopeUnboundCreate: global-chain — a Create whose row names no parent through a Parent-scope grant's
-// lookup is admitted by that grant when every ancestor permission is enabled and resolves to a Global root; the scope
-// then limits later reads and writes (one hosted capture; see dataverse-parity.md "Parent-scope create"). By default,
-// and for a Contact- or Account-rooted chain, the grant requires a parent.
-function permissionParentChainActive(store, rule) {
+// A Create whose row names no parent through a Parent-scope grant's lookup. The portal admits it under an Account permission
+// and below an inactive one (recorded 2026-12-24, two runs) and under a Global one (an earlier capture); the scope then
+// limits later reads and writes (dataverse-parity.md "Parent-scope create"). Another root still needs the parent.
+// observed.parentScopeUnboundCreate: parent-required refuses it, global-chain does not admit it under an Account root.
+// Null: this rule decides nothing about the row.
+function unboundParentCreate(store, operation, row, rule) {
+  const { from, intersect } = rule.relationship ?? {};
+  if (rule.scope !== 'parent' || !from || intersect || !creatingRow(store, operation, row)) return null;
+  if (field(row, from) != null) return null;
+  const mode = store.observed?.parentScopeUnboundCreate;
+  if (mode === 'parent-required') return false;
+  if (belowInactiveParent(rule) || rule.observedOrphanAncestor) return true;
+  // Recorded under standard authorization only.
+  if (mode !== 'global-chain' && store.enhancedAuthorization()) return null;
+  const root = permissionChainRoot(store, rule),
+    scope = root && (root.scope ?? 'global');
+  return scope === 'global' || (scope === 'account' && mode !== 'global-chain') || null;
+}
+/** The first permission above a Parent scope that has another scope; null when a permission between them is not active. */
+function permissionChainRoot(store, rule) {
   const seen = new Set();
   let current = rule;
   while (current && (current.scope ?? 'global') === 'parent') {
-    if (seen.has(current.id)) return false;
+    if (seen.has(current.id)) return null;
     seen.add(current.id);
     const parentId = current.parentPermissionId ?? current.parentId;
     current =
@@ -2014,9 +2023,8 @@ function permissionParentChainActive(store, rule) {
         : (store.portalPermissions ?? store.state.permissions).find(
             (p) => p.enabled !== false && equal(p.id, parentId),
           );
-    if (!current) return false;
   }
-  return (current?.scope ?? 'global') === 'global';
+  return current ?? null;
 }
 
 function permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation }) {
@@ -3405,8 +3413,7 @@ export class DataStore {
       const grants = this.rules(logical, operation, identity).filter(
         (rule) => !permissionId || equal(rule.id, permissionId),
       );
-      const open = operation === 'read' ? readsEveryRow : ({ scope }) => scope == null || scope === 'global';
-      if (grants.some(open)) continue;
+      if (grants.some(opensEveryRow)) continue;
       for (const grant of grants) {
         const parent = this.portalParentPermissionSource(grant, identity, parentRight(operation));
         if (parent) pending.push(parent);
@@ -3450,8 +3457,8 @@ export class DataStore {
   /** The table, right and permission a Parent scope reads next; null when the visitor holds no such parent permission. */
   portalParentPermissionSource(grant, identity, right) {
     if (grant.scope !== 'parent' || grant.observedOrphanParent) return null;
-    // Such a read joins no parent row.
-    if (right === PARENT_OF_READ && grant.observedOrphanAncestor?.field) return null;
+    // Such a query joins no parent row.
+    if (filledLookup(grant)) return null;
     const logical = grant.relationship?.entity;
     if (!logical) return null;
     const permissionId = grant.parentPermissionId ?? grant.parentId;
@@ -5495,6 +5502,9 @@ export class DataStore {
     if (extra) resolved.relationships = { ...extra, ...m?.relationships };
     return resolved;
   }
+  enhancedAuthorization() {
+    return this.portalAuthorization?.describe().model === 'enhanced';
+  }
   /**
    * The permissions that give `identity` an operation on a table, or that a read may pass through (PARENT_OF_READ).
    * `unusable` adds those that the visitor's roles hold and that can grant nothing: Custom Access outside enhanced
@@ -5502,8 +5512,7 @@ export class DataStore {
    */
   rules(entity, operation, identity = {}, { unusable = false } = {}) {
     // Recorded under standard authorization only: a mapped security role still needs Read on the parent table.
-    if (operation === PARENT_OF_READ && this.portalAuthorization?.describe().model === 'enhanced')
-      return this.rules(entity, 'read', identity);
+    if (operation === PARENT_OF_READ && this.enhancedAuthorization()) return this.rules(entity, 'read', identity);
     // "Disable anonymous access", a tenant governance
     // control that the export can't show: observed.anonymousDataAccess "blocked" keeps
     // anonymous visitors from reading Dataverse data even when a table permission grants
@@ -7548,7 +7557,7 @@ export class DataStore {
       ),
     );
     for (const table of tables)
-      if (table && !this.rules(table, 'read', ctx.identity).some(readsEveryRow))
+      if (table && !this.rules(table, 'read', ctx.identity).some(opensEveryRow))
         options.reportUncheckedRead?.({
           code: 'PERMISSION_LAMBDA_UNCHECKED',
           severity: 'warning',
@@ -8440,7 +8449,14 @@ export class DataStore {
       targetMapping.logicalName === 'contact' &&
       String(id).toLowerCase() === nativeContactAssociation.contactId
     ))
-      this.assertBindingTarget(mapping, row, targetMapping, target, identity);
+      // An emptied lookup: the row was appended as it stood before the change.
+      this.assertBindingTarget(
+        mapping,
+        field(row, relationship.from) == null ? (previous ?? row) : row,
+        targetMapping,
+        target,
+        identity,
+      );
   }
   /**
    * Whether lookup bindings and associations check Append/Append To: the explicit `associationPermissions` setting, else
@@ -8494,6 +8510,71 @@ export class DataStore {
       // then too; the related record's grant does not depend on the new row and is checked here.
       if (record === this.deferredRowBindingChecks?.row) this.deferredRowBindingChecks.checks.push(check);
       else check();
+    }
+  }
+  /**
+   * The scope check of an updated row. A Parent scope is checked on the row before the change only (recorded 2026-12-24, two
+   * runs: a visitor may empty the lookup of an own row and loses it); the association rights guard a new parent row.
+   */
+  assertUpdatedRow(mapping, previous, row, identity) {
+    if (
+      this.associationEnforced() &&
+      !this.enhancedAuthorization() &&
+      this.updatesThroughParent(mapping, previous, row, identity)
+    )
+      return;
+    this.assertAllowed(mapping.logicalName, 'update', row, identity);
+  }
+  updatesThroughParent(mapping, previous, row, identity) {
+    const memo = this.permissionMemo();
+    const lookups = new Set(
+      Object.values(this.relationshipsFor(mapping, identity)).flatMap(({ many, from }) =>
+        many === true ? [] : [from],
+      ),
+    );
+    // Only a lookup that the table's relationships know has its association checked (validateBindings).
+    const guarded = (column) =>
+      lookups.has(column) ||
+      field(row, column) == null ||
+      equal(scalar(field(row, column)), scalar(field(previous, column)));
+    return this.rules(mapping.logicalName, 'update', identity).some(
+      ({ id, scope, relationship }) =>
+        scope === 'parent' &&
+        guarded(relationship?.from) &&
+        this.allowed(mapping.logicalName, 'update', previous, identity, new Set(), id, memo),
+    );
+  }
+  /**
+   * The refusal of a new row whose lookup names a parent row that a Parent scope does not reach: the portal refuses the
+   * association, not the create (recorded 2026-12-24, two runs). Null when the association is allowed.
+   */
+  parentAssociationDenial(mapping, row, identity) {
+    if (!this.associationEnforced()) return null;
+    for (const { scope, relationship, parentPermissionId } of this.rules(mapping.logicalName, 'create', identity)) {
+      if (scope !== 'parent' || relationship?.intersect || !relationship?.from) continue;
+      // A parent permission without Read was not recorded: that create keeps its own refusal.
+      const readable = this.rules(relationship.entity, 'read', identity).some(({ id }) =>
+        equal(id, parentPermissionId),
+      );
+      if (!readable) continue;
+      const denial = this.associationDenial(mapping, row, relationship, identity);
+      if (denial) return denial;
+    }
+    return null;
+  }
+  /** The refusal of the association of `row` with the row that its lookup names now, or null. */
+  associationDenial(mapping, row, relationship, identity) {
+    const value = field(row, relationship.from),
+      targetMapping = this.resolveMapping(relationship.entity);
+    if (value == null || !lookupMatchesTable(row, relationship.from, targetMapping.logicalName)) return null;
+    const target = this.findByKey(targetMapping, scalar(value), { readOnly: true });
+    if (!target) return null;
+    try {
+      this.assertAssociationPermissions(mapping, row, targetMapping, target, identity);
+      return null;
+    } catch (error) {
+      if (error?.code !== 'PermissionDenied') throw error;
+      return error;
     }
   }
   /** Dataverse row version for @odata.etag and If-Match checks. */
@@ -8979,7 +9060,7 @@ export class DataStore {
         this.assertAllowed(m.logicalName, 'create', row, identity);
       } catch (cause) {
         if (deniedCreateBoundary) Object.assign(this.pluginRollbackBoundary, deniedCreateBoundary);
-        throw cause;
+        throw this.parentAssociationDenial(m, row, identity) ?? cause;
       }
     };
     // A row scope not yet met may depend on rows a synchronous PostOperation step of this Create writes in its
@@ -9206,7 +9287,7 @@ export class DataStore {
     }
     stampActivityUpdate(row, changes, rows[index], m.logicalName, platformActivity(m));
     if (options.coerce) this.assertStateStatus(m, row, options);
-    this.assertAllowed(m.logicalName, 'update', row, identity);
+    this.assertUpdatedRow(m, rows[index], row, identity);
     this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);
     for (const name of blanks) changes[name] = '';
     return yield* this.commitUpdateSteps(m, rows, index, row, identity, changes, options, data);
@@ -9329,7 +9410,7 @@ export class DataStore {
       this.touchRow(latest, row, this.systemColumnsFor(options.systemColumns, mapping, row));
     if (onBehalf) row.modifiedonbehalfby = clone(row.modifiedby);
     if (authorizedWrite && this.pluginPipeline) {
-      this.assertAllowed(mapping.logicalName, 'update', row, identity);
+      this.assertUpdatedRow(mapping, latest, row, identity);
       // Only the caller's bindings are authorized: platform stamps and lookups a plug-in sets
       // or changes in the Target are not visitor-authored associations.
       const bindingInput = this.pluginBindingInput(mapping, rawInput, target, identity, { sentOnly: true });
@@ -10333,7 +10414,7 @@ export class DataStore {
     if (!this.sendsListQuery(entity, identity)) return;
     const table = this.resolveMapping(entity).logicalName;
     const grants = this.rules(table, 'read', identity);
-    if (grants.some(readsEveryRow)) return;
+    if (grants.some(opensEveryRow)) return;
     const uncounted = grants.map((grant) => ({
       permission: grant.name ?? grant.id,
       reason,

@@ -135,8 +135,8 @@ export const OBSERVED_CHOICES = {
   webApiCountSegment: ['count', 'select-error'],
   webApiRequestBody: ['strict', 'portal-classic'],
   anonymousDataAccess: ['allowed', 'blocked'],
-  // A permission below an inactive parent permission: by default its table is open for reads, as recorded. "closed" keeps it
-  // closed, "unrestricted" also keeps the rights and chains that are not recorded (lib/inactive-parent.mjs).
+  // A permission below an inactive parent permission: by default its rights reach the rows that were recorded. "closed" keeps
+  // the table closed, "unrestricted" also opens chains that are not recorded (lib/inactive-parent.mjs).
   tablePermissionOrphans: ['closed', 'unrestricted'],
   tablePermissionParentWithoutRelationship: ['unfiltered-collections'],
   tablePermissionQueryPipeline: ['row-filtered', 'native-classic'],
@@ -205,9 +205,9 @@ export const OBSERVED_CHOICES = {
   // listing, returns no value for it and leaves it out of the context URL, listed or not; default "checked" treats it as
   // a column. Conditions and orders are checked either way.
   webApiFetchNameAttributes: ['checked', 'ignored'],
-  // A portal Create (Web API or form) whose row leaves a Parent-scope grant's lookup empty: "parent-required" (default:
-  // the grant needs a readable parent) or "global-chain" (the grant admits it when its active chain ends in a Global
-  // root; lib/data.mjs permissionParentChainActive).
+  // A portal Create (Web API or form) whose row leaves a Parent-scope grant's lookup empty: by default the grant
+  // admits it under an active Global or Account root and below an inactive permission, "global-chain" does not do so under
+  // an Account root, and "parent-required" never admits it (lib/data.mjs unboundParentCreate).
   parentScopeUnboundCreate: ['parent-required', 'global-chain'],
   // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: "contact-required" (default: the row
   // must name the visitor's contact) or "admit" (the grant admits it; lib/data.mjs contactlessCreate).

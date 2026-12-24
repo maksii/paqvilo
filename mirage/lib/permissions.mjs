@@ -520,17 +520,15 @@ export function buildPermissionModel(
       disable(rule, closedCode, message, details);
       return { open: false };
     }
-    // Rights other than Read are not recorded.
-    const readsOnly = observed?.tablePermissionOrphans !== 'unrestricted' && { readsOnly: true };
     if (above) {
-      rule.observedOrphanAncestor = { permissionId: inactive.id, ...readsOnly };
+      rule.observedOrphanAncestor = { permissionId: inactive.id };
       if (above.depth === 1 && relationship.type === 'one-to-many' && relationship.referencingEntity === rule.entity)
         rule.observedOrphanAncestor.field = relationship.referencingAttribute;
     } else {
       delete rule.inheritedRoles;
       rule.roleIds = ownRoleIds;
       rule.roles = ownRoleIds.map((roleId) => identityModel.roles.get(roleId).name);
-      rule.observedOrphanParent = { parentPermissionId: parent.id, source: 'inactive-exported-parent', ...readsOnly };
+      rule.observedOrphanParent = { parentPermissionId: parent.id, source: 'inactive-exported-parent' };
     }
     access.finding = {
       code: 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED',

@@ -154,7 +154,7 @@ const LIQUID = {
   entity: `{{ entities['x_step']['${id('62')}'].x_name }};{{ entities['x_step']['${id('63')}'].x_name }}|`,
 };
 
-async function writeExport(t, records = permissions(), relationships = RELATIONSHIPS) {
+async function writeExport(t, records = permissions(), relationships = RELATIONSHIPS, extra = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-inactive-parent-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const files = {
@@ -172,7 +172,7 @@ async function writeExport(t, records = permissions(), relationships = RELATIONS
     'portal/sitesetting.yml': ['x_step', 'x_item', 'x_part', 'x_piece']
       .map(
         (table) =>
-          `- adx_name: Webapi/${table}/enabled\n  adx_value: "true"\n- adx_name: Webapi/${table}/fields\n  adx_value: "${table}id,x_name"\n`,
+          `- adx_name: Webapi/${table}/enabled\n  adx_value: "true"\n- adx_name: Webapi/${table}/fields\n  adx_value: "${table}id,x_name,x_acct,x_step,x_part"\n`,
       )
       .join(''),
   };
@@ -195,7 +195,7 @@ async function writeExport(t, records = permissions(), relationships = RELATIONS
     files[`portal/web-templates/${name}/${name}.webtemplate.yml`] = yaml({ adx_webtemplateid: name, adx_name: name });
     files[`portal/web-templates/${name}/${name}.webtemplate.source.html`] = source;
   }
-  for (const [name, content] of Object.entries(files)) {
+  for (const [name, content] of Object.entries({ ...files, ...extra })) {
     await fs.mkdir(path.dirname(path.join(directory, name)), { recursive: true });
     await fs.writeFile(path.join(directory, name), content);
   }
@@ -304,7 +304,7 @@ test('the queries below an inactive parent permission carry no condition, no dis
     operations: ['read'],
     roles: ['Member'],
     parentPermissionId: 'accounts',
-    observedOrphanParent: { parentPermissionId: 'accounts', field: 'x_acct', readsOnly: true },
+    observedOrphanParent: { parentPermissionId: 'accounts', field: 'x_acct' },
   };
   const options = { permissions: [step], identity: { contactId: ME, roles: ['Member'] }, forceScopedDistinct: true };
   const compact = (xml) => xml.replace(/>\s+</g, '><');
@@ -324,8 +324,17 @@ test('the queries below an inactive parent permission carry no condition, no dis
     list.xml,
     /<entity name="x_step"><attribute name="x_name" \/><order attribute="x_name" descending="false" \/><\/entity>/,
   );
-  // The other rights of such a permission are not recorded: by default it gives none.
-  assert.equal(compilePermissionFetchXml(STEPS, { ...options, operation: 'update' }).permissionGranted, false);
+  // The check before a write or delete is the filter of a read plus the id (recorded 2026-12-24, two runs).
+  for (const operation of ['update', 'delete']) {
+    const permissions = [{ ...step, operations: [operation] }];
+    const check = compilePermissionFetchXml(
+      `<fetch><entity name="x_step"><attribute name="x_stepid"/><filter type="and"><condition attribute="x_stepid" operator="eq" value="${id('61')}"/></filter></entity></fetch>`,
+      { ...options, permissions, operation },
+    );
+    assert.equal(check.permissionGranted, true);
+    assert.ok(compact(check.xml).includes(permissionFilter), check.xml);
+    assert.doesNotMatch(check.xml, /link-entity/);
+  }
 });
 
 const PARTS = { mine: '71', foreign: '72', topless: '73', loose: '74' };
@@ -423,6 +432,253 @@ test('the recorded rule also holds for a fourth level', async (t) => {
   assert.equal((await native.liquid('parts')).rows, 'foreign;mine;topless;');
 });
 
+const RIGHTS = Object.fromEntries(
+  ['read', 'create', 'write', 'delete', 'append', 'appendto'].map((right) => [`adx_${right}`, true]),
+);
+/** The rows of one table for a run of writes: for each request its own row below an own, a foreign and no parent row. */
+const WHO = ['own', 'foreign', 'none'];
+const OWN_STEP = '6a';
+const LEVELS = {
+  step: { table: 'x_step', lookup: 'x_acct', set: 'x_accts', own: '51', other: '53', foreign: '52' },
+  leaf: { table: 'x_part', lookup: 'x_step', set: 'x_steps', own: '61', other: OWN_STEP, foreign: '62' },
+};
+const OPS = ['write', 'delete', 'move', 'empty', 'ref', 'drop'];
+const rowId = (op, who) => (0xa0 + OPS.indexOf(op) * WHO.length + WHO.indexOf(who)).toString(16);
+function writableState({ table, lookup: column, own, foreign }) {
+  const initial = state();
+  initial.tables.x_acct.push({ x_acctid: id('53'), x_name: 'A3', x_account: ref('0a', 'account') });
+  initial.tables.x_step.push({ x_stepid: id(OWN_STEP), x_name: 'mine too', x_acct: ref('51', 'x_acct') });
+  const parents = { own, foreign, none: null };
+  for (const op of OPS)
+    for (const who of WHO)
+      initial.tables[table].push({
+        [`${table}id`]: id(rowId(op, who)),
+        x_name: `${op} ${who}`,
+        [column]: parents[who] && ref(parents[who], column),
+      });
+  return initial;
+}
+const UPDATE = '90040102';
+const DELETE = '90040104';
+const ASSOCIATE = '90040106';
+const every = (own, foreign, none) => ({ own, foreign, none });
+/** The answers to every write of one table: the status, or the code of the refusal. */
+async function writes(t, records, level) {
+  const { table, lookup: column, set, own, other, foreign } = LEVELS[level];
+  const observed = { webApiMutationPermissionText: 'table' };
+  const site = await start(t, await writeExport(t, records), { observed, initial: writableState(LEVELS[level]) });
+  const texts = new Set();
+  const stored = (tail) => {
+    const row = site.app.store.state.tables[table].find((entry) => entry[`${table}id`] === id(tail));
+    return row && JSON.stringify([row.x_name, row[column]?.id ?? row[column] ?? null]);
+  };
+  const send = async (method, route, body, tail) => {
+    const before = tail && stored(tail);
+    const answer = await site.write(method, `${table}s${route}`, body);
+    if (answer.status < 300) {
+      if (tail) assert.notEqual(stored(tail), before, `${method} ${route} changes the row`);
+      return answer.status;
+    }
+    if (tail) assert.equal(stored(tail), before, `${method} ${route} leaves the row`);
+    texts.add(`${answer.status} ${answer.body.error.code} ${answer.body.error.message}`);
+    return answer.body.error.code;
+  };
+  const bind = (tail) => ({ [`${column}@odata.bind`]: tail && `/${set}(${id(tail)})` });
+  const each = async (run, who = WHO) => {
+    const answers = {};
+    for (const name of who) answers[name] = await run(name);
+    return answers;
+  };
+  const at = (op, who) => `(${id(rowId(op, who))})`;
+  const parents = { own, foreign, none: null };
+  const result = {
+    read: await each(async (who) => {
+      const { status, body } = await site.api(`${table}s${at('write', who)}?$select=x_name`);
+      if (status !== 200) texts.add(`${status} ${body.error.code} ${body.error.message}`);
+      return status === 200 ? 200 : body.error.code;
+    }),
+    write: await each((who) => send('PATCH', at('write', who), { x_name: 'written' }, rowId('write', who))),
+    create: await each((who) => send('POST', '', { x_name: 'new', ...(parents[who] && bind(parents[who])) })),
+    move: {
+      'own to foreign': await send('PATCH', at('move', 'own'), bind(foreign), rowId('move', 'own')),
+      'foreign to own': await send('PATCH', at('move', 'foreign'), bind(own), rowId('move', 'foreign')),
+      'none to own': await send('PATCH', at('move', 'none'), bind(own), rowId('move', 'none')),
+    },
+    empty: await each((who) => send('PATCH', at('empty', who), bind(null), rowId('empty', who)), ['own', 'foreign']),
+    ref: await each((who) =>
+      send(
+        'PUT',
+        `${at('ref', who)}/${column}/$ref`,
+        { '@odata.id': `${site.app.url}/_api/${set}(${id(other)})` },
+        rowId('ref', who),
+      ),
+    ),
+    drop: await each(
+      (who) => send('DELETE', `${at('drop', who)}/${column}/$ref`, undefined, rowId('drop', who)),
+      ['own', 'foreign'],
+    ),
+    delete: await each((who) => send('DELETE', at('delete', who), undefined, rowId('delete', who))),
+  };
+  return { result, texts };
+}
+const YES_NO_NO = {
+  read: every(200, '90040120', '90040120'),
+  write: every(204, UPDATE, UPDATE),
+  delete: every(204, DELETE, DELETE),
+};
+const EVERY = { read: every(200, 200, 200), write: every(204, 204, 204), delete: every(204, 204, 204) };
+const moves = (ownToForeign, foreignToOwn, noneToOwn) => ({
+  'own to foreign': ownToForeign,
+  'foreign to own': foreignToOwn,
+  'none to own': noneToOwn,
+});
+const NOT_READ = { own: '9004010A', foreign: '9004010A' };
+const ACTIVE = {
+  ...YES_NO_NO,
+  create: every(204, ASSOCIATE, 204),
+  move: moves(ASSOCIATE, UPDATE, UPDATE),
+  empty: NOT_READ,
+  ref: every(204, UPDATE, UPDATE),
+  drop: { own: 204, foreign: ASSOCIATE },
+};
+const BELOW = {
+  ...EVERY,
+  create: every(ASSOCIATE, ASSOCIATE, 204),
+  move: moves(ASSOCIATE, ASSOCIATE, ASSOCIATE),
+  empty: NOT_READ,
+  ref: every(ASSOCIATE, ASSOCIATE, ASSOCIATE),
+  drop: { own: ASSOCIATE, foreign: ASSOCIATE },
+};
+const FURTHER_BELOW = {
+  read: every(200, 200, '90040120'),
+  write: every(204, 204, UPDATE),
+  delete: every(204, 204, DELETE),
+  create: every(204, 204, 204),
+  move: moves(204, 204, UPDATE),
+  empty: NOT_READ,
+  ref: every(204, 204, UPDATE),
+  drop: { own: 204, foreign: 204 },
+};
+/** The three permissions with every right; `change` sets the levels. */
+const writable = (change = () => {}) => {
+  const records = permissions();
+  Object.assign(records.accounts, { adx_append: true, adx_appendto: true });
+  Object.assign(records.steps, RIGHTS);
+  Object.assign(records.parts, RIGHTS);
+  change(records);
+  return records;
+};
+const allActive = ({ accounts }) => (accounts.statecode = 0);
+const middleInactive = ({ accounts, steps }) => {
+  accounts.statecode = 0;
+  steps.statecode = 1;
+};
+for (const [name, level, change, expected] of [
+  ['every level is active', 'leaf', allActive, ACTIVE],
+  ['the parent of the steps is inactive', 'step', undefined, BELOW],
+  ['the permission two levels above the parts is inactive', 'leaf', undefined, FURTHER_BELOW],
+  ['the parent of the parts is inactive', 'leaf', middleInactive, BELOW],
+])
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree in every answer: reads, writes, creates, deletes and associations of a chain of three permissions with each level inactive in turn
+  test(`a right reaches the same rows as a read, and an association needs an active permission (${name})`, async (t) => {
+    const { result, texts } = await writes(t, writable(change), level);
+    assert.deepEqual(result, expected);
+    const { table, set } = LEVELS[level];
+    const known = [
+      `403 90040102 You don\u2019t have permission to update ${table} table.`,
+      `403 90040104 You don\u2019t have permission to delete ${table} table.`,
+      `403 90040120 You don't have permission to read the ${table} table.`,
+      `403 90040106 You don\u2019t have permission to associate or disassociate table ${set.slice(0, -1)} to ${table}`,
+      '500 9004010A An unexpected error occurred while processing the request',
+    ];
+    const unknown = [...texts].filter((line) => !known.includes(line));
+    assert.deepEqual(unknown, []);
+  });
+
+// @test-kind security: recorded 2026-12-24 on a Power Pages site, two runs that agree: an inactive parent permission gives no right that the child permission lacks
+test('without the Write right, no row below an inactive permission can be changed', async (t) => {
+  for (const change of [allActive, undefined, middleInactive]) {
+    const records = writable(change);
+    records.parts.adx_write = false;
+    const site = await start(t, await writeExport(t, records), {
+      observed: { webApiMutationPermissionText: 'table' },
+    });
+    const before = JSON.stringify(site.app.store.state.tables.x_part);
+    for (const tail of Object.values(PARTS)) {
+      const { status, body } = await site.write('PATCH', `x_parts(${id(tail)})`, { x_name: 'changed' });
+      assert.deepEqual([status, body.error.code], [403, UPDATE]);
+    }
+    assert.equal(JSON.stringify(site.app.store.state.tables.x_part), before);
+  }
+});
+
+// @test-kind contract: the finding warns that writes and deletes are open too, for the rights that the permission gives
+test('the finding names the rights that reach the rows of other visitors', async (t) => {
+  for (const [rights, sentence] of [
+    [{}, / holds the permission "Parts"\. They can also change and delete these rows\. Mirage does the same\./],
+    [{ adx_delete: false }, / They can also change these rows\. Mirage/],
+    [{ adx_write: false }, / They can also delete these rows\. Mirage/],
+    [{ adx_write: false, adx_delete: false }, / holds the permission "Parts"\. Mirage does the same\./],
+  ]) {
+    const records = writable(({ parts }) => Object.assign(parts, rights));
+    const { findings } = await start(t, await writeExport(t, records));
+    const { message } = findings().find(({ entity }) => entity === 'x_part');
+    assert.match(message, sentence);
+    assert.match(message, /"Accounts", 2 levels above "Parts"/);
+  }
+});
+
+// @test-kind unproven: the writes were recorded with the portal Web API; a form asks the same permission check
+test('an edit form changes the same rows as the Web API', async (t) => {
+  const form = yaml({ adx_entityformid: 'edit', adx_name: 'Edit', adx_entityname: 'x_part', adx_mode: 100000001 });
+  const extra = { 'portal/basic-forms/edit/Edit.basicform.yml': form };
+  for (const [change, expected] of [
+    [allActive, ['mine']],
+    [undefined, ['foreign', 'mine', 'topless']],
+    [middleInactive, ['foreign', 'loose', 'mine', 'topless']],
+  ]) {
+    const initial = state();
+    initial.simulator.componentSchemas = { edit: { entity: 'x_part', mode: 'edit', fields: [{ name: 'x_name' }] } };
+    const site = await start(t, await writeExport(t, writable(change), RELATIONSHIPS, extra), { initial });
+    const { cookieHeader: cookie } = site.app.signIn(ME, { roles: ['Member'] });
+    const changed = [];
+    for (const [name, tail] of Object.entries(PARTS)) {
+      const response = await fetch(`${site.app.url}/__sim/forms/entityform/edit/submit`, {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json', __RequestVerificationToken: site.app.csrf },
+        body: JSON.stringify({ recordId: id(tail), values: { x_name: 'by form' } }),
+      });
+      const row = site.app.store.state.tables.x_part.find((entry) => entry.x_partid === id(tail));
+      assert.equal(row.x_name === 'by form', response.ok, await response.text());
+      if (response.ok) changed.push(name);
+    }
+    assert.deepEqual(changed.sort(), expected);
+  }
+});
+
+// @test-kind security: a table that stays closed for reads stays closed for writes
+test('closed, and a chain that is not recorded, refuse every write', async (t) => {
+  for (const [observed, change] of [
+    [{ tablePermissionOrphans: 'closed' }, undefined],
+    [undefined, ({ steps }) => delete steps.adx_entitypermission_webrole],
+    [undefined, ({ steps }) => (steps.adx_parentrelationship = 'x_step_accts')],
+  ]) {
+    const site = await start(t, await writeExport(t, writable(change)), { observed });
+    const before = JSON.stringify(site.app.store.state.tables);
+    for (const [table, tail] of [
+      ['x_step', '61'],
+      ['x_part', '71'],
+    ])
+      for (const [method, key, body] of [
+        ['POST', '', { x_name: 'new' }],
+        ['PATCH', `(${id(tail)})`, { x_name: 'changed' }],
+        ['DELETE', `(${id(tail)})`],
+      ])
+        assert.equal((await site.write(method, `${table}s${key}`, body)).status, 403, `${method} ${table}`);
+    assert.equal(JSON.stringify(site.app.store.state.tables), before);
+  }
+});
+
 const PART = {
   entity: 'x_part',
   scope: 'parent',
@@ -434,7 +690,7 @@ const below = (name, mark) => ({
   ...PART,
   id: name,
   parentPermissionId: 'steps',
-  [mark]: { field: 'x_step', readsOnly: true },
+  [mark]: { field: 'x_step' },
 });
 const LOOKUP_FILLED = below('two-levels', 'observedOrphanAncestor');
 const EVERY_ROW = below('one-level', 'observedOrphanParent');
@@ -458,6 +714,11 @@ test('the queries of the lowest table of a chain with an inactive level', () => 
   assert.match(fetchXml, /^<fetch [^>]*distinct="true"/);
   assert.ok(fetchXml.includes(linked), fetchXml);
   assert.doesNotMatch(fetchXml, /link-entity/);
+  // The check before a write asks for the same filled lookup (recorded 2026-12-24, two runs).
+  const writer = { ...LOOKUP_FILLED, operations: ['update'] };
+  const check = compilePermissionFetchXml(authored, { ...options(writer), operation: 'update' });
+  assert.ok(check.xml.replace(/>\s+</g, '><').includes(linked), check.xml);
+  assert.doesNotMatch(check.xml, /link-entity/);
 });
 
 /** `count` Parent permissions of x_part, each over a Contact permission of x_item through a lookup of its own. */
@@ -559,14 +820,15 @@ test('a finding calls a table open only when no later check closes it', async (t
 });
 
 test('the page inspection says which rows a permission below an inactive one gives', async (t) => {
-  const { app } = await start(t, await writeExport(t));
+  const { app } = await start(t, await writeExport(t, writable()));
   const { cookieHeader: cookie } = app.signIn(ME, { roles: ['Member'] });
-  const read = async (page, table) => {
+  const read = async (page, table, operation = 'read') => {
     const response = await fetch(`${app.url}/_sim/api/page-resources?path=/${page}/`, { headers: { cookie } });
     assert.equal(response.status, 200);
     const { tables } = await response.json();
-    const { allowed, scoped, reason } = tables.find(({ logicalName }) => logicalName === table).permissions.operations
-      .read;
+    const { allowed, scoped, reason } = tables.find(({ logicalName }) => logicalName === table).permissions.operations[
+      operation
+    ];
     return { allowed, scoped, reason };
   };
   assert.deepEqual(await read('steps', 'x_step'), {
@@ -574,11 +836,14 @@ test('the page inspection says which rows a permission below an inactive one giv
     scoped: false,
     reason: 'Granted for all records by Steps.',
   });
-  assert.deepEqual(await read('parts', 'x_part'), {
-    allowed: true,
-    scoped: true,
-    reason: 'Granted only for records with a filled x_step lookup, whoever they belong to: Parts.',
-  });
+  const filled = 'Granted only for records with a filled x_step lookup, whoever they belong to: Parts.';
+  assert.deepEqual(await read('parts', 'x_part'), { allowed: true, scoped: true, reason: filled });
+  // The other rights reach the same rows, and a new row needs no filled lookup.
+  const every = { allowed: true, scoped: false, reason: 'Granted for all records by Parts.' };
+  assert.deepEqual(await read('parts', 'x_part', 'update'), { allowed: true, scoped: true, reason: filled });
+  assert.deepEqual(await read('parts', 'x_part', 'create'), every);
+  const steps = { allowed: true, scoped: false, reason: 'Granted for all records by Steps.' };
+  assert.deepEqual(await read('steps', 'x_step', 'delete'), steps);
 });
 
 test('each permission below an inactive parent permission gives one warning that names both and says what to do', async (t) => {
@@ -591,7 +856,7 @@ test('each permission below an inactive parent permission gives one warning that
   assert.equal(path.basename(open.file), 'steps.tablepermission.yml');
   assert.equal(
     open.message,
-    'The parent permission "Accounts" of "Steps" is switched off in the portal export. The live site then shows ALL rows of x_step to every visitor who holds the permission "Steps". Mirage does the same. Its create, write, delete and append rights are not recorded, and Mirage refuses them. Switch "Steps" off too, or switch "Accounts" on.',
+    'The parent permission "Accounts" of "Steps" is switched off in the portal export. The live site then shows ALL rows of x_step to every visitor who holds the permission "Steps". They can also change and delete these rows. Mirage does the same. Switch "Steps" off too, or switch "Accounts" on.',
   );
   assert.equal(higher.code, OPEN);
   assert.equal(path.basename(higher.file), 'parts.tablepermission.yml');
@@ -655,21 +920,15 @@ test('tablePermissionOrphans closed keeps the table closed and says that the liv
   );
 });
 
-// @test-kind security: rights that no recording covers are not opened by an inactive parent permission
-test('an inactive permission opens only reads of the tables below it', async (t) => {
-  const records = permissions();
-  Object.assign(records.parts, { adx_create: true, adx_write: true, adx_delete: true });
-  const { api, write } = await start(t, await writeExport(t, records));
+// @test-kind security: an inactive parent permission opens only the rights that the child permission gives itself
+test('an inactive permission opens no right that the child permission lacks', async (t) => {
+  const { api, write } = await start(t, await writeExport(t));
   for (const [method, route, body] of [
-    ['POST', 'x_steps', { x_name: 'new' }],
-    ['PATCH', `x_steps(${id('61')})`, { x_name: 'changed' }],
-    ['DELETE', `x_steps(${id('61')})`],
     ['POST', 'x_parts', { x_name: 'new' }],
     ['PATCH', `x_parts(${id('71')})`, { x_name: 'changed' }],
     ['DELETE', `x_parts(${id('71')})`],
   ])
     assert.equal((await write(method, route, body)).status, 403, method);
-  assert.deepEqual(names(await api('x_steps?$select=x_name')), ALL);
   assert.deepEqual(names(await api('x_parts?$select=x_name')), ['foreign', 'mine', 'topless']);
 });
 

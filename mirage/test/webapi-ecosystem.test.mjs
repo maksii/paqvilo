@@ -508,13 +508,13 @@ test('@odata.bind accepts only the exact navigation property name', async (t) =>
     body: { fullname: 'Cy', 'parentcustomerid@odata.bind': `/accounts(${G(1)})` },
   });
   assert.deepEqual([logical.status, logical.body.error.code], [400, '9004010A']);
-  // Disassociation (null) follows the same rule.
   const cleared = await json(`/_api/accounts(${G(1)})`, {
     method: 'PATCH',
     body: { 'new_ProductType@odata.bind': null },
     headers: { 'If-Match': '*' },
   });
-  assert.equal(cleared.status, 204);
+  // Recorded 2026-12-24, two runs: the portal answers a bind of null with 500, and the lookup stays.
+  assert.deepEqual([cleared.status, cleared.body.error.code], [500, '9004010A']);
   const wrongClear = await json(`/_api/accounts(${G(1)})`, {
     method: 'PATCH',
     body: { 'new_producttype@odata.bind': null },

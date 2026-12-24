@@ -1,6 +1,6 @@
 import { DataError } from './data-error.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
-import { grantsRight, PARENT_OF_READ, permissionOrderGraphFingerprint, readsEveryRow } from './permission-query.mjs';
+import { grantsRight, PARENT_OF_READ, permissionOrderGraphFingerprint, opensEveryRow } from './permission-query.mjs';
 import { parseODataExpression } from './odata-query.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 
@@ -287,7 +287,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant]));
   let grants = selected(table);
   // A permission below an inactive parent sends no filter either (recorded 2026-12-23, two runs).
-  const global = bypass || identity.admin || grants.some(readsEveryRow);
+  const global = bypass || identity.admin || grants.some(opensEveryRow);
   if (!global && !grants.length)
     throw new DataError(`Table permission denies read on ${table}`, 403, 'PermissionDenied');
   if (grantOrder && grantOrder.normalizedGraphHash !== permissionOrderGraphFingerprint(permissions))

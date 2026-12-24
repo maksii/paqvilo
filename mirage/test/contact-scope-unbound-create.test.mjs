@@ -76,8 +76,8 @@ test('with contactScopeUnboundCreate admit a row naming another contact, or a la
   await assert.rejects(store.update('ticket', plain.ticketid, { folderref: 'f1' }, member), denied);
 });
 
-// @test-kind observation: dec17-portal scope-item-contact-parent contactread.a and contactread.b (runs a and b): under a Parent-scope create grant of a Global root, a POST that named no parent but bound a contact answered 204; reproduced with observed.parentScopeUnboundCreate global-chain
-test('with parentScopeUnboundCreate global-chain an unbound create may bind another lookup', async () => {
+// @test-kind observation: dec17-portal scope-item-contact-parent contactread.a and contactread.b (runs a and b): under a Parent-scope create grant of a Global root, a POST that named no parent but bound a contact answered 204; parentScopeUnboundCreate parent-required still refuses it
+test('an unbound create under a Parent scope may bind another lookup', async () => {
   const parentState = state();
   parentState.permissions[2] = {
     id: 'folder-tickets',
@@ -90,7 +90,8 @@ test('with parentScopeUnboundCreate global-chain an unbound create may bind anot
   };
   for (const [observed, admitted] of [
     [{ parentScopeUnboundCreate: 'global-chain', evidence: 'Invented observation' }, true],
-    [null, false],
+    [null, true],
+    [{ parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' }, false],
   ]) {
     const store = new DataStore({ state: structuredClone(parentState) });
     store.setObserved(observed);

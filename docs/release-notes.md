@@ -330,13 +330,20 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - With `settings.childPermissionRoles: intersect`, a child table permission whose web roles are all inactive or missing is
   now closed. Before, it opened for every web role of its parent permission.
 - An active child permission whose parent permission is switched off now shows all rows of its table to every visitor who
-  holds it, as a hosted site does. A permission further below shows all rows with a filled parent lookup. Mirage kept these
+  holds it, as a hosted site does. With the Write or Delete right they can also change or delete these rows. A permission
+  further below does so for all rows with a filled parent lookup. Mirage kept these
   tables closed and said that the child had no effect. Run
   `mirage inspect` and look for the finding `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED`: it names both permissions and the
   file. Switch the child permission off too, or switch the parent permission on. To keep the tables closed in Mirage only,
   set `observed.tablePermissionOrphans: closed`. With `unrestricted`, rows with an empty parent lookup are now returned too.
   A child permission without its own web role stays closed, as on a hosted site. So do
-  [the cases that are not recorded](../mirage/docs/dataverse-parity.md#inactive-parents), such as writes.
+  [the cases that are not recorded](../mirage/docs/dataverse-parity.md#inactive-parents).
+- A Create permission of the Parent scope now admits a new row without a parent when the top permission of its chain has the
+  Global or Account scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table or the form if
+  every row needs one. To keep the refusal in Mirage, set `observed.parentScopeUnboundCreate: parent-required`. A create or
+  update that names a parent row out of reach now answers 403 `90040106`.
+- A portal Web API `PATCH` with `"<navigation>@odata.bind": null` now answers 500 `9004010A` and keeps the lookup, as on a
+  hosted site. Mirage emptied the lookup. Send `DELETE` to `<navigation>/$ref` to empty it.
 - A list, a subgrid, an `entityview` and the lookup dialog of a form now show the joined columns of their view also for rows that the visitor may not
   read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,

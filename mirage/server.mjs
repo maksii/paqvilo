@@ -5265,9 +5265,9 @@ async function startSimulator(options) {
   };
   const PERMISSION_OPERATIONS = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
   /** Which rows one scoped permission gives. Below an inactive permission only the lookup must be filled. */
-  const grantedRows = (rule, operation) => {
+  const grantedRows = (rule) => {
     const name = rule.name ?? rule.id;
-    const lookup = filledLookup(rule, operation);
+    const lookup = filledLookup(rule);
     return lookup
       ? `records with a filled ${lookup} lookup, whoever they belong to: ${name}`
       : `related records: ${name} (${rule.scope} scope)`;
@@ -5304,12 +5304,12 @@ async function startSimulator(options) {
         provenance: rule.provenance?.type ?? (rule.imported ? 'portal-export' : 'local-configuration'),
         inheritedRoles: Boolean(rule.inheritedRoles),
       }));
-      const open = rules.filter((rule) => (rule.scope ?? 'global') === 'global' || opensEveryRow(rule, operation));
+      // A new row needs no filled lookup below an inactive permission.
+      const open = rules.filter((rule) => opensEveryRow(rule) || (operation === 'create' && filledLookup(rule)));
       const roles = (identity.roles ?? []).join(', ') || 'no web roles';
       let reason = 'No enabled table permission exists for this table.';
       if (open.length) reason = `Granted for all records by ${open.map((rule) => rule.name ?? rule.id).join(', ')}.`;
-      else if (rules.length)
-        reason = `Granted only for ${rules.map((rule) => grantedRows(rule, operation)).join(', ')}.`;
+      else if (rules.length) reason = `Granted only for ${rules.map(grantedRows).join(', ')}.`;
       else if (applied.some((rule) => rule.enabled !== false))
         reason = `No enabled ${operation} grant on this table includes the current roles (${roles}).`;
       operations[operation] = {
