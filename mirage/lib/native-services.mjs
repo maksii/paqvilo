@@ -1238,12 +1238,17 @@ const NESTED_JOIN_GRIDS = new Set([
 /** The kind of a grid read, as JOINED_TABLE_READS names it. */
 function gridReadKind(model, request, context) {
   const isList = model.kind === 'list';
-  if (context.secure?.pcf) return isList ? 'codeComponentList' : 'codeComponent';
+  if (context.secure?.pcf) return codeComponentReadKind(isList, request, context);
   if (context.calendarWindow && isList) return context.calendarWindow.feed ? 'calendarFeed' : 'iCalendar';
   if (context.calendarWindow) return 'calendar';
   if (request.download) return downloadKind(model.kind, request.download);
   if (model.kind === 'associate' && !model.relationship?.intersect) return 'associateOneToMany';
   return model.kind;
+}
+
+// Of a code component only the rows of a list are recorded, not its downloads or calendar.
+function codeComponentReadKind(isList, request, context) {
+  return isList && !request.download && !context.calendarWindow ? 'codeComponentList' : 'codeComponent';
 }
 
 function downloadKind(grid, format) {
