@@ -373,11 +373,10 @@ function afterCommit(store, action) {
 // without a pattern ends the recurrence. A pattern on a job without one is refused.
 function scheduleColumns(data, existing) {
   const pattern = data.recurrencepattern || null;
-  if (pattern !== null && !existing.recurrencepattern)
-    throw invalid('Cannot update job because it is not a recurring job.', 'InvalidRequest', {
-      innerCode: '0x80044168',
-    });
-  if (!existing.submission || ![STATE.Ready, STATE.Suspended].includes(Number(existing.statecode))) return NO_COLUMNS;
+  if (pattern !== null && !existing.recurrencepattern) throw notRecurring();
+  if (!existing.submission) return NO_COLUMNS;
+  if (isCompleted(existing)) return clearedPattern(data, existing);
+  if (![STATE.Ready, STATE.Suspended].includes(Number(existing.statecode))) return NO_COLUMNS;
   if (data.postponeuntil === null) delete data.postponeuntil;
   if (pattern === null) delete data.recurrencepattern;
   else parseBulkDeleteRecurrence(pattern);
@@ -386,6 +385,14 @@ function scheduleColumns(data, existing) {
   if (data.recurrencestarttime == null) return new Set(['recurrencepattern']);
   data.postponeuntil = data.recurrencestarttime;
   data.recurrencepattern = pattern;
+  return new Set(['recurrencepattern', 'recurrencestarttime']);
+}
+
+// A start time alone clears the pattern of a completed or canceled job too, which can then be deleted (recorded 2026-12-23,
+// four jobs). Another write of its schedule is not recorded.
+function clearedPattern(data, existing) {
+  if (!existing.recurrencepattern || data.recurrencestarttime == null || data.recurrencepattern) return NO_COLUMNS;
+  data.recurrencepattern = null;
   return new Set(['recurrencepattern', 'recurrencestarttime']);
 }
 
@@ -666,19 +673,27 @@ async function invokeOutcome(op, call, decimals) {
   }
 }
 
-// A waiting bulk delete job is not deleted: 0x8004416a, and 0x80044f02 after its cancel (recorded 2026-12-22, once; the texts
-// are those of Learn, Web service error codes). ponytail: how long a canceled job stays refused is not recorded, so one that
-// never ran always is; one that ran can be deleted once its cancel has completed. Jobs of other kinds were not recorded.
+const notRecurring = () =>
+  invalid('Cannot update job because it is not a recurring job.', 'InvalidRequest', { innerCode: '0x80044168' });
+
+// The delete of a bulk delete job (recorded 2026-12-23, two jobs each): its recurrence pattern holds it, also once it has
+// completed or was canceled. Without one a waiting or completed job is deleted, except a waiting job whose pattern was
+// cleared. Jobs of other kinds were not recorded.
 function checkJobDelete(existing) {
   if (!existing.submission) return;
-  const status = Number(existing.statuscode);
-  if (status === CANCELING || (status === STATUS.Canceled && existing.startedon == null))
+  const recurs = Boolean(existing.recurrencepattern);
+  if (isCompleted(existing)) {
+    if (!recurs) return;
     throw invalid(
       "You can't cancel or delete this system job because it's required by the system. You can only pause, resume, or postpone this job.",
       'InvalidRequest',
       { innerCode: '0x80044f02' },
     );
-  if (isCompleted(existing)) return;
+  }
+  if (!recurs && Number(existing.statecode) === STATE.Suspended) {
+    if (existing.recurrencestarttime == null) return;
+    throw notRecurring();
+  }
   throw invalid('Cannot delete async operation unless it is in Completed state.', 'InvalidRequest', {
     innerCode: '0x8004416a',
   });
@@ -1185,6 +1200,12 @@ export async function install(
     return store.rowIndex(mapping, store.state.tables[mapping.logicalName] ?? [], key) >= 0;
   };
 
+  // A bulk delete skips a system job that its recurrence pattern holds (recorded 2026-12-23); its counts were not recorded.
+  const isHeldJob = ({ mapping, id }) => {
+    const row = mapping.logicalName === 'asyncoperation' ? rowOf(store, 'asyncoperation', id) : null;
+    return Boolean(row?.submission && row.recurrencepattern);
+  };
+
   // A row that is gone when its turn comes, as a child the cascade of an earlier delete removed, is a success when the
   // same query selected it; a later query does not select it, so it is not counted at all (recorded 2026-12-22, two runs).
   // Only a row this store holds can be found gone: a virtual table's rows are its provider's.
@@ -1192,7 +1213,7 @@ export async function install(
     const stored = new Set(targets.filter(isStored));
     const isGone = (target) => stored.has(target) && !isStored(target);
     for (const selected of Map.groupBy(targets, ({ queryIndex }) => queryIndex).values()) {
-      for (const target of selected.filter((row) => !isGone(row))) {
+      for (const target of selected.filter((row) => !isGone(row) && !isHeldJob(row))) {
         // A row refused because the run stopped (reset, cancel or a newer run) is not a failure of the job.
         const outcome = live() ? await deleteBulkTarget(target, { live, isGone, job, jobId }) : { stopped: true };
         if (outcome.stopped) {

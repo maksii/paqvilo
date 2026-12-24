@@ -500,7 +500,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `BulkDelete` accepts only daily patterns. Replace others with `FREQ=DAILY` and an `INTERVAL`; code that expected 501
   must expect 400. Jobs saved with another pattern continue, and a monthly one that reached a short month keeps the
   shorter day.
-- Do not delete the row of a bulk delete job that waits or was canceled before it ran; cancel the job (`statecode` 3).
+- A bulk delete job with a recurrence pattern cannot be deleted, also when it has completed or was canceled. Cancel it
+  (`statecode` 3), send a PATCH with `recurrencestarttime` alone and then delete it. A waiting job without a recurrence
+  can be deleted at once.
 - Look up `sdkmessageid` again by name for membership, privilege, role, routing, queue and scheduling messages. Register
   steps of `AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` on `AddPrivileges`, `RemovePrivilege`
   and `ReplacePrivileges`.

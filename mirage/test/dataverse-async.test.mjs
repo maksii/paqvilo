@@ -1055,6 +1055,89 @@ test('a waiting bulk delete job is not deleted, also not after its cancel', asyn
   assert.equal(job(t, id).statuscode, 32);
 });
 
+// @test-kind observation: DELETE of bulk delete jobs, and a PATCH of recurrencestarttime alone, recorded 2026-12-23 and 2026-12-24, two jobs each
+test('the recurrence pattern holds a bulk delete job, and not its state', async () => {
+  const t = await setup();
+  const patch = (id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const remove = (id) => t.send('DELETE', PATCH_JOB(id));
+  const at = (days) => new Date(t.time.now + days * DAY).toISOString();
+  const waiting = (pattern) => recurring(t, pattern, { StartDateTime: at(1) });
+  const cancel = async (id) => assert.equal((await patch(id, { statecode: 3, statuscode: 32 })).status, 204);
+  const gone = async (id) => {
+    assert.equal((await remove(id)).status, 204);
+    assert.equal(job(t, id), undefined);
+  };
+  const HELD = [
+    400,
+    '0x80044f02',
+    "You can't cancel or delete this system job because it's required by the system. You can only pause, resume, or postpone this job.",
+  ];
+  const [single, canceled] = [await waiting(''), await waiting('')];
+  assert.equal(job(t, single).statuscode, 10);
+  await gone(single);
+  await cancel(canceled);
+  await gone(canceled);
+
+  const daily = await waiting('FREQ=DAILY');
+  assert.deepEqual(codeOf(await failure(remove(daily))), [
+    400,
+    '0x8004416a',
+    'Cannot delete async operation unless it is in Completed state.',
+  ]);
+  await cancel(daily);
+  assert.deepEqual([operation(t, daily).statecode, operation(t, daily).statuscode], [3, 32]);
+  const last = await recurring(t, 'FREQ=DAILY;COUNT=1');
+  await t.flush();
+  assert.equal(job(t, last).statuscode, 30);
+  for (const id of [daily, last]) {
+    const { statuscode } = job(t, id);
+    assert.deepEqual(codeOf(await failure(remove(id))), HELD);
+    t.time.now += 2 * 3600e3;
+    assert.deepEqual(codeOf(await failure(remove(id))), HELD);
+    assert.equal((await patch(id, { recurrencestarttime: at(9) })).status, 204);
+    assert.deepEqual([job(t, id).recurrencepattern, job(t, id).statuscode], [null, statuscode]);
+    await gone(id);
+  }
+
+  const cleared = await waiting('FREQ=DAILY');
+  assert.equal((await patch(cleared, { recurrencestarttime: at(9) })).status, 204);
+  assert.deepEqual(codeOf(await failure(remove(cleared))), [
+    400,
+    '0x80044168',
+    'Cannot update job because it is not a recurring job.',
+  ]);
+  await cancel(cleared);
+  await gone(cleared);
+});
+
+// @test-kind observation: recorded 2026-12-23: a bulk delete that named a job with a pattern left it, and the operation row of a waiting job was deleted without the job; the counts of the skipped job were not recorded
+test('a bulk delete skips a job that its pattern holds, and an operation row is deleted without its job', async () => {
+  const t = await setup();
+  const StartDateTime = new Date(t.time.now + DAY).toISOString();
+  const held = await recurring(t, 'FREQ=DAILY', { StartDateTime, JobName: 'Invented job' });
+  await t.send('PATCH', PATCH_JOB(held), { body: { statecode: 3 } });
+  const single = await recurring(t, '', { StartDateTime, JobName: 'Invented job' });
+  const row = operation(t, single);
+  assert.equal(
+    (await t.send('DELETE', `/api/data/${VERSION}/bulkdeleteoperations(${row.bulkdeleteoperationid})`)).status,
+    204,
+  );
+  assert.deepEqual([job(t, single).statecode, job(t, single).statuscode], [1, 10]);
+  const byName = {
+    EntityName: 'asyncoperation',
+    Criteria: {
+      Conditions: [
+        { AttributeName: 'name', Operator: 'Equal', Values: [{ Type: 'System.String', Value: 'Invented job' }] },
+      ],
+    },
+  };
+  const sweep = (await t.submit({ QuerySet: [byName] })).body.JobId;
+  await t.flush();
+  assert.equal(job(t, single), undefined);
+  assert.equal(job(t, held).statuscode, 32);
+  assert.deepEqual([job(t, sweep).statuscode, operation(t, sweep).successcount], [30, 1]);
+});
+
 test('a bulk delete job that ran is deleted once it has completed, also a canceled one', async () => {
   const t = await setup();
   const remove = (id) => t.send('DELETE', PATCH_JOB(id));
@@ -1067,7 +1150,7 @@ test('a bulk delete job that ran is deleted once it has completed, also a cancel
   await held.reached;
   await t.send('PATCH', PATCH_JOB(running), { body: { statecode: 3 } });
   assert.equal(job(t, running).statuscode, 22);
-  assert.deepEqual(codeOf(await failure(remove(running))).slice(0, 2), [400, '0x80044f02']);
+  assert.deepEqual(codeOf(await failure(remove(running))).slice(0, 2), [400, '0x8004416a']);
   held.release();
   await run;
   assert.equal(job(t, running).statuscode, 32);

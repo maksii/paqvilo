@@ -1110,9 +1110,21 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   start; `recurrencestarttime` alone moves the job and clears the pattern, so it runs once more. `null` for
   `postponeuntil`, and `null` or an empty text for the pattern, change nothing. A pattern on a job without one answers
   400 `0x80044168`.
-- A bulk delete job that has not completed cannot be deleted: 400 `0x8004416a`. After a cancel (`statecode` 3) the
-  answer is 400 `0x80044f02` (both recorded once, on a waiting job). How long that lasts online is not recorded: here a
-  job canceled before it ran is never deleted, and one canceled during its run is deleted once it has stopped.
+- The recurrence pattern of a bulk delete job decides whether the job can be deleted (recorded 2026-12-23 and 2026-12-24,
+  two jobs each):
+
+  | Job                                                  | `DELETE`                             |
+  | ---------------------------------------------------- | ------------------------------------ |
+  | Without a recurrence: waiting, completed or canceled | 204                                  |
+  | With a pattern: waiting or running                   | 400 `0x8004416a`                     |
+  | With a pattern: completed or canceled, however long  | 400 `0x80044f02`                     |
+  | Waiting, after its pattern was cleared               | 400 `0x80044168`; 204 after a cancel |
+  | Completed or canceled, after its pattern was cleared | 204                                  |
+
+  To delete a recurring job, cancel it (`statecode` 3), send a PATCH with `recurrencestarttime` alone, which clears the
+  pattern, and delete it. A bulk delete that names a job with a pattern skips it; whether it is counted as a failure
+  was not recorded, and here it is not counted. The operation row of a waiting job can be deleted, and the job stays.
+
 - A job that an earlier release saved with an hourly, weekly or monthly pattern goes on with it. Its date moves month by
   month, is cut to the end of a short month and keeps the shorter day (31 January, 28 February, 28 March), as recorded
   for a yearly job. A next run after the year 9999 is not queued. Flow Recurrence triggers and the hourly rollup
