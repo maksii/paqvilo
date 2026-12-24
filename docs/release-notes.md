@@ -1020,9 +1020,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection
   references and custom APIs. Before, only metadata, roles and masking rules did. A Solution name that does not exist is
-  refused. The service of a .NET plug-in follows the parameter on `Create` and `Update`; before, it ignored it.
+  refused. The service of a .NET plug-in follows the parameter on `Create`, `Update` and `Upsert`; before, it ignored it.
 - An exported `solution.xml` names web resources, apps and environment variable definitions by their schema name, and
   plug-in assemblies by their id and full name. An import still reads the ids that an earlier export wrote.
+- `ImportSolution` adds the environment variable definitions and values of the zip as rows, and they stay after a restart.
+  Before, they were only kept for the next export.
+- An export has the names, collection name and description that a request gave a Solution or standard table, and the
+  `Length` of an added text column. Before, it had the old names, and an import of it lost `DatabaseLength`.
+- `$metadata` leaves out the sales messages and the private process messages that the organization does not have.
 - The site map table is a standard table: `POST sitemaps` works without a Solution source that has a site map. Before,
   it answered 404.
 - Solution import and export keep more column properties and file and image limits. Several layers of one component apply

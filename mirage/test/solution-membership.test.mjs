@@ -399,12 +399,7 @@ test('an import reads a root component by its id and by its name, and the next e
     (_all, start, type) => `${start} id="{${byId[type]}}"`,
   );
   assert.equal(withIds.match(/<RootComponent type="\d+" id=/g).length, 3);
-  // The file of a variable has no id: a root that names it by an id of another organization stays as it is stated.
-  const kept = [`380 {${ID.variable}}`, ...named.slice(1)];
-  for (const [text, expected] of [
-    [manifest, named],
-    [withIds, kept],
-  ]) {
+  for (const text of [manifest, withIds]) {
     const zip = zipOf(
       Object.entries(files).map(([name, data]) => ({ name, data: name === 'solution.xml' ? Buffer.from(text) : data })),
     );
@@ -413,7 +408,7 @@ test('an import reads a root component by its id and by its name, and the next e
       ...{ OverwriteUnmanagedCustomizations: false, PublishWorkflows: false, ImportJobId: id('41') },
       CustomizationFile: zip.toString('base64'),
     });
-    assert.deepEqual(rootsOf((await target.exported()).xml), expected, 'imported');
+    assert.deepEqual(rootsOf((await target.exported()).xml), named, 'imported');
     // A source is exported with the root components that its own file states.
     const source = await organization(t, [zip]);
     assert.deepEqual(
@@ -423,6 +418,102 @@ test('an import reads a root component by its id and by its name, and the next e
     );
     assert.ok(source.sim.store.tableRows('environmentvariabledefinition').some((row) => row.schemaname === 'xx_Limit'));
   }
+});
+
+// A definition has no id in its file, and nothing on record says which one Dataverse gives it: the test compares by name.
+test('an import adds the environment variables of its zip to the organization, once, and they stay after a restart', async (t) => {
+  const source = await withSolution(t);
+  for (const [set, body] of rows(messageOf(source)))
+    if (/^environmentvariable/.test(set)) await source.call('POST', set, body, 204, IN_CONTOSO);
+  const { zip } = await source.exported();
+  const load = (org, file, status = 204) =>
+    org.call(
+      'POST',
+      'ImportSolution',
+      {
+        ...{ OverwriteUnmanagedCustomizations: true, PublishWorkflows: false, ImportJobId: randomUUID() },
+        CustomizationFile: file.toString('base64'),
+      },
+      status,
+    );
+  const read = async (org) =>
+    (
+      await org.call(
+        'GET',
+        "environmentvariabledefinitions?$select=environmentvariabledefinitionid,displayname,type,defaultvalue&$filter=schemaname eq 'xx_Limit'&$expand=environmentvariabledefinition_environmentvariablevalue($select=environmentvariablevalueid,value)",
+        undefined,
+        200,
+      )
+    ).value.map((row) => ({
+      definition: row.environmentvariabledefinitionid,
+      texts: [row.displayname, row.type, row.defaultvalue],
+      values: row.environmentvariabledefinition_environmentvariablevalue.map((item) => item.value),
+      valueIds: row.environmentvariabledefinition_environmentvariablevalue.map(
+        (item) => item.environmentvariablevalueid,
+      ),
+    }));
+
+  const target = await organization(t);
+  await load(target, zip);
+  const [first, ...others] = await read(target);
+  assert.deepEqual([others, first.texts, first.values], [[], ['Limit', 100000000, '5'], ['9']]);
+  const solution = target.sim.store.tableRows('solution').find((row) => row.uniquename === 'Contoso').solutionid;
+  assert.deepEqual((await target.members(solution)).sort(), [`380 ${first.definition}`, `381 ${first.valueIds[0]}`]);
+  await load(target, zip);
+  assert.deepEqual(await read(target), [first], 'a second import adds nothing');
+
+  // The export has the value as it is now.
+  await target.call('PATCH', `environmentvariablevalues(${first.valueIds[0]})`, { value: '12' });
+  await target.sim.close();
+  const again = await organization(t, [], { dir: target.dir });
+  assert.deepEqual(await read(again), [{ ...first, values: ['12'] }], 'after a restart');
+  const third = await organization(t);
+  const { zip: changed, files } = await again.exported();
+  assert.equal(Object.keys(files).filter((name) => /^environmentvariabledefinitions\//i.test(name)).length, 2);
+  await load(third, changed);
+  assert.deepEqual((await read(third))[0].values, ['12']);
+
+  // An organization that has the variable keeps its row and the id of it.
+  const own = await organization(t);
+  const [, definition] = rows(messageOf(own)).find(([set]) => set === 'environmentvariabledefinitions');
+  await own.call('POST', 'environmentvariabledefinitions', { ...definition, displayname: 'Own', defaultvalue: '1' });
+  await load(own, zip);
+  const [kept, ...more] = await read(own);
+  assert.deepEqual([more, kept.definition, kept.texts], [[], ID.variable, ['Limit', 100000000, '5']]);
+
+  // A value deleted since leaves the export; the definition stays.
+  await again.call('DELETE', `environmentvariablevalues(${first.valueIds[0]})`);
+  const rest = await again.exported();
+  assert.deepEqual(rootsOf(rest.xml), ['380 xx_Limit']);
+  assert.equal(Object.keys(rest.files).filter((name) => /^environmentvariabledefinitions\//i.test(name)).length, 1);
+});
+
+test('an uninstall takes away the environment variables that a managed import added, and a plain secret is refused', async (t) => {
+  const source = await withSolution(t);
+  for (const [set, body] of rows(messageOf(source)))
+    if (/^environmentvariable/.test(set)) await source.call('POST', set, body, 204, IN_CONTOSO);
+  const { files } = await source.exported();
+  const variant = (change) =>
+    zipOf(Object.entries(files).map(([name, data]) => ({ name, data: Buffer.from(change(data.toString('utf8'))) })));
+  const body = (file) => ({
+    ...{ OverwriteUnmanagedCustomizations: false, PublishWorkflows: false, ImportJobId: randomUUID() },
+    CustomizationFile: file.toString('base64'),
+  });
+  const target = await organization(t);
+  const variables = () =>
+    ['environmentvariabledefinition', 'environmentvariablevalue'].map(
+      (table) => target.sim.store.tableRows(table).length,
+    );
+  const secret = variant((text) => text.replace('<type>100000000</type>', '<type>100000005</type>'));
+  await target.call('POST', 'ImportSolution', body(secret), 400);
+  assert.deepEqual(variables(), [0, 0]);
+  await target.call('POST', 'ImportSolution', body(variant((text) => text.replace('<Managed>0<', '<Managed>1<'))));
+  assert.deepEqual(variables(), [1, 1]);
+  await target.call(
+    'DELETE',
+    `solutions(${target.sim.store.tableRows('solution').find((row) => row.uniquename === 'Contoso').solutionid})`,
+  );
+  assert.deepEqual(variables(), [0, 0]);
 });
 
 test('a deleted component leaves the export', async (t) => {
@@ -520,7 +611,7 @@ test('an Organization Service request that names no Solution of the organization
 });
 
 test(
-  'SolutionUniqueName of a Create or an Update that a plug-in sends joins the row',
+  'SolutionUniqueName of a Create, an Update or an Upsert that a plug-in sends joins the row',
   { skip: CLR_SKIP },
   async (t) => {
     const { app, call } = await clrSolution(t, {
@@ -528,9 +619,9 @@ test(
   public class Write : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {
     var account = (Entity)ctx.InputParameters["Target"];
     var words = account.GetAttributeValue<string>("description").Split(' ');
-    var script = new Entity("webresource", new Guid("${ID.script}"));
+    var script = new Entity("webresource", new Guid(words[0] == "Upsert" ? "${id('30')}" : "${ID.script}"));
     script["displayname"] = words[0];
-    if (words[0] == "Create") { script["name"] = "xx_/plugin.js"; script["webresourcetype"] = new OptionSetValue(3); }
+    if (words[0] != "Update") { script["name"] = "xx_/" + words[0] + ".js"; script["webresourcetype"] = new OptionSetValue(3); }
     var request = new OrganizationRequest(words[0]);
     request["Target"] = script;
     if (words.Length > 1) request["SolutionUniqueName"] = words[1];
@@ -553,21 +644,31 @@ test(
       assert.equal(answer.status, 204, await answer.text());
       return app.store.tableRows('account').at(-1).description;
     };
-    const script = () => app.store.tableRows('webresource').find((row) => row.webresourceid === ID.script);
-    const solutions = () =>
+    const script = (row = ID.script) => app.store.tableRows('webresource').find((item) => item.webresourceid === row);
+    const solutions = (script = ID.script) =>
       app.store
         .tableRows('solutioncomponent')
-        .filter((row) => row.objectid === ID.script && [ID.solution, id('20')].includes(row.solutionid))
+        .filter((row) => row.objectid === script && [ID.solution, id('20')].includes(row.solutionid))
         .map((row) => row.solutionid);
     assert.match(await run('Create Missing'), /The given solution unique name \(Missing\) is not valid/);
     assert.equal(script(), undefined);
     await run('Create Fabrikam');
-    assert.deepEqual([script().name, solutions()], ['xx_/plugin.js', [ID.solution]]);
+    assert.deepEqual([script().name, solutions()], ['xx_/Create.js', [ID.solution]]);
     await run('Update');
     assert.deepEqual([script().displayname, solutions()], ['Update', [ID.solution]]);
     assert.match(await run('Update Missing'), /\(Missing\) is not valid/);
     await run('Update Litware');
     assert.deepEqual(solutions(), [ID.solution, id('20')]);
+    assert.match(await run('Upsert Missing'), /\(Missing\) is not valid/);
+    assert.equal(script(id('30')), undefined);
+    await run('Upsert Fabrikam');
+    assert.deepEqual(
+      [script(id('30')).name, solutions(id('30'))],
+      ['xx_/Upsert.js', [ID.solution]],
+      'an Upsert that creates',
+    );
+    await run('Upsert Litware');
+    assert.deepEqual(solutions(id('30')), [ID.solution, id('20')], 'an Upsert that updates');
   },
 );
 

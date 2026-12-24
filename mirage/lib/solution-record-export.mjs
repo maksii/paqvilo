@@ -449,6 +449,20 @@ function writeVariableValue({ rowById, put }, row) {
   );
 }
 
+// An imported variable is written as it is now, like the rows that joined; a deleted one leaves the export with its files.
+const VARIABLES = new Set(['environmentvariabledefinition', 'environmentvariablevalue']);
+function dropDeletedVariables({ state, solution, files, rowById }) {
+  for (const { component, layers } of Object.values(state.dataverse?.solutionPayloads ?? {})) {
+    const layer = layers.find((item) => guid(item.solutionId) === guid(solution.solutionid));
+    if (!layer || !VARIABLES.has(component.logical) || rowById(component.logical, component.id)) continue;
+    const start = lower(`environmentvariabledefinitions/${folder(layer.row.schemaname)}/`);
+    const isValue = component.logical === 'environmentvariablevalue';
+    for (const name of files.keys())
+      if (name.startsWith(start) && (!isValue || name.startsWith(`${start}environmentvariablevalue`)))
+        files.delete(name);
+  }
+}
+
 // The rows that joined the solution, by table: the ones with a type have a solutioncomponent row and a note under the name of
 // the solution or of a patch rolled up into it, the others a note under its id.
 function joinedRows({ state, solution, rowById }) {
@@ -464,7 +478,7 @@ function joinedRows({ state, solution, rowById }) {
       table: TABLES.find((table) => RECORD_COMPONENT_TYPE[table] === row.componenttype),
       id: row.objectid,
     }))
-    .filter(({ table, id }) => noted.has(`${table}|${guid(id)}`));
+    .filter(({ table, id }) => VARIABLES.has(table) || noted.has(`${table}|${guid(id)}`));
   const untyped = (notes[lower(solution.solutionid)] ?? []).map(({ kind, name }) => ({ table: kind, id: name }));
   return [...typed, ...untyped]
     .filter(({ table }) => TABLES.includes(table))
@@ -495,15 +509,18 @@ export function writeJoinedRecords(root, files, { state, solution, rowsOf, conte
     else if (IN_FILE[table]) writeInFile(context, table, row);
     else writeInDocument(context, table, row);
   }
+  dropDeletedVariables(context);
   return [...present.values()];
 }
 
-/** Whether a root component (type, id) is a row that joined a solution and was deleted since. */
+/** Whether a root component (type, id) is a row that joined a solution, or an imported variable, and was deleted since. */
 export function isDeletedRecord({ state, rowsOf }, type, id) {
   const table = TABLES.find((name) => RECORD_COMPONENT_TYPE[name] === Number(type));
   if (!table || !id) return false;
-  const joined = Object.values(state.dataverse?.solutionComponents ?? {}).some((list) =>
-    list.some((entry) => entry.kind === table && guid(entry.name) === guid(id)),
-  );
+  const joined =
+    VARIABLES.has(table) ||
+    Object.values(state.dataverse?.solutionComponents ?? {}).some((list) =>
+      list.some((entry) => entry.kind === table && guid(entry.name) === guid(id)),
+    );
   return joined && !rowsOf(table).some((row) => guid(row[idColumnOf(table)]) === guid(id));
 }

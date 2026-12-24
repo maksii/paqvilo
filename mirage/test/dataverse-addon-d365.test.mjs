@@ -227,6 +227,26 @@ describe('Dynamics 365 application messages over HTTP', () => {
     assert.match(metadata, /Name="SyncBulkOperationResponse"/);
   });
 
+  it('a message of an application is declared in $metadata with its table or a pack handler', async () => {
+    const declared = (model) =>
+      ['GenerateQuoteFromOpportunity', 'CalculateActualValueOpportunity', 'WinQuote', 'QualifyLead'].filter((name) =>
+        new RegExp(`<(?:Action|Function) Name="${name}"`).test(model),
+      );
+    const withOpportunities = ['GenerateQuoteFromOpportunity', 'CalculateActualValueOpportunity'];
+    assert.deepEqual(declared(await h.text('/$metadata')), withOpportunities);
+    const pack = { id: 'invented-quotes', dataverseMessages: { WinQuote: async () => undefined } };
+    const extensions = [...EXTENSIONS, addonHandlerExtension(addonHandlers([pack]))];
+    const other = await startServer({ applicationId: APP_ID_PACK, extensions });
+    try {
+      assert.deepEqual(declared(await other.text('/$metadata')), [...withOpportunities, 'WinQuote']);
+      const lead = await other.call('POST', '/leads', { subject: 'Invented lead' });
+      assert.equal(lead.status, 204);
+      assert.deepEqual(declared(await other.text('/$metadata')), [...withOpportunities, 'WinQuote', 'QualifyLead']);
+    } finally {
+      await other.close();
+    }
+  });
+
   it('recalculate sums owner rows into the goal tree, parents adding their children', async () => {
     const result = await h.call('POST', `/goals(${GOAL_CHILD})/Microsoft.Dynamics.CRM.Recalculate`, {});
     assert.equal(result.status, 204);

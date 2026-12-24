@@ -355,7 +355,7 @@ const MESSAGES = [
 ];
 
 const INTERNAL = new Set(['InitializeModernFlowFromAsyncWorkflow']);
-// Declared in $metadata, yet the service has no resource of these names (recorded 2026-12-23, two runs).
+// The service has no resource of these names, and its model does not declare them (recorded 2026-12-23, two runs).
 const PRIVATE = new Set(['CreateProcessWithWfomJson', 'RetrieveProcessWithWfomJson', 'UpdateProcessWithWfomJson']);
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

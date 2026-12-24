@@ -2424,7 +2424,8 @@ function relationshipTargets(relationships) {
   return targets;
 }
 
-function environmentVariableFacts(envDefinitions, envValues, diagnostics, lcid) {
+/** The variables of the merged definitions and values (by lower-case schema name), with the labels of `lcid`. */
+export function environmentVariableFacts(envDefinitions, envValues, diagnostics, lcid) {
   const variables = Object.values(envDefinitions)
     .sort((a, b) => compare(norm(a.schemaName), norm(b.schemaName)))
     .map((definition) => {

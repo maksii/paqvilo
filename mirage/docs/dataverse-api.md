@@ -865,6 +865,13 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   uninterpreted), dependency queries and async component additions share one membership model. A metadata component's
   id is its `MetadataId`, the one the metadata endpoints return; a relationship's derives from its lower-cased schema
   name.
+- An import adds the environment variable definitions and values of the zip as rows. A definition that the organization
+  has under the same schema name keeps its row and id, and has one value. An import with
+  `OverwriteUnmanagedCustomizations` replaces what such a row holds; without it, a row that no import brought stays, as
+  for forms and apps. An uninstall removes the rows the solution brought. A
+  Secret variable with a plain value is refused. The id of a new definition is a local one, because its file has none.
+  What Dataverse does with a value that is already there is not recorded.
+- An export has the changed names, collection names and descriptions of a table, also of a standard table.
 - Model-driven apps come from selected Solution sources or imported archives and share the API store: app, form and view
   edits, sitemap association, membership and deletion tombstones survive restart and export/re-import.
 - Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; persisted import layers to
@@ -884,7 +891,7 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
 A create or update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds what it writes to that solution,
 and `ExportSolution` then writes it. The Organization Service takes the same name as the `SolutionUniqueName` parameter
 of `Create`, `Update`, `Upsert`, the table, column, relationship and choice requests, `CopySystemForm` and the role
-privilege requests. The service of a .NET plug-in takes it on `Create` and `Update`.
+privilege requests. The service of a .NET plug-in takes it on `Create`, `Update` and `Upsert`.
 `InsertOptionValue`, `UpdateOptionValue`, `InsertStatusValue` and `OrderOption` take it as their own parameter.
 
 - These join: tables, columns, choices, relationships, web resources, forms, views, workflows and cloud flows, app
@@ -898,8 +905,8 @@ privilege requests. The service of a .NET plug-in takes it on `Create` and `Upda
 - `solution.xml` names a web resource by its schema name, a plug-in assembly by its id and full name, and forms, flows,
   column security profiles and steps by their id, as in Dataverse exports. An app and an environment variable definition
   are named by their schema name too, but no export of them is recorded. Any other row is named by its id. An import
-  reads both forms. A root component that names an environment variable definition by id is kept as it is stated,
-  because the file of the variable holds no id.
+  reads both forms. The file of a variable holds no id: a root component of a source that names a variable by id is kept
+  as it is stated, and one of an import gets the schema name at the next export.
 - A description, label or other text that you empty is written empty, so an import does not bring the former text back.
   A text that was never set adds no element. Where an app, form, view or workflow has its description in an export is
   not recorded: Mirage writes `<Descriptions>`.
@@ -973,7 +980,8 @@ These answers are as recorded on 2026-12-23 (two runs) in an organization withou
 - `WinQuote`, `ConvertQuoteToSalesOrder`, `ConvertSalesOrderToInvoice`, `GenerateQuoteFromOpportunity`,
   `CalculateActualValueOpportunity` and `QualifyLead` answer 404 `0x80060888` "Resource not found for the segment
   '<name>'." when the project has no table for them and no pack handler. `CreateProcessWithWfomJson`,
-  `RetrieveProcessWithWfomJson` and `UpdateProcessWithWfomJson` always do, unless a pack handler answers.
+  `RetrieveProcessWithWfomJson` and `UpdateProcessWithWfomJson` always do, unless a pack handler answers. `$metadata`
+  declares none of them then.
 - Blank and unknown values get the refusal of the message itself, such as "Text can not be empty".
 
 Not recorded, so a local choice: calls that would create, start or change something in a connected service, and calls on
@@ -1778,8 +1786,10 @@ is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator 
 - A contact or lead write composes `fullname` from `firstname`, `middlename` and `lastname` in the organization's
   `fullnameconventioncode` order (default 1: first and last name); a supplied `fullname` is replaced, and `yomifullname`
   is composed from the yomi parts, or is the `fullname` when there are none.
-- Regenerate with `node scripts/dataverse-standard-tables.mjs`; the first run caches the pinned pages in
-  `.paqvilo/standard-tables-cache/`. `--check` exits 1 when the committed file differs, `--out <path>` writes elsewhere,
+- Regenerate with `node scripts/dataverse-standard-tables.mjs`. Microsoft's public repository of the pages is gone, so the
+  script reads the pinned revision from the [Software Heritage](https://archive.softwareheritage.org/) archive and
+  checks the hash of each page. The archive answers 120 requests an hour and there are 167 pages: the first run stops at
+  the limit, and a second run an hour later goes on. The pages stay in `.paqvilo/standard-tables-cache/`. `--check` exits 1 when the committed file differs, `--out <path>` writes elsewhere,
   `--commit <sha>` reads another revision and `--allow <table>,...` accepts parse problems for the named tables.
 
 ## Not simulated

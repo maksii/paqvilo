@@ -486,9 +486,12 @@ export function executePlatformSdkMessage(args) {
     'BypassCustomPluginExecution',
     'BypassBusinessLogicExecution',
     'BypassBusinessLogicExecutionStepIds',
+    ...(name === 'Upsert' ? ['SolutionUniqueName'] : []),
   ]);
   if (Object.keys(parameters).some((key) => !allowed.has(key)) || shape.some((key) => !Object.hasOwn(parameters, key)))
     fail('Unsupported SDK Execute request or parameters: ' + name);
+  if (parameters.SolutionUniqueName != null && typeof parameters.SolutionUniqueName !== 'string')
+    fail('SDK SolutionUniqueName requires a string.', 'LocalPluginSdkUnsupported', 501);
   const respond = (results = {}) => ({ $type: 'OrganizationResponse', responseName: name, custom: true, results });
   const identity = { id: profile.userId, systemUserId: profile.userId, admin: true };
   const fromSandbox = options.sdkFromSandbox === true ? { FromSandbox: true } : {};

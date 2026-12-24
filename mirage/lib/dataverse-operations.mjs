@@ -160,6 +160,9 @@ export function createOperationRegistry({ store } = {}) {
       }
     return [...operations, ...dynamic];
   };
+  // The operations of the organization's model ($metadata and the operations of a row or a table). One without a declaration
+  // of its own is in another fragment; an absent one is not in the model, as its request finds no resource.
+  const declared = () => current().filter((op) => op.csdl && !op.absent?.());
   return {
     register(op) {
       const normalized = normalize(op);
@@ -193,16 +196,16 @@ export function createOperationRegistry({ store } = {}) {
     },
     // Read the live registry so edited and private custom APIs follow their CSDL visibility.
     collectionActions: (entity) =>
-      current()
-        .filter((op) => op.kind === 'action' && op.binding === 'collection' && op.entity === entity && op.csdl)
+      declared()
+        .filter((op) => op.kind === 'action' && op.binding === 'collection' && op.entity === entity)
         .map((op) => op.name),
     collectionFunctions: (entity) =>
-      current()
-        .filter((op) => op.kind === 'function' && op.binding === 'collection' && op.entity === entity && op.csdl)
+      declared()
+        .filter((op) => op.kind === 'function' && op.binding === 'collection' && op.entity === entity)
         .map((op) => op.name),
     rowOperations: (entity) =>
-      current()
-        .filter((op) => op.binding === 'entity' && op.entity === entity && op.csdl)
+      declared()
+        .filter((op) => op.binding === 'entity' && op.entity === entity)
         .map((op) => ({ name: op.name, parameters: [], shared: false, kind: op.kind }))
         .sort(actionsFirst),
     // True for a name registered under any kind, binding or entity.
@@ -213,9 +216,8 @@ export function createOperationRegistry({ store } = {}) {
     names: () => [...new Set(current().map((op) => op.name))],
     csdlFragments: () =>
       platformCsdl(
-        current()
+        declared()
           .map((op) => op.csdl)
-          .filter(Boolean)
           .join('\n'),
       ),
   };

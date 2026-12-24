@@ -1971,7 +1971,10 @@ function independentSdkRequest(store, message, call) {
     const previousTag = store.pluginSdkTag;
     store.pluginSdkTag = Object.hasOwn(parameters, 'tag') ? parameters.tag : previousTag;
     const options = { ...bypass, sdkFromSandbox, awaitIo },
-      scoped = localOrganizationService(store, profile, undefined, { diagnostic, requestOptions: options });
+      // Only Upsert takes SolutionUniqueName; executePlatformSdkMessage refuses it for the other messages.
+      headers = { 'mscrm.solutionuniquename': parameters.SolutionUniqueName },
+      requestOptions = { ...options, headers },
+      scoped = localOrganizationService(store, profile, undefined, { diagnostic, requestOptions });
     try {
       return yield* awaitPluginIo(
         executePlatformSdkMessage({

@@ -15,6 +15,10 @@ const SECRET_VAR = 'PAQVILO_ADDON_RECORDED_SECRET';
 const ABSENT = 'b1000000-0000-4000-8000-0000000000ff';
 const QUEUE = 'b1000000-0000-4000-8000-000000000001';
 const CRM = 'Microsoft.Dynamics.CRM.';
+const SALES = [
+  ...['WinQuote', 'ConvertQuoteToSalesOrder', 'ConvertSalesOrderToInvoice', 'GenerateQuoteFromOpportunity'],
+  ...['CalculateActualValueOpportunity', 'QualifyLead'],
+];
 const CORRELATION = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 
 async function start(packs = []) {
@@ -49,7 +53,8 @@ async function start(packs = []) {
     const { status, json } = await webApiCall(api.origin, 'v9.2', method, path, headers, body);
     return { status, code: json?.error?.code, message: json?.error?.message, body: json };
   };
-  return { api, store, call };
+  const model = async () => (await fetch(`${api.origin}/api/data/v9.2/$metadata`, { headers })).text();
+  return { api, store, call, model };
 }
 
 describe('add-on messages as recorded', () => {
@@ -124,6 +129,18 @@ describe('add-on messages as recorded', () => {
         [404, '0x80060888', `Resource not found for the segment '${name}'.`],
       );
     }
+  });
+
+  it('declares none of the messages it does not have in $metadata', async () => {
+    const model = await org.model();
+    for (const name of [
+      ...SALES,
+      'CreateProcessWithWfomJson',
+      'RetrieveProcessWithWfomJson',
+      'UpdateProcessWithWfomJson',
+    ])
+      assert.ok(!model.includes(`Name="${name}`), name);
+    assert.ok(model.includes('Name="ClearWorkQueue"'));
   });
 
   it('refuses a solution that does not exist in every source control message', async () => {

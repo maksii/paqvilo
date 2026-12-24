@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { createSimulator } from '../server.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { zipOf } from '../lib/zip-writer.mjs';
+import { descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -1514,4 +1515,91 @@ test('the field security profiles of an unpacked solution decide who reads a sec
     assert.equal(parts['customizations.xml'].split(`name="${name}"`).length, 2, `${name} is exported once`);
     assert.equal(parts['solution.xml'].split(id).length, 2);
   }
+});
+
+test('changed names of a table of a source and of a standard table are in the export', async (t) => {
+  const french = '<LocalizedName description="Commande" languagecode="1036" /></LocalizedNames><attributes>';
+  const solution = {
+    ...ORDERS,
+    'Entities/xx_order/Entity.xml': ORDERS['Entities/xx_order/Entity.xml'].replace(
+      '</LocalizedNames><attributes>',
+      french,
+    ),
+    'Entities/Account/Entity.xml': `<Entity><Name LocalizedName="Account" OriginalName="Account">Account</Name><EntityInfo><entity Name="Account" unmodified="1"><attributes>${text('xx_Region')}</attributes></entity></EntityInfo></Entity>`,
+    'Other/Solution.xml': manifest({ roots: ['xx_order', 'xx_line', 'account'] }),
+  };
+  const source = await start(t, await sources(t, { solution }), { persist: true });
+  const names = {
+    xx_order: ['Parcel', 'Parcels', 'What is sent'],
+    account: ['Firm', 'Firms', 'Who buys'],
+  };
+  for (const [table, [DisplayName, DisplayCollectionName, Description]] of Object.entries(names)) {
+    const changed = await source.call(
+      'PUT',
+      `EntityDefinitions(LogicalName='${table}')`,
+      {
+        ...{ '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata', LogicalName: table },
+        ...{ DisplayName: localized(DisplayName), DisplayCollectionName: localized(DisplayCollectionName) },
+        Description: localized(Description),
+      },
+      { 'MSCRM.MergeLabels': 'true' },
+    );
+    assert.equal(changed.status, 204, changed.text);
+  }
+  const file = await exportOf(source);
+  const root = parseSolutionXml(partsOf(file)['customizations.xml']);
+  const labelled = (node, tag) =>
+    Object.fromEntries(descendants(node, tag).map(({ attrs }) => [attrs.languagecode, attrs.description]));
+  for (const [table, expected] of Object.entries(names)) {
+    const node = descendants(root, 'Entity').find(
+      (item) => item.children.find(({ name }) => name === 'Name').text.toLowerCase() === table,
+    );
+    const definition = { ...descendants(node, 'entity')[0] };
+    definition.children = definition.children.filter(({ name }) => name !== 'attributes');
+    assert.deepEqual(
+      ['LocalizedName', 'LocalizedCollectionName', 'Description'].map((tag) => labelled(definition, tag)[1033]),
+      expected,
+      table,
+    );
+    assert.equal(labelled(definition, 'LocalizedName')[1036], table === 'xx_order' ? 'Commande' : undefined);
+  }
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, file);
+  assert.equal(imported.status, 204, imported.text);
+  const found = await target.get("EntityDefinitions(LogicalName='xx_order')?$select=DisplayName,DisplayCollectionName");
+  assert.deepEqual(
+    [found.DisplayName, found.DisplayCollectionName].map((block) => block.UserLocalizedLabel.Label),
+    ['Parcel', 'Parcels'],
+  );
+});
+
+test('an added text column is exported with its length, and an import keeps its DatabaseLength', async (t) => {
+  const source = await start(t, await sources(t, { solution: ORDERS }), { persist: true });
+  const added = await source.call('POST', "EntityDefinitions(LogicalName='xx_order')/Attributes", {
+    ...{ '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata', SchemaName: 'xx_Label', MaxLength: 60 },
+    DisplayName: localized('Label'),
+  });
+  assert.equal(added.status, 204, added.text);
+  const file = await exportOf(source);
+  const root = parseSolutionXml(partsOf(file)['customizations.xml']);
+  // As Dataverse writes it: twice MaxLength on a text column, and none on a multiple-line one.
+  const lengthOf = (column) => {
+    const node = descendants(root, 'attribute').find((item) => item.attrs.PhysicalName?.toLowerCase() === column);
+    return ['MaxLength', 'Length'].map((tag) => node.children.find(({ name }) => name === tag)?.text);
+  };
+  assert.deepEqual(
+    [lengthOf('xx_label'), lengthOf('xx_note')],
+    [
+      ['60', '120'],
+      ['2000', undefined],
+    ],
+  );
+
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, file);
+  assert.equal(imported.status, 204, imported.text);
+  const label =
+    "Attributes(LogicalName='xx_label')/Microsoft.Dynamics.CRM.StringAttributeMetadata?$select=DatabaseLength";
+  for (const organization of [source, target])
+    assert.equal((await organization.get(`EntityDefinitions(LogicalName='xx_order')/${label}`)).DatabaseLength, 120);
 });

@@ -48,6 +48,7 @@ import {
 } from './dataverse-solution-components.mjs';
 import { deletedSecurityOf, isDeletedSecurity } from './solution-security-export.mjs';
 import { assemblyFullName, isDeletedRecord, writeJoinedRecords } from './solution-record-export.mjs';
+import { archiveVariables, variableComponents } from './solution-variable-import.mjs';
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
@@ -95,6 +96,7 @@ import {
   addSolutionComponents,
   joinSolution,
   namedSolution,
+  RECORD_COMPONENT_TYPE,
   assertUnpatched,
   componentObjectId,
   lastMetadataSeq,
@@ -360,6 +362,7 @@ function attributeXml(mapping, logical, name, { primary = false, formulas }) {
     el('Format', f.format),
     field.dateTimeBehavior ? el('Behavior', BEHAVIOR_NUMBER[field.dateTimeBehavior] ?? 1) : '',
     el('MaxLength', f.maxLength),
+    el('Length', type === 'nvarchar' ? f.databaseLength : undefined), // Dataverse states it for text columns only
     el('Accuracy', f.precision),
     el('AccuracySource', f.precisionSource),
     limitsXml(f, type),
@@ -403,20 +406,18 @@ function memberColumnsXml(mapping, logical, names, formulas) {
   return attributes;
 }
 
-function entityXml(mapping, logical, names, formulas) {
+function entityXml(state, mapping, logical, names, formulas) {
   const dm = mapping.dataverseMetadata ?? {};
-  const labels = dm.labels ?? {};
+  const labels = tableLabels(state, mapping, logical);
   const attributes = memberColumnsXml(mapping, logical, names, formulas);
   for (const name of ['statecode', 'statuscode'])
     if (mapping.fields?.[name] && isStateColumn(mapping, name))
       attributes.push(stateColumnXml(name, withEditedOptions(mapping, name, mapping.fields[name])));
   // Member order as a Dataverse export writes it: Name (the display and logical names), then EntityInfo/entity with the labels,
   // the attributes and the flags. The primary id and name are not members: the reader takes them from the attributes.
-  const displayName = labels.DisplayName?.[DEFAULT_LCID] ?? logical;
+  const displayName = labels.DisplayName[DEFAULT_LCID] ?? logical;
   return `<Entity><Name LocalizedName="${esc(displayName)}" OriginalName="${esc(logical)}" /><EntityInfo><entity Name="${esc(logical)}">${[
-    labelRows('LocalizedNames', labels.DisplayName, 'LocalizedName'),
-    labelRows('LocalizedCollectionNames', labels.DisplayCollectionName, 'LocalizedName'),
-    labelRows('Descriptions', labels.Description, 'Description'),
+    tableLabelsXml(labels),
     `<attributes>${attributes.join('')}</attributes>`,
     `<EntityKeys>${(mapping.alternateKeys ?? [])
       .filter((key) => !key.builtIn)
@@ -631,7 +632,10 @@ async function readExportSource(api, row) {
   if (!own.length && !tables.size) return null;
   const listed = state.dataverse?.sourceSolutions?.[`tables/${lower(row.solutionid)}`] ?? [];
   dropTables(root, tables, new Set(own.length ? listed.filter((logical) => !members.has(logical)) : []));
-  for (const [logical, node] of tables) applyEditedOptions(node, state.dataverse?.editedOptions?.[logical]);
+  for (const [logical, node] of tables) {
+    applyEditedOptions(node, state.dataverse?.editedOptions?.[logical]);
+    applyEditedLabels(node, editedLabelsOf(state, logical));
+  }
   const deleted = new Set(state.dataverse?.deletedChoices);
   const choices = currentChoices(root, state, deleted);
   return {
@@ -739,6 +743,41 @@ const labelsNode = (labels) => ({
   })),
 });
 
+// The names, collection names and descriptions that a definition update gave a table of the platform or of a source.
+const editedLabelsOf = (state, logical) => state.dataverse?.tableFacts?.[logical]?.labels;
+const TABLE_LABEL_NODES = [
+  ['DisplayName', 'LocalizedNames', 'LocalizedName'],
+  ['DisplayCollectionName', 'LocalizedCollectionNames', 'LocalizedCollectionName'],
+  ['Description', 'Descriptions', 'Description'],
+];
+const tableLabelsXml = (labels) =>
+  TABLE_LABEL_NODES.map(([name, list, item]) => labelRows(list, labels[name], item)).join('');
+function tableLabels(state, mapping, logical) {
+  const [own, edited] = [mapping.dataverseMetadata?.labels, editedLabelsOf(state, logical)];
+  return Object.fromEntries(TABLE_LABEL_NODES.map(([name]) => [name, { ...own?.[name], ...edited?.[name] }]));
+}
+
+// Those labels in place of the ones the source states; a language that was not changed stays.
+function applyEditedLabels(entity, edited) {
+  if (!edited) return;
+  const header = headerOf(entity),
+    shown = child(entity, 'Name');
+  if (shown && edited.DisplayName?.[DEFAULT_LCID]) shown.attrs.LocalizedName = edited.DisplayName[DEFAULT_LCID];
+  const lists = TABLE_LABEL_NODES.map(([name, list, item]) => {
+    const node = child(header, list) ?? { name: list, attrs: {}, children: [], text: '' };
+    for (const [languagecode, description] of Object.entries(edited[name] ?? {})) {
+      const stated = node.children.find((label) => label.attrs.languagecode === languagecode);
+      if (stated) stated.attrs.description = description;
+      else node.children.push({ name: item, attrs: { description, languagecode }, children: [], text: '' });
+    }
+    return node;
+  });
+  header.children = [
+    ...lists.filter((node) => node.children.length || header.children.includes(node)),
+    ...header.children.filter((node) => !lists.includes(node)),
+  ];
+}
+
 // A column's option list as the option actions left it (column-options.mjs), in place of the one the source states.
 function applyEditedOptions(entity, edits) {
   for (const attribute of child(headerOf(entity), 'attributes')?.children ?? []) {
@@ -828,14 +867,16 @@ function withStatedRoots(stated, roots) {
 
 // The root components of the imports a solution came with. The types a solution's membership has are listed from it; what an
 // import stated of them is used for the ones that are still members.
-function importedRoots(entries, roots) {
+function importedRoots(entries, roots, memberTypes) {
   const members = rootsByKey(roots);
+  // An import of an earlier version added no rows for environment variables: their roots stay as they are stated.
+  const byMembership = (type) => MEMBER_ROOT_TYPES.has(type) || (VARIABLE_TYPES.has(type) && memberTypes.has(type));
   return entries
     .filter(({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name))
     .flatMap(
       ({ data }) => parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents,
     )
-    .filter((item) => item && (!MEMBER_ROOT_TYPES.has(item.type) || sameRoot(members, item)));
+    .filter((item) => item && (!byMembership(item.type) || sameRoot(members, item)));
 }
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
@@ -858,7 +899,7 @@ function addColumnsOfOtherTables(state, attributes, tables, { roots, entities, s
     if (!mapping || tables.has(logical) || source?.tables.has(logical)) continue;
     const nodes = memberColumnsXml(mapping, logical, columns, formulas);
     if (!nodes.length) continue;
-    const label = mapping.dataverseMetadata?.labels?.DisplayName?.[DEFAULT_LCID] ?? logical;
+    const label = tableLabels(state, mapping, logical).DisplayName[DEFAULT_LCID] ?? logical;
     entities.push(
       `<Entity><Name LocalizedName="${esc(label)}" OriginalName="${esc(logical)}" /><EntityInfo><entity Name="${esc(logical)}"><attributes>${nodes.join('')}</attributes></entity></EntityInfo></Entity>`,
     );
@@ -877,7 +918,7 @@ function addArchiveTable(state, logical, intersect, attributes, { roots, entitie
   entities.push(
     sourced
       ? sourceTableChangesXml(state, mapping, logical, sourced, members, formulas)
-      : entityXml(mapping, logical, columns, formulas),
+      : entityXml(state, mapping, logical, columns, formulas),
   );
   imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
   roots.push({ type: 1, schemaName: logical });
@@ -917,6 +958,7 @@ function rootNames(rowsOf) {
   };
 }
 const MEMBER_ROOT_TYPES = new Set([1, 9, 10, 26, 29, 60, 61, 62, 80]);
+const VARIABLE_TYPES = new Set([380, 381]);
 function addSolutionMemberRoots(store, solutionId, roots) {
   const { state } = store,
     rowsOf = (table) => store.tableRows(table, { readOnly: true }),
@@ -981,7 +1023,12 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const payload = retained.filter(
     (entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name),
   );
-  const imported = importedRoots(retained, roots).filter(
+  const memberTypes = new Set(
+    (state.tables.solutioncomponent ?? [])
+      .filter((member) => sameGuid(member.solutionid, row.solutionid))
+      .map((member) => member.componenttype),
+  );
+  const imported = importedRoots(retained, roots, memberTypes).filter(
     ({ type, id }) => !isDeletedSecurity(state, type, id, row.solutionid),
   );
   const isDeletedSource = deletedSecurityOf(source?.root, state, row.solutionid);
@@ -1121,6 +1168,7 @@ function readArchiveParts(base64) {
   }
   const documents = docs.map((doc) => ({ ...doc, file: doc.name, ...parseZipDocument(doc.xml, doc) }));
   completeAttributes(documents);
+  archive.variables = archiveVariables(documents);
   for (const doc of documents) {
     const { facts } = doc;
     if (facts.solution) archive.manifest = { solution: facts.solution, xml: doc.xml };
@@ -1950,7 +1998,11 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
               ...inventory.flatMap((record) => record.diagnostics ?? []),
             ];
           }
-          applySolutionPayloads(api.store.state, solution.solutionid, archive.payloadComponents ?? [], {
+          const components = [
+            ...(archive.payloadComponents ?? []),
+            ...(archive.variables ? variableComponents(api.store, archive.variables, DEFAULT_LCID) : []),
+          ];
+          applySolutionPayloads(api.store.state, solution.solutionid, components, {
             overwrite,
             definitionOf: standardTableDef,
             entityId: (logical) => metadataIdOf(api, 'entity', logical),
@@ -2134,9 +2186,9 @@ export function install(api) {
     if (store.inTransaction()) store.onCommit(() => dropHoldingMarkers(store, removed));
     else dropHoldingMarkers(store, removed);
   });
-  // A plug-in can catch the refusal of an unknown Solution and go on: it comes before the row is written.
-  api.recordHooks.add('beforeWrite', (c) => {
-    if (c?.method === 'SDK') namedSolution(api, c.headers);
+  // A plug-in can catch the refusal of an unknown Solution and go on: it comes before the component row is written.
+  api.recordHooks.add('beforeWrite', (c, mapping) => {
+    if (c?.method === 'SDK' && Object.hasOwn(RECORD_COMPONENT_TYPE, mapping.logicalName)) namedSolution(api, c.headers);
   });
   api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
     if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);
