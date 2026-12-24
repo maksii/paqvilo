@@ -284,6 +284,10 @@ rejects ambiguous matches. Enhanced XML and code-bearing YAML fields are edited 
 descriptors: [`lense/source-edit.mjs`](../lense/source-edit.mjs) preserves sibling values and rejects stale identity or
 paths outside the export.
 
+A page title is compared as text. The hosted `<title>` holds a dash or a Greek or Cyrillic letter as a number, such as
+`&#8212;`, and a heading holds the letter itself. Lense finds the title in both and writes the new one as that place does.
+Markup in a title shows as text. A web link name or snippet in such a form, for example in a tooltip, is found as well.
+
 HEAD is pinned as the baseline when a target activates, so a later commit does not erase it; an explicit `--baseline`
 ref stays explicit. The panel reports Git drift and can pin a fresh HEAD. Create the initial source commit before
 previewing literal markup; this local baseline does not identify the deployed commit. Without a baseline (sources

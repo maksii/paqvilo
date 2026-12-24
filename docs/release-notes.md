@@ -1188,6 +1188,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   faster, and renamed files are picked up.
 - The panel keeps its state after a download or a stopped navigation and stays usable beside page modals. Saved styles
   also update frames and web components, and nested or cut-off credentials are redacted.
+- A changed page title shows in the browser tab of a live page also when the title is short ("Home") or holds a dash, a
+  Greek or Cyrillic letter, an emoji, a no-break space or a line break. Before, the tab kept the old title without a
+  message. A web link name or snippet that the page writes with character references, for example in a tooltip, changes
+  too. You do not need to do anything.
 - Source inspection works when the selected deployment profile maps no Pages file.
 - Two tabs that save custom commands at the same moment keep both saves, or report the conflict when they changed the same
   command. Before, the second save could overwrite the first one without a message. Favorite, hidden and recent actions

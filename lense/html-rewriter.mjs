@@ -15,6 +15,7 @@ import { readLocalFile } from './local-file.mjs';
 import { diffLines } from './line-diff.mjs';
 import { urlKey, sourceText, createSourceReader, isSourceFile, indexingPass, isPageSource } from './portal-model.mjs';
 import { applyRenderEdits, finalizePortalProvenance } from '../mirage/lib/render-provenance.mjs';
+import { antiXssHtmlEncode, htmlDecode, htmlEncode } from '../mirage/lib/liquid-dotnet.mjs';
 import { alignDocument, scanLiquidTokens as liquidTokens } from './response-alignment.mjs';
 
 /** URL prefix of everything the overlay answers itself; nothing under it exists on the portal. */
@@ -1144,14 +1145,78 @@ function prepareLogicHunk(oldCore, added, { where, place, baseText, otherLanguag
   };
 }
 
-// A text field (encoding 'html-text', a page title) stands in the page HTML-encoded, as Mirage's document shell writes
-// it into <title> (inferred: no hosted capture of a title holding markup). Its changes are matched and laid over in
-// that form.
+// A text field (encoding 'html-text', a page title) is compared as text. Hosted pages write its characters in more than
+// one form: <title> holds numeric references from U+0370 up, a heading that prints the title holds the characters
+// themselves, an attribute of a server control holds &#32; for a space. So both sides are brought to one form, the
+// source here and the page in referenceView: every character as itself, only the five markup characters as references.
+// Markup of the page can therefore never match a text that spells the same.
 const TEXT_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const encodeMarkup = (text) => text.replace(/[&<>"']/g, (c) => TEXT_ENTITIES[c]);
 function renderedText(src, text) {
-  return src.encoding === 'html-text' && typeof text === 'string'
-    ? text.replace(/[&<>"']/g, (c) => TEXT_ENTITIES[c])
-    : text;
+  return src.encoding === 'html-text' && typeof text === 'string' ? encodeMarkup(text) : text;
+}
+
+const LINE_BREAK_REFERENCE = '&#(?:13|x0*d);(?:&#(?:10|x0*a);)?';
+const CHARACTER_REFERENCE = new RegExp(String.raw`${LINE_BREAK_REFERENCE}|&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);`, 'gi');
+
+/** The normalised page text with its character references brought to the form of renderedText, and the way back. */
+function referenceView(page) {
+  let text = '';
+  let last = 0;
+  // Where each replaced reference ends, in the view and in the page.
+  const ends = [];
+  const pageEnds = [];
+  for (const { 0: reference, index } of page.matchAll(CHARACTER_REFERENCE)) {
+    const plain = encodeMarkup(htmlDecode(reference).replace(/\r\n?/, '\n'));
+    // An unknown name stays the text it is; a markup character in its usual form needs no change.
+    if (plain === reference || htmlDecode(reference) === reference) continue;
+    text += page.slice(last, index) + plain;
+    last = index + reference.length;
+    ends.push(text.length);
+    pageEnds.push(last);
+  }
+  text += page.slice(last);
+  const inPage = (offset) => {
+    const at = countBelow(ends, offset + 1) - 1;
+    return at < 0 ? offset : pageEnds[at] + offset - ends[at];
+  };
+  return { text, inPage };
+}
+
+// The text of the <title> element that `offset` stands in, up to that offset; null outside one.
+function titleTextBefore(page, offset) {
+  const tag = page.slice(page.lastIndexOf('<', offset - 1), offset);
+  return /^<title(?:\s[^>]*)?>([^>]*)$/i.exec(tag)?.[1] ?? null;
+}
+
+/**
+ * Whether a match is a whole line of the title in <title>. The hosted element holds line breaks and tabs around the
+ * title, so a short one ("Home") is not next to the tag.
+ */
+function fillsTitle(page, match) {
+  const before = titleTextBefore(page, match.start);
+  if (before === null) return false;
+  const space = before.slice(before.trimEnd().length);
+  if (space !== before && !space.includes('\n')) return false;
+  return page[match.end - 1] === '\n' || /^[^\S\n]*(?:[<\n]|$)/.test(page.slice(match.end));
+}
+
+/**
+ * How a place of the page writes text, told from the text it holds now (`start` to `end`): a function from the form of
+ * renderedText to the place's form, with the line break it uses. Null where the place writes characters as themselves.
+ * The encoders are the hosted ones: Microsoft AntiXSS for <title> and server controls (attributes with &#32; for a
+ * space), WebUtility.HtmlEncode for the Liquid filter escape.
+ */
+function referenceForm(page, start, end) {
+  const served = page.slice(start, end);
+  const references = [...served.matchAll(CHARACTER_REFERENCE)].map(([reference]) => htmlDecode(reference));
+  const written = references.filter((char) => !Object.hasOwn(TEXT_ENTITIES, char) && !char.startsWith('&'));
+  if (!written.length && (titleTextBefore(page, start) === null || /[\u0370-\u{10ffff}]/u.test(served))) return null;
+  const eol = written.some((char) => char.startsWith('\r')) ? '\r\n' : '\n';
+  let encode = antiXssHtmlEncode;
+  if (written.includes(' ')) encode = (text) => antiXssHtmlEncode(text).replaceAll(' ', '&#32;');
+  else if (written.some((char) => /[\u00a1-\u00ff]/.test(char))) encode = htmlEncode;
+  return { eol, write: (text) => encode(htmlDecode(text)) };
 }
 
 function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages = []) {
@@ -1307,6 +1372,23 @@ function normalise(html) {
   return { text, original, crlf: removed.length * 2 > text.split('\n').length - 1 };
 }
 
+/**
+ * The page as a patch is matched against it, the way back to offsets of the response, and the line break it uses. A
+ * text field sees the page in the form of renderedText; `formOf` says how the place of a match writes text.
+ */
+function pageText(html, patch) {
+  const { text, original, crlf } = normalise(html);
+  const eol = crlf ? '\r\n' : '\n';
+  if (patch.encoding !== 'html-text') return { text, original, eol };
+  const { text: view, inPage } = referenceView(text);
+  return {
+    text: view,
+    original: (offset) => original(inPage(offset)),
+    eol,
+    formOf: (match) => referenceForm(text, inPage(match.start), inPage(match.end)),
+  };
+}
+
 // ---- rewriter
 
 export class HtmlRewriter {
@@ -1441,6 +1523,8 @@ export class HtmlRewriter {
     this.blocks = [];
     /** markup files with a prepared patch */
     this.patches = [];
+    /** the same changes for the places that write a value with character references (#prepareReferencePatch) */
+    this.referencePatches = [];
     /** every markup source that differs from the baseline, with the baseline's text: [{...src, baseText}] */
     this.changedMarkup = [];
     /** changes that cannot be previewed locally: [{rel, reason}] */
@@ -1567,7 +1651,16 @@ export class HtmlRewriter {
     if (markupKinds.has(src.kind) && isChanged && !this.disabled.has(src.rel)) {
       const text = read(src);
       if (text != null) this.#preparePatch(src, text, baseOf(src));
+      this.#prepareReferencePatch(src, text, baseOf(src));
     }
+  }
+
+  // The value of a snippet or record field can stand in the page as text as well: a server control writes a web link's
+  // name into title="…" and a snippet into an element with character references. Those places get a patch of their own.
+  #prepareReferencePatch(src, text, base) {
+    if (src.encoding || !['content-snippet', 'metadata-markup'].includes(src.kind)) return;
+    if (text == null || base == null || hasLiquid(text) || hasLiquid(base)) return;
+    this.#preparePatch({ ...src, encoding: 'html-text', referencesOnly: true }, encodeMarkup(text), encodeMarkup(base));
   }
 
   #refreshBlockSource(src, isChanged, state) {
@@ -1677,18 +1770,19 @@ export class HtmlRewriter {
         ? []
         : this.model.inlineSources
             .filter((other) => other !== src && differentLocalizedVariants(src, other))
-            .map((other) => renderedText(other, this.baselineReader(other)))
+            .map((other) => renderedText(src, this.baselineReader(other)))
             .filter((value) => value != null)
             .map(normEol);
     const prepared = [];
     for (const [index, hunk] of hunks.entries()) {
       const p = prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages);
       if (p.twinLines) p.alike = changedAlike(baseLines, newLines, hunks, index, p.twinLines);
-      if (p.error) this.unsupported.push({ rel: src.rel, reason: `${p.where}: ${p.error}` });
-      else prepared.push(p);
+      if (!p.error) prepared.push(p);
+      // The patch of the value itself has said so.
+      else if (!src.referencesOnly) this.unsupported.push({ rel: src.rel, reason: `${p.where}: ${p.error}` });
     }
     if (prepared.length)
-      this.patches.push({
+      (src.referencesOnly ? this.referencePatches : this.patches).push({
         ...src,
         hunks: prepared,
         contentRevision: createHash('sha256').update(text).digest('hex'),
@@ -2164,8 +2258,10 @@ export class HtmlRewriter {
     return whole;
   }
 
-  #appendPatchLiteral(rendered, text, from, line, sourceRef, state) {
-    if (text && sourceRef)
+  #appendPatchLiteral(rendered, source, from, line, sourceRef, state) {
+    const text = state.write(source);
+    // Text written with references has no character-by-character place in the source.
+    if (text && sourceRef && text.length === source.length)
       state.intervals.push({
         start: state.outputOffset + rendered.length,
         end: state.outputOffset + rendered.length + text.length,
@@ -2182,16 +2278,16 @@ export class HtmlRewriter {
     for (const output of line.outputs) {
       rendered = this.#appendPatchLiteral(rendered, line.text.slice(at, output.index), at, line, sourceRef, state);
       at = output.index + output.text.length;
-      rendered += this.#patchValue(output.text, output.expr, match, state);
+      rendered += state.write(this.#patchValue(output.text, output.expr, match, state));
     }
     rendered = this.#appendPatchLiteral(rendered, line.text.slice(at), at, line, sourceRef, state);
-    const result = rendered + (line.eol ? eol : '');
+    const result = rendered + (line.eol ? state.write(eol) : '');
     state.outputOffset += result.length;
     return result;
   }
 
-  #renderPatchReplacement(hunk, match, sourceRef, eol) {
-    const state = { unresolved: null, unresolvedLanguage: false, intervals: [], outputOffset: 0 };
+  #renderPatchReplacement(hunk, match, sourceRef, eol, write = (text) => text) {
+    const state = { write, unresolved: null, unresolvedLanguage: false, intervals: [], outputOffset: 0 };
     let replacement = '';
     for (const line of hunk.added) replacement += this.#renderAddedLine(line, match, sourceRef, eol, state);
     return { replacement, ...state };
@@ -2226,14 +2322,18 @@ export class HtmlRewriter {
     return [];
   }
 
-  #patchHunkEdits(patch, hunk, { text, original, eol }, sourceRef, notes, places) {
-    const all = findMatches(hunk.pattern, text);
+  #patchHunkEdits(patch, hunk, { text, original, eol, formOf }, sourceRef, notes, places) {
+    let all = findMatches(hunk.pattern, text);
+    if (patch.referencesOnly) all = all.filter((match) => formOf(match));
     if (!all.length) return [];
-    const alone = all.filter((match) => standsAlone(hunk.pattern, text, match));
+    const alone = all.filter(
+      (match) => standsAlone(hunk.pattern, text, match) || (patch.encoding && fillsTitle(text, match)),
+    );
     const found = this.#ownMatches(patch, hunk, alone, original, notes, places);
     const edits = [];
     for (const match of found) {
-      const rendered = this.#renderPatchReplacement(hunk, match, sourceRef, eol);
+      const form = formOf?.(match);
+      const rendered = this.#renderPatchReplacement(hunk, match, sourceRef, form?.eol ?? eol, form?.write);
       if (rendered.unresolved) {
         notes.push({
           rel: patch.rel,
@@ -2279,8 +2379,7 @@ export class HtmlRewriter {
     if (provenance)
       provenance.intervals = applyRenderEdits({ text: out, intervals: provenance.intervals }, acceptedEdits).intervals;
     const next = pieces.toReversed().join('');
-    if (hits)
-      applied.push({ kind: patch.kind, rel: patch.rel, action: `patched ${hits} change${hits > 1 ? 's' : ''}` });
+    if (hits) notePatchedCounts([[patch, hits]], applied);
     return next;
   }
 
@@ -2619,8 +2718,7 @@ export class HtmlRewriter {
     if (patch.pageUrl && urlKey(patch.pageUrl) !== pageKey(urlPath, this.model)) return out;
     // each file is applied to the result of the previous one, so two files changing the same
     // spot (a template line and the snippet printed on it) both take effect
-    const { text, original, crlf } = normalise(out);
-    const eol = crlf ? '\r\n' : '\n';
+    const page = pageText(out, patch);
     const edits = [];
     const laid = new Set();
     // The export's view of this document, worked out once and only when a hunk or the scoping needs it.
@@ -2634,7 +2732,7 @@ export class HtmlRewriter {
       absent: () => /<[a-z]/i.test(patch.baseText ?? '') && viewOf() !== null && !showsFile(viewOf()),
     };
     for (const hunk of patch.hunks) {
-      const hunkEdits = this.#patchHunkEdits(patch, hunk, { text, original, eol }, sourceRef, notes, places);
+      const hunkEdits = this.#patchHunkEdits(patch, hunk, page, sourceRef, notes, places);
       addEdits(edits, hunkEdits, hunk.alike, laid);
     }
     const scoped = scope && isHtml && edits.length ? this.#scopedEdits(viewOf(), patch, edits, scope, notes) : edits;
@@ -2644,7 +2742,7 @@ export class HtmlRewriter {
   #applyPatches(body, record, page) {
     const { scope = null, deployed = null } = page;
     let out = body;
-    for (const patch of this.patches) {
+    for (const patch of [...this.patches, ...this.referencePatches]) {
       let current = patch;
       const places = deployed?.size && scope ? deployed.get(this.#indexSource(scope.index, patch)?.id) : null;
       if (places?.length && typeof patch.baseText === 'string') {
