@@ -1156,6 +1156,27 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
   }
 }
 
+const SECURITY_LABEL = { role: 'role', fieldsecurityprofile: 'column security profile' };
+// A finding for each name that an imported role or profile shares with another one of its business unit: they stay two, as
+// their ids differ.
+function nameConflicts(store, table, imported) {
+  if (!imported.size) return [];
+  const named = new Map();
+  for (const row of rowsOf(store, table)) {
+    const name = JSON.stringify([key(refId(row.businessunitid)), key(row.name)]);
+    named.set(name, [...(named.get(name) ?? []), row]);
+  }
+  return [...named.values()]
+    .filter((rows) => rows.length > 1 && rows.some((row) => imported.has(key(row[`${table}id`]))))
+    .map((rows) => ({
+      code: 'SOLUTION_SECURITY_NAME_CONFLICT',
+      severity: 'warning',
+      [table === 'role' ? 'role' : 'profile']: rows[0].name,
+      ids: rows.map((row) => row[`${table}id`]),
+      message: `${rows.length} ${SECURITY_LABEL[table]}s are named ${rows[0].name} and have different ids: ${rows.map((row) => row[`${table}id`]).join(', ')}. Each stays a component of its own, and a setting that names one can mean either. Give them different names, or the same id if they are one.`,
+    }));
+}
+
 /** Whether a Solution source defines anything that importSolutionSecurity imports. */
 export const hasSolutionSecurity = (source) =>
   ['securityRoles', 'fieldSecurityProfiles', 'maskingRules', 'maskingRuleLinks'].some((name) => source?.[name]?.length);
@@ -1163,7 +1184,8 @@ export const hasSolutionSecurity = (source) =>
 /**
  * Imports Solution security definitions (solution-inventory.mjs securityDefinitions) into the security tables:
  * - a role row under the root business unit, keeping the Solution's role id, with its roleprivileges resolved by privilege name;
- *   an unknown privilege name is skipped and reported (SOLUTION_ROLE_PRIVILEGE_UNKNOWN), never granted;
+ *   an unknown privilege name is skipped and reported (SOLUTION_ROLE_PRIVILEGE_UNKNOWN), never granted; a name that another role
+ *   of another id has is reported (SOLUTION_SECURITY_NAME_CONFLICT), as it is of a profile;
  * - a field security profile row, keeping its Solution id, with its fieldpermission rows;
  * - a masking rule row and the row of each link to a column. Their files have no ids: a row is found by its name.
  * Users and teams get the roles and profiles from project data (settings users' roles, /_sim/, the Web API associations).
@@ -1191,6 +1213,14 @@ export function importSolutionSecurity(
       for (const role of securityRoles) importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics);
     });
   for (const profile of fieldSecurityProfiles) importSecurityProfile(store, org, solutionId, profile);
+  diagnostics.push(
+    ...nameConflicts(store, 'role', new Set(securityRoles.map((role) => importedRoleId(org, role)))),
+    ...nameConflicts(
+      store,
+      'fieldsecurityprofile',
+      new Set(fieldSecurityProfiles.map((profile) => importedProfileId(org, profile))),
+    ),
+  );
   for (const rule of maskingRules) importMaskingRule(store, org, solutionId, rule);
   for (const link of maskingRuleLinks) importMaskingRuleLink(store, org, solutionId, link);
   return diagnostics;

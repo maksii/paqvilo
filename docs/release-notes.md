@@ -1141,6 +1141,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   roles of 400 privileges each, a start took 23 seconds before and takes under one second now.
 - An ID in the `roleIds` of a local table permission counts in any spelling, also with braces or capitals. Before, such a
   permission was closed for a contact who has the web role. It opens nothing for anyone else.
+- Two Solution roles or profiles of one name with different ids are two components. Before, the later one replaced the other.
+  The finding `SOLUTION_SECURITY_NAME_CONFLICT` names them: give them different names, or the same id if they are one.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,

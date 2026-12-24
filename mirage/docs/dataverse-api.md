@@ -250,7 +250,9 @@ Solution role by its name. Profiles are assigned through `systemuserprofiles` an
 and `fieldsecurityprofiles/*.yml` (`canread`, `cancreate`, `canupdate`, `canreadunmasked`). A later Solution layer
 replaces a role's privileges and a profile's permissions. The `description` of both and the `isinherited` of a role are read
 too, as an attribute or an element; a role that states no `isinherited` gets the default, 1. A privilege the organization does not have is not granted and
-is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDiagnostics`.
+is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDiagnostics`. A role or profile is known by its
+id, and by its name only where a file states no id. Two of one name with different ids stay two and are reported there as
+`SOLUTION_SECURITY_NAME_CONFLICT`. Give them different names, or the same id if they are one.
 
 A role or profile that you changed (`AddPrivilegesRole`, `ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits,
 another name, description or `isinherited`) is treated differently by a start and by an import:

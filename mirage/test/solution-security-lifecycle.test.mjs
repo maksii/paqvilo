@@ -9,6 +9,7 @@ import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { importSolutionSecurity, uuidV5 } from '../lib/dataverse-security.mjs';
 import { writePresentSecurity } from '../lib/solution-security-export.mjs';
+import { inventoryRecord, securityDefinitions } from '../lib/solution-inventory.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { restartableOrganization } from './support/restartable-organization.mjs';
@@ -508,4 +509,61 @@ test('an import and an export of many roles read the privileges of the organizat
     return count;
   };
   assert.equal(await reads(12), await reads(3));
+});
+
+// @test-kind contract: a role or profile is its id (the import keeps it), so two of one name with ids that differ are two components
+test('two roles of one name with different ids stay two and are reported', async (t) => {
+  const other = id('b3');
+  const levels = { Contoso: { Read: 'Global' }, Fabrikam: { Write: 'Basic' } };
+  const file = (name, roleid) => ({
+    ...FOLDER,
+    'Other/Customizations.xml': `<ImportExportXml><Roles>${roleXml(levels[name], { id: roleid })}</Roles></ImportExportXml>`,
+  });
+  const org = await organization(t, { Contoso: file('Contoso', ROLE), Fabrikam: file('Fabrikam', other) });
+  const privileges = async (roleid) => {
+    const { RolePrivileges } = await org.call('GET', `RetrieveRolePrivilegesRole(RoleId=${roleid})`);
+    return RolePrivileges.map((item) => `${item.PrivilegeName.slice(3, -6)} ${item.Depth}`);
+  };
+  const conflicts = () =>
+    org
+      .sim()
+      .store.state.dataverse.securityDiagnostics.filter(({ code }) => code === 'SOLUTION_SECURITY_NAME_CONFLICT')
+      .map(({ role, profile, ids }) => [role ?? profile, [...ids].sort()]);
+  assert.deepEqual([await privileges(ROLE), await privileges(other)], [['Read Global'], ['Write Basic']]);
+  assert.deepEqual(
+    [await org.holders(ROLE), await org.holders(other)],
+    [
+      ['Contoso', 'Default'],
+      ['Default', 'Fabrikam'],
+    ],
+  );
+  assert.deepEqual(conflicts(), [['x Clerk', [ROLE, other]]]);
+  // An import adds a third one and names all; one with a name of its own is no conflict.
+  await org.importZip(zip('Tools', { role: roleXml({ Read: 'Local' }, { id: id('b4') }) }));
+  assert.deepEqual(conflicts(), [['x Clerk', [ROLE, other, id('b4')]]]);
+  await org.importZip(zip('Tools', { role: roleXml({ Read: 'Local' }, { id: id('b5'), name: 'x Officer' }) }));
+  assert.deepEqual(conflicts(), []);
+});
+
+// @test-kind contract: a definition without an id is the one of its name, as in files of earlier versions
+test('definitions match by id where both have one, and else by name', () => {
+  const role = (layer, name, roleid) =>
+    inventoryRecord({ component: 'role', id: roleid, name, solution: `S${layer}`, layer, privileges: [] });
+  const roles = (...records) =>
+    securityDefinitions(records).securityRoles.map(({ id: roleid, name, solution, solutions = [solution] }) => [
+      ...[roleid, name, solutions.join()],
+    ]);
+  assert.deepEqual(roles(role(0, 'x Clerk', ROLE), role(1, 'X clerk', PROFILE)), [
+    [ROLE, 'x Clerk', 'S0'],
+    [PROFILE, 'X clerk', 'S1'],
+  ]);
+  assert.deepEqual(roles(role(0, 'x Clerk', ROLE), role(1, 'x Clerk', PROFILE), role(2, 'x Chief', ROLE)), [
+    [PROFILE, 'x Clerk', 'S1'],
+    [ROLE, 'x Chief', 'S0,S2'],
+  ]);
+  assert.deepEqual(roles(role(0, 'x Clerk', null), role(1, 'x Clerk', ROLE)), [[ROLE, 'x Clerk', 'S0,S1']]);
+  assert.deepEqual(roles(role(0, 'x Clerk', ROLE), role(1, 'x Clerk', PROFILE), role(2, 'x Clerk', null)), [
+    [PROFILE, 'x Clerk', 'S1'],
+    [ROLE, 'x Clerk', 'S0,S2'],
+  ]);
 });

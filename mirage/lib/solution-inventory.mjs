@@ -708,7 +708,7 @@ function maskingDefinition(record) {
  * `isInherited` and both the `description` that the file states) from inventory
  * records (role, fieldsecurityprofile, maskingrule and attributemaskingrule). A later layer replaces a role's privilege set
  * and a profile's permissions (Learn how-managed-solutions-merged, "Replace behavior for custom security roles"), also under
- * another name of the same id.
+ * another name of the same id. Two of one name with ids that differ are two components.
  * A rule without its expression and a link without its rule replace no complete one of an earlier layer.
  * `managed` names the managed layers (a Set of solution unique names, lower case) when the caller knows them.
  */
@@ -720,15 +720,20 @@ export function securityDefinitions(records = [], { managed = new Set() } = {}) 
   const ordered = [...records].sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));
   const define = (definitions, definition) => {
     const solutions = new Set();
-    for (const [name, earlier] of definitions) {
-      if (!(definition.id && earlier.id === definition.id) && name !== definition.name.toLowerCase()) continue;
+    const name = definition.name.toLowerCase();
+    const isSame = ([, earlier]) =>
+      definition.id && earlier.id ? earlier.id === definition.id : earlier.name.toLowerCase() === name;
+    const earlierOnes = [...definitions].filter(isSame);
+    // Without an id it can be only one of those that share its name.
+    for (const [earlierKey, earlier] of definition.id ? earlierOnes : earlierOnes.slice(0, 1)) {
       for (const solution of earlier.solutions ?? [earlier.solution]) solutions.add(solution);
-      definitions.delete(name);
+      definition.id ??= earlier.id;
+      definitions.delete(earlierKey);
     }
     solutions.add(definition.solution);
     // Each Solution that defines the component has it as a member.
     if (solutions.size > 1) definition.solutions = [...solutions];
-    definitions.set(definition.name.toLowerCase(), definition);
+    definitions.set(definitions.has(name) ? `${name}|${definition.id}` : name, definition);
   };
   for (const record of ordered) {
     const base = {
