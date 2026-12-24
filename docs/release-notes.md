@@ -1091,6 +1091,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The Excel download of a list or a subgrid shows no more than its grid. A request that named a column outside the view as a
   number got its stored value, and a masked whole number was written unmasked in the standard data model.
 - A list and its downloads show the masked text of a masked whole number instead of `NaN`.
+- A visitor with a Parent table permission can create a row through the collection of its parent
+  (`POST <set>(<id>)/<navigation>`) and remove an own row from it (`DELETE <set>(<id>)/<navigation>(<child id>)/$ref`).
+  Mirage answered 403 to both. For a parent out of reach the create now answers 403 `90040103` with the name of the parent
+  table.
+- `DELETE <set>(<id>)/<navigation>/$ref?$id=…` answers 400 `9004010D` and keeps the link when `$id` is percent-encoded or
+  relative, as the portal does. Write the absolute address without `encodeURIComponent`, or use the form with the key of the
+  child.
 - The CSV and Excel downloads of a subgrid refuse a visitor who may not read the row of the form, as the subgrid does.
 - An outer join through a many-to-many relationship keeps the row of a pair whose target the visitor may not read, with
   empty columns. A Liquid aggregate over a table that the visitor may not read is empty.

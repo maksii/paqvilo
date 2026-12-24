@@ -3814,11 +3814,15 @@ function prepareRow(t, policy, mapping, body, operation, id) {
 // (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 post-to-navigation-collection: POST
 // <set>(<id>)/<one-to-many navigation> with the child's columns answered 204, as Dataverse creates the related row, without
 // the OData-EntityId and entityid headers of a create).
+// It asks for Write on the addressed row first; without it the answer names that row's table (recorded 2026-12-24, two runs
+// of a Parent scope below a Contact scope). The new row then needs Create and the rights of an association.
 async function createInNavigation(t) {
   const { mapping, store, target } = t;
   const navigation = target.segment;
   const rel = mapping.relationships[navigation];
   const { id } = locate(t, mapping, target.key);
+  const parent = id == null ? null : store.findByKey(mapping, id, { readOnly: true });
+  if (parent) store.assertAssociationSourceWrite(mapping, parent, t.deps.identity);
   await readRecord(t, mapping, id, target.key);
   const childMapping = store.resolveMapping(rel.entity);
   const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName, {
@@ -3828,12 +3832,17 @@ async function createInNavigation(t) {
   assertBindOrigins(t, body, childMapping);
   const prepared = prepareRow(t, childPolicy, childMapping, body, 'create');
   await writeAndRepresent(t, childMapping, null, async () => {
+    // The organization gets an update of the addressed row that carries the new one: Update on the parent, Create and Update
+    // on the child (the same runs).
+    if (!rel.intersect) await portalUpdate(t, mapping, id, {}, { ifMatch: undefined, ifNoneMatch: undefined });
     const created = await portalCreate(t, childMapping, prepared);
-    const row = created.row ?? created;
-    store.authorizedAssociation(mapping.logicalName, id, navigation, row[childMapping.idColumn], t.deps.identity, {
+    const childId = (created.row ?? created)[childMapping.idColumn];
+    const options = { createdRow: true };
+    store.authorizedAssociation(mapping.logicalName, id, navigation, childId, t.deps.identity, {
       portalRequest: true,
+      ...options,
     });
-    await portalAssociation(t, mapping, id, navigation, row[childMapping.idColumn], true);
+    await portalAssociation(t, mapping, id, navigation, childId, true, options);
     return created;
   });
   return sendNoContent(t);
@@ -4580,8 +4589,27 @@ async function reference(t) {
       ? locate(t, targetMapping, target.targetKey).id
       : referenced(t.url.searchParams.get('$id') ?? undefined, '$id').id;
   if (!assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId })) return sendNoContent(t);
+  assertReferenceAddress(t, { mapping, id, rel, navigation, targetId });
   await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, false, options));
   return sendNoContent(t);
+}
+
+// The portal replaces its own address in $id with that of the organization only when it is written out. A percent-encoded or
+// a relative address of a linked child row reaches the organization as it is, which refuses it after the table permissions:
+// 400 9004010D, cdscode 0x80060888 (recorded 2026-12-24, two runs). A written out address removes the link (dec17-portal
+// r9-spare-listed-ab-1797673201428 ref-1n-collection-listed), and a site with the lookup unlink took an encoded one.
+function assertReferenceAddress(t, { mapping, id, rel, navigation, targetId }) {
+  if (rel.intersect || t.target.targetKey != null || absentChildLink(t, rel)) return;
+  if (t.deps.portal?.observed?.webApiCollectionUnlink === 'lookup') return;
+  if (/[?&](?:\$|%24)id=https?:\/\//i.test(t.url.search)) return;
+  t.store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
+    portalRequest: true,
+  });
+  throw badRequest(
+    '$id must be the absolute address of the row, not percent-encoded.',
+    'InvalidReferenceAddress',
+    '0x80060888',
+  );
 }
 
 // A DELETE $ref of a derived web role membership: the association rights, then (when the link exists) the navigation field

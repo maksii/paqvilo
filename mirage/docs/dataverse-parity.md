@@ -1023,6 +1023,23 @@ referenced table, for the rows that this permission reaches. A row that the visi
 a `PATCH` and to a `PUT` of its `$ref`, and 403 `90040106` to a `DELETE` of its `$ref` and as the target of another row's
 lookup (recorded 2026-12-24, two runs). A move between two parents with different rights is not recorded.
 
+Writes through the one-to-many collection of a row, with a Parent scope on the child table below a Contact scope (recorded
+2026-12-24, two runs):
+
+| Request                                                              | Parent row in reach          | Parent row out of reach                         |
+| -------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------- |
+| `POST <set>(<id>)/<navigation>` without a lookup                     | 204, the row has this parent | 403 `90040103`, the text names the parent table |
+| `DELETE <set>(<id>)/<navigation>(<child id>)/$ref`                   | 204, the lookup is empty     | 403 `90040106`, child table "to" parent table   |
+| `DELETE <set>(<id>)/<navigation>/$ref?$id=<encoded or relative row>` | 400 `9004010D`, `0x80060888` | 403 `90040106`, the same text                   |
+
+- The `POST` asks for Write on the parent row first. Its answer has no `entityid` header. Plug-in steps see an Update of the
+  parent, then a Create and an Update of the child.
+- `$id` works as the absolute address of the row on the portal without percent-encoding, as `$pages.webAPI` sends it (recorded
+  on another site). `encodeURIComponent` around it, or `<child set>(<child id>)`, gives the 400. The form with the key of the
+  child has no such limit.
+- Both need Write and Append To on the parent row and Append and Write on the child row. The `POST` also needs Read on the
+  parent row and Create on the child table.
+
 #### OData permission queries
 
 Supported scalar portal OData reads can pass through a local query-to-FetchXML adapter for observation. The

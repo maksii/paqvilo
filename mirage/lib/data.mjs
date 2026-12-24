@@ -9580,7 +9580,9 @@ export class DataStore {
     });
     if (index < 0) throw new DataError('Record not found', 404, 'NotFound');
     const latest = rows[index];
-    if (authorizedWrite) this.assertAllowed(mapping.logicalName, 'update', latest, identity);
+    // A row created through the collection of its parent has the rights of a child of it before the link is stored.
+    const reached = options.createdLink ? { ...latest, ...options.createdLink } : latest;
+    if (authorizedWrite) this.assertAllowed(mapping.logicalName, 'update', reached, identity);
     const merged = clone(latest);
     for (const key of new Set([...stagedDefaults, ...Object.keys(target)])) {
       if (own(row, key)) merged[key] = clone(row[key]);
@@ -9592,7 +9594,7 @@ export class DataStore {
       this.touchRow(latest, row, this.systemColumnsFor(options.systemColumns, mapping, row));
     if (onBehalf) row.modifiedonbehalfby = clone(row.modifiedby);
     if (authorizedWrite && this.pluginPipeline) {
-      this.assertUpdatedRow(mapping, latest, row, identity);
+      this.assertUpdatedRow(mapping, reached, row, identity);
       // Only the caller's bindings are authorized: platform stamps and lookups a plug-in sets
       // or changes in the Target are not visitor-authored associations.
       const bindingInput = this.pluginBindingInput(mapping, rawInput, target, identity, { sentOnly: true });
@@ -10228,8 +10230,11 @@ export class DataStore {
     const row = endpoint(mapping, id, options.partitionId);
     if (!row) throw new DataError('Association source record not found', 404, 'NotFound');
     const targetMapping = this.resolveMapping(relationship.entity);
-    const target = endpoint(targetMapping, targetId);
-    if (!target) throw new DataError('Association target record not found', 404, 'NotFound');
+    const stored = endpoint(targetMapping, targetId);
+    if (!stored) throw new DataError('Association target record not found', 404, 'NotFound');
+    // The rights of a row that the same request created are those it has as a child of the request's row.
+    const linked = options.createdRow === true && !relationship.intersect;
+    const target = linked ? { ...stored, [relationship.to]: clone(row[relationship.from]) } : stored;
     const edgeMapping = relationship.intersect ? this.resolveMapping(relationship.intersect.entity) : null;
     // A Solution N:N declaration marks its implicit intersect table even when
     // that table has no Entity.xml. Portal association rights belong to the
@@ -10250,27 +10255,31 @@ export class DataStore {
       options,
       identity,
     });
-    const context = { mapping, row, target, targetMapping, edgeMapping, relationship, nativeIntersect };
+    const context = { mapping, row, target, stored, targetMapping, edgeMapping, relationship, nativeIntersect };
     // A portal $ref removing a web role membership checks the association rights only (hosted session F1, AUTH-03c).
     if (options.associationOnly === true) return context;
-    // After the association check (native order): Write on the request's row. The portal reports its absence on a
-    // collection-valued $ref as 403 90040103 "...create records for <table> table." (captured 2026-11-23; for the web
-    // role membership intersect too, hosted session F1, AUTH-03c).
-    try {
-      this.assertAllowed(mapping.logicalName, 'update', row, identity);
-    } catch (error) {
-      if (
-        error?.code === 'PermissionDenied' &&
-        (!relationship.intersect || this.siteMembership(edgeMapping.logicalName))
-      )
-        error.details = { ...error.details, associationSourceWrite: true };
-      throw error;
-    }
+    // After the association check (native order): Write on the request's row.
+    this.assertAssociationSourceWrite(mapping, row, identity, {
+      named: !relationship.intersect || this.siteMembership(edgeMapping.logicalName),
+    });
     // Another export-derived intersect is read-only locally; the web role memberships are stored on their first change
     // (storeSiteMembership).
     if (relationship.intersect && (this.liveData() || !this.siteMembership(edgeMapping.logicalName)))
       this.assertWritable(edgeMapping.logicalName);
     return context;
+  }
+  /**
+   * Write on the row whose collection a request changes. The portal reports its absence as 403 90040103 "...create records
+   * for <table> table." (captured 2026-11-23; for the web role membership intersect too, hosted session F1, AUTH-03c).
+   */
+  assertAssociationSourceWrite(mapping, row, identity, { named = true } = {}) {
+    try {
+      this.assertAllowed(mapping.logicalName, 'update', row, identity);
+    } catch (error) {
+      if (error?.code === 'PermissionDenied' && named)
+        error.details = { ...error.details, associationSourceWrite: true };
+      throw error;
+    }
   }
   authorizeAssociation({ mapping, row, targetMapping, target, relationship, nativeIntersect, options, identity }) {
     if (!nativeIntersect) return this.assertBindingTarget(mapping, row, targetMapping, target, identity);
@@ -10318,10 +10327,10 @@ export class DataStore {
       if (removed.has(edges[index])) this.removeRow(edgeMapping.logicalName, edges, index);
   }
   *applyCollectionAssociationSteps(context) {
-    const { row, target, targetMapping, relationship, associate, identity, options } = context;
+    const { row, stored: target, targetMapping, relationship, associate, identity, options } = context;
     if (relationship.to === targetMapping.idColumn)
       throw new DataError('Collection mapping cannot reassign a target primary key', 400, 'InvalidAssociation');
-    this.assertAllowed(targetMapping.logicalName, 'update', target, identity);
+    this.assertAllowed(targetMapping.logicalName, 'update', context.target, identity);
     let value;
     if (associate) value = clone(row[relationship.from]);
     // A Dataverse collection $ref DELETE writes null even when this lookup is empty or names another row.
@@ -10335,7 +10344,7 @@ export class DataStore {
     const rows = this.state.tables[targetMapping.logicalName];
     const input = { ...target, [relationship.to]: value };
     const next = this.touchRow(target, input, this.systemColumnsFor(options.systemColumns, targetMapping, input));
-    this.assertAllowed(targetMapping.logicalName, 'update', next, identity);
+    this.assertUpdatedRow(targetMapping, context.target, next, identity);
     const relinkTarget = {
       [relationship.to]: clone(value),
       [targetMapping.idColumn]: target[targetMapping.idColumn],
@@ -10345,6 +10354,7 @@ export class DataStore {
       bypassCustomAsync: options.bypassCustomAsync === true,
       bypassStepIds: options.bypassStepIds,
       ...(options.omitConcurrencyBehavior ? { omitConcurrencyBehavior: true } : {}),
+      ...(options.createdRow === true ? { createdLink: { [relationship.to]: value } } : {}),
     });
   }
   /** startup: the tables a declared pack DATA file owns keep the file's rows (pack DATA is authoritative at startup). */
