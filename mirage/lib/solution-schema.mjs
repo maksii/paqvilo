@@ -36,6 +36,7 @@ import { hasStepConstructorSettings, copyStepConstructorSettings } from './plugi
 import { DataError } from './data-error.mjs';
 import { parseAppDefinitions, embeddedAppComponents, parseDashboards } from './model-driven/solution.mjs';
 import { solutionDocumentComponents } from './dataverse-solution-components.mjs';
+import { processesIn, processesOf } from './solution-process-files.mjs';
 import YAML from 'yaml';
 import { parseSolutionFormulaDocument, solutionFormulaResolver } from './solution-formulas.mjs';
 import {
@@ -67,7 +68,7 @@ import {
 } from './solution-standard.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@35';
+export const SCHEMA_PARSER_ID = 'schema@36';
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -1078,6 +1079,8 @@ function parseXmlSchemaFacts(text, info, facts) {
     (root.name === 'Workflow' && /<Category>\s*3\s*<\/Category>/.test(text) && /<SdkMessageId>/.test(text))
   )
     facts.plugins = parsePluginDocument(text);
+  const processes = processesIn(root, info.path ?? info.name);
+  if (processes.length) facts.processes = processes;
   if (root.recovered) facts.recovered = root.recovered;
   if (info.kind === 'solution' || (root.name === 'ImportExportXml' && child(root, 'SolutionManifest')))
     facts.solution = solutionFacts(root);
@@ -1983,6 +1986,7 @@ const SCHEMA_BUILDERS = [
   'solution-schema.mjs',
   'solution-standard.mjs',
   'solution-inventory.mjs',
+  'solution-process-files.mjs',
   'solution-formulas.mjs',
   'solution-xml.mjs',
   'exact-numeric.mjs',
@@ -2176,6 +2180,7 @@ function compileSolutionSchema(scan, { lcid }) {
         publisherPrefix: layer.solution?.publisherPrefix,
         publisherOptionValuePrefix: layer.solution?.publisherOptionValuePrefix,
         rootComponents: layer.solution?.rootComponents,
+        processes: processesOf(layer),
         files: layer.files.length,
         documents: layer.documents.length,
       }),

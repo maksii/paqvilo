@@ -12,7 +12,7 @@ import { validateServiceProfile } from './local-organization-service.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { assertUserIdentity, namesUser } from './flow-identities.mjs';
-import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { processFiles } from './solution-process-files.mjs';
 import { environmentVariablePayload } from './secret-resolver.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
@@ -922,7 +922,7 @@ function importYamlWorkflows(layer, result, limit) {
 
 function workflowEntries(layer) {
   try {
-    return solutionLayerFiles(layer, /^workflows$/i).filter((file) => /^[^/]+\/[^/]+$/.test(file.name));
+    return processFiles(layer);
   } catch {
     return null;
   }
@@ -932,7 +932,7 @@ function importWorkflowEntry(layer, entry, byName, result, limit) {
   const name = entry.name.slice(entry.name.indexOf('/') + 1);
   if (!/\.json\.data\.xml$/i.test(name)) return;
   const pair = [entry, byName.get(name.replace(/\.data\.xml$/i, '').toLowerCase())];
-  const files = pair.map((file) => file && path.join(layer.dir, ...file.name.split('/')));
+  const files = pair.map((file) => file && path.join(layer.dir, ...(file.source ?? file.name).split('/')));
   const contained = pair.map((file) => {
     try {
       return file ? file.read(limit).toString('utf8') : null;

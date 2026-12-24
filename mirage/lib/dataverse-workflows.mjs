@@ -46,7 +46,7 @@ import { clrSdkEntryContext } from './plugin-sdk-parent.mjs';
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
-import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { processFiles } from './solution-process-files.mjs';
 import { processActionMessage } from './custom-process-actions.mjs';
 import { seedLaterMessages, syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
 import { contextUrl, dataverseError } from './dataverse-odata.mjs';
@@ -217,7 +217,7 @@ function companionText(files, fileName) {
 
 function workflowFiles(layer, diagnostic) {
   try {
-    return solutionLayerFiles(layer, /^workflows$/i).filter((file) => /^[^/]+\/[^/]+$/.test(file.name));
+    return processFiles(layer);
   } catch (error) {
     diagnostic({ code: 'SOLUTION_LAYER_COMPONENTS_UNREADABLE', source: layer.dir, message: error.message });
     return null;
@@ -243,7 +243,7 @@ function workflowFact(file, byName, publisherPrefix) {
   const fact = {
     id,
     // The definition's file in its Solution (its XAML, else its data.xml; the same in a folder or a ZIP), for reports.
-    sourceFile: ((xaml !== null && companionFile(byName, xamlName)) || file).name,
+    sourceFile: (xaml !== null && companionFile(byName, xamlName)?.name) || (file.source ?? file.name),
     name: fieldOf(node, 'Name') ?? fieldOf(node, 'UniqueName') ?? id,
     uniquename: fieldOf(node, 'UniqueName'),
     ...describedIn(node),
@@ -295,7 +295,8 @@ function laterFact(earlier, later) {
 }
 
 /**
- * The workflow facts of the Solution sources, one per WorkflowId: every Workflows/*.data.xml with a WorkflowId, its XAML
+ * The workflow facts of the Solution sources, one per WorkflowId: every Workflows/*.data.xml with a WorkflowId and every
+ * <Workflow> of a customizations document (solution-process-files.mjs), its XAML
  * (classic) or JSON (cloud flow) text. The later layer's definition wins, as for tables. The folder name matches without
  * case, in a directory or a Solution ZIP layer (solutionLayerFiles). Facts are plain values; seedWorkflows turns them into
  * rows.

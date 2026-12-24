@@ -976,7 +976,8 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
   read from a Solution source at each start. `ImportSolution` reads the ones of web resources, forms, views, apps and
   processes. An unmanaged ZIP wins over a change; a ZIP without the element leaves the description as it is. An import
   makes no rows of plug-in assemblies, steps or connection references: use a source for these. A source brings the
-  processes of its `Workflows/*.data.xml` files, not the ones that only `customizations.xml` holds.
+  processes of its `Workflows/*.data.xml` files and the ones that only `customizations.xml` holds, as in a Solution ZIP.
+  Where both hold a process, its own file counts.
 - You can change a row that comes from a source: a web resource, form, view, app, site map, process, plug-in assembly,
   type, step, step image or connection reference. Your value stays at a start, column by column, until the source changes
   that column. Then the source wins, and your other changes stay. A column that you did not change always follows the

@@ -1176,6 +1176,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   on this. And a changed web resource, form, view or app never took a later change of the same column from the source.
   Now it does: make your change in the source too if you want to keep it. A source step that you move to another message,
   table or handler runs there at once; before, it ran where the source has it.
+- A Solution ZIP as a source brings its cloud flows, workflows, custom actions and business rules, which only its
+  `customizations.xml` describes. Before, Mirage read them only from the `Workflows/*.data.xml` files of an unpacked
+  Solution. An activated flow or workflow of such a ZIP now runs: switch it off, or remove it, if a test must not start it.
 - Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection

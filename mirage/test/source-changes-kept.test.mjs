@@ -5,11 +5,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const idOf = (n) => `77777777-7777-4777-8777-e0000000000${n}`;
-const [SCRIPT, FORM, VIEW, APP, PROCESS, OTHER] = [1, 2, 3, 4, 5, 7].map(idOf);
+const [SCRIPT, FORM, VIEW, APP, PROCESS, FLOW, OTHER] = [1, 2, 3, 4, 5, 6, 7].map(idOf);
 const base64 = (text) => Buffer.from(text).toString('base64');
 const names = (text) => `<LocalizedNames><LocalizedName description="${text}" languagecode="1033" /></LocalizedNames>`;
 const described = (text) => `<Descriptions><Description description="${text}" languagecode="1033" /></Descriptions>`;
@@ -46,10 +47,10 @@ async function directory(t, files) {
 }
 
 /** Mirage on the source `solution` in `root`; `edit` changes a file of it, `rows` reads the columns of OWN. */
-async function start(t, root, { watch = false } = {}) {
+async function start(t, root, { solution = path.join(root, 'solution'), watch = false } = {}) {
   const sim = await createSimulator({
     runtime: { kind: 'dataverse-api' },
-    solutionRoots: [path.join(root, 'solution')],
+    solutionRoots: [solution],
     stateFile: path.join(root, 'state', 'state.json'),
     projectRoot: root,
     watch,
@@ -221,4 +222,43 @@ test('a change that waits for a publish stays, and counts from the publish on', 
   await org.publish();
   assert.equal(await renamed('Form words', 'New words'), 'Own form');
   assert.equal(await renamed('Second form', 'Third form'), 'Third form');
+});
+
+test('a Solution ZIP brings the processes that only its customizations.xml holds', async (t) => {
+  const flow = { properties: { definition: { triggers: {}, actions: {} }, connectionReferences: {} } };
+  const processes = `<Workflow WorkflowId="{${FLOW}}" Name="Box flow"><JsonFileName>/Workflows/Boxflow-1.json</JsonFileName><Type>1</Type><Category>5</Category><Scope>4</Scope><StateCode>1</StateCode><StatusCode>2</StatusCode><PrimaryEntity>none</PrimaryEntity>${described('Flow words')}</Workflow><Workflow WorkflowId="{${PROCESS}}" Name="Check"><XamlFileName>/Workflows/Check-1.xaml</XamlFileName><Type>1</Type><Category>0</Category><Mode>1</Mode><OnDemand>1</OnDemand><StateCode>0</StateCode><StatusCode>1</StatusCode><PrimaryEntity>x_box</PrimaryEntity></Workflow>`;
+  const files = {
+    'solution.xml': FILES['Other/Solution.xml'],
+    'customizations.xml': `<ImportExportXml><Entities>${FILES['Entities/x_box/Entity.xml']}</Entities><Workflows>${processes}</Workflows></ImportExportXml>`,
+    'Workflows/Boxflow-1.json': JSON.stringify(flow),
+    'Workflows/Check-1.xaml': '<Activity />',
+  };
+  const root = await directory(t, {});
+  const solution = path.join(root, 'Contoso.zip');
+  const pack = (entries) =>
+    fs.writeFile(solution, zipOf(Object.entries(entries).map(([name, text]) => ({ name, data: Buffer.from(text) }))));
+  await pack(files);
+  let org = await start(t, root, { solution });
+  const columns = ['name', 'category', 'mode', 'ondemand', 'statecode', 'description', 'clientdata', 'xaml'];
+  const both = async () => [await org.read('workflows', FLOW, columns), await org.read('workflows', PROCESS, columns)];
+  const expected = [
+    { name: 'Box flow', category: 5, mode: 0, ondemand: false, statecode: 1 },
+    { name: 'Check', category: 0, mode: 1, ondemand: true, statecode: 0, description: null, clientdata: null },
+  ];
+  Object.assign(expected[0], { description: 'Flow words', clientdata: JSON.stringify(flow), xaml: null });
+  expected[1].xaml = '<Activity />';
+  assert.deepEqual(await both(), expected);
+
+  // A process with a file of its own is read from there, and one that the document no longer has goes.
+  await org.sim.close();
+  const own = `<Workflow WorkflowId="{${PROCESS}}" Name="Own file"><XamlFileName>/Workflows/Check-1.xaml</XamlFileName><Category>0</Category></Workflow>`;
+  const [first] = processes.split(/(?<=<\/Workflow>)/);
+  await pack({
+    ...files,
+    'customizations.xml': files['customizations.xml'].replace(first, ''),
+    'Workflows/Check-1.xaml.data.xml': own,
+  });
+  org = await start(t, root, { solution });
+  await org.call('GET', `workflows(${FLOW})`, undefined, 404);
+  assert.equal((await org.read('workflows', PROCESS, ['name'])).name, 'Own file');
 });
