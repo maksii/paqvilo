@@ -12425,7 +12425,7 @@ async function startSimulator(options) {
           store.presetLibrary = candidate.generatedPresets;
           await replaceCompiledState(store.state, { expectedRevision: store.revision, inPlace: true });
           if (!sharedOrganization) {
-            await organizationHost.refreshSources();
+            await organizationHost.refreshSources(candidate.solutionData?.schema);
             await organizationHost.loadCanvas({ publish: (use) => store.onCommit(use) });
           }
           candidate.renderer = await warmRendererInSteps(buildRenderer());

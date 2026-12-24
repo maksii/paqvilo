@@ -1527,6 +1527,35 @@ function grantPrivileges(store, org, privileges, { seeding = false } = {}) {
   }
 }
 
+// The roles, field security profiles and masking rules of the Solution sources (buildSolutionSchema).
+function seedSolutionSecurity(store, org, source) {
+  if (!hasSolutionSecurity(source)) return;
+  let dataverse = store.state.dataverse;
+  if (dataverse == null) {
+    dataverse = {};
+    store.state.dataverse = dataverse;
+  }
+  dataverse.securityDiagnostics = importSolutionSecurity(store, org, source);
+}
+
+/**
+ * What a start takes from changed Solution sources, for a reload of them (`source` is the schema that comes into force): the
+ * privileges of the tables that are new, and the roles, profiles and masking rules. The users, the built-in roles and the
+ * privileges that a person took from them stay as they are until a start.
+ */
+export function refreshSolutionSecurity(store, organizationId, source) {
+  return store.transact(() =>
+    withSeedIndexes(store, () => {
+      const known = new Set(rowsOf(store, 'privilege').map((row) => key(row.name)));
+      const added = tableInfo(store, source)
+        .flatMap(tablePrivilegesOf)
+        .filter(({ name }) => !known.has(key(name)));
+      grantPrivileges(store, organizationId, added, { seeding: true });
+      seedSolutionSecurity(store, organizationId, source);
+    }),
+  );
+}
+
 function seedSecurity(store, settings, schema) {
   const org = settings.organizationId,
     root = rootId(org),
@@ -1592,16 +1621,8 @@ function seedSecurity(store, settings, schema) {
   const privileges = GLOBAL_PRIVILEGES.map((name) => ({ right: null, name, own: null }));
   for (const table of tableInfo(store, schema)) privileges.push(...tablePrivilegesOf(table));
   grantPrivileges(store, org, privileges, { seeding: true });
-  // Solution roles, field security profiles and masking rules (buildSolutionSchema), before any user names them.
-  const source = typeof schema === 'function' ? schema() : schema;
-  if (hasSolutionSecurity(source)) {
-    let dataverse = store.state.dataverse;
-    if (dataverse == null) {
-      dataverse = {};
-      store.state.dataverse = dataverse;
-    }
-    dataverse.securityDiagnostics = importSolutionSecurity(store, org, source);
-  }
+  // Before any user names them.
+  seedSolutionSecurity(store, org, typeof schema === 'function' ? schema() : schema);
   // SYSTEM runs internal reads that need no caller privilege (dataverse-security-messages.mjs), so it holds System Administrator.
   const systemUserId = addUser(
     store,

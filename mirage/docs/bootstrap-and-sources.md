@@ -127,6 +127,9 @@ metadata and packs supply project behaviour. State writes follow the
   registrations. What you changed on them [stays](dataverse-api.md#components-that-a-request-adds) until the source changes
   that column. A definition that cannot be read fails the whole reload: the table permissions and other compiled state
   stay as they were too.
+- A reload also applies the changed roles, column security profiles and masking rules of a Solution source, by the
+  [rules of a start](dataverse-api.md#users-roles-and-privileges), and adds the privileges of a new table. The roles of the
+  users in the settings, and the privileges you took from a built-in role, are looked at only at a start.
 - When Mirage applies the Solutions again (a reload, a changed environment variable, a preset, a state import, a restart),
   what the platform adds to a table stays: the columns and answers of platform tables such as `sharepointdocument`,
   `asyncoperation` and `entity`, the managed flag of a table, column or key that an imported managed solution holds, and

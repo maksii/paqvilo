@@ -1191,6 +1191,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - An imported role or column security profile is also a component of `Default`, as recorded.
 - Uninstalling a managed solution that is a Solution source also removes the roles, column security profiles and masking
   rules of its files. Before, they stayed with their privileges and permissions.
+- A reload applies changed roles, column security profiles and masking rules of a Solution source. Before, they needed a
+  restart, so a role that you had narrowed kept its privileges until then.
 - What `ImportSolution` wrote over a role, column security profile or masking rule of a Solution source stays after a
   restart, until the source itself changes that part. Before, the next start put the source's version back. A state file of
   an earlier version does not hold what the source said: its first start applies the source once more, so import the ZIP

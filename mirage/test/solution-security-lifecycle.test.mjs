@@ -688,3 +688,39 @@ test('the uninstall of a managed Solution source takes its roles, profiles and m
   await both.restart();
   assert.deepEqual(await given(both), base);
 });
+
+// @test-kind contract: the guide's rule of a start (Solution roles and profiles) holds for a reload too. Dataverse has no sources
+test('a reload applies the changed roles, profiles and masking rules of a source', async (t) => {
+  for (const portal of [true, false]) {
+    const source = { ...FOLDER, ...MASKING, ...definitions({ role: roleXml({ Read: 'Global', Write: 'Global' }) }) };
+    const org = await organization(t, { Contoso: source }, { portal });
+    const { call, write, sim, list } = org;
+    // A privilege that a person took from a built-in role stays out until a start.
+    const [basic] = await list("roles?$filter=name eq 'Basic User'&$select=roleid");
+    const [{ privilegeid }] = await list("privileges?$filter=name eq 'prvReadxx_box'");
+    const taken = { Privilege: { privilegeid } };
+    await call('POST', `roles(${basic.roleid})/Microsoft.Dynamics.CRM.RemovePrivilegeRole`, taken, 204);
+    const VAN = TABLE.replaceAll('xx_box', 'xx_van').replaceAll('xx_vanes', 'xx_vans');
+    const added = `<Role id="{${id('b7')}}" name="x Driver"><RolePrivileges><RolePrivilege name="prvReadxx_van" level="Local" /></RolePrivileges></Role>`;
+    await write('Contoso', {
+      ...definitions({ role: roleXml({ Read: 'Basic' }) + added, update: 0 }),
+      ...digitsRule('[0-9A-Z]'),
+      'Entities/xx_van/Entity.xml': VAN,
+    });
+    await sim().reload();
+    assert.deepEqual(await given(org), { role: { Read: 'Basic' }, update: 0, rule: '[0-9A-Z]' });
+    const granted = async (roleid) =>
+      (await call('GET', `RetrieveRolePrivilegesRole(RoleId=${roleid})`)).RolePrivileges;
+    assert.deepEqual(
+      (await granted(id('b7'))).map(({ PrivilegeName, Depth }) => [PrivilegeName, Depth]),
+      [['prvReadXx_van', 'Local']],
+    );
+    assert.ok(!(await granted(basic.roleid)).some((item) => item.PrivilegeId === privilegeid));
+    // A change of a person stays, as at a start.
+    await call('PATCH', `roles(${ROLE})`, { description: 'Changed' }, 204);
+    await write('Contoso', definitions({ role: roleXml({ Read: 'Deep' }), update: 4 }));
+    await sim().reload();
+    assert.deepEqual((await org.access()).role, { Read: 'Basic' });
+    assert.equal((await org.access()).update, 4);
+  }
+});

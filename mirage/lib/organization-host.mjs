@@ -1964,11 +1964,13 @@ function hostLifecycle(c) {
     /**
      * Re-registers the Solution source modules (custom APIs, duplicate rules, classic workflow definitions and activations,
      * plug-in registrations) from the current sources in one store transaction (source-organization-extensions.mjs
-     * refresh). Both hosts call it in their reload change slot right after the Solution data is applied; a no-op before
+     * refresh), and applies the changed roles, column security profiles and masking rules of `schema`, the schema of these
+     * sources. Both hosts call it in their reload change slot right after the Solution data is applied; a no-op before
      * the organization exists. Returns the change summary.
      */
-    async refreshSources() {
+    async refreshSources(schema) {
       if (!c.organization || !c.installed.refresh) return null;
+      await c.organization.refreshSecurity(schema);
       const result = await c.installed.refresh();
       c.epoch++;
       return result;

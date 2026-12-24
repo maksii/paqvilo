@@ -1582,7 +1582,7 @@ function profileDefaultLocation({ setup, project }) {
               sourceComponents.materialize();
               const keyFindings = recheckSeededKeys(store.state, before);
               store.onCommit(() => keyFindings.forEach(diagnostic));
-              await organizationHost.refreshSources();
+              await organizationHost.refreshSources(next.schema);
               await organizationHost.loadCanvas();
               // Sources that leave the state as it is are not saved, but what is read from them is read again.
               store.onCommit(() => store.committed());

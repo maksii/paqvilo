@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   createPrincipals,
   ensureSecurityModel,
+  refreshSolutionSecurity,
   seedMappings as seedSecurityMappings,
   stampSeededOwnership,
   uuidV5,
@@ -658,6 +659,8 @@ async function composeOrganizationRuntime({
     stampSeededRows,
     // Every host calls it after it applied the Solution data, before that state is compared or saved.
     seedMappings,
+    // The security parts of the Solution sources that a reload brings into force, in its transaction.
+    refreshSecurity: (source) => refreshSolutionSecurity(store, organizationId, source),
     // What a replaced state lacks, for a caller that replaces it in the same transaction and calls expireChanges() after.
     seedAgain,
     expireChanges,
