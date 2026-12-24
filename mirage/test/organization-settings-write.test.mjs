@@ -6,28 +6,29 @@ import { emptyState } from '../lib/data.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { parseXmlDocument } from '../lib/fetchxml-engine.mjs';
 import { jsonRequests, signedInDataverse } from './support/signed-in-dataverse.mjs';
+import { entity, faultText, soapSession, text } from './support/soap-session.mjs';
 
 const root = (text) => `<OrgSettings>${text}</OrgSettings>`;
 
 async function settings(t) {
-  const send = jsonRequests(
-    await signedInDataverse(t, {
-      app: '93000000-0000-4000-8000-000000000050',
-      secret: 'PAQVILO_ORG_SETTINGS_SECRET',
-      state: emptyState(),
-      extensions: EXTENSIONS,
-    }),
-  );
+  const client = await signedInDataverse(t, {
+    app: '93000000-0000-4000-8000-000000000050',
+    secret: 'PAQVILO_ORG_SETTINGS_SECRET',
+    state: emptyState(),
+    extensions: EXTENSIONS,
+  });
+  const send = jsonRequests(client);
   const [{ organizationid }] = (await send('GET', 'organizations')).json.value;
   const route = `organizations(${organizationid})`;
   const read = async () => (await send('GET', `${route}?$select=orgdborgsettings`)).json.orgdborgsettings;
   // Writes the text, and answers the stored text and the value of each setting in it.
-  return async (orgdborgsettings) => {
+  const write = async (orgdborgsettings) => {
     assert.equal((await send('PATCH', route, { orgdborgsettings })).status, 204, orgdborgsettings);
     const text = await read();
     const { attrs, children } = text ? parseXmlDocument(text, { root: 'OrgSettings' }) : { children: [] };
     return { text, attrs, values: Object.fromEntries(children.map((node) => [node.name, node.text])), children };
   };
+  return Object.assign(write, { store: client.store });
 }
 
 test('a setting in a comment is no setting, in the first write and in a later one', async (t) => {
@@ -63,11 +64,61 @@ test('attributes and nested elements stay with their setting, and a prefix does 
   assert.deepEqual(values, { 'p:A': '3', N: '', B: '2' });
 });
 
-test('a text that is no settings document changes nothing', async (t) => {
+// Each text with what the refusal says is wrong.
+const FAULTS = [
+  ['no xml', 'Unexpected text outside XML'],
+  ['   ', 'XML must contain one complete root element'],
+  ['<A>2</A>', 'The root element is <A>, not <OrgSettings>'],
+  ['<OrgSettings><A>2</OrgSettings>', 'Malformed XML closing tag'],
+  [root('<A>2</A><B>x & y</B>'), 'An error occurred while parsing EntityName'],
+  [`<!DOCTYPE x [<!ENTITY e "2">]>${root('<A>&e;</A>')}`, 'XML declarations and external entities are not supported'],
+];
+function assertRefusal(message, fault) {
+  assert.ok(message.startsWith(`orgdborgsettings must be a well-formed <OrgSettings> document. ${fault}.`), message);
+  assert.match(message, / Nothing was stored\. /);
+}
+
+test('a text that is no settings document is refused and stores nothing, over the Web API and SOAP', async (t) => {
+  const session = await soapSession();
+  t.after(() => session.close());
+  const [{ organizationid: id }] = (await session.call('organizations')).body.value;
+  const route = `organizations(${id})`;
+  const patch = (orgdborgsettings) => session.call(route, { method: 'PATCH', body: { orgdborgsettings } });
+  const stored = async () => (await session.call(`${route}?$select=orgdborgsettings`)).body.orgdborgsettings;
+  const update = (written) => {
+    const value = text(written.replaceAll('&', '&amp;').replaceAll('<', '&lt;'));
+    return session.execute('Update', { Target: entity('organization', { orgdborgsettings: value }, { id }) });
+  };
+  const refusesAll = async (before) => {
+    for (const [written, fault] of FAULTS) {
+      const { status, body } = await patch(written);
+      assert.equal(status, 400, written);
+      assertRefusal(body.error.message, fault);
+      const { status: soapStatus, xml } = await update(written);
+      assert.equal(soapStatus, 500, written); // the status of every SOAP fault
+      assertRefusal(faultText(xml).replaceAll('&lt;', '<').replaceAll('&gt;', '>'), fault);
+      assert.equal(await stored(), before, written);
+    }
+  };
+  await refusesAll(null); // the first write
+  assert.equal((await patch(root('<A>1</A>'))).status, 204);
+  await refusesAll(root('<A>1</A>'));
+  assert.equal((await update(root('<B>2</B>'))).status, 200);
+  assert.equal(await stored(), root('<A>1</A><B>2</B>'));
+});
+
+test('null and an empty text clear the settings', async (t) => {
   const write = await settings(t);
-  const faults = ['no xml', '<A>2</A>', '<OrgSettings><A>2</OrgSettings>', root('<A>2</A><B>x & y</B>'), root('<A>2')];
-  for (const text of faults) assert.equal((await write(text)).text, null, text);
-  const { text } = await write(root('<A>1</A>'));
-  for (const fault of [...faults, `<!DOCTYPE x [<!ENTITY e "2">]>${root('<A>&e;</A>')}`])
-    assert.equal((await write(fault)).text, text, fault);
+  for (const nothing of [null, '']) {
+    await write(root('<A>1</A>'));
+    assert.equal((await write(nothing)).text, null);
+  }
+});
+
+test('a stored text that cannot be read does not stop a write', async (t) => {
+  const write = await settings(t);
+  await write.store.transact(() => {
+    write.store.state.tables.organization[0].orgdborgsettings = '<OrgSettings><A>1';
+  });
+  assert.equal((await write(root('<B>2</B>'))).text, root('<B>2</B>'));
 });

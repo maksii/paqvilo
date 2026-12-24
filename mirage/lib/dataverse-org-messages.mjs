@@ -7,7 +7,7 @@ import { organizationRecord } from './organization-context.mjs';
 // SetFeatureStatus is an internal-only message: registered with its native signature.
 // Not registered here: Validate (no documented contract).
 import { DataError } from './data-error.mjs';
-import { settingsOf } from './organization-settings.mjs';
+import { settingsOf, writtenSettings } from './organization-settings.mjs';
 import { serializeXml } from './solution-xml.mjs';
 import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
@@ -1168,10 +1168,9 @@ function operations(api) {
 
 // A write of orgdborgsettings merges: an element it leaves out keeps its value (recorded). Not recorded: the text that is
 // stored, which here has no comments, CDATA sections or space between elements, and the answer to a text that is no
-// settings document, which here changes nothing.
+// settings document, which is refused here. null and an empty text clear the column (not recorded either).
 function mergedSettings(before, after) {
-  const written = settingsOf(after);
-  if (!written) return before ?? null;
+  const written = writtenSettings(after);
   const kept = settingsOf(before);
   return serializeXml({
     name: 'OrgSettings',

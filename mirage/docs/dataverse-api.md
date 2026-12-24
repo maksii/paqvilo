@@ -1417,9 +1417,13 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   connection works again once the endpoint is on. A `PATCH` of `orgdborgsettings` keeps the elements it leaves out.
 - **Writing `orgdborgsettings`.** Only the merge is recorded. The text is read as XML: a setting in a comment does not
   count, CDATA and entities keep their text, and a prefix does not make another setting. Not recorded: the exact text
-  Dataverse stores (here without comments, CDATA sections and space between the elements) and its answer to a text that
-  is no well-formed `<OrgSettings>` document (here 204, and nothing changes). Everything that depends on the text reads it
-  the same way, also in seeded or imported state. A text that cannot be read gives the default of each setting.
+  Dataverse stores (here without comments, CDATA sections and space between the elements), and that `null` or an empty
+  text clears all settings, as it does here.
+- **A text that is no well-formed `<OrgSettings>` document** is refused with a local 400 (over SOAP a fault) that says what
+  is wrong, and nothing is stored. How Dataverse answers is not recorded, on purpose: such a write goes to the settings of
+  a whole organization, and nobody can show beforehand that it can be undone. Do not try it on a real organization.
+- **Reading `orgdborgsettings`.** Everything that depends on the text reads it the same way, also in seeded or imported
+  state. A stored text that cannot be read gives the default of each setting, without an error.
 - **Login** takes an Entra access token (FEDAUTH). A SQL login answers 18456 "Login failed: Request is not
   authenticated.", text that is no token 18456 "Login failed: IDX12729: Unable to decode the header ...". Both end with
   the two lines shown below. The answers to other bad tokens, a user outside the organization and a disabled user are
