@@ -779,6 +779,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Plug-ins, flows and companions
 
+- A Power Pages flow whose Response has no body now answers the page 200 with an empty body, as online, where it answered
+  `{}`. Give the Response a body, or let the page accept an empty answer before it parses JSON.
 - `ImportSolution` now registers the plug-in assemblies, types, steps and images of the zip. Before, they were only kept for
   the export. As in Dataverse, `PublishWorkflows` true
   [enables every step of the zip](../mirage/docs/dataverse-plugins.md#plug-in-steps-of-an-import) and false
@@ -1498,7 +1500,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A child run no longer stays `Running` when its parent fails, and `CancelAllCloudFlowRuns` also ends a child run that
   waits for a service. A file action or a Dataverse action in a flow no longer stops the run for good, and an OAuth
   token that a flow run refreshed stays when the run fails.
-- Child flows with an HTTP Request trigger run, and a child's answer names its content type. That trigger accepts secured
+- A page that calls a cloud flow gets nothing for a Response without a body, where it got `{}`. The statuses 205, 403, 501,
+  504, 505 and 599 of a Response answer the page with the codes of the hosted site.
+- Child flows with an HTTP Request trigger run, and a child's answer names its content type, also from "Respond to a Power
+  App or flow". An answer without a body has no `body` in the outputs of the parent. That trigger accepts secured
   outputs, `result()` reads Apply to each and Do until loops, and an `Http` action keeps the header spelling of the server.
 - An unknown function fails only the action that calls it, also in a condition or a loop, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
 - Conditions take one or more operands and compare with `null`. An `outbox` connection records Teams and mail actions

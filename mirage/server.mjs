@@ -3965,7 +3965,8 @@ async function startSimulator(options) {
       requestedAt,
     });
     if (outcome.error)
-      // An anonymous caller's error answer is privately cacheable, as captured; a signed-in caller's is not stored.
+      // Every answer with an ErrorCode is privately cacheable for an anonymous caller and not stored for a signed-in one, also a
+      // 2xx (recorded 2026-12-24, two runs).
       return write(
         outcome.status,
         {

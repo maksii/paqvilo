@@ -357,7 +357,11 @@ test('a child flow that waits suspends its parent, is never cancelled, and its c
   assert.equal(runs.get(answer.runId).status, 'Succeeded');
   assert.deepEqual(runs.get(answer.runId).journal.child, {
     status: 'Succeeded',
-    outputs: { statusCode: 200, headers: {}, body: { from: 'child' } },
+    outputs: {
+      statusCode: 200,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: { from: 'child' },
+    },
   });
 });
 
@@ -405,15 +409,49 @@ test('a child flow names the content type of its HTTP Response', async (t) => {
   assert.deepEqual((await child({ start, done: answers('a,b', { 'content-type': 'text/csv' }) })).headers, {
     'content-type': 'text/csv',
   });
-  assert.deepEqual((await child({ start, done: answers(null) })).headers, {});
   // With a Button trigger the kind of the Response decides, also inside a condition.
   const http = { ...answers('ran'), kind: 'Http' };
   assert.deepEqual(await child({ start, done: http }, manual), text, 'an HTTP Response after a Button trigger');
   const branch = { done: { ...http, runAfter: {} } },
     condition = { type: 'If', expression: { equals: [1, 1] }, runAfter: { start: ['Succeeded'] }, actions: {} };
   assert.deepEqual(await child({ start, choice: { ...condition, actions: branch } }, manual), text, 'in a condition');
-  const powerApp = await child({ start, done: { ...http, kind: 'PowerApp' } }, manual);
-  assert.deepEqual(powerApp.headers, {}, 'the headers of a Power App answer are not recorded');
+});
+
+// @test-kind observation: parent and child flows in a hosted Power Automate environment, recorded 2026-12-24, two runs: "Respond to a Power App or flow" answers the parent as a Response of the kind Http does, and an empty body leaves no body. The Content-Length and x-ms-* headers that the parent also got are not simulated.
+test('a parent reads the same answer from a Power App Response as from an HTTP one', async (t) => {
+  const answered = async (inputs, kind) => {
+    const { start } = await unit(t, {
+      [FLOW]: callChild("@outputs('child')"),
+      [CHILD]: {
+        triggers: manual,
+        actions: { done: { type: 'Response', kind, inputs: { statusCode: 200, ...inputs } } },
+      },
+    });
+    return (await start(FLOW)).body;
+  };
+  const json = { 'Content-Type': 'application/json; charset=utf-8' },
+    text = { 'Content-Type': 'text/plain; charset=utf-8' },
+    image = { '$content-type': 'image/png', $content: 'iVBORw0KGgo=' };
+  for (const kind of ['PowerApp', 'Http']) {
+    for (const [inputs, headers] of [
+      [{ body: { a: 1 } }, json],
+      [{ body: {} }, json],
+      [{ body: 5 }, json],
+      [{ body: false }, json],
+      [{ body: [] }, json],
+      [{ body: 'ran' }, text],
+      [{ body: image }, { 'Content-Type': 'image/png' }],
+    ])
+      assert.deepEqual(await answered(inputs, kind), { statusCode: 200, headers, body: inputs.body });
+    assert.deepEqual(await answered({ body: '' }, kind), { statusCode: 200, headers: text });
+    for (const inputs of [{}, { body: null }])
+      assert.deepEqual(await answered(inputs, kind), { statusCode: 200, headers: {} });
+    // The flow's own headers come first and keep their letter case.
+    const own = await answered({ body: 'ran', headers: { 'x-Invented': '1' } }, kind);
+    assert.deepEqual(Object.entries(own.headers), [['x-Invented', '1'], ...Object.entries(text)]);
+    const typed = { 'content-type': 'text/invented' };
+    assert.deepEqual((await answered({ body: 'ran', headers: typed }, kind)).headers, typed);
+  }
 });
 
 // @test-kind contract: Mirage refuses what no recording shows of a child flow with an HTTP request trigger: a trigger that names its callers, and a parent action that succeeds without a Response of its child.

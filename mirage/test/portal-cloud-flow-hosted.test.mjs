@@ -26,6 +26,19 @@ const reply = (body, inputs = {}, runAfter = {}) => ({
   inputs: { statusCode: 200, body, ...inputs },
 });
 const broken = (runAfter = {}) => ({ type: 'Compose', inputs: "@int('invented-not-a-number')", runAfter });
+// One Response for each `body` that a request can name, in the cases of a Switch.
+const emptyAnswers = {
+  noBody: {},
+  noBodyWithHeaders: { headers: { 'x-invented': '1', 'Content-Type': 'text/plain' } },
+  nullBody: { body: null },
+  emptyText: { body: '' },
+  emptyObject: { body: {} },
+  emptyArray: { body: [] },
+  number: { body: 5 },
+  created: { statusCode: 201 },
+  noContent: { statusCode: 204 },
+  refused: { statusCode: 400 },
+};
 const FLOWS = {
   echo: { id: g(1), actions: { reply: reply({ kind: 'echo', body: '@triggerBody()' }) } },
   status: {
@@ -69,6 +82,43 @@ const FLOWS = {
   delayedSilent: {
     id: g(15),
     actions: { wait: { type: 'Wait', inputs: { interval: { count: 5, unit: 'Minute' } } } },
+  },
+  openStatus: {
+    id: g(17),
+    roles: [AUTHENTICATED, ANONYMOUS],
+    actions: { reply: reply('invented', { statusCode: "@int(triggerBody()?['status'])" }) },
+  },
+  openFailing: {
+    id: g(18),
+    roles: [AUTHENTICATED, ANONYMOUS],
+    actions: { broken: broken(), reply: reply({ kind: 'unreachable' }, {}, { broken: ['Succeeded'] }) },
+  },
+  empties: {
+    id: g(16),
+    actions: {
+      route: {
+        type: 'Switch',
+        expression: "@triggerBody()?['text']",
+        runAfter: {},
+        cases: Object.fromEntries(
+          Object.entries(emptyAnswers).map(([name, inputs]) => [
+            name,
+            {
+              case: name,
+              actions: {
+                ['reply_' + name]: {
+                  type: 'Response',
+                  kind: 'powerpages',
+                  runAfter: {},
+                  inputs: { statusCode: 200, ...inputs },
+                },
+              },
+            },
+          ]),
+        ),
+        default: { actions: {} },
+      },
+    },
   },
 };
 
@@ -352,7 +402,7 @@ test('an id that is not a consumer process id of this site answers IncorrectFlow
   });
 });
 
-// F8 status group: the Response status table; custom Response headers are dropped.
+// @test-kind observation: hosted session F8 status group and a second recording of the Response statuses of 2026-12-24, two runs each: the Response status table; custom Response headers are dropped. A 205 answered "Content length mismatch" in two of its eight reads, and only after about two minutes.
 test('a Response status maps to the flow API answer and its headers are dropped', async (t) => {
   const { post, runs } = await hostedSite(t);
   const ok = await post(FLOWS.status.id, event({ status: 200 }));
@@ -360,14 +410,20 @@ test('a Response status maps to the flow API answer and its headers are dropped'
     [ok.status, ok.headers.get('x-invented-flow'), JSON.parse(await ok.text())],
     [200, null, { requested: 200 }],
   );
+  const same = (statuses, ErrorCode, Message) =>
+      Object.fromEntries(statuses.map((status) => [status, [status, { ErrorCode, Message }]])),
+    badGateway = [400, { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' }];
   const expected = {
-    201: [201, { ErrorCode: '0000000B', Message: 'Default' }],
-    202: [202, { ErrorCode: '0000000B', Message: 'Default' }],
-    400: [400, { ErrorCode: '00000006', Message: 'IncorrectPayload' }],
+    ...same([201, 202, 203, 206, 207, 299], '0000000B', 'Default'),
+    205: badGateway,
+    ...same([400, 401, 405, 408, 409, 410, 418, 422, 429, 451, 499], '00000006', 'IncorrectPayload'),
+    403: [403, { ErrorCode: '0000000A', Message: 'FlowAccessDenied' }],
     404: [404, { ErrorCode: '00000008', Message: 'FlowNotFound' }],
-    409: [409, { ErrorCode: '00000006', Message: 'IncorrectPayload' }],
-    500: [400, { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' }],
-    503: [400, { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' }],
+    500: badGateway,
+    502: badGateway,
+    503: badGateway,
+    504: [400, { ErrorCode: 'IncorrectPayload', Message: 'Content length mismatch' }],
+    ...same([501, 505, 599], '00000007', 'ServerError'),
   };
   for (const [status, [answered, body]] of Object.entries(expected)) {
     const response = await post(FLOWS.status.id, event({ status: Number(status) }));
@@ -377,9 +433,40 @@ test('a Response status maps to the flow API answer and its headers are dropped'
   }
   const empty = await post(FLOWS.status.id, event({ status: 204 }));
   assert.deepEqual([empty.status, await empty.text()], [204, '']);
+  assert.ok(
+    runs(FLOWS.status).every((run) => run.status === 'Succeeded'),
+    'the change of status is made after the run',
+  );
   // A computed 302 cannot answer: the Response action fails and the run with it.
   const redirect = await upstreamRun(await post(FLOWS.status.id, event({ status: 302 })), runs(FLOWS.status));
   assert.equal(redirect.status, 'Failed');
+});
+
+// @test-kind observation: cloud flows with a Response without a body, called by a signed-in visitor of a Power Pages site, recorded 2026-12-24, two runs
+test('a Response without a body answers the page nothing, and no content type', async (t) => {
+  const { post, runs } = await hostedSite(t);
+  const answer = async (text) => {
+    const response = await post(FLOWS.empties.id, event({ text }));
+    assert.equal(response.headers.get('x-invented'), null, text);
+    return [response.status, response.headers.get('content-type'), await response.text()];
+  };
+  for (const name of ['noBody', 'noBodyWithHeaders', 'nullBody', 'emptyText'])
+    assert.deepEqual(await answer(name), [200, null, ''], name);
+  const html = 'text/html; charset=utf-8';
+  assert.deepEqual(await answer('emptyObject'), [200, html, '{}']);
+  assert.deepEqual(await answer('emptyArray'), [200, html, '[]']);
+  assert.deepEqual(await answer('number'), [200, html, '5']);
+  const [status, , created] = await answer('created');
+  assert.deepEqual([status, JSON.parse(created)], [201, { ErrorCode: '0000000B', Message: 'Default' }]);
+  assert.deepEqual(await answer('noContent'), [204, null, '']);
+  const refused = await post(FLOWS.empties.id, event({ text: 'refused' }));
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await flowError(refused), {
+    ErrorCode: 'IncorrectPayload',
+    Message: 'The response is not in a JSON format.',
+  });
+  // No case of the Switch matches, so no Response runs.
+  await upstreamRun(await post(FLOWS.empties.id, event({ text: 'other' })), runs(FLOWS.empties));
 });
 
 // F8 outcomes group, with the run statuses of flowruns-final.
@@ -554,7 +641,7 @@ test('a large TriggerAsync payload can finish the flow but time out the calling 
   );
 });
 
-// @test-kind unproven+security: https://olashyn.dev/server-logic-cloud-flows/ reports the zero GUID for anonymous calls on both paths. No native capture here. Caller data must never override the injected identity.
+// @test-kind observation+security: the run history of a flow that a visitor called from the page, recorded 2026-12-24, two runs: userId is the zero GUID. For TriggerAsync https://olashyn.dev/server-logic-cloud-flows/ reports the same; that path is not recorded. Caller data must never override the injected identity.
 test('anonymous flow requests replace a supplied userId with the zero GUID on both paths', async (t) => {
   const { app, post, runs } = await hostedSite(t, { anonymousLogic: true });
   const trigger = await enableTrigger(app, null);
@@ -614,13 +701,26 @@ test('CloudFlow.TriggerAsync answers what the flow API answers, including a run 
   assert.deepEqual([silent.StatusCode, silent.IsSuccessStatusCode, silent.Body], [202, true, '']);
 });
 
-// @test-kind unproven: inferred, not captured: F8 captured Response statuses 200, 201, 202, 204, 302, 400, 404, 409, 500 and 503; other statuses are assumed to follow their class, and a data pack's cloud-flow handler that does not answer within its 120 s is assumed to answer as a flow past the limit
-test('uncaptured Response statuses follow their class; a pack handler past its limit answers BadGateway', () => {
-  const answered = (status) => powerPagesFlowAnswer({ answer: { status, body: { invented: true } }, runId: 'run' });
-  assert.deepEqual(answered(206), { status: 206, error: { ErrorCode: '0000000B', Message: 'Default' } });
-  assert.deepEqual(answered(401), { status: 401, error: { ErrorCode: '00000006', Message: 'IncorrectPayload' } });
-  assert.deepEqual(answered(422), { status: 422, error: { ErrorCode: '00000006', Message: 'IncorrectPayload' } });
-  assert.deepEqual(answered(502), { status: 400, error: { ErrorCode: 'IncorrectPayload', Message: 'BadGateway' } });
+// @test-kind observation: a flow with the Anonymous Users role, called by a visitor who is not signed in and by a contact, recorded 2026-12-24, two runs
+test('a visitor may keep an answer with an ErrorCode in a private cache; a contact may keep none', async (t) => {
+  const { post } = await hostedSite(t);
+  const cacheOf = async (flow, input, options) => {
+    const response = await post(flow.id, event(input), options);
+    return ['cache-control', 'pragma', 'expires'].map((name) => response.headers.get(name));
+  };
+  const never = ['no-cache, no-store, must-revalidate', 'no-cache', '-1'],
+    visitor = { cookie: null };
+  for (const status of [200, 204]) assert.deepEqual(await cacheOf(FLOWS.openStatus, { status }, visitor), never);
+  for (const status of [201, 299, 400, 403, 404, 500, 501, 504]) {
+    assert.deepEqual(await cacheOf(FLOWS.openStatus, { status }, visitor), ['private', null, null], String(status));
+    assert.deepEqual(await cacheOf(FLOWS.openStatus, { status }), never, String(status));
+  }
+  assert.deepEqual(await cacheOf(FLOWS.openFailing, {}, visitor), ['private', null, null]);
+  assert.deepEqual(await cacheOf(FLOWS.openFailing, {}), never);
+});
+
+// @test-kind unproven: inferred, not captured: a data pack's cloud-flow handler that does not answer within its 120 s is assumed to answer as a flow past the limit
+test('a pack handler past its limit answers BadGateway', () => {
   assert.deepEqual(
     powerPagesFlowAnswer({ error: Object.assign(new Error('late'), { status: 504, code: 'PackHandlerTimeout' }) }),
     {

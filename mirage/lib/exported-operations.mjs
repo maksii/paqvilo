@@ -75,8 +75,8 @@ const plainObject = (value) => value !== null && typeof value === 'object' && !A
  * The trigger body of a Power Pages flow request (the HTTP route and CloudFlow.TriggerAsync): siteId, siteUrl and userId,
  * then the event data. siteId is the site's Portal.id, the value Mirage gives Microsoft.Dynamic365.Portal.id: `portalId` (the
  * site's observed.portalId) or else the exported website id, lower case (portal-client-object.mjs); siteUrl is the host's site
- * origin without a trailing slash; userId the caller's contact id. The anonymous zero GUID follows the report at
- * https://olashyn.dev/server-logic-cloud-flows/ for both paths, without a local native capture.
+ * origin without a trailing slash; userId the caller's contact id, or the zero GUID for a visitor who is not signed in (recorded
+ * 2026-12-24 for a call from the page, two runs; https://olashyn.dev/server-logic-cloud-flows/ reports it for both paths).
  * The injected values win over same-named event data. Hosted session F8 (request and envelope groups, two runs).
  */
 export function powerPagesFlowPayload(eventData, { portal, portalId = null, siteUrl, identity } = {}) {
@@ -119,16 +119,26 @@ const upstreamFailure = (runId) =>
     `The server did not receive a response from an upstream server. Request tracking id '${runId ?? ''}'.`,
   );
 const badGateway = () => flowApiError(400, 'IncorrectPayload', 'BadGateway');
+// The answers of single Response statuses (recorded 2026-12-24, two runs). A 205 answered twice as a 504 does.
+const RESPONSE_STATUS_ANSWERS = Object.freeze({
+  205: badGateway,
+  403: () => flowApiError(403, '0000000A', 'FlowAccessDenied'),
+  404: () => flowApiError(404, '00000008', 'FlowNotFound'),
+  500: badGateway,
+  502: badGateway,
+  503: badGateway,
+  504: () => flowApiError(400, 'IncorrectPayload', 'Content length mismatch'),
+});
 
 /**
  * The Power Pages answer of POST /_api/cloudflow/<version>/trigger/<id> (hosted session F8, two runs), from the portal flow
  * pipeline's answer or error: `{ status, text }` (a 200 flow Response: its body, a string raw, anything else as JSON text),
- * `{ status, error: { ErrorCode, Message } }` or `{ status }` (no body).
+ * `{ status, error: { ErrorCode, Message } }` or `{ status }` (no body and no content type).
  * - A refusal of the pipeline (answer.refusal) is its own code: IncorrectFlowId, MissingPermissions, FlowDisabled, FlowNotFound.
- * - A flow Response: 200 passes its body through (its headers are dropped); 204 answers empty; 201 and 202 answer their status
- *   with 0000000B Default; 404 answers 00000008 FlowNotFound; 400 and 409 their status with 00000006 IncorrectPayload; 500 and
- *   503 answer 400 BadGateway. Inferred, not captured: other statuses follow their class (other 2xx Default, other 4xx
- *   IncorrectPayload, other 5xx BadGateway); a status outside 2xx, 4xx and 5xx is a Response that cannot answer (as a 302).
+ * - A flow Response (recorded 2026-12-24 too, two runs): 200 passes its body through (its headers are dropped) and answers empty
+ *   without one, as 204 does; another 2xx answers its status with 0000000B Default, another 4xx its status with 00000006
+ *   IncorrectPayload and another 5xx its status with 00000007 ServerError; RESPONSE_STATUS_ANSWERS has the exceptions. A 400
+ *   without a body has a message of its own. A status outside 2xx, 4xx and 5xx is a Response that cannot answer (as a 302).
  * - A flow without a Response action answers 202 Default however its run ends (`responds` false).
  * - A run that ended without answering its Response (a failed action or Response, Terminate with any status, a cancelled run)
  *   answers 400 with the upstream message and the run id; a Response not answered within 120 s (ResponseTimeout, or a data
@@ -156,12 +166,15 @@ function flowErrorAnswer(error, runId, responds) {
 
 // The answer of a flow Response's status and body (powerPagesFlowAnswer).
 function flowResponseAnswer(status, body, runId) {
+  const empty = body == null || body === '',
+    special = RESPONSE_STATUS_ANSWERS[status];
+  if (status === 204 || (status === 200 && empty)) return { status };
   if (status === 200) return { status, text: envelopeBody(body) };
-  if (status === 204) return { status };
+  if (status === 400 && empty) return flowApiError(400, 'IncorrectPayload', 'The response is not in a JSON format.');
+  if (special) return special();
   if (status >= 200 && status < 300) return flowApiError(status, '0000000B', 'Default');
-  if (status === 404) return flowApiError(404, '00000008', 'FlowNotFound');
   if (status >= 400 && status < 500) return flowApiError(status, '00000006', 'IncorrectPayload');
-  if (status >= 500 && status < 600) return badGateway();
+  if (status >= 500 && status < 600) return flowApiError(status, '00000007', 'ServerError');
   return upstreamFailure(runId);
 }
 

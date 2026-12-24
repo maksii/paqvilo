@@ -3116,9 +3116,7 @@ export function executeFlowDefinition({
             const answer = resolve(action.inputs ?? {}),
               code = Number(answer.statusCode ?? 200);
             if (!responseStatus(code) || response) fail('Invalid or duplicate flow response.');
-            // A Response without a body is empty; the answer that Power Pages gives for one is not recorded and stays an object.
-            const noBody = trigger.kind === 'powerpages' ? {} : null,
-              body = own(answer, 'body') ? answer.body : noBody,
+            const body = own(answer, 'body') ? answer.body : null,
               headers = answer.headers;
             if (
               headers !== undefined &&
@@ -3693,22 +3691,15 @@ function checkChildTrigger(definition, store) {
       'ChildFlowTriggerUnsupported',
     );
 }
-// Whether a Response of the kind Http ("Response" in the designer) is among these actions or the ones inside them.
-function hasHttpResponse(actions) {
-  return Object.values(actions ?? {}).some((action) => {
-    if (action?.type === 'Response') return /^http$/i.test(action.kind ?? '');
-    const inner = [action?.actions, action?.else?.actions, action?.default?.actions];
-    return [...inner, ...Object.values(action?.cases ?? {}).map((branch) => branch?.actions)].some(hasHttpResponse);
-  });
-}
-// The outputs of a parent's Workflow action from the Response of its child. An HTTP Response names the content type of its
-// body, as recorded 2026-12-22 with an HTTP request trigger. The headers of "Respond to a Power App or flow" are not recorded.
-function childFlowAnswer(definition, { status, headers, body }) {
-  const answer = { statusCode: status, headers: headers ?? {}, body: body ?? null },
-    http = inspectFlowTrigger(definition).kind === 'http' || hasHttpResponse(definition.actions);
-  if (!http || headerValue(answer.headers, 'content-type') !== undefined) return answer;
-  const type = responseContentType(answer.body);
-  return type ? { ...answer, headers: { 'Content-Type': type, ...answer.headers } } : answer;
+// The outputs of a parent's Workflow action from the Response of its child, of the kind Http or PowerApp: the Response's own
+// headers, then the content type of its body, and no body for an empty one (recorded 2026-12-24, two runs).
+function childFlowAnswer({ status, headers, body }) {
+  const type = headerValue(headers, 'content-type') === undefined ? responseContentType(body) : undefined;
+  return {
+    statusCode: status,
+    headers: { ...headers, ...(type ? { 'Content-Type': type } : {}) },
+    ...(body == null || body === '' ? {} : { body }),
+  };
 }
 async function runTrackedChildFlow({
   target,
@@ -3766,7 +3757,7 @@ async function runTrackedChildFlow({
   // parent on a wait of kind child: flow-runs.mjs records the ownership (parent run, child run) and the child's completion
   // resumes the parent; the child is never cancelled for it (a parent inside a loop suspends on its iteration's journal key). A parent that cannot
   // suspend (an untracked run) still cancels it.
-  if (answer?.status === 'Waiting' && answer.response) return childFlowAnswer(flow.definition, answer.response);
+  if (answer?.status === 'Waiting' && answer.response) return childFlowAnswer(answer.response);
   if (answer?.status === 'Waiting') {
     if (canSuspend) return { statusCode: 202, headers: {}, body: null, suspended: { kind: 'child', id: answer.runId } };
     await runs.cancel(answer.runId);
@@ -3776,7 +3767,7 @@ async function runTrackedChildFlow({
       'ChildFlowSuspendUnsupported',
     );
   }
-  return childFlowAnswer(flow.definition, answer);
+  return childFlowAnswer(answer);
 }
 function restoreTrackedFlowRun(resumed, { resume, sealed, args, processId, name, target, trigger, trace }) {
   const {
@@ -4068,7 +4059,7 @@ async function withFlowChain(store, chain, fn) {
   await runs.complete(runId, {
     status: outcome?.status ?? 'Succeeded',
     ...(outcome?.error ? { error: recordedFailure(outcome.error) } : {}),
-    ...(Number.isInteger(result?.status) ? { outputs: childFlowAnswer(args.definition, result) } : {}),
+    ...(Number.isInteger(result?.status) ? { outputs: childFlowAnswer(result) } : {}),
   });
   return result;
 }

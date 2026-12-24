@@ -318,30 +318,36 @@ For JSON requests the browser route accepts up to 2,097,152 UTF-16 code units, i
 The trigger body is `siteId` (the site's `Portal.id`: the
 [observed](../../docs/configuration.md#observed-platform-behaviour) `portalId`, else the website id), `siteUrl` (the
 site origin, no trailing slash) and `userId` (the contact ID), then the event data. The injected values take precedence.
-For anonymous callers Mirage uses the zero GUID reported in
-[Olashyn's cloud flow tests](https://olashyn.dev/server-logic-cloud-flows/). The signed-in demo checks did not
-verify this anonymous case.
+For a visitor who is not signed in, `userId` is the zero GUID, as recorded for calls from the page.
+[Olashyn's cloud flow tests](https://olashyn.dev/server-logic-cloud-flows/) report it for `TriggerAsync` too.
 
 Pass the input object as a JSON string to `Server.Connector.CloudFlow.TriggerAsync`. Browser calls wrap that string in
 `eventData`. Both paths use the same flow roles. Validate inputs in the flow, even when the page calls Server Logic
 first. A flow with no Response action returns 202 while delayed work continues. Hosted Server Logic returns a null
 `Body` and `IncorrectFlowId` in `ReasonPhrase` for an unknown flow.
 
-| Flow outcome                                                                                                                            | Answer                                                                                                                  |
-| --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Response 200                                                                                                                            | 200 with the body (a string as is, anything else as JSON text), `text/html; charset=utf-8`                              |
-| Response 204                                                                                                                            | 204, no body                                                                                                            |
-| Response 201 or 202 (another 2xx: inferred, not captured)                                                                               | That status, `0000000B` `Default`                                                                                       |
-| Response 404                                                                                                                            | 404 `00000008` `FlowNotFound`                                                                                           |
-| Response 400 or 409 (another 4xx except 404: inferred, not captured)                                                                    | That status, `00000006` `IncorrectPayload`                                                                              |
-| Response 500 or 503 (another 5xx: inferred, not captured)                                                                               | 400 `{ "ErrorCode": "IncorrectPayload", "Message": "BadGateway" }`                                                      |
-| No Response action in the definition, however the run ends                                                                              | 202 `0000000B` `Default`                                                                                                |
-| The run ends without answering its Response (a failed action, a computed 3xx, `Terminate` with any status, a cancelled run)             | 400 `IncorrectPayload`, "The server did not receive a response from an upstream server. Request tracking id '<runId>'." |
-| No Response within 120 seconds of the request (also a data pack's cloud-flow handler that does not answer within 120 seconds: inferred) | 400 `IncorrectPayload` `BadGateway`                                                                                     |
+| Flow outcome                                                                                                                            | Answer                                                                                                                                                                          |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Response 200                                                                                                                            | 200 with the body (a string as is, anything else as JSON text), `text/html; charset=utf-8`. Without a body, or with `null` or an empty text: 200, no body and no `Content-Type` |
+| Response 204                                                                                                                            | 204, no body                                                                                                                                                                    |
+| Response 201, 202, 203, 206, 207 or 299 (another 2xx except 205 follows)                                                                | That status, `0000000B` `Default`                                                                                                                                               |
+| Response 403                                                                                                                            | 403 `0000000A` `FlowAccessDenied`                                                                                                                                               |
+| Response 404                                                                                                                            | 404 `00000008` `FlowNotFound`                                                                                                                                                   |
+| Response 400 without a body                                                                                                             | 400 `IncorrectPayload`, "The response is not in a JSON format."                                                                                                                 |
+| Another 4xx                                                                                                                             | That status, `00000006` `IncorrectPayload`                                                                                                                                      |
+| Response 205, 500, 502 or 503                                                                                                           | 400 `{ "ErrorCode": "IncorrectPayload", "Message": "BadGateway" }`                                                                                                              |
+| Response 504                                                                                                                            | 400 `IncorrectPayload`, "Content length mismatch"                                                                                                                               |
+| Response 501, 505 or 599 (another 5xx follows)                                                                                          | That status, `00000007` `ServerError`                                                                                                                                           |
+| No Response action in the definition, however the run ends                                                                              | 202 `0000000B` `Default`                                                                                                                                                        |
+| The run ends without answering its Response (a failed action, a computed 3xx, `Terminate` with any status, a cancelled run)             | 400 `IncorrectPayload`, "The server did not receive a response from an upstream server. Request tracking id '<runId>'."                                                         |
+| No Response within 120 seconds of the request (also a data pack's cloud-flow handler that does not answer within 120 seconds: inferred) | 400 `IncorrectPayload` `BadGateway`                                                                                                                                             |
+
+A run ends Succeeded also when its Response has a status of 400 or above. Online, a Response 205 is answered only after about two
+minutes, and sometimes with "Content length mismatch"; Mirage answers it at once.
 
 Custom Response headers are dropped. Answers carry `cache-control: no-cache, no-store, must-revalidate`,
-`pragma: no-cache` and `expires: -1`; an anonymous caller's refusal (`MissingPermissions`, `IncorrectFlowId`) carries `cache-control: private` as captured; on
-other error answers to an anonymous caller (a flow's Response or outcome) that is inferred, not captured. The
+`pragma: no-cache` and `expires: -1`; for a visitor who is not signed in, every answer with
+an `ErrorCode`, also a 2xx, carries only `cache-control: private`. The
 workflow-state checks (`FlowDisabled`, `FlowNotFound`) apply to exported and placeholder flows; a local mock or pack
 handler answers without reading the definition. A run that a
 `Terminate` ends with Succeeded or Cancelled keeps that status; a failure after the Response still fails the run. A
@@ -989,10 +995,12 @@ interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUn
   own run (trigger type `ChildFlow`), whose rows stay when the parent fails later. The child needs an exported definition (404
   `ChildFlowNotFound`) with a manual `Button` trigger, or an HTTP Request trigger that anyone may call (else 400
   `ChildFlowTriggerUnsupported`), and a Response (else the action fails `LocalFlowFailed`). It needs no exported choice of
-  its own, but a child in mock, disabled or handler mode fails 501 `ChildFlowNotExecutable`. The answer of a Response of the
-  kind `Http`, and of any child with an HTTP Request trigger, has the `Content-Type` of its body when the Response sets none:
-  text is `text/plain; charset=utf-8`, an object, array, number or yes/no value `application/json; charset=utf-8`, and an
-  empty body has none. A child Response of 400 or above, or a `Terminate` (`LocalFlowTerminated`),
+  its own, but a child in mock, disabled or handler mode fails 501 `ChildFlowNotExecutable`. The answer has the headers of
+  the Response, then the `Content-Type` of its body when the Response sets none, also for "Respond to a Power App or flow":
+  text is `text/plain; charset=utf-8`, an object, array, number or yes/no value `application/json; charset=utf-8`. A Response
+  without a body, or with `null`, has no type, and its answer has no `body`; an empty text has the type of text and no `body`.
+  The `Content-Length` and `x-ms-*` headers that a hosted parent also gets are not given. A child Response of 400 or
+  above, or a `Terminate` (`LocalFlowTerminated`),
   fails the parent action. A child that answered before waiting answers its
   parent at once and keeps running. A child that waits first suspends its parent (wait kind `child`, `id` the child
   run); when it completes, a still-waiting parent resumes with its Response (400 and above, or a failed, cancelled or
