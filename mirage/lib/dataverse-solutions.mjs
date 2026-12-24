@@ -14,7 +14,7 @@
 // A managed import records the managed layer of each table and column it brings (managedLayers, dataverse-solution-messages.mjs).
 // Each component the import introduces records its solution (componentOrigin), so uninstall and upgrade remove only what a removed
 // managed solution introduced. HoldingSolution imports stage an upgrade. Not modelled: ExportComponentsParams and the Export*Settings
-// flags (ignored), workflow activation (PublishWorkflows is accepted and ignored), and the ImportJobKey lookup beyond the
+// flags (ignored), workflow activation (PublishWorkflows decides the state of plug-in steps only), and the ImportJobKey lookup beyond the
 // importjob id. App/form/view/workflow definitions and opaque asset bytes
 // persist in bounded, per-solution transport layers; metadata rows share the record store and export retains current edits.
 // Error messages and statuses the platform does not document are guesses.
@@ -2060,7 +2060,7 @@ function assertPluginTypes(api, archive) {
 
 // Runs one import in one isolated transaction. A throw discards the components and rewinds the change log; the import job
 // row records the failure in its own transaction, so the log of a failed run stays readable.
-async function importArchive(api, archive, { overwrite, jobId, origin, version, caller }) {
+async function importArchive(api, archive, { overwrite, publishWorkflows, jobId, origin, version, caller }) {
   // The option protects customizations from a managed solution; an unmanaged one always overwrites what is there.
   overwrite ||= archive.solution.managed !== true;
   const log = [];
@@ -2096,7 +2096,7 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
             ...(archive.payloadComponents ?? []),
             ...variableComponents(api.store, archive.variables, archive.given, DEFAULT_LCID),
             ...referenceComponents(api.store, archive.variables, archive.given),
-            ...pluginComponents(plugins, registrationOrganization(api)),
+            ...pluginComponents(plugins, registrationOrganization(api), publishWorkflows),
           ];
           applySolutionPayloads(api.store.state, solution.solutionid, components, {
             overwrite,
@@ -2398,6 +2398,7 @@ export function install(api) {
       try {
         await importArchive(api, target, {
           overwrite: body.OverwriteUnmanagedCustomizations === true,
+          publishWorkflows: body.PublishWorkflows === true,
           jobId,
           origin: ctx.origin,
           version: ctx.version,
@@ -2449,6 +2450,7 @@ export function install(api) {
           () =>
             importArchive(api, target, {
               overwrite,
+              publishWorkflows: body.PublishWorkflows === true,
               jobId,
               origin: ctx.origin,
               version: ctx.version,

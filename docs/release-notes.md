@@ -769,11 +769,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Plug-ins, flows and companions
 
-- `ImportSolution` now registers the plug-in assemblies, types, steps and images of the zip, and the enabled steps run as
-  those of a Solution source do. Before, they were only kept for the export. The import itself runs no code. If imported
-  steps must not run, set
-  [`uploadedAssemblies: placeholder`](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default) or disable
-  them. An assembly above 16 MB or in another isolation than Sandbox is refused, as an upload is.
+- `ImportSolution` now registers the plug-in assemblies, types, steps and images of the zip. Before, they were only kept for
+  the export. As in Dataverse, `PublishWorkflows` true
+  [enables every step of the zip](../mirage/docs/dataverse-plugins.md#plug-in-steps-of-an-import) and false
+  disables it, also a step that is already there. Enabled steps then run as those of a Solution source do; the import
+  itself runs no code. If imported steps must not run, send false or set
+  [`uploadedAssemblies: placeholder`](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default). An assembly
+  above 16 MB or in another isolation than Sandbox is refused, as an upload is.
 - Remove an assembly from the plug-in package when the plug-in embeds its own copy and loads it in an
   `AppDomain.AssemblyResolve` handler. The file of the package now wins in any version, as online, and the handler is asked
   only for an assembly the package does not have ([versions](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)).

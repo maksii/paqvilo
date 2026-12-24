@@ -34,8 +34,15 @@ const stepXml = ({ step = STEP, type = STAMP, message = 'Create', entity = 'xx_b
   `<SdkMessageProcessingStep Name="${message} of a box" SdkMessageProcessingStepId="{${step}}"><SdkMessageName>${message}</SdkMessageName><PluginTypeId>${type}</PluginTypeId>${entity ? `<PrimaryEntity>${entity}</PrimaryEntity>` : ''}<Stage>${stage}</Stage><Rank>1</Rank><Mode>0</Mode><SupportedDeployment>0</SupportedDeployment><Configuration>words</Configuration>${more}</SdkMessageProcessingStep>`;
 
 /** A Solution archive with the assembly bytes `dll` and the registrations. */
-function archive({ dll, assembly = assemblyXml(), steps = [stepXml()], files = {}, name = 'ContosoBoxes' } = {}) {
-  const manifest = `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName><Version>1.0.0.0</Version><Managed>0</Managed><Publisher><UniqueName>contoso</UniqueName><CustomizationPrefix>xx</CustomizationPrefix></Publisher><RootComponents><RootComponent type="91" id="{${ASSEMBLY}}" behavior="0" /></RootComponents></SolutionManifest></ImportExportXml>`;
+function archive({
+  dll,
+  assembly = assemblyXml(),
+  steps = [stepXml()],
+  files = {},
+  name = 'ContosoBoxes',
+  managed = 0,
+} = {}) {
+  const manifest = `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName><Version>1.0.0.0</Version><Managed>${managed}</Managed><Publisher><UniqueName>contoso</UniqueName><CustomizationPrefix>xx</CustomizationPrefix></Publisher><RootComponents><RootComponent type="91" id="{${ASSEMBLY}}" behavior="0" /></RootComponents></SolutionManifest></ImportExportXml>`;
   const customizations = `<ImportExportXml><SolutionPluginAssemblies>${assembly}</SolutionPluginAssemblies><SdkMessageProcessingSteps>${steps.join('')}</SdkMessageProcessingSteps></ImportExportXml>`;
   return zipOf(
     Object.entries({
@@ -62,7 +69,7 @@ const importing = ({ call }, zip, status = 204, more = {}) =>
     'ImportSolution',
     {
       ...{ CustomizationFile: zip.toString('base64'), OverwriteUnmanagedCustomizations: false },
-      ...{ PublishWorkflows: false, ImportJobId: randomUUID(), ...more },
+      ...{ PublishWorkflows: true, ImportJobId: randomUUID(), ...more },
     },
     status,
   );
@@ -216,4 +223,34 @@ test('a custom API of a later import needs the row of its plug-in type', async (
   await org.call('DELETE', `plugintypes(${STAMP})`);
   const { error } = await importing(org, later, 400);
   assert.equal(error.code, '0x80040216');
+});
+
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs; a managed import with false in one run): PublishWorkflows decides the state of each step in the file, also of a present step of an unmanaged import
+test('PublishWorkflows decides the state of every step of an import', async (t) => {
+  for (const managed of [0, 1]) {
+    const zip = archive({ dll: imageOf(['Stamp']), managed });
+    for (const PublishWorkflows of [false, true]) {
+      const org = await target(t);
+      const state = async () => {
+        const row = await org.call('GET', `sdkmessageprocessingsteps(${STEP})`, undefined, 200);
+        return [row.statecode, row.statuscode];
+      };
+      const [expected, other] = PublishWorkflows
+        ? [
+            [0, 1],
+            [1, 2],
+          ]
+        : [
+            [1, 2],
+            [0, 1],
+          ];
+      await importing(org, zip, 204, { PublishWorkflows });
+      assert.deepEqual(await state(), expected, `managed ${managed}: a new step`);
+      if (managed) continue;
+      const [statecode, statuscode] = other;
+      await org.call('PATCH', `sdkmessageprocessingsteps(${STEP})`, { statecode, statuscode });
+      await importing(org, zip, 204, { PublishWorkflows });
+      assert.deepEqual(await state(), expected, 'a present step');
+    }
+  }
 });

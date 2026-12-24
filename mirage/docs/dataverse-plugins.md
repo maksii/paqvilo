@@ -235,6 +235,13 @@ or deleted at runtime gets, replaces or loses its `sdkmessage` row and filter at
 fingerprint, self-signature result, DER) identified by the CMS signer's issuer and serial. It does not validate
 signatures or establish trust; unsigned content has empty facts.
 
+### Plug-in steps of an import
+
+The file of a solution holds no state of a step. As recorded, `PublishWorkflows` true of an import enables every step of the
+file, and false disables it, also a step that is already there. Not modelled: a managed import again over steps that were
+changed by hand, which Dataverse keeps without `OverwriteUnmanagedCustomizations`, and the refusal of an assembly that lacks
+a plug-in type that the organization has for it.
+
 ## Pipeline
 
 Local Create, Update and Delete run synchronous stages 10 (PreValidation), 20 (PreOperation) and 40 (PostOperation) in

@@ -31,10 +31,15 @@ export function archivePlugins(documents = [], entries = [], observed = null) {
   return plugins;
 }
 
-/** The rows of the registrations as components of the Solution. Refuses an assembly that an upload refuses. */
-export function pluginComponents(plugins, organizationId) {
+/**
+ * The rows of the registrations as components of the Solution. Refuses an assembly that an upload refuses. A file holds no state
+ * of a step: `publishWorkflows` decides it for every step of the file (recorded 2026-12-24, two runs).
+ */
+export function pluginComponents(plugins, organizationId, publishWorkflows) {
   const rows = solutionPluginRows(plugins, { organizationId });
   for (const row of rows.pluginassembly) assertImportedAssembly(row, plugins.fileSizes.get(row.pluginassemblyid));
+  const state = publishWorkflows ? { statecode: 0, statuscode: 1 } : { statecode: 1, statuscode: 2 };
+  for (const row of rows.sdkmessageprocessingstep) Object.assign(row, state);
   return Object.entries(rows).flatMap(([logical, list]) =>
     list.map((row) => ({ kind: logical, logical, id: row[`${logical}id`], type: RECORD_COMPONENT_TYPE[logical], row })),
   );

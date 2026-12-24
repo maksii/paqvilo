@@ -940,6 +940,7 @@ function lifecycleOperations(api, tools) {
   const stageAndUpgrade = async (archive, ctx, jobId) => {
     await tools.importArchive(holdingArchive(archive), {
       overwrite: ctx.body.OverwriteUnmanagedCustomizations === true,
+      publishWorkflows: ctx.body.PublishWorkflows === true,
       jobId,
       origin: ctx.origin,
       version: ctx.version,

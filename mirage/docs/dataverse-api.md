@@ -947,9 +947,10 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
 - Limits: a zip is bounded to 128 MiB compressed, 256 MiB uncompressed and 10,000 entries; persisted import layers to
   256 and 256 MiB. An import runs no script, assembly, control or workflow XAML; it keeps them and an export writes them
   again. An imported custom API adds no `customapi` row. `PublishWorkflows` does not activate imported workflows;
-  export-settings flags are not modelled.
+  it decides the state of plug-in steps only. Export-settings flags are not modelled.
 - An import adds the plug-in assemblies, types, steps and images of the zip as rows, as a Solution source does. The
-  enabled steps then [run](dataverse-plugins.md#uploaded-assemblies-run-by-default) when they are called. An assembly in
+  enabled steps then [run](dataverse-plugins.md#uploaded-assemblies-run-by-default) when they are called.
+  [`PublishWorkflows` decides](dataverse-plugins.md#plug-in-steps-of-an-import) which steps are enabled. An assembly in
   another isolation than Sandbox or above 16 MB is refused with the answer of an upload, and nothing is imported (a local
   choice, not recorded for an import).
 - `ImportSolution` and `ImportSolutionAsync` refuse a custom API whose plug-in type is neither in the organization nor in
