@@ -1629,8 +1629,8 @@ async function isMissing({ entity, id }, { store, identity, readProvider, sendsR
 const FORM_DIALOG = /^\/_portal\/modal-form-template-path(?:\/|$)/i;
 
 /**
- * The create dialog shows a missing right in the validation summary, without a message panel (recorded 2026-12-24, one
- * run, for a chosen lookup). A site that states the panel or its text in `observed` keeps the panel.
+ * The create dialog shows a missing right in the validation summary, without a message panel (recorded 2026-12-24, two
+ * runs, for a chosen lookup). A site that states the panel or its text in `observed` keeps the panel.
  */
 function dialogRefusal(error, observed) {
   if (error?.code !== 'PermissionDenied' || error.details?.validationErrors?.length) return error;
