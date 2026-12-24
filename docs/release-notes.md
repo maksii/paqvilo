@@ -928,6 +928,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   text, for example with `coalesce(<value>, '')` or `string(<value>)`.
 - `?['name']` on a text, number or yes/no value fails the action, and so does a character read by position. Check the type,
   parse with `json()` or use `substring`.
+- `json()` of a text now reads what Power Automate reads: `json('1 2')` is 1, `json('')` is null, and `[1,]` and `{a:1}` work. A
+  branch that runs after a failed `json()` no longer runs for such a text; check the value instead.
+- `iterationIndexes()` in the condition of its own Until loop fails the loop. Count with a variable there.
+- A flow with `body()`, `outputs()`, `actionBody()` or `actionOutputs()` without an action name is refused before it runs. Add the
+  name.
 - `json()` of `null`, a number or a yes/no value fails; leave it out there. `xml()` keeps other XML content unread, so
   content that is no XML fails later, in `xpath()` or `json()`.
 - With the local Dataverse API on, an HTTP trigger limited to the organization or to specific users refuses calls without
@@ -1546,7 +1551,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 #### Flows and connectors
 
 - Flows run the documented expression functions for text, collections, numbers, dates, time, URIs, base64, forms, XML and
-  XPath; `action()` and `listCallbackUrl()` stay refused. Date and number functions take a locale, and large and decimal
+  XPath, and `actionBody()` and `actionOutputs()`. `action()`, `appsetting()` and `listCallbackUrl()` in the inputs of an action fail
+  that action, not the flow, with the warning `FLOW_FUNCTION_UNKNOWN`. Date and number functions take a locale, and large and decimal
   numbers keep their digits.
 - Http actions send Basic and Raw authentication (others warn `HTTP_AUTHENTICATION_NOT_SENT`), read form and multipart
   answers and pass files. A Response keeps text, files and its content type.

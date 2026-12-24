@@ -135,6 +135,20 @@ test('sort finds its property in any letter case and names what it cannot sort b
     );
 });
 
+// @test-kind observation: recorded on hosted flows, 2026-12-24, two runs: numbers of both types in a plain array
+test('sort takes whole numbers beside others in a plain array', () => {
+  assert.deepEqual(
+    ...table([
+      ["sort(json('[3,1.5,2]'))", [1.5, 2, 3]],
+      ["sort(json('[3,1.5]'))", [1.5, 3]],
+      ["sort(json('[1,2.0,3,0.5]'))", [0.5, 1, 2, 3]],
+      ["sort(json('[null,3,1.5]'))", [null, 1.5, 3]],
+      ["sort(createArray(div(7,2),int('1'),float('2')))", [1, 2, 3]],
+    ]),
+  );
+  invalid(`sort(json('[1.5,"a"]'))`);
+});
+
 // @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: the order of texts, yes/no values and null in sort
 test('sort orders the texts of an array by code unit and the texts of a property by language', () => {
   const sorted = (items) => value(`sort(json('${JSON.stringify(items).replaceAll("'", "''")}'))`),
@@ -620,8 +634,9 @@ test('iterationIndexes counts the iterations of an enclosing Until loop, and tri
       Loop: {
         type: 'Until',
         runAfter: { Seen: ['Succeeded'] },
-        expression: "@equals(iterationIndexes('Loop'), 2)",
-        limit: { count: 5, timeout: 'PT1H' },
+        // The condition cannot read the index of its own loop (recorded on hosted flows, 2026-12-24, two runs).
+        expression: '@equals(1, 2)',
+        limit: { count: 3, timeout: 'PT1H' },
         actions: {
           Each: {
             type: 'Foreach',
@@ -662,16 +677,20 @@ test('trigger form data and parts read a form that started the flow', () => {
   assert.deepEqual(value('triggerMultipartBody(0)', { input: { $multipart: [{ headers: {}, body: part }] } }), part);
 });
 
-test('a function without a meaning in a local run is refused with its reason', () => {
+// In the inputs of an action they fail the action (recorded on hosted flows, 2026-12-24, two runs: flow-action-functions.test.mjs).
+test('a function without a meaning in a local run is refused with its reason outside the inputs of an action', () => {
   for (const [expression, reason] of [
     ['action()', /Unsupported local flow function: action\. .*not kept locally/],
     ['listCallbackUrl()', /Unsupported local flow function: listCallbackUrl\. .*no callback URL/],
-    ['actionOutputs()', /Unsupported local flow function: actionOutputs\. .*Use outputs\(\)/],
-  ]) {
-    assert.throws(() => value(expression), { status: 501, code: 'LocalFlowUnsupported', message: reason });
-    const contract = inspectFlowDefinition(
-      definition({ Use: { type: 'Compose', runAfter: {}, inputs: '@' + expression } }),
-    );
-    assert.equal(contract.supported, false);
-  }
+    ["appsetting('x')", /Unsupported local flow function: appsetting\. .*Standard logic app/],
+  ])
+    for (const action of [
+      { type: 'Switch', expression: '@' + expression, cases: {} },
+      { type: 'Until', expression: `@equals(${expression}, 1)`, limit: { count: 1 }, actions: {} },
+      { type: 'OpenApiConnectionWebhook', inputs: { parameters: { url: '@' + expression } } },
+    ]) {
+      const contract = inspectFlowDefinition(definition({ Use: { runAfter: {}, ...action } }));
+      assert.equal(contract.supported, false);
+      assert.match(contract.errors.join(), reason);
+    }
 });

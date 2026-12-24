@@ -477,10 +477,16 @@ The interpreter implements these functions, and refuses an argument count outsid
 `uriPathAndQuery`, `uriPort`, `uriQuery`, `uriScheme`, `encodeXmlName`, `decodeXmlName`, `encodeXmlValue`,
 `decodeXmlValue`, `trimByteOrderMark`, `xml`, `xpath`, `parse`, `formDataValue`, `formDataMultiValues`,
 `multipartBody`, `triggerFormDataValue`, `triggerFormDataMultiValues`, `triggerMultipartBody`, `getFutureTime`,
-`getPastTime`, `convertFromUtc`, `convertToUtc`, `convertTimeZone`, `dateDifference`, `formatTimeSpan` and
-`parseDateTime`
-([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)). `action`,
-`listCallbackUrl`, `actionBody`, `actionOutputs` and `appsetting` are refused with their reason.
+`getPastTime`, `convertFromUtc`, `convertToUtc`, `convertTimeZone`, `dateDifference`, `formatTimeSpan`,
+`parseDateTime`, `actionBody` and `actionOutputs`
+([function reference](https://learn.microsoft.com/en-us/azure/logic-apps/expression-functions-reference)). `actionBody` and `actionOutputs` read the
+same as `body` and `outputs`. A flow that calls one of these four without a name is refused before it runs; Power Automate does not
+turn it on (recorded 2026-12-24, for `outputs` assumed).
+
+`action`, `listCallbackUrl` and `appsetting` fail the action that has them in its inputs when it runs (`InvalidTemplate`, `The
+template function 'action' is not expected at this location.`, recorded 2026-12-24 in a `Compose`), and `contract.warnings` names
+them with `FLOW_FUNCTION_UNKNOWN`. In a condition, a loop, a trigger condition and a webhook they are refused with their reason
+(not recorded).
 
 Any other name is not a function of the language, for example `property`. It fails the action that calls it when that action
 runs, as recorded on hosted flows (`InvalidTemplate`, `The template function 'property' is not defined or not valid.`), and
@@ -527,7 +533,14 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
   and `nthIndexOf` ignore case. `sort` takes numbers, texts or Booleans of one type, or objects with the name of such a
   property. A plain array orders texts by code unit (`A`, `B`, `a`), null first; a property orders them by language without
   letter case (`A`, `a`, `B`), as `greater` and `less` compare two texts (recorded 2026-12-23). By property, null beside texts and 1.5 beside 3 are different types
-  and fail (recorded 2026-12-23); a plain array takes null beside texts, and here also 1.5 beside 3 (not recorded).
+  and fail (recorded 2026-12-23); a plain array takes null beside texts or numbers, and 1.5 beside 3 (recorded 2026-12-24). A property that is
+  `3.0` in one object and `1.5` in another sorts in Power Automate and fails here: a JSON number `3.0` is read as `3`.
+- **`json` of a text** reads more than strict JSON, as recorded on hosted flows on 2026-12-24. It ignores what follows the first
+  value: `json('1 2')` is 1. It takes a further comma (`[1,]`), names without quotes (`{a:1}`), single quotes, a comment before the
+  value, `NaN`, `Infinity` and `undefined`, `.5`, `1.`, `01`, `0x1F` (31) and `new Date(1)`. An empty text is null. Any other form,
+  such as `010`, `-Infinity` or a comment further inside, is refused with a local text (not recorded).
+- **`iterationIndexes('<until>')`** counts from 0 and works inside that loop only. In the loop's own condition, with the name of an
+  Apply to each and outside the loop it fails the action (recorded 2026-12-24).
 - **Numbers.** `float` and `isFloat` read a text as .NET does, in the invariant culture or the locale given: group
   separators anywhere before the decimal separator, and the sign before or after (`'12,345-'`). `decimal`
   computes as .NET's decimal and `string(decimal(...))` writes every digit; the result used as a number is a float of about
@@ -628,7 +641,7 @@ is null.
 }
 ```
 
-- **Recorded reasons:** `length` and `json` of an object, `json` of text that starts with no JSON value, `base64ToString` of
+- **Recorded reasons:** `length` and `json` of an object, `json` of text that is no JSON, `base64ToString` of
   null, `formDataValue`, `formDataMultiValues` and `multipartBody` of another type of body, `formDataValue` of a repeated
   field, `xml` of form data or multipart content, `xpath` of content that is no XML, `?['name']` on a text, `int` of a text
   that is no integer, `greater` and `startsWith` of null, and a `Wait` until a text that is no date. These have the text of the service. The names of other types in these texts (`Integer`,

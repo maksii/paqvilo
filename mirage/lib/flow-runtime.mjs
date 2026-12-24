@@ -22,11 +22,7 @@ import { COLLECTION_FUNCTIONS, compareTexts } from './flow-collection-functions.
 import { CONTENT_FUNCTIONS, flowText, formValue, formValues, multipartBody } from './flow-content-functions.mjs';
 import { headerValue, responseContentType } from './http-content.mjs';
 import { DATE_FUNCTIONS, evaluateDateFunction, waitDue } from './flow-dates.mjs';
-import {
-  FLOW_EXPRESSION_ARITY,
-  LOCALLY_UNAVAILABLE_FUNCTIONS,
-  isLanguageFunction,
-} from './flow-expression-functions.mjs';
+import { FLOW_EXPRESSION_ARITY, MISPLACED_FUNCTIONS, isLanguageFunction } from './flow-expression-functions.mjs';
 import { NUMBER_FUNCTIONS, decimalArithmetic, floatDecimals, isDecimalResult } from './flow-number-functions.mjs';
 import { flowTicks } from './flow-ticks.mjs';
 import {
@@ -38,6 +34,9 @@ import {
   httpActionFailure,
   isNoAnswerInTime,
   integerFailure,
+  loopScopeFailure,
+  misplacedFunctionFailure,
+  oneParameterFailure,
   parameterFailure,
   selectionFailure,
   skippedByBranch,
@@ -630,11 +629,11 @@ function equivalent(a, b) {
 }
 const ARITHMETIC_FUNCTIONS = new Set(['add', 'sub', 'mul', 'div', 'mod']);
 const UNSUPPORTED_FUNCTION = 'Unsupported local flow function: ';
+const isMisplaced = (name) => own(MISPLACED_FUNCTIONS, name.toLowerCase());
 // The same refusal as fail(), with the function name carried on the error for the action inspection.
 const unsupportedFunction = (name) => {
   try {
-    const reason = own(LOCALLY_UNAVAILABLE_FUNCTIONS, name.toLowerCase());
-    fail(UNSUPPORTED_FUNCTION + name + (reason ? '. ' + LOCALLY_UNAVAILABLE_FUNCTIONS[name.toLowerCase()] : ''));
+    fail(UNSUPPORTED_FUNCTION + name + (isMisplaced(name) ? '. ' + MISPLACED_FUNCTIONS[name.toLowerCase()] : ''));
   } catch (error) {
     error.unsupportedFunction = name;
     throw error;
@@ -645,6 +644,17 @@ const invalidOperandCount = (name) => {
     fail('Invalid argument count for ' + name);
   } catch (error) {
     error.invalidOperandCount = true;
+    throw error;
+  }
+};
+// The functions that read an action by its name. A flow that calls one without a name cannot be turned on (recorded 2026-12-24;
+// outputs() follows the others).
+const ACTION_FUNCTIONS = new Set(['body', 'outputs', 'actionbody', 'actionoutputs']);
+const missingActionName = (name) => {
+  try {
+    fail(`The template language function '${name}' must have at least one parameter.`);
+  } catch (error) {
+    error.missingActionName = true;
     throw error;
   }
 };
@@ -669,12 +679,18 @@ function checkFlowCall(node) {
   const n = node.name.toLowerCase(),
     signature = Object.hasOwn(FLOW_EXPRESSION_ARITY, n) && FLOW_EXPRESSION_ARITY[n];
   if (!signature) unsupportedFunction(node.name);
+  if (!node.args.length && ACTION_FUNCTIONS.has(n)) missingActionName(node.name);
   if (node.args.length < signature[0] || node.args.length > signature[1]) invalidOperandCount(node.name);
   return n;
 }
-// A call that is evaluated: a function that the language does not have fails the expression, as recorded 2026-12-22.
+// A call that is evaluated: a function that the language does not have or does not take here fails the expression, as recorded
+// 2026-12-22 and 2026-12-24.
 function evaluatedCall(node) {
-  if (!isLanguageFunction(node.name)) throw unknownFunctionFailure(node.name);
+  const n = node.name.toLowerCase();
+  if (!isLanguageFunction(n)) throw unknownFunctionFailure(node.name);
+  if (isMisplaced(n)) throw misplacedFunctionFailure(node.name);
+  if (n === 'iterationindexes' ? node.args.length !== 1 : ACTION_FUNCTIONS.has(n) && node.args.length > 1)
+    throw oneParameterFailure(node.name);
   return checkFlowCall(node);
 }
 // A condition object is { operator: operand | operands }. The designer writes and/or around a single row, so these
@@ -961,7 +977,8 @@ export function inspectFlowDefinition(
     badRequest = false,
     parallel = 0;
   const unsentAuthentication = [],
-    unknownFunctions = [];
+    unknownFunctions = [],
+    misplacedFunctions = [];
   // Only Basic and Raw authentication of an Http action is sent (connector-runtime.mjs httpRequest).
   const inspectHttpAuthentication = (action, key, connection) => {
     const authentication = action.inputs?.authentication;
@@ -1199,6 +1216,7 @@ export function inspectFlowDefinition(
     const expressions = inspectActionExpressions(action, key);
     errors.push(...expressions.errors);
     unknownFunctions.push(...expressions.unknown.map((name) => ({ key, name })));
+    misplacedFunctions.push(...expressions.misplaced.map((name) => ({ key, name })));
   };
   const visitBranches = (action, key, depth, skipped, loop) => {
     if (action.actions) visit(action.actions, key + '/', depth + 1, skipped, loop);
@@ -1276,16 +1294,20 @@ export function inspectFlowDefinition(
         unsentAuthentication.map(({ key, type }) => `${key} (${type})`).join(', ') +
         ': only the types Basic and Raw are sent locally.',
     });
-  if (unknownFunctions.length)
-    warnings.push({
-      code: 'FLOW_FUNCTION_UNKNOWN',
-      severity: 'warning',
-      actions: [...new Set(unknownFunctions.map(({ key }) => key))],
-      message:
-        'Workflow expressions have no function ' +
-        [...new Set(unknownFunctions.map(({ key, name }) => `${name} (${key})`))].join(', ') +
-        ': the action fails when it runs, as it does in Power Automate.',
-    });
+  for (const [functions, problem] of [
+    [unknownFunctions, 'Workflow expressions have no function '],
+    [misplacedFunctions, 'The inputs of an action do not take the function '],
+  ])
+    if (functions.length)
+      warnings.push({
+        code: 'FLOW_FUNCTION_UNKNOWN',
+        severity: 'warning',
+        actions: [...new Set(functions.map(({ key }) => key))],
+        message:
+          problem +
+          [...new Set(functions.map(({ key, name }) => `${name} (${key})`))].join(', ') +
+          ': the action fails when it runs, as it does in Power Automate.',
+      });
   const unknownConditions = unknownConditionFunctions(Object.values(definition?.triggers ?? {})[0]);
   if (unknownConditions.length)
     warnings.push({
@@ -1429,11 +1451,11 @@ export function parseFlowExpression(source) {
   return result;
 }
 
-// The diagnostic keeps its code and message. What failed (an unsupported function, by name, or an operand count) is
-// carried as a non-enumerable property.
+// The diagnostic keeps its code and message. What failed (an unsupported function, by name, an operand count or a missing action
+// name) is carried as a non-enumerable property.
 function flowDiagnostic(error) {
   const diagnostic = { code: error.code ?? 'LocalFlowUnsupported', message: error.message };
-  for (const property of ['unsupportedFunction', 'invalidOperandCount'])
+  for (const property of ['unsupportedFunction', 'invalidOperandCount', 'missingActionName'])
     if (error[property] !== undefined)
       Object.defineProperty(diagnostic, property, { value: error[property], enumerable: false });
   return diagnostic;
@@ -1527,9 +1549,7 @@ function stringDiagnostics(value) {
 // and a value that is no condition, in nested groups and operand expressions too.
 function conditionDiagnostics(value) {
   if (typeof value === 'string')
-    return stringDiagnostics(value).filter(
-      (diagnostic) => diagnostic.unsupportedFunction !== undefined || diagnostic.invalidOperandCount,
-    );
+    return stringDiagnostics(value).filter((diagnostic) => refusesFlow(diagnostic) || diagnostic.invalidOperandCount);
   try {
     const { operator, operands } = flowConditionCall(value);
     return operands.flatMap((operand) =>
@@ -1550,16 +1570,22 @@ function hasCondition(action) {
     action.type === 'Until' && ['string', 'object'].includes(typeof action.expression) && action.expression !== null
   );
 }
-// Only an unsupported function refuses the flow for an ordinary expression: a malformed one keeps its runtime failure,
-// which an action can route with runAfter. So does a function that the language does not have, in the inputs of an action
-// (recorded 2026-12-22) and in a condition, a loop or a Switch (recorded 2026-12-23).
-// Answers { errors, unknown }: the refusals, and the names of the functions that only fail their action.
+// Only an unsupported function and a missing action name refuse the flow for an ordinary expression: a malformed one keeps its
+// runtime failure, which an action can route with runAfter. So does a function that the language does not have, in the inputs of
+// an action (recorded 2026-12-22) and in a condition, a loop or a Switch (recorded 2026-12-23), and one that the inputs of an
+// action do not take (recorded 2026-12-24).
+// Answers { errors, unknown, misplaced }: the refusals, and the names of the functions that only fail their action.
+const refusesFlow = ({ unsupportedFunction: name, missingActionName: missing }) => name !== undefined || missing;
 function inspectActionExpressions(action, key) {
-  const condition = hasCondition(action);
+  const condition = hasCondition(action),
+    inputs = stringDiagnostics(action.inputs).filter(refusesFlow),
+    // A webhook may take listCallbackUrl(), so it stays refused there.
+    misplaced = String(action.type).endsWith('Webhook')
+      ? []
+      : inputs.filter(({ unsupportedFunction: name }) => name !== undefined && isMisplaced(name));
   const found = [
-    ...stringDiagnostics([action.inputs, action.foreach, condition ? undefined : action.expression]).filter(
-      (diagnostic) => diagnostic.unsupportedFunction !== undefined,
-    ),
+    ...inputs.filter((diagnostic) => !misplaced.includes(diagnostic)),
+    ...stringDiagnostics([action.foreach, condition ? undefined : action.expression]).filter(refusesFlow),
     ...(condition ? conditionDiagnostics(action.expression) : []),
   ];
   return {
@@ -1574,6 +1600,7 @@ function inspectActionExpressions(action, key) {
           '; configure an explicit action mock or disable it.',
       ),
     unknown: found.filter(isUnknownFunction).map((diagnostic) => diagnostic.unsupportedFunction),
+    misplaced: misplaced.map((diagnostic) => diagnostic.unsupportedFunction),
   };
 }
 
@@ -1833,10 +1860,9 @@ function evaluateCollectionFunction(n, a, node) {
       return undefined;
   }
 }
-// iterationIndexes(loop): the index (from 0, assumed) of the current iteration of an enclosing Until loop.
+// iterationIndexes(loop): the index (from 0) of the current iteration of an enclosing Until loop.
 function iterationIndex(name, state) {
-  if (!own(state.indexes, name))
-    fail('iterationIndexes() requires the name of an enclosing Until loop.', 400, 'LocalFlowExpression');
+  if (!own(state.indexes, name)) throw loopScopeFailure(name);
   return state.indexes[name];
 }
 const bodyOf = (name, state) => evaluateVariableFunction('body', [name], state);
@@ -1877,6 +1903,10 @@ function evaluate(node, state) {
     case 'parameters':
       if (!own(state.parameters, a[0])) fail('Unknown flow parameter.', 400, 'LocalFlowExpression');
       return state.parameters[a[0]];
+    case 'actionbody':
+      return evaluateVariableFunction('body', a, state);
+    case 'actionoutputs':
+      return evaluateVariableFunction('outputs', a, state);
     case 'body':
     case 'outputs':
     case 'actions':
@@ -3236,7 +3266,8 @@ export function executeFlowDefinition({
               run,
               stopped,
               condition: test,
-              scope: (frame) => ({ ...scope(frame), draws: sc.draws }),
+              // The condition does not know the index of its own loop (recorded 2026-12-24).
+              scope: (turn) => ({ ...scope(turn), indexes: frame.indexes, draws: sc.draws }),
               now: (mark) => taped(`${at}|until|${mark}`, runClock),
               recovered: () => recoverLoop(key, frame),
             }));

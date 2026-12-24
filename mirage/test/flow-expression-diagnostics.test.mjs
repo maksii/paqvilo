@@ -51,11 +51,13 @@ test('a function that no local run can answer is refused by its marker, and a fa
   const [diagnostic] = inspectFlowExpression('@unknownProvider()').diagnostics;
   assert.equal(diagnostic.unsupportedFunction, 'unknownProvider');
   assert.deepEqual(Object.keys(diagnostic), ['code', 'message']);
-  const refused = inspectFlowDefinition(flowWithAction('Compose', { type: 'Compose', inputs: '@listCallbackUrl()' }));
+  const refused = inspectFlowDefinition(
+    flowWithAction('Loop', { type: 'Foreach', foreach: '@listCallbackUrl()', actions: {} }),
+  );
   assert.equal(refused.supported, false);
   assert.match(
     refused.errors.join('\n'),
-    /Unsupported expression in Compose: Unsupported local flow function: listCallbackUrl/,
+    /Unsupported expression in Loop: Unsupported local flow function: listCallbackUrl/,
   );
   for (const inputs of ["@concat('x',)", "@endsWith('x')"])
     assert.equal(inspectFlowDefinition(flowWithAction('Compose', { type: 'Compose', inputs })).supported, true, inputs);
@@ -266,10 +268,12 @@ test('a function that the language does not have fails only its action and is na
   }
 });
 
+// In the inputs of an action a missing action name refuses the flow, and listCallbackUrl() only fails the action (recorded on
+// hosted flows, 2026-12-24, two runs).
 test('the flow contract reports an unsupported function in any expression of an unmocked action', () => {
   const unsupported = {
-    inputs: { type: 'Compose', inputs: '@listCallbackUrl()' },
-    interpolated: { type: 'Compose', inputs: 'Call @{listCallbackUrl()}' },
+    inputs: { type: 'Compose', inputs: '@body()' },
+    interpolated: { type: 'Compose', inputs: 'Call @{body()}' },
     conditionObject: {
       type: 'If',
       expression: { equals: ['@listCallbackUrl()', '2026'] },
@@ -278,14 +282,18 @@ test('the flow contract reports an unsupported function in any expression of an 
     foreach: { type: 'Foreach', foreach: '@listCallbackUrl()', actions: {} },
     select: {
       type: 'Select',
-      inputs: { from: '@createArray(1)', select: { value: '@listCallbackUrl()' } },
+      inputs: { from: '@createArray(1)', select: { value: '@body()' } },
     },
   };
   for (const [name, action] of Object.entries(unsupported)) {
     const d = flowWithAction(name, action);
     const inspected = inspectFlowDefinition(d);
     assert.equal(inspected.supported, false, name);
-    assert.match(inspected.errors.join('\n'), new RegExp(`Unsupported expression in ${name}: .*listCallbackUrl`), name);
+    assert.match(
+      inspected.errors.join('\n'),
+      new RegExp(`Unsupported expression in ${name}: .*(listCallbackUrl|'body' must have)`),
+      name,
+    );
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'mock' } }).supported, true, name);
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'disabled' } }).supported, true, name);
   }

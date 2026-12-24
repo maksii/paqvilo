@@ -7,6 +7,8 @@ export const FLOW_EXPRESSION_ARITY = Object.freeze({
   parameters: [1, 1],
   body: [1, 1],
   outputs: [1, 1],
+  actionbody: [1, 1],
+  actionoutputs: [1, 1],
   actions: [1, 1],
   items: [1, 1],
   concat: [1, 1000],
@@ -136,15 +138,14 @@ export const FLOW_EXPRESSION_ARITY = Object.freeze({
   formattimespan: [2, 3],
   parsedatetime: [1, 3],
 });
-/** Functions of the language that have no meaning in a local run, with the reason their refusal gives. */
-export const LOCALLY_UNAVAILABLE_FUNCTIONS = Object.freeze({
+/** Functions of the language that the inputs of an action do not take: the action fails when it runs (recorded 2026-12-24 in a
+ * Compose). What they do elsewhere is not recorded: a condition, a loop or a webhook with one is refused with this reason. */
+export const MISPLACED_FUNCTIONS = Object.freeze({
   action:
     'Tracked properties, a webhook unsubscribe request and the current action of a loop condition are not kept locally.',
   listcallbackurl: 'A local run has no callback URL that a service could call.',
-  actionbody: 'It is an older name; whether a hosted flow still has it is not recorded. Use body().',
-  actionoutputs: 'It is an older name; whether a hosted flow still has it is not recorded. Use outputs().',
   appsetting: 'It reads an app setting of a Standard logic app, which a local run does not have.',
 });
 /** Whether the language has a function of this name, also one that no local run can answer. */
 export const isLanguageFunction = (name) =>
-  [FLOW_EXPRESSION_ARITY, LOCALLY_UNAVAILABLE_FUNCTIONS].some((known) => Object.hasOwn(known, name.toLowerCase()));
+  [FLOW_EXPRESSION_ARITY, MISPLACED_FUNCTIONS].some((known) => Object.hasOwn(known, name.toLowerCase()));

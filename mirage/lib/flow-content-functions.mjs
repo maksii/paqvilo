@@ -6,6 +6,7 @@
 import { DataError } from './data-error.mjs';
 import { isExactNumeric, parseExactJson } from './exact-numeric.mjs';
 import { flowValueText } from './flow-actions.mjs';
+import { JsonTextError, readJsonText } from './flow-json-text.mjs';
 import {
   decodeXmlName,
   decodeXmlText,
@@ -165,11 +166,18 @@ function json([value]) {
   if (content && isXml(content)) return xmlToJson(parseFlowXml(xmlText(value)));
   if (typeof value !== 'string' && (!content || formKind(content)))
     throw parameterFailure('json', 'a string or an XML', value);
-  const text = content ? wrappedText(value) : value;
+  return jsonOfText(content ? wrappedText(value) : value);
+}
+function jsonOfText(text) {
   try {
     return parseExactJson(text);
   } catch (error) {
-    if (error instanceof SyntaxError) throw jsonTextFailure(text);
+    if (!(error instanceof SyntaxError)) return fail('Invalid JSON expression value.');
+  }
+  try {
+    return readJsonText(text);
+  } catch (error) {
+    if (error instanceof JsonTextError) throw jsonTextFailure(text, error.message);
     return fail('Invalid JSON expression value.');
   }
 }

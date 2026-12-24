@@ -116,6 +116,13 @@ export const joinFailure = (action, value) =>
 /** A function that the language does not have. */
 export const unknownFunctionFailure = (name) => failure(`The template function '${name}' is not defined or not valid.`);
 
+/** A function that the language has, but not in the inputs of an action. */
+export const misplacedFunctionFailure = (name) =>
+  failure(`The template function '${name}' is not expected at this location.`);
+/** A function of one parameter that is called with another number of them. */
+export const oneParameterFailure = (name) =>
+  failure(`The template language function '${name}' must have only one parameter.`);
+
 /** The type of a value as these texts name it. 'Object', 'Null' and 'String' are recorded; the other names are JTokenType's. */
 export function flowTypeName(value) {
   if (value == null) return 'Null';
@@ -145,12 +152,12 @@ const SIMPLE_TYPES = ['String', 'Integer', 'Float', 'Boolean'];
 const simpleTypes = SIMPLE_TYPES.join(', ');
 const sortFailure = (text) => failure(`The template language function 'sort' ${text} ${usage('sort')}`);
 /** Throws when sort() does not take these values, the items of an array or the values of their property `name`: all of them
- * have one simple type, where 1.5 and 3 differ. A null stands among the texts of a plain array only. */
+ * have one simple type, where 1.5 and 3 differ. A plain array takes null among its texts or numbers, and whole numbers beside
+ * others (recorded 2026-12-23 and 2026-12-24). */
 export function checkSortTypes(values, name) {
   const types = new Set(values.map(flowTypeName));
   if (name == null) {
-    if (types.has('String')) types.delete('Null');
-    // Whether a plain array takes whole numbers beside others is not recorded: it does here.
+    if (['String', 'Integer', 'Float'].some((type) => types.has(type))) types.delete('Null');
     if (types.has('Integer')) types.delete('Float');
     if (types.size > 1 || ![...types].every((type) => SIMPLE_TYPES.includes(type)))
       throw sortFailure(
@@ -176,6 +183,13 @@ export const startsWithFailure = (value) =>
 // A failure whose text quotes values, with the text of a run that keeps values secret.
 const quoting = (message, ...values) =>
   Object.assign(failure(message(...values)), { sealed: message(...values.map(() => '(hidden)')) });
+/** iterationIndexes() of a name that is no Until loop around the action. */
+export const loopScopeFailure = (name) =>
+  quoting(
+    (action) =>
+      `Template language expression cannot be evaluated: the template action '${action}' is not defined at current scope.`,
+    name,
+  );
 /** A time zone that is not known; the recorded text ends with a space. */
 export const timeZoneFailure = (name, zone) =>
   quoting(
@@ -196,22 +210,15 @@ export const localTimeFailure = (name, timestamp, zone) =>
 const SHOWN_TEXT = 10_000;
 const shownText = (text) =>
   text.length > SHOWN_TEXT ? `${text.slice(0, SHOWN_TEXT)}... (${text.length} characters)` : text;
-/** json() of a text that is not JSON. The text is part of the message; `sealed` is the message of a run that keeps values secret. */
-export function jsonTextFailure(text) {
-  const message = (value, reason) =>
-    `The template language function 'json' parameter is not valid. The provided value ${value} cannot be parsed: '${reason}'. ${usage('json')}`;
-  return Object.assign(failure(message(`'${shownText(text)}'`, unparsed(text))), {
+/** json() of a text that is not JSON, with the `reason` of its reader (flow-json-text.mjs). The text is part of the message;
+ * `sealed` is the message of a run that keeps values secret. */
+export function jsonTextFailure(text, reason) {
+  const message = (value, why) =>
+    `The template language function 'json' parameter is not valid. The provided value ${value} cannot be parsed: '${why}'. ${usage('json')}`;
+  return Object.assign(failure(message(`'${shownText(text)}'`, reason)), {
     sealed: message('(hidden)', 'The text is not valid JSON.'),
   });
 }
-// Json.NET's text for a first character that starts no value. Its texts for any other fault are not recorded.
-const unparsed = (text) => {
-  const lines = /^\s*/.exec(text)[0].split(/\r\n|\r|\n/),
-    first = text.trimStart()[0];
-  return first === undefined || /[-[{"'/\dtfnuNI]/.test(first)
-    ? 'The text is not valid JSON.'
-    : `Unexpected character encountered while parsing value: ${first}. Path '', line ${lines.length - 1}, position ${lines.at(-1).length}.`;
-};
 
 /** A property selected from a value that has none; `expression` is the whole expression that selects it. */
 export const selectionFailure = (expression, property, value) =>
