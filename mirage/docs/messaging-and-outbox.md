@@ -183,17 +183,33 @@ The outbox captures messages as rows of `paqvilo_outboxentry` and keeps the newe
 
 ### Connector send actions
 
-A connection with `provider: outbox` records the send actions of a flow (or a canvas or code app) in the outbox. It
-needs no pack and no credentials. **Nothing is sent.**
+The chat and mail actions in the table below only send. Mirage records them in the outbox by default, for a flow and for
+a canvas or code app, with every deployment profile. This needs no connection, pack or credentials. **Nothing is sent**,
+and Mirage opens no network connection for it. Read the entries with `GET /_sim/api/outbox?channel=teams`.
+
+Most projects need no `connections` entry for these connectors. Add one in these cases:
+
+- A pack serves the connector. Then nothing is captured by default. Name the pack with `provider: pack:<id>`, or choose
+  the capture with `provider: outbox`.
+- One connection must differ from the others, for example a pack for one mailbox and the outbox for the rest.
+
+Before you add or keep an entry, check with the operation list or a flow run whether the flow already works without it.
+An error that names an unbound connection reference means that the action also reads or waits, or that a pack serves the
+connector.
 
 ```yaml
 connections:
-  x_chat: { connector: shared_teams, provider: outbox, evidence: Invented local capture }
-  x_mail: { connector: shared_office365, provider: outbox, evidence: Invented local capture }
+  shared_teams: { provider: outbox } # every connection of the connector
+  x_mail: { provider: 'pack:contoso-mail' } # one connection reference, by its logical name
+  6f1c0000000040008000000000000001: { provider: outbox } # one connection ID of a deployment profile
 ```
 
-The key is the logical name of the flow's connection reference, the connection ID a deployment profile binds, or the
-connector ID for an action without a reference. Read the entries with `GET /_sim/api/outbox?channel=teams`.
+One entry is enough for all deployment profiles. When several match, the first one of this list decides, also when it does
+not serve the action:
+
+1. the connection ID that the deployment binds to the reference;
+2. the logical name of the connection reference (case insensitive);
+3. the connector ID.
 
 | Connector          | Channel   | Actions (operation IDs)                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -203,13 +219,15 @@ connector ID for an action without a reference. Read the entries with `GET /_sim
 | `shared_sendmail`  | `email`   | `SendEmailV3`, `SendEmail`                                                                                                                                                                                                                                                                                                                                                  |
 
 - **Teams.** `to` holds the chat recipients, or `<team id>/<channel id>` for a channel post. `from` is the "Post as"
-  value. A card is stored as its JSON text. The action answers `{ id }` with the entry ID.
+  value. A card is stored as its JSON text. The action answers `{ id }` with the entry ID. What a hosted post answers is not
+  recorded: a later step that reads another output, such as a message link, gets nothing.
 - **Mail.** `to`, `cc` and `bcc` are split at `;` (the Mail connector also at `,`). Attachments follow the
   [attachment rules](#outbox). The action answers no content.
 - **Parameters.** The names follow the connector reference. No recorded export confirms them for the deprecated actions,
   such as `SendEmail` or `PostMessageToChannel`. If a flow of yours uses other names, the send fails as described below.
 - **Failures.** A send without a recipient, message or (mail) subject fails with 400 and records nothing.
-- Other actions of these connectors, the ones that wait for a response included, stay unsupported. Mock or disable
+- Other actions of these connectors stay unsupported and never answer by themselves: the ones that read, such as getting
+  messages or listing channels, the ones that wait for a response, and every operation the table does not name. Mock or disable
   them, or serve them with a [pack connector](operations.md#connections-and-connectors).
 - An entry joins the run's transaction, so a failed transaction records nothing.
 

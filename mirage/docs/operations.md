@@ -868,9 +868,15 @@ defaults:
 
 A standalone project uses the same `dataverse` and `connections` keys at its root. To vary the local
 user by deployment, set `ConnectionId` in the profile's [connection references](deployment-profiles.md)
-and key the connection by that ID. An `outbox` connection keyed by a reference's logical name also needs no deployment
-row. A bound ID takes precedence, including when that ID is missing from
-the local configuration. Unresolved users and unbound external connectors keep flows in placeholder
+and key the connection by that ID. A bound ID takes precedence, including when that ID is missing from
+the local configuration.
+
+The chat and mail connectors (`shared_teams`, `shared_office365`, `shared_outlook` and `shared_sendmail`) are easier: an
+entry keyed by the connection ID, the logical name or the connector ID applies with every deployment profile, and an
+action that only sends is captured in the outbox without an entry. See
+[connector send actions](messaging-and-outbox.md#connector-send-actions).
+
+Unresolved users and unbound external connectors keep flows in placeholder
 mode. An explicit `flowIdentities` entry for a flow still wins over its Dataverse connections.
 
 A binding by reference activates every supported row flow that uses the reference. To run one flow as a user, name the
@@ -902,7 +908,7 @@ and binds Dataverse actions on its own. Portal role access and flow connection i
 | `azure-tables`            | behaviour (native envelope: contract)                 | [Azure Table Storage V2 actions](azure-tables-connector.md) on a configured local table.                                                                                                                                                                                                                                                                                                                                                             |
 | `memory-queue`            | behaviour (native envelope: contract)                 | Service Bus queue actions `SendMessage`, `SendMessages`, `GetMessagesFromQueueWithPeekLock`, `CompleteMessageInQueue`, `AbandonMessageInQueue`, `DeadLetterMessageInQueue` over the [local bus](messaging-and-outbox.md#local-message-bus); `queueType: DeadLetter` reads the dead-letter queue. Inside a run they join its transaction (a nested receive cannot wait: 400). Without a bus: 503 `ProviderUnavailable`. Topic actions are not mapped. |
 | `approvals`               | behaviour (native envelope: contract)                 | `CreateAnApproval`, `StartAndWaitForAnApproval`, `WaitForAnApproval`; see [flow runs](#flow-runs-waits-and-approvals).                                                                                                                                                                                                                                                                                                                               |
-| `outbox`                  | behaviour (native envelope: contract)                 | Capture only: the chat and mail send actions of the Teams, Outlook and Mail connectors become [outbox entries](messaging-and-outbox.md#connector-send-actions); nothing is sent. Used only when a connection names it.                                                                                                                                                                                                                               |
+| `outbox`                  | behaviour (native envelope: contract)                 | Capture only: the chat and mail send actions of the Teams, Outlook and Mail connectors become [outbox entries](messaging-and-outbox.md#connector-send-actions); nothing is sent. The default for these actions; a connection can name it.                                                                                                                                                                                                            |
 | `custom-connector:<name>` | contract                                              | A Solution custom connector compiled from its OpenAPI 2.0 definition ([below](#custom-connectors)).                                                                                                                                                                                                                                                                                                                                                  |
 
 ```yaml

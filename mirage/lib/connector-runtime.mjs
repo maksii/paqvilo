@@ -1489,8 +1489,8 @@ const connectorOutbox = (outbox, request, context) =>
           ),
       })
     : null;
-// `provider: outbox` on a project connection: the chat and mail send actions are captured, never sent. It serves a
-// connector only when a connection names it.
+// The chat and mail actions that only send are captured, never sent: by default, or by `provider: outbox` on a project
+// connection.
 function outboxProvider(outbox) {
   const operations = [...new Set(Object.values(OUTBOX_OPERATIONS).flat())];
   return {
@@ -1508,27 +1508,22 @@ function outboxProvider(outbox) {
     },
   };
 }
-// Providers that serve a connector only when a project connection names them.
+// Providers that never are a connector's default for all its operations: a project connection names them, and the outbox
+// also takes the operations that only send.
 const EXPLICIT_PROVIDERS = new Set(['fixture', 'outbox']);
-// Providers whose connection, keyed by a connection reference's logical name, binds that reference without a
-// deployment row: a local Dataverse identity and the capture-only outbox.
-const LOCAL_REFERENCE_PROVIDERS = new Set(['dataverse', 'outbox']);
-function localReferenceIds(connections) {
+// The chat and mail connectors, whose project connection may be keyed by connection ID, logical name or connector ID.
+const isMessaging = (connectorId) => Object.hasOwn(OUTBOX_OPERATIONS, connectorId);
+/** The connection IDs by logical name in lower case; null where two keys differ by case only. */
+function connectionIdsByName(connections) {
   const ids = new Map();
-  for (const [id, entry] of Object.entries(connections)) {
-    if (!LOCAL_REFERENCE_PROVIDERS.has(entry?.provider)) continue;
+  for (const id of Object.keys(connections)) {
     const key = id.toLowerCase();
     ids.set(key, ids.has(key) ? null : id);
   }
   return ids;
 }
-// Whether a local connection may serve an unbound reference: its provider serves the action's connector, and a reference
-// row naming another connector rules it out. resolveBoundConnection checks the connection's own `connector`.
-function servesReference({ provider }, connectorId, row) {
-  const served =
-    provider === 'dataverse' ? connectorId === DATAVERSE_CONNECTOR : Object.hasOwn(OUTBOX_OPERATIONS, connectorId);
-  return served && (!row?.connectorid || connectorOf(row.connectorid) === connectorId);
-}
+// A reference row that names another connector than the action rules every local connection out.
+const rowServes = (row, connectorId) => !row?.connectorid || connectorOf(row.connectorid) === connectorId;
 function packProvider(pack, outbox = null) {
   const connectors = Object.keys(pack.connectors);
   const operations = [...new Set(connectors.flatMap((id) => Object.keys(pack.connectors[id].operations)))];
@@ -2065,7 +2060,7 @@ function dispatchConnectorCall({
   definitions,
   connections,
   store,
-  defaultProvider,
+  defaultProviderId,
   resolve,
   registry,
   supportsOperation,
@@ -2084,10 +2079,10 @@ function dispatchConnectorCall({
     !connection &&
     definitions.has(connectorId) &&
     !Object.hasOwn(connections, connectorId) &&
-    !defaultProvider(connectorId)
+    !defaultProviderId(connectorId, operationId)
   )
     fail('ConnectorNotSimulated', 'The connector operation has a definition but no simulated behaviour.');
-  const resolved = connection ?? resolve({ connectorId, principal: context.principal });
+  const resolved = connection ?? resolve({ connectorId, operationId, principal: context.principal });
   setResolved(resolved);
   const provider = registry.get(resolved.provider);
   if (!provider) fail('ConnectorNotConfigured', 'The connection names a provider that is not registered.');
@@ -2338,7 +2333,13 @@ export function createConnectorRuntime({
       );
     return builtIn ?? owners[0] ?? null;
   };
-  const localReferences = localReferenceIds(connections);
+  const localReferences = connectionIdsByName(connections);
+  const localReference = (logicalName) => localReferences.get(String(logicalName).toLowerCase());
+  /** An action that only sends, of a connector that no pack or other provider serves, goes to the outbox. */
+  const capturedByDefault = (connectorId, operationId) =>
+    Boolean(outbox) && Boolean(OUTBOX_OPERATIONS[connectorId]?.includes(operationId)) && !defaultProvider(connectorId);
+  const defaultProviderId = (connectorId, operationId) =>
+    defaultProvider(connectorId)?.id ?? (capturedByDefault(connectorId, operationId) ? 'outbox' : null);
   const roleProfiles = new WeakSet();
   const principalOf = (value, provider, connectorId) => {
     if (value == null) return null;
@@ -2381,6 +2382,7 @@ export function createConnectorRuntime({
     connectionReferences,
     connectionId = null,
     principal = null,
+    operationId = null,
   } = {}) {
     syncCustom();
     if (principal?.unresolved) fail('ConnectionUnauthorized', principal.unresolved);
@@ -2408,41 +2410,69 @@ export function createConnectorRuntime({
       if (principal && connectorId === DATAVERSE_CONNECTOR) return result('dataverse', null, null); // flowIdentities override
       fail('ConnectionNotBound', message);
     };
-    const selection = selectConnectionId(connectionId, connectionName, referenceLogicalName, connectorId, unbound);
+    const call = { connectorId, operationId };
+    const selection = selectConnectionId(connectionId, connectionName, referenceLogicalName, call, unbound);
     if (selection.result) return selection.result;
     connectionId = selection.connectionId;
-    if (connectionId != null) return resolveBoundConnection(connectionId, connectorId, result, unbound);
-    const provider = defaultProvider(connectorId);
+    if (connectionId != null) return resolveBoundConnection(connectionId, call, result, unbound);
+    const provider = defaultProviderId(connectorId, operationId);
     if (!provider) fail('ConnectorNotConfigured', 'No local provider or project connection serves this connector.');
-    return result(provider.id, null, null);
+    return result(provider, null, selection.deployed ?? null);
   }
 
-  function selectConnectionId(connectionId, connectionName, referenceLogicalName, connectorId, unbound) {
-    if (connectionId == null && connectionName != null) {
-      if (!referenceLogicalName)
-        return { result: unbound('The action connection is not declared in the flow connectionReferences.') };
-      const row = (store?.state?.tables?.connectionreference ?? []).find((item) =>
-        same(item.connectionreferencelogicalname, referenceLogicalName),
-      );
-      // A declared local reference needs no deployment row. An explicit deployment still wins.
-      if (!row?.connectionid) {
-        const id = localReferences.get(String(referenceLogicalName).toLowerCase());
-        if (id && servesReference(connections[id], connectorId, row)) return { connectionId: id };
-      }
-      if (!row?.connectionid) return { result: unbound('The connection reference has no bound connection id.') };
-      connectionId = row.connectionid;
-    } else if (connectionId == null && Object.hasOwn(connections, connectorId)) connectionId = connectorId;
-    return { connectionId };
+  function selectConnectionId(connectionId, connectionName, referenceLogicalName, call, unbound) {
+    if (connectionId != null) return { connectionId };
+    if (connectionName == null)
+      return { connectionId: Object.hasOwn(connections, call.connectorId) ? call.connectorId : null };
+    if (!referenceLogicalName)
+      return { result: unbound('The action connection is not declared in the flow connectionReferences.') };
+    const row = (store?.state?.tables?.connectionreference ?? []).find((item) =>
+      same(item.connectionreferencelogicalname, referenceLogicalName),
+    );
+    const local = isMessaging(call.connectorId)
+      ? messagingConnection(row, referenceLogicalName, call, unbound)
+      : dataverseReference(row, referenceLogicalName, call);
+    if (local) return local;
+    if (!row?.connectionid) return { result: unbound('The connection reference has no bound connection id.') };
+    return { connectionId: row.connectionid };
   }
 
-  function resolveBoundConnection(connectionId, connectorId, result, unbound) {
+  // A local Dataverse identity keyed by the logical name needs no deployment row. An explicit deployment still wins.
+  function dataverseReference(row, logicalName, { connectorId }) {
+    if (row?.connectionid || connectorId !== DATAVERSE_CONNECTOR || !rowServes(row, connectorId)) return null;
+    const id = localReference(logicalName);
+    return id && connections[id]?.provider === 'dataverse' ? { connectionId: id } : null;
+  }
+
+  /**
+   * The connection of a chat or mail action, whether a deployment binds an ID or not. The entry of the connection ID comes
+   * before that of the logical name, and that before the one of the connector; the first one decides, also when it does not
+   * serve the action. Without an entry, an action that only sends is captured and null leaves the others refused.
+   */
+  function messagingConnection(row, logicalName, { connectorId, operationId }, unbound) {
+    const other = 'The connection reference belongs to another connector.';
+    if (!rowServes(row, connectorId)) return { result: unbound(other) };
+    if (row?.connectionid && Object.hasOwn(connections, row.connectionid)) return { connectionId: row.connectionid };
+    const named = localReference(logicalName);
+    if (named === null) return { result: unbound('Two project connections have this logical name in another case.') };
+    const id = named ?? (Object.hasOwn(connections, connectorId) ? connectorId : null);
+    if (id !== null) {
+      const provider = registry.get(connections[id]?.provider);
+      return provider && !provider.connectors.includes(connectorId)
+        ? { result: unbound('The provider of the project connection does not serve this connector.') }
+        : { connectionId: id };
+    }
+    return capturedByDefault(connectorId, operationId) ? { connectionId: null, deployed: row?.connectionid } : null;
+  }
+
+  function resolveBoundConnection(connectionId, { connectorId, operationId }, result, unbound) {
     const connection = Object.hasOwn(connections, connectionId) ? connections[connectionId] : null;
     if (!connection) return unbound('The bound connection id is not declared in the project connections.');
     if (connection.connector && connection.connector !== connectorId)
       return unbound('The bound connection belongs to another connector.');
     return result(
       connection.provider ??
-        defaultProvider(connectorId)?.id ??
+        defaultProviderId(connectorId, operationId) ??
         fail(
           definitions.has(connectorId) ? 'ConnectorNotSimulated' : 'ConnectorNotConfigured',
           'No provider serves this connector.',
@@ -2454,9 +2484,11 @@ export function createConnectorRuntime({
 
   const supports = (connectorId, operationId, providerId) => {
     syncCustom();
-    return providerId
-      ? supportsOperation(registry.get(providerId), connectorId, operationId)
-      : supportsOperation(defaultProvider(connectorId), connectorId, operationId);
+    return supportsOperation(
+      registry.get(providerId ?? defaultProviderId(connectorId, operationId)),
+      connectorId,
+      operationId,
+    );
   };
   // Why a connector operation is not served, when a compiled custom connector says so (its blocking diagnostic).
   const unsupportedReason = (connectorId, operationId) => {
@@ -2585,7 +2617,7 @@ export function createConnectorRuntime({
         definitions,
         connections,
         store,
-        defaultProvider,
+        defaultProviderId,
         resolve,
         registry,
         supportsOperation,

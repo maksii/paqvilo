@@ -1228,7 +1228,7 @@ export function codeAppConnectors(connectors, connections = {}) {
       !connectors.supports(connectorId, operationId)
     )
       return undefined;
-    const connection = connectors.resolve({ connectorId, connectionId });
+    const connection = connectors.resolve({ connectorId, connectionId, operationId });
     if (!connectors.supports(connectorId, operationId, connection.provider)) return undefined;
     return connectors.invoke({
       connectorId,

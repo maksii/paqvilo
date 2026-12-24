@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
+import dns from 'node:dns';
 import { createSimulator } from '../api.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { connectionSettings, createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { OUTBOX_OPERATIONS } from '../lib/connector-outbox.mjs';
+import { codeAppConnectors } from '../lib/organization-host.mjs';
 import { createOutbox } from '../lib/outbox.mjs';
 import { parseExactJson } from '../lib/exact-numeric.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -22,7 +25,7 @@ const step = (connector, operationId, parameters, after) => ({
 const reference = (logicalName) => ({ connection: { connectionReferenceLogicalName: logicalName } });
 const outboxConnection = (connector) => ({ connector, provider: 'outbox', evidence: 'Invented local capture' });
 
-async function host(t, connections, more = {}) {
+async function host(t, connections, more = {}, options = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'connector-outbox-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const files = {
@@ -69,6 +72,7 @@ async function host(t, connections, more = {}) {
     port: 0,
     watch: false,
     connections,
+    ...options,
   });
   ownedFixture(t).add(() => sim.close());
   const call = async (method, suffix, payload) => {
@@ -166,10 +170,11 @@ test('connections accept provider: outbox', () => {
   assert.deepEqual(connectionSettings(connections), connections);
 });
 
-async function runtime(connections) {
+async function runtime(connections, { packs = [], references = [] } = {}) {
   const store = await new DataStore({ state: emptyState() }).init();
   const outbox = createOutbox({ store });
-  const connectors = createConnectorRuntime({ store, outbox, connections });
+  store.state.tables.connectionreference = references;
+  const connectors = createConnectorRuntime({ store, outbox, connections, packs });
   const send = (connectorId, operationId, parameters) =>
     connectors.invoke({ connectorId, operationId, parameters, connection: connectors.resolve({ connectorId }) });
   return { connectors, outbox, send };
@@ -277,9 +282,11 @@ test('a send without a recipient, subject or message fails and records nothing',
   assert.deepEqual(outbox.list({}), []);
 });
 
-test('the outbox provider serves a connector only when a connection names it', async () => {
+test('without a connection the outbox takes the actions that only send, and no other', async () => {
   const bare = await runtime({});
-  assert.equal(bare.connectors.supports('shared_teams', 'PostMessageToConversation'), false);
+  assert.equal(bare.connectors.supports('shared_teams', 'PostMessageToConversation'), true);
+  for (const operationId of ['GetMessagesFromChannel', 'PostCardAndWaitForResponse', 'InventedOperation', undefined])
+    assert.equal(bare.connectors.supports('shared_teams', operationId), false, operationId);
   assert.throws(() => bare.connectors.resolve({ connectorId: 'shared_teams' }), { code: 'ConnectorNotConfigured' });
   const { connectors } = await runtime(everyConnector);
   assert.equal(connectors.supports('shared_teams', 'PostCardAndWaitForResponse', 'outbox'), false);
@@ -300,4 +307,181 @@ test('a reference is bound by its own outbox connection, not by one of another c
   assert.throws(() => resolve('shared_office365', 'x_chat'), { code: 'ConnectionNotBound' });
   assert.throws(() => resolve('shared_teams', 'x_local'), { code: 'ConnectionNotBound' });
   assert.throws(() => resolve('shared_teams', 'x_other'), { code: 'ConnectionNotBound' });
+});
+
+const bound = (connectionid, connector = 'shared_teams') => ({
+  connectionreferencelogicalname: 'x_chat',
+  connectionid,
+  connectorid: api(connector),
+});
+/** Resolves an action of the reference x_chat: its provider and connection ID, or the code of the refusal. */
+const resolved = ({ connectors }, operationId = 'PostMessageToConversation', connectorId = 'shared_teams') => {
+  try {
+    const connection = connectors.resolve({
+      connectorId,
+      operationId,
+      connectionName: 'ref',
+      connectionReferences: { ref: reference('X_Chat') },
+    });
+    return [connection.provider, connection.connectionId];
+  } catch (error) {
+    return error.code;
+  }
+};
+const chatPack = (id) => ({
+  id,
+  connectors: {
+    shared_teams: { operations: { PostMessageToConversation: async () => ({ statusCode: 200, body: { id } }) } },
+  },
+});
+
+test('the entry of the connection ID comes before the logical name, and that before the connector', async () => {
+  const packs = [chatPack('x-one'), chatPack('x-two'), chatPack('x-three')];
+  const entries = {
+    'teams-test': { provider: 'pack:x-one' },
+    x_chat: { provider: 'pack:x-two' },
+    shared_teams: { provider: 'pack:x-three' },
+  };
+  const { 'teams-test': _id, ...byName } = entries;
+  const { x_chat: _name, ...byConnector } = byName;
+  const deployed = { packs, references: [bound('teams-test')] };
+  assert.deepEqual(resolved(await runtime(entries, deployed)), ['pack:x-one', 'teams-test']);
+  assert.deepEqual(resolved(await runtime(byName, deployed)), ['pack:x-two', 'x_chat']);
+  assert.deepEqual(resolved(await runtime(byConnector, deployed)), ['pack:x-three', 'shared_teams']);
+  // Without a bound connection ID the entry of that ID does not apply.
+  assert.deepEqual(resolved(await runtime(entries, { packs })), ['pack:x-two', 'x_chat']);
+});
+
+test('the first entry decides, also when it does not serve the action', async () => {
+  const references = [bound('teams-test')];
+  const shared = { shared_teams: outboxConnection('shared_teams') };
+  const refused = 'ConnectionNotBound';
+  assert.equal(
+    resolved(await runtime({ ...shared, 'teams-test': outboxConnection('shared_office365') }, { references })),
+    refused,
+  );
+  assert.equal(resolved(await runtime({ ...shared, x_chat: { provider: 'dataverse' } }, { references })), refused);
+  assert.equal(
+    resolved(await runtime({ ...shared, x_chat: { provider: 'outbox' }, X_CHAT: { provider: 'outbox' } })),
+    refused,
+  );
+  // A reference of another connector takes neither an entry nor the default.
+  const other = { references: [bound('teams-test', 'shared_office365')] };
+  assert.equal(resolved(await runtime(shared, other)), refused);
+  assert.equal(resolved(await runtime({}, other)), refused);
+});
+
+test('without an entry only a send action is captured; reading and unknown actions keep their refusal', async () => {
+  for (const references of [[], [bound(null)], [bound('teams-test')]]) {
+    const bare = await runtime({}, { references });
+    assert.deepEqual(resolved(bare), ['outbox', references[0]?.connectionid ?? null]);
+    for (const operationId of [
+      'GetMessagesFromChannel',
+      'GetChannelsForGroup',
+      'PostCardAndWaitForResponse',
+      'Invented',
+      null,
+    ])
+      assert.equal(resolved(bare, operationId), 'ConnectionNotBound', operationId);
+    assert.equal(resolved(bare, 'PostMessageToConversation', 'shared_invented'), 'ConnectionNotBound');
+  }
+  // An entry does not make a reading action answer either.
+  const { connectors } = await runtime({ shared_teams: outboxConnection('shared_teams') });
+  assert.throws(() => connectors.invoke({ connectorId: 'shared_teams', operationId: 'GetMessagesFromChannel' }), {
+    code: 'OperationUnsupported',
+  });
+});
+
+test('a connector that a pack serves is not captured by default', async () => {
+  const packs = [chatPack('x-one')];
+  const references = [bound('teams-test')];
+  assert.equal(resolved(await runtime({}, { packs, references })), 'ConnectionNotBound');
+  assert.deepEqual(resolved(await runtime({ shared_teams: {} }, { packs, references })), [
+    'pack:x-one',
+    'shared_teams',
+  ]);
+  const { connectors, outbox } = await runtime({}, { packs });
+  const answer = await connectors.invoke({ connectorId: 'shared_teams', operationId: 'PostMessageToConversation' });
+  assert.equal(answer.body.id, 'x-one');
+  assert.deepEqual(outbox.list({}), []);
+});
+
+test('a code app sends to the outbox without a connection, and a reading action stays unsupported', async () => {
+  const { connectors, outbox } = await runtime({});
+  const call = codeAppConnectors(connectors, {});
+  const send = (operationId) =>
+    call({
+      reference: { key: 'chat', apiId: api('shared_teams') },
+      operationId,
+      body: { 'body/recipient': 'a@example.test', 'body/messageBody': 'Invented' },
+    });
+  const [answer, read] = [await send('PostMessageToConversation'), await send('GetMessagesFromChannel')];
+  const [entry, ...others] = outbox.list({});
+  assert.deepEqual(answer.body, { id: entry.id });
+  assert.deepEqual([read, others], [undefined, []]);
+});
+
+test('a flow records its messages with every deployment profile, with one entry for each connector and with none', async (t) => {
+  const connectionReferences = (id) => ({
+    ConnectionReferences: [
+      { LogicalName: 'x_chat', ConnectionId: `teams-${id}`, ConnectorId: api('shared_teams') },
+      { LogicalName: 'x_mail', ConnectionId: `mail-${id}`, ConnectorId: api('shared_office365') },
+    ],
+  });
+  const files = {
+    'test.json': JSON.stringify(connectionReferences('test')),
+    'prod.json': JSON.stringify(connectionReferences('prod')),
+  };
+  const profiles = { test: { connectionReferences: 'test.json' }, prod: { connectionReferences: 'prod.json' } };
+  const connectors = {
+    shared_teams: outboxConnection('shared_teams'),
+    shared_office365: outboxConnection('shared_office365'),
+  };
+  for (const connections of [connectors, {}])
+    for (const profile of [null, 'test', 'prod']) {
+      const options = profile ? { deploymentProfiles: { default: profile, profiles } } : {};
+      const { call, run } = await host(t, connections, files, options);
+      const answer = await run();
+      assert.equal(answer.body.status, 'Succeeded', JSON.stringify(answer.body));
+      const { entries } = (await call('GET', '/outbox')).body;
+      assert.deepEqual(entries.map(({ channel, state }) => [channel, state]).sort(), [
+        ['outlook', 'queued'],
+        ['teams', 'queued'],
+      ]);
+    }
+});
+
+// @test-kind security: a message that Mirage captures by default never leaves the machine
+test('the default capture opens no connection and looks up no name', async (t) => {
+  const used = [];
+  const watch = (target, name) => {
+    const original = target[name];
+    t.mock.method(target, name, function watched(...args) {
+      used.push(name);
+      return original.apply(this, args);
+    });
+  };
+  watch(net.Socket.prototype, 'connect');
+  watch(dns, 'lookup');
+  watch(globalThis, 'fetch');
+  const { connectors, outbox } = await runtime({});
+  const chat = { 'body/recipient': 'a@example.test', 'body/messageBody': '<img src="https://example.test/a.png">' };
+  const mail = { 'emailMessage/To': 'a@example.test', 'emailMessage/Subject': 'S', 'emailMessage/Body': 'B' };
+  let sent = 0;
+  for (const [connectorId, operations] of Object.entries(OUTBOX_OPERATIONS))
+    for (const operationId of operations) {
+      const parameters = connectorId === 'shared_teams' ? chat : mail;
+      const connection = connectors.resolve({ connectorId, operationId });
+      assert.equal(connection.provider, 'outbox');
+      await connectors.invoke({ connectorId, operationId, parameters, connection });
+      sent++;
+    }
+  assert.equal(outbox.list({}).length, sent);
+  assert.deepEqual(used, []);
+  // The watch sees a request that is made.
+  const server = net.createServer((socket) => socket.end()).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => server.close());
+  await assert.rejects(fetch(`http://127.0.0.1:${server.address().port}/`));
+  assert.ok(used.includes('fetch') && used.includes('connect'), used.join());
 });

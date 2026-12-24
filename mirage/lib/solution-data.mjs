@@ -648,7 +648,7 @@ function applySolutionSeeds(result, metadata, previous, bindings, diagnostics) {
         logicalName: reference.logicalName,
         ...(reference.connectorId ? { connectorId: reference.connectorId } : {}),
         message:
-          'The Solution declares this connection reference, but no deployment profile binds a ConnectionId; actions through it are unbound.',
+          'The Solution declares this connection reference, but no deployment profile binds a ConnectionId. Its actions need a local connection; only a chat or mail action that just sends is captured in the outbox without one.',
       });
   if (seeds.connectionreference && !result.mappings.connectionreference)
     result.mappings.connectionreference = {

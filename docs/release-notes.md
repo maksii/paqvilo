@@ -847,6 +847,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Plug-ins, flows and companions
 
+- **Teams, Outlook and Mail actions that only send are captured in the outbox by default.** Before, a flow with such an
+  action was refused until each connection ID had an entry `provider: outbox`. A row flow that stayed a placeholder only
+  for that reason now runs when its rows change. Nothing is sent. Remove the entries, or keep one for the
+  connector (`shared_teams: { provider: outbox }`): it applies with every deployment profile. A pack or another provider
+  that you configured stays in use. An entry for the logical name of a connection reference now also counts when a deployment
+  binds a connection ID that has no entry; the entry of the ID comes first. To stop such a flow, set its mode to
+  `placeholder` or `disabled`. See
+  [when a project needs an entry](../mirage/docs/messaging-and-outbox.md#connector-send-actions).
 - A Power Pages flow whose Response has no body now answers the page 200 with an empty body, as online, where it answered
   `{}`. Give the Response a body, or let the page accept an empty answer before it parses JSON.
 - The flow action "List rows" now fails with 400 `0x80060888`, as online, when `$filter`, `$orderby`, `$select` or `$expand`
@@ -1651,8 +1659,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   be turned on while its child has no Response action. An HTTP Request trigger accepts secured
   outputs, `result()` reads Apply to each and Do until loops, and an `Http` action keeps the header spelling of the server.
 - An unknown function fails only the action that calls it, also in a condition or a loop, and the warning `FLOW_FUNCTION_UNKNOWN` names it.
-- Conditions take one or more operands and compare with `null`. An `outbox` connection records Teams and mail actions
-  without a pack. Preflight lists the grants each flow needs, and `flowIdentities` can run a flow as a local user.
+- Conditions take one or more operands and compare with `null`. Teams and mail actions that only send are recorded in
+  the outbox without a pack. Preflight lists the grants each flow needs, and `flowIdentities` can run a flow as a local user.
 - `RunDesktopFlow` works with a pack handler.
 - `analyze` hints at a flow input that starts with an escaped expression (`FLOW-EXPR-003`).
 - A flow or plug-in that calls a custom API with a pack handler but no definition is told so.
