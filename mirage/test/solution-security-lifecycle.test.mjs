@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
+import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { restartableOrganization } from './support/restartable-organization.mjs';
 
@@ -66,7 +67,7 @@ async function organization(t, sources = { Contoso: FOLDER }) {
   const solutionId = async (name) => (await list(`solutions?$filter=uniquename eq '${name}'`))[0].solutionid;
   return {
     ...running,
-    ...{ list, solutionId, write },
+    ...{ sim, list, solutionId, write },
     api: () => `${sim().dataverse.origin}/api/data/v9.2`,
     rows: (table) => sim().store.tableRows(table),
     deleteSolution: async (name) => call('DELETE', `solutions(${await solutionId(name)})`, undefined, 204),
@@ -95,6 +96,7 @@ async function assign({ api, call, list }) {
   await link('systemuserprofiles_association', `fieldsecurityprofiles(${PROFILE})`);
 }
 
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): deleting an imported unmanaged solution leaves the role, the profile, the masking rule and column and their assignments; only the component rows of that solution go
 test('an unmanaged solution leaves its roles, profiles and masking rules when it is deleted', async (t) => {
   const org = await organization(t);
   await org.importZip(zip('Tools', { role: { Read: 'Global', Write: 'Basic' }, files: MASKING }));
@@ -141,4 +143,74 @@ test('a managed solution takes its roles, profiles and masking rules along, and 
   assert.deepEqual(counts(org), base);
   await org.deleteSolution('Base');
   assert.deepEqual(counts(org), empty);
+});
+
+const exportOf = async ({ call }, name) => {
+  const { ExportSolutionFile } = await call('POST', 'ExportSolution', { SolutionName: name, Managed: false });
+  const files = readSolutionAssetEntries(Buffer.from(ExportSolutionFile, 'base64'));
+  return Object.fromEntries(files.map(({ name: file, data }) => [file, data.toString('utf8')]));
+};
+const rootsOf = (files) => [...files['solution.xml'].matchAll(/<RootComponent type="(\d+)"/g)].map(([, type]) => type);
+
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): a patch takes a role and is exported by its own name, its solution.xml names the parent, and the parent is refused while the patch exists
+test('a patch takes components and is exported by its own name, and its parent stays locked', async (t) => {
+  const org = await organization(t);
+  const { call, list, sim } = org;
+  await org.importZip(zip('Tools', { role: { Read: 'Global' } }));
+  await call('POST', 'CloneAsPatch', {
+    ...{ ParentSolutionUniqueName: 'Tools', DisplayName: 'Patch', VersionNumber: '1.0.1.0' },
+  });
+  const [{ uniquename, solutionid }] = await list("solutions?$filter=friendlyname eq 'Patch'");
+  assert.equal(uniquename, `Tools_Patch_${solutionid.slice(0, 8)}`);
+  const add = (SolutionUniqueName, status) =>
+    call(
+      'POST',
+      'AddSolutionComponent',
+      { ComponentId: ROLE, ComponentType: 20, SolutionUniqueName, AddRequiredComponents: false },
+      status,
+    );
+  const remove = (SolutionUniqueName, status) =>
+    call(
+      'POST',
+      'RemoveSolutionComponent',
+      {
+        SolutionComponent: { '@odata.type': 'Microsoft.Dynamics.CRM.solutioncomponent', solutioncomponentid: ROLE },
+        ...{ ComponentType: 20, SolutionUniqueName },
+      },
+      status,
+    );
+  const members = async () =>
+    (await list(`solutioncomponents?$filter=_solutionid_value eq ${solutionid}`)).map((row) => row.objectid);
+  assert.deepEqual(await members(), []);
+  await add(uniquename.toUpperCase());
+  assert.deepEqual(await members(), [ROLE]);
+  const files = await exportOf(org, uniquename);
+  const manifestText = files['solution.xml'].replaceAll(/>\s+</g, '><');
+  assert.ok(manifestText.includes(`<UniqueName>${uniquename}</UniqueName>`), manifestText);
+  assert.ok(
+    manifestText.includes(
+      '<Descriptions><Description description="Patch for Tools" languagecode="1033" /></Descriptions><ParentUniqueName>Tools</ParentUniqueName><Version>1.0.1.0</Version>',
+    ),
+    manifestText,
+  );
+  assert.deepEqual(rootsOf(files), ['20']);
+  assert.match(files['customizations.xml'], /<Role id="\{77777777-7777-4777-8777-0000000000b1\}" name="x Clerk">/);
+  assert.doesNotMatch(files['customizations.xml'], /x Readers/);
+  const { AsyncOperationId, ExportJobId } = await call('POST', 'ExportSolutionAsync', {
+    ...{ SolutionName: uniquename, Managed: false },
+  });
+  assert.equal((await solutionImportJob({ store: sim().store }, AsyncOperationId)).statuscode, 30);
+  const { ExportSolutionFile } = await call('POST', 'DownloadSolutionExportData', { ExportJobId });
+  assert.ok(ExportSolutionFile);
+
+  // The parent has a patch.
+  const exported = (route) => call('POST', route, { SolutionName: 'Tools', Managed: false }, 400);
+  const message = `Cannot modify solution because it has the following patches: ${solutionid}.`;
+  for (const refused of [add('Tools', 400), remove('Tools', 400), exported('ExportSolution')]) {
+    const { error } = await refused;
+    assert.deepEqual([error.code, error.message], ['0x80048538', message]);
+  }
+  assert.equal((await exported('ExportSolutionAsync')).error.code, '0x80048538');
+  await remove(uniquename);
+  assert.deepEqual([await members(), rootsOf(await exportOf(org, uniquename))], [[], []]);
 });

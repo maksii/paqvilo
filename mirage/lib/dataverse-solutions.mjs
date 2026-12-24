@@ -1018,6 +1018,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const source = await readExportSource(api, row); // the state is read after it: the rest is one synchronous step
   const { state } = api.store;
   const publisher = rowsOf({ state }, 'publisher').find((p) => sameGuid(p.publisherid, row.publisherid));
+  const parent = rowsOf({ state }, 'solution').find((s) => sameGuid(s.solutionid, row.parentsolutionid));
   const entries = entriesOfSolution(state, row.solutionid); // the solution's own membership rows (a patch exports its own components)
   const intersect = new Set(
     Object.values(state.mappings ?? {}).flatMap((m) =>
@@ -1066,6 +1067,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     el('UniqueName', row.uniquename),
     labelRows('LocalizedNames', { [DEFAULT_LCID]: row.friendlyname ?? row.uniquename }, 'LocalizedName'),
     labelRows('Descriptions', row.description ? { [DEFAULT_LCID]: row.description } : {}, 'Description'),
+    parent ? el('ParentUniqueName', parent.uniquename) : '', // of a patch (recorded 2026-12-24, two runs)
     el('Version', row.version ?? '1.0.0.0'), // NOSONAR: version string or loopback address, not a network target
     el('Managed', managed ? 1 : 0),
     `<Publisher>${[
@@ -2323,9 +2325,7 @@ export function install(api) {
       requireMetadataPrivilege(api, ctx, 'prvExportCustomization', 'solution');
       const name = String(ctx.body?.SolutionName ?? '').trim();
       if (!name) throw invalid('SolutionName is required.');
-      const row = rowsOf(store, 'solution').find(
-        (s) => lower(s.uniquename) === lower(name) && s.parentsolutionid == null,
-      );
+      const row = rowNamed(store, 'solution', name);
       // A missing solution fails the export with the documented 0x80048037 and message; the 404 status is a guess.
       if (!row)
         throw new DataError(

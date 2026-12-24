@@ -397,14 +397,15 @@ function dropViewMembers(api, rows, solution, logical) {
   }
 }
 // Patch lock: a base solution that has patches is locked, so it cannot be changed or exported.
-// Throws 0x80048538 when the row has patches. The caller passes the base solution row.
+// Throws 0x80048538 when the row has patches. The caller passes the base solution row. The text names a patch by its id
+// (recorded 2026-12-24, two runs); how it lists several is not recorded.
 export function assertUnpatched(store, row) {
   const patches = (store.state.tables.solution ?? []).filter(
     (s) => s.parentsolutionid != null && lower(s.parentsolutionid) === lower(row.solutionid),
   );
   if (!patches.length) return;
-  const names = patches.map((p) => p.friendlyname ?? p.uniquename).join(', ');
-  throw new DataError(`Cannot modify solution because it has the following patches: ${names}.`, 400, 'InvalidRequest', {
+  const ids = patches.map((p) => p.solutionid).join(', ');
+  throw new DataError(`Cannot modify solution because it has the following patches: ${ids}.`, 400, 'InvalidRequest', {
     innerCode: '0x80048538',
   });
 }

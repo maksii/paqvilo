@@ -972,7 +972,7 @@ function lifecycleOperations(api, tools) {
             version,
             ismanaged: false,
             publisherid: parent.publisherid ?? null,
-            description: null,
+            description: `Patch for ${parent.uniquename}`,
             parentsolutionid: parent.solutionid,
             createdon: stampOf(api),
             modifiedon: stampOf(api),
@@ -1266,7 +1266,7 @@ function lifecycleOperations(api, tools) {
       async handle(ctx) {
         requireMetadataPrivilege(api, ctx, 'prvExportCustomization', 'solution');
         const name = requireText(ctx.body?.SolutionName, 'SolutionName');
-        const row = baseOrThrow(store, name);
+        const row = solutionOrThrow(store, name);
         assertUnpatched(store, row);
         const managed = ctx.body?.Managed === true;
         const exportJobId = randomUUID();
@@ -1771,8 +1771,7 @@ export function installSolutionMessages(api, tools = {}) {
         const componentId = requireText(body.ComponentId, 'ComponentId');
         const type = requireText(body.ComponentType, 'ComponentType');
         const component = componentOf([...all(), ...recordComponents(store, componentId, type)], componentId, type);
-        solutionOrThrow(store, solution);
-        assertUnpatched(store, baseOrThrow(store, solution));
+        assertUnpatched(store, solutionOrThrow(store, solution));
         // Behavior 1: the table without its other parts (Learn "Solution Component", rootcomponentbehavior).
         const named = body.DoNotIncludeSubcomponents === true ? { ...component, behavior: 1 } : component;
         const chosen = body.AddRequiredComponents === true ? requiredClosure(edges(), [named]) : [named];
@@ -1824,7 +1823,7 @@ export function installSolutionMessages(api, tools = {}) {
         const componentId = lower(requireText(sc.solutioncomponentid ?? sc.objectid, 'SolutionComponent'));
         const type = Number(requireText(body.ComponentType, 'ComponentType'));
         const row = solutionOrThrow(store, solution);
-        assertUnpatched(store, baseOrThrow(store, solution));
+        assertUnpatched(store, row);
         await write(() => {
           const rows = store.state.tables.solutioncomponent ?? [];
           const index = rows.findIndex(

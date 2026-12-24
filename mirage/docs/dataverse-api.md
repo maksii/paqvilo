@@ -850,6 +850,9 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   made through the API since; one that several sources hold exports the files of all. A YAML file that is no component
   is exported as it is. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
   `ExportSolutionAsync`. A base solution with child patches cannot be exported until they are removed or rolled up.
+  A patch is exported by its own unique name. The ZIP holds only what was added to the patch, and its `solution.xml` names
+  the parent in `<ParentUniqueName>`. `ImportSolution` does not read that element: it lists the patch as a solution
+  without a parent.
   `ExportSolutionAsync` and `DownloadSolutionExportData` expose the job and download.
 - `ImportSolution` (`prvImportCustomization`) requires `CustomizationFile`, `OverwriteUnmanagedCustomizations`,
   `PublishWorkflows` and `ImportJobId`, as every non-nullable value parameter of an action is required. It reads
@@ -891,6 +894,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   uninterpreted), dependency queries and async component additions share one membership model. A metadata component's
   id is its `MetadataId`, the one the metadata endpoints return; a relationship's derives from its lower-cased schema
   name.
+  They take the unique name of a patch as well. A new patch has no components. A base solution with patches is refused
+  with `0x80048538`, and the message names the ids of the patches.
 - An import adds the environment variable definitions and values of the zip as rows. A definition that the organization
   has under the same schema name keeps its row and id, and has one value. An import with
   `OverwriteUnmanagedCustomizations` replaces what such a row holds; without it, a row that no import brought stays, as

@@ -1116,6 +1116,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   permissions, users and teams, as in Dataverse. Before, `DELETE solutions(<id>)` also deleted the roles and profiles of an
   imported Solution. Deleting a managed solution still removes them. A role that another managed solution also has now
   keeps its users and teams.
+- `AddSolutionComponent`, `RemoveSolutionComponent`, `ExportSolution` and `ExportSolutionAsync` accept the unique name of a
+  patch from `CloneAsPatch`. Before, they answered that the solution does not exist. The exported `solution.xml` names the
+  parent in `<ParentUniqueName>`, and a new patch has the description `Patch for <parent>`. The refusal `0x80048538` of a
+  solution with patches now names the patches by id, not by display name: adjust a test that reads the names.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,
