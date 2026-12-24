@@ -234,6 +234,20 @@ test('analyze takes the portal sources from the portal root and leaves other sou
   write('portal/web-files/x_app.js', `const q = '${query}';\n`);
   write('portal/server-logic/x_total/x_total.serverlogic.yml', 'adx_name: x_total\n');
   write('portal/server-logic/x_total/x_total.js', `const q = '${query}';\n`);
+  // The component layout of a Solution: a web file is served, the script of a server logic is not.
+  const parts = [
+    ['a', 3, 'x_page'],
+    ['b', 35, 'x_total.sl'],
+  ];
+  for (const [id, type, name] of parts) {
+    const folder = `portal/powerpagecomponents/${id}`;
+    const mimetype = type === 3 ? 'text/javascript' : 'application/octet-stream';
+    write(
+      `${folder}/powerpagecomponent.xml`,
+      `<powerpagecomponent><powerpagecomponenttype>${type}</powerpagecomponenttype><filecontent mimetype="${mimetype}">${name}</filecontent></powerpagecomponent>`,
+    );
+    write(`${folder}/filecontent/${name}`, `const q = '${query}';\n`);
+  }
   write('tool/x_tool.js', `const q = '${query}';\n`);
   write('tool/x_view.html', query);
   const unbounded = (options) =>
@@ -247,6 +261,6 @@ test('analyze takes the portal sources from the portal root and leaves other sou
     ],
   });
   // A configured portal root, and an export named with --source, which its website record identifies.
-  assert.deepEqual(unbounded(roots('portal')), ['x_app.js']);
-  assert.deepEqual(unbounded(roots('source')), ['x_app.js']);
+  assert.deepEqual(unbounded(roots('portal')).toSorted(), ['x_app.js', 'x_page']);
+  assert.deepEqual(unbounded(roots('source')).toSorted(), ['x_app.js', 'x_page']);
 });

@@ -65,6 +65,26 @@ test('a web file of the component layout is read by the type in its component', 
   assert.deepEqual(skipped, [{ file: 'powerpagecomponents/d/filecontent/Mystery', reason: 'unknown-web-file-type' }]);
 });
 
+// @test-kind contract: docs/static-analysis.md, "Bounded local inventory": the script of a server logic in a Solution
+test('a server logic of the component layout is read as a script', (t) => {
+  const script = 'function get() {\n  return 1;\n}\n';
+  const content = '<filecontent mimetype="application/octet-stream">orders.sl</filecontent>';
+  const files = (type) => ({
+    'powerpagecomponents/a/powerpagecomponent.xml': component(type, { display_name: 'Orders' }, content),
+    'powerpagecomponents/a/filecontent/orders.sl': script,
+  });
+  const { units, skipped } = collectAnalysisInputs([{ id: 'source', path: project(t, files(35)) }]);
+  assert.deepEqual(skipped, []);
+  const [unit] = units.filter((item) => item.file.endsWith('/orders.sl'));
+  assert.equal(unit.kind, 'js');
+  // The same bytes as a web file have no known type.
+  const other = collectAnalysisInputs([{ id: 'source', path: project(t, files(3)) }]);
+  assert.deepEqual(
+    other.skipped.map((item) => item.reason),
+    ['unknown-web-file-type'],
+  );
+});
+
 test('analysis limits reject values past their maximum, unknown and invalid caller values', (t) => {
   const root = project(t, { 'body.html': '<p>review</p>' });
   assert.deepEqual(analyzeProject(root).coverage.limits, ANALYSIS_LIMITS);

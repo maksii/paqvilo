@@ -21,6 +21,8 @@ const typeByName = (name) => (/\.[cm]js$/i.test(name ?? '') ? 'text/javascript' 
 function read(root, file) {
   return stripByteOrderMark(readLocalFileSync(file, { root, maxBytes: METADATA_BYTES, encoding: 'utf8' }));
 }
+// A server logic keeps its script in filecontent/ too, as <name>.sl with the type of any binary file.
+export const isServerLogic = (xml) => /<powerpagecomponenttype>\s*35\s*</i.test(xml);
 const field = (record, name) => record?.[`adx_${name}`] ?? record?.[`mspp_${name}`] ?? record?.[name];
 
 const RECORD = /\.webfile\.ya?ml$/i;
@@ -44,6 +46,7 @@ function exportedRecords(root, folder) {
 
 function componentRecord(root, folder) {
   const xml = read(root, path.join(folder, '..', 'powerpagecomponent.xml'));
+  if (isServerLogic(xml)) return { mimetype: 'text/javascript' };
   const mimetype = /<filecontent\b[^>]*\bmimetype="([^"]*)"/i.exec(xml)?.[1];
   return { mimetype, partialurl: componentPayload(xml).value?.partialurl };
 }

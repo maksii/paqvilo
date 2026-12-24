@@ -184,7 +184,8 @@ extension. The type then comes from the metadata of the web file (`<name>.webfil
 the attachment's file name, then its MIME type, then the partial URL. Scripts, style sheets and HTML are read; another
 type, such as a picture, is left out. Text whose type nothing names is listed in `coverage.skipped` with the reason
 `unknown-web-file-type`, and the report is incomplete: it may be a script. Give such a web file a name with an
-extension. A file in `web-files` without metadata is left out as before.
+extension. A file in `web-files` without metadata is left out as before. The script of a server logic in a Solution
+(`filecontent/<name>.sl`) is read as a script that runs on the server.
 
 With several roots, a file is labelled relative to the roots' common folder (a project file does not
 count); a root nested in another is read as its own root; a root outside that folder, or roots without

@@ -10,6 +10,7 @@ import { dataverseRules, analyzeDataverse } from './dataverse-rules.mjs';
 import { appRules, analyzeApps } from './app-rules.mjs';
 import { flowRules, analyzeFlows } from './flow-rules.mjs';
 import { capabilityCoverage } from './capabilities.mjs';
+import { isServerLogic } from './web-file-kind.mjs';
 import { nativeRules, analyzeNative } from './native-rules.mjs';
 import { sortFindings } from '../findings.mjs';
 
@@ -92,9 +93,12 @@ function portalContent({ units, records, inputs, roots }) {
   ]);
   const rootOf = new Map(inputs.map((input) => [input.file, input.rootId]));
   const folder = (file) => file.slice(0, file.lastIndexOf('/') + 1);
-  const serverCode = new Set(
-    inputs.filter((input) => /\.serverlogic\.ya?ml$/i.test(input.file)).map((input) => folder(input.file)),
-  );
+  const serverCode = new Set();
+  for (const { file, text } of inputs) {
+    if (/\.serverlogic\.ya?ml$/i.test(file)) serverCode.add(folder(file));
+    else if (/(?:^|\/)powerpagecomponent\.xml$/i.test(file) && isServerLogic(text))
+      serverCode.add(`${folder(file)}filecontent/`);
+  }
   return new Set(
     units.filter(
       (unit) =>
