@@ -32,6 +32,8 @@
  *   /_api/mspp_webroles with the web roles of every site in the environment and with columns outside the
  *   Webapi/mspp_webrole/fields list (session F1, summary-F1.md AUTH-03c); the local runtime serves this export's roles and
  *   the listed columns only, so the live answer discloses more than the local one.
+ * - FORM_ACTION_CRITERION_NOT_ENFORCED (warning): basic forms whose Delete or Deactivate action has a FilterCriteria. It
+ *   hides a button only; the request runs for every row the table permissions allow (recorded 2026-12-24, two runs).
  * - CMS_CONTENT_EDITOR_REMOVED (info, contract): pages and web templates whose authored Liquid uses the front-side
  *   content editor's output: an {% editable %} tag or an `.editable` member check (a web link set's, say). Learn
  *   (important changes and deprecations, "Portal content editor"): deprecated from June 2022, "This feature will be
@@ -60,15 +62,20 @@ const MODERN_LIST_ACTIONS = new Set([
   'CrmEntityFormView-WorkflowAction',
   'WorkflowAction',
 ]);
+/** The settings of a list or form as an object, or null when they are absent or damaged. */
+function settingsOf(component) {
+  const settings = field(component?.metadata, 'settings', null);
+  if (typeof settings !== 'string') return settings;
+  try {
+    return JSON.parse(settings);
+  } catch {
+    return null;
+  }
+}
+
 /** The configured list action types the local modern list does not serve (associate, workflow, activate, ...). */
 export function modernListUnservedActions(list) {
-  let settings = field(list?.metadata, 'settings', null);
-  if (typeof settings === 'string')
-    try {
-      settings = JSON.parse(settings);
-    } catch {
-      settings = null;
-    }
+  const settings = settingsOf(list);
   return [
     ...new Set(
       [...(settings?.ViewActions ?? []), ...gridItemActions(settings)]
@@ -191,6 +198,23 @@ function webRoleExposureDiagnostic(settings) {
   };
 }
 
+function actionCriterionDiagnostic(forms) {
+  const items = forms.flatMap((form) => {
+    const actions = settingsOf(form)?.Actions;
+    return (Array.isArray(actions) ? actions : [])
+      .filter((action) => action?.FilterCriteria && ['DeleteAction', 'DeactivateAction'].includes(action.Type))
+      .map((action) => `basic form ${form.name}: ${action.Type}`);
+  });
+  if (!items.length) return null;
+  return {
+    code: 'FORM_ACTION_CRITERION_NOT_ENFORCED',
+    severity: 'warning',
+    count: items.length,
+    items: listed(items),
+    message: `${items.length} Delete or Deactivate action(s) of basic forms have a FilterCriteria. It only hides the button: a visitor who holds the table right can send the action for any row in its reach all the same, on a live site as here. Protect the rows with table permissions.`,
+  };
+}
+
 /** Diagnostics for the platform changes a portal export shows (see the header comment). */
 /**
  * Calls `visit(owner, include, list)` for every entity_list include with isModern 'true' in the page copies, their
@@ -258,6 +282,8 @@ export function platformChangeDiagnostics({
       items: listed(unsecured),
       message: `${unsecured.length} list(s) and form(s) turn Enable Table Permissions off. Power Pages enforces table permissions on every form and list regardless of that setting from June 2026 (Learn, important changes and deprecations), and so does the local runtime: these components need table permissions for their users.`,
     });
+  const criteria = actionCriterionDiagnostic(forms);
+  if (criteria) diagnostics.push(criteria);
   const found = new Set(),
     unserved = new Map();
   forEachModernInclude({ lists, pages, templates }, (owner, include, list) => {

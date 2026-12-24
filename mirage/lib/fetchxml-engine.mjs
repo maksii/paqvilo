@@ -691,6 +691,10 @@ function childCount(identity, table, attribute, id, trees) {
   return ids == null ? null : [...ids].length;
 }
 
+// The portal's own query for the criterion of a form action holds <no-attrs /> (recorded 2026-12-24, two runs).
+const admitsNoAttributes = (node, child, state) =>
+  state.noAttributes && node.name === 'entity' && child.name === 'no-attrs';
+
 function validateNodeSchema(node, schema, state) {
   for (const [key, reason] of Object.entries(FETCH_UNSUPPORTED_ATTRIBUTES[node.name] ?? {}))
     if (node.attrs[key] != null && !(state.dataverseWebApi && countsChildren(node)))
@@ -712,7 +716,7 @@ function validateNodeSchema(node, schema, state) {
   }
   // A direct Dataverse HTTP read ignores an element the FetchXML schema doesn't define (live: <no-attrs /> answers 200).
   for (const child of node.children)
-    if (!schema.children.includes(child.name) && !state.dataverseWebApi)
+    if (!schema.children.includes(child.name) && !state.dataverseWebApi && !admitsNoAttributes(node, child, state))
       fail(`Unsupported FetchXML ${child.name} inside ${node.name}`, 400, 'UnsupportedQuery');
 }
 
@@ -883,6 +887,8 @@ export function planFetch(
     addsOrderColumns = dataverseWebApi,
     portalFileNames = false,
     preferredPage = false,
+    // The query of the portal itself for an action's criterion, which names no column.
+    noAttributes = false,
   } = {},
 ) {
   const limits = { ...FETCH_LIMITS, ...overrides };
@@ -905,6 +911,7 @@ export function planFetch(
     filterLevels,
     dataverseIdentity,
     dataverseWebApi,
+    noAttributes,
     conditions: 0,
     ordinaryLinks: 0,
     unionHints: 0,
@@ -915,7 +922,7 @@ export function planFetch(
       fail(`FetchXML nesting exceeds ${FETCH_LIMITS.xmlDepth} levels`, 400, 'UnsupportedQuery');
     const schema = FETCH_SCHEMA[node.name];
     if (!schema) {
-      if (dataverseWebApi) return;
+      if (dataverseWebApi || node.name === 'no-attrs') return;
       fail(`Unsupported FetchXML element ${node.name}`, 400, 'UnsupportedQuery');
     }
     validateNodeSchema(node, schema, validationState);
@@ -998,6 +1005,7 @@ export function planFetch(
     dataverseWebApi,
     addsOrderColumns,
     portalFileNames,
+    noAttributes,
   };
 }
 
@@ -1353,12 +1361,11 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         ? 'known'
         : ctx.column(logical, attribute);
     // The Dataverse caller rejects a column its metadata doesn't define, even when that metadata is incomplete
-    // (0x80041103, the native text); the portal rejects only an unknown column under strict.
+    // (0x80041103, the native text); the portal rejects only an unknown column under strict, and in the criterion of a form
+    // action, whose failed query shows the button (recorded 2026-12-24, two runs).
     const dataverse = plan.dataverseIdentity === true;
-    if (
-      (status === 'unknown' && (dataverse || settings.fetchColumnValidation === 'strict')) ||
-      (status === 'unverified' && dataverse)
-    )
+    const strict = plan.noAttributes || settings.fetchColumnValidation === 'strict';
+    if ((status === 'unknown' && (dataverse || strict)) || (status === 'unverified' && dataverse))
       fail(
         dataverse
           ? `'${logical}' entity doesn't contain attribute with Name = '${attribute}' and NameMapping = 'Logical' (look up attribute by name is case-sensitive).`
@@ -2435,7 +2442,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   const rootAll =
     allAttributeAliases.includes(null) ||
     (!children(root, 'attribute').length &&
-      !(plan.dataverseWebApi && (columns.length || children(root, 'no-attrs').length)));
+      !children(root, 'no-attrs').length &&
+      !(plan.dataverseWebApi && columns.length));
 
   // ---- ordering
   const orderSpecs = [];
@@ -2919,7 +2927,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       if (!buckets.has(signature)) buckets.set(signature, { values, rows: [] });
       buckets.get(signature).rows.push(row);
     }
-    if (!groups.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
+    // An aggregate without a column counts nothing: no row gives no row (recorded 2026-12-24, two runs).
+    if (!groups.length && !buckets.size && !plan.noAttributes) buckets.set('[]', { values: [], rows: [] });
     const rootName = primaryNameColumn(rootMapping);
     // Over the Web API a bucket is read in clustered (key) order: a text group shows the last value read, and the sums
     // add in that order (dataverse-aggregates.mjs; live q17 p.aggregate.4 'cafe', 'ALPHA').

@@ -309,6 +309,14 @@ Then check the lists below for what your project uses.
 - An insert form now reads the record that a lookup names with `RetrieveMultiple` before the `Create`, and the `Create` names an
   empty lookup with null, as on a hosted site. Check plug-in steps on `RetrieveMultiple` of the looked-up table, and steps that
   test whether the Target contains the lookup.
+- The `FilterCriteria` of a Delete or Deactivate action of a basic form only hides the button, as on a live site. Whoever
+  holds the table right can send the request for any row in its reach, where Deactivate answered 403 before. Protect the
+  rows with table permissions. The start names such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`.
+- The button of a basic form action, also Activate, is hidden only by a full `<fetch>` on the form table that finds no
+  row, also an aggregate one. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
+  criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, and
+  Deactivate posts to `/_services/action-deactivate/` also with a criterion: change tests that expect otherwise.
+  [Actions, lookups and modals](../mirage/docs/forms-lists-parity.md#actions-lookups-and-modals) has the details.
 
 #### Queries and Web API
 

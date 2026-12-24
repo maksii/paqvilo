@@ -274,7 +274,7 @@ import {
 import { createPortalDocumentService } from './lib/sharepoint-documents.mjs';
 import { renderPortalSearchPage } from './lib/portal-search.mjs';
 import { knowledgeArticleAccess } from './lib/content-access-levels.mjs';
-import { NATIVE_STATE_ACTIONS } from './lib/native-form-actions.mjs';
+import { NATIVE_STATE_ACTIONS, connectedCriterionFetchXml } from './lib/native-form-actions.mjs';
 import {
   PORTAL_SEARCH_SUMMARY,
   PORTAL_SEARCH_SUMMARY_STREAM,
@@ -3366,6 +3366,7 @@ async function startSimulator(options) {
             portalView: fetchOptions.portalView,
             gridView: fetchOptions.gridView,
             nestedJoins: fetchOptions.nestedJoins,
+            actionCriterion: fetchOptions.actionCriterion,
             reportUncheckedRead: fetchOptions.reportUncheckedRead,
           }),
         ),
@@ -3381,7 +3382,11 @@ async function startSimulator(options) {
       requireRenderSource({ mutable: true });
       const entity = parseFetchXml(xml).children.find((n) => n.name === 'entity')?.attrs.name;
       if (!entity) throw error('FetchXML requires a root entity.');
-      return live.fetchXml(xml, liveMapping(entity));
+      const mapping = liveMapping(entity);
+      return live.fetchXml(
+        fetchOptions.actionCriterion ? connectedCriterionFetchXml(xml, mapping.idColumn) : xml,
+        mapping,
+      );
     },
     async get(entity, id, identity, readOptions = {}) {
       if (config().mode !== 'live')

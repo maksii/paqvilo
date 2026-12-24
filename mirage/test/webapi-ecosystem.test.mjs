@@ -569,6 +569,28 @@ test('unsupported exported server logic answers in the camelCase envelope', asyn
   );
 });
 
+// @test-kind contract: the finding is Mirage's own; it states what was recorded on 2026-12-24 (a criterion hides a button and refuses no request)
+test('a Delete or Deactivate action with a FilterCriteria is reported as no protection', () => {
+  const form = (name, ...actions) => ({ name, metadata: { adx_settings: JSON.stringify({ Actions: actions }) } });
+  const FilterCriteria = '<fetch><entity name="x_order" /></fetch>';
+  const criteria = (forms) =>
+    platformChangeDiagnostics({ forms }).filter((item) => item.code === 'FORM_ACTION_CRITERION_NOT_ENFORCED');
+  const [finding, ...more] = criteria([
+    form('Order', { Type: 'DeleteAction', FilterCriteria }, { Type: 'DeactivateAction', FilterCriteria }),
+    form('Note', { Type: 'DeleteAction' }, { Type: 'ActivateAction', FilterCriteria }),
+  ]);
+  assert.deepEqual(more, []);
+  assert.deepEqual(
+    [finding.severity, finding.count, finding.items],
+    ['warning', 2, ['basic form Order: DeleteAction', 'basic form Order: DeactivateAction']],
+  );
+  assert.match(finding.message, /only hides the button.*Protect the rows with table permissions/);
+  assert.deepEqual(
+    criteria([form('Note', { Type: 'DeleteAction' }), { name: 'Damaged', metadata: { adx_settings: '{' } }]),
+    [],
+  );
+});
+
 // Platform changes: enhanced authorization, account web roles, modern lists, list OData
 // feeds and table permissions on every form and list.
 test('platform change diagnostics name enhanced authorization, list feeds, unsecured components and modern lists', () => {

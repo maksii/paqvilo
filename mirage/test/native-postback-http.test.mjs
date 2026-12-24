@@ -451,16 +451,18 @@ test('a filtered state action refuses a stale button request and updates only th
     actionSettings: {
       Actions: [
         {
-          Type: 'DeactivateAction',
-          ButtonLabel: 'Close entry',
+          Type: 'ActivateAction',
+          ButtonLabel: 'Reopen entry',
           FilterCriteria:
             '<fetch><entity name="sample"><attribute name="sampleid"/><filter><condition attribute="title" operator="eq" value="Second"/></filter></entity></fetch>',
         },
       ],
     },
   });
+  for (const row of ['first-row', 'second-row'])
+    await app.store.update('sample', row, { statecode: 1, statuscode: 2 }, { admin: true });
   const page = await (await fetch(app.url + route)).text();
-  const button = page.match(/<button[^>]*data-pp-form-action="deactivate"[^>]*>/)?.[0];
+  const button = page.match(/<button[^>]*data-pp-form-action="activate"[^>]*>/)?.[0];
   assert.ok(button, 'the matching record has a form-bound button');
   const submitUrl = button.match(/data-url="([^"]+)"/)[1];
   assert.equal(submitUrl, '/__sim/forms/entityform/second/submit');
@@ -485,7 +487,7 @@ test('a filtered state action refuses a stale button request and updates only th
       closest: () => ({ closest: () => control }),
       getAttribute: (name) => (name === 'data-url' ? submitUrl : null),
       classList: { contains: () => false },
-      dataset: { ppFormAction: 'deactivate', ppActionIndex: button.match(/data-pp-action-index="([0-9]+)"/)[1] },
+      dataset: { ppFormAction: 'activate', ppActionIndex: button.match(/data-pp-action-index="([0-9]+)"/)[1] },
     };
     await click({ target: { closest: () => rendered }, preventDefault() {} });
     return response;
@@ -495,17 +497,21 @@ test('a filtered state action refuses a stale button request and updates only th
   const stale = await submit();
   assert.equal(stale.status, 403);
   assert.equal((await stale.json()).error.code, 'FormActionNotEnabled');
-  assert.doesNotMatch(await (await fetch(app.url + route)).text(), /data-pp-form-action="deactivate"/);
-  assert.notEqual(app.store.state.tables.sample[1].statecode, 1);
+  // The button is hidden, not absent (recorded 2026-12-24, two runs).
+  assert.match(
+    await (await fetch(app.url + route)).text(),
+    /<button class="activate-link [^"]* hidden" [^>]*style="display: none;">/,
+  );
+  assert.equal(app.store.state.tables.sample[1].statecode, 1);
 
   await app.store.update('sample', 'second-row', { title: 'Second' }, { admin: true });
   const other = await submit('first-row');
   assert.equal(other.status, 403);
   assert.equal((await other.json()).error.code, 'FormRecordMismatch');
   assert.equal((await submit()).status, 200);
-  assert.equal(app.store.state.tables.sample[1].statecode, 1);
-  assert.equal(app.store.state.tables.sample[1].statuscode, 2);
-  assert.notEqual(app.store.state.tables.sample[0].statecode, 1);
+  assert.equal(app.store.state.tables.sample[1].statecode, 0);
+  assert.equal(app.store.state.tables.sample[1].statuscode, 1);
+  assert.equal(app.store.state.tables.sample[0].statecode, 1);
 });
 
 test('a local state action writes nothing when a publication is waiting, and commits when a reload starts during its write', async (t) => {

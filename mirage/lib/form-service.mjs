@@ -36,6 +36,7 @@ import { standardFields } from './dataverse-standard.mjs';
 import {
   nativeFormActions,
   lookupViewContains,
+  nativeFormActionAllowed,
   nativeFormActionApplies,
   nativeFormWorkflowId,
   NATIVE_STATE_ACTIONS,
@@ -2258,7 +2259,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     const recheckAction = async () => {
       assertActionSource(action, store.get?.(schema.entity, recordId, { admin: true }) ?? current);
       if (
-        !(await nativeFormActionApplies(configured, {
+        !(await nativeFormActionAllowed(configured, {
           entity: schema.entity,
           idColumn: mapping.idColumn,
           recordId,

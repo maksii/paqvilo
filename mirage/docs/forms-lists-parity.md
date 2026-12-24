@@ -326,12 +326,22 @@ takes its marks from the locale data (uncaptured).
   the configured query, current user or related record, checks read and update permissions, and changes only state and
   status in one atomic write. Status values need exported state/status metadata; unsupported actions and unresolved
   metadata keep diagnostics. Confirmation, labels and redirects come from the source.
-- An action's `FilterCriteria` (a full FetchXML query on the form table, or a bare `<filter>` read as a filter on the
-  form table) is evaluated for the record with the visitor's table permissions, at render and again in the action's
-  write; live mode evaluates it through the connected portal. An aggregate or grouped criterion, one on another table
-  or one that is not valid FetchXML hides the action with `FORM_ACTION_FILTER_UNRESOLVED` and its request answers 403
-  `FormActionFilterUnsupported`. The hosted evaluation of a bare filter and of an aggregate criterion is not captured
-  (local model; the legacy portal parsed only a full fetch).
+- The `FilterCriteria` of a Delete or Deactivate action hides the button only when the portal asks the criterion and gets
+  no row (recorded 2026-12-24, two runs). A full fetch on the form table is asked with the visitor's table permissions,
+  without its columns and with the row as its last filter; `aggregate="true"` stays, so an aggregate works as a plain
+  filter. Two actions with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on
+  another table are not asked, and a query that fails hides nothing: the button is shown for every row, with the finding
+  `FORM_ACTION_FILTER_UNRESOLVED`. A hidden button is in the page with the class `hidden` and `style="display: none;"`.
+  Activate and the table-specific actions below use the same rule; it is not recorded for them.
+- **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete or
+  Deactivate request for any row in its reach, whether the button is shown or hidden. The request names no form, asks no
+  criterion and answers 204 (recorded 2026-12-24, two runs). Protect the rows with table permissions. The start reports
+  such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`.
+- The request of Activate, of a workflow and of the table-specific actions under a criterion is not recorded. Mirage
+  checks it again in the write: a record that does not match, also a bare `<filter>`, answers 403
+  `FormActionNotEnabled`, and an aggregate or grouped criterion, one on another table and one that is not valid FetchXML
+  answer 403 `FormActionFilterUnsupported`. So Mirage can show an Activate button whose request it refuses. Live mode
+  asks a criterion through the connected portal's Web API, with the key as its only column.
   Repeated button IDs across forms dispatch through the button's full WebForms name.
 - A basic form `WorkflowAction` shows its **Run workflow** button (label, tooltip and dialog texts from the action and
   the form's `WorkflowDialog` settings) when its filter matches the record. Confirming runs the workflow on the record

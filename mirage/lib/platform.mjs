@@ -63,6 +63,8 @@ import { maxBytes } from './dataverse-files.mjs';
 import {
   nativeFormActions,
   nativeFormActionApplies,
+  nativeFormActionShown,
+  isServiceAction,
   pipelinePhaseOptions,
   nativeFormWorkflowId,
   NATIVE_FORM_WORKFLOW,
@@ -5334,6 +5336,7 @@ function prepopulateValue(row, identity, now) {
     // containers. Insert mode has no record and no record actions.
     const recordButtons = [];
     const recordDialogs = [];
+    const askedCriteria = new Map();
     if (kind === 'entityform' && id) {
       const formSettings = settingsJson(portalField(componentMetadata ?? {}, 'settings') ?? '', 'form settings') ?? {};
       const canUpdate = !store.allowed || store.allowed(mapping.logicalName, 'update', record, identity);
@@ -5342,55 +5345,50 @@ function prepopulateValue(row, identity, now) {
       // The app bundle hides whichever rendered state button the current record state rules out.
       // A table-specific action always posts to its bound form endpoint, which rechecks the exported action.
       const stateButton = async (action, type, index, bound = false) => {
-        if (!action.FilterCriteria && !bound)
-          return renderStateActionButton({
-            action,
-            type,
-            css: linkCss(action),
-            url: `/_services/action-${type}/${websiteId}`,
-            formLabel,
-          });
-        try {
-          if (
-            await nativeFormActionApplies(action, {
-              entity: schema.entity,
-              idColumn: mapping.idColumn,
-              recordId: id,
-              readProvider,
-              identity,
-              context: { website: portal.website },
-            })
-          )
-            return renderStateActionButton({
-              action,
-              type,
-              css: linkCss(action),
-              url: `/__sim/forms/entityform/${encodeURIComponent(definition?.id ?? name)}/submit`,
-              formLabel,
-              index,
-            });
-        } catch (error) {
+        const service = type === 'delete' ? 'entity-grid-delete' : `action-${type}`;
+        const button = { action, type, css: linkCss(action), formLabel, url: `/_services/${service}/${websiteId}` };
+        if (!action.FilterCriteria && !bound) return renderStateActionButton(button);
+        const report = (message) =>
           options.diagnostic?.({
             code: 'FORM_ACTION_FILTER_UNRESOLVED',
             severity: 'warning',
             component: 'entityform',
             form: definition?.name ?? name,
             action: action.Type,
-            message: error.message,
+            message,
           });
+        // Delete and Deactivate post to their service with or without a criterion; the form endpoint checks the others.
+        if (!isServiceAction(action)) {
+          button.url = `/__sim/forms/entityform/${encodeURIComponent(definition?.id ?? name)}/submit`;
+          button.index = index;
         }
-        return '';
+        try {
+          const shown = await nativeFormActionShown(action, {
+            entity: schema.entity,
+            idColumn: mapping.idColumn,
+            recordId: id,
+            readProvider,
+            identity,
+            context: { website: portal.website },
+            asked: askedCriteria,
+            report,
+          });
+          return renderStateActionButton({ ...button, hidden: !shown });
+        } catch (error) {
+          report(error.message);
+          return '';
+        }
       };
       for (const [actionIndex, action] of configuredActions.entries()) {
         if (action.Type === 'DeleteAction' && canDelete) {
+          const button = await stateButton(action, 'delete', actionIndex);
+          if (!button) continue;
           const dialog = formSettings.DeleteDialog ?? {};
           const text = (value, fallback) => formText(value, fallback, formLanguage);
           const title = escape(text(dialog.Title, 'Delete'));
           const primary = escape(text(dialog.PrimaryButtonText, 'Delete'));
           const close = escape(text(dialog.CloseButtonText, 'Cancel'));
-          recordButtons.push(
-            `<button class="delete-link ${linkCss(action)}" data-url="/_services/entity-grid-delete/${websiteId}" href="/_services/entity-grid-delete/${websiteId}" type="button">${escape(formLabel(action.ButtonLabel, 'Delete'))}</button>`,
-          );
+          recordButtons.push(button);
           recordDialogs.push(
             nativeModal({
               bs,
@@ -6514,10 +6512,13 @@ function constantSumMarkup(last, names, group) {
   return `<input name="${attr(names)}ConstantSumTotalValue${group}" type="text" value="0" id="ConstantSumTotalValue${group}" class="total" readonly="readonly" style="width:30px;"><span id="ConstantSumTotalValidator${group}" class="validator-text" style="visibility:hidden;">*</span>`;
 }
 
-function renderStateActionButton({ action, type, css, url, formLabel, index }) {
-  const bound = index === undefined ? '' : ` data-pp-form-action="${type}" data-pp-action-index="${index}"`;
-  const label = NATIVE_STATE_ACTIONS[type]?.label ?? type;
-  return `<button class="${type}-link ${css}" data-url="${escape(url)}" href="${escape(url)}" type="button"${bound}>${escape(formLabel(action.ButtonLabel, label))}</button>`;
+// A button that its criterion hides is in the page with the class and the style of the hosted one (recorded 2026-12-24,
+// two runs, after the page loaded).
+function renderStateActionButton({ action, type, css, url, formLabel, index, hidden = false }) {
+  let bound = index === undefined ? '' : ` data-pp-form-action="${type}" data-pp-action-index="${index}"`;
+  if (hidden) bound += ' style="display: none;"';
+  const label = type === 'delete' ? 'Delete' : (NATIVE_STATE_ACTIONS[type]?.label ?? type);
+  return `<button class="${type}-link ${css}${hidden ? ' hidden' : ''}" data-url="${escape(url)}" href="${escape(url)}" type="button"${bound}>${escape(formLabel(action.ButtonLabel, label))}</button>`;
 }
 
 /** The Resolve Case dialog of a Basic Form action: the resolution subject and description the action posts. */

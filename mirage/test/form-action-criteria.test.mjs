@@ -1,0 +1,139 @@
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: which Delete and Deactivate buttons of an edit form a FilterCriteria hides, and the query a PreValidation step received for it
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { signInHeaders } from '../testing/session.mjs';
+import { CONTACT, ORDER, SITE, fetchOf, named, startOrderForm } from './fixtures/form-action-criteria.mjs';
+
+const COUNT = '<attribute name="x_name" alias="n" aggregate="count" />';
+const AGGREGATE = { attributes: ' aggregate="true"' };
+/** The query of a criterion with `filter`, as the step received it. */
+const sent = (filter, attributes = '') =>
+  `<fetch mapping="logical" version="1.0"${attributes}><entity name="x_order"><no-attrs />${filter}` +
+  `<filter type="and"><condition attribute="x_orderid" operator="eq" value="${ORDER}" /></filter></entity></fetch>`;
+
+const SERVICES = { delete: 'entity-grid-delete', deactivate: 'action-deactivate' };
+
+async function start(t, criterion) {
+  const app = await startOrderForm(t, criterion);
+  const queries = [];
+  app.store.setPluginPipeline(
+    (context) => {
+      // The text without the line breaks between its elements.
+      if (context.stage === 10 && context.query?.query?.includes('<no-attrs'))
+        queries.push(context.query.query.replaceAll(/>\s+</g, '><'));
+    },
+    (context) => context.entity === 'x_order' && context.operation === 'retrievemultiple',
+  );
+  const session = signInHeaders(app, CONTACT, { roles: ['Editor'] });
+  const html = await (await fetch(`${app.url}/?id=${ORDER}`, { headers: session })).text();
+  // The request that the button sends, with the reference of the row flat (Delete) or wrapped (Deactivate).
+  const post = (action, { roles = ['Editor'], token = app.portalToken } = {}) => {
+    const reference = { LogicalName: 'x_order', Id: ORDER };
+    return fetch(`${app.url}/_services/${SERVICES[action]}/${SITE}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { __RequestVerificationToken: token } : {}),
+        ...(roles ? signInHeaders(app, CONTACT, { roles }) : {}),
+      },
+      body: JSON.stringify(action === 'delete' ? reference : { entityReference: reference }),
+    });
+  };
+  const rows = () => app.store.tableRows('x_order').map((row) => [row.statecode, row.statuscode]);
+  const button = (kind) => new RegExp(`<button class="${kind}-link [^>]*>`).exec(html)?.[0];
+  return { html, queries, post, rows, button };
+}
+const isHidden = (button) => {
+  assert.ok(button, 'the button is in the page, shown or hidden');
+  return / hidden"/.test(button) && button.endsWith(' style="display: none;">');
+};
+
+const GROUPED = '<attribute name="x_name" alias="g" groupby="true" />';
+for (const [title, criterion, hidden, queries] of [
+  ['no criterion', null, false, []],
+  ['a fetch that matches', fetchOf('<attribute name="x_name" />' + named('Row%')), false, [sent(named('Row%'))]],
+  ['a fetch that does not match', fetchOf(named('Other%')), true, [sent(named('Other%'))]],
+  ['a filter that matches', named('Row%'), false, []],
+  ['a filter that does not match', named('Other%'), false, []],
+  [
+    'an aggregate that matches',
+    fetchOf(COUNT + named('Row%'), AGGREGATE),
+    false,
+    [sent(named('Row%'), AGGREGATE.attributes)],
+  ],
+  [
+    'an aggregate that does not match',
+    fetchOf(COUNT + named('Other%'), AGGREGATE),
+    true,
+    [sent(named('Other%'), AGGREGATE.attributes)],
+  ],
+  [
+    'a grouped aggregate without a filter',
+    fetchOf(COUNT + GROUPED, AGGREGATE),
+    false,
+    [sent('', AGGREGATE.attributes)],
+  ],
+  ['a fetch on another table with rows', fetchOf(named('Note%'), { entity: 'x_note' }), false, []],
+  ['a fetch on another table without a row', fetchOf(named('Other%'), { entity: 'x_note' }), false, []],
+  ['text that is no XML', 'Row red', false, []],
+  ['a fetch cut off in the middle', fetchOf(named('Row%')).slice(0, 80), false, []],
+  [
+    'a condition on a column that does not exist',
+    fetchOf('<filter type="and"><condition attribute="x_absent" operator="eq" value="1" /></filter>'),
+    false,
+    [sent('<filter type="and"><condition attribute="x_absent" operator="eq" value="1" /></filter>')],
+  ],
+])
+  test(`${title}: Delete and Deactivate are ${hidden ? 'hidden' : 'shown'}`, async (t) => {
+    const site = await start(t, criterion);
+    assert.deepEqual([isHidden(site.button('delete')), isHidden(site.button('deactivate'))], [hidden, hidden]);
+    // One query for both actions, and no error text in the page.
+    assert.deepEqual(site.queries, queries);
+    assert.doesNotMatch(site.html, /The action's filter criteria/);
+  });
+
+test('a hidden button is in the page with its service URL', async (t) => {
+  const { button } = await start(t, fetchOf(named('Other%')));
+  for (const [kind, service] of Object.entries(SERVICES))
+    assert.ok(
+      button(kind).startsWith(
+        `<button class="${kind}-link btn btn-default btn hidden" data-url="/_services/${service}/${SITE}"`,
+      ),
+    );
+});
+
+for (const [title, criterion] of [
+  ['a fetch that matches', fetchOf(named('Row%'))],
+  ['a fetch that does not match', fetchOf(named('Other%'))],
+  ['an aggregate that does not match', fetchOf(COUNT + named('Other%'), AGGREGATE)],
+  ['a filter that does not match', named('Other%')],
+  ['a fetch cut off in the middle', fetchOf(named('Row%')).slice(0, 80)],
+  ['text that is no XML', 'Row red'],
+  ['a fetch on another table', fetchOf(named('Note%'), { entity: 'x_note' })],
+])
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the request of Delete and of Deactivate runs whatever the criterion answers. The table permission, its scope and the anti-forgery token protect the row
+  test(`${title}: Delete and Deactivate run for whoever holds the table right, and for nobody else`, async (t) => {
+    const { post, queries, rows } = await start(t, criterion);
+    queries.length = 0;
+    for (const [action, after] of [
+      ['deactivate', [[1, 2]]],
+      ['delete', []],
+    ]) {
+      const before = rows();
+      assert.equal(before.length, 1);
+      for (const [refusal, options] of [
+        ['only the right to read', { roles: ['Reader'] }],
+        ['a row out of reach', { roles: ['Owner'] }],
+        ['not signed in', { roles: null }],
+        ['no anti-forgery token', { token: null }],
+      ]) {
+        assert.equal((await post(action, options)).status, 403, `${action}: ${refusal}`);
+        assert.deepEqual(rows(), before, `${action}: ${refusal}`);
+      }
+      const answer = await post(action);
+      assert.deepEqual([answer.status, await answer.text()], [204, ''], action);
+      assert.deepEqual(rows(), after, action);
+    }
+    // No query for the criterion goes out.
+    assert.deepEqual(queries, []);
+  });

@@ -10704,7 +10704,8 @@ export class DataStore {
       linkedPermissionOrdinals,
       grantOrder: this.observed?.tablePermissionGrantOrder,
       defaultDistinct: true,
-      defaultGlobalDistinct: options.profile !== 'webapi' && options.liquidTag !== true,
+      defaultGlobalDistinct:
+        options.profile !== 'webapi' && options.liquidTag !== true && options.actionCriterion !== true,
       forceScopedDistinct: options.portalRequest === true && !identity.admin,
       seedAliasesFromAuthoredLinks: nativeAdmission || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
@@ -10888,6 +10889,7 @@ export class DataStore {
           : options.dataverseWebApi === true,
       portalFileNames: options.portalRequest === true && options.authoredPortalFetchXml === true,
       preferredPage: options.preferredPage === true,
+      noAttributes: options.actionCriterion === true,
       limits: options.noBackendAdmission
         ? {
             ...tableLimits,

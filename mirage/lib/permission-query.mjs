@@ -209,7 +209,7 @@ export function compilePermissionFetchXml(
   // the caller selects the scoped portal contract.
   tree.attrs.mapping ??= 'logical';
 
-  const rank = { attribute: 0, 'all-attributes': 0, order: 1, filter: 2, 'link-entity': 3 };
+  const rank = { attribute: 0, 'all-attributes': 0, 'no-attrs': 0, order: 1, filter: 2, 'link-entity': 3 };
   root.children.sort((left, right) => (rank[left.name] ?? 4) - (rank[right.name] ?? 4));
   context.availableRoles = new Set(identity.roles ?? []);
   context.availableIds = new Set((identity.roleIds ?? []).map(key));
