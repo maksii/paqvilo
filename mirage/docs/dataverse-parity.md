@@ -365,9 +365,11 @@ With more than 15 joins, the reads of a visitor differ (recorded 2026-12-23, two
 An OData list has its own limit, because its permissions are filter links: with 28 Parent permissions of one step the list
 answers 400 `9004010D` with `cdscode` `0x8004430d`, also with `$count` or `$filter` (recorded 2026-12-23, two runs). A path of two
 steps adds three filter links, so 9 such permissions fit and 10 do not (recorded 2026-12-23, two runs). A many-to-many path
-adds two: beside two of them 23 permissions of one step fit and 24 do not (recorded 2026-12-24, two runs), so 13 fit alone
-(inferred). By ID, in `fetchXml` and in Liquid a path of two steps costs two
-joins: 7 fit and 8 do not (recorded 2026-12-23, two runs).
+adds two: beside two of them 23 permissions of one step fit and 24 do not (recorded 2026-12-24, two runs), and alone 13 fit and
+14 do not (recorded 2026-12-24, two runs). By ID, in `fetchXml` and in Liquid a path of two steps costs two joins: 7 fit and 8
+do not (recorded 2026-12-23, two runs). A many-to-many path costs two joins there too, and in an entity list: 7 fit and 8 do
+not (recorded 2026-12-24, two runs). An aggregate counts each pair of these joins, so a row with two of the teams counts more
+than once, while the rows and the count of a list hold it once.
 
 A lookup in `$expand` is one join more, with the filter links of the permissions of its table inside, and all count against
 the 27. So 26 permissions of one step on the expanded table work and 27 fail (recorded 2026-12-24, two runs). With 7
@@ -515,6 +517,7 @@ joined row.
 | 27 and 28 paths of one step in a many-to-many `$expand` by ID, 28 in one of a lookup   | Recorded 2026-12-24, two runs |
 | 9 and 10 paths of two steps in a one-to-many `$expand` by ID, and on the row's table   | Recorded 2026-12-24, two runs |
 | 27 and 28 paths of one step to a table that points at its children, or on one table    | Recorded 2026-12-24, two runs |
+| 7, 8, 13 and 14 many-to-many paths of one table, in each read                          | Recorded 2026-12-24, two runs |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |
