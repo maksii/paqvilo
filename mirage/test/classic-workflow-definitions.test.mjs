@@ -32,6 +32,7 @@ const publish = (store, n, steps, columns = {}) =>
 
 // A step that fails while the primary row's x_state is unset: it has no value to compare as a number.
 const failing = note('unused').replaceAll('x_note', 'x_missing');
+const stopSucceeded = stopCanceled.replace('OperationStatus.Canceled', 'OperationStatus.Succeeded');
 
 test('a run that waits for a column continues in the definition it started with', async (t) => {
   const { store, create, send, settle, notes, jobs } = await workflowOrganization(t, {
@@ -340,7 +341,7 @@ test('a job saved without its steps continues in the current definition, and is 
   assert.deepEqual([notes(), kept(store)], [['B', 'B'], []]);
 });
 
-// @test-kind compatibility: Learn workflow (Process) table reference, AsyncAutodelete: "Indicates whether the asynchronous system job is automatically deleted on completion"; hosted jobs of such a workflow are not recorded
+// @test-kind compatibility+observation: Learn workflow (Process) table reference, AsyncAutodelete; recorded 2026-12-23 in a developer environment, two runs that agree in every outcome and a third where complete: only a succeeded job and its logs are deleted, while a canceled, failed or waiting job stays
 test('a succeeded job of a workflow that deletes completed jobs goes with its logs; others stay', async (t) => {
   const autodelete = { asyncautodelete: true, triggeroncreate: true };
   const { store, create, send, settle, notes, jobs } = await workflowOrganization(t, {
@@ -356,6 +357,7 @@ test('a succeeded job of a workflow that deletes completed jobs goes with its lo
       workflow(9, note('child'), { asyncautodelete: true, subprocess: true }),
       workflow(10, stopCanceled, autodelete),
       workflow(11, null, autodelete),
+      workflow(12, stopSucceeded, autodelete),
     ],
     handlers: new Map([
       [workflowId(3), () => ({ message: 'done' })],
@@ -373,7 +375,7 @@ test('a succeeded job of a workflow that deletes completed jobs goes with its lo
   });
   assert.match(started.asyncoperationid, /^[0-9a-f-]{36}$/);
   await settle();
-  const left = () => Object.fromEntries(Array.from({ length: 11 }, (_, n) => [n + 1, states(jobs(n + 1))]));
+  const left = () => Object.fromEntries(Array.from({ length: 12 }, (_, n) => [n + 1, states(jobs(n + 1))]));
   assert.deepEqual(left(), {
     1: [],
     2: [[1, 10]],
@@ -386,6 +388,7 @@ test('a succeeded job of a workflow that deletes completed jobs goes with its lo
     9: [],
     10: [[3, 32]],
     11: [[3, 32]],
+    12: [],
   });
   const waiting = jobs(2)[0].asyncoperationid;
   const logged = () => store.tableRows('workflowlog').filter((row) => row.asyncoperationid?.id === waiting).length;

@@ -147,7 +147,7 @@ test('PAGE-05b: a content editor adds only data-encoded, data-liquid and the mis
   assert.deepEqual(await wrappers(previewer), anonymous);
 });
 
-// @test-kind security: each editable object reads its own editing right and fails closed without it (inferred from the classic portal's permissions; F3 observed an administrator holding both).
+// @test-kind observation+security+unproven: recorded on a hosted Power Pages site, 2026-12-24, two runs: page.editable follows Grant Change, not Manage Content Snippets, and snippets.editable prints nothing; that an exported snippet named editable keeps its value there is a local rule.
 test('PAGE-05b: page and snippet editing rights are separate', async () => {
   const pageOnly = site();
   pageOnly.websiteAccess[0].manageContentSnippets = false;
@@ -215,7 +215,7 @@ test('AUTH-07e: page.parent passes the access check: empty for anonymous under a
   assert.match((await createPortalRenderer(portal).renderPage('/other/')).html, /\[Home\]/);
 });
 
-// @test-kind unproven+security: page.breadcrumbs is not captured; it fails closed with the access check page.parent uses.
+// @test-kind observation+security: recorded on a hosted Power Pages site, 2026-12-24, two runs: with a draft ancestor page.breadcrumbs is empty, and a role that may preview sees the full list.
 test('page.breadcrumbs leaves out an ancestor the visitor may not read', async () => {
   const portal = site();
   portal.pages[0].metadata = { adx_publishingstateid: DRAFT };

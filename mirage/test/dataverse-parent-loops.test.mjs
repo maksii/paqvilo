@@ -1,5 +1,5 @@
 // A parent column that would make a row its own ancestor, over the Web API and the SOAP Organization service.
-// @test-kind contract: business units, accounts, contacts and users refuse a parent loop with the codes that Learn's web service error codes name; the messages are not captured
+// @test-kind contract: business units, accounts, contacts and users refuse a parent loop with the codes that Learn's web service error codes name, also by a reference request and over SOAP; the recorded texts are in the observation test below
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { entity, faultText, reference, soapSession } from './support/soap-session.mjs';
