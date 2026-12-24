@@ -43,7 +43,8 @@ import { odataToSdkQuery } from './plugin-query.mjs';
 import { upsertSourceOperation } from './plugin-delegation.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { bulkTargetsCollection } from './plugin-single-multiple.mjs';
-import { isElastic, recordKey, samePartition } from './dataverse-elastic.mjs';
+import { isElastic, recordKey, samePartition, sessionToken } from './dataverse-elastic.mjs';
+import { elasticUpsertMultipleSteps } from './elastic-upsert-multiple.mjs';
 import {
   cursorText,
   notInTarget,
@@ -1991,6 +1992,26 @@ function assertCollectionReadOptions(c, url, params) {
   if (readsNatively(c)) assertBesideStoredQuery(besideFetch ? params : withoutUnmasked(params), {});
   checkQuery(url, { nativeSyntax: true, reading: true });
 }
+// The row that a target of an elastic bulk request names, in the partition it names; `text` is its key, null without one.
+function elasticTarget(c, target) {
+  const { mapping } = c;
+  const reference = target['@odata.id'] == null ? null : refOf(target['@odata.id']);
+  if (reference && reference.set !== mapping.entitySet) throw invalid('The target does not belong to the bound table.');
+  const text = reference?.id ?? target[mapping.idColumn];
+  const alternate = text == null ? null : parseKey(text)?.alternate;
+  return { text, item: { ...c, partitionId: alternate?.partitionid ?? target.partitionid ?? null } };
+}
+
+// Runs `write` for one target and keeps its answer or its refusal in the outcome.
+async function elasticOutcome(outcome, write) {
+  try {
+    outcome.value = await write();
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    outcome.error = error;
+  }
+}
+
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
 // and an undefined flag keeps tracking allowed.
 // fieldSecurity is a getter for api.fieldSecurity (dataverse-fls): the extension installs after the handlers exist. Absent or
@@ -6911,6 +6932,29 @@ export function createRecordHandlers({
     });
   }
 
+  /** What an upsert of an elastic row writes, once the caller may and the column rules allow it. */
+  async function elasticUpsertWrite(c, mapping, key, body, { ifMatch, ifNoneMatch } = {}) {
+    const logical = mapping.logicalName;
+    const data = bindsOf(c, mapping, payload(mapping, body, false, c.embedded), key.row);
+    if (key.alternate) {
+      if (Object.hasOwn(data, 'partitionid') && !samePartition(data.partitionid, key.alternate.partitionid))
+        throw invalid('The partitionid value of an elastic table row cannot be changed.');
+      Object.assign(data, key.alternate);
+    } else data[mapping.idColumn] = key.id;
+    // The hooks see the create or the update this upsert is, so each column rule that governs those writes applies to it.
+    const operation = key.row ? 'update' : 'create';
+    if (key.row) authorize(c, logical, operation, mapping, key.row);
+    else authorizeCreatedRow(c, mapping, data);
+    authorizeAppend(c, mapping, Object.keys(data));
+    await beforeWrite(c, mapping, { operation, data, existing: key.row });
+    return {
+      operation,
+      id: key.id ?? data[mapping.idColumn],
+      data,
+      options: (key.row ? updateOptions : createOptions)(c, { ifMatch, ifNoneMatch, partitionId: c.partitionId }),
+    };
+  }
+
   // Upsert semantics per If-Match / If-None-Match; runs inside the caller's transaction and returns { created, id }.
 
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function upsertNow(
@@ -6938,25 +6982,11 @@ export function createRecordHandlers({
       });
     }
     if (isElastic(mapping) && ifMatch == null) {
-      const data = bindsOf(c, mapping, payload(mapping, body, false, c.embedded), key.row);
-      if (key.alternate) {
-        if (Object.hasOwn(data, 'partitionid') && !samePartition(data.partitionid, key.alternate.partitionid))
-          throw invalid('The partitionid value of an elastic table row cannot be changed.');
-        Object.assign(data, key.alternate);
-      } else data[mapping.idColumn] = key.id;
-      // The hooks see the create or the update this upsert is, so each column rule that governs those writes applies to it.
-      const operation = key.row ? 'update' : 'create';
-      if (key.row) authorize(c, logical, operation, mapping, key.row);
-      else authorizeCreatedRow(c, mapping, data);
-      authorizeAppend(c, mapping, Object.keys(data));
-      await beforeWrite(c, mapping, { operation, data, existing: key.row });
-      const result = await store.elasticUpsertRecordAsync(
-        logical,
-        key.id ?? data[mapping.idColumn],
-        data,
-        c.identity,
-        (key.row ? updateOptions : createOptions)(c, { ifMatch, ifNoneMatch, partitionId: c.partitionId }),
-      );
+      const { operation, id, data, options } = await elasticUpsertWrite(c, mapping, key, body, {
+        ifMatch,
+        ifNoneMatch,
+      });
+      const result = await store.elasticUpsertRecordAsync(logical, id, data, c.identity, options);
       await afterWrite(c, mapping, { operation, id: result.row[mapping.idColumn] });
       return { created: result.created, id: result.row[mapping.idColumn] };
     }
@@ -8083,75 +8113,86 @@ export function createRecordHandlers({
     return { status: 204 };
   }
 
+  function elasticTargetKey(item, text) {
+    if (text == null) throw invalid(`The ${item.mapping.idColumn} property is required.`);
+    return lookupKey(item, item.mapping, String(text));
+  }
+
+  // One target of an elastic bulk request in a transaction of its own; answers the ID of the row.
+  async function writeElasticTarget(c, target) {
+    const { mapping, route } = c;
+    const { item, text } = elasticTarget(c, target);
+    if (route.name === 'CreateMultiple') {
+      const data = await createData(item, mapping, target);
+      const row = await store.createRecordAsync(mapping.logicalName, data, c.identity, createOptions(item, {}, data));
+      await afterWrite(item, mapping, { operation: 'create', id: row[mapping.idColumn] });
+      return row[mapping.idColumn];
+    }
+    const key = elasticTargetKey(item, text);
+    if (route.name === 'UpdateMultiple') return (await upsertNow(item, mapping, key, target, { ifMatch: '*' })).id;
+    if (!key.row) throw notFoundRecord(mapping.logicalName, key.text);
+    const id = key.row[mapping.idColumn];
+    authorize(item, mapping.logicalName, 'delete', mapping, key.row);
+    await beforeWrite(item, mapping, { operation: 'delete', existing: key.row });
+    await store.removeRecordAsync(mapping.logicalName, id, c.identity, updateOptions(item));
+    await afterWrite(item, mapping, { operation: 'delete', id });
+    return id;
+  }
+
+  // The steps of an elastic UpsertMultiple run stage by stage for all rows, so its rows are written in one pass.
+  async function elasticUpsertMultiple(c, targets, outcomes) {
+    const { mapping } = c;
+    const writes = [];
+    for (const [index, target] of targets.entries())
+      await elasticOutcome(outcomes[index], async () => {
+        const { item, text } = elasticTarget(c, target);
+        const write = await elasticUpsertWrite(item, mapping, elasticTargetKey(item, text), target);
+        writes.push({ ...write, item, outcome: outcomes[index] });
+      });
+    const written = await store.awaitRecordSteps(
+      elasticUpsertMultipleSteps(store, mapping, writes, c.identity, createOptions(c)),
+    );
+    for (const [index, { result, error }] of written.entries()) {
+      const { item, operation, outcome } = writes[index];
+      await elasticOutcome(outcome, async () => {
+        if (error) throw error;
+        const id = result.row[mapping.idColumn];
+        await afterWrite(item, mapping, { operation, id });
+        return { created: result.created, id };
+      });
+    }
+  }
+
   // Elastic bulk requests commit each successful target independently and continue after failures.
   // Error codes of individual targets remain native CRUD errors.
   async function elasticBulk(c) {
     const { mapping, route } = c;
     const targets = targetsOf(c);
     refuseBulkTargets(mapping, route.name, targets);
-    const ids = [],
-      upserted = [],
-      failures = [];
-    let firstError;
-    for (const [index, target] of targets.entries()) {
-      try {
-        const reference = target['@odata.id'] == null ? null : refOf(target['@odata.id']);
-        if (reference && reference.set !== mapping.entitySet)
-          throw invalid('The target does not belong to the bound table.');
-        const text = reference?.id ?? target[mapping.idColumn];
-        const alternate = text == null ? null : parseKey(text)?.alternate;
-        const item = { ...c, partitionId: alternate?.partitionid ?? target.partitionid ?? null };
-        await runWrite(async () => {
-          if (route.name === 'CreateMultiple') {
-            const data = await createData(item, mapping, target);
-            const row = await store.createRecordAsync(
-              mapping.logicalName,
-              data,
-              c.identity,
-              createOptions(item, {}, data),
-            );
-            ids.push(row[mapping.idColumn]);
-            await afterWrite(item, mapping, { operation: 'create', id: row[mapping.idColumn] });
-          } else {
-            if (text == null) throw invalid(`The ${mapping.idColumn} property is required.`);
-            const key = lookupKey(item, mapping, String(text));
-            if (route.name === 'DeleteMultiple') {
-              if (!key.row) throw notFoundRecord(mapping.logicalName, key.text);
-              authorize(item, mapping.logicalName, 'delete', mapping, key.row);
-              await beforeWrite(item, mapping, { operation: 'delete', existing: key.row });
-              await store.removeRecordAsync(
-                mapping.logicalName,
-                key.row[mapping.idColumn],
-                c.identity,
-                updateOptions(item),
-              );
-              await afterWrite(item, mapping, { operation: 'delete', id: key.row[mapping.idColumn] });
-            } else {
-              upserted.push(
-                await upsertNow(item, mapping, key, target, {
-                  ifMatch: route.name === 'UpdateMultiple' ? '*' : undefined,
-                }),
-              );
-            }
-          }
-        });
-      } catch (error) {
-        if (!(error instanceof DataError)) throw error;
-        firstError ??= error;
-        failures.push({ RequestIndex: index, Id: target[mapping.idColumn] ?? null, StatusCode: error.status ?? 400 });
-      }
-    }
-    if (firstError)
-      throw new DataError(firstError.message, firstError.status, firstError.code, {
-        ...firstError.details,
-        bulkApiErrorDetails: failures,
+    const outcomes = targets.map(() => ({}));
+    if (route.name === 'UpsertMultiple') await runWrite(() => elasticUpsertMultiple(c, targets, outcomes));
+    else
+      for (const [index, target] of targets.entries())
+        await elasticOutcome(outcomes[index], () => runWrite(() => writeElasticTarget(c, target)));
+    const failed = outcomes.flatMap(({ error }, index) => (error ? [{ error, index }] : []));
+    if (failed.length) {
+      const [{ error: first }] = failed;
+      throw new DataError(first.message, first.status, first.code, {
+        ...first.details,
+        bulkApiErrorDetails: failed.map(({ error, index }) => ({
+          RequestIndex: index,
+          Id: targets[index][mapping.idColumn] ?? null,
+          StatusCode: error.status ?? 400,
+        })),
       });
+    }
+    const values = outcomes.map(({ value }) => value);
     return route.name === 'CreateMultiple'
       ? {
           status: 200,
-          body: { '@odata.context': contextFor(c, 'Microsoft.Dynamics.CRM.CreateMultipleResponse'), Ids: ids },
+          body: { '@odata.context': contextFor(c, 'Microsoft.Dynamics.CRM.CreateMultipleResponse'), Ids: values },
         }
-      : { status: 204, upserted };
+      : { status: 204, upserted: values };
   }
 
   /* NOSONAR: retain original await boundaries for concurrent operations */ async function boundAction(call) {
@@ -9668,7 +9709,7 @@ export function createRecordHandlers({
         if (isElastic(mapping) && ctx.method !== 'GET' && ctx.method !== 'DELETE' && response?.status < 400)
           response.headers = {
             ...response.headers,
-            'x-ms-session-token': `mirage:${mapping.logicalName}:${store.state.rowVersion ?? 0}`,
+            'x-ms-session-token': sessionToken(store, mapping.logicalName),
           };
         return response;
       };

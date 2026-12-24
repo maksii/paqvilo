@@ -1089,8 +1089,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - While one plug-in step is debugged, other steps of the same assembly no longer end its host after two minutes.
 - A Web API call of a custom API that sends an `EntityCollection` parameter without rows now answers 400 `0x80040216`, as
   recorded online. Leave the parameter out instead.
-- An exported step on Upsert or UpsertMultiple is now named by the warning `PLUGIN_STEP_UPSERT_NOT_RUN`: it
-  [does not run](../mirage/docs/dataverse-plugins.md#steps-on-upsert). Register it on Create and Update.
+- An upsert of an elastic table now runs the steps on Upsert and UpsertMultiple, with their recorded order and outputs,
+  and no step on Create or Update. For a standard table such a step never runs: the warning
+  `PLUGIN_STEP_UPSERT_NOT_RUN` names an exported one without a table
+  ([steps on Upsert](../mirage/docs/dataverse-plugins.md#steps-on-upsert)). Register it on Create and Update.
+- A plug-in now reads the `EntityName` of an `EntityCollection` parameter that a SOAP request sends to a custom API, also
+  of an empty one. An empty collection without a name is refused with `0x80040203`, as recorded online.
+- A change of `isolationmode` of a plug-in assembly to 1, 3 or `null` answers with the errors recorded online.
 - 58 more platform messages, such as Send, SetParent, PickFromQueue and the Replicate messages, have the `sdkmessageid` and
   flags of Dataverse, and every platform message has its `categoryname`. An exported step that names such a message by its
   id only is now recognized. Saved steps move to the new ids at the next start.

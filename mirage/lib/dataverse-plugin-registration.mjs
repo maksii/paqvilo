@@ -1039,19 +1039,20 @@ const unsupportedSourceType = () =>
 /**
  * Refuses an isolation mode other than Sandbox, the only one online. An assembly of its own was recorded on 2026-12-23 in two
  * runs: a create without the column is refused like None (1), also with a source type of its own, and External (3) with the
- * text of the source type. A change of an existing one was recorded for an assembly a package owns only (N3 package trial),
- * which has another text; for any other assembly it is assumed to answer as its create.
+ * text of the source type. A change of an existing one (2026-12-24, two runs) answers None with the text that a change of an
+ * assembly of a package has (N3 package trial), External as the create does, and null with the rule of the column.
  */
 function assertSandboxIsolation(data, existing) {
   const row = { ...existing, ...data };
   const packaged = ref(data, existing, 'packageid') != null;
   const mode = data.isolationmode ?? null;
   if (mode === null && (packaged || (existing && data.isolationmode === undefined))) return;
+  if (mode === null && existing) throw fail('Attribute: isolationmode cannot be set to NULL', '0x80040203');
   if (Number(mode) === SANDBOX_ISOLATION) return;
   if (!packaged && Number(mode) === EXTERNAL_ISOLATION) throw unsupportedSourceType();
   const { name, fullName } = refusedAssemblyIdentity(row);
   throw new DataError(
-    packaged
+    packaged || existing
       ? `Action failed for assembly '${fullName}': No publisher is found, assembly must be registered in isolation.`
       : `'${name}' is not allowed to be registered in full-trust mode, assembly must be registered in isolation.`,
     403,

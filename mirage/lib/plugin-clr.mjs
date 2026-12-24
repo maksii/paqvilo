@@ -88,7 +88,8 @@ import {
 } from './plugin-sdk-messages.mjs';
 import { formatPipelineTargets, pipelineFormattedValues } from './plugin-formatted-values.mjs';
 import { assertUserEnabled, privilegeDeniedError } from './dataverse-security.mjs';
-import { bridgeTargetInputs, bulkTargetsCollection } from './plugin-single-multiple.mjs';
+import { bridgeTargetInputs, bulkTargetsCollection, writesTargets } from './plugin-single-multiple.mjs';
+import { upsertOutputs } from './plugin-response.mjs';
 const sha = (value) => createHash('sha256').update(value).digest('hex'),
   uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const fail = (message, code = 'LocalPluginClrConfiguration', status = 409) => {
@@ -3477,7 +3478,7 @@ export function deleteExecutionUser(store, operation, stage) {
   const image = (row, registration) => pluginImage(store, entity, row, registration, formatUserId);
   const asynchronous = (step.contract?.mode ?? 0) === 1,
     crud = ['create', 'update', 'delete'].includes(operation),
-    bulk = ['createmultiple', 'updatemultiple'].includes(operation),
+    bulk = writesTargets(operation),
     primaryNameOn = primaryNameSide(operation),
     nameColumn = primary ? store.resolveMapping(entity).nameColumn : null;
   // The platform's own image for asynchronous registrations: the row's primary name and key, from the row before the
@@ -3579,6 +3580,7 @@ export function deleteExecutionUser(store, operation, stage) {
       retrievemultiple: 'RetrieveMultiple',
       createmultiple: 'CreateMultiple',
       updatemultiple: 'UpdateMultiple',
+      upsertmultiple: 'UpsertMultiple',
       onexternalcreated: 'OnExternalCreated',
       onexternalupdated: 'OnExternalUpdated',
       onexternaldeleted: 'OnExternalDeleted',
@@ -3695,12 +3697,13 @@ export function deleteExecutionUser(store, operation, stage) {
     frame.telemetryRootSeeded = true;
   }
   if (stage === 40 && !frame.systemOutputsPopulated) {
-    let values = {};
+    let values;
     if (operation === 'create') values = { id: typed('Guid', record[primary]) };
     else if (operation === 'createmultiple')
       values = { Ids: { $type: 'GuidArray', values: record.bulkIds.map((value) => typed('Guid', value)) } };
     else if (operation === 'retrieve') values = { BusinessEntity: frame.entity };
     else if (operation === 'retrievemultiple') values = { BusinessEntityCollection: frame.collection };
+    else values = upsertOutputs({ store, entity, operation, record, previous, frame });
     frame.outputParameters = { $type: 'ParameterCollection', values: { ...frame.outputParameters.values, ...values } };
     frame.systemOutputsPopulated = true;
   }

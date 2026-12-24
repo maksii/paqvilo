@@ -1492,6 +1492,37 @@ describe('plug-in registration: assembly content and plug-in types', () => {
       });
   });
 
+  // @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): PATCH isolationmode of an assembly that no package owns; the value read back was 2 after each
+  it('a change of the isolation mode of an assembly no package owns is refused as recorded', async () => {
+    const { store, run } = await registry();
+    const row = {
+      ...{ pluginassemblyid: ASSEMBLY, name: 'Contoso.Other', version: '1.0.0.0', culture: 'neutral' },
+      ...{ publickeytoken: '0123456789abcdef', isolationmode: 2, sourcetype: 0 },
+    };
+    store.insertRow('pluginassembly', store.state.tables.pluginassembly, row);
+    for (const [isolationmode, expected] of [
+      [
+        1,
+        [
+          403,
+          '0x80040256',
+          "Action failed for assembly 'Contoso.Other, Version=1.0.0.0, Culture=neutral, PublicKeyToken=0123456789abcdef': No publisher is found, assembly must be registered in isolation.",
+        ],
+      ],
+      [
+        3,
+        [400, '0x8004417D', 'The given plugin assembly source type is not supported for isolated plugin assemblies.'],
+      ],
+      [null, [400, '0x80040203', 'Attribute: isolationmode cannot be set to NULL']],
+    ])
+      await assert.rejects(run('pluginassembly', 'update', { isolationmode }, row), (error) => {
+        assert.deepEqual([error.status, error.details.innerCode, error.message], expected);
+        return true;
+      });
+    await run('pluginassembly', 'update', { isolationmode: 2 }, row);
+    await run('pluginassembly', 'update', { description: 'Invented' }, row);
+  });
+
   it('content that declares no plug-in or workflow activity, or is not an assembly, is refused with 0x8004418b', async () => {
     const { run } = await registry();
     const data = (content) => ({ isolationmode: 2, name: 'x', version: '1.0.0.0', content });

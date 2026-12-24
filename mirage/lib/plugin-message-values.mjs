@@ -4,7 +4,7 @@ import { recordToSdkEntity } from './plugin-clr.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { isExactNumeric } from './exact-numeric.mjs';
-import { pluginValueSource, rememberPluginValue } from './plugin-value-provenance.mjs';
+import { collectionName, pluginValueSource, rememberPluginValue } from './plugin-value-provenance.mjs';
 import { relativeLink } from './dataverse-function-references.mjs';
 import { missingKeyError, parseEntityReference } from './entity-reference.mjs';
 
@@ -91,8 +91,10 @@ function encodePluginCollection(spec, type, value, encode) {
 }
 
 function encodeEntityCollection(spec, value, encode) {
+  const entityName = collectionName(value);
   return {
     $type: 'EntityCollection',
+    ...(entityName ? { entityName } : {}),
     entities: value.map((row) => encode({ ...spec, type: 'Entity' }, row)),
     moreRecords: false,
     totalRecordCount: -1,

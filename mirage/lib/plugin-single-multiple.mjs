@@ -1,12 +1,22 @@
 import { DataError } from './data-error.mjs';
 
-const multiples = { create: 'createmultiple', update: 'updatemultiple', delete: 'deletemultiple' };
-/** The *Multiple message whose steps a single Create, Update or Delete also runs. */
+// Upsert has steps of its own on an elastic table only.
+const multiples = {
+  create: 'createmultiple',
+  update: 'updatemultiple',
+  delete: 'deletemultiple',
+  upsert: 'upsertmultiple',
+};
+/** Whether the message writes the one record in its Target. */
+export const writesTarget = (operation) => ['create', 'update', 'upsert'].includes(operation);
+/** Whether the message writes every record in its Targets. */
+export const writesTargets = (operation) => ['createmultiple', 'updatemultiple', 'upsertmultiple'].includes(operation);
+/** The *Multiple message whose steps a single Create, Update, Delete or Upsert also runs. */
 export function multipleMessage(operation) {
   return multiples[operation];
 }
 
-/** A single-origin Create, Update or Delete runs its paired multiple message's steps inside its own pipeline (native
+/** A single-origin Create, Update, Delete or Upsert runs its paired multiple message's steps inside its own pipeline (native
  * recorder parity corpus crud, depth, async, upsert, faults): one frame, so one PrimaryEntityId, RequestId, ParentContext,
  * SharedVariables and OutputParameters for both messages. The pipeline merges the two registrations by rank, the
  * requested message's steps first at equal rank (runPluginPhase bridgedMessage). Bulk-origin requests order their own
@@ -44,7 +54,7 @@ export function bridgeTargetInputs(values, entity) {
   };
 }
 
-/** The Targets of a bulk-origin CreateMultiple/UpdateMultiple, named after the table: as the request supplied them at
+/** The Targets of a bulk-origin CreateMultiple/UpdateMultiple/UpsertMultiple, named after the table: as the request supplied them at
  * PreValidation (TotalRecordCount 0, MinActiveRowVersion null), as the platform carries them from PreOperation on and in
  * queued jobs (TotalRecordCount -1, MinActiveRowVersion "-1") (native recorder corpus bulk). */
 export function bulkTargetsCollection(entity, entities, { submitted }) {

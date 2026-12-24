@@ -18,6 +18,8 @@ const valueOf = (value) => (value !== null && typeof value === 'object' ? value.
 
 const TABLE_TYPES = ['Standard', 'Elastic'];
 export const isElastic = (mapping) => mapping?.tableType === 'Elastic';
+/** The session token of a write: a read that sends it back sees at least this version. */
+export const sessionToken = (store, logical) => `mirage:${logical}:${store.state.rowVersion ?? 0}`;
 
 // Partition identifiers are opaque, case-sensitive strings. A missing partition addresses only rows created without one.
 export const samePartition = (left, right) => (left ?? null) === (right ?? null);

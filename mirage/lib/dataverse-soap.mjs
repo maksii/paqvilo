@@ -51,6 +51,7 @@ import { assertParentCustomer, lookupReferenceTable } from './reference-target.m
 import { captureSdkResponseAsync } from './plugin-response.mjs';
 import { soapSdkResults } from './dataverse-soap-sdk-values.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
+import { nameCollection } from './plugin-value-provenance.mjs';
 import { recordHttpError } from './trace-store.mjs';
 
 const ANNOTATIONS = 'odata.include-annotations="*"';
@@ -1615,7 +1616,7 @@ async function registryRequest(s, name, params) {
   const types = parameterTypesOf(op);
   const own = ownParametersOf(name, params, contract);
   const plainValues = Object.fromEntries(
-    own.map(([key, value]) => [key, declaredValue(types.get(key), plainOf(s, value), value)]),
+    own.map(([key, value]) => [key, declaredValue(key, types.get(key), plainOf(s, value), value)]),
   );
   const values = contract?.body ? contract.body(plainValues) : plainValues;
   let target;
@@ -1712,12 +1713,23 @@ const decimalScalesOf = (params) =>
  * A plain parameter value as the Web API body holds one of the operation's declared type: a Decimal or Money is a number, a
  * choice its integer, a collection of rows a list. A value of another type stays as it is, so the operation refuses it.
  */
-function declaredValue(type, plain, value) {
+function declaredValue(name, type, plain, value) {
   if (type === 'Edm.Decimal' && isDecimal(value) && value.value != null && decimalParts(value.value))
     return parseNumericLiteral(value.value);
   if ((type === 'Edm.Int32' || type === 'Edm.Int64') && value?.type === 'OptionSetValue') return value.value;
-  if (type?.startsWith('Collection(') && value?.type === 'EntityCollection') return plain.value;
+  if (type?.startsWith('Collection(') && value?.type === 'EntityCollection')
+    return type === ANY_ROWS ? namedRows(name, plain.value, value) : plain.value;
   return plain;
+}
+
+// An EntityCollection parameter of a custom API or a custom process action, which declares no table for it.
+const ANY_ROWS = 'Collection(mscrm.crmbaseentity)';
+// Its EntityName as the plug-in reads it: the one sent, else the table of the first row. Without both the request is refused
+// (recorded 2026-12-24 on a custom API, two runs).
+function namedRows(name, rows, collection) {
+  const entityName = collection.entityName || collection.entities[0]?.logicalName;
+  if (!entityName) throw invalid(`Required member 'EntityName' missing for field '${name}'`);
+  return nameCollection(rows, entityName);
 }
 
 // The bound table of a request: an entity reference binds to its row's table (binding "entity"), a reference collection to

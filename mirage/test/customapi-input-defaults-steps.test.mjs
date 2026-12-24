@@ -1,12 +1,12 @@
 // The optional parameters a caller leaves out of a custom API, as its registered steps and its handler receive them: every
 // declared parameter is in InputParameters, with the default of its type or null.
-// @test-kind observation: recorded 2026-12-22, two runs: InputParameters of a custom API called without its optional parameters, the same through the Web API and SOAP; Entity, EntityCollection and a Web API call that sends every parameter as null, and the refusal of a collection without rows, were recorded 2026-12-23, two runs; an invented custom API
+// @test-kind observation: recorded 2026-12-22, two runs: InputParameters of a custom API called without its optional parameters, the same through the Web API and SOAP; Entity, EntityCollection and a Web API call that sends every parameter as null, and the refusal of a collection without rows, were recorded 2026-12-23, two runs; the EntityName of a collection over SOAP was recorded 2026-12-24, two runs; an invented custom API
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
 import { clrSolution } from './support/clr-solution.mjs';
-import { execute } from './support/soap-requests.mjs';
+import { execute, pair, valueEl } from './support/soap-requests.mjs';
 import { faultText } from './support/soap-session.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { install as installCustomApis } from '../lib/dataverse-customapi.mjs';
@@ -122,6 +122,16 @@ test('a JavaScript step and a handler receive every optional parameter a caller 
   assert.deepEqual(seen.splice(0), expected, 'SOAP');
 });
 
+const definition = (names) => ({
+  [`solution/customapis/${NAME}/customapi.xml`]: `<customapi uniquename="${NAME}"><bindingtype>0</bindingtype><isfunction>0</isfunction><allowedcustomprocessingsteptype>2</allowedcustomprocessingsteptype><name>${NAME}</name></customapi>`,
+  ...Object.fromEntries(
+    names.map((name) => [
+      `solution/customapis/${NAME}/customapirequestparameters/${name}/customapirequestparameter.xml`,
+      `<customapirequestparameter uniquename="${name}"><name>${name}</name><type>${PARAMETERS[name][0]}</type><isoptional>1</isoptional></customapirequestparameter>`,
+    ]),
+  ),
+});
+
 test('a .NET step receives the default of each value type and null for the others', { skip: CLR_SKIP }, async (t) => {
   const { call, soap } = await clrSolution(t, {
     source: `
@@ -131,15 +141,7 @@ test('a .NET step receives the default of each value type and null for the other
   } }`,
     types: ['Report'],
     steps: [{ n: 50, type: 'Report', message: NAME, stage: 20 }],
-    files: {
-      [`solution/customapis/${NAME}/customapi.xml`]: `<customapi uniquename="${NAME}"><bindingtype>0</bindingtype><isfunction>0</isfunction><allowedcustomprocessingsteptype>2</allowedcustomprocessingsteptype><name>${NAME}</name></customapi>`,
-      ...Object.fromEntries(
-        NAMES.map((name) => [
-          `solution/customapis/${NAME}/customapirequestparameters/${name}/customapirequestparameter.xml`,
-          `<customapirequestparameter uniquename="${name}"><name>${name}</name><type>${PARAMETERS[name][0]}</type><isoptional>1</isoptional></customapirequestparameter>`,
-        ]),
-      ),
-    },
+    files: definition(NAMES),
   });
   const expected = NAMES.map((name) => `${name}=${PARAMETERS[name][2]}`).join(';');
   const web = await call('POST', NAME, {});
@@ -148,4 +150,37 @@ test('a .NET step receives the default of each value type and null for the other
   assert.equal((await nulls.json()).error.message, expected, 'Web API with nulls');
   const answer = await soap('Execute', execute('OrganizationRequest', NAME));
   assert.equal(faultText(await answer.text()), expected, 'SOAP');
+});
+
+test('a .NET step reads the EntityName of a collection that a SOAP request sends', { skip: CLR_SKIP }, async (t) => {
+  const { soap } = await clrSolution(t, {
+    source: `
+  public class Report : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {
+    var rows = ctx.InputParameters["Rows"] as EntityCollection;
+    throw new InvalidPluginExecutionException(rows == null ? "null" : rows.EntityName + " " + rows.Entities.Count);
+  } }`,
+    types: ['Report'],
+    steps: [{ n: 50, type: 'Report', message: NAME, stage: 20 }],
+    files: definition(['Rows']),
+  });
+  const NIL = '<a:EntityName i:nil="true"/>';
+  const row = `<a:Entity><a:Attributes/><a:Id>${EMPTY}</a:Id><a:LogicalName>account</a:LogicalName></a:Entity>`;
+  const sent = async (value) => {
+    const answer = await soap('Execute', execute('OrganizationRequest', NAME, value ? [pair('Rows', value)] : []));
+    const text = await answer.text();
+    return [answer.status, faultText(text), /ErrorCode>(-?\d+)/.exec(text)?.[1]];
+  };
+  const rows = (entities, name) => valueEl('a:EntityCollection', `<a:Entities>${entities}</a:Entities>${name}`);
+  const ANSWERED = String(0x80040265 | 0);
+  const named = '<a:EntityName>account</a:EntityName>';
+  assert.deepEqual(await sent(rows('', named)), [500, 'account 0', ANSWERED], 'no row, a name');
+  assert.deepEqual(await sent(rows(row, named)), [500, 'account 1', ANSWERED], 'a row and a name');
+  assert.deepEqual(await sent(rows(row, NIL)), [500, 'account 1', ANSWERED], 'a row, no name');
+  assert.deepEqual(await sent('<b:value i:nil="true"/>'), [500, 'null', ANSWERED], 'null');
+  assert.deepEqual(await sent(), [500, 'null', ANSWERED], 'left out');
+  assert.deepEqual(
+    await sent(rows('', NIL)),
+    [500, "Required member 'EntityName' missing for field 'Rows'", String(0x80040203 | 0)],
+    'neither a row nor a name',
+  );
 });

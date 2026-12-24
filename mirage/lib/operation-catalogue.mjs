@@ -8,6 +8,7 @@ import { parseSolutionXml, child, childText, descendants } from './solution-xml.
 import { inspectFlowDefinition, inspectFlowTrigger } from './flow-runtime.mjs';
 import { operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
 import { expectedKeys } from './close-matches.mjs';
+import { writesTarget, writesTargets } from './plugin-single-multiple.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -488,8 +489,8 @@ function validateMockStage(body, step) {
   const operation = String(step.message ?? '').toLowerCase(),
     pre = [10, 20].includes(step.stage);
   let extra = [];
-  if (['create', 'update'].includes(operation) && (pre || step.stage === 40)) extra = ['target'];
-  else if (['createmultiple', 'updatemultiple'].includes(operation) && (pre || step.stage === 40)) extra = ['targets'];
+  if (writesTarget(operation) && (pre || step.stage === 40)) extra = ['target'];
+  else if (writesTargets(operation) && (pre || step.stage === 40)) extra = ['targets'];
   else if (operation === 'retrievemultiple')
     extra = [...(pre || step.stage === 40 ? ['query'] : []), ...(step.stage === 40 ? ['collection'] : [])];
   else if (operation === 'retrieve' && step.stage === 40) extra = ['entityResult'];

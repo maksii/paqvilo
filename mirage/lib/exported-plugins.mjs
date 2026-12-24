@@ -62,16 +62,19 @@ import {
 } from './plugin-sdk-parent.mjs';
 import { qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
 import { delegatedPluginParent, upsertSourceOperation } from './plugin-delegation.mjs';
-import { populatePluginSystemOutputs } from './plugin-response.mjs';
+import { populatePluginSystemOutputs, upsertOutputs } from './plugin-response.mjs';
 import { notePluginFault, pluginFailure } from './plugin-fault.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
-import { pluginMessageHasPipeline, pluginStepInert, pluginStepOnUpsert } from './plugin-message-admission.mjs';
+import { pluginMessageHasPipeline, pluginStepOnUpsert } from './plugin-message-admission.mjs';
 import {
   bridgeTargetInputs,
   bulkTargetsCollection,
   multipleMessage,
   unbridgeTargetInputs,
+  writesTarget,
+  writesTargets,
 } from './plugin-single-multiple.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 import { ownershipOf } from './dataverse-security.mjs';
 import { portalCall, portalCallerUserId } from './plugin-portal-caller.mjs';
 import {
@@ -125,6 +128,7 @@ export const messageNameOf = (operation) =>
     createmultiple: 'CreateMultiple',
     updatemultiple: 'UpdateMultiple',
     deletemultiple: 'DeleteMultiple',
+    upsertmultiple: 'UpsertMultiple',
     onexternalcreated: 'OnExternalCreated',
     onexternalupdated: 'OnExternalUpdated',
     onexternaldeleted: 'OnExternalDeleted',
@@ -430,13 +434,13 @@ function diagnoseUnsupportedPluginSteps(steps, diagnostics) {
     const message = pluginUnsupported(step, { images: true });
     if (message)
       diagnostics.push({ code: 'PLUGIN_STEP_UNSUPPORTED', stepId: step.id, sourceFile: step.sourceFile, message });
-    else if (pluginStepOnUpsert(step))
+    else if (step.unfiltered === true && pluginStepOnUpsert(step))
       diagnostics.push({
         code: 'PLUGIN_STEP_UPSERT_NOT_RUN',
         severity: 'warning',
         stepId: step.id,
         sourceFile: step.sourceFile,
-        message: `A step on ${step.message} does not run here. Online it runs for elastic tables only: an upsert of a standard table runs the steps of Create or Update. Register the step on these messages.`,
+        message: `A step on ${step.message} runs for elastic tables only: an upsert of a standard table runs the steps of Create or Update. Register the step on these messages too, if it must run for a standard table.`,
       });
   }
 }
@@ -625,8 +629,7 @@ function pluginPipelineIssue(step, customApi) {
   const actual = customApi ? step.message : requestMessage(step.message);
   if (actual !== step.message)
     return `'${step.message}' is a request, not an SDK message: online, steps register on '${actual}'. Name '${actual}' in the step or in observed.sdkMessages.`;
-  const inert = pluginStepInert(step);
-  if (!inert && !pluginMessageHasPipeline(step)) return 'This message has no configured local execution pipeline.';
+  if (!pluginMessageHasPipeline(step)) return 'This message has no configured local execution pipeline.';
   if (step.unfiltered === true && (step.entity || step.messageFilterId))
     return 'Unfiltered execution requires an explicit null filter.';
   if (!customApi && step.unfiltered !== true && (!step.entity || !/^[a-z][a-z0-9_]*$/i.test(step.entity)))
@@ -684,8 +687,9 @@ export function pluginUnsupported(step, { images = false } = {}) {
   return null;
 }
 
-export function pluginStepMatchesEntity(step, entity) {
-  if (pluginStepInert(step)) return false;
+/** Whether the registration of a step covers the table. A step on Upsert or UpsertMultiple covers elastic tables only. */
+export function pluginStepMatchesEntity(step, entity, store = null) {
+  if (pluginStepOnUpsert(step) && !isElastic(store?.state?.mappings?.[entity])) return false;
   return (
     (step.customApi && (step.customApi.bindingType === 0 ? !entity || entity === 'none' : step.entity === entity)) ||
     step.entity === entity ||
@@ -752,14 +756,17 @@ const registeredImages = (item, types, source, imageRows) =>
   );
 // InputParameters of a CRUD, external event or bulk message (IPluginExecutionContext.InputParameters).
 function typedInputParameters({ operation, target, targets, previous, changedAttributes = [] }) {
-  if (['create', 'update', 'delete', 'onexternalcreated', 'onexternalupdated', 'onexternaldeleted'].includes(operation))
+  if (
+    writesTarget(operation) ||
+    ['delete', 'onexternalcreated', 'onexternalupdated', 'onexternaldeleted'].includes(operation)
+  )
     return {
       Target: sdkTargetRecord(target),
       ...(operation === 'onexternalupdated'
         ? { PreImage: sdkTargetRecord(previous), ChangedFields: [...changedAttributes] }
         : {}),
     };
-  if (['createmultiple', 'updatemultiple'].includes(operation))
+  if (writesTargets(operation))
     return { Targets: Array.isArray(targets) ? targets.map(sdkTargetRecord) : cloneStateData(targets) };
   return {};
 }
@@ -843,7 +850,7 @@ function addTypedBulkImageCollections(
   result,
   { store, entity, operation, stage, targets, previousRecords, records, frame, idColumn },
 ) {
-  if (!['createmultiple', 'updatemultiple'].includes(operation)) return;
+  if (!writesTargets(operation)) return;
   const set = frame?.stageImages?.[stage] ?? { pre: {}, post: {} },
     nameColumn = idColumn ? store.resolveMapping(entity).nameColumn : null;
   const render = (entries, row) =>
@@ -879,12 +886,9 @@ function applyTypedContextInputOverrides(result, { frame, store, operation, stag
     const extras = pluginMessageValues(frame.inputParameters, store);
     result.InputParameters = { ...extras, ...result.InputParameters };
     if (stage === 40 && frame.inputParametersStage === 40) {
-      if (['create', 'update'].includes(operation) && frame.inputParameters.values?.Target?.$type === 'Entity')
+      if (writesTarget(operation) && frame.inputParameters.values?.Target?.$type === 'Entity')
         result.InputParameters.Target = sdkValueToRecord(frame.inputParameters.values.Target);
-      if (
-        ['createmultiple', 'updatemultiple'].includes(operation) &&
-        frame.inputParameters.values?.Targets?.$type === 'EntityCollection'
-      )
+      if (writesTargets(operation) && frame.inputParameters.values?.Targets?.$type === 'EntityCollection')
         result.InputParameters.Targets = cloneStateData(frame.inputParameters.values.Targets.entities);
     }
   }
@@ -1241,7 +1245,7 @@ function handlerRawInputs({
       $type: 'ParameterCollection',
       values: { Target: holder?.target, ColumnSet: { $type: 'ColumnSet', ...columns } },
     };
-  if (['createmultiple', 'updatemultiple'].includes(operation))
+  if (writesTargets(operation))
     return {
       $type: 'ParameterCollection',
       values: {
@@ -1343,7 +1347,7 @@ function handlerExecutionContext({
       entity,
     ),
   };
-  if (['createmultiple', 'updatemultiple'].includes(operation)) {
+  if (writesTargets(operation)) {
     values.PreEntityImagesCollection = {
       $type: 'EntityImageCollectionArray',
       values: (context.PreEntityImagesCollection ?? []).map((images, index) =>
@@ -1517,7 +1521,7 @@ function matchingPluginSteps(
       item.enabled &&
       item.contract?.supportedDeployment !== 1 &&
       (item.contract?.mode === 1) === asyncExecution &&
-      pluginStepMatchesEntity(item, entity) &&
+      pluginStepMatchesEntity(item, entity, store) &&
       (String(item.message).toLowerCase() === operation ||
         (bridgedMessage != null && String(item.message).toLowerCase() === bridgedMessage)) &&
       item.stage === stage &&
@@ -1831,7 +1835,8 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   if (
     !asyncExecution &&
     stage !== 10 &&
-    ['create', 'update', 'delete', 'createmultiple', 'updatemultiple'].includes(operation) &&
+    // UpsertMultiple keeps the tag at every stage (recorded 2026-12-24, two runs).
+    ['create', 'update', 'delete', 'createmultiple', 'updatemultiple', 'upsert'].includes(operation) &&
     !phaseFrame.inputTagConsumed
   ) {
     if (phaseFrame.inputParameters?.values) {
@@ -2027,7 +2032,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   }
   const read = ['retrieve', 'retrievemultiple'].includes(operation),
     multiple = operation === 'retrievemultiple',
-    bulk = ['createmultiple', 'updatemultiple'].includes(operation),
+    bulk = writesTargets(operation),
     association = ['associate', 'disassociate'].includes(operation);
   const bridgedStep = (item) => Number(bridgedMessage != null && String(item.message).toLowerCase() === bridgedMessage);
   const matched = matchingPluginSteps(items, {
@@ -2172,7 +2177,9 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
     )
   )
     executionFrames.set(record, {});
-  if (stage === 40 && store && !asyncExecution && executionFrames.has(record)) {
+  // An elastic upsert queues its jobs before PostOperation runs, so a job fills the outputs itself.
+  const ownOutputs = !asyncExecution || ['upsert', 'upsertmultiple'].includes(operation);
+  if (stage === 40 && store && ownOutputs && executionFrames.has(record)) {
     const frame = executionFrames.get(record),
       primary = entity && !(customApi && entity === 'none') ? store.resolveMapping(entity).idColumn : null;
     let values;
@@ -2182,7 +2189,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
     else if (operation === 'retrieve') values = { BusinessEntity: holder.entity };
     else if (multiple) values = { BusinessEntityCollection: collection };
     else if (customApi) values = messageParameters?.outputParameters?.values ?? {};
-    else values = {};
+    else values = upsertOutputs({ store, entity, operation, record, previous, frame });
     populatePluginSystemOutputs(frame, values);
     executionFrames.set(record, frame);
   }
@@ -2287,8 +2294,8 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const run = function* () {
     for (const item of matched) {
       const bridged = bridgedStep(item) === 1;
-      if (['create', 'update'].includes(operation)) changedAttributes = Object.keys(target ?? {});
-      else if (['createmultiple', 'updatemultiple'].includes(operation))
+      if (writesTarget(operation)) changedAttributes = Object.keys(target ?? {});
+      else if (writesTargets(operation))
         changedAttributes = [...new Set((targets ?? []).flatMap((entry) => Object.keys(entry.attributes ?? {})))];
       if (!pluginStepMatchesAttributes(item, { store, entity, operation, changedAttributes })) continue;
       phaseFrame.stageImages = { ...phaseFrame.stageImages, [stage]: stageView(item) };
@@ -2886,8 +2893,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
               );
             } else if (store) {
               let specs;
-              if (['create', 'update'].includes(operation))
-                specs = [{ uniquename: 'Target', type: 3, logicalentityname: entity }];
+              if (writesTarget(operation)) specs = [{ uniquename: 'Target', type: 3, logicalentityname: entity }];
               else if (bulk) specs = [{ uniquename: 'Targets', type: 4, logicalentityname: entity }];
               else if (association) specs = [{ uniquename: 'Target', type: 5 }];
               else if (read && !multiple) specs = [{ uniquename: 'Target', type: 5, logicalentityname: entity }];
@@ -2906,7 +2912,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
                   }),
                   () => pluginMessageParameters(store, specs, contextBefore.inputs),
                 );
-              if (['create', 'update'].includes(operation)) {
+              if (writesTarget(operation)) {
                 const primary = store.resolveMapping(entity).idColumn;
                 const current = recordToSdkEntity(
                   store,
@@ -2955,8 +2961,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
                 contextBefore.outputs,
                 handlerContext.OutputParameters,
               );
-              if (['create', 'update'].includes(operation))
-                applyTargetEntity(handlerFrame.inputParameters.values.Target);
+              if (writesTarget(operation)) applyTargetEntity(handlerFrame.inputParameters.values.Target);
               else if (bulk) {
                 const next = handlerFrame.inputParameters.values.Targets;
                 if (next?.$type !== 'EntityCollection' || !Array.isArray(next.entities))

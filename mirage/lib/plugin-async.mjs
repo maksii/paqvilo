@@ -16,7 +16,7 @@ import {
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import { createRequestContext, runWithRequest } from './request-context.mjs';
 import { PLUGIN_MAX_DEPTH, recordToSdkEntity } from './plugin-clr.mjs';
-import { multipleMessage } from './plugin-single-multiple.mjs';
+import { multipleMessage, writesTargets } from './plugin-single-multiple.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
 import { DataError } from './data-error.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -98,7 +98,7 @@ function jobColumns(store, item, event, chain) {
   }
   const recordId =
     // A bridged multiple job (plugin-single-multiple.mjs) concerns its single event's row.
-    idColumn && !['createmultiple', 'updatemultiple', 'retrievemultiple'].includes(event.operation)
+    idColumn && !(writesTargets(event.operation) || event.operation === 'retrievemultiple')
       ? (event.row?.[idColumn] ?? null)
       : null;
   return {
@@ -721,7 +721,7 @@ export function createAsyncPluginRunner({
           item.enabled &&
           item.contract?.supportedDeployment !== 1 &&
           item.contract?.mode === 1 &&
-          pluginStepMatchesEntity(item, event.entity) &&
+          pluginStepMatchesEntity(item, event.entity, store) &&
           (String(item.message).toLowerCase() === event.operation ||
             (!event.fromBulk && String(item.message).toLowerCase() === multipleMessage(event.operation))) &&
           item.stage === 40 &&
@@ -808,7 +808,9 @@ export function createAsyncPluginRunner({
     // Jobs are created in operation order, so an outer operation's jobs precede those of the nested operations its
     // PostOperation steps ran, although the nested ones committed their events first (native depth.json).
     const ordered = [...events].sort((a, b) => (a.operationMark?.sequence ?? 0) - (b.operationMark?.sequence ?? 0));
-    for (const event of ordered) {
+    for (const committed of ordered) {
+      // An elastic upsert commits a created or an updated row, but only the steps of its own message run.
+      const event = committed.pluginMessage ? { ...committed, operation: committed.pluginMessage } : committed;
       if (event.operation === 'delete') ended.push(...failWaitingWrites(event));
       if (closing && sequence > stopSequence && !acceptedChains.has(event.chain?.id)) {
         notes.push({

@@ -78,7 +78,7 @@ export async function createOrganizationBackend({
         (step) =>
           step.enabled &&
           step.contract?.supportedDeployment !== 1 &&
-          pluginStepMatchesEntity(step, entity) &&
+          pluginStepMatchesEntity(step, entity, store) &&
           [operation, multipleMessage(operation)].includes(String(step.message).toLowerCase()) &&
           !pluginStepBypassed(step, { bypassCustomPlugins, bypassStepIds }, diagnostic) &&
           (!['retrieve', 'retrievemultiple'].includes(operation) || !['placeholder', 'disabled'].includes(step.mode)),

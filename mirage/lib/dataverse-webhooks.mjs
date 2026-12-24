@@ -31,7 +31,7 @@ import { clrContext, deleteExecutionUser, recordToSdkEntity } from './plugin-clr
 import { imageAttributes } from './plugin-images.mjs';
 import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { delegatedPluginParent } from './plugin-delegation.mjs';
-import { bridgeTargetInputs, multipleMessage } from './plugin-single-multiple.mjs';
+import { bridgeTargetInputs, multipleMessage, writesTarget, writesTargets } from './plugin-single-multiple.mjs';
 import { exactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { CONTENT_REQUEST_HEADER, isLoopbackUrl } from './loopback-url.mjs';
 import { fetchWithHeaderNames, rememberHeaderNames } from './sent-header-names.mjs';
@@ -689,7 +689,7 @@ function basePluginInputs({ store, facts, entity, operation, target, record, idC
   let inputs;
   if (inputValues) inputs = pairs(inputValues);
   else if (facts.associationParameters) inputs = pairs(facts.associationParameters);
-  else if (['createmultiple', 'updatemultiple'].includes(operation))
+  else if (writesTargets(operation))
     inputs = pairs({
       Targets: { $type: 'EntityCollection', entities: facts.targets ?? frame.targets ?? [], totalRecordCount: 0 },
     });
@@ -714,7 +714,7 @@ function basePluginInputs({ store, facts, entity, operation, target, record, idC
         },
       },
     ];
-  else if (['create', 'update'].includes(operation))
+  else if (writesTarget(operation))
     inputs = [
       {
         key: 'Target',

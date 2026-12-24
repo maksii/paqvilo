@@ -11,14 +11,17 @@ const ASSEMBLY = '40000000-0000-4000-8000-0000000000b1',
   TYPE = '50000000-0000-4000-8000-0000000000b1',
   TYPE_NAME = 'Contoso.Recorder';
 
-const factsOf = ({ MessageName, Stage, Mode, Depth, InputParameters, PreEntityImages, PostEntityImages }) =>
-  structuredClone({ MessageName, Stage, Mode, Depth, InputParameters, PreEntityImages, PostEntityImages });
+const FACTS = [
+  ...['MessageName', 'PrimaryEntityName', 'Stage', 'Mode', 'Depth', 'IsInTransaction', 'InputParameters'],
+  ...['OutputParameters', 'PreEntityImages', 'PostEntityImages', 'ParentContext'],
+];
+const factsOf = (context) => structuredClone(Object.fromEntries(FACTS.map((name) => [name, context[name]])));
 
 /**
- * `mappings` are the tables. Answers the fixture with `step(message, table, stage, mode)`, `image(stepId, type, property,
+ * `mappings` are the tables; `run(context)` is what a step does after it is recorded. Answers the fixture with `step(message, table, stage, mode)`, `image(stepId, type, property,
  * attributes)` (both answer the response), `events()` (what the steps have seen since the last call) and `soap(bodyText)`.
  */
-export async function registeredSteps(t, { mappings }) {
+export async function registeredSteps(t, { mappings, run = () => {} }) {
   const f = await contractModuleFixture(t, {
     mappings,
     tables: {
@@ -28,7 +31,15 @@ export async function registeredSteps(t, { mappings }) {
     extension: { name: 'registered-steps', install() {} },
   });
   const seen = [];
-  const handlers = new Map([[TYPE_NAME, ({ context }) => void seen.push(factsOf(context))]]);
+  const handlers = new Map([
+    [
+      TYPE_NAME,
+      ({ context }) => {
+        seen.push(factsOf(context));
+        run(context);
+      },
+    ],
+  ]);
   const items = () =>
     pluginCatalogue({ plugins: overlayRegisteredSteps({ assemblies: [], types: [], steps: [] }, f.store), handlers });
   const backend = await createOrganizationBackend({ store: f.store, items, handlers });

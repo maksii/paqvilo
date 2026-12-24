@@ -269,7 +269,8 @@ function bulkChildInputs(stage, { finalBulkFrame, tagOf, update, concurrencyBeha
   return { $type: 'ParameterCollection', values };
 }
 
-function bulkStageSource(stage, step, { operation, mapping, childInputs, finalBulkFrame, requestIdentity, store }) {
+/** The context of a bulk message at a stage, which the records it runs see as their parent. */
+export function bulkStageContext(stage, step, { operation, mapping, inputParameters, frame, requestIdentity, store }) {
   return {
     operation,
     messageName: messageNameOf(operation),
@@ -286,11 +287,24 @@ function bulkStageSource(stage, step, { operation, mapping, childInputs, finalBu
           },
         }
       : {}),
-    inputParameters: childInputs(stage),
-    sharedVariables: structuredClone(finalBulkFrame?.sharedVariables ?? { $type: 'ParameterCollection', values: {} }),
+    inputParameters,
+    sharedVariables: structuredClone(frame?.sharedVariables ?? { $type: 'ParameterCollection', values: {} }),
     frame: requestIdentity(),
-    ...(finalBulkFrame?.operationDepth ? { depth: finalBulkFrame.operationDepth } : {}),
+    ...(frame?.operationDepth ? { depth: frame.operationDepth } : {}),
     isInTransaction: store.pluginInTransaction === true,
+  };
+}
+
+function bulkStageSource(stage, step, { operation, mapping, childInputs, finalBulkFrame, requestIdentity, store }) {
+  return {
+    ...bulkStageContext(stage, step, {
+      operation,
+      mapping,
+      inputParameters: childInputs(stage),
+      frame: finalBulkFrame,
+      requestIdentity,
+      store,
+    }),
     ...(stage === 10
       ? {}
       : {
@@ -459,7 +473,7 @@ function invalidBulkTarget(target, index, original, primary, update) {
   );
 }
 
-function checkBulkTargets(targets, original, primary, update) {
+export function checkBulkTargets(targets, original, primary, update) {
   const unique = new Set();
   if (
     targets.length !== original.length ||

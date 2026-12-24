@@ -55,7 +55,7 @@ import {
 } from './alternate-key-values.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { platformTable } from './dataverse-implicit-relationships.mjs';
-import { assertElasticRecord, isElastic, samePartition, recordKey } from './dataverse-elastic.mjs';
+import { assertElasticRecord, isElastic, samePartition, recordKey, sessionToken } from './dataverse-elastic.mjs';
 import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
 import {
   customerAddressColumns,
@@ -4740,17 +4740,22 @@ export class DataStore {
   checkpointElastic(mapping, row, removed = false) {
     if (!isElastic(mapping)) return;
     const key = `${mapping.logicalName}\u0000${recordKey(mapping, row)}`;
-    const lastEvent = this.committedEventCandidates?.at(-1);
     for (let boundary = this.pluginRollbackBoundary; boundary; boundary = boundary.parent) {
       boundary.elasticWrites ??= new Map();
       boundary.elasticWrites.set(key, { mapping, row: clone(row), removed });
       boundary.elasticVersion = this.state.rowVersion ?? 0;
-      if (lastEvent?.entity === mapping.logicalName) {
-        boundary.elasticEvents ??= [];
-        boundary.elasticEvents.push(lastEvent);
-      }
     }
+    this.keepElasticEvent(mapping);
     this.elasticCommitSequence = (this.elasticCommitSequence ?? 0) + 1;
+  }
+  /** The last committed event of an elastic table stays when the open transactions roll back. */
+  keepElasticEvent(mapping) {
+    const lastEvent = this.committedEventCandidates?.at(-1);
+    if (lastEvent?.entity !== mapping.logicalName) return;
+    for (let boundary = this.pluginRollbackBoundary; boundary; boundary = boundary.parent) {
+      boundary.elasticEvents ??= [];
+      boundary.elasticEvents.push(lastEvent);
+    }
   }
   setCommittedEvents(provider) {
     this.committedEvents = typeof provider === 'function' ? provider : null;
@@ -5162,6 +5167,10 @@ export class DataStore {
       ...(options.targetKeyAttributes ? { targetKeyAttributes: options.targetKeyAttributes } : {}),
       // A record a bulk message delegates runs only its own message's steps (plugin-single-multiple.mjs).
       ...(options.bulkOrigin ? { bulkOrigin: true } : {}),
+      // A row of UpsertMultiple on an elastic table (elastic-upsert-multiple.mjs).
+      ...(options.bulkParent
+        ? { bulkOrigin: true, bulkParent: options.bulkParent(stage), inheritsRequestTag: false }
+        : {}),
       ...concurrencyBehaviorOption(options),
       bypassStepIds: options.bypassStepIds,
       bypassCustomPlugins: options.bypassCustomPlugins,
@@ -9620,7 +9629,7 @@ export class DataStore {
     if (bare !== undefined && GUID_PATTERN.test(bare)) return bare;
     throw refuse();
   }
-  /** Elastic Upsert replaces the payload and raises Upsert, without dispatching Create or Update. */
+  /** Elastic Upsert replaces the payload and runs the steps of Upsert and UpsertMultiple, not those of Create or Update. */
   elasticUpsertRecord(entity, id, data, identity = {}, options = {}) {
     return this.runRecordSteps(this.elasticUpsertSteps(entity, id, data, identity, options));
   }
@@ -9639,8 +9648,8 @@ export class DataStore {
     this.assertWritable(mapping.logicalName);
     const rows = (this.state.tables[mapping.logicalName] ??= []);
     const key = this.upsertKey(mapping, id);
-    const index = this.upsertIndex(mapping, rows, key, data, options);
-    const previous = index < 0 ? null : rows[index];
+    const found = this.upsertIndex(mapping, rows, key, data, options);
+    let previous = found < 0 ? null : rows[found];
     this.assertPrecondition(mapping, previous, options);
     if (!previous && options.ifMatch != null) throw new DataError('Record not found', 404, 'NotFound');
     // The upsert replaces the row, so it keeps the values of the key that names it, as the Web API upsert writes them.
@@ -9666,21 +9675,37 @@ export class DataStore {
       attributes = Object.keys(values);
     yield [mapping, 'upsert', 10, target, row, previous, identity, attributes, options];
     yield [mapping, 'upsert', 20, target, row, previous, identity, attributes, options];
+    // Another row of the same UpsertMultiple may have written this one since.
+    const index = this.rowIndex(mapping, rows, row[mapping.idColumn], { ...options, partitionId: row.partitionid });
+    previous = index < 0 ? null : rows[index];
     this.authorizeStepColumns(mapping, previous ? 'update' : 'create', target, previous, options);
     this.validateBindings(mapping, data, row, identity, previous);
     this.assertAlternateKeys(mapping, row, rows, index);
     if (index < 0) this.insertRow(mapping.logicalName, rows, row);
     else this.writeRow(mapping.logicalName, rows, index, row);
+    this.recordElasticUpsert(mapping, row, { target, previous, identity, attributes, options });
+    this.checkpointElastic(mapping, row);
+    yield [mapping, 'upsert', 40, target, row, previous, identity, attributes, options];
+    return { created: previous === null, row };
+  }
+  /** The committed event of a row that elasticUpsertSteps wrote. */
+  recordElasticUpsert(mapping, row, { target, previous, identity, attributes, options }) {
+    const parent = options.bulkParent?.(40);
     this.recordCommittedEvent(mapping.logicalName, previous ? 'update' : 'create', row, attributes, {
       target,
       previous,
       identity,
       bypassCustomAsync: options.bypassCustomAsync === true,
       bypassStepIds: options.bypassStepIds,
+      // Only the steps of this message run, not those of the create or the update that the row change is.
+      pluginMessage: 'upsert',
+      ...(parent ? { fromBulk: true } : {}),
+      frame: {
+        ...this.pluginFrames?.get(row),
+        sessionToken: sessionToken(this, mapping.logicalName),
+        ...(parent ? { bulkOrigin: true, delegatedSourceOperation: parent } : {}),
+      },
     });
-    this.checkpointElastic(mapping, row);
-    yield [mapping, 'upsert', 40, target, row, previous, identity, attributes, options];
-    return { created: previous === null, row };
   }
   async remove(entity, id, identity = {}, options = {}) {
     return this.transact(() => this.removeRecordAsync(entity, id, identity, options), { incremental: true });

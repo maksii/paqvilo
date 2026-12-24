@@ -9,6 +9,7 @@ import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { DataError } from './data-error.mjs';
 import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { upsertResults } from './plugin-response.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { pluginExecutionLifetime, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
@@ -776,25 +777,10 @@ export function executePlatformSdkMessage(args) {
       }
       let next = 0;
       return respond({
-        Results: {
-          $type: 'SdkArray',
-          elementType: 'UpsertResponse',
-          values: plan.map(({ row }) => ({
-            $type: 'OrganizationResponse',
-            responseName: 'Upsert',
-            contract: 'Upsert',
-            custom: false,
-            results: {
-              RecordCreated: !row,
-              Target: {
-                $type: 'EntityReference',
-                logicalName: mapping.logicalName,
-                id: row ? row[mapping.idColumn] : createdIds[next++],
-                name: null,
-              },
-            },
-          })),
-        },
+        Results: upsertResults(
+          mapping.logicalName,
+          plan.map(({ row }) => ({ created: !row, id: row ? row[mapping.idColumn] : createdIds[next++] })),
+        ),
       });
     }
     case 'DeleteMultiple': {
