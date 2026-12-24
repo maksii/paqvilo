@@ -513,7 +513,9 @@ function compileLinkedPermission(context, ordinal, orderedGrants) {
   if (!link) throw new DataError('Authored permission link ordinal is invalid.', 400, 'InvalidPermission');
   const linkedGrants = orderedGrants(link.attrs.name, selectPermissionGrants(context, link.attrs.name, 'read'));
   if (linkedGrants.some(opensEveryRow)) return;
-  if (!addLinkedAlternatives(context, link, linkedGrants))
+  if (addLinkedAlternatives(context, link, linkedGrants)) return;
+  if (linkedGrants.some((grant) => needsMissingAccount(context, grant))) closeLink(context, link);
+  else
     throw new DataError('Table permission denies the authored linked table.', 403, 'PermissionDenied', {
       operation: 'read',
       table: link.attrs.name,
@@ -535,7 +537,7 @@ function writeLinkFilters(context) {
     const grants = selectPermissionGrants(context, table, 'read');
     if (context.liquidTag && !grants.length && !context.holdsUnusableGrant(table)) open.push(link);
     if (needsLinkFilter(context, table, grants) && !addLinkedAlternatives(context, link, grants))
-      addLinkFilter(link, [node('condition', { attribute: primaryPermissionKey(context, table), operator: 'null' })]);
+      closeLink(context, link);
   }
   if (!open.length) return;
   const pairs = manyToManyJoins(context);
@@ -553,6 +555,12 @@ function needsLinkFilter(context, table, grants) {
   if (!grants.length) return !context.rowsChecked && context.holdsUnusableGrant(table);
   if (grants.some(opensEveryRow)) return false;
   return !(context.rowsChecked && grants.some((grant) => principalMissing(context, grant)));
+}
+
+/** Lets a link match no row. */
+function closeLink(context, link) {
+  const attribute = primaryPermissionKey(context, context.tableOf(link.attrs.name));
+  addLinkFilter(link, [node('condition', { attribute, operator: 'null' })]);
 }
 
 /** The portal writes filters before links, in a link as in the entity: the filter precedes the author's nested links. */
@@ -641,6 +649,10 @@ function linkedGrantAncestor(grant, permissions) {
   }
   return ancestor;
 }
+
+/** Whether the path of a grant ends at the account of a visitor who has none: the visitor meets it with no row. */
+const needsMissingAccount = (context, grant) =>
+  !context.identity.accountId && linkedGrantAncestor(grant, context.permissions)?.scope === 'account';
 
 /** Whether the path of a grant ends at a contact or account row of the visitor that the data does not hold. */
 function principalMissing(context, grant) {

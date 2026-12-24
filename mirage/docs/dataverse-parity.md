@@ -217,7 +217,9 @@ them is Global. The filter stands before the joins nested in that join, and each
 
 The join then returns only rows in the scope of a permission: an inner join drops the other rows, and an outer join leaves
 their columns empty. A visitor who meets no permission, for example an Account permission without an account, gets no row
-of the joined table. The filter is the same for a visitor who owns no parent: such a join has no rows and its count is 0.
+of the joined table: an inner join has no rows then and a count is 0. This is Mirage's rule in Liquid and in the portal Web
+API. What the hosted site answers to a signed-in visitor without an account is not recorded, neither for a join nor for the
+table itself. The filter is the same for a visitor who owns no parent: such a join has no rows and its count is 0.
 
 The portal Web API applies the same scopes to joins and to `$expand`, and writes the same filters into a `fetchXml` query.
 Through a many-to-many relationship the filter stands in the link of the target table; the link of the intersect table has
@@ -1014,6 +1016,7 @@ permissions allow, and the finding `ODATA_PERMISSION_QUERY_MODELED` names the ta
   `odataSameTableParentAnchor` when it has more than one step;
 - a Parent path with a parent table that points at its children further up, or with a lookup after a many-to-many
   relationship;
+- an Account permission, or a Parent path that ends at one, for a signed-in visitor without an account: the list has no rows;
 - a `$filter` with more than comparisons of a column with a value, such as `not (...)` or `Microsoft.Dynamics.CRM.In`.
 
 These reads stay refused under `native-classic`:

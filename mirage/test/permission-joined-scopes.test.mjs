@@ -297,6 +297,25 @@ test('a visitor who meets no permission of the joined table gets none of its row
       });
 });
 
+// @test-kind security+unproven: Mirage's own rule for a signed-in visitor without an account, in every lane the same; recorded are only visitors who are not signed in, on the table itself
+test('a join to a table under an Account permission has no rows for a visitor without an account', () => {
+  const nobody = { ...visitor, accountId: undefined };
+  const count = `<fetch aggregate="true"><entity name="x_item"><attribute name="x_itemid" alias="n" aggregate="count"/>${part('alias="p"', '')}</entity></fetch>`;
+  for (const scope of ['account', 'parent of an account'])
+    each((label, observed, options) => {
+      const store = open(scopes[scope][0], observed);
+      const rows = (type) => joined(read(store, items(name + part(`alias="p" link-type="${type}"`)), options, nobody));
+      assert.deepEqual(rows('inner'), [], `${scope}, ${label}`);
+      assert.deepEqual(
+        rows('outer'),
+        names.map((row) => [`Item ${row}`, null]),
+        `${scope}, ${label}`,
+      );
+      assert.equal(read(store, count, options, nobody).entities[0].n, 0, `${scope}, ${label}`);
+      store.close();
+    });
+});
+
 // @test-kind security: the entity set name opens no table
 test('a joined table named by its entity set keeps its permissions', () => {
   for (const observed of Object.values(pipelines)) {

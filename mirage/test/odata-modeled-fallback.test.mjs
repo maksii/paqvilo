@@ -61,13 +61,13 @@ function storeOf(permissions, observed = {}) {
   );
   return store;
 }
-function list(store, table, params = {}) {
+function list(store, table, params = {}, visitor = identity) {
   const findings = [];
-  const answer = store.query(table, { $select: 'x_name', $orderby: 'x_name', ...params }, identity, undefined, {
+  const answer = store.query(table, { $select: 'x_name', $orderby: 'x_name', ...params }, visitor, undefined, {
     portalRequest: true,
     reportUncheckedRead: (entry) => findings.push(entry),
   });
-  return { names: answer.value.map((row) => row.x_name), findings };
+  return { names: answer.value.map((row) => row.x_name), count: answer['@odata.count'], findings };
 }
 
 const site = below('x_site', 'x_area', 'x_area-x_owner');
@@ -147,8 +147,35 @@ test('the modeled pipeline answers a $filter that the native-classic one does no
   assert.deepEqual(list(storeOf([all('x_area')]), 'x_area', { $filter: query }).names, ['A1', 'B1']);
 });
 
+const byAccount = grant('x_area-account', 'x_area', 'account', { field: 'x_owner' });
+const accountSite = below('x_site', 'x_area', 'x_area-account');
+const accountRoom = below('x_room', 'x_site', 'x_site-below');
+// @test-kind security+unproven: Mirage's own answer for a signed-in visitor without an account; for one who is not signed in the hosted site sends the empty id and answers no rows
+test('a list under an Account permission has no rows for a visitor without an account', () => {
+  const across = below('x_site', 'x_area', 'x_area-account', { from: 'x_siteid', many: true, intersect });
+  for (const [table, permissions] of [
+    ['x_area', [byAccount]],
+    ['x_site', [byAccount, accountSite]],
+    ['x_room', [byAccount, accountSite, accountRoom]],
+    ['x_site', [byAccount, across]],
+  ])
+    for (const params of [{}, { $count: 'true' }]) {
+      const { names, count, findings } = list(storeOf(permissions), table, params);
+      assert.deepEqual([names, count], [[], params.$count ? 0 : undefined], table);
+      assert.equal(findings.length, 1);
+      assert.match(findings[0].message, /because it has an Account permission and the visitor has no account\./);
+    }
+  const desk = [byAccount, accountSite, accountRoom, below('x_desk', 'x_room', 'x_room-below')];
+  assert.throws(
+    () => list(storeOf(desk), 'x_desk'),
+    (error) => error.status === 501 && error.details.innerCode === '0x8006088a',
+  );
+  const member = { ...identity, accountId: ME };
+  assert.deepEqual(list(storeOf([byAccount, accountSite]), 'x_site', {}, member).names, ['A1']);
+});
+
 test('a list with a recorded conversion gives no finding', () => {
-  assert.deepEqual(list(storeOf([own('x_area'), site]), 'x_site'), { names: ['A1'], findings: [] });
+  assert.deepEqual(list(storeOf([own('x_area'), site]), 'x_site'), { names: ['A1'], count: undefined, findings: [] });
 });
 
 // @test-kind security: the fallback keeps the rows of the table permissions and never answers a list that the hosted site refuses
