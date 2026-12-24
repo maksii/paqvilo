@@ -121,12 +121,6 @@ const WAYS = {
   'the Associate action of a subgrid': [relate('entity-lookup-associate', OTHER), 'update', TICKET, OTHER],
   'the Disassociate action of a subgrid': [relate('entity-grid-disassociate', CUSTOMER), 'update', TICKET, null],
   'PATCH with a bind': [api('PATCH', `x_tickets(${TICKET})`, bind), 'update', TICKET, OTHER],
-  'PATCH with a bind to null': [
-    api('PATCH', `x_tickets(${TICKET})`, { 'x_customerref@odata.bind': null }),
-    'update',
-    TICKET,
-    null,
-  ],
   'PUT of the reference': [
     refer('PUT', `x_tickets(${TICKET})/x_customerref/$ref`, `x_customers(${OTHER})`),
     'update',
@@ -213,6 +207,19 @@ test('with enhanced authorization every way needs the permission of the mapped u
   }
 });
 
+test('a PATCH with a bind to null changes nothing for any visitor, as recorded on a standard site', async (t) => {
+  const send = api('PATCH', `x_tickets(${TICKET})`, { 'x_customerref@odata.bind': null });
+  for (const state of [0, 3]) {
+    const portal = await site(t, state);
+    for (const [name, rights] of Object.entries(state ? RIGHTS : { none: null })) {
+      if (rights) await portal.grant(...rights);
+      const result = await run(portal, [send, '', TICKET]);
+      assertKept(result, ['', '', TICKET, CUSTOMER, 500], `permission ${name}, model ${state}`);
+      assert.match(result.text, /9004010A/);
+    }
+  }
+});
+
 test('a secured column of a related row needs its create permission', async (t) => {
   const portal = await site(t, 3);
   const create = (levels) => {
@@ -280,7 +287,6 @@ test('a column permission of the site refuses the Web API requests that name the
   );
   const named = [
     'PATCH with a bind',
-    'PATCH with a bind to null',
     'PUT of the reference',
     'DELETE of the reference',
     'POST of a row with a bind',
