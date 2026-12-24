@@ -512,7 +512,7 @@ test('XAML outside the subset keeps the placeholder and reports WORKFLOW_XAML_UN
   assert.match(message(WF(10)), /Microsoft\.Crm\.Workflow\.Activities\.StartChildWorkflow/);
 });
 
-test('a self-triggering workflow stops at the depth limit: real-time refuses the write, the 16th background job fails', async (t) => {
+test('a self-triggering workflow stops at the depth limit: real-time refuses the write, the 16th background job is canceled', async (t) => {
   const bump = workflowXaml(updatePrimary('x_widget', { x_count: { type: 'Integer', value: '1' } }));
   const realtime = await fixture(t, [fact(WF(11), bump, { mode: 1, triggeronupdateattributelist: 'x_count' })]);
   const refused = await realtime.request('PATCH', `/x_widgets(${WIDGET})`, { x_count: 2 });
@@ -525,8 +525,34 @@ test('a self-triggering workflow stops at the depth limit: real-time refuses the
   for (let round = 0; round < 40 && background.jobs(WF(12)).some((job) => job.statecode !== 3); round += 1)
     await background.settle();
   const statuses = background.jobs(WF(12)).map((job) => job.statuscode);
-  assert.deepEqual(statuses, [...Array(15).fill(30), 31]);
-  assert.match(background.jobs(WF(12)).at(-1).message, /infinite loop/);
+  assert.deepEqual(statuses, [...Array(15).fill(30), 32]);
+});
+
+// @test-kind observation: recorded 2026-12-23, two runs: two background workflows that start each other run 16 jobs, Depth 1 to 16; the last ends Canceled (3/32) without errorcode, message, friendlymessage or workflowlogs, and the writes of the others stay
+test('a loop of background workflows without a plug-in ends with a canceled job that names no error', async (t) => {
+  const bump = (column) => workflowXaml(updatePrimary('x_widget', { [column]: { type: 'Integer', value: '1' } }));
+  const { request, widget, jobs, settle, store } = await fixture(t, [
+    fact(WF(12), bump('x_status'), { triggeronupdateattributelist: 'x_count' }),
+    fact(WF(13), bump('x_count'), { triggeronupdateattributelist: 'x_status' }),
+  ]);
+  assert.equal((await request('PATCH', `/x_widgets(${WIDGET})`, { x_count: 2 })).status, 204);
+  const all = () => [...jobs(WF(12)), ...jobs(WF(13))].sort((a, b) => a.depth - b.depth);
+  for (let round = 0; round < 40 && all().some((job) => job.statecode !== 3); round += 1) await settle();
+  assert.deepEqual(
+    all().map((job) => [job.depth, job.statecode, job.statuscode]),
+    Array.from({ length: 16 }, (_, index) => [index + 1, 3, index === 15 ? 32 : 30]),
+  );
+  const last = all().at(-1);
+  assert.deepEqual(
+    [last.errorcode ?? null, last.message ?? null, last.friendlymessage ?? null, last.retrycount],
+    [null, null, null, 0],
+  );
+  const logged = new Set(
+    store.tableRows('workflowlog').map((row) => String(row.asyncoperationid?.id ?? row.asyncoperationid)),
+  );
+  assert.equal(logged.has(String(last.asyncoperationid)), false, 'the canceled job has no step log');
+  assert.equal(logged.has(String(all()[0].asyncoperationid)), true);
+  assert.deepEqual([widget().x_count, widget().x_status], [1, 1], 'the writes of the other jobs stay');
 });
 
 test('a trusted pack handler still wins over XAML in the supported subset', async (t) => {

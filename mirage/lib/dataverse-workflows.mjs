@@ -172,6 +172,16 @@ const failure = (message) => new DataError(message, 400, 'InvalidRequest', { inn
 // The platform's infinite-loop fault (plugin-clr.mjs pluginDepthFault, DEPTH_MESSAGE).
 const LOOP_CODE = '0x80044182';
 const isLoop = (error) => error?.details?.innerCode === LOOP_CODE;
+// The loop faults of an operation that a workflow itself started; a plug-in's own one is not among them.
+const ownLoops = new WeakSet();
+function stepDepth(store) {
+  try {
+    return nextOperationDepth(store);
+  } catch (error) {
+    ownLoops.add(error);
+    throw error;
+  }
+}
 // A real-time run's failure rejects the request: a DataError keeps its own code, anything else answers 0x80040265 with its
 // message (the code of a real-time workflow failure is a guess), and so does the end of a loop (hosted, two captures).
 const realtimeFailure = (error) =>
@@ -699,9 +709,15 @@ function* classicSteps(api, config, run) {
 // An interpreted run's end (summary-F6 OPS-01d). Real-time: no log rows; Stop Canceled refuses the write with 0x80040265
 // and the Stop message. Background: one log row per executed step; Stop Canceled ends the job Canceled (3/32) without a
 // message; a wait suspends it (run.waiting); a failing step suspends it with its error (run.failed). Earlier writes stay.
+// A loop that ends at an operation of the workflow itself ends the job Canceled too, without a code, a message or log rows
+// (recorded 2026-12-23, two runs, for a workflow that starts itself and for two that start each other).
 function finishInterpreted(store, api, run, outcome) {
   if (run.realtime) {
     if (outcome.status === 'canceled') throw native('0x80040265', outcome.message ?? STOP_CANCELED_MESSAGE);
+    return null;
+  }
+  if (outcome.status === 'failed' && ownLoops.has(outcome.error)) {
+    run.stopped = { message: null };
     return null;
   }
   writeStepLogs(store, api, run, outcome);
@@ -863,7 +879,7 @@ function* interpretXaml(api, config, run, program, trace) {
     run.realtime && run.portalCall ? { writeOptions: { inheritedPortalCall: run.portalCall } } : undefined;
   // A synchronous run writes on the synchronous record pipeline, as a synchronous SDK write does.
   const written = (operation, entity, call) => {
-    nextOperationDepth(store);
+    stepDepth(store);
     if (!run.synchronous) return call(portalWrite);
     const deferred = [];
     const row = call({ ...portalWrite, sync: true, deferred });
@@ -1012,7 +1028,7 @@ function processActionSteps(api, config, { workflowId, specs, outputs, target, s
 // event-started job does. Local model: the refusal of a missing, inactive or non-child definition is not hosted-checked.
 function* childSteps(api, config, run, context, { workflowId, table, id }) {
   const { store } = api;
-  const depth = nextOperationDepth(store);
+  const depth = stepDepth(store);
   const definition = workflowRow(store, workflowId);
   if (
     !definition ||

@@ -630,7 +630,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `if (context.Depth > 1) return` no longer runs below a workflow; check local data and tests that relied on it.
 - A loop of classic workflows and plug-ins now ends as on the platform: a real-time loop is refused after Depth 12 with
   400 `0x80040265`, and a background loop runs to Depth 16, where its last job ends Failed (3/31, -2147204734). Tests
-  that expected `0x80044182` for the request, or a canceled job, need the new values.
+  that expected `0x80044182` for the request need the new values. In a background loop without a plug-in, that last job
+  ends Canceled (3/32) without an error code or a message.
 - The exception of a plug-in in a background workflow step now ends the job Failed (3/31, -2147220891) instead of
   leaving it Waiting (1/10). Only a step that the platform itself refuses, such as a text longer than its column, leaves
   the job Waiting with the error on it. A test that waits for a failed job must look for 3/31 after a plug-in exception,
