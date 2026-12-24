@@ -257,6 +257,12 @@ restores the layer below; uninstalling the last solution that carries a role or 
 or field permissions and its user and team associations. Masking rules and their links share this layer table
 ([masking rules of a Solution](#security-messages-and-field-security)).
 
+`ExportSolution` writes the present privileges and permissions and leaves out deleted roles and profiles. A create or
+update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds the role or profile to it, as do
+`AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` with that header, and `AddSolutionComponent` with
+type 20 (role) or 70 (profile). A privilege with a record filter is not written: how Dataverse exports it is not
+recorded, and without its filter it would give more access.
+
 **Caller resolution.** A delegated token (`idtyp` `user` or an `scp` claim: authorization code, device code, password,
 on-behalf-of and refresh grants) resolves the user whose `azureactivedirectoryobjectid` is the token's `oid`, never the
 client application's user. When that user no longer exists, the Web API answers 401 `0x80072560` ("The user is not a
@@ -419,7 +425,7 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
   `MSCRM.BypassBusinessLogicExecutionStepIds` need `prvBypassCustomBusinessLogic`. Both privileges are System
   Administrator only. See [bypass](dataverse-plugins.md#bypass-and-business-logic-ownership).
 - `MSCRM.SuppressDuplicateDetection: false` turns the duplicate check on. `MSCRM.SolutionUniqueName` records metadata
-  writes as solution components. `MSCRM.MergeLabels: true` keeps the label languages a metadata write does not name;
+  writes, and writes of roles, column security profiles, masking rules and their links, as solution components. `MSCRM.MergeLabels: true` keeps the label languages a metadata write does not name;
   without it the write replaces them. `Consistency` is accepted as a no-op.
 - An update or upsert by key repeats the key text of the request in `Location` and `OData-EntityId`, also when the row now
   holds another key value.
@@ -1299,8 +1305,10 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
   - **Masking rules of a Solution.** Mirage imports them from a folder, a ZIP and `ImportSolution`, in the layout two
     exports had (2026-12-23, one unmanaged and one managed): `maskingrules/<rule>/maskingrule.xml` and, for each column
     of that rule, `maskingrules/<rule>/attributemaskingrules/<link>/attributemaskingrule.xml`. Only the folder says which
-    rule a link belongs to. A rule changed after its import stays as it is, as a changed role does. An export writes the files in the same folders, with the text they were imported with and without the rules and links deleted since. The next start reads a deleted rule or link from the source again. It does not write a rule or a link that was
-    created through the Web API. When the rule of a link is missing or has no expression, the column reads null.
+    rule a link belongs to. A rule changed after its import stays as it is, as a changed role does. An export writes the present rules and links into the same
+    folders. A rule or link that you create through the Web API is in the export when the request names the Solution in
+    `MSCRM.SolutionUniqueName`; it gets no `solutioncomponent` row, because its component type is not recorded. The next
+    start reads a deleted rule or link from the source again. When the rule of a link is missing or has no expression, the column reads null.
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets
     `canread` to 4, else it answers 400. A column without a masking rule answers 404 `0x80040217`.
   - **Unreadable columns in queries.** A condition on one matches no row, also `eq null` and a negated one (`$filter`

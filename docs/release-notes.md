@@ -887,6 +887,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - SOAP handles `Upsert` and requests by alternate key, typed numbers, whole-entity updates, more custom API parameter
   types and typed scheduling responses.
 - An `EntityReference` with another table's name works where the relationship has one possible target.
+- `ExportSolution` writes roles, column security profiles, masking rules and their links as they are now. Before, it wrote
+  them as they were imported, so an import of the export undid a change. It also writes the ones that a request added to
+  the Solution with [`MSCRM.SolutionUniqueName`](../mirage/docs/dataverse-api.md#security-messages-and-field-security).
 - Solution import and export keep more column properties and file and image limits. Several layers of one component apply
   as one, with the later layer in effect.
 - CSV imports, bulk deletes, duplicate detection, `Restore`, recurring bulk delete schedules and `ExecuteWorkflow`-style

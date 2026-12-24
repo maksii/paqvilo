@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants, labelsOf, pickLabel, serializeXml } from './solution-xml.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { cloneStateData } from './state-clone.mjs';
-import { classifyInventoryPath, maskingRuleOf } from './solution-inventory.mjs';
+import { presentMaskingFiles, writePresentSecurity } from './solution-security-export.mjs';
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const guid = (value) => lower(value).replace(/[{}]/g, '');
@@ -661,29 +661,6 @@ function retainNonSchemaEntry(entry, state, retained) {
   } else retained.set(lower(entry.name), entry);
 }
 
-// An import creates the row of each security role and field security profile it brings, so one without a row was deleted since.
-const SECURITY_ROWS = { 20: ['role', 'roleid'], 70: ['fieldsecurityprofile', 'fieldsecurityprofileid'] };
-export function isDeletedSecurity(state, type, id) {
-  const [table, idColumn] = SECURITY_ROWS[type] ?? [];
-  return Boolean(table && id) && !state.tables?.[table]?.some((row) => guid(row[idColumn]) === guid(id));
-}
-/** Whether the file is one of a masking rule, or of a link in the folder of its rule, whose row was deleted since. */
-export function isDeletedMaskingRule(state, name) {
-  const { component, componentName } = classifyInventoryPath(name.split('/'), lower(name).split('/')) ?? {};
-  const gone = (table, column, value) => !state.tables?.[table]?.some((row) => lower(row[column]) === lower(value));
-  if (component === 'maskingrule') return gone('maskingrule', 'name', componentName);
-  return maskingRuleOf(name) !== null && gone('attributemaskingrule', 'uniquename', componentName);
-}
-function dropDeletedSecurity(root, state) {
-  for (const list of root.children)
-    if (list.name === 'Roles')
-      list.children = list.children.filter((node) => !isDeletedSecurity(state, 20, node.attrs.id));
-    else if (list.name === 'FieldSecurityProfiles')
-      list.children = list.children.filter(
-        (node) => !isDeletedSecurity(state, 70, value(node, 'fieldsecurityprofileid')),
-      );
-}
-
 function filterCustomizationEntities(root, state) {
   const entities = child(root, 'Entities');
   if (!entities) return;
@@ -710,8 +687,16 @@ function filterCustomizationEntities(root, state) {
   });
 }
 
-/** sourceRoot: the customizations of the Solution source the solution was loaded from; the entries and changes go on top. */
-export function mergeSolutionCustomizationEntries(entries, generatedXml, state, sourceRoot = null) {
+/**
+ * The files of an export. sourceRoot: the customizations of the Solution source the solution was loaded from, and sourceFiles
+ * its other files; the entries and changes go on top. solutionId: the solution whose added security components are written too.
+ */
+export function mergeSolutionCustomizationEntries(
+  entries,
+  generatedXml,
+  state,
+  { sourceRoot = null, sourceFiles = [], solutionId = null } = {},
+) {
   let root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
   const retained = new Map();
   for (const entry of entries) {
@@ -747,10 +732,11 @@ export function mergeSolutionCustomizationEntries(entries, generatedXml, state, 
   }
   mergeXmlInto(root, parseSolutionXml(generatedXml), true);
   filterCustomizationEntities(root, state);
-  dropDeletedSecurity(root, state);
   if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
+  writePresentSecurity(root, state, solutionId);
+  const files = [...sourceFiles.filter(({ name }) => !retained.has(lower(name))), ...retained.values()];
   return [
-    ...retained.values(),
+    ...presentMaskingFiles(files, state, solutionId),
     { name: 'customizations.xml', data: Buffer.from(serializeXml(reflectSolutionPayloadRows(root, state))) },
   ];
 }

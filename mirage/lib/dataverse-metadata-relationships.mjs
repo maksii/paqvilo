@@ -232,6 +232,28 @@ export function addSolutionComponents(api, solution, entries, options) {
   addSolutionComponentRows(api, solution, entries, options);
 }
 
+// The component types of the security tables. No recording shows the type of a masking rule or of its link.
+export const SECURITY_COMPONENT_TYPE = {
+  role: 20,
+  fieldsecurityprofile: 70,
+  maskingrule: undefined,
+  attributemaskingrule: undefined,
+};
+/**
+ * Adds a security row that a request wrote to the unmanaged solution the request names; a managed one is ignored (Learn
+ * "Use optional parameters"). A masking rule or its link gets no solutioncomponent row: it is noted under the id of the solution.
+ */
+export function joinSolution(api, c, table, id) {
+  if (!Object.hasOwn(SECURITY_COMPONENT_TYPE, table)) return;
+  const name = solutionHeaderOf(c?.headers);
+  const solution = name && solutionRowOf(api.store, name);
+  if (!solution || solution.ismanaged === true) return;
+  const type = SECURITY_COMPONENT_TYPE[table];
+  addSolutionComponents(api, type ? name : solution.solutionid, [{ kind: table, logical: table, name: id, id, type }], {
+    defaultSolution: Boolean(type),
+  });
+}
+
 // solutioncomponent rows. A component joins the named solution and the Default solution (the solution header adds it to the
 // default solution too). objectid is the component's MetadataId (for MetadataBase components the component id is the
 // MetadataId), the id the metadata reader returns, so it is stable across export and import into the same organization.

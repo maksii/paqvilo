@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
+import { childText, descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { classifySolutionPath, scanSolutionSources } from '../lib/solution-schema.mjs';
 import { inventoryEntry, securityDefinitions } from '../lib/solution-inventory.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
@@ -19,16 +20,16 @@ const APP = '55555555-5555-4555-8555-555555555555';
 const ROW = '77777777-7777-4777-8777-000000000001';
 const attribute = (name, type, extra = '') =>
   `<attribute PhysicalName="${name}"><Name>${name}</Name><LogicalName>${name}</LogicalName><Type>${type}</Type>${extra}</attribute>`;
-const TABLE = `<Entity><Name>x_box</Name><EntityInfo><entity Name="x_box"><EntitySetName>x_boxes</EntitySetName><attributes>${[
-  attribute('x_boxid', 'primarykey'),
-  attribute('x_name', 'nvarchar'),
-  attribute('x_text', 'nvarchar', '<IsSecured>1</IsSecured>'),
+const TABLE = `<Entity><Name>xx_box</Name><EntityInfo><entity Name="xx_box"><EntitySetName>xx_boxes</EntitySetName><attributes>${[
+  attribute('xx_boxid', 'primarykey'),
+  attribute('xx_name', 'nvarchar'),
+  attribute('xx_text', 'nvarchar', '<IsSecured>1</IsSecured>'),
 ].join('')}</attributes></entity></EntityInfo></Entity>`;
 const manifest = (name, managed) =>
-  `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName><Version>1.0.0.0</Version><Managed>${managed}</Managed><RootComponents /><MissingDependencies /></SolutionManifest></ImportExportXml>`;
+  `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName><Version>1.0.0.0</Version><Managed>${managed}</Managed><Publisher><UniqueName>invented</UniqueName><CustomizationPrefix>x</CustomizationPrefix></Publisher><RootComponents /><MissingDependencies /></SolutionManifest></ImportExportXml>`;
 const RULE_FILE = 'maskingrules/x_Digits/maskingrule.xml';
-const LINK_FILE = 'maskingrules/x_Digits/attributemaskingrules/x_box_text/attributemaskingrule.xml';
-const OLD_LINK_FILE = 'attributemaskingrules/x_box_text/attributemaskingrule.xml';
+const LINK_FILE = 'maskingrules/x_Digits/attributemaskingrules/xx_box_text/attributemaskingrule.xml';
+const OLD_LINK_FILE = 'attributemaskingrules/xx_box_text/attributemaskingrule.xml';
 const rule = (expression = '[0-9]') => `<maskingrule name="x_Digits">
   <createdby>{${APP}}</createdby>
   <description default="Hides digits"><label description="Hides digits" languagecode="1033" /></description>
@@ -38,13 +39,13 @@ const rule = (expression = '[0-9]') => `<maskingrule name="x_Digits">
   <modifiedby>{${APP}}</modifiedby>
   <regularexpression>${expression}</regularexpression>
 </maskingrule>`;
-const LINK = `<attributemaskingrule uniquename="x_box_text">
-  <attributelogicalname>x_text</attributelogicalname>
-  <entityname>x_box</entityname>
+const LINK = `<attributemaskingrule uniquename="xx_box_text">
+  <attributelogicalname>xx_text</attributelogicalname>
+  <entityname>xx_box</entityname>
   <iscustomizable>1</iscustomizable>
 </attributemaskingrule>`;
 const MASKING = { [RULE_FILE]: rule(), [LINK_FILE]: LINK };
-const FOLDER = { 'Entities/x_box/Entity.xml': TABLE, 'Other/Customizations.xml': '<ImportExportXml />' };
+const FOLDER = { 'Entities/xx_box/Entity.xml': TABLE, 'Other/Customizations.xml': '<ImportExportXml />' };
 const solutionZip = (name, files, managed = 0) =>
   zipOf(
     Object.entries({
@@ -95,17 +96,26 @@ async function organization(t, sources) {
   };
   await start();
   ownedFixture(t).add(() => sim.close());
-  const call = async (method, route, body, status = 200) => {
-    const answer = await send(method, route, body);
+  const call = async (method, route, body, status = 200, headers = {}) => {
+    const answer = await send(method, route, body, headers);
     const text = await answer.text();
     assert.equal(answer.status, status, `${method} ${route}: ${text}`);
     return text ? JSON.parse(text) : null;
   };
-  await call('POST', 'x_boxes', { x_boxid: ROW, x_name: 'A', x_text: 'AB-12' }, 204);
+  await call('POST', 'xx_boxes', { xx_boxid: ROW, xx_name: 'A', xx_text: 'AB-12' }, 204);
   return {
     call,
     solutionRoots,
-    text: async () => (await call('GET', `x_boxes(${ROW})?$select=x_text`)).x_text,
+    text: async () => (await call('GET', `xx_boxes(${ROW})?$select=xx_text`)).xx_text,
+    /** The files of an export of `name`: file name to text. */
+    exported: async (name) => {
+      const { ExportSolutionFile } = await call('POST', 'ExportSolution', { SolutionName: name, Managed: false });
+      const zip = Buffer.from(ExportSolutionFile, 'base64');
+      return {
+        zip,
+        files: Object.fromEntries(readSolutionAssetEntries(zip).map(({ name, data }) => [name, data.toString('utf8')])),
+      };
+    },
     diagnostics: async () => (await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json()).diagnostics,
     importZip: (zip) =>
       call(
@@ -141,14 +151,17 @@ test('the path of a link names its rule', () => {
   assert.deepEqual(classifySolutionPath(LINK_FILE), {
     kind: 'inventory',
     component: 'attributemaskingrule',
-    componentName: 'x_box_text',
+    componentName: 'xx_box_text',
   });
   const [link] = inventoryEntry(LINK_FILE, {
     text: LINK,
     component: 'attributemaskingrule',
-    componentName: 'x_box_text',
+    componentName: 'xx_box_text',
   });
-  assert.deepEqual([link.name, link.entity, link.attribute, link.rule], ['x_box_text', 'x_box', 'x_text', 'x_Digits']);
+  assert.deepEqual(
+    [link.name, link.entity, link.attribute, link.rule],
+    ['xx_box_text', 'xx_box', 'xx_text', 'x_Digits'],
+  );
 });
 
 for (const [form, source] of [
@@ -173,7 +186,7 @@ for (const [form, source] of [
     });
     const [linkRow] = (await call('GET', 'attributemaskingrules')).value;
     assert.partialDeepStrictEqual(linkRow, {
-      ...{ uniquename: 'x_box_text', entityname: 'x_box', attributelogicalname: 'x_text' },
+      ...{ uniquename: 'xx_box_text', entityname: 'xx_box', attributelogicalname: 'xx_text' },
       _maskingruleid_value: ruleRow.maskingruleid,
     });
     const exportedFiles = async () => {
@@ -216,9 +229,9 @@ test('a link outside the folder of its rule loads, is named with the right folde
   assert.equal(await text(), null);
   const isFolder = (item) => item.code === 'SOLUTION_MASKING_RULE_FOLDER';
   const [finding, ...more] = (await scanSolutionSources(solutionRoots)).diagnostics.filter(isFolder);
-  assert.deepEqual([finding.severity, finding.name, more], ['warning', 'x_box_text', []]);
-  assert.match(finding.message, /maskingrules\/<name of the rule>\/attributemaskingrules\/x_box_text\//);
-  assert.match(finding.message, /x_box\.x_text reads null/);
+  assert.deepEqual([finding.severity, finding.name, more], ['warning', 'xx_box_text', []]);
+  assert.match(finding.message, /maskingrules\/<name of the rule>\/attributemaskingrules\/xx_box_text\//);
+  assert.match(finding.message, /xx_box\.xx_text reads null/);
   let stdout = '';
   await runMirageCommand(['inspect', '--runtime', 'dataverse-api', '--solution-root', solutionRoots[0]], {
     cwd: path.dirname(solutionRoots[0]),
@@ -240,14 +253,14 @@ test('a link without a readable rule hides its column, and a link that names no 
     assert.equal(await text(), null);
   }
   const { solutionRoots } = await organization(t, {
-    Contoso: { ...FOLDER, [RULE_FILE]: rule(), [LINK_FILE]: '<attributemaskingrule uniquename="x_box_text" />' },
+    Contoso: { ...FOLDER, [RULE_FILE]: rule(), [LINK_FILE]: '<attributemaskingrule uniquename="xx_box_text" />' },
   });
   const { diagnostics } = await scanSolutionSources(solutionRoots);
   assert.deepEqual(
     diagnostics
       .filter((item) => item.code === 'SOLUTION_MASKING_RULE_UNREADABLE')
       .map((item) => [item.severity, item.name]),
-    [['error', 'x_box_text']],
+    [['error', 'xx_box_text']],
   );
 });
 
@@ -255,13 +268,13 @@ test('a link without a readable rule hides its column, and a link that names no 
 test('the links of every layer count, and an incomplete rule or link replaces no complete one', () => {
   const record = (layer, file, text) =>
     inventoryEntry(file, { text, ...classifySolutionPath(file) }).map((item) => ({ ...item, layer, solution: 'x' }));
-  const second = LINK.replaceAll('x_box_text', 'x_box_name').replaceAll('x_text', 'x_name');
+  const second = LINK.replaceAll('xx_box_text', 'xx_box_name').replaceAll('xx_text', 'xx_name');
   const { maskingRules, maskingRuleLinks } = securityDefinitions([
     ...record(0, RULE_FILE, rule()),
     ...record(0, LINK_FILE, LINK),
     ...record(1, RULE_FILE, '<maskingrule name="x_Digits" />'),
     ...record(1, OLD_LINK_FILE, LINK),
-    ...record(1, LINK_FILE.replace('x_box_text', 'x_box_name'), second),
+    ...record(1, LINK_FILE.replace('xx_box_text', 'xx_box_name'), second),
   ]);
   assert.deepEqual(
     maskingRules.map((item) => [item.name, item.regularExpression]),
@@ -270,8 +283,223 @@ test('the links of every layer count, and an incomplete rule or link replaces no
   assert.deepEqual(
     maskingRuleLinks.map((item) => [item.name, item.attribute, item.rule]),
     [
-      ['x_box_text', 'x_text', 'x_Digits'],
-      ['x_box_name', 'x_name', 'x_Digits'],
+      ['xx_box_text', 'xx_text', 'x_Digits'],
+      ['xx_box_name', 'xx_name', 'x_Digits'],
     ],
+  );
+});
+
+const IN_CONTOSO = { 'mscrm.solutionuniquename': 'Contoso' };
+const maskingFiles = (files) => Object.keys(files).filter((name) => /masking/i.test(name));
+const elementsOf = (text) => parseSolutionXml(text).children.map((node) => node.name);
+const RULE = '77777777-7777-4777-8777-0000000000a1';
+const NEW_RULE = {
+  ...{ maskingruleid: RULE, name: 'x_All', displayname: 'All', description: 'Hides all' },
+  ...{ regularexpression: '.', maskedcharacter: '*' },
+};
+const NEW_LINK = {
+  ...{ uniquename: 'xx_box_name', entityname: 'xx_box', attributelogicalname: 'xx_name' },
+  'MaskingRuleId@odata.bind': `/maskingrules(${RULE})`,
+};
+
+// The recorded rule and links were created with this solution header; the files are the ones of the two exports.
+test('an export writes a rule and a link that the Web API added to the Solution, in the recorded layout', async (t) => {
+  const { call, exported } = await organization(t, { Contoso: FOLDER });
+  await call('POST', 'maskingrules', NEW_RULE, 204, IN_CONTOSO);
+  await call('POST', 'attributemaskingrules', NEW_LINK, 204, IN_CONTOSO);
+  const { files } = await exported('Contoso');
+  const [ruleFile, linkFile] = [
+    'maskingrules/x_All/maskingrule.xml',
+    'maskingrules/x_All/attributemaskingrules/xx_box_name/attributemaskingrule.xml',
+  ];
+  assert.deepEqual(maskingFiles(files).sort(), [ruleFile, linkFile].sort());
+  assert.deepEqual(elementsOf(files[ruleFile]).sort(), elementsOf(rule()).sort());
+  assert.deepEqual(elementsOf(files[linkFile]).sort(), elementsOf(LINK).sort());
+  assert.match(files[ruleFile], /<maskingrule name="x_All">/);
+  assert.match(files[ruleFile], /<displayname default="All"><label description="All" languagecode="1033">/);
+  assert.match(files[linkFile], /<attributemaskingrule uniquename="xx_box_name">/);
+  assert.doesNotMatch(files['solution.xml'] + files['customizations.xml'], /masking/i);
+});
+
+// @test-kind contract: an export writes the present state of a component, so that its import into another organization masks the same columns
+test('a changed, renamed or moved rule or link is exported as it is now, and the import masks the same', async (t) => {
+  const { call, text, exported, restart } = await organization(t, { Contoso: { ...FOLDER, ...MASKING } });
+  assert.equal((await exported('Contoso')).files[RULE_FILE], rule(), 'an unchanged file keeps its text');
+  const [{ maskingruleid }] = (await call('GET', 'maskingrules?$select=maskingruleid')).value;
+  const change = { regularexpression: '[A-Z]', maskedcharacter: '#', displayname: 'Letters' };
+  await call('PATCH', `maskingrules(${maskingruleid})`, change, 204);
+  await call('POST', 'maskingrules', { ...NEW_RULE, name: 'x_Outside' }, 204);
+  await restart();
+  const { zip, files } = await exported('Contoso');
+  assert.deepEqual(maskingFiles(files).sort(), [LINK_FILE, RULE_FILE].sort(), 'a rule outside the Solution stays out');
+  assert.match(files[RULE_FILE], /<regularexpression>\[A-Z\]</);
+  assert.match(files[RULE_FILE], /<displayname default="Letters"><label description="Letters" languagecode="1033">/);
+  assert.equal(await text(), '##-12');
+  const target = await organization(t, { Fabrikam: FOLDER });
+  await target.importZip(zip);
+  assert.equal(await target.text(), '##-12');
+
+  const [{ attributemaskingruleid }] = (await call('GET', 'attributemaskingrules')).value;
+  await call('PATCH', `maskingrules(${maskingruleid})`, { name: 'x_Letters' }, 204);
+  assert.deepEqual(
+    maskingFiles((await exported('Contoso')).files).sort(),
+    [LINK_FILE, RULE_FILE].map((name) => name.replace('x_Digits', 'x_Letters')).sort(),
+  );
+  const toOther = { 'MaskingRuleId@odata.bind': `/maskingrules(${RULE})` };
+  await call('PATCH', `attributemaskingrules(${attributemaskingruleid})`, toOther, 204);
+  // An update that names the Solution adds the rule to it.
+  await call('PATCH', `maskingrules(${RULE})`, { description: 'All of it' }, 204, IN_CONTOSO);
+  const moved = await exported('Contoso');
+  assert.deepEqual(
+    maskingFiles(moved.files).sort(),
+    [
+      'maskingrules/x_Letters/maskingrule.xml',
+      'maskingrules/x_Outside/maskingrule.xml',
+      'maskingrules/x_Outside/attributemaskingrules/xx_box_text/attributemaskingrule.xml',
+    ].sort(),
+  );
+  await target.importZip(moved.zip);
+  assert.equal(await target.text(), '*****');
+});
+
+// @test-kind contract: a link outside the folder of its rule keeps its file until its row names a rule
+test('an export keeps a link without a rule where it is and moves it once it has one', async (t) => {
+  const old = { [RULE_FILE]: rule(), [OLD_LINK_FILE]: LINK };
+  const { call, exported } = await organization(t, { Contoso: { ...FOLDER, ...old } });
+  assert.deepEqual(maskingFiles((await exported('Contoso')).files).sort(), [OLD_LINK_FILE, RULE_FILE].sort());
+  const [{ attributemaskingruleid }] = (await call('GET', 'attributemaskingrules')).value;
+  const [{ maskingruleid }] = (await call('GET', 'maskingrules')).value;
+  const bind = { 'MaskingRuleId@odata.bind': `/maskingrules(${maskingruleid})` };
+  await call('PATCH', `attributemaskingrules(${attributemaskingruleid})`, bind, 204);
+  assert.deepEqual(maskingFiles((await exported('Contoso')).files).sort(), [LINK_FILE, RULE_FILE].sort());
+});
+
+// @test-kind contract: the roll-up of a patch keeps the components of the patch, the masking rules too
+test('a rule added to a patch is in the Solution after the roll-up', async (t) => {
+  const { call, exported } = await organization(t, { Contoso: FOLDER });
+  await call('POST', 'CloneAsPatch', {
+    ...{ ParentSolutionUniqueName: 'Contoso', DisplayName: 'Patch', VersionNumber: '1.0.1.0' },
+  });
+  const [patch] = (await call('GET', "solutions?$filter=friendlyname eq 'Patch'")).value;
+  await call('POST', 'maskingrules', NEW_RULE, 204, { 'mscrm.solutionuniquename': patch.uniquename });
+  await call('POST', 'CloneAsSolution', {
+    ...{ ParentSolutionUniqueName: 'Contoso', DisplayName: 'Contoso', VersionNumber: '1.1.0.0' },
+  });
+  assert.deepEqual(maskingFiles((await exported('Contoso')).files), ['maskingrules/x_All/maskingrule.xml']);
+});
+
+const ROLE = '77777777-7777-4777-8777-0000000000b1';
+const PROFILE = '77777777-7777-4777-8777-0000000000b2';
+const roleXml = (...grants) =>
+  `<Role id="{${ROLE}}" name="x Clerk"><RolePrivileges>${grants
+    .map(([name, level]) => `<RolePrivilege name="${name}" level="${level}" />`)
+    .join('')}</RolePrivileges></Role>`;
+const PROFILE_XML = `<FieldSecurityProfiles><FieldSecurityProfile name="x Readers" fieldsecurityprofileid="{${PROFILE}}"><FieldPermissions><FieldPermission><EntityName>xx_box</EntityName><AttributeName>xx_text</AttributeName><CanRead>4</CanRead><CanUpdate>4</CanUpdate><CanCreate>0</CanCreate><CanReadUnmasked>0</CanReadUnmasked></FieldPermission></FieldPermissions></FieldSecurityProfile></FieldSecurityProfiles>`;
+const SECURITY = {
+  'Roles/x Clerk.xml': roleXml(
+    ['prvReadxx_box', 'Global'],
+    ['prvWritexx_box', 'Global'],
+    ['prvDeletexx_box', 'Global'],
+    ['prvReadxx_unknown', 'Global'],
+  ),
+  'Other/FieldSecurityProfiles.xml': PROFILE_XML,
+};
+/** The privileges and permissions that the customizations of an export give. */
+const securityOf = (files) => {
+  const root = parseSolutionXml(files['customizations.xml']);
+  const grants = (role) =>
+    descendants(role, 'RolePrivilege')
+      .map(({ attrs }) => `${attrs.name.toLowerCase()} ${attrs.level}`)
+      .sort();
+  const permissions = (profile) =>
+    descendants(profile, 'FieldPermission').map((node) =>
+      ['AttributeName', 'CanRead', 'CanUpdate', 'CanCreate', 'CanReadUnmasked'].map((name) => childText(node, name)),
+    );
+  return {
+    roles: Object.fromEntries(descendants(root, 'Role').map((role) => [role.attrs.name, grants(role)])),
+    profiles: Object.fromEntries(
+      descendants(root, 'FieldSecurityProfile').map((profile) => [profile.attrs.name, permissions(profile)]),
+    ),
+  };
+};
+
+// @test-kind contract: an export writes the present privileges and permissions, so that its import into another organization gives the same access
+test('changed and added roles and column security profiles are exported as they are now', async (t) => {
+  const { call, exported } = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
+  const before = securityOf((await exported('Contoso')).files);
+  const unknown = 'prvreadxx_unknown Global';
+  assert.deepEqual(before.roles, {
+    'x Clerk': ['prvdeletexx_box Global', unknown, 'prvreadxx_box Global', 'prvwritexx_box Global'].sort(),
+  });
+  assert.deepEqual(before.profiles, { 'x Readers': [['xx_text', '4', '4', '0', '0']] });
+
+  const privilege = async (name) =>
+    (await call('GET', `privileges?$select=privilegeid&$filter=name eq '${name}'`)).value[0].privilegeid;
+  const [unit] = (await call('GET', 'businessunits?$select=businessunitid')).value;
+  const grant = async (name, Depth) => ({
+    ...{ PrivilegeId: await privilege(name), Depth, BusinessUnitId: unit.businessunitid },
+  });
+  const action = (id, name) => `roles(${id})/Microsoft.Dynamics.CRM.${name}`;
+  const lowered = { Privileges: [await grant('prvReadxx_box', 'Basic'), await grant('prvCreatexx_box', 'Local')] };
+  await call('POST', action(ROLE, 'AddPrivilegesRole'), lowered, 204);
+  const removed = { Privilege: { privilegeid: await privilege('prvDeletexx_box') } };
+  await call('POST', action(ROLE, 'RemovePrivilegeRole'), removed, 204);
+  const [permission] = (await call('GET', 'fieldpermissions?$select=fieldpermissionid')).value;
+  await call('PATCH', `fieldpermissions(${permission.fieldpermissionid})`, { canupdate: 0 }, 204);
+
+  const roleid = '77777777-7777-4777-8777-0000000000b3';
+  const newRole = { roleid, name: 'x Reader', 'businessunitid@odata.bind': `/businessunits(${unit.businessunitid})` };
+  await call('POST', 'roles', newRole, 204, IN_CONTOSO);
+  await call(
+    'POST',
+    action(roleid, 'ReplacePrivilegesRole'),
+    { Privileges: [await grant('prvReadxx_box', 'Deep')] },
+    204,
+  );
+  const fieldsecurityprofileid = '77777777-7777-4777-8777-0000000000b4';
+  await call('POST', 'fieldsecurityprofiles', { fieldsecurityprofileid, name: 'x Writers' }, 204);
+  await call('POST', 'AddSolutionComponent', {
+    ...{ ComponentId: fieldsecurityprofileid, ComponentType: 70, SolutionUniqueName: 'Contoso' },
+    AddRequiredComponents: false,
+  });
+  const auditor = '77777777-7777-4777-8777-0000000000b5';
+  await call('POST', 'roles', { ...newRole, roleid: auditor, name: 'x Auditor' }, 204);
+  const audits = { Privileges: [await grant('prvReadxx_box', 'Global')] };
+  await call('POST', action(auditor, 'ReplacePrivilegesRole'), audits, 204, IN_CONTOSO);
+  const allowed = {
+    ...{ entityname: 'xx_box', attributelogicalname: 'xx_text', canread: 4, cancreate: 4, canupdate: 4 },
+    'fieldsecurityprofileid@odata.bind': `/fieldsecurityprofiles(${fieldsecurityprofileid})`,
+  };
+  await call('POST', 'fieldpermissions', allowed, 204);
+
+  const { zip, files } = await exported('Contoso');
+  const after = securityOf(files);
+  assert.deepEqual(after.roles, {
+    'x Clerk': ['prvcreatexx_box Local', unknown, 'prvreadxx_box Basic', 'prvwritexx_box Global'].sort(),
+    'x Auditor': ['prvreadxx_box Global'],
+    'x Reader': ['prvreadxx_box Deep'],
+  });
+  assert.deepEqual(after.profiles, {
+    'x Readers': [['xx_text', '4', '0', '0', '0']],
+    'x Writers': [['xx_text', '4', '4', '4', '0']],
+  });
+  assert.match(files['solution.xml'], new RegExp(`<RootComponent type="20" id="{${roleid}}"`));
+  assert.match(files['solution.xml'], new RegExp(`<RootComponent type="70" id="{${fieldsecurityprofileid}}"`));
+
+  const target = await organization(t, { Fabrikam: FOLDER });
+  await target.importZip(zip);
+  const again = securityOf((await target.exported('Contoso')).files);
+  assert.deepEqual(again, after);
+  const depths = async (id) =>
+    (await target.call('GET', `RetrieveRolePrivilegesRole(RoleId=${id})`)).RolePrivileges.length;
+  assert.deepEqual([await depths(ROLE), await depths(roleid)], [3, 1]);
+
+  // A deleted role or profile of the source is in no part of the export.
+  await call('DELETE', `roles(${ROLE})`, undefined, 204);
+  await call('DELETE', `fieldsecurityprofiles(${PROFILE})`, undefined, 204);
+  const left = securityOf((await exported('Contoso')).files);
+  assert.deepEqual(
+    [Object.keys(left.roles).sort(), Object.keys(left.profiles)],
+    [['x Auditor', 'x Reader'], ['x Writers']],
   );
 });

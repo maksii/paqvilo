@@ -45,9 +45,8 @@ import {
   applySolutionPayloads,
   mergeSolutionXml,
   mergeSolutionCustomizationEntries,
-  isDeletedMaskingRule,
-  isDeletedSecurity,
 } from './dataverse-solution-components.mjs';
+import { deletedSecurityOf, isDeletedSecurity } from './solution-security-export.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
@@ -86,6 +85,7 @@ import {
   localOptions,
   requireMetadataPrivilege,
   addSolutionComponents,
+  joinSolution,
   assertUnpatched,
   componentObjectId,
   lastMetadataSeq,
@@ -844,11 +844,12 @@ function addSolutionArchiveComponent(state, entry, intersect, attributes, parts)
   }
 }
 
-const ROW_ROOT_TYPES = new Set([26, 29, 60, 61, 62, 80]);
-const MEMBER_ROOT_TYPES = new Set([1, 9, 10, ...ROW_ROOT_TYPES]);
+const ROW_ROOT_TYPES = new Set([20, 26, 29, 60, 61, 62, 70, 80]);
+const MEMBER_ROOT_TYPES = new Set([1, 9, 10, 26, 29, 60, 61, 62, 80]);
 function addSolutionMemberRoots(state, solutionId, roots) {
   for (const member of state.tables.solutioncomponent ?? []) {
     if (!sameGuid(member.solutionid, solutionId) || !ROW_ROOT_TYPES.has(member.componenttype)) continue;
+    if (isDeletedSecurity(state, member.componenttype, member.objectid)) continue;
     roots.push(`<RootComponent type="${member.componenttype}" id="{${esc(member.objectid)}}" behavior="0" />`);
   }
 }
@@ -908,7 +909,8 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     (entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name),
   );
   const imported = importedRoots(retained, roots).filter(({ type, id }) => !isDeletedSecurity(state, type, id));
-  const stated = [...(source?.roots ?? []), ...imported];
+  const isDeletedSource = deletedSecurityOf(source?.root, state);
+  const stated = [...(source?.roots ?? []).filter((item) => !isDeletedSource(item)), ...imported];
   // The root attributes, the SolutionManifest members (Publisher members too) and MissingDependencies are as a Dataverse export
   // writes them. MissingDependencies stays empty: no dependency is computed at export (RetrieveMissingDependencies does that).
   const manifest = `${XML_HEAD}<ImportExportXml version="9.2.0.0" SolutionPackageVersion="9.2" languagecode="${DEFAULT_LCID}" generatedBy="Mirage" xmlns:xsi="${XSI}" OrganizationVersion="${ORG_VERSION}" OrganizationSchemaType="Standard" CRMServerServiceabilityVersion="${ORG_VERSION}"><SolutionManifest>${[
@@ -951,10 +953,11 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     `<Languages><Language>${DEFAULT_LCID}</Language></Languages>`,
   ].join('')}</ImportExportXml>`;
   const types = `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml" /></Types>`;
-  const files = [
-    ...(source?.files ?? []).filter(({ name }) => !payload.some((entry) => lower(entry.name) === lower(name))),
-    ...mergeSolutionCustomizationEntries(payload, customizations, state, source?.root),
-  ].filter(({ name }) => !isDeletedMaskingRule(state, name));
+  const files = mergeSolutionCustomizationEntries(payload, customizations, state, {
+    sourceRoot: source?.root,
+    sourceFiles: source?.files,
+    solutionId: row.solutionid,
+  });
   for (const formula of formulas.values())
     if (!files.some(({ name }) => lower(name) === lower(formula.name))) files.push(formula);
   return zipOf([
@@ -2042,6 +2045,9 @@ export function install(api) {
     const removed = new Set([lower(id)]);
     if (store.inTransaction()) store.onCommit(() => dropHoldingMarkers(store, removed));
     else dropHoldingMarkers(store, removed);
+  });
+  api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
+    if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);
   });
   installSolutionDelete(api);
   installSolutionMessages(api, {

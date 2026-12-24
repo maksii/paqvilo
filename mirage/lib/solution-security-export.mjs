@@ -1,0 +1,277 @@
+// The security components of an exported Solution in their present state: the roles and column security profiles of
+// customizations.xml, and the files of the masking rules and of their links. A component that the archive or the source has
+// keeps its text except for what its rows say otherwise; one without a row was deleted since and is left out; a row that a
+// request added to the solution (joinSolution) is written new. The layout of the masking files is recorded from two exports.
+import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
+import { classifyInventoryPath, maskingRuleOf } from './solution-inventory.mjs';
+import { DEPTH } from './dataverse-security.mjs';
+
+const LANGUAGE = '1033';
+const lower = (value) => String(value ?? '').toLowerCase();
+const guid = (value) => lower(value).replace(/[{}]/g, '');
+const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value);
+const element = (name, attrs = {}, text = '', children = []) => ({ name, attrs, text: String(text), children });
+
+const childNamed = (node, name) => node.children.find((item) => lower(item.name) === lower(name));
+const attributeNamed = (node, name) => Object.keys(node.attrs).find((item) => lower(item) === lower(name));
+const read = (node, ...names) =>
+  names
+    .map((name) => childNamed(node, name)?.text.trim() ?? node.attrs[attributeNamed(node, name)])
+    .find((text) => text !== undefined);
+// Writes a value where the node has it, as a child or an attribute, or else as a new child.
+function write(node, names, text) {
+  const item = names.map((name) => childNamed(node, name)).find(Boolean);
+  const attribute = names.map((name) => attributeNamed(node, name)).find(Boolean);
+  if (item) Object.assign(item, { text: String(text), children: [] });
+  else if (attribute) node.attrs[attribute] = String(text);
+  else node.children.push(element(names[0], {}, text));
+}
+const listOf = (node, name) => {
+  if (!childNamed(node, name)) node.children.push(element(name));
+  return childNamed(node, name);
+};
+
+const rows = (state, table) => state.tables?.[table] ?? [];
+const rowById = (state, table, id) => rows(state, table).find((row) => guid(row[`${table}id`]) === guid(id));
+
+// ---- Roles and column security profiles
+
+const levelOf = (mask) => Object.keys(DEPTH).find((name) => DEPTH[name] === Number(mask));
+const maskOf = (level) => DEPTH[Object.keys(DEPTH).find((name) => lower(name) === lower(level))];
+
+// A grant through a record filter is not written: its form in an export is not recorded, and without the filter it would
+// give more.
+function grantsOfRole(state, roleid, privileges) {
+  const grants = new Map();
+  for (const row of rows(state, 'roleprivileges')) {
+    if (guid(refId(row.roleid)) !== guid(roleid) || refId(row.recordfilterid)) continue;
+    const name = privileges.nameOf.get(guid(refId(row.privilegeid)));
+    const level = levelOf(row.privilegedepthmask);
+    if (name && level) grants.set(lower(name), { name, level });
+  }
+  return grants;
+}
+
+function writeRole(node, state, role, privileges) {
+  if (read(node, 'name') !== role.name) write(node, ['name'], role.name);
+  const grants = grantsOfRole(state, role.roleid, privileges);
+  const list = listOf(node, 'RolePrivileges');
+  list.children = list.children.filter((item) => {
+    const name = lower(read(item, 'name'));
+    const level = read(item, 'level', 'depth');
+    const grant = grants.get(name);
+    // A privilege or a level that this organization does not know was never granted, so its line is no change.
+    if (!grant) return !privileges.names.has(name) || maskOf(level) === undefined;
+    if (lower(level) !== lower(grant.level)) write(item, ['level', 'depth'], grant.level);
+    return grants.delete(name);
+  });
+  for (const { name, level } of grants.values()) list.children.push(element('RolePrivilege', { name, level }));
+}
+
+const PERMISSIONS = [
+  ['CanRead', 'canread'],
+  ['CanUpdate', 'canupdate'],
+  ['CanCreate', 'cancreate'],
+  ['CanReadUnmasked', 'canreadunmasked'],
+];
+const permissionKey = (entity, attribute) => `${lower(entity)}|${lower(attribute)}`;
+
+function writeProfile(node, state, profile) {
+  if (read(node, 'name') !== profile.name) write(node, ['name'], profile.name);
+  const permissions = new Map(
+    rows(state, 'fieldpermission')
+      .filter((row) => guid(refId(row.fieldsecurityprofileid)) === guid(profile.fieldsecurityprofileid))
+      .map((row) => [permissionKey(row.entityname, row.attributelogicalname), row]),
+  );
+  const list = listOf(node, 'FieldPermissions');
+  list.children = list.children.filter((item) => {
+    const key = permissionKey(read(item, 'EntityName'), read(item, 'attributelogicalname', 'AttributeName'));
+    const row = permissions.get(key);
+    if (!row) return false;
+    for (const [name, column] of PERMISSIONS)
+      if (Number(read(item, name) ?? 0) !== Number(row[column] ?? 0)) write(item, [name], Number(row[column] ?? 0));
+    return permissions.delete(key);
+  });
+  for (const row of permissions.values())
+    list.children.push(
+      element('FieldPermission', {}, '', [
+        element('EntityName', {}, row.entityname),
+        element('AttributeName', {}, row.attributelogicalname),
+        ...PERMISSIONS.map(([name, column]) => element(name, {}, Number(row[column] ?? 0))),
+      ]),
+    );
+}
+
+const COMPONENTS = {
+  Roles: { type: 20, table: 'role', node: 'Role', id: 'id', write: writeRole },
+  FieldSecurityProfiles: {
+    type: 70,
+    table: 'fieldsecurityprofile',
+    node: 'FieldSecurityProfile',
+    id: 'fieldsecurityprofileid',
+    write: writeProfile,
+  },
+};
+const idOf = (node, { id, table }) => read(node, id, `${table}id`);
+
+/** Whether a role or profile (component type 20 or 70) has no row: an import creates the row of each one it brings. */
+export function isDeletedSecurity(state, type, id) {
+  const component = Object.values(COMPONENTS).find((item) => item.type === Number(type));
+  return Boolean(component && id) && !rowById(state, component.table, id);
+}
+
+/** Writes the present state of the roles and profiles below `root` and adds the ones of `solutionId` that it does not have. */
+export function writePresentSecurity(root, state, solutionId = null) {
+  const privilegeRows = rows(state, 'privilege');
+  const privileges = {
+    names: new Set(privilegeRows.map((row) => lower(row.name))),
+    nameOf: new Map(privilegeRows.map((row) => [guid(row.privilegeid), row.name])),
+  };
+  for (const [name, component] of Object.entries(COMPONENTS)) {
+    const added = rows(state, 'solutioncomponent')
+      .filter((row) => solutionId && guid(row.solutionid) === guid(solutionId) && row.componenttype === component.type)
+      .map((row) => rowById(state, component.table, row.objectid))
+      .filter(Boolean);
+    const list = added.length ? listOf(root, name) : childNamed(root, name);
+    if (!list) continue;
+    list.children = list.children.filter((node) => {
+      const id = idOf(node, component);
+      if (lower(node.name) !== lower(component.node) || !id) return true;
+      const row = rowById(state, component.table, id);
+      if (row) component.write(node, state, row, privileges);
+      return Boolean(row);
+    });
+    const written = new Set(list.children.map((node) => guid(idOf(node, component))));
+    for (const row of added) {
+      const id = guid(row[`${component.table}id`]);
+      if (written.has(id)) continue;
+      const node = element(component.node, { [component.id]: `{${id}}`, name: row.name });
+      component.write(node, state, row, privileges);
+      list.children.push(node);
+    }
+  }
+}
+
+/** Answers whether a root component (type, id) is a role or profile that `root` defines and that was deleted since. */
+export function deletedSecurityOf(root, state) {
+  const deleted = new Set(
+    Object.entries(COMPONENTS).flatMap(([name, component]) =>
+      ((root && childNamed(root, name)?.children) ?? [])
+        .map((node) => idOf(node, component))
+        .filter((id) => isDeletedSecurity(state, component.type, id))
+        .map((id) => `${component.type}|${guid(id)}`),
+    ),
+  );
+  return ({ type, id }) => deleted.has(`${type}|${guid(id)}`);
+}
+
+// ---- Masking rules and their links
+
+const MASKING_NAME = { maskingrule: 'name', attributemaskingrule: 'uniquename' };
+// The name is a folder of the archive.
+const folder = (name) => String(name).replace(/[\\/:*?"<>|]|^\.+/g, '_');
+
+// The row of a masking file: the one its import wrote, also when it was renamed since, or else the one of that name.
+function maskingRowOf(state, table, name) {
+  const imported = Object.values(state.dataverse?.managedLayers ?? {}).find(
+    (record) => record.kind === table && lower(record.name) === lower(name),
+  );
+  return (
+    (imported && rowById(state, table, imported.logical)) ??
+    rows(state, table).find((row) => lower(row[MASKING_NAME[table]]) === lower(name))
+  );
+}
+
+function writeLabel(node, name, text) {
+  if (text == null) return;
+  const item = listOf(node, name);
+  if ((read(item, 'default') ?? '') === text) return;
+  const labels = item.children.filter((entry) => lower(entry.name) === 'label');
+  let label =
+    labels.find((entry) => entry.attrs.description === item.attrs.default) ??
+    labels.find((entry) => entry.attrs.languagecode === LANGUAGE);
+  if (!label) {
+    label = element('label', { description: '', languagecode: LANGUAGE });
+    item.children.push(label);
+  }
+  label.attrs.description = text;
+  item.attrs.default = text;
+}
+function writeValues(node, values) {
+  for (const [name, text] of values) if (text != null && read(node, name) !== String(text)) write(node, [name], text);
+}
+const customizable = (row) => ((row.iscustomizable?.Value ?? row.iscustomizable) === false ? 0 : 1);
+const userOf = (value) => (refId(value) ? `{${guid(refId(value))}}` : null);
+
+const MASKING_WRITERS = {
+  maskingrule(node, row) {
+    writeValues(node, [
+      ['name', row.name],
+      ['modifiedby', userOf(row.modifiedby)],
+      ['maskedcharacter', row.maskedcharacter],
+      ['regularexpression', row.regularexpression],
+    ]);
+    writeLabel(node, 'description', row.description);
+    writeLabel(node, 'displayname', row.displayname);
+  },
+  attributemaskingrule(node, row) {
+    // Names of tables and columns compare without case, so another case is no change.
+    writeValues(node, [
+      ['uniquename', row.uniquename],
+      ...[
+        ['attributelogicalname', row.attributelogicalname],
+        ['entityname', row.entityname],
+      ].filter(([name, text]) => lower(read(node, name)) !== lower(text)),
+    ]);
+  },
+};
+function newMaskingNode(table, row) {
+  const node = element(table, { [MASKING_NAME[table]]: row[MASKING_NAME[table]] });
+  const creator = userOf(row.createdby);
+  if (table === 'maskingrule' && creator) node.children.push(element('createdby', {}, creator));
+  node.children.push(element('iscustomizable', {}, customizable(row)));
+  return node;
+}
+
+// The path of a rule or link. A link whose rule is not known stays where it was.
+function maskingPath(state, table, row, name) {
+  if (table === 'maskingrule') return `maskingrules/${folder(row.name)}/maskingrule.xml`;
+  const rule = rowById(state, 'maskingrule', refId(row.maskingruleid))?.name ?? row.maskingruleid?.name;
+  const link = `attributemaskingrules/${folder(row.uniquename)}/attributemaskingrule.xml`;
+  return rule ? `maskingrules/${folder(rule)}/${link}` : (name ?? link);
+}
+
+const maskingTableOf = (name) => {
+  const { component, componentName } = classifyInventoryPath(name.split('/'), lower(name).split('/')) ?? {};
+  return Object.hasOwn(MASKING_NAME, component ?? '') ? { table: component, name: componentName } : null;
+};
+
+function presentMaskingFile(state, table, row, file) {
+  const node = file ? parseSolutionXml(file.data.toString('utf8')) : newMaskingNode(table, row);
+  const before = file && serializeXml(node);
+  MASKING_WRITERS[table](node, row);
+  const text = serializeXml(node);
+  const name = maskingPath(state, table, row, file?.name);
+  return { ...file, name, data: file && text === before ? file.data : Buffer.from(text) };
+}
+
+/** The files of an export with the masking rules and links in their present state, and the ones of `solutionId` added. */
+export function presentMaskingFiles(files, state, solutionId = null) {
+  const written = new Set();
+  const present = files.flatMap((file) => {
+    const masking = maskingTableOf(file.name);
+    if (!masking) return [file];
+    const row = maskingRowOf(state, masking.table, masking.name);
+    // A link outside the folder of its rule gets no row when its column has another link, so there no row is no deletion.
+    if (!row) return masking.table === 'attributemaskingrule' && maskingRuleOf(file.name) === null ? [file] : [];
+    const id = guid(row[`${masking.table}id`]);
+    if (written.has(id)) return [];
+    written.add(id);
+    return [presentMaskingFile(state, masking.table, row, file)];
+  });
+  for (const { kind, name: id } of state.dataverse?.solutionComponents?.[lower(solutionId)] ?? []) {
+    const row = Object.hasOwn(MASKING_NAME, kind) && !written.has(guid(id)) && rowById(state, kind, id);
+    if (row) present.push(presentMaskingFile(state, kind, row));
+  }
+  return present;
+}

@@ -31,6 +31,7 @@ import { contextUrl } from './dataverse-odata.mjs';
 import { RECORD_FILTER_DEPTH } from './record-filter.mjs';
 import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
 import { sqlGuidSortKey } from './dataverse-values.mjs';
+import { joinSolution } from './dataverse-metadata-relationships.mjs';
 
 // PrivilegeDepth enum values: Basic 0, Local 1, Deep 2, Global 3. Accepts the name or the number.
 const DEPTH_ENUM = ['Basic', 'Local', 'Deep', 'Global'];
@@ -760,6 +761,7 @@ function operations(api) {
         assertCallerHoldsChanges(store, api.principals, c, roleId, grants);
         await write(async () => {
           for (const grant of grants) upsertGrant(store, roleId, grant);
+          joinSolution(api, c, 'role', roleId);
           await writeAudit(api, {
             entity: 'role',
             id: roleId,
@@ -783,6 +785,7 @@ function operations(api) {
         assertCallerHoldsChanges(store, api.principals, c, roleId, [{ privilege, mask: 0 }]);
         await write(async () => {
           revokeGrants(store, roleId, privilege.privilegeid);
+          joinSolution(api, c, 'role', roleId);
           await writeAudit(api, {
             entity: 'role',
             id: roleId,
@@ -808,6 +811,7 @@ function operations(api) {
         await write(async () => {
           revokeGrants(store, roleId);
           for (const grant of grants) upsertGrant(store, roleId, grant);
+          joinSolution(api, c, 'role', roleId);
           await writeAudit(api, {
             entity: 'role',
             id: roleId,

@@ -25,6 +25,7 @@ import { organizationRecord } from './organization-context.mjs';
 import {
   requireMetadataPrivilege,
   addSolutionComponents,
+  SECURITY_COMPONENT_TYPE,
   componentObjectId,
   solutionRowOf,
   SOLUTION_COMPONENT_TYPE,
@@ -188,9 +189,10 @@ const componentOf = (components, id, type) => {
   if (!found) throw notFound(`The solution component ${id} of type ${type} does not exist.`, 'NotFound');
   return found;
 };
-// A flow, web resource, form or view created as a record is a component without an imported payload.
+// A flow, web resource, form, view, role or column security profile created as a record is a component without an imported payload.
+const RECORD_COMPONENTS = { ...PAYLOAD_COMPONENTS, ...SECURITY_COMPONENT_TYPE };
 function recordComponents(store, id, type) {
-  const kind = Object.keys(PAYLOAD_COMPONENTS).find((name) => PAYLOAD_COMPONENTS[name] === Number(type));
+  const kind = Object.keys(RECORD_COMPONENTS).find((name) => RECORD_COMPONENTS[name] === Number(type));
   const idColumn = kind === 'systemform' ? 'formid' : `${kind}id`;
   if (!store.state.tables[kind]?.some((row) => lower(row[idColumn]) === lower(id))) return [];
   const name = lower(id);
@@ -1004,6 +1006,11 @@ function lifecycleOperations(api, tools) {
           removeWhere(members, (r) => patchIds.has(lower(r.solutionid)));
           reassignSolutionAssetLayers(store.state, [...patchIds], parent.solutionid);
           reassignSolutionPayloads(store.state, patchIds, parent.solutionid);
+          const noted = store.state.dataverse?.solutionComponents ?? {};
+          for (const id of patchIds) {
+            if (noted[id]) addSolutionComponents(api, parent.solutionid, noted[id], { defaultSolution: false });
+            delete noted[id];
+          }
           removeWhere(tableOf(store, 'solution'), (s) => patchIds.has(lower(s.solutionid)));
           // The transaction works on its own copy: update the row as it is inside it, not the one read before it.
           const row = rowsOf(store, 'solution').find((s) => s.solutionid === parent.solutionid);
