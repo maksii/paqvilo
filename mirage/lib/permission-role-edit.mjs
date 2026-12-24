@@ -1,5 +1,6 @@
 // The web roles in an edit of a table permission (/_sim/api/permissions). A permission can name them twice: by ID in
-// `roleIds`, which decide for the local copy of an exported permission, and by name in `roles`.
+// `roleIds` and by name in `roles`. For the local copy of an exported permission the IDs decide. For a local rule it depends
+// on the visitor: the IDs decide for the web roles of a contact, the names for web roles chosen by name.
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 
@@ -14,11 +15,11 @@ function listOf(value, name) {
   return list;
 }
 
-function unknownRole(name, webRoles) {
+function unknownRole(name, webRoles, parameter = 'roles') {
   const names = webRoles.map((role) => role.name);
   const more = names.length > LISTED ? ` and ${names.length - LISTED} more` : '';
   const known = names.length ? `Its active web roles: ${names.slice(0, LISTED).join(', ')}${more}.` : 'It has none.';
-  return refusal(`The website has no active web role ${JSON.stringify(name)}. ${known}`, 'roles');
+  return refusal(`The website has no active web role ${JSON.stringify(name)}. ${known}`, parameter);
 }
 
 /** The web role that a name, or an ID in the place of a name, stands for. */
@@ -56,25 +57,58 @@ function forgetNotes(value, previous, body) {
     if (!Object.hasOwn(body, name) || isDeepStrictEqual(body[name], previous?.[name])) delete value[name];
 }
 
+/** The two lists of an exported permission's local copy. An ID may name a web role that is inactive or missing now. */
+function editCopy(value, edited, webRoles) {
+  const named = edited.names
+    ? [...new Set(listOf(value.roles, 'roles').map((name) => roleNamed(name, webRoles)))]
+    : null;
+  const roleIds = edited.ids ? listOf(value.roleIds, 'roleIds') : named;
+  if (named) assertSameRoles(named, roleIds, webRoles);
+  return roleIds;
+}
+
+/** The web roles of a local rule, which counts on every website: a name stands for the web role of each. */
+function localRoles(list, parameter, webRoles) {
+  return list.flatMap((entry) => {
+    const found = webRoles.filter((role) => role.id === key(entry) || (parameter === 'roles' && role.name === entry));
+    if (!found.length) throw unknownRole(entry, webRoles, parameter);
+    return found.map((role) => role.id);
+  });
+}
+
+/** The two lists of a local rule that has IDs. Without any web role it is open to every visitor. */
+function editLocalRule(value, edited, webRoles) {
+  const named = edited.names ? localRoles(listOf(value.roles, 'roles'), 'roles', webRoles) : null;
+  const listed = edited.ids ? localRoles(listOf(value.roleIds, 'roleIds'), 'roleIds', webRoles) : named;
+  if (!listed.length)
+    throw refusal(
+      'A local rule without web roles is open to every visitor. Send both lists empty for that, or remove roleIds to keep the names.',
+      edited.ids ? 'roleIds' : 'roles',
+    );
+  const namesOf = (ids) => new Set(webRoles.filter((role) => ids.includes(role.id)).map((role) => role.name));
+  if (named && !isDeepStrictEqual(namesOf(named), namesOf(listed)))
+    throw refusal('roles and roleIds name different web roles. Send only one of them.', 'roles');
+  return [...new Set(listed)];
+}
+
+/** Whether a local rule has IDs to keep in step. One that only names its web roles needs none. */
+function hasRoleIds(value, previous, edited) {
+  if (edited.ids && value.roleIds?.length) return true;
+  return Boolean(previous?.roleIds?.length) && !(edited.ids && edited.names);
+}
+
 /**
  * Applies an edit (`body`, a PATCH with `$remove`, or a new permission) of the web roles to `value`, so that `roles` and
- * `roleIds` say the same. `previous`: the stored permission, `webRoles`: the active web roles of its website. A local rule
- * that only names its web roles needs no IDs.
+ * `roleIds` say the same. `previous`: the stored permission, `webRoles`: the active web roles of its website, for a local
+ * rule those of every website. A local rule that only names its web roles needs no IDs.
  */
 export function applyRoleEdit(value, previous, body, webRoles) {
   const edited = editedLists(value, previous, body);
   if (!edited.ids && !edited.names) return;
-  if (edited.ids || value.imported) forgetNotes(value, previous, body);
-  if (!value.imported && (edited.ids || !previous?.roleIds?.length)) return;
-  const named = edited.names
-    ? [...new Set(listOf(value.roles, 'roles').map((name) => roleNamed(name, webRoles)))]
-    : null;
-  // Without any web role a local rule is open to every visitor.
-  if (!value.imported && !named.length)
-    throw refusal('This rule names its web roles in roleIds. Change or remove roleIds too.', 'roles');
-  const roleIds = edited.ids ? listOf(value.roleIds, 'roleIds') : named;
-  if (named) assertSameRoles(named, roleIds, webRoles);
-  value.roleIds = roleIds;
+  if (!value.imported && !hasRoleIds(value, previous, edited)) return;
+  forgetNotes(value, previous, body);
+  value.roleIds = value.imported ? editCopy(value, edited, webRoles) : editLocalRule(value, edited, webRoles);
   const listed = new Set(value.roleIds.map(key));
-  value.roles = webRoles.filter((role) => listed.has(role.id)).map((role) => role.name);
+  const names = webRoles.filter((role) => listed.has(role.id)).map((role) => role.name);
+  value.roles = value.imported ? names : [...new Set(names)];
 }

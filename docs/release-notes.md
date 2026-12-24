@@ -342,6 +342,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `PATCH /_sim/api/permissions/<id>` with `roles` now changes the web roles of an exported permission's local copy. Before,
   it answered 200 and the earlier web roles kept their access. A name that no active web role has, and `roles` that
   contradict `roleIds`, are refused with 400. Check the copies whose web roles you changed by name.
+- `roles` and `roleIds` of a local table permission now say the same. An edit of one list changes the other, and lists that
+  name different web roles are refused with 400. Before, the IDs counted for a contact's web roles and the names for web
+  roles chosen by name, and a permission with `roleIds` only was open to every visitor of the second kind.
 - A table permission with a field of another shape is refused with 400, also in a state import, a preset and a dataset.
   Before, `"operations": "read"` answered 500, and `"enabled": "false"` was stored and left the permission on. Correct the
   permissions in your saved presets and datasets that Mirage now names.

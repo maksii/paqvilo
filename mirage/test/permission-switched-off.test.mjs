@@ -897,3 +897,67 @@ test('an edit of the web roles that cannot apply is refused and changes nothing'
     ALL.filter((scope) => scope !== 'Global'),
   );
 });
+
+test('a local rule keeps its two lists of web roles in step', async (t) => {
+  const { start } = await fixture(t);
+  const runtime = await start();
+  await runtime.admin('DELETE', route('Global'));
+  const other = id('71');
+  const send = async (method, path, body) => {
+    const response = await fetch(`${runtime.app.url}/_sim/api${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': runtime.app.csrf },
+      body: JSON.stringify(body),
+    });
+    const { error } = await response.json();
+    return [response.status, error?.parameter];
+  };
+  const lists = () => {
+    const { roles, roleIds } = localRule(runtime.app, 'rule');
+    return [roles, roleIds];
+  };
+  const { roles: _, ...rule } = { id: 'rule', ...LOCAL };
+  // Lists that differ: which one counts would depend on how the visitor got the web roles.
+  for (const [body, parameter] of [
+    [{ roles: ['Other'], roleIds: [MEMBER] }, 'roles'],
+    [{ roles: ['Nobody'], roleIds: [MEMBER] }, 'roles'],
+    [{ roleIds: [id('79')] }, 'roleIds'],
+    [{ roles: ['Member'], roleIds: [id('79')] }, 'roleIds'],
+  ])
+    assert.deepEqual(await send('POST', '/permissions', { ...rule, ...body }), [400, parameter], JSON.stringify(body));
+  assert.equal(localRule(runtime.app, 'rule'), undefined);
+  // A rule that has only IDs would be open to every visitor whose web roles are chosen by name.
+  await runtime.admin('POST', '/permissions', { ...rule, roleIds: [other] });
+  assert.deepEqual(lists(), [['Other'], [other]]);
+  const patch = (body) => runtime.admin('PATCH', '/permissions/rule', body);
+  await patch({ roleIds: [MEMBER] });
+  assert.deepEqual(lists(), [['Member'], [MEMBER]], 'an edit of the IDs');
+  assert.deepEqual(await runtime.open(), ALL);
+  await patch({ ...localRule(runtime.app, 'rule'), roles: ['Other'] });
+  assert.deepEqual(lists(), [['Other'], [other]], 'a whole definition with other names');
+  await patch({ ...localRule(runtime.app, 'rule'), roleIds: [MEMBER, other] });
+  assert.deepEqual(
+    lists(),
+    [
+      ['Member', 'Other'],
+      [MEMBER, other],
+    ],
+    'a whole definition with other IDs',
+  );
+  const before = lists();
+  for (const [body, parameter] of [
+    [{ roleIds: [] }, 'roleIds'],
+    [{ roles: [] }, 'roles'],
+    [{ $remove: ['roles'] }, 'roles'],
+    [{ roles: ['Other'], roleIds: [MEMBER] }, 'roles'],
+    [{ roleIds: [id('79')] }, 'roleIds'],
+  ]) {
+    assert.deepEqual(await send('PATCH', '/permissions/rule', body), [400, parameter], JSON.stringify(body));
+    assert.deepEqual(lists(), before);
+  }
+  await patch({ $remove: ['roleIds'] });
+  assert.deepEqual(lists(), before, 'the names stay');
+  // Two empty lists say it: the rule is open to every visitor.
+  await patch({ roles: [], roleIds: [] });
+  assert.deepEqual(lists(), [[], []]);
+});
