@@ -1,7 +1,16 @@
 // @test-kind observation: recorded live 2026-12-23 and 2026-12-24, two runs: joins that the reader writes beside Parent permissions of one step, web roles and parents without Read, and permissions on a joined table
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { contact, failedCheck, grant, id, openPathSite, ref, refused } from './support/permission-path-site.mjs';
+import {
+  compact,
+  contact,
+  failedCheck,
+  grant,
+  id,
+  openPathSite,
+  ref,
+  refused,
+} from './support/permission-path-site.mjs';
 
 const relation = (entity, from, to, many) => ({ entity, from, to, many });
 const PARENT = relation('x_parent', 'x_parent', 'x_parentid', false);
@@ -121,4 +130,60 @@ test('sixteen permissions on a joined table refuse the query', async (t) => {
   const { api, text } = await openSite(t, 16, { liquid: { lines: printed(REFERENCE) } });
   assert.deepEqual(await api(byFetch('x_lines', REFERENCE)), refused);
   assert.equal(await text('/lines/'), `[${INVOCATION}]`);
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: two Parent permissions and one or two own joins to the parent table, in Liquid with the query it sends
+test('one and two own joins beside two permissions show the joined parent of each row', async (t) => {
+  const xml = `{% fetchxml q %}${joined(1)}{% endfetchxml %}{% if q.results %}{{ q.xml }}{% endif %}`;
+  const liquid = { one: printed(joined(1)), two: printed(joined(2)), xml };
+  const { api, text } = await openSite(t, 2, { liquid });
+  assert.equal(await text('/one/'), '[A:P1:;B:P2:;]');
+  assert.equal(await text('/two/'), '[A:P1:P1;B:P2:P2;]');
+  for (const count of [1, 2]) assert.deepEqual(names(await api(byFetch('x_children', joined(count)))), ['A', 'B']);
+  const conditions = [1, 2].map(
+    (number) =>
+      `<condition entityname="generated_alias_x_parent_${number}" attribute="x_c${number}" operator="eq" value="${contact.id}" />`,
+  );
+  const links = [1, 2].map(
+    (number) =>
+      `<link-entity name="contact" from="contactid" to="x_c${number}" link-type="any"><filter>` +
+      `<condition attribute="contactid" operator="eq" value="${contact.id}" /></filter></link-entity>`,
+  );
+  const joins = [1, 2].map(
+    (number) =>
+      `<link-entity name="x_parent" from="x_parentid" to="x_parent" alias="generated_alias_x_parent_${number}" link-type="outer" />`,
+  );
+  assert.equal(
+    compact(await text('/xml/')),
+    '<fetch mapping="logical" count="5000" page="1" distinct="true"><entity name="x_child"><attribute name="x_name" />' +
+      `<order attribute="x_name" /><filter type="and"><filter type="or" hint="union">${conditions.join('')}</filter></filter>` +
+      '<link-entity name="x_parent" from="x_parentid" to="x_parent" alias="o1" link-type="outer"><attribute name="x_name" />' +
+      `<filter type="and"><filter type="or">${links.join('')}</filter></filter></link-entity>${joins.join('')}</entity></fetch>`,
+  );
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: five Parent permissions and 12, 13, 22 and 23 own link filters in Liquid
+test('own link filters count together with the joins of five permissions', async (t) => {
+  const link = '<link-entity name="x_team" from="x_teamid" to="x_team" link-type="any"/>';
+  const filtered = (count) =>
+    printed(joined(0).replace('</entity>', `<filter type="and">${link.repeat(count)}</filter></entity>`));
+  const counts = [12, 13, 22, 23];
+  const liquid = Object.fromEntries(counts.map((count) => [`any${count}`, filtered(count)]));
+  const { text } = await openSite(t, 5, { liquid });
+  for (const count of [12, 13, 22]) assert.equal(await text(`/any${count}/`), '[A::;B::;]', String(count));
+  assert.equal(await text('/any23/'), `[${INVOCATION}]`);
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: two Parent permissions without a web role, each below an active Contact permission that has one
+test('Parent permissions without a web role of their own answer as with the role of their parent', async (t) => {
+  const edit = (state) => {
+    for (const permission of state.permissions) if (permission.entity === 'x_child') permission.roles = [];
+  };
+  const { api, text, list } = await openSite(t, 2, { edit, liquid: { rows: printed(joined(0)) } });
+  assert.deepEqual(names(await api(LIST)), ['A', 'B']);
+  assert.equal((await api(own)).body.x_name, 'A');
+  assert.equal((await api(foreign)).status, 403);
+  assert.deepEqual(names(await api(byFetch('x_children', joined(0)))), ['A', 'B']);
+  assert.equal(await text('/rows/'), '[A::;B::;]');
+  assert.equal((await list()).body.ItemCount, 2);
 });

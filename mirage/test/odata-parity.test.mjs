@@ -1207,16 +1207,21 @@ test('observed list expansions back to the parent suppress synthetic link metada
   assert.equal(keyed.status, 200);
   assert.ok(keyed.body.contact_customer_accounts[0]['@odata.etag']);
   const plain = await json(list + '&$expand=contact_customer_accounts($select=fullname)');
-  const legacy = await standard.json(list + option);
-  for (const result of [plain, legacy]) {
-    assert.equal(result.status, 200);
-    assert.equal(result.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
-    const account = result.body.value[0],
-      child = account.contact_customer_accounts[0];
-    assert.ok(account['contact_customer_accounts@odata.nextLink']);
-    assert.ok(child['@odata.etag']);
-    assert.equal(child._parentcustomerid_value, G(1));
-  }
+  assert.equal(plain.status, 200);
+  assert.equal(plain.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
+  const [account] = plain.body.value;
+  assert.ok(account['contact_customer_accounts@odata.nextLink']);
+  assert.ok(account.contact_customer_accounts[0]['@odata.etag']);
+  assert.equal(account.contact_customer_accounts[0]._parentcustomerid_value, G(1));
+  // The same without the setting of the JSON format (recorded live 2026-12-24, two runs).
+  const compact = await standard.json(list + option);
+  assert.equal(compact.status, 200);
+  assert.equal(compact.body['@Microsoft.Dynamics.CRM.totalrecordcount'], 0);
+  assert.equal(Object.hasOwn(compact.body.value[0], 'contact_customer_accounts@odata.nextLink'), false);
+  assert.deepEqual(
+    compact.body.value[0].contact_customer_accounts.map((child) => Object.hasOwn(child, '@odata.etag')),
+    [false, false],
+  );
 });
 
 // @test-kind observation: Linked Power Pages 2026-12-15, parent-children and parent-both, keyed lookups with nested inverse collections.
@@ -1242,9 +1247,10 @@ test('observed keyed lookups keep sibling fields but return an empty expanded in
     assert.equal(list.body['@Microsoft.Dynamics.CRM.totalrecordcount'], 0);
     assert.equal(parent.contact_customer_accounts.length, 2);
     for (const child of parent.contact_customer_accounts) assert.equal(Object.hasOwn(child, '@odata.etag'), false);
-    const legacy = await standard.json(path);
-    assert.equal(legacy.status, 200);
-    assert.equal(legacy.body.parentcustomerid.contact_customer_accounts.length, 2);
+    // The same without the setting of the JSON format (recorded live 2026-12-24, two runs).
+    const compact = await standard.json(path);
+    assert.equal(compact.status, 200);
+    assert.deepEqual(compact.body.parentcustomerid.contact_customer_accounts, []);
   }
 });
 

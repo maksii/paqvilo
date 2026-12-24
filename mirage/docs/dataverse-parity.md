@@ -388,6 +388,39 @@ step work and 28 fail (recorded 2026-12-24, two runs), so of the paths of two st
 the row's own table do not count there. They have a check of their own, which fails first with 500 `9004010A` when they need
 more than 15 joins, for example with 9 paths of two steps (both recorded 2026-12-24, two runs).
 
+A list whose `$expand` has another `$expand` inside is one query: each `$expand` is an outer join in it, also a one-to-many
+one. The filters of a table then stand in each of its places as often as `$expand` names the table, so naming it twice counts
+its paths four times, and three times nine times. By ID, each `$expand` of the first level has a query of its own, and a lookup
+inside it is a join there. The table of the list or row does not count as named. With `n` permissions of one step on
+`x_child`, whose parent table has the lookups `x_down` to `x_child` and `x_up` to its own table, and Global permissions on the
+other tables (recorded 2026-12-24, two runs):
+
+| `$expand`                                                                         | List: links, works / fails | By ID: links, works / fails        |
+| --------------------------------------------------------------------------------- | -------------------------- | ---------------------------------- |
+| `x_down,x_children`: a lookup and a one-to-many side by side                      | two of 1 + n, 26 / 27      | two of n, 27 works                 |
+| `x_up($expand=x_down)`                                                            | 2 + n, 25 / 26             | 1 + n, 26 / 27                     |
+| `x_up($expand=x_children)`, `x_children($expand=x_lines)`                         | 2 + n, 25 / 26             | the inner one is not asked for     |
+| `x_down,x_up($expand=x_down)`: `x_child` twice                                    | 3 + 4n, 6 / 7              | 1 + 2n in the larger, 13 / 14      |
+| `x_down,x_up($expand=x_down,x_up($expand=x_down))`: three times                   | 5 + 9n, 2 / 6              | 3 + 6n in the larger, 2 / 6        |
+| `x_child` read, with `x_parent($expand=x_down)` or `x_parent($expand=x_children)` | 2 + 2n, 7 / 13             | 14 works, then the row's own check |
+
+Mirage counts the links, so what is between the recorded numbers follows from the count: the list named three times fails from
+3 permissions, for example, and the last one from 13. Two lookups to one table without an inner `$expand` follow the same rule,
+which was not recorded for them. Beside an `$expand` with another one inside, a one-to-many `$expand` is a join of the same
+query too (its answer is recorded 2026-12-15, its limit is inferred).
+
+**By ID, a one-to-many `$expand` inside another `$expand` is always an empty array**, although related rows exist. The list
+shows these rows. The finding `WEBAPI_NESTED_EXPAND_EMPTY` names the `$expand` (`expand`) and the list to use, when the visitor
+could read such rows. In the list, the rows that come from joins have no `@odata.etag`, such an `$expand` has no
+`@odata.nextLink`, and `@Microsoft.Dynamics.CRM.totalrecordcount` is 0 instead of -1 when a one-to-many `$expand` is joined.
+A row that the visitor may not read is `null` in a lookup and missing from an array.
+
+A plug-in step on the list receives this query with its joins as a `FetchExpression`, and a step on the read of a row has the
+queries in `RelatedEntitiesQuery`. An `$expand` with `$filter`, `$orderby` or `$top`, or without `$select`, keeps a query
+without the joins: its text is not recorded. A step can change the request's own columns, conditions and order. When it changes
+a join or a filter of the permissions, Mirage answers 501. The second query of a list, for the rows of a one-to-many `$expand`
+of its own, runs no step in Mirage.
+
 Mirage counts these permission paths of an OData list and of its `$expand`:
 
 | Path                                                                                 | Filter links                                        |
@@ -410,7 +443,7 @@ It does not count these, because the filter that the portal sends for them is no
   permission on the same table;
 - a path of more than two lookups, or one that mixes a lookup with a many-to-many relationship;
 - a path that ends in a Global or Custom Access permission;
-- the tables of an `$expand` inside another `$expand`.
+- the tables of an `$expand` inside another `$expand`, when the request has a many-to-many `$expand`.
 
 The other permissions of the table are still counted, and the list fails when they alone pass the limit. When some are not
 counted, Mirage estimates their filter links as those of a recorded path with as many steps: 1 for one lookup, otherwise one
@@ -436,7 +469,10 @@ permissions through the same lookup by one permission that covers them, or read 
 
 An authored join to the parent table also holds the filters of that table's permissions, and they count with the joins. With 13
 Parent permissions one such join works (14 joins and 13 filter links) and two fail; with 14 permissions one fails (recorded
-2026-12-24, two runs).
+2026-12-24, two runs). With 2 permissions one and two such joins work, and each row shows its joined parent. The `any` links that a
+query writes itself count in the same way: beside 5 permissions 22 work and 23 fail in Liquid (both recorded 2026-12-24, one
+run). In the address of `/_api/<set>?fetchXml=` such a long query fails earlier on the hosted site: an address of 6,050
+characters answered 404 with an empty body, one of 3,710 was served (one run). Mirage has no such limit.
 
 Every portal read gives this finding: Liquid `fetchxml`, `entities`, the relation of a record, `entityview`, forms, lists,
 subgrids, lookup dialogs, downloads and the Web API.
@@ -518,18 +554,20 @@ joined row.
 | 9 and 10 paths of two steps in a one-to-many `$expand` by ID, and on the row's table   | Recorded 2026-12-24, two runs |
 | 27 and 28 paths of one step to a table that points at its children, or on one table    | Recorded 2026-12-24, two runs |
 | 7, 8, 13 and 14 many-to-many paths of one table, in each read                          | Recorded 2026-12-24, two runs |
+| Several `$expand`s and an `$expand` inside another one: limits, answers and queries    | Recorded 2026-12-24, two runs |
 | 15 and 16 Parent permissions through one lookup, in every read above                   | Recorded 2026-12-23, two runs |
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |
 | 27 and 28 Parent permissions in an OData list, 15 on a joined table                    | Recorded 2026-12-23, two runs |
 | 13 and 14 Parent permissions beside one and two own joins to the parent table          | Recorded 2026-12-24, two runs |
+| 2 Parent permissions beside own joins, 5 beside 22 and 23 own `any` links in Liquid    | Recorded 2026-12-24, two runs |
 | 13 and 14 Parent permissions on a joined table, one web role per path                  | Recorded 2026-12-23, two runs |
 | 7 to 10 Parent permissions of two steps, and a list of them with a lookup in `$expand` | Recorded 2026-12-23, two runs |
 | 26 to 28 Parent permissions on the children of a one-to-many `$expand`                 | Recorded 2026-12-23, two runs |
 | 25 and 26 Parent permissions on the table of a many-to-many `$expand`, list and by ID  | Recorded 2026-12-23, two runs |
 | Permissions of the listed table beside those of a one-to-many `$expand`                | Recorded 2026-12-23, two runs |
 | A lookup in the `$expand` of one row, 27 paths of one step or 7 of two                 | Recorded 2026-12-23, two runs |
-| Many-to-many paths alone in an OData list, other counts with `$expand`                 | Inferred: the same limit      |
+| Other counts of permission paths with `$expand`                                        | Inferred: the same limit      |
 | Two Parent permissions whose paths begin with the same join                            | Recorded 2026-12-23, two runs |
 | Two Parent permissions over one many-to-many relationship, rows and counts             | Recorded 2026-12-23, two runs |
 
@@ -1194,8 +1232,8 @@ These answers are the same for every caller and for a readable column:
 - A related row with an empty column does not meet a comparison such as `gt`, so `any` ignores it and `all` is false.
   An empty column does meet `ne 'A'`. At the top level, `not (column gt 'A')` leaves out the rows with an empty column.
 - `$orderby` in the expansion of a lookup or in a nested expansion answers 400 `0x80060888` in a collection read. In
-  the read of one row it is accepted, and one-to-many collections below another one-to-many collection come back
-  empty, with or without `$orderby`.
+  the read of one row it is accepted, and one-to-many collections below another expansion come back empty, with or
+  without `$orderby`.
 
 Not recorded, and refused with 403 `0x8004f508`:
 
@@ -1503,8 +1541,8 @@ the former local model, which serves them. Read a column with `$select` or `/$va
 Keyed reads accept and
 ignore `$filter`, `$orderby` and `$top`. A missing row answers 404 `9004010D` "Common Data Service error occurred."
 without `cdscode` or inner error. An `any` or `all` lambda needs no listing of its collection; `all` over an empty
-collection is false. A collection read's collection-valued `$expand` carries, in each child row, the parent lookup with
-its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`. That link cannot be followed, as
+collection is false. A collection read's collection-valued `$expand` without another `$expand` in it or beside
+it carries, in each child row, the parent lookup with its formatted value, navigation and table annotations, and `<navigation>@odata.nextLink`. That link cannot be followed, as
 given or without its `$filter`: it is a collection-valued navigation, so it answers the 403 above (recorded 2026-12-24, two
 runs). The finding `WEBAPI_COLLECTION_ADDRESS_REFUSED` names what to use instead, once for each relationship: a list of the
 child table with a `$filter` on its lookup. When the fields setting of the listed table is `*`, the list itself and the

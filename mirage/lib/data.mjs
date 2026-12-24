@@ -163,6 +163,21 @@ import {
   permissionGrantColumn,
 } from './odata-permission-query.mjs';
 import {
+  allJoins,
+  appendJoins,
+  expandedListXml,
+  expandedRelationshipName,
+  expandTree,
+  hasRecordedText,
+  isNested,
+  isRecordedNesting,
+  keyedQueries,
+  listJoins,
+  permissionFilters,
+  relatedRowsXml,
+  withoutExpansion,
+} from './odata-expand-query.mjs';
+import {
   passesLinkLimit,
   PERMISSION_LIMIT_CODE,
   reportReadLimit,
@@ -6088,8 +6103,10 @@ export class DataStore {
         if (!row) return null;
         Object.assign(record, row, { [m.idColumn]: originalId });
         holder.entity = recordToSdkReadEntity(this, m.logicalName, row, columns);
-        if (related.length)
-          holder.entity.relatedEntities = related.map(({ relationship, collection }) => ({
+        // The rows of a portal's $expand are not recorded here.
+        const collections = related.filter(({ collection }) => collection);
+        if (collections.length)
+          holder.entity.relatedEntities = collections.map(({ relationship, collection }) => ({
             relationship: clone(relationship),
             entities: collection(row),
           }));
@@ -7055,6 +7072,70 @@ export class DataStore {
       throw error;
     }
   }
+  /**
+   * The query of a list with $expand for a plug-in step of the default pipeline, with the join of each lookup, and of every
+   * $expand when one is inside another (recorded 2026-12-23 and 2026-12-24). Null when a part of its text is not recorded:
+   * its steps get the query without the $expand.
+   */
+  expandedODataQuery(mapping, params, identity, options, paging) {
+    const { $expand, ...scalar } = params;
+    if (
+      !$expand ||
+      options.portalRequest !== true ||
+      identity.admin ||
+      this.observed?.odataPermissionQueryPipeline === 'native-classic' ||
+      !nativeScalarODataRead(scalar, paging, options) ||
+      !this.observesPortalCollection(mapping, options) ||
+      this.modeledODataNavigation(mapping, scalar)
+    )
+      return null;
+    const tree = expandTree(this, mapping, parseExpand($expand));
+    if ((isNested(tree) && !isRecordedNesting(tree)) || !hasRecordedText(tree)) return null;
+    const joins = this.permissionJoins(listJoins(tree), identity);
+    const query = this.observedODataQuery(mapping, scalar, identity, options);
+    if (!query || !this.hasRecordedFilters(joins)) return null;
+    const columns = this.expandColumns(options);
+    return {
+      shown: { $type: 'FetchExpression', query: expandedListXml(query.xml, joins, columns) },
+      authored: (edited) =>
+        withoutExpansion(edited, this.permissionListQuery(mapping.logicalName, identity), joins, columns),
+    };
+  }
+  hasRecordedFilters(joins) {
+    return allJoins(joins).every((join) => join.query && !join.query.unrecorded.length);
+  }
+  /** The columns that a query reads for an $expand: the selected ones and, in a join, the primary key after them. */
+  expandColumns(options) {
+    return ({ entity, spec }, joined = true) => {
+      const selected = parseSelect(spec.select).map((name) => {
+        const lookup = /^_(.+)_value$/.exec(name);
+        return lookup && fieldKind(this.fieldDefinition(entity, name, options.metadata)) === 'lookup'
+          ? lookup[1]
+          : name;
+      });
+      return [...new Set([...selected, ...(joined ? [this.resolveMapping(entity).idColumn] : [])])];
+    };
+  }
+  /**
+   * The RelatedEntitiesQuery of a read by ID with $expand, one query for each $expand (recorded 2026-12-23 and 2026-12-24).
+   * Empty when the text of one of them is not recorded.
+   */
+  relatedEntitiesQueries(mapping, $expand, identity, options = {}) {
+    if (!$expand || !this.pluginPipeline || !this.sendsListQuery(mapping.logicalName, identity)) return [];
+    const tree = expandTree(this, mapping, parseExpand($expand));
+    if ((isNested(tree) && !isRecordedNesting(tree)) || !hasRecordedText(tree)) return [];
+    const queries = this.permissionJoins(keyedQueries(tree), identity);
+    if (!this.hasRecordedFilters(queries)) return [];
+    const columns = this.expandColumns(options);
+    return queries.map((node) => ({
+      relationship: {
+        $type: 'Relationship',
+        schemaName: expandedRelationshipName(this, mapping.logicalName, node),
+        primaryEntityRole: node.kind === 'lookup' ? 'Referencing' : 'Referenced',
+      },
+      query: { $type: 'FetchExpression', query: relatedRowsXml(node, columns) },
+    }));
+  }
   queryRecords(entity, params = {}, identity = {}, paging, options = {}) {
     return drivePluginIo(this.queryRecordsSteps(entity, params, identity, paging, options));
   }
@@ -7182,11 +7263,13 @@ export class DataStore {
       odataToSdkQuery(mapping.logicalName, params, this, {
         nullsMatch: negatedTextMatchesNull(options),
       });
+    const expanded = options.sdkQuery ? null : this.expandedODataQuery(mapping, p, identity, options, paging);
     // A Web API collection GET shows its steps the query as FetchXML (recorded native reads); an edited one is read back.
     const shown =
       (!options.sdkQuery &&
         options.webApiFetchQuery &&
         webApiFetchExpression(original, this, options.webApiFetchQuery)) ||
+      expanded?.shown ||
       original;
     return this.retrieveMultipleOperation(
       mapping.logicalName,
@@ -7197,6 +7280,7 @@ export class DataStore {
           query,
           shown,
           original,
+          authored: expanded?.authored,
           mapping,
           entity,
           params,
@@ -7219,6 +7303,7 @@ export class DataStore {
     query,
     shown,
     original,
+    authored,
     mapping,
     entity,
     params,
@@ -7227,8 +7312,17 @@ export class DataStore {
     options,
     paramsObject,
   }) {
-    if (shown.$type === 'FetchExpression' && query.$type === 'FetchExpression')
-      query = query.query === shown.query ? original : webApiFetchToQuery(query.query, this);
+    if (shown.$type === 'FetchExpression' && query.$type === 'FetchExpression') {
+      const edited = query.query !== shown.query;
+      const xml = edited && authored ? authored(query.query) : query.query;
+      if (!xml)
+        throw this.reboundPluginQuery(
+          query,
+          options,
+          'A RetrieveMultiple plugin cannot change the joins of $expand or the filters of the table permissions.',
+        );
+      query = edited ? webApiFetchToQuery(xml, this) : original;
+    }
     if (!['QueryExpression', 'QueryByAttribute'].includes(query.$type) || query.entityName !== mapping.logicalName)
       throw this.reboundPluginQuery(
         query,
@@ -10395,31 +10489,42 @@ export class DataStore {
    * links that query fails (recorded 2026-12-23 with 28 Parent permissions of one step, two runs; other paths are inferred
    * from their links). Each lookup in $expand is one join more, with the filters of its table's permissions inside (recorded
    * 2026-12-23). A permission whose filter has no recorded form is not counted; `report` then gets a finding for a list with
-   * many permissions.
+   * many permissions. `expands`: the joins of $expand (listJoins).
    */
-  assertListQuery(entity, identity = {}, lookups = [], report) {
+  assertListQuery(entity, identity = {}, expands = [], report) {
     if (!this.sendsListQuery(entity, identity)) return;
-    const joins = lookups
-      .filter(({ entity: name }) => !this.portalProviderAnswer(this.resolveMapping(name).logicalName))
-      .map((lookup) => ({ ...lookup, type: 'outer', query: this.permissionListQuery(lookup.entity, identity) }));
-    const tables = joins.map((join) => this.resolveMapping(join.entity).logicalName).join(', ');
+    const joins = this.permissionJoins(expands, identity);
+    const tables = [...new Set(allJoins(joins).map((join) => this.resolveMapping(join.entity).logicalName))].join(', ');
     const note = tables
       ? ` The portal sends an OData list with filter links for each permission of the table and of the tables in $expand (${tables}), so this list fails.`
       : ' The portal sends an OData list with filter links for each permission, so the table cannot be listed.';
     this.assertListLinks(entity, identity, joins, { note, report });
+  }
+  /** `joins` with the query of the permissions of each table, without the tables that a provider answers. */
+  permissionJoins(joins, identity) {
+    return joins
+      .filter(({ entity }) => !this.portalProviderAnswer(this.resolveMapping(entity).logicalName))
+      .map((join) => ({
+        ...join,
+        query: this.permissionListQuery(join.entity, identity),
+        inner: this.permissionJoins(join.inner ?? [], identity),
+      }));
   }
   /**
    * The rows of an $expand of a collection. In a list they are a list of their own, whose joins to the listed rows hold no
    * filters: one for a one-to-many $expand (recorded 2026-12-23, two runs), two through the intersect table for a many-to-many
    * one (recorded 2026-12-23, two runs). For one row the filters travel in the read of that row, without a join (one-to-many
    * recorded 2026-12-23, two runs; many-to-many and a lookup 2026-12-24, two runs). `parents`: { entity, from, to } of each join.
+   * Each lookup of `inner`, the $expand inside this one, is a join of the read of one row, and the filters of the table stand
+   * `copies` times in it (recorded 2026-12-24, two runs).
    */
-  assertChildrenQuery(entity, identity = {}, { kind, parents = [] }, report) {
+  assertChildrenQuery(entity, identity = {}, { kind, parents = [], inner = [], copies = 1 }, report) {
     if (!this.sendsListQuery(entity, identity)) return;
-    const joins = parents.map((parent) => ({ ...parent, type: 'inner', query: null }));
-    const join = parents.map((parent) => `a join to ${parent.entity} and `).join('');
+    const nested = this.permissionJoins(inner, identity);
+    const joins = [...parents.map((parent) => ({ ...parent, type: 'inner', query: null })), ...nested];
+    const join = [...parents, ...allJoins(nested)].map((item) => `a join to ${item.entity} and `).join('');
     const note = ` The portal reads ${kind === 'lookup' ? 'the row' : 'the rows'} of a ${kind} $expand with ${join}filter links for each permission, so this $expand fails.`;
-    this.assertListLinks(entity, identity, joins, { note, report });
+    this.assertListLinks(entity, identity, joins, { note, report, copies });
   }
   sendsListQuery(entity, identity) {
     if (identity.admin || this.state.settings.permissionMode === 'permissive') return false;
@@ -10479,28 +10584,16 @@ export class DataStore {
     }));
     this.reportUncountedLists([{ table, paths: grants.length, uncounted, countedLinks: 0 }], report);
   }
-  /** `joins`: { entity, from, to } of a relationship, the link type, and the query whose filters the join holds. */
-  assertListLinks(entity, identity, joins, { note, report }) {
+  /** `joins`: see appendJoins. The filters of the read table stand `copies` times. */
+  assertListLinks(entity, identity, joins, { note, report, copies = 1 }) {
     const query = this.permissionListQuery(entity, identity);
     if (!query) return;
     const fetch = parseFetchXml(query.xml);
-    const rootOf = (tree) => tree.children.find((node) => node.name === 'entity');
-    const filtersOf = (own) => rootOf(parseFetchXml(own.xml)).children.filter((node) => node.name === 'filter');
-    const filtered = joins.filter((join) => join.query);
-    const queries = [query, ...filtered.map((join) => join.query)];
-    for (const [index, { entity: name, from, to, type, query: own }] of joins.entries())
-      rootOf(fetch).children.push({
-        name: 'link-entity',
-        attrs: {
-          name,
-          from: to,
-          to: from,
-          'link-type': type,
-          alias: `_LinkEntityAliasPrefix_${index + 1}`,
-        },
-        text: '',
-        children: own ? filtersOf(own) : [],
-      });
+    const root = fetch.children.find((node) => node.name === 'entity');
+    root.children = [...root.children.filter((node) => node.name !== 'filter'), ...permissionFilters(query, copies)];
+    appendJoins(root, joins);
+    const every = allJoins(joins);
+    const filtered = [{ entity, query, copies }, ...every.filter((join) => join.query)];
     try {
       assertLinkBudget(fetch, {
         limits: this.querySettings().fetchLimits,
@@ -10508,26 +10601,27 @@ export class DataStore {
       });
     } catch (error) {
       if (!passesLinkLimit(error)) throw error;
-      const generated = queries.reduce((sum, item) => sum + item.permissionLinkCount, 0);
+      const generated = filtered.reduce((sum, item) => sum + item.query.permissionLinkCount * (item.copies ?? 1), 0);
+      const tables = new Set(filtered.map((item) => this.resolveMapping(item.entity).logicalName));
       const counts = {
-        authoredLinkCount: joins.length,
+        authoredLinkCount: every.length,
         permissionLinkCount: generated,
-        totalLinkCount: joins.length + generated,
-        grantPaths: [entity, ...filtered.map((join) => join.entity)].flatMap(
+        totalLinkCount: every.length + generated,
+        grantPaths: [...tables].flatMap(
           (name) => this.recordCheckQuery(this.resolveMapping(name), '', identity).grantPaths,
         ),
       };
       throw this.withLimitFinding(error, { table: this.resolveMapping(entity).logicalName, query: counts, note });
     }
     this.reportUncountedLists(
-      queries.map((item) => ({
+      filtered.map(({ query: item, copies: times = 1 }) => ({
         table: item.table,
         paths: item.globalPermissionGranted ? 0 : item.grantIds.length,
-        uncounted: item.unrecorded,
-        countedLinks: item.permissionLinkCount,
+        uncounted: item.unrecorded.map((entry) => ({ ...entry, links: entry.links * times })),
+        countedLinks: item.permissionLinkCount * times,
       })),
       report,
-      joins.length,
+      every.length,
     );
   }
   /**

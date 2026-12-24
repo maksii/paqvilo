@@ -478,6 +478,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   by one, or read the expanded table on its own. A many-to-many `$expand` of a list fails when the permissions of the
   expanded table add more than 25 filter links, and a many-to-many or a lookup `$expand` of one row when they add more
   than 27. Parent permissions on the same table, or whose parent table points at its children, count too.
+- A read of one row by ID answers a one-to-many `$expand` inside another `$expand` with an empty array, as the hosted site
+  does, although rows exist. Read them with a list, or with a request of their own. The new finding
+  `WEBAPI_NESTED_EXPAND_EMPTY` names the `$expand`. In a list, the rows of an `$expand` that has another one inside, or is
+  inside another one, have no `@odata.etag` and no `@odata.nextLink`.
+- A list with an `$expand` inside another one is one query, so all its joins and the permissions of all its tables count
+  against the limit of 27, those of a table that `$expand` names twice four times
+  ([the numbers](../mirage/docs/dataverse-parity.md#joins-that-permissions-add)). Split such a request in two.
+- A plug-in step on a portal list with `$expand` receives a `FetchExpression` with the joins of the `$expand`, and a step on
+  a read by ID has its queries in `RelatedEntitiesQuery`. A step may not change these joins.
 - A plug-in step on an OData list also receives the query of the hosted site for a Parent permission of one step on the
   same table, or whose parent table points at its children. The query names `returntotalrecordcount` only with `$count=true`.
 - A list with permissions that Mirage cannot count is now checked with the others alone, so it can fail where it answered.

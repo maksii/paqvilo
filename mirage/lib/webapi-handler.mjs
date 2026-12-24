@@ -28,6 +28,14 @@ import {
   xmlEscapeAttribute,
 } from './fetchxml-engine.mjs';
 import { anyFilterLinks, compilePermissionFetchXml, opensEveryRow } from './permission-query.mjs';
+import {
+  expandTree,
+  isNested,
+  isRecordedNesting,
+  keyedQueries,
+  listJoins,
+  nestedTables,
+} from './odata-expand-query.mjs';
 import { permissionGrantColumn } from './odata-permission-query.mjs';
 import { prepareODataPage } from './odata-paging.mjs';
 import {
@@ -2143,35 +2151,52 @@ function hasExpandedCollection(store, mapping, specs) {
   });
 }
 
+// An $expand inside another one with a one-to-many $expand in the request: the portal joins all of them in one query of a list.
 function nestedCollections(t, mapping, specs) {
-  return (
-    t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented' &&
-    specs.some((spec) => spec.expand?.length) &&
-    hasExpandedCollection(t.store, mapping, specs)
-  );
+  return specs.some((spec) => spec.expand?.length) && hasExpandedCollection(t.store, mapping, specs);
 }
 
-// A keyed read returns the requested second-level collections empty. On a list
-// the collection rows are populated but omit per-child versions at every level.
-function shapeNestedCollections(row, specs, keyed, depth = 0) {
-  for (const spec of specs) {
-    const value = row?.[spec.navigation];
-    if (value == null) continue;
-    const many = Array.isArray(value);
-    if (keyed && depth === 1 && many) {
-      row[spec.navigation] = [];
-      continue;
+const expandedRows = (value) => (Array.isArray(value) ? value : [value]).filter(Boolean);
+/** The rows of a list that come from joins have no version at any level (recorded 2026-12-15 and 2026-12-24). */
+function withoutJoinedVersions(row, specs) {
+  for (const { navigation, expand } of specs)
+    for (const child of expandedRows(row[navigation])) {
+      if (Array.isArray(row[navigation])) delete child['@odata.etag'];
+      withoutJoinedVersions(child, expand ?? []);
     }
-    if (!keyed && many)
-      value.forEach((child) => {
-        delete child?.['@odata.etag'];
-      });
-    if (spec.expand?.length) {
-      const children = many ? value : [value];
-      children.forEach((child) => shapeNestedCollections(child, spec.expand, keyed, depth + 1));
-    }
-  }
   return row;
+}
+
+/**
+ * A read by ID does not ask for a one-to-many $expand inside another one: it answers an empty array although rows exist, which
+ * `hidden` is told with the path of the $expand (recorded 2026-12-15 and 2026-12-24).
+ */
+function withoutUnaskedRows(row, specs, hidden, path = []) {
+  for (const { navigation, expand } of specs) {
+    const here = [...path, navigation];
+    if (path.length && Array.isArray(row[navigation])) {
+      if (row[navigation].length) hidden(here);
+      row[navigation] = [];
+    }
+    for (const child of expandedRows(row[navigation])) withoutUnaskedRows(child, expand ?? [], hidden, here);
+  }
+}
+
+/** Tells the developer that a read by ID leaves out rows that a list shows. */
+function reportUnaskedExpand(t, mapping, path) {
+  const inside = path.slice(0, -1).join('/');
+  const expand = path.reduceRight((inner, name) => {
+    const options = inner ? `$select=...;$expand=${inner}` : '$select=...';
+    return `${name}(${options})`;
+  }, '');
+  t.deps.reportUncheckedRead?.({
+    code: 'WEBAPI_NESTED_EXPAND_EMPTY',
+    severity: 'warning',
+    table: mapping.logicalName,
+    path: `/_api/${mapping.entitySet}(<id>)?$expand=${expand}`,
+    expand: path.join('/'),
+    message: `The portal Web API does not ask for ${path.at(-1)} inside $expand=${inside} when it reads one row by ID: the answer has an empty array, although related rows exist. The list shows them: /_api/${mapping.entitySet}?$filter=${mapping.idColumn} eq <id>&$expand=${expand}.`,
+  });
 }
 
 function shapeEntity(t, policy, mapping, projected, { fill = false, expand = null, listed = false } = {}) {
@@ -2185,8 +2210,10 @@ function shapeEntity(t, policy, mapping, projected, { fill = false, expand = nul
   });
   if (fill) fillDeclaredColumns(t, formatted, policy, mapping);
   nullProviderLookups(t, mapping, formatted, specs);
-  if (t.target?.kind === 'entity' && nestedCollections(t, mapping, specs))
-    shapeNestedCollections(formatted, specs, true);
+  // The answer to a write that returns its row is not in the recording of 2026-12-24: it keeps the rows, as before.
+  const read = t.req.method === 'GET' || t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented';
+  if (t.target?.kind === 'entity' && read && nestedCollections(t, mapping, specs))
+    withoutUnaskedRows(formatted, specs, (path) => reportUnaskedExpand(t, mapping, path));
   return policy.project(formatted);
 }
 
@@ -2230,9 +2257,13 @@ const readNotFound = (t, mapping, key) => {
   if (!fileKind(t)) error.details = { ...error.details, hideInner: true };
   return error;
 };
-const readRecord = async (t, mapping, id, key) => {
+const readRecord = async (t, mapping, id, key, expand = null) => {
   if (id == null) throw readNotFound(t, mapping, key);
-  const row = await t.store.get(mapping.logicalName, id, t.deps.identity, { portalRequest: true, awaitIo: true });
+  const row = await t.store.get(mapping.logicalName, id, t.deps.identity, {
+    portalRequest: true,
+    awaitIo: true,
+    sdkRelatedEntities: t.store.relatedEntitiesQueries(mapping, expand, t.deps.identity, { metadata: t.deps.metadata }),
+  });
   if (!row) throw readNotFound(t, mapping, key);
   return row;
 };
@@ -2624,34 +2655,30 @@ function uncountedReporter(t) {
 function assertListLimit(t, mapping, { apply, ids, expand }) {
   if (apply || ids) return;
   const { store, deps } = t;
-  const lookups = parseExpand(expand)
-    .map(({ navigation }) => ownRelationship(mapping, navigation))
-    .filter((relationship) => relationship && !relationship.many);
-  store.assertListQuery(mapping.logicalName, deps.identity, lookups, uncountedReporter(t));
+  const expands = listJoins(expandTree(store, mapping, parseExpand(expand)));
+  store.assertListQuery(mapping.logicalName, deps.identity, expands, uncountedReporter(t));
 }
 // The rows of a collection in $expand: a list reads them with a query of their own, which joins the listed rows; for one row
 // their filters travel in the read of that row (recorded 2026-12-23), as do those of a lookup (recorded 2026-12-24, two runs).
-// The permissions of the listed table do not count there. A list counts its lookups in assertListLimit.
-// An $expand inside another was not recorded, nor was one whose list has no rows.
+// The permissions of the listed table do not count there. A list counts its lookups in assertListLimit, and every $expand when
+// one is inside another: that list is one query (recorded 2026-12-24, two runs). With a many-to-many $expand in such a request
+// nothing was recorded, nor was an $expand whose list has no rows.
 function assertChildrenLimit(t, mapping, specs, rows = null) {
   if (rows && !rows.length) return;
   const { store, deps } = t;
   const report = uncountedReporter(t);
-  for (const entity of nestedExpandTables(store, mapping, specs))
-    store.reportUncountedExpand(entity, deps.identity, 'an $expand inside another $expand', report);
-  for (const { navigation } of specs) {
-    const relationship = ownRelationship(mapping, navigation);
-    const kind = expandKind(relationship);
-    if (!kind || (rows && kind === 'lookup')) continue;
-    const parents = rows ? joinsToListed(mapping, relationship) : [];
-    store.assertChildrenQuery(relationship.entity, deps.identity, { kind, parents }, report);
+  const expands = expandTree(store, mapping, specs);
+  if (isNested(expands) && !isRecordedNesting(expands))
+    for (const entity of nestedTables(expands))
+      store.reportUncountedExpand(entity, deps.identity, MIXED_NESTING, report);
+  else if (rows && isNested(expands)) return;
+  for (const { entity, kind, relationship, inner, copies } of rows ? expands : keyedQueries(expands)) {
+    if (rows && kind === 'lookup') continue;
+    const query = rows ? { kind, parents: joinsToListed(mapping, relationship) } : { kind, inner, copies };
+    store.assertChildrenQuery(entity, deps.identity, query, report);
   }
 }
-function expandKind(relationship) {
-  if (!relationship) return null;
-  if (relationship.intersect) return 'many-to-many';
-  return relationship.many ? 'one-to-many' : 'lookup';
-}
+const MIXED_NESTING = 'an $expand inside another $expand, in a request with a many-to-many $expand';
 /** The joins from the rows of an $expand to the listed rows, through the intersect table of a many-to-many relationship. */
 function joinsToListed(mapping, { from, to, intersect }) {
   const listed = mapping.logicalName;
@@ -2661,20 +2688,6 @@ function joinsToListed(mapping, { from, to, intersect }) {
     { entity: listed, from: intersect.from, to: from },
   ];
 }
-/** The tables that an $expand inside another $expand reads. */
-function nestedExpandTables(store, mapping, specs, inside = false) {
-  const tables = new Set();
-  for (const { navigation, expand } of specs) {
-    const relationship = ownRelationship(mapping, navigation);
-    if (!relationship) continue;
-    if (inside) tables.add(relationship.entity);
-    if (expand?.length)
-      for (const entity of nestedExpandTables(store, store.resolveMapping(relationship.entity), expand, true))
-        tables.add(entity);
-  }
-  return tables;
-}
-
 async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, ids } = {}) {
   const { store, deps } = t;
   assertCollectionQuery(t, mapping, policy, t.url.searchParams);
@@ -2725,7 +2738,7 @@ async function shapeCollectionRows(t, mapping, rows, { apply, policy, specs, nes
     if (apply) value.push(withApplyAnnotations(t.formatter.formatEntity(row, mapping, { etag: false }), row));
     else {
       const shaped = shapeEntity(t, policy, mapping, row, { expand: specs, listed: true });
-      if (nested) value.push(shapeNestedCollections(shaped, specs, false));
+      if (nested) value.push(withoutJoinedVersions(shaped, specs));
       else if (specs.length) value.push(await linkExpandedCollections(t, mapping, shaped, specs));
       else value.push(shaped);
     }
@@ -3225,8 +3238,12 @@ async function entityResponse(
   { portalPrimaryKeyProjection = false, context = params } = {},
 ) {
   const expand = parseExpand(params.get('$expand'));
-  const moreChildren =
-    t.method === 'GET' && t.target.kind === 'entity' && nestedCollections(t, mapping, expand) ? new Set() : null;
+  const linksChildren =
+    t.deps.portal?.observed?.webApiReadResponse === 'jsonnet-indented' &&
+    t.method === 'GET' &&
+    t.target.kind === 'entity' &&
+    nestedCollections(t, mapping, expand);
+  const moreChildren = linksChildren ? new Set() : null;
   const result = await t.store.query(
     mapping.logicalName,
     params,
@@ -3295,7 +3312,7 @@ async function entityProjection(t) {
   assertNoEmptyOption(url.searchParams, ['$filter']);
   assertRowExists(t);
   t.store.assertRecordCheckQuery(mapping.logicalName, id, t.deps.identity);
-  await readRecord(t, mapping, id, target.key);
+  await readRecord(t, mapping, id, target.key, params.get('$expand'));
   policy.assertWildcard();
   assertReadExpansion(t, mapping, params.get('$expand'), true);
   const portalPrimaryKeyProjection =

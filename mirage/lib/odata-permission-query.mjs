@@ -151,7 +151,7 @@ export function odataPermissionPathFeatures({ table, permissions = [], identity 
 
 /** OData's received FetchExpression has a separate compact XmlWriter contract.
  * Attribute insertion order is significant and must not use Liquid's serializer. */
-function serializeODataPermissionQuery(element) {
+export function serializeODataPermissionQuery(element) {
   const attrs = Object.entries(element.attrs)
     .map(([name, value]) => ` ${name}="${xmlEscapeAttribute(value)}"`)
     .join('');

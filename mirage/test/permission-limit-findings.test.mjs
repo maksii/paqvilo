@@ -382,7 +382,7 @@ test('the Web API reports a list and an $expand whose permissions it could not c
     'x_items?$select=x_name&$expand=x_item_refs($select=x_name),x_item_linked($select=x_name)':
       'a parent table that points at its children',
     'x_cases?$select=x_name&$expand=x_item($select=x_name;$expand=x_item_refs($select=x_name))':
-      'an $expand inside another $expand',
+      'a parent table that points at its children',
   };
   let before = 0;
   for (const [url, reason] of Object.entries(urls)) {
