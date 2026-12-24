@@ -240,9 +240,14 @@ test('uninstalling the upper managed layer of a Solution role restores the lower
       .sort();
   assert.equal((await importZip(dst, withRole('fx_base', ['prvReadfx_widget']))).status, 204);
   assert.equal((await importZip(dst, withRole('fx_ext', ['prvReadfx_widget', 'prvWritefx_widget']))).status, 204);
-  assert.deepEqual(await privileges(), ['prvReadfx_widget', 'prvWritefx_widget']);
+  // Each import puts the four privileges for SharePoint into the role (recorded 2026-12-24, two runs).
+  const four = [
+    ...['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData'],
+    'prvReadSharePointDocument',
+  ];
+  assert.deepEqual(await privileges(), [...four, 'prvReadfx_widget', 'prvWritefx_widget'].sort());
   await uninstall(dst, 'fx_ext');
-  assert.deepEqual(await privileges(), ['prvReadfx_widget']);
+  assert.deepEqual(await privileges(), [...four, 'prvReadfx_widget'].sort());
   await uninstall(dst, 'fx_base');
   assert.equal(
     dst.store.state.tables.role.some((row) => row.roleid === ROLE),

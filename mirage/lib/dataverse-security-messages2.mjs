@@ -18,6 +18,7 @@ import {
   businessUnitOf,
   dataverseIdentity,
   grantAccess,
+  grantNewRole,
   ownerColumns,
   ownershipOf,
   parseAccessMask,
@@ -1045,6 +1046,7 @@ export function install(api) {
               privilegedepthmask: mask,
             });
           }
+          grantNewRole(store, key(roleId));
         });
         return respond(c, 'CreateRoleWithPrivilegeCheckerRun', { RoleId: roleId });
       },

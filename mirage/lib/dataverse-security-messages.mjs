@@ -17,6 +17,7 @@ import {
   assertTeamCanHoldRoles,
   businessUnitOf,
   grantAccess,
+  grantNewRole,
   isKeptByReplace,
   listsPrivilege,
   ownerColumns,
@@ -1362,6 +1363,10 @@ export function install(api) {
   api.recordHooks.add('beforeWrite', (c, mapping, write) => guardRoleLinks(api, c, mapping, write));
   api.recordHooks.add('mainOperation', (c, mapping, write) => guardLinkRows(api, c, mapping, write));
   api.recordHooks.add('mainOperation', (c, mapping, write) => followUnitUpdate(api, c, mapping, write));
+  // Every created role, also the one of a plug-in, which runs no record hook.
+  api.store.addMutationObserver(({ row }) => grantNewRole(api.store, key(row.roleid)), {
+    matches: ({ entity, operation }) => entity === 'role' && operation === 'create',
+  });
   seedTeamTemplateTable(api.store);
   for (const op of operations(api)) api.registry.register(op);
 }

@@ -270,10 +270,16 @@ in Mirage needs one of them. `ReplacePrivilegesRole` keeps them and `prvReadShar
 `RemovePrivilegeRole` takes them out. System Customizer holds them here as every other privilege without a table; that is
 not recorded.
 
-Dataverse also gives each new role nine Global privileges: these four, and read on plug-in assemblies, plug-in types, SDK
-messages, steps and step images. Each import puts the four for SharePoint into every role of the ZIP. Mirage does neither
-yet. Grant them yourself where a test needs them. `prvReadSharePointDocument` gives read access to the table
-`sharepointdocument`.
+Each new role has nine Global privileges, as recorded: these four, and read on plug-in assemblies, plug-in types, SDK
+messages, steps and step images. It makes no difference whether a request, a plug-in or `CreateRoleWithPrivilegeCheckerRun`
+creates the role; only the request is recorded. `ImportSolution` puts the four for SharePoint into every role of its ZIP.
+An export lists them as every other privilege.
+
+A start is no import: a role of a Solution source has the privileges of its file and no others, and a role in the state of
+an earlier version gets none added. Import the role, or grant the four yourself, where a test needs them.
+
+`prvReadSharePointDocument` opens the table `sharepointdocument`, but no document by itself. The caller also needs read
+access to the record and to its `sharepointdocumentlocation`. Without SharePoint there are no documents to read.
 
 Roles and profiles share one layer table: a managed import pushes a layer, and the next managed import replaces it.
 Uninstalling a managed solution

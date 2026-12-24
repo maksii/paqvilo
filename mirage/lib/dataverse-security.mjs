@@ -162,13 +162,38 @@ const GLOBAL_PRIVILEGES = [
   'prvReadSharePointData',
   'prvWriteSharePointData',
 ];
-// The privileges that ReplacePrivilegesRole leaves on a role that it does not name them for (recorded 2026-12-24, two runs).
-const KEPT_BY_REPLACE = new Set(
-  ['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData', 'prvReadSharePointDocument'].map(
-    (name) => name.toLowerCase(),
-  ),
-);
+// The privileges for SharePoint that a role has from the platform (recorded 2026-12-24, two runs): each import puts them into
+// the roles of its ZIP, and ReplacePrivilegesRole leaves them.
+const SHAREPOINT_PRIVILEGES = [
+  'prvCreateSharePointData',
+  'prvReadSharePointData',
+  'prvWriteSharePointData',
+  'prvReadSharePointDocument',
+];
+// What a new role has, all at Global (the same recording; the names are also on Learn, "Web API Functions and Actions Sample").
+const NEW_ROLE_PRIVILEGES = [
+  ...SHAREPOINT_PRIVILEGES,
+  'prvReadPluginAssembly',
+  'prvReadPluginType',
+  'prvReadSdkMessage',
+  'prvReadSdkMessageProcessingStep',
+  'prvReadSdkMessageProcessingStepImage',
+];
+const KEPT_BY_REPLACE = new Set(SHAREPOINT_PRIVILEGES.map((name) => name.toLowerCase()));
 export const isKeptByReplace = (privilege) => KEPT_BY_REPLACE.has(String(privilege?.name).toLowerCase());
+/** Gives a role that a request created the privileges that every new role has. */
+export function grantNewRole(store, roleid) {
+  for (const name of NEW_ROLE_PRIVILEGES) {
+    const id = storedPrivilegeId(store, name);
+    if (!id) continue; // a store of a few tables has no plug-in tables, for one
+    insertMissing(rowsOf(store, 'roleprivileges'), 'roleprivilegeid', {
+      roleprivilegeid: uuidV5(roleid, id),
+      roleid: lookupRow(store, 'role', roleid),
+      privilegeid: lookupRow(store, 'privilege', id),
+      privilegedepthmask: DEPTH.Global,
+    });
+  }
+}
 // The spelling the organization's own privilege list gives a name (native lists prvReadbackgroundoperation, recorded in
 // RetrieveMetadataChanges and RetrieveUserPrivileges), so table metadata names the privilege the organization has.
 const GLOBAL_SPELLINGS = new Map(GLOBAL_PRIVILEGES.map((name) => [name.toLowerCase(), name]));
@@ -1099,6 +1124,7 @@ function importMaskingRuleLink(store, org, solutionId, link) {
     },
   });
 }
+const layerRecord = (store, org, kind, id) => store.state.dataverse?.managedLayers?.[key(uuidV5(org, `${kind}:${id}`))];
 const importedRoleId = (org, role) =>
   key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
 const importedProfileId = (org, profile) =>
@@ -1124,6 +1150,14 @@ function importGranting(store, org, kind, id, definition, solutionId, { row, gra
   });
   Object.assign(rowOfId(store, table, id), owner);
 }
+// The four privileges for SharePoint; one that the ZIP names keeps the depth it has there.
+function addSharePointGrants(grants, privileges) {
+  for (const name of SHAREPOINT_PRIVILEGES) {
+    const found = privileges.get(key(name));
+    if (found && !grants.some((grant) => sameId(grant.privilegeid, found.privilegeid)))
+      grants.push({ privilegeid: found.privilegeid, mask: DEPTH.Global });
+  }
+}
 function importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics) {
   const grants = [];
   for (const privilege of role.privileges ?? []) {
@@ -1141,8 +1175,11 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
     }
     grants.push({ privilegeid: found.privilegeid, mask });
   }
+  const id = importedRoleId(org, role);
+  // A source puts nothing into its roles. One that ImportSolution brought too keeps what the import put there.
+  if (solutionId || layerRecord(store, org, 'securityrole', id)?.imported) addSharePointGrants(grants, privileges);
   const stated = { description: role.description, isinherited: role.isInherited };
-  importGranting(store, org, 'securityrole', importedRoleId(org, role), role, solutionId, {
+  importGranting(store, org, 'securityrole', id, role, solutionId, {
     ...(solutionId && role.managed !== true
       ? { unstated: Object.keys(stated).filter((name) => stated[name] == null) }
       : {}),
@@ -1153,6 +1190,7 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
     },
     grants,
   });
+  if (solutionId) layerRecord(store, org, 'securityrole', id).imported = true;
 }
 function importSecurityProfile(store, org, solutionId, profile) {
   // The definition replaces the profile's permissions, as a managed import replaces a role's privileges.

@@ -124,24 +124,33 @@ describe('a caller with Global rights on roles, teams and users and Local Read o
       as('POST', `roles(${roles.same})/${CRM}.AddPrivilegesRole`, {
         Privileges: [{ PrivilegeId: privilege(name).privilegeid, Depth, BusinessUnitId: org.root }],
       });
-    const grants = () => heldBy('roleprivileges', 'roleid', roles.same).length;
+    const grants = (role = roles.same) =>
+      org.store.state.tables.roleprivileges
+        .filter((row) => (row.roleid?.id ?? row.roleid) === role)
+        .map((row) => {
+          const held = row.privilegeid?.id ?? row.privilegeid;
+          return `${org.store.state.tables.privilege.find((item) => item.privilegeid === held).name} ${row.privilegedepthmask}`;
+        })
+        .sort();
+    const [same, other] = [grants(), grants(roles.other)];
+    assert.ok(same.includes('prvReadx_order 2') && other.includes('prvReadx_parent 8'));
     const refusedChange = (answer, action, kind) =>
       refused(answer, '0x80048d3c', text(PRIVILEGE_START, action, missing[kind]));
     refusedChange(await add('prvReadx_order', 'Global'), 'AddPrivileges', 'deeper');
     refusedChange(await add('prvReadx_parent', 'Global'), 'AddPrivileges', 'other');
-    assert.equal(grants(), 1);
+    assert.deepEqual(grants(), same);
     // The action of a removal was not recorded.
     const removal = await as('POST', `roles(${roles.other})/${CRM}.RemovePrivilegeRole`, {
       Privilege: { '@odata.type': `${CRM}.privilege`, privilegeid: missing.other.id },
     });
     refusedChange(removal, 'RemovePrivilege', 'other');
-    assert.equal(heldBy('roleprivileges', 'roleid', roles.other).length, 1);
+    assert.deepEqual(grants(roles.other), other);
     for (const name of ['prvReadSolution', 'prvWriteSolution']) {
       lacks(await add('prvReadTeam', 'Global'), name);
-      assert.equal(grants(), 1);
+      assert.deepEqual(grants(), same);
       await org.assign('limited', solutions[name]);
     }
     succeeded(await add('prvReadTeam', 'Global'));
-    assert.equal(grants(), 2);
+    assert.deepEqual(grants(), [...same, 'prvReadTeam 8'].sort());
   });
 });

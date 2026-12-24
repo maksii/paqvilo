@@ -481,8 +481,8 @@ test('changed and added roles and column security profiles are exported as they 
   const after = securityOf(files);
   assert.deepEqual(after.roles, {
     'x Clerk': ['prvcreatexx_box Local', unknown, 'prvreadxx_box Basic', 'prvwritexx_box Global'].sort(),
-    'x Auditor': ['prvreadxx_box Global'],
-    'x Reader': ['prvreadxx_box Deep'],
+    'x Auditor': withSharePoint(['prvreadxx_box Global']),
+    'x Reader': withSharePoint(['prvreadxx_box Deep']),
   });
   assert.deepEqual(after.profiles, {
     'x Readers': [['xx_text', '4', '0', '0', '0']],
@@ -494,10 +494,13 @@ test('changed and added roles and column security profiles are exported as they 
   const target = await organization(t, { Fabrikam: FOLDER });
   await target.importZip(zip);
   const again = securityOf((await target.exported('Contoso')).files);
-  assert.deepEqual(again, after);
-  const depths = async (id) =>
-    (await target.call('GET', `RetrieveRolePrivilegesRole(RoleId=${id})`)).RolePrivileges.length;
-  assert.deepEqual([await depths(ROLE), await depths(roleid)], [3, 1]);
+  assert.deepEqual(again, { ...after, roles: { ...after.roles, 'x Clerk': withSharePoint(after.roles['x Clerk']) } });
+  const held = async (id) =>
+    (await target.call('GET', `RetrieveRolePrivilegesRole(RoleId=${id})`)).RolePrivileges.map(
+      ({ PrivilegeName, Depth }) => `${PrivilegeName.toLowerCase()} ${Depth}`,
+    ).sort();
+  const clerk = ['prvcreatexx_box Local', 'prvreadxx_box Basic', 'prvwritexx_box Global'];
+  assert.deepEqual([await held(ROLE), await held(roleid)], [withSharePoint(clerk), after.roles['x Reader']]);
 
   // A deleted role or profile of the source is in no part of the export.
   await call('DELETE', `roles(${ROLE})`, undefined, 204);
@@ -561,6 +564,12 @@ const stateOf = async ({ call }) => {
   };
 };
 const GRANTS = ['prvdeletexx_box Global', 'prvreadxx_box Global', 'prvwritexx_box Global'];
+const SHAREPOINT = [
+  ...['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData'],
+  'prvReadSharePointDocument',
+];
+/** Grants of a role together with the four that a new role has and that an import puts into a role (recorded 2026-12-24, two runs). */
+const withSharePoint = (grants) => [...grants, ...SHAREPOINT.map((name) => `${name.toLowerCase()} Global`)].sort();
 const removeBoth = async ({ call }) => {
   await call('DELETE', `roles(${ROLE})`, undefined, 204);
   await call('DELETE', `fieldsecurityprofiles(${PROFILE})`, undefined, 204);
@@ -591,8 +600,11 @@ test('a deleted role or profile comes back with everything it gives, at a start 
   await target.importZip(toolsZip());
   await removeBoth(target);
   await target.importZip(toolsZip());
-  assert.deepEqual(await stateOf(target), whole);
-  assert.deepEqual(securityOf((await target.exported('Tools')).files), before);
+  assert.deepEqual(await stateOf(target), { ...whole, grants: withSharePoint(GRANTS) });
+  assert.deepEqual(securityOf((await target.exported('Tools')).files), {
+    ...before,
+    roles: { 'x Clerk': withSharePoint(before.roles['x Clerk']) },
+  });
 });
 
 // @test-kind contract: Learn "Security Role (Role) table reference": isinherited is 0 (team privileges only) or 1, the default; a source that states it is read, and an export does not hold it (recorded 2026-12-24, two runs)
@@ -620,7 +632,7 @@ test('isinherited and the descriptions of roles and profiles are read, exported 
       ['x Readers', null],
     ],
   );
-  assert.deepEqual(copy.grants, imported.grants);
+  assert.deepEqual(copy.grants, withSharePoint(imported.grants));
 
   // A file that states neither gives the default, and an export of the unchanged role adds nothing to it.
   const plain = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
@@ -742,7 +754,7 @@ test('changed and deleted roles and profiles of files of their own are exported 
   const target = await organization(t, { Fabrikam: FOLDER });
   await target.importZip(zip);
   const copy = await stateOf(target);
-  assert.deepEqual(copy.grants, grants['x Clerk']);
+  assert.deepEqual(copy.grants, withSharePoint(grants['x Clerk']));
   assert.deepEqual(copy.permissions, [['xx_text', 4, 4]]);
   await removeBoth(source);
   assert.deepEqual(securityOf((await source.exported('Contoso')).files), { roles: {}, profiles: {} });
@@ -751,7 +763,7 @@ test('changed and deleted roles and profiles of files of their own are exported 
   await other.importZip(solutionZip('Tools', { 'Roles/x Clerk.xml': roleXml(['prvReadxx_box', 'Global']) }));
   await change(other);
   const again = (await other.exported('Tools')).files;
-  assert.deepEqual([fileNames(again), securityOf(again).roles], [[], grants]);
+  assert.deepEqual([fileNames(again), securityOf(again).roles], [[], { 'x Clerk': withSharePoint(grants['x Clerk']) }]);
 });
 
 // @test-kind contract: Learn "Solution Component" (componenttype 20 and 70) and "RemoveSolutionComponent": an imported role or profile is a component of its Solution until it is removed from it
@@ -882,11 +894,6 @@ test('an export writes a role in the recorded layout and reports the inheritance
   );
 });
 
-const SHAREPOINT = [
-  ...['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData'],
-  'prvReadSharePointDocument',
-];
-
 // @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): ReplacePrivilegesRole leaves the four privileges for SharePoint on a role, all Global, and RemovePrivilegeRole takes them out
 test('ReplacePrivilegesRole keeps the privileges for SharePoint, and RemovePrivilegeRole takes them out', async (t) => {
   const org = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
@@ -917,7 +924,7 @@ for (const overwrite of [false, true])
       return [...state.role, ...state.grants];
     };
     await importZip(toolsZip(withText), overwrite);
-    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 1, ...GRANTS]);
+    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 1, ...withSharePoint(GRANTS)]);
 
     await call('PATCH', `roles(${ROLE})`, { description: 'Changed', isinherited: 0 }, 204);
     const { PrivilegeId: privilegeid } = await privilegeOf(org, 'prvDeletexx_box', 'Global');
@@ -928,18 +935,40 @@ for (const overwrite of [false, true])
     ];
     await onRole(org, 'AddPrivilegesRole', { Privileges });
     await importZip(toolsZip(withText), overwrite);
-    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 0, ...GRANTS]);
+    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 0, ...withSharePoint(GRANTS)]);
 
     // A ZIP without a description leaves the one that is there.
     await call('PATCH', `roles(${ROLE})`, { description: 'Added' }, 204);
     await importZip(toolsZip(SECURITY), overwrite);
-    assert.deepEqual(await role(), ['x Clerk', 'Added', 0, ...GRANTS]);
+    assert.deepEqual(await role(), ['x Clerk', 'Added', 0, ...withSharePoint(GRANTS)]);
 
     // A deleted role is made again with its id, and without the inheritance it had.
     await call('DELETE', `roles(${ROLE})`, undefined, 204);
     await importZip(toolsZip(withText), overwrite);
-    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 1, ...GRANTS]);
+    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 1, ...withSharePoint(GRANTS)]);
   });
+
+// @test-kind contract: the guide's rule of the privileges for SharePoint (Solution roles and profiles): an import puts the four into a role (recorded 2026-12-24, two runs), and a start is no import
+test('a start adds no privileges to a role of a source folder, and keeps the four that an import put there', async (t) => {
+  const org = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
+  const { importZip, restart } = org;
+  const grants = async () => (await stateOf(org)).grants;
+  assert.deepEqual(await grants(), GRANTS);
+  await restart();
+  assert.deepEqual(await grants(), GRANTS);
+  await importZip(toolsZip(SECURITY));
+  assert.deepEqual(await grants(), withSharePoint(GRANTS));
+  await restart();
+  assert.deepEqual(await grants(), withSharePoint(GRANTS));
+
+  // One that a person took out stays out at a start, and the next import puts it back.
+  const { PrivilegeId: privilegeid } = await privilegeOf(org, 'prvReadSharePointDocument', 'Global');
+  await onRole(org, 'RemovePrivilegeRole', { Privilege: { privilegeid } });
+  await restart();
+  assert.equal((await grants()).includes('prvreadsharepointdocument Global'), false);
+  await importZip(toolsZip(SECURITY));
+  assert.deepEqual(await grants(), withSharePoint(GRANTS));
+});
 
 // @test-kind contract: the guide's rule of a changed role (Solution roles and profiles): a start keeps what a person changed, an import replaces what its ZIP names. The name was not tried on a hosted environment
 test('a start keeps a changed role of a source folder, and an import takes back what its ZIP names', async (t) => {

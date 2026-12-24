@@ -1057,6 +1057,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The privileges `prvCreateSharePointData`, `prvReadSharePointData` and `prvWriteSharePointData` exist, so a Solution role
   that names one is imported without a finding. `ReplacePrivilegesRole` keeps them and `prvReadSharePointDocument` on a
   role, as Dataverse does. Before, it removed the last one. Use `RemovePrivilegeRole` to take one out.
+- A new role has [nine Global privileges](../mirage/docs/dataverse-api.md#users-roles-and-privileges), and `ImportSolution`
+  puts the four for SharePoint into every role of its ZIP, as Dataverse does. Before, a new role was empty. Correct a test
+  that counts the privileges of a role. Roles of a Solution source and of an earlier state stay as they are.
 - Descriptions of web resources, forms, views, apps, plug-in assemblies, steps and connection references are read from a
   Solution source, and the ones of web resources, forms, views and apps also by `ImportSolution`. Before, they were empty.
   A description that you change stays after a restart.

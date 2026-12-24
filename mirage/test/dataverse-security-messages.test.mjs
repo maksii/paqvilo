@@ -1854,6 +1854,12 @@ test('RetrieveAppsWithDelegatedAccessPermissions answers an empty collection and
   );
 });
 
+// The nine without prvReadSharePointDocument: this organization has no such table.
+const NEW_ROLE = [
+  ...['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData'],
+  ...['prvReadPluginAssembly', 'prvReadPluginType', 'prvReadSdkMessage', 'prvReadSdkMessageProcessingStep'],
+  'prvReadSdkMessageProcessingStepImage',
+];
 test("CreateRoleWithPrivilegeCheckerRun builds a role from the run's privilege-check logs at their depths", async () => {
   const { store, call } = await setup({ standard: true });
   const admin = userOf(store, ADMIN_OID);
@@ -1882,10 +1888,12 @@ test("CreateRoleWithPrivilegeCheckerRun builds a role from the run's privilege-c
   const roleId = result.body.RoleId;
   assert.equal(store.tableRows('role').find((r) => same(r.roleid, roleId)).name, 'Checked role');
   const grants = store.tableRows('roleprivileges').filter((p) => same(idOf(p.roleid), roleId));
-  // One grant: the deep check (depth 2, mask 4) wins over the local one (depth 1, mask 2). The depth-4 and checktype-2 logs are skipped.
+  // One grant of the run: the deep check (depth 2, mask 4) wins over the local one (depth 1, mask 2). The depth-4 and checktype-2
+  // logs are skipped. The others are what every new role has (recorded 2026-12-24, two runs).
+  const nameOf = (id) => store.tableRows('privilege').find((row) => same(row.privilegeid, id)).name;
   assert.deepEqual(
-    grants.map((p) => [idOf(p.privilegeid), p.privilegedepthmask]),
-    [[readWidget, 4]],
+    grants.map((p) => `${nameOf(idOf(p.privilegeid))} ${p.privilegedepthmask}`).sort(),
+    ['prvReadWidget 4', ...NEW_ROLE.map((name) => `${name} 8`)].sort(),
   );
   await assert.rejects(
     call('CreateRoleWithPrivilegeCheckerRun', {
