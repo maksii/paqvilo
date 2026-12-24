@@ -29,13 +29,32 @@ function lastRead(text) {
  */
 export const settingsOf = (text) => (text ? (lastRead(text).read ?? null) : null);
 
+/** Dataverse's refusal of a write that holds something that is no setting, or a value the setting does not take. */
+export const invalidOrganizationSetting = (name) =>
+  new DataError(
+    `Invalid Organization Setting passed in: ${name}. Please check the datatype and pass in an appropriate value.`,
+    400,
+    'InvalidOrganizationSetting',
+    { innerCode: '0x80048514' },
+  );
+
+// Whether a well-formed text has a comment. In a CDATA section the same characters are text.
+function hasComment(text) {
+  for (const [part] of text.matchAll(/<!--|<!\[CDATA\[[\s\S]*?\]\]>/g)) if (part === '<!--') return true;
+  return false;
+}
+
 /**
- * The settings of a text that a request writes. One that is no settings document is refused, so that the mistake shows.
- * Dataverse's own answer to it is not recorded.
+ * The settings of a text that a request writes. A comment is refused, as Dataverse does (recorded for one between two
+ * settings). A text that is no settings document is refused too, so that the mistake shows; Dataverse's own answer to it is
+ * not recorded.
  */
 export function writtenSettings(text) {
   const { read, fault } = lastRead(text);
-  if (read) return read;
+  if (read) {
+    if (hasComment(String(text))) throw invalidOrganizationSetting('#comment');
+    return read;
+  }
   throw new DataError(
     `orgdborgsettings must be a well-formed <OrgSettings> document. ${fault}. Nothing was stored. ` +
       'This is a local check: the answer of Dataverse to such a text is not recorded.',

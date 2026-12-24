@@ -1,4 +1,4 @@
-// @test-kind unproven: that a write merges is recorded; how live reads and stores these forms of the XML is not
+// @test-kind unproven: that a write merges is recorded, and one comment and one CDATA section; how live reads and stores the other forms of the XML is not
 // A write of orgdborgsettings is read as XML: comments, CDATA sections, entities, attributes and prefixes. Loopback only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -28,15 +28,39 @@ async function settings(t) {
     const { attrs, children } = text ? parseXmlDocument(text, { root: 'OrgSettings' }) : { children: [] };
     return { text, attrs, values: Object.fromEntries(children.map((node) => [node.name, node.text])), children };
   };
-  return Object.assign(write, { store: client.store });
+  const attempt = (orgdborgsettings) => send('PATCH', route, { orgdborgsettings });
+  return Object.assign(write, { store: client.store, send: attempt, read });
 }
 
-test('a setting in a comment is no setting, in the first write and in a later one', async (t) => {
+// The refusal that Dataverse gives a comment between two settings.
+const refusal = (name) =>
+  `Invalid Organization Setting passed in: ${name}. Please check the datatype and pass in an appropriate value.`;
+test('a comment is refused and stores nothing, in the first write and in a later one', async (t) => {
   const write = await settings(t);
-  assert.deepEqual((await write(root('<A>4</A><!-- <A>9</A> -->'))).values, { A: '4' });
-  const { values, text } = await write(root('\n <!-- <A>9</A><C>1</C> -->\n <B>1</B>'));
-  assert.deepEqual(values, { A: '4', B: '1' });
-  assert.doesNotMatch(text, /<!--/);
+  const refused = async (text) => {
+    const { status, json } = await write.send(text);
+    assert.deepEqual([status, json.error.code, json.error.message], [400, '0x80048514', refusal('#comment')], text);
+  };
+  await refused(root('<A>4</A><!-- <A>9</A> -->'));
+  assert.equal(await write.read(), null);
+  await write(root('<A>4</A>'));
+  for (const text of ['\n <!-- <A>9</A><C>1</C> -->\n <B>1</B>', '<B>1<!-- x --></B>', '<!-- <![CDATA[ --><B>1</B>'])
+    await refused(root(text));
+  await refused(`<!-- x -->${root('<B>1</B>')}`);
+  assert.equal(await write.read(), root('<A>4</A>'));
+  // The same characters in a CDATA section are text.
+  assert.deepEqual((await write(root('<B><![CDATA[<!-- x -->]]></B>'))).values, { A: '4', B: '<!-- x -->' });
+});
+
+test('a value that a known setting does not take is refused, and an unknown setting is stored', async (t) => {
+  const write = await settings(t);
+  const name = 'BypassBusinessLogicExecutionStepIdsLimit';
+  await write(root(`<${name}>5</${name}>`));
+  for (const wrong of ['many', '-1', '1.5', '']) {
+    const { status, json } = await write.send(root(`<x_Other>1</x_Other><${name}>${wrong}</${name}>`));
+    assert.deepEqual([status, json.error.code, json.error.message], [400, '0x80048514', refusal(name)], wrong);
+  }
+  assert.deepEqual((await write(root('<x_Other>many</x_Other>'))).values, { [name]: '5', x_Other: 'many' });
 });
 
 test('a setting keeps its text, whether written with CDATA, entities or an empty element', async (t) => {
@@ -103,6 +127,9 @@ test('a text that is no settings document is refused and stores nothing, over th
   await refusesAll(null); // the first write
   assert.equal((await patch(root('<A>1</A>'))).status, 204);
   await refusesAll(root('<A>1</A>'));
+  const { status, xml } = await update(root('<A>2</A><!-- x -->'));
+  assert.deepEqual([status, faultText(xml)], [500, refusal('#comment')]);
+  assert.equal(await stored(), root('<A>1</A>'));
   assert.equal((await update(root('<B>2</B>'))).status, 200);
   assert.equal(await stored(), root('<A>1</A><B>2</B>'));
 });

@@ -39,6 +39,11 @@ before(async () => {
           x_secret: secured,
           x_hidden: secured,
           x_person: { dataverseType: 'lookup', targets: ['systemuser'], columnMetadata: { isSecured: true } },
+          transactioncurrencyid: {
+            dataverseType: 'lookup',
+            targets: ['transactioncurrency'],
+            columnMetadata: { isSecured: true },
+          },
           ownerid: { dataverseType: 'lookup' },
         },
       },
@@ -54,7 +59,8 @@ before(async () => {
     for (const row of tables.x_item) {
       const { secret, hidden } = row.x_name === OWN.name ? OWN : OTHER;
       const x_person = { id: userOf(tables, APPS.admin), logical_name: 'systemuser' };
-      Object.assign(row, { x_secret: secret, x_hidden: hidden, x_person });
+      const transactioncurrencyid = tables.transactioncurrency[0].transactioncurrencyid;
+      Object.assign(row, { x_secret: secret, x_hidden: hidden, x_person, transactioncurrencyid });
     }
     const profile = { id: id('a1') };
     (tables.fieldsecurityprofile ??= []).push({ fieldsecurityprofileid: profile.id, name: 'Invented' });
@@ -245,6 +251,33 @@ test('the columns beside a hidden lookup are empty with it', async () => {
   assert.ok(person.every(Boolean), 'the administrator reads all three');
 });
 
+test('the format of a hidden currency is empty with it, and no answer depends on the currency', async () => {
+  const columns = 'transactioncurrencyid, transactioncurrencyidname, crm_moneyformatstring, crm_priceformatstring';
+  const shown = `SELECT ${columns} FROM x_item`;
+  assert.deepEqual(await rows('basic', shown), [[[null, null, null, null]]]);
+  const [[row]] = await rows('admin', shown);
+  assert.ok(row.every(Boolean), 'the administrator reads all four');
+  assert.deepEqual(await rows('basic', 'SELECT owneriddsc FROM x_item'), [[[0]]]); // the same for every row
+  const statements = [
+    shown,
+    "SELECT x_name FROM x_item WHERE crm_moneyformatstring LIKE '%0%'",
+    'SELECT x_name FROM x_item WHERE crm_priceformatstring IS NULL',
+    'SELECT COUNT(*) FROM x_item GROUP BY crm_moneyformatstring',
+    'SELECT CHECKSUM(crm_moneyformatstring), CHECKSUM(transactioncurrencyid), CHECKSUM(*) FROM x_item',
+  ];
+  const before = await answersWith({}, statements);
+  assert.deepEqual(await answersWith({ transactioncurrencyid: null }, statements), before);
+});
+
+test('the checksum of a hidden column is that of NULL, whatever type the column has', async () => {
+  for (const column of ['x_hidden', 'x_person', 'transactioncurrencyid'])
+    assert.deepEqual(
+      await rows('basic', `SELECT CHECKSUM(${column}), BINARY_CHECKSUM(${column}) FROM x_item`),
+      [[[2147483647, 2147483647]]],
+      column,
+    );
+});
+
 // Each operand position of the forms.
 const OPERANDS = [
   (c) => `IF EXISTS (SELECT 1 FROM x_item WHERE ${c} LIKE 'OWN%') SELECT 1 AS a ELSE SELECT 0 AS a`,
@@ -310,6 +343,7 @@ test('each form refuses a masked column as an operand', async () => {
 // The answers of the limited user to the statements while its row holds the values, and after that its row as it was.
 async function answersWith(values, statements) {
   const row = harness.store.state.tables.x_item.find((item) => item.x_name === OWN.name);
+  const { transactioncurrencyid } = row;
   await harness.store.transact(() => Object.assign(row, values));
   try {
     const replies = [];
@@ -322,7 +356,9 @@ async function answersWith(values, statements) {
     }
     return replies;
   } finally {
-    await harness.store.transact(() => Object.assign(row, { x_secret: OWN.secret, x_hidden: OWN.hidden }));
+    await harness.store.transact(() =>
+      Object.assign(row, { x_secret: OWN.secret, x_hidden: OWN.hidden, transactioncurrencyid }),
+    );
   }
 }
 

@@ -1508,10 +1508,14 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   off. A login still succeeds. Every query answers 40000 "TDS protocol endpoint is disabled for this organization. For
   more information, please visit http://aka.ms/EnableSQLForCDS", also on a connection that is already open. That
   connection works again once the endpoint is on. A `PATCH` of `orgdborgsettings` keeps the elements it leaves out.
-- **Writing `orgdborgsettings`.** Only the merge is recorded. The text is read as XML: a setting in a comment does not
-  count, CDATA and entities keep their text, and a prefix does not make another setting. Not recorded: the exact text
-  Dataverse stores (here without comments, CDATA sections and space between the elements), and that `null` or an empty
-  text clears all settings, as it does here.
+- **Writing `orgdborgsettings`.** The text is read as XML. The stored text has no CDATA sections and no space between the
+  elements. A comment is refused with 400 `0x80048514` "Invalid Organization Setting passed in: #comment. Please check the
+  datatype and pass in an appropriate value.", and nothing is stored. Remove comments from the text before you send it.
+  This is recorded for a comment between two settings; here it holds for a comment anywhere in the text.
+- **Not recorded for such a write:** a wrong value and an unknown name. Here a value that is no number in the range of
+  `BypassBusinessLogicExecutionStepIdsLimit` gets the same refusal with the name of the setting. Any other element is
+  stored as it is. Entities keep their text, a prefix does not make another setting, and `null` or an empty text clears
+  all settings.
 - **A text that is no well-formed `<OrgSettings>` document** is refused with a local 400 (over SOAP a fault) that says what
   is wrong, and nothing is stored. How Dataverse answers is not recorded, on purpose: such a write goes to the settings of
   a whole organization, and nobody can show beforehand that it can be undone. Do not try it on a real organization.
@@ -1558,14 +1562,19 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   an effect. The others are accepted without one: `ANSI_NULLS`, `ANSI_PADDING`, `ANSI_WARNINGS`, `ARITHABORT`,
   `DEADLOCK_PRIORITY`, `LOCK_TIMEOUT`, `NOCOUNT`, `QUOTED_IDENTIFIER`, `SHOWPLAN_ALL`, `STATISTICS IO`, `TEXTSIZE`,
   `TRANSACTION ISOLATION LEVEL`, `XACT_ABORT` and the like. `CONTEXT_INFO`, `IDENTITY_INSERT` and unknown names are
-  refused. `LANGUAGE` knows nine languages; German is recorded.
+  refused.
+- `SET LANGUAGE` takes nine languages by their own or their English name: `us_english`, `British`, `Deutsch`, `Français`,
+  `Español`, `Italiano`, `Nederlands`, `Português` and `polski`. `@@LANGUAGE` answers the own name. The week starts on
+  Sunday (`@@DATEFIRST` 7) for `us_english` and `Português`, else on Monday. `03/04/2026` is a day in March for
+  `us_english` and in April for the others. Any other name answers 40000; SQL Server's further languages are not recorded.
 - Types: column values, literals and parameters convert by T-SQL data type precedence, so text beside a number, date or
   bit converts to that type (error 40001 when it cannot) and `CASE`, `COALESCE`, `ISNULL` and `UNION` give one type for
   all their branches. Date text without a style is ISO (a trailing `Z` is accepted), `yyyymmdd` or `mm/dd/yyyy`.
 - Types on the wire: every column is nullable. A text of any type arrives as `nvarchar(max)`, a date or date and time as
   `datetime2(7)`, also after `CAST(... AS date)`, and a money or decimal as `decimal(38,17)`. A `datetimeoffset` arrives
   as text (`1/2/2026 12:00:00 AM +00:00`), a `time` as `bigint` ticks and `versionnumber` as text. A number with 22 or
-  more digits before the point keeps its own precision (not recorded).
+  more digits before the point does not fit and answers 40001 "Arithmetic Overflow.". One with 20 or 21 digits is
+  accepted; its value is not recorded.
 - Sources: `dbo` tables, derived tables (alias required), `(VALUES ...) AS q(a)`, `OPENJSON(text)`,
   `STRING_SPLIT(text, separator)`, `PIVOT`, `UNPIVOT`, and the names in `sys.databases` (`name`), `sys.tables` (`name`) and
   `INFORMATION_SCHEMA.TABLES` (`TABLE_NAME`). Table hints (`NOLOCK`, `READPAST`, `INDEX(1)`, `FORCESEEK` and others),
@@ -1588,10 +1597,13 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   datepart as a bare name or an abbreviation (`day`, `dd`). Scalar functions model T-SQL semantics (string, date, math,
   null handling, `CAST`, `CONVERT`, `TRY_CONVERT`); the `tds-sql` parity cases compare their results with Microsoft SQL
   Server.
-- `CHECKSUM`, `CHECKSUM(*)`, `CHECKSUM_AGG` and `BINARY_CHECKSUM` give the recorded values for texts of letters, digits,
-  spaces, points and hyphens, for whole numbers and for lists. The checksum of other characters and types is local.
-  `CHECKSUM(NULL)` is refused; how `BINARY_CHECKSUM(NULL)` answers is not recorded. `CURRENT_USER` is the user ID in braces, `DB_NAME()` the organization's unique
-  name and `OBJECT_ID(...)` NULL.
+- `CHECKSUM`, `CHECKSUM(*)`, `CHECKSUM_AGG` and `BINARY_CHECKSUM` give the recorded values. `CHECKSUM` ignores case,
+  accents, hyphens, apostrophes and trailing spaces, and `ß` counts as `ss`. A null counts as 2147483647, and so does a
+  column the caller may not see. `CHECKSUM(NULL)` and `BINARY_CHECKSUM(NULL)` are refused.
+- Recorded for a checksum are letters, digits, spaces, a tab, a line feed, `_ / @ # & ( , : + . €` and one value of each
+  type. Not recorded, so do not compare them with Dataverse: other characters, decimals other than 1.5, negative `bigint`
+  values and dates with a time of day.
+- `CURRENT_USER` is the user ID in braces, `DB_NAME()` the organization's unique name and `OBJECT_ID(...)` NULL.
 - Refused, as recorded: DML, `MERGE`, DDL, `TRUNCATE`, `GRANT`, `EXEC` (also a misspelt first word), `WITH`,
   `SELECT INTO`, `FOR XML` and `FOR JSON`, `GROUP BY ROLLUP(...)`, `CUBE(...)` and `GROUPING SETS`, `BEGIN TRANSACTION`,
   `USE`, `PRINT`, `RAISERROR`, `THROW`, `WAITFOR`, `WHILE`, `TABLESAMPLE`, other databases and schemas. `COMMIT` and the
@@ -1600,14 +1612,22 @@ recorded as an administrator (two agreeing runs). What is not recorded is marked
   over anything but a derived table, and the `SET` options, table hints and query hints of SQL Server that are not
   recorded.
 - `SELECT *` returns the columns Mirage knows by logical name, compared in upper case, so `_` follows the letters. The
-  primary key stands in its alphabetical place, `crm_moneyformatstring` and `crm_priceformatstring` at the very end. A
-  choice, yes/no or state column has a `<column>name`, a lookup a `<lookup>name`. A lookup to a user, a team, an account
-  or a contact also has a `<lookup>yominame`, `ownerid` an `owneridtype` (the object type code) and an `owneriddsc`, and
-  the lookups of the standard tables a `<lookup>dsc`. A column that no read returns, such as `isprivate` of `account`, is
-  left out, but a yes/no one keeps its `<column>name`.
-- The names, order and types of these columns are recorded, their values are not. Here a `<lookup>yominame` repeats the
-  name (NULL for an account), and the `dsc`, the two format strings, `entityimage` and the name of a left-out yes/no
-  column are NULL. Column lists are recorded for `account` and own tables only.
+  primary key stands in its alphabetical place. A choice, yes/no or state column has a `<column>name`, a lookup a
+  `<lookup>name`. A lookup to a user, a team, an account or a contact also has a `<lookup>yominame`, `ownerid` an
+  `owneridtype` (the object type code) and an `owneriddsc`, and many lookups of the standard tables a `<lookup>dsc`. A
+  column that no read returns is left out. `isprivate` and `iscompressed` keep their `isprivatename` and
+  `iscompressedname`.
+- `crm_moneyformatstring` and `crm_priceformatstring` stand at the very end of own tables and of standard tables with
+  money columns.
+- `activitytypecode`, `objecttypecode`, `objectidtypecode` and `regardingobjecttypecode` are object type codes (`int`),
+  not table names. Compare the first two by `activitytypecodename` and `objecttypecodename`.
+- Values of the added columns: a `<lookup>dsc` is 0 in every row, also without a lookup value. A `<lookup>yominame`
+  repeats the name of a user or a contact and is NULL for an account. `isprivatename` is `No`. The two format strings give
+  the currency of the row, for the euro `"€"###,###,###,##0.00;("€"###,###,###,##0.00);"€"0.00` with a zero-width space
+  (U+200B) after each `"€"`.
+- Not recorded: the values of `entityimage` (NULL here), `iscompressedname` and the type codes of a task or a note, and
+  the format strings of a row without a currency (NULL here) or of a currency without two decimals. The columns are
+  recorded for `account`, `contact`, `systemuser`, `task`, `annotation` and own tables; other tables follow the same rules.
 
 ## Administration
 

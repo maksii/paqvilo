@@ -8,6 +8,18 @@ import { PLATFORM_SETTINGS, validatePlatformOverrides } from './platform-setting
 // The definitions and their validation live in platform-setting-definitions.mjs, which the settings contract loads alone.
 export { validatePlatformOverrides };
 
+// The number a setting of the organization has in its text, or null for a text that is none it takes.
+function settingNumber({ min, max }, text) {
+  const value = Number(text);
+  return /^\d+$/.test(text) && Number.isSafeInteger(value) && value >= min && value <= max ? value : null;
+}
+/** The name of the first of these settings (organization-settings.mjs) whose value it does not take, or undefined. */
+export const wrongOrganizationSetting = (settings) =>
+  PLATFORM_SETTINGS.find((d) => {
+    const written = d.orgDbOrgSetting && settings.get(d.key.toLowerCase());
+    return written && settingNumber(d, written.text.trim()) === null;
+  })?.key;
+
 export function platformSettingEntries(state) {
   const overrides = validatePlatformOverrides(state.simulator?.platformOverrides);
   const { evidence: configuredEvidence, ...configured } = state.simulator?.platformDefaults ?? {};
@@ -16,9 +28,8 @@ export function platformSettingEntries(state) {
   const orgValue = (d) => {
     const text = d.orgDbOrgSetting ? organizationXmlSetting(state, d.key) : undefined;
     if (text === undefined) return undefined;
-    const value = Number(text);
-    if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < d.min || value > d.max)
-      throw new DataError('Invalid organization setting ' + d.key, 400, 'InvalidPlatformSetting');
+    const value = settingNumber(d, text);
+    if (value === null) throw new DataError('Invalid organization setting ' + d.key, 400, 'InvalidPlatformSetting');
     return value;
   };
   return PLATFORM_SETTINGS.map((d) => {

@@ -2,6 +2,7 @@
 // and time as datetime2(7), a datetimeoffset as text, a time as its ticks, every exact number as decimal(38,17), every text
 // as nvarchar(max), a version number as text, and every column nullable. The evaluator keeps SQL Server's own types,
 // which the recorded SQL Server cases check.
+import { fail } from './dataverse-tds-sql-sources.mjs';
 import { decimalParts } from './exact-numeric.mjs';
 
 const PRECISION = 38;
@@ -37,13 +38,14 @@ const DATES = new Set(['date', 'datetime', 'datetime2', 'smalldatetime']);
 const EXACT = new Set(['decimal', 'numeric', 'money', 'smallmoney']);
 const TEXTS = new Set(['char', 'nchar', 'nvarchar', 'varchar']);
 
-// A value of 22 or more integer digits does not fit decimal(38,17). How live answers it is not recorded, so such a column
-// keeps its own precision and scale.
+// Whether a value is a number that decimal(38,17) holds. The text of a mask is none, and its column keeps its own type. A
+// number of 22 or more integer digits fails the query (recorded).
 function fits(value) {
   const parts = decimalParts(value.decimal ?? value);
   if (!parts) return false;
   const whole = parts.coefficient / 10n ** BigInt(parts.scale);
-  return whole < HOLDS && whole > -HOLDS;
+  if (whole >= HOLDS || whole <= -HOLDS) fail(8115, 'Arithmetic Overflow.');
+  return true;
 }
 
 function wireColumn(column, values) {

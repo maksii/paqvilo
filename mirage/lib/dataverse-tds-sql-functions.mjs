@@ -1430,8 +1430,13 @@ def('ISNUMERIC', 1, 1, INT, ([v]) => {
   return 1;
 });
 
-const checksum = (values, { collation }, binary = false) =>
-  checksumOf(values, { binary, collation, textOf: (value) => trimSqlTrailingSpaces(textOf(value)) });
+const checksum = (values, { collation, argumentTypes }, binary = false) =>
+  checksumOf(values, {
+    binary,
+    collation,
+    types: argumentTypes,
+    textOf: (value) => trimSqlTrailingSpaces(textOf(value)),
+  });
 def('CHECKSUM', 1, 254, INT, (values, ctx) => checksum(values, ctx));
 def('BINARY_CHECKSUM', 1, 254, INT, (values, ctx) => checksum(values, ctx, true));
 // The caller and the organization, as the endpoint names them. No object has an ID here (recorded for a table's name).

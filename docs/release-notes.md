@@ -597,7 +597,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   user), and `owningusername` and `owningteamname` do not exist.
 - Money and decimal columns arrive as `decimal(38,17)`, texts as `nvarchar(max)`, `versionnumber` as text. Check code that
   reads the type or the number of decimal places.
-- `CHECKSUM` gives the values of Dataverse. Replace checksums you stored from an earlier version.
+- `CHECKSUM` and `BINARY_CHECKSUM` give the values of Dataverse, for texts, numbers, dates and GUIDs. Replace checksums you
+  stored from an earlier version.
+- `activitytypecode` of activities and `objecttypecode` of notes are numbers over SQL. Compare with
+  `activitytypecodename` and `objecttypecodename`, or with the object type code.
+- A number with 22 or more digits before the point is refused with 40001 "Arithmetic Overflow.". Cast such a number to
+  text.
 - With the endpoint switched off a login succeeds and the query is refused with 40000. Check the first query, not the
   login (18456).
 - Date and time columns reach the client as `datetime2(7)`, not `datetime`. Check code that reads the column type.
@@ -1029,9 +1034,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   aggregates with `OVER`, partitions and frames. `RANK`, `DENSE_RANK` and `NTILE` are refused, as in Dataverse.
 - New: `SET` options, which hold until the end of the batch, and table, join and query hints, which are ignored.
 - `EnableTDSEndpoint` in `orgdborgsettings` of the organization row switches the endpoint off and on. A `PATCH` of
-  `orgdborgsettings` keeps the elements it leaves out. The text is read as XML: a setting in a
-  comment is ignored and one with CDATA is kept. A text that is no well-formed `<OrgSettings>` document is refused with
-  400, and nothing is stored.
+  `orgdborgsettings` keeps the elements it leaves out. The text is read as XML, and CDATA is stored as plain text. A text
+  with a comment is refused with 400 `0x80048514`, as in Dataverse: remove the comments. A text that is no well-formed
+  `<OrgSettings>` document and a wrong value of `BypassBusinessLogicExecutionStepIdsLimit` are refused with 400 too.
+  Nothing is stored then.
+- `SET LANGUAGE` takes nine languages, and `@@LANGUAGE` answers the language's own name, such as `Français`.
+- The columns that only SQL has hold the values of Dataverse: `<lookup>dsc` is 0, and `crm_moneyformatstring` and
+  `crm_priceformatstring` give the format of the row's currency.
 - `SELECT *` answers for nearly every standard table, such as `account`, `contact` and `systemuser`. It was refused with
   "Could not find a property named ..." because of a column that no read returns.
 

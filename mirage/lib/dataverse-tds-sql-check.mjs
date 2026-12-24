@@ -53,12 +53,14 @@ function checkFunction(node, known) {
   }
 }
 
-// A checksum takes no bare NULL. BINARY_CHECKSUM is not recorded with one.
+// A checksum takes no bare NULL. BINARY_CHECKSUM is recorded with it as the only argument.
 function checkChecksum({ name, args }) {
   if (!['CHECKSUM', 'BINARY_CHECKSUM'].includes(name.toUpperCase())) return;
   const index = args.findIndex((arg) => arg.type === 'Literal' && arg.kind === 'null');
-  if (index >= 0)
-    fail(8116, `Argument data type NULL is invalid for argument ${index + 1} of ${lower(name)} function.`);
+  if (index < 0) return;
+  if (name.toUpperCase() === 'BINARY_CHECKSUM')
+    fail(8184, 'Error in binarychecksum. There are no comparable columns in the binarychecksum input.');
+  fail(8116, `Argument data type NULL is invalid for argument ${index + 1} of checksum function.`);
 }
 
 // ISNULL with a wrong number of arguments and an alias after AS answers a second error, for the keyword (recorded; LEFT

@@ -96,6 +96,7 @@ const OWN_FUNCTIONS = new Set([...AGGREGATES, ...WINDOW_FUNCTIONS.keys(), 'CONTA
 // Functions whose value changes per call, and functions that return one of their operands in the operands' common type.
 const VOLATILE = new Set(['NEWID', 'NEWSEQUENTIALID', 'RAND']);
 const CHOOSING = new Set(['CHOOSE', 'COALESCE', 'IIF', 'ISNULL']);
+const CHECKSUMS = new Set(['CHECKSUM', 'BINARY_CHECKSUM']);
 const INT_MAX = 2147483647;
 const NVARCHAR_MAX_CHARS = 4000;
 const MONEY_SCALE = 4;
@@ -2516,7 +2517,11 @@ function singleColumn(result) {
         return st.ctx.caseSensitive ? haystack.includes(needle) : haystack.toLowerCase().includes(needle.toLowerCase());
       }
       if (VOLATILE.has(name)) st.volatileCalls += 1;
-      const result = callFunction(node.name, args, st.ctx);
+      // A checksum depends on the type of a value, which the value alone does not tell.
+      const ctx = CHECKSUMS.has(name)
+        ? { ...st.ctx, argumentTypes: node.args.map((arg) => typeOf(arg, env, st)) }
+        : st.ctx;
+      const result = callFunction(node.name, args, ctx);
       return CHOOSING.has(name) ? coerceValue(result, typeOf(node, env, st)) : result;
     }
     default:

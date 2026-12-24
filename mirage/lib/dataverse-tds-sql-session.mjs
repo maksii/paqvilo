@@ -3,14 +3,14 @@
 // the other accepted options change nothing here.
 import { fail } from './dataverse-tds-sql-sources.mjs';
 
-// Languages SET LANGUAGE takes, by the name @@LANGUAGE answers. German is recorded, with its month name; the others and
-// their first day of the week and date order are those SQL Server lists. ponytail: not its whole list.
+// Languages SET LANGUAGE takes, by the name @@LANGUAGE answers: each is recorded with its first day of the week, its date
+// order and the names of March and Monday. Spanish writes these names with a capital. ponytail: not SQL Server's whole list.
 const LANGUAGES = [
   { name: 'us_english', alias: 'English', locale: 'en-US', dateFirst: 7, dateOrder: 'mdy' },
   { name: 'British', alias: 'British English', locale: 'en-GB', dateFirst: 1, dateOrder: 'dmy' },
   { name: 'Deutsch', alias: 'German', locale: 'de', dateFirst: 1, dateOrder: 'dmy' },
   { name: 'Français', alias: 'French', locale: 'fr', dateFirst: 1, dateOrder: 'dmy' },
-  { name: 'Español', alias: 'Spanish', locale: 'es', dateFirst: 1, dateOrder: 'dmy' },
+  { name: 'Español', alias: 'Spanish', locale: 'es', dateFirst: 1, dateOrder: 'dmy', capital: true },
   { name: 'Italiano', alias: 'Italian', locale: 'it', dateFirst: 1, dateOrder: 'dmy' },
   { name: 'Nederlands', alias: 'Dutch', locale: 'nl', dateFirst: 1, dateOrder: 'dmy' },
   { name: 'Português', alias: 'Portuguese', locale: 'pt-PT', dateFirst: 7, dateOrder: 'dmy' },
@@ -20,8 +20,9 @@ export const DEFAULT_LANGUAGE = LANGUAGES[0];
 const DATE_ORDERS = new Set(['mdy', 'dmy', 'ymd', 'ydm', 'myd', 'dym']);
 
 const nameIn = (date, language, options) => {
-  const { locale } = LANGUAGES.find(({ name }) => name === language) ?? DEFAULT_LANGUAGE;
-  return new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options }).format(date);
+  const { locale, capital } = LANGUAGES.find(({ name }) => name === language) ?? DEFAULT_LANGUAGE;
+  const text = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options }).format(date);
+  return capital ? text[0].toUpperCase() + text.slice(1) : text;
 };
 /** The names DATENAME gives a date in the language of the batch. */
 export const monthName = (date, language) => nameIn(date, language, { month: 'long' });
@@ -47,7 +48,11 @@ function wholeNumber(value, name, { least = 0, most = 2147483647 } = {}) {
 function setLanguage(settings, value) {
   const wanted = String(value).toLowerCase();
   const language = LANGUAGES.find(({ name, alias }) => [name, alias].some((item) => item.toLowerCase() === wanted));
-  if (!language) fail(40000, `The language ${value} is not supported by the local Dataverse SQL endpoint.`);
+  if (!language)
+    fail(
+      2740,
+      `SET LANGUAGE failed because '${value}' is not an official language name or a language alias on this SQL Server.`,
+    );
   const { name, dateFirst, dateOrder } = language;
   Object.assign(settings, { language: name, dateFirst, dateOrder });
 }

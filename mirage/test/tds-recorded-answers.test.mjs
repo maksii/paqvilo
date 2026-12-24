@@ -117,6 +117,14 @@ const REFUSED = [
   ["SELECT x_name AS a FROM x_box WHERE a = 'x'", "Invalid column name 'a'."],
   ['SELECT x.x_name FROM x_box', 'The multi-part identifier "x.x_name" could not be bound.'],
   ['SELECT @x AS a', 'Must declare the scalar variable "@x".'],
+  [
+    'SELECT BINARY_CHECKSUM(NULL) AS a',
+    'Error in binarychecksum. There are no comparable columns in the binarychecksum input.',
+  ],
+  [
+    'SET LANGUAGE Nonsense; SELECT 1 AS a',
+    "SET LANGUAGE failed because 'Nonsense' is not an official language name or a language alias on this SQL Server.",
+  ],
   ['SELECT * FROM (SELECT COUNT(*) FROM x_box) AS q', "No column name was specified for column 1 of 'q'."],
   [
     'SELECT * FROM (SELECT x_name, x_name FROM x_box) AS q',
@@ -211,6 +219,7 @@ test('an error of a running query answers 40001 with plain text', async () => {
     ['SELECT 1 / 0 AS a', 'Divide by zero error encountered.'],
     ["SELECT CAST('x' AS int) AS a", CONVERSION],
     ["SELECT CONVERT(int, 'x') AS a", CONVERSION],
+    ["SELECT CAST('1234567890123456789012' AS decimal(38,0)) AS a", 'Arithmetic Overflow.'],
     ['SELECT CAST(99999999999 AS int) AS a', 'Arithmetic overflow error converting expression to data type int.'],
     [
       "SELECT CAST('2026-13-45' AS datetime) AS a",
@@ -406,8 +415,55 @@ test('a checksum has the recorded value', async () => {
     ["BINARY_CHECKSUM('Alpha')", 4699873],
     ["BINARY_CHECKSUM(N'Alpha')", 4699873],
     ["BINARY_CHECKSUM('alpha')", 6797025],
-  ])
+    // One character each.
+    ...Object.entries({
+      _: 124,
+      '-': 0,
+      "''": 0,
+      '/': 13,
+      '@': 6,
+      '#': 39,
+      '&': 29,
+      '(': 31,
+      ',': 23,
+      ':': 15,
+      '+': 67,
+    }),
+    ...Object.entries({ é: 81, e: 81, ø: 12, Ł: 56, Ж: 158, 日: 1510, '😀': 0, '€': 171 }),
+    ...Object.entries({ ß: -1861316338, ss: -1861316338, 'a ': 114, ' a': 34472455, 'a b': -2118089735 }),
+    ...Object.entries({ 'a-b': 151912974, ab: 151912974 }),
+  ].map(([text, value]) => [text.includes('CHECKSUM(') ? text : `CHECKSUM(N'${text}')`, value]))
     assert.deepEqual(await values(`SELECT ${sql} AS a`), [expected], sql);
+  // One value of each type.
+  for (const [expression, expected] of [
+    ['CHAR(9)', 61],
+    ['CHAR(10)', 62],
+    ['CAST(1 AS bigint)', 1],
+    ['CAST(5000000000 AS bigint)', 705032705],
+    ['-1', -1],
+    ...['bit', 'smallint', 'tinyint'].map((type) => [`CAST(1 AS ${type})`, 1]),
+    ['1.5', 1768927692],
+    ['CAST(1.5 AS decimal(10,2))', 1768927692],
+    ['CAST(1.5 AS float)', 1073217536],
+    ['CAST(1.5 AS money)', 15000],
+    ...['datetime', 'date', 'datetime2(7)', 'datetimeoffset'].map((type) => [`CAST('2026-01-02' AS ${type})`, 46022]),
+    ["CAST('10:00' AS time)", -777252781],
+    ["CAST('11111111-2222-3333-4444-555555555555' AS uniqueidentifier)", 16974083],
+    ["CAST('ab' AS varbinary(10))", 1650],
+    ['CAST(NULL AS int)', 2147483647],
+    ['CAST(NULL AS nvarchar(5))', 2147483647],
+    ["'a', CAST(NULL AS int)", 2147481823],
+  ])
+    assert.deepEqual(await values(`SELECT CHECKSUM(${expression}) AS a`), [expected], expression);
+  for (const [expression, expected] of [
+    ['1', 1],
+    ["'Alpha', 1", 75197969],
+    ["N'é'", 233],
+    ["'a '", 97],
+    ['CAST(NULL AS int)', 2147483647],
+    ['1.5', 1768927692],
+  ])
+    assert.deepEqual(await values(`SELECT BINARY_CHECKSUM(${expression}) AS a`), [expected], expression);
   for (const [sql, expected] of [
     ["SELECT CHECKSUM(*) AS a FROM (SELECT 'Alpha' AS x, 1 AS y) AS q", [-105253232]],
     [
@@ -423,6 +479,26 @@ test('a checksum has the recorded value', async () => {
     ['SELECT CHECKSUM_AGG(q.x) AS a FROM (VALUES (500), (20), (30)) AS q(x)', [510]],
   ])
     assert.deepEqual(await values(sql), expected, sql);
+});
+
+// The names SET LANGUAGE takes, with @@LANGUAGE, @@DATEFIRST, the month and weekday of 2026-03-02 and the month of 03/04/2026.
+const LANGUAGES = [
+  [['us_english', 'English'], 'us_english', 7, 'March', 'Monday', 3],
+  [['British', '[British English]'], 'British', 1, 'March', 'Monday', 4],
+  [['Deutsch'], 'Deutsch', 1, 'März', 'Montag', 4],
+  [['Français', 'French'], 'Français', 1, 'mars', 'lundi', 4],
+  [['Español', 'Spanish'], 'Español', 1, 'Marzo', 'Lunes', 4],
+  [['Italiano', 'Italian'], 'Italiano', 1, 'marzo', 'lunedì', 4],
+  [['Nederlands', 'Dutch'], 'Nederlands', 1, 'maart', 'maandag', 4],
+  [['Português', 'Portuguese'], 'Português', 7, 'março', 'segunda-feira', 4],
+  [['polski', 'Polish'], 'polski', 1, 'marzec', 'poniedziałek', 4],
+];
+test('SET LANGUAGE sets the names of the dates, the first day of the week and the order of a date', async () => {
+  for (const [names, ...expected] of LANGUAGES)
+    for (const name of names) {
+      const sql = `SET LANGUAGE ${name}; SELECT @@LANGUAGE AS a, @@DATEFIRST AS b, DATENAME(month, '2026-03-02') AS c, DATENAME(weekday, '2026-03-02') AS d, MONTH('03/04/2026') AS e`;
+      assert.deepEqual(readTdsReply(await tdsQuery(client, sql))[0].rows, [expected], name);
+    }
 });
 
 test('an aggregate with OVER runs over its partition and frame', async () => {
@@ -458,6 +534,7 @@ test('a date, a number and a text have one type each on the wire, and every colu
     ["CAST('2026-01-02' AS datetimeoffset)", TEXT, '1/2/2026 12:00:00 AM +00:00'],
     ["CAST('10:00' AS time)", [0x26, 8], 360000000000n],
     ['CAST(1.5 AS decimal(5,2))', NUMBER, '1.50000000000000000'],
+    ["CAST('1.5' AS decimal(38,1))", NUMBER, '1.50000000000000000'],
     ["CAST('abc' AS nvarchar(5))", TEXT, 'abc'],
     ['1', [0x26, 4], 1],
   ]) {
@@ -547,6 +624,107 @@ test('a write of orgdborgsettings keeps the elements it leaves out', async () =>
   await write('<EnableTDSEndpoint>true</EnableTDSEndpoint>');
 });
 
+test('a write of orgdborgsettings stores the text of a CDATA section, and one with a comment is refused', async () => {
+  const [{ organizationid }] = (await harness.call('admin', 'GET', 'organizations?$select=organizationid')).body.value;
+  const route = `organizations(${organizationid})`;
+  const write = (text) =>
+    harness.call('admin', 'PATCH', route, { orgdborgsettings: `<OrgSettings>${text}</OrgSettings>` });
+  const stored = async () =>
+    (await harness.call('admin', 'GET', `${route}?$select=orgdborgsettings`)).body.orgdborgsettings;
+  const { status } = await write(' <EnableTDSEndpoint><![CDATA[true]]></EnableTDSEndpoint> ');
+  assert.equal(status, 200); // these calls ask for the written row; without that the answer is 204
+  const before = await stored();
+  assert.match(before, /><EnableTDSEndpoint>true<\/EnableTDSEndpoint></);
+  const refused = await write(
+    '<EnableTDSEndpoint>true</EnableTDSEndpoint><!-- <EnableTDSEndpoint>false</EnableTDSEndpoint> -->',
+  );
+  assert.deepEqual(
+    [refused.status, refused.body.error],
+    [
+      400,
+      {
+        code: '0x80048514',
+        message:
+          'Invalid Organization Setting passed in: #comment. Please check the datatype and pass in an appropriate value.',
+      },
+    ],
+  );
+  assert.equal(await stored(), before);
+  assert.deepEqual(await values('SELECT 1 AS a'), [1]);
+});
+
+// The columns by which the recorded lists of these tables differ: those they have, and those they have not.
+const LISTS = {
+  contact: [
+    'accountiddsc int, accountidyominame nvarchar, parentcontactiddsc int, parentcustomeriddsc int, parentcustomeridtype int, transactioncurrencyiddsc int, isprivatename nvarchar, crm_moneyformatstring nvarchar, crm_priceformatstring nvarchar',
+    'isprivate, isautocreate, isautocreatename, creditlimit_base',
+  ],
+  systemuser: [
+    'businessunitiddsc int, organizationiddsc int, parentsystemuseriddsc int, transactioncurrencyidname nvarchar',
+    'transactioncurrencyiddsc, isactivedirectoryusername, calendaridname, crm_moneyformatstring, crm_priceformatstring',
+  ],
+  task: [
+    'activitytypecode int, activitytypecodename nvarchar, regardingobjectidname nvarchar, regardingobjecttypecode int',
+    'regardingobjectiddsc, regardingobjecttypecodename, transactioncurrencyiddsc, crm_moneyformatstring',
+  ],
+  annotation: [
+    'objecttypecode int, objecttypecodename nvarchar, objectidtypecode int, isprivatename nvarchar, iscompressedname nvarchar',
+    'objectidname, objectidyominame, objectiddsc, objectidtypecodename, crm_moneyformatstring',
+  ],
+};
+test('the standard tables have the columns that only SQL has', async () => {
+  for (const [table, [present, absent]] of Object.entries(LISTS)) {
+    const [{ columns }] = readTdsReply(await tdsQuery(client, `SELECT TOP 0 * FROM ${table}`));
+    const types = new Map(columns.map(({ name, info }) => [name, typeName(info)]));
+    for (const column of present.split(', ')) {
+      const [name, type] = column.split(' ');
+      assert.equal(types.get(name), type, `${table}.${name}`);
+    }
+    for (const name of absent.split(', ')) assert.equal(types.has(name), false, `${table}.${name}`);
+  }
+});
+
+test('the columns that only SQL has have the recorded values', async () => {
+  const currency = harness.store.state.tables.transactioncurrency[0];
+  const symbol = currency.currencysymbol;
+  await harness.store.transact(() => Object.assign(currency, { currencysymbol: '€', currencyname: 'Euro' }));
+  const create = async (route, body) => {
+    const { status, body: created } = await harness.call('admin', 'POST', `${route}?$select=createdon`, body);
+    assert.equal(status, 201, JSON.stringify(created));
+    return created;
+  };
+  const currencyBind = `/transactioncurrencies(${currency.transactioncurrencyid})`;
+  const { contactid } = await create('contacts', { firstname: 'Jo', lastname: 'Contoso' });
+  const { accountid } = await create('accounts', { name: 'Contoso Ltd.' });
+  await create('accounts', {
+    name: 'Contoso Unit',
+    'primarycontactid@odata.bind': `/contacts(${contactid})`,
+    'parentaccountid@odata.bind': `/accounts(${accountid})`,
+    'transactioncurrencyid@odata.bind': currencyBind,
+  });
+  const names = (lookup) => ['name', 'yominame', 'dsc'].map((suffix) => `${lookup}${suffix}`).join(', ');
+  const rowOf = async (columns, name) =>
+    readTdsReply(await tdsQuery(client, `SELECT ${columns} FROM account WHERE name = '${name}'`))[0].rows[0];
+  assert.deepEqual(await rowOf(names('primarycontactid'), 'Contoso Unit'), ['Jo Contoso', 'Jo Contoso', 0]);
+  assert.deepEqual(await rowOf(names('parentaccountid'), 'Contoso Unit'), ['Contoso Ltd.', null, 0]);
+  assert.deepEqual(await rowOf(names('parentaccountid'), 'Contoso Ltd.'), [null, null, 0]);
+  assert.deepEqual(await rowOf('createdbydsc, owneriddsc, owneridtype, isprivatename', 'Contoso Unit'), [
+    0,
+    0,
+    8,
+    'No',
+  ]);
+  const format = '"€"\u200B###,###,###,##0.00;("€"\u200B###,###,###,##0.00);"€"\u200B0.00';
+  assert.deepEqual(
+    await rowOf(
+      'transactioncurrencyidname, transactioncurrencyiddsc, crm_moneyformatstring, crm_priceformatstring',
+      'Contoso Unit',
+    ),
+    ['Euro', 0, format, format],
+  );
+  await harness.store.transact(() => Object.assign(currency, { currencysymbol: symbol }));
+});
+
 test('SELECT * of a standard table leaves out a column that no read returns, and keeps the label of a yes/no one', async () => {
   const namesOf = async (table) =>
     readTdsReply(await tdsQuery(client, `SELECT TOP 1 * FROM ${table}`))[0].columns.map(({ name }) => name);
@@ -555,7 +733,7 @@ test('SELECT * of a standard table leaves out a column that no read returns, and
   assert.equal(names.includes('isprivatename'), true);
 });
 
-// @test-kind unproven: the columns of these tables are not recorded; each is one that the Web API reads
+// @test-kind unproven: the columns of most of these tables are not recorded; each is one that the Web API reads
 test('SELECT * answers for the other standard tables', async () => {
   for (const table of [
     'contact',
@@ -570,6 +748,8 @@ test('SELECT * answers for the other standard tables', async () => {
   ]) {
     const reply = await tdsQuery(client, `SELECT TOP 1 * FROM ${table}`);
     assert.notEqual(reply[0], ERROR, table);
-    assert.equal(readTdsReply(reply)[0].columns.at(-1).name, 'crm_priceformatstring', table);
+    // The format of the currency stands at the end of a table with money columns only.
+    const last = readTdsReply(reply)[0].columns.at(-1).name;
+    assert.equal(last === 'crm_priceformatstring', table === 'contact', `${table}: ${last}`);
   }
 });

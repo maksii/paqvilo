@@ -16,7 +16,7 @@ import { createSecureContext } from 'node:tls';
 import { DataError } from './data-error.mjs';
 import { createSelfSignedCertificate } from './dataverse-tls.mjs';
 import { createTdsServer } from './dataverse-tds-protocol.mjs';
-import { buildCatalog, projectRow, sqlRow } from './dataverse-tds-catalog.mjs';
+import { buildCatalog, projectRow, readsAttribute, sqlRow } from './dataverse-tds-catalog.mjs';
 import { endpointError, withRequest } from './dataverse-tds-refusals.mjs';
 import { wireResultSet } from './dataverse-tds-wire-columns.mjs';
 import { executeBatch } from './dataverse-tds-sql-eval.mjs';
@@ -60,10 +60,10 @@ function hasReadableHeader(token) {
     return false;
   }
 }
+const sameId = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const refOf = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
 // The Web API attribute behind a catalog column: lookup columns read `_name_value`, so the select names the lookup.
 const attributeOf = (column) => column.source.attribute.replace(/^_(.+)_value$/, '$1');
-const hasAttribute = (column) => column.source.kind !== 'unrecorded'; // those are always NULL
 
 const ODATA_OPS = { '=': 'eq', '<>': 'ne', '<': 'lt', '<=': 'le', '>': 'gt', '>=': 'ge' };
 
@@ -152,7 +152,7 @@ async function scanTdsTable(catalog, logical, { columns, pushdown } = {}, contex
   const table = catalog.tables.get(logical);
   const url = new URL(`/api/data/${context.apiVersion}/${table.entitySet}`, context.origin);
   const wanted = columns ? table.columns.filter((c) => columns.includes(c.name)) : table.columns;
-  url.searchParams.set('$select', [...new Set(wanted.filter(hasAttribute).map(attributeOf))].join(','));
+  url.searchParams.set('$select', [...new Set(wanted.filter(readsAttribute).map(attributeOf))].join(','));
   if (pushdown) applyPushdown(url, table, pushdown);
   const rows = [];
   for (let next = url; next;) {
@@ -176,7 +176,7 @@ function maskedColumnsOf(catalog, fieldSecurity, user) {
     if (!cache.has(logical)) {
       const table = catalog.tables.get(logical);
       const masked = table.columns.filter(
-        (c) => hasAttribute(c) && fieldSecurity.maskedFor(user, table.logicalName, attributeOf(c), view),
+        (c) => readsAttribute(c) && fieldSecurity.maskedFor(user, table.logicalName, attributeOf(c), view),
       );
       cache.set(logical, new Set(masked.map((c) => c.name)));
     }
@@ -367,7 +367,9 @@ export async function startDataverseTds({
     try {
       const typeCode = (logical) =>
         store.state.mappings[logical]?.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(logical);
-      const catalog = buildCatalog({ store, metadataFields, typeCode });
+      const currency = (id) =>
+        store.tableRows('transactioncurrency').find((row) => sameId(row.transactioncurrencyid, id)) ?? null;
+      const catalog = buildCatalog({ store, metadataFields, typeCode, currency });
       const result = await executeBatch(sql, {
         catalog,
         maskedColumns: maskedColumnsOf(catalog, fieldSecurity?.(), user),
