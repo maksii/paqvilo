@@ -1665,6 +1665,10 @@ class IncludeTag extends Tag {
   }
   async render(context, out) {
     const partial = await this.engine.loadTemplate(context, this.templateName);
+    // The site cuts the quotes off the text of the tag, and cannot cut two characters off a name of one letter: such a
+    // variable never includes its template (recorded 2026-12-24, two runs).
+    if (this.templateName.length < 2)
+      throw new LiquidError('Length cannot be less than zero.\r\nParameter name: length');
     const shortened = this.templateName.slice(1, -1);
     const variable = await context.resolve(this.variableName ?? shortened, this.variableName != null);
     await context.stack(async () => {

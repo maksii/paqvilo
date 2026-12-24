@@ -271,6 +271,10 @@ visitor's cookies among them. Mirage prints the query and form values only. No o
 A page can read a cookie by its name, `{{ request.params.theme }}`, but never one of Mirage's own. Do not print the whole
 collection on a page.
 
+**A variable with a name of one letter cannot name a template** (recorded 2026-12-24, two runs).
+`{% assign p = 'x_part' %}{% include p %}` prints `Liquid error: Length cannot be less than zero.` and a line
+`Parameter name: length`, although the template exists. Two letters and more work.
+
 **Quotes do not protect an end mark** (recorded 2026-12-24, two runs). A tag ends at its first `%}`, and an output at its first
 `}}` or `%}`, also inside a quoted text. `X[{{ "a }} b" }}]` prints `X[ b" }}]`. An output that ends at `%}` stops the page:
 status 200, and the whole page is `Variable '{{ "a %}' was not properly terminated with regexp: (?-mix:\}\})`.

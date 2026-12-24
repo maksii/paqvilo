@@ -243,6 +243,8 @@ Then check the lists below for what your project uses.
   it, Home included, are missing too. The `parent` and `breadcrumbs` of `sitemap.current` end there as well.
 - `{{ snippets.editable }}` prints nothing, as on a hosted site. Use `page.editable`, or the wrapper of `{% editable %}`.
   That wrapper writes `data-languageContext` with a capital C; change a test that compares the text of the page.
+- `{% include p %}` with a variable of one letter prints `Liquid error: Length cannot be less than zero.`, as on a hosted
+  site. Give the variable a longer name.
 - There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,
