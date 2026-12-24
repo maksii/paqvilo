@@ -46,9 +46,10 @@ const QUERY_FINDINGS = new Set([
   'WEBAPI_NESTED_EXPAND_EMPTY',
 ]);
 const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path'];
-// The address of a portal Web API or OData feed read, and a key in it: what stands in parentheses, quoted text included.
+// The address of a portal Web API or OData feed read, and a key in it: what stands in parentheses, quoted text included
+// (a doubled quote is two quoted texts in a row).
 const KEYED_ADDRESS = /^\/_(?:api|odata)\//i;
-const ADDRESS_KEY = /\((?:'(?:[^']|'')*'|[^()'/])*\)/g;
+const ADDRESS_KEY = /\((?:'[^']*'|[^()'/])*\)/g;
 
 // The severity of a diagnostic: its own when valid, else derived from its code, its error and its HTTP status.
 function diagnosticSeverity(entry) {
