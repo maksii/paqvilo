@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataError, DataStore } from '../lib/data.mjs';
 import { exceedsPermissionLimit, unreportedFinding } from '../lib/permission-limit.mjs';
-import { grant, id, joinedViewSite, view, VISITOR } from './support/joined-view-site.mjs';
+import { grant, id, join, joinedViewSite, view, VISITOR } from './support/joined-view-site.mjs';
 
 const EXCEEDED = 'PERMISSION_LINK_BUDGET_EXCEEDED';
 const JOIN_ROWS = 'FETCH_JOIN_LIMIT_EXCEEDED';
@@ -86,6 +86,27 @@ for (const pipeline of [undefined, 'native-classic'])
     const [entry, ...others] = (await site.findings(EXCEEDED)).filter(({ path }) => path === '/tag/');
     assert.deepEqual([others.length, entry.count], [0, 4]);
   });
+
+test('a query with too many joins of its own is told so, not to change permissions', async (t) => {
+  // Sixteen joins of the query itself, one more than QueryLinkEntityLimit allows, beside two permissions.
+  const joins = Array.from({ length: 16 }, (_, index) => join('x_case', 'outer', '', `j${index}`)).join('');
+  const joined = view(joins, { columns: ['x_name'] });
+  const site = await openSite(t, 2, {
+    views: { refs: joined },
+    liquid: { own: `{% fetchxml q %}${joined.fetchXml}{% endfetchxml %}{{ q.results.entities.size }}` },
+  });
+  for (const read of [() => site.get('/own/'), () => site.list('refs')]) await read();
+  const findings = await site.findings(EXCEEDED);
+  assert.deepEqual(
+    findings.map(({ authoredLinks, limit, setting }) => [authoredLinks, limit, setting]),
+    Array.from({ length: 2 }, () => [16, 15, 'QueryLinkEntityLimit']),
+  );
+  for (const { message } of findings)
+    assert.equal(
+      message,
+      'The query has too many joins of its own: its 16 joins and filter links pass QueryLinkEntityLimit (15) without any table permission. Remove joins from the query.',
+    );
+});
 
 test('a raised limit answers every read without a finding', async (t) => {
   const platform = { QueryLinkEntityLimit: 50, FetchLinkAndFilterLimit: 50 };

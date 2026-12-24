@@ -10558,8 +10558,26 @@ export class DataStore {
     error.details = { ...error.details, permissionDiagnostic: finding };
     return reportReadLimit(error, diagnostic);
   }
+  /** The limit that the joins and filter links of the query itself pass, without those of table permissions. */
+  ownLinkLimit({ authoredXml, authoredLinkCount }) {
+    const limits = this.querySettings().fetchLimits;
+    // A list gives no query of its author: its own joins are those of the view and of $expand.
+    if (!authoredXml)
+      return authoredLinkCount > limits.links
+        ? { setting: 'QueryLinkEntityLimit', limit: limits.links, totalLinks: authoredLinkCount }
+        : null;
+    try {
+      assertLinkBudget(parseFetchXml(authoredXml), { limits });
+      return null;
+    } catch (error) {
+      if (!passesLinkLimit(error)) throw error;
+      return error.details;
+    }
+  }
   permissionJoinFinding(table, permissionQuery, error, note = '') {
-    const limit = error.details.limit ?? this.querySettings().fetchLimits.links;
+    const own = this.ownLinkLimit(permissionQuery);
+    const passed = own ?? error.details;
+    const limit = passed.limit ?? this.querySettings().fetchLimits.links;
     const repeatedJoins = repeatedPermissionJoins(
       permissionQuery.grantPaths,
       this.portalPermissions ?? this.state.permissions,
@@ -10575,12 +10593,14 @@ export class DataStore {
       generatedLinks: permissionQuery.permissionLinkCount,
       totalLinks: permissionQuery.totalLinkCount,
       limit,
-      setting: error.details.setting,
+      setting: passed.setting,
       ordinaryLinks: error.details.ordinaryLinks,
       filterLinks: error.details.filterLinks,
       grantPaths: permissionQuery.grantPaths,
       repeatedJoins,
-      message: `Table permissions expanded ${permissionQuery.authoredLinkCount} authored links to ${permissionQuery.totalLinkCount} total links; the limit that was passed is ${error.details.setting} (${limit}). Replace several permissions by one, or remove joins from the query.${repeated}${note}`,
+      message: own
+        ? `The query has too many joins of its own: its ${own.totalLinks} joins and filter links pass ${own.setting} (${limit}) without any table permission. Remove joins from the query.`
+        : `Table permissions expanded ${permissionQuery.authoredLinkCount} authored links to ${permissionQuery.totalLinkCount} total links; the limit that was passed is ${passed.setting} (${limit}). Replace several permissions by one, or remove joins from the query.${repeated}${note}`,
     };
   }
   /**

@@ -1107,6 +1107,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `PERMISSION_LINK_BUDGET_EXCEEDED` names the permissions that add the same join (`repeatedJoins`) and the join limit
   that was passed (`setting`). With `fetchLinkBudgetError: reported-counts`, the text for a query with too many joins
   stops counting at the first join over the limit, as Dataverse does; the error details keep the full counts.
+  For a query whose own joins pass the limit, the finding says so. It no longer advises to replace permissions.
 - The `@odata.nextLink` of an expanded collection carries the filter of the table permissions, and a many-to-many
   expansion has that link too. The hosted site refuses this link with 403, and so does Mirage. The new finding
   `WEBAPI_COLLECTION_ADDRESS_REFUSED` says how to read the rows instead: list the child table with a filter on its lookup.

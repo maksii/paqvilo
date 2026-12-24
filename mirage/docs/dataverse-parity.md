@@ -478,7 +478,8 @@ An authored join counts too: 15 Parent permissions and one authored join give th
 an `$expand` of that lookup works. The answers do not tell the cause. Mirage reports it to the developer, once for each read
 that fails, as the finding `PERMISSION_LINK_BUDGET_EXCEEDED` with the table, the number of joins, the limit that was passed
 (`setting` and `limit`) and the permissions that add the same join (`repeatedJoins`). To need fewer joins, replace
-permissions through the same lookup by one permission that covers them, or read the table with an OData list.
+permissions through the same lookup by one permission that covers them, or read the table with an OData list. When the
+joins and filter links of the query itself already pass a limit, the finding says so instead: remove joins from the query.
 
 An authored join to the parent table also holds the filters of that table's permissions, and they count with the joins. With 13
 Parent permissions one such join works (14 joins and 13 filter links) and two fail; with 14 permissions one fails (recorded
