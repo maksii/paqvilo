@@ -1,4 +1,4 @@
-import { stripTrailingCharacter } from './text-scanning.mjs';
+import { liquidCodeEnd, stripTrailingCharacter } from './text-scanning.mjs';
 // DotLiquid-compatible Liquid engine with Power Pages semantics.
 //
 // Power Pages renders Liquid with DotLiquid (SyntaxCompatibility.DotLiquid20) plus portal
@@ -538,28 +538,9 @@ function consumeTagBody(text, token, position, rawTags, add) {
   return name && rawTags.has(name) ? consumeRawTag(text, name, position, add) : position;
 }
 
-/** The end of an output: its first `}}` outside a quoted text, or -1. */
-function outputEnd(text, position) {
-  while (position < text.length) {
-    const ch = text[position++];
-    if (ch === '}' && text[position] === '}') return position + 1;
-    if (ch !== "'" && ch !== '"') continue;
-    const close = text.indexOf(ch, position);
-    if (close < 0) return -1;
-    position = close + 1;
-  }
-  return -1;
-}
-/** The end of a tag: its first `%}`, also inside a quoted text, as a hosted site reads it (captured with an open quote). */
-function tagEnd(text, position) {
-  const close = text.indexOf('%}', position);
-  return close < 0 ? -1 : close + 2;
-}
-
 /** One tag or output. */
 function scanDelimitedToken(text, start, opening, isTag, stats) {
-  const body = start + opening.length;
-  const end = isTag ? tagEnd(text, body) : outputEnd(text, body);
+  const end = liquidCodeEnd(text, start + opening.length, isTag);
   const position = end < 0 ? text.length : end;
   const token = text.slice(start, position);
   if (stats) stats.positions += position - start;

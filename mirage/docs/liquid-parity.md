@@ -271,8 +271,10 @@ visitor's cookies among them. Mirage prints the query and form values only. No o
 A page can read a cookie by its name, `{{ request.params.theme }}`, but never one of Mirage's own. Do not print the whole
 collection on a page.
 
-A tag `{% … %}` ends at its first `%}`, also inside a quoted text. This was recorded for a condition with an unpaired quote,
-which prints nothing; that a complete quoted text ends there too is inferred. An output `{{ … }}` may quote `}}`.
+**Quotes do not protect an end mark** (recorded 2026-12-24, two runs). A tag ends at its first `%}`, and an output at its first
+`}}` or `%}`, also inside a quoted text. `X[{{ "a }} b" }}]` prints `X[ b" }}]`. An output that ends at `%}` stops the page:
+status 200, and the whole page is `Variable '{{ "a %}' was not properly terminated with regexp: (?-mix:\}\})`.
+`{% assign x = "a }} b" %}` and `{{ "a {{ b" }}` work.
 
 ### Refused page addresses
 

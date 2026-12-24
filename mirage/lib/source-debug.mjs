@@ -4,6 +4,7 @@ import { parseFragment } from 'parse5';
 import YAML from 'yaml';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { identityMapUrl } from '../../lense/source-map.mjs';
+import { liquidCodeEnd } from './text-scanning.mjs';
 
 const debugging = new AsyncLocalStorage();
 // A runtime request owns its debugger policy, including nested templates and controls.
@@ -111,7 +112,7 @@ export function debugMarkup(source, file, { onEdits } = {}) {
 // executable script locations still map to the unmodified authored source.
 function liquidTagName(text, begin, end, kind) {
   if (kind !== '%') return null;
-  return /^-?\s*(\w+)/.exec(text.slice(begin + 2, end < 0 ? text.length : end))?.[1]?.toLowerCase();
+  return /^-?\s*(\w+)/.exec(text.slice(begin + 2, end < 0 ? text.length : end - 2))?.[1]?.toLowerCase();
 }
 function markupOutsideLiquid(text) {
   const chunks = [];
@@ -138,8 +139,8 @@ function markupOutsideLiquid(text) {
       cursor = begin + 1;
       continue;
     }
-    const end = liquidTokenEnd(text, begin + 2, kind);
-    const finish = end < 0 ? text.length : end + 2;
+    const end = liquidCodeEnd(text, begin + 2, kind === '%');
+    const finish = end < 0 ? text.length : end;
     const name = liquidTagName(text, begin, end, kind);
     if (name === 'raw') raw = true;
     chunks.push(text.slice(from, begin), text.slice(begin, finish).replace(/[^\r\n]/g, ' '));
@@ -147,19 +148,4 @@ function markupOutsideLiquid(text) {
   }
   chunks.push(text.slice(from));
   return chunks.join('');
-}
-
-// Match the Liquid parser: a tag ends at its first end mark. In an output a quoted fragment runs to the next
-// matching quote. Backslashes are literal; they do not escape that closing quote.
-function liquidTokenEnd(text, cursor, kind) {
-  if (kind === '%') return text.indexOf('%}', cursor);
-  while (cursor < text.length) {
-    const character = text[cursor++];
-    if (character === '"' || character === "'") {
-      const quote = text.indexOf(character, cursor);
-      if (quote < 0) return -1;
-      cursor = quote + 1;
-    } else if (character === '}' && text[cursor] === '}') return cursor - 1;
-  }
-  return -1;
 }

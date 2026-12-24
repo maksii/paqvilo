@@ -247,7 +247,8 @@ Then check the lists below for what your project uses.
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,
   `#.##` writes `.5` for 0.5, and a comma at the end of a format divides by 1000.
-- A Liquid tag ends at its first `%}`, also inside quotes. Move a `%}` out of a quoted text.
+- A Liquid tag ends at its first `%}`, and an output at its first `}}` or `%}`, also inside quotes. A `%}` in an output
+  stops the whole page. Assign a text with `}}` in a tag first, and move a `%}` out of a quoted text.
 - A page request with markup in a query value (`<b`, `&#`) or with `<`, `>` or `&` in its path answers 500, as a hosted
   site does. A web file with `&` in its name is refused too. Correct tests that expect the page. Send a FetchXML paging
   cookie in a form post. `observed.requestValidation: diagnostic` turns this

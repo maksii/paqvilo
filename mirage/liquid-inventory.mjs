@@ -29,6 +29,7 @@ import path from 'node:path';
 import { importPortal } from './lib/importer.mjs';
 import { createPortalRenderer } from './lib/liquid.mjs';
 import { Block, Variable } from './lib/liquid-engine.mjs';
+import { liquidCodeEnd } from './lib/text-scanning.mjs';
 import { findingSummary, sortFindings, summaryLines } from '../lense/findings.mjs';
 import { printableText } from '../lense/printable.mjs';
 
@@ -316,7 +317,7 @@ function sourcesForValues(values, record, kind, isActive, portal) {
   return sources;
 }
 
-/** Position-aware token scan mirroring the DotLiquid tokenizer's quote handling. */
+/** Position-aware token scan that ends each tag and output where the DotLiquid tokenizer of a hosted site does. */
 export function scanTokens(source, rawTags) {
   const text = String(source ?? '');
   const tokens = [];
@@ -340,25 +341,11 @@ export function scanTokens(source, rawTags) {
 
 function readLiquidToken(text, match) {
   const isTag = match[0] === '{%';
-  let i = match.index + 2;
-  let closed = false;
-  while (i < text.length) {
-    const ch = text[i++];
-    if (ch === "'" || ch === '"') {
-      const end = text.indexOf(ch, i);
-      if (end < 0) {
-        i = text.length;
-        break;
-      }
-      i = end + 1;
-    } else if ((isTag ? ch === '%' : ch === '}') && text[i] === '}') {
-      i++;
-      closed = true;
-      break;
-    }
-  }
+  const end = liquidCodeEnd(text, match.index + 2, isTag);
+  const i = end < 0 ? text.length : end;
+  const closed = end >= 0 && text.startsWith(isTag ? '%}' : '}}', end - 2);
   const markup = text
-    .slice(match.index + 2, closed ? i - 2 : i)
+    .slice(match.index + 2, end < 0 ? i : i - 2)
     .replace(/^-/, '')
     .replace(/-$/, '');
   return { token: { type: isTag ? 'tag' : 'output', offset: match.index, markup, closed }, position: i };
