@@ -160,6 +160,7 @@ function lintOptions(cwd, profile) {
       // S7721 reports function declarations and expressions only: the server left every arrow function alone.
       'unicorn/consistent-function-scoping': ['error', { checkArrowFunctions: false }],
       'max-params': ['error', 7], // S107
+      'no-lonely-if': 'error', // S6660
       // unicorn/prefer-global-this leaves `typeof window` alone; SonarQube S7764 reports it.
       // ponytail: selector is scope-blind (a local named window/self/global is reported too); a scope-aware rule if that ever happens.
       'no-restricted-syntax': [

@@ -3274,10 +3274,13 @@ export function createRecordHandlers({
     )
       delete formatted[CURRENCY];
   }
-  function formatRow(c, mapping, row, options) {
-    const formatted = c.formatter.formatEntity(row, mapping, options);
+  function shapeUnpublishedVersion(c, mapping, row, formatted) {
     const pending = c.unpublished ? unpublishedVersion(store, mapping, row[mapping.idColumn]) : null;
     if (pending && formatted['@odata.etag']) formatted['@odata.etag'] = `W/"${pending}"`;
+  }
+  function formatRow(c, mapping, row, options) {
+    const formatted = c.formatter.formatEntity(row, mapping, options);
+    shapeUnpublishedVersion(c, mapping, row, formatted);
     dropCurrencyColumns(c, mapping, formatted, options);
     shapeOwnerAnnotations(formatted, mapping.logicalName);
     // Keyed organization-owned reads retain their organization lookup under $select;

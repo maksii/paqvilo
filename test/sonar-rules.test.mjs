@@ -163,7 +163,7 @@ test('a test that asserts only through an arrow-function helper is reported, as 
   assert.deepEqual(await reported('HEAD', 1), ['test/helper.test.mjs:4 sonarjs/assertions-in-tests']);
 });
 
-test('sources are checked by the sonarjs rules that need type information and by the parameter limit', async (t) => {
+test('sources are checked by the sonarjs rules that need type information by the parameter limit and by the rule against an if alone in an else', async (t) => {
   const { write, commit, reported } = gitFixture(t);
   write('README.md', 'Fixture\n');
   commit('base');
@@ -173,6 +173,13 @@ test('sources are checked by the sonarjs rules that need type information and by
       'export const total = [1, 2].reduce((sum, value) => sum + value);',
       'export const seven = (a, b, c, d, e, f, g) => [a, b, c, d, e, f, g];',
       'export const eight = (a, b, c, d, e, f, g, h) => [a, b, c, d, e, f, g, h];',
+      'export function sign(value) {',
+      '  if (value > 0) return 1;',
+      '  else {',
+      '    if (value < 0) return -1;',
+      '  }',
+      '  return 0;',
+      '}',
       '',
     ].join('\n'),
   );
@@ -180,6 +187,7 @@ test('sources are checked by the sonarjs rules that need type information and by
   assert.deepEqual(await reported('HEAD', 1), [
     'lib/typed.mjs:1 sonarjs/reduce-initial-value',
     'lib/typed.mjs:3 max-params',
+    'lib/typed.mjs:7 no-lonely-if',
   ]);
 });
 

@@ -716,52 +716,50 @@ export function buildPermissionModel(
         if (inactive || below?.open === false) parent ??= inactive;
         else if (!parent)
           disable(rule, 'PERMISSION_PARENT_MISSING', missingParentReason(rule, sourceDefinitions.has(parentId)));
+        else if (parent.enabled === false)
+          disable(rule, 'PERMISSION_PARENT_DISABLED', 'The source parent permission is disabled or unresolved.');
+        else if (parent.scope === 'custom')
+          disable(
+            rule,
+            'PERMISSION_CUSTOM_ACCESS_CHILD_UNSUPPORTED',
+            'A child permission rooted in Custom Access requires separate qualification.',
+          );
         else {
-          if (parent.enabled === false)
-            disable(rule, 'PERMISSION_PARENT_DISABLED', 'The source parent permission is disabled or unresolved.');
-          else if (parent.scope === 'custom')
+          const own = linkedIds.filter((roleId) => identityModel.roles.has(roleId)),
+            inherited = parent.roleIds ?? [];
+          const outside = own.filter((role) => !inherited.includes(role));
+          const effective =
+            childRoleMode === 'intersect' && linkedIds.length
+              ? own.filter((role) => inherited.includes(role))
+              : [...inherited];
+          if (outside.length)
+            diagnostics.push({
+              code: 'PERMISSION_CHILD_ROLE_NOT_ON_PARENT',
+              id: rule.id,
+              entity: rule.entity,
+              roleIds: outside,
+              message:
+                "One or more roles applied to this child permission aren't available to its parent table permission; they cannot grant access through the parent: " +
+                outside.map((role) => identityModel.roles.get(role)?.name ?? role).join(', '),
+            });
+          if (childRoleMode === 'inherit' && own.length && (outside.length || own.length !== inherited.length))
+            diagnostics.push({
+              code: 'PERMISSION_CHILD_ROLES_INHERITED',
+              id: rule.id,
+              entity: rule.entity,
+              ownRoleIds: own,
+              message:
+                "Child permission roles are inherited from the parent permission; this child's own web-role links do not narrow access. Set settings.childPermissionRoles to 'intersect' to evaluate only roles shared with the parent.",
+            });
+          rule.roleIds = effective;
+          rule.roles = effective.map((role) => identityModel.roles.get(role)?.name ?? role);
+          rule.inheritedRoles = childRoleMode === 'inherit' || !linkedIds.length;
+          if (!effective.length)
             disable(
               rule,
-              'PERMISSION_CUSTOM_ACCESS_CHILD_UNSUPPORTED',
-              'A child permission rooted in Custom Access requires separate qualification.',
+              'PERMISSION_CHILD_ROLES_UNAVAILABLE',
+              "None of this child permission's web roles is available to its parent permission.",
             );
-          else {
-            const own = linkedIds.filter((roleId) => identityModel.roles.has(roleId)),
-              inherited = parent.roleIds ?? [];
-            const outside = own.filter((role) => !inherited.includes(role));
-            const effective =
-              childRoleMode === 'intersect' && linkedIds.length
-                ? own.filter((role) => inherited.includes(role))
-                : [...inherited];
-            if (outside.length)
-              diagnostics.push({
-                code: 'PERMISSION_CHILD_ROLE_NOT_ON_PARENT',
-                id: rule.id,
-                entity: rule.entity,
-                roleIds: outside,
-                message:
-                  "One or more roles applied to this child permission aren't available to its parent table permission; they cannot grant access through the parent: " +
-                  outside.map((role) => identityModel.roles.get(role)?.name ?? role).join(', '),
-              });
-            if (childRoleMode === 'inherit' && own.length && (outside.length || own.length !== inherited.length))
-              diagnostics.push({
-                code: 'PERMISSION_CHILD_ROLES_INHERITED',
-                id: rule.id,
-                entity: rule.entity,
-                ownRoleIds: own,
-                message:
-                  "Child permission roles are inherited from the parent permission; this child's own web-role links do not narrow access. Set settings.childPermissionRoles to 'intersect' to evaluate only roles shared with the parent.",
-              });
-            rule.roleIds = effective;
-            rule.roles = effective.map((role) => identityModel.roles.get(role)?.name ?? role);
-            rule.inheritedRoles = childRoleMode === 'inherit' || !linkedIds.length;
-            if (!effective.length)
-              disable(
-                rule,
-                'PERMISSION_CHILD_ROLES_UNAVAILABLE',
-                "None of this child permission's web roles is available to its parent permission.",
-              );
-          }
         }
       }
       // Without its parent permission a relationship cannot be checked, and the reason above says so.
