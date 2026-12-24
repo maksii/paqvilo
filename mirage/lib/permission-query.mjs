@@ -33,6 +33,18 @@ export function decidingGrants(grants, right) {
   const others = grants.filter((grant) => !belowInactiveParent(grant));
   return others.length ? others : grants;
 }
+const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
+/** Whether a request comes from a visitor who is not signed in. */
+export const isAnonymous = (identity) => !identity.admin && !identity.id && !identity.contactId;
+/**
+ * The id that a Contact, Account or Self permission compares its column with, or null. For a visitor who is not signed in the
+ * portal sends the empty id, so the condition stands and matches nothing (recorded 2026-12-24, two runs, for Contact and
+ * Account). A signed-in visitor without an account and the Self scope are not recorded.
+ */
+export function visitorId(identity, scope) {
+  const own = scope === 'account' ? identity.accountId : (identity.contactId ?? identity.id);
+  return own || (scope !== 'self' && isAnonymous(identity) ? EMPTY_ID : null);
+}
 /** The lookup column that each right of this permission only asks to be filled, further below an inactive permission. */
 export const filledLookup = (grant) => grant.observedOrphanAncestor?.field;
 /** Whether the rights of a permission cover every row of its table. */
@@ -788,7 +800,7 @@ function permissionPathStep(context, state, current, descriptors) {
   if (scope === 'global')
     return { terminal: { attribute: primaryPermissionKey(context, current.entity), operator: 'not-null' } };
   if (!['contact', 'account', 'self'].includes(scope)) return {};
-  const value = scope === 'account' ? context.identity.accountId : (context.identity.contactId ?? context.identity.id);
+  const value = visitorId(context.identity, scope);
   if (!value) return {};
   return { terminal: identityPermissionTerminal(context, current, scope, value, descriptors) };
 }

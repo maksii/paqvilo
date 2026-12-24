@@ -900,6 +900,10 @@ One level further down, the permission has a condition of its own, the filled lo
 Mirage applies the same rule to Append and Append To, which is not recorded. A second permission with Create is not recorded
 either; each of the two then admits new rows.
 
+**Warning:** when the permission below the inactive one has the web role for anonymous users, visitors who are not signed in
+read the same rows: directly below it all rows of the table. The finding below says so
+([visitors who are not signed in](#visitors-who-are-not-signed-in)).
+
 A permission directly below the inactive one adds nothing to the
 [limit of joins and filter links](#joins-that-permissions-add). The other permissions of the table count as usual.
 
@@ -940,6 +944,28 @@ Only an inactive parent permission in the portal export counts. A parent permiss
 that no selected Solution defines and a cycle keep the child permission closed. So does a parent permission that you delete
 in `/_sim/`. The local copies of the exported permissions follow the same rule as the export, and a child permission that you
 switch off in `/_sim/` stays off.
+
+#### Visitors who are not signed in
+
+For table permissions, a visitor who is not signed in is a visitor with the empty id. A Contact or Account permission with the
+web role for anonymous users, or a Parent permission below one, still counts for a read, and its condition matches nothing
+(recorded 2026-12-24, two runs):
+
+| Permissions with the role                                           | List, `fetchXml` and Liquid           | Read by id      |
+| ------------------------------------------------------------------- | ------------------------------------- | --------------- |
+| None                                                                | 403 `90040120`, and no rows in Liquid | 403 `90040120`  |
+| Contact, Account, or Parent below one of them                       | 200 without rows                      | 403 `90040120`  |
+| Only one directly below an [inactive permission](#inactive-parents) | **All rows**                          | 200 for any row |
+| That one and a Contact permission                                   | 200 without rows                      | 403 `90040120`  |
+
+The query compares with `00000000-0000-0000-0000-000000000000`, in an OData list with the same id in braces. A row with an empty
+lookup does not match. These cases are not recorded:
+
+- A row that really holds the empty id: Mirage keeps it closed.
+- Changes by such a visitor: Contact, Account, Self and Parent permissions of an active chain give none in Mirage. A
+  permission below an inactive one gives its rights as it does to other visitors.
+- Joins and `$expand`: Mirage shows no row of a table that only such permissions cover.
+- A chain that ends in the Self scope: Mirage answers 403, as a site does for a Self permission on contacts.
 
 #### Parent-scope create
 

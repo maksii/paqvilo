@@ -1628,7 +1628,7 @@ test("Web API responses carry the site's HTTP/* headers and no X-Content-Type-Op
   assert.equal((await off.json('/_api/accounts?$select=name')).headers.get('content-security-policy'), null);
 });
 
-test('Self, Contact and Account grants give anonymous visitors no read permission', async (t) => {
+test('Self, Contact and Account grants give anonymous visitors no row', async (t) => {
   const denied = "You don't have permission to read the contact table.";
   for (const scope of ['self', 'contact', 'account']) {
     const { json } = await start(t, {
@@ -1637,6 +1637,11 @@ test('Self, Contact and Account grants give anonymous visitors no read permissio
       ]),
     });
     const read = await json('/_api/contacts?$select=fullname');
+    // The site compares with the empty id under Contact and Account: a list without rows (recorded 2026-12-24, two runs).
+    if (scope !== 'self') {
+      assert.deepEqual([read.status, read.body.value], [200, []], scope);
+      continue;
+    }
     assert.equal(read.status, 403, scope);
     assert.deepEqual(read.body.error, { code: '90040120', message: denied }, scope);
   }

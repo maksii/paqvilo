@@ -138,6 +138,7 @@ import {
   belowInactiveParent,
   decidingGrants,
   filledLookup,
+  isAnonymous,
   openViewJoins,
   PARENT_OF_READ,
   parentRight,
@@ -5574,7 +5575,7 @@ export class DataStore {
     if (identity.roleSource === 'memberships') implicitRoles = [];
     else if (identity.id || identity.contactId) implicitRoles = ['Authenticated Users'];
     const roles = new Set([...(identity.roles ?? []), ...implicitRoles]);
-    const anonymous = !identity.admin && !identity.id && !identity.contactId;
+    const anonymous = isAnonymous(identity);
     const granted = (this.portalPermissions ?? this.state.permissions).filter(
       (p) =>
         p.enabled !== false &&
@@ -5584,7 +5585,7 @@ export class DataStore {
         (identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
           ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
           : !p.roles?.length || p.roles.some((r) => roles.has(r))) &&
-        (unusable || !anonymous || this.grantsWithoutContact(p)),
+        (unusable || !anonymous || this.grantsWithoutContact(p, operation)),
     );
     // Enhanced authorization: a grant also needs the Dataverse privilege of its mapped security role (portal-authorization.mjs).
     const usable = this.portalAuthorization
@@ -5593,15 +5594,17 @@ export class DataStore {
     return unusable ? usable : decidingGrants(usable, operation);
   }
   /**
-   * Whether a table permission can grant anything to a visitor without a contact. The
-   * Self, Contact and Account scopes, and parent chains rooted in them, need the
-   * signed-in contact, so for anonymous visitors they grant nothing and a table they
-   * alone cover answers 403 90040120. Natively, a Self grant on the Anonymous
-   * Users role still answers 403 to an anonymous contacts read.
+   * Whether a table permission counts for a visitor without a contact. For a read, the
+   * Contact and Account scopes and parent chains rooted in them count: the portal compares
+   * with the empty id (visitorId), so a list answers 200 without rows and a read by id 403
+   * 90040120 (recorded 2026-12-24, two runs). Natively, a Self grant on the Anonymous Users
+   * role still answers 403 to an anonymous contacts read. Writes are not recorded: none of
+   * these scopes gives one.
    */
-  grantsWithoutContact(rule, seen = new Set()) {
+  grantsWithoutContact(rule, operation, seen = new Set()) {
     const scope = rule.scope ?? 'global';
     if (scope === 'global' || scope === 'custom') return true;
+    if (scope === 'contact' || scope === 'account') return operation === 'read' || operation === PARENT_OF_READ;
     if (rule.observedOrphanParent?.field) return true;
     if (scope !== 'parent' || seen.has(rule.id)) return false;
     seen.add(rule.id);
@@ -5610,7 +5613,7 @@ export class DataStore {
       parentId == null
         ? null
         : (this.portalPermissions ?? this.state.permissions).find((p) => p.enabled !== false && equal(p.id, parentId));
-    return Boolean(parent) && this.grantsWithoutContact(parent, seen);
+    return Boolean(parent) && this.grantsWithoutContact(parent, operation, seen);
   }
   /**
    * Per-evaluation indexes and results for table-permission checks. Parent
@@ -10416,11 +10419,25 @@ export class DataStore {
       this.rules(node.attrs.name, 'read', identity).some((rule) => rule.scope === 'custom')
     );
   }
+  /**
+   * Whether the condition of a table compares with the empty id of a visitor who is not signed in. Its rows are checked in
+   * every pipeline: a row that really holds the empty id stays closed. What a hosted site does with such a row is not recorded.
+   */
+  comparesEmptyId(node, identity) {
+    if (!isAnonymous(identity)) return false;
+    const grants = this.rules(this.resolveMapping(node.attrs.name).logicalName, 'read', identity);
+    return grants.length > 0 && !grants.some(opensEveryRow);
+  }
   /** The tables of a native-classic query whose rows are not checked. */
   nativeQueryNodes(plan, permissionLinkNodes, identity, options) {
     const open = this.openViewLinks(plan.root, identity, options);
     const links = open ? plan.links.filter((link) => permissionLinkNodes.has(link) || open.has(link)) : plan.links;
-    return new Set([plan.root, ...links].filter((node) => this.readsWithoutRowCheck(node, identity)));
+    return new Set(
+      [plan.root, ...links].filter(
+        (node) =>
+          this.readsWithoutRowCheck(node, identity) && (open?.has(node) || !this.comparesEmptyId(node, identity)),
+      ),
+    );
   }
   preparePortalFetchXml(xml, identity, options) {
     const webapi = options.profile === 'webapi';

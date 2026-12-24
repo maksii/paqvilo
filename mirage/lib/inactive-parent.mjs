@@ -130,6 +130,12 @@ function liveSite(facts, effect, gap) {
   return `The live site then shows ${rows} ${holders}.${changes(facts)}`;
 }
 
+/** A web role for visitors who are not signed in opens the same rows to them (reads directly below: 2026-12-24, two runs). */
+const withoutSignIn = ({ rule, anonymousRole }, effect) =>
+  anonymousRole && (effect === 'all' || effect === 'filled')
+    ? ` Visitors who are NOT signed in read these rows too, because ${quoted(rule)} has the web role "${anonymousRole}".`
+    : '';
+
 /** Why Mirage keeps the permission closed although the live site opens it, or null. */
 function closedBecause({ rule, parent, above, setting, switchedOff, closed }) {
   if (switchedOff) return `the local copy of ${quoted(rule)} is switched off`;
@@ -153,8 +159,9 @@ function mirageAnswer(facts, effect, open) {
  * What the inactive permission `inactive` does to the permission `rule` below it: `{ open, effect, depth, inactive, message }`.
  * The other facts: `parent` (the direct parent permission), `above` (what this function gave for that parent, or null when it
  * is the inactive one), `ownRoleIds` (the active web roles that the export gives the permission itself), `relationship` (its
- * relationship metadata), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans), `switchedOff` (the local
- * copy was switched off in the administration) and `closed` (Mirage has closed the permission for another reason).
+ * relationship metadata), `anonymousRole` (the name of its web role for visitors who are not signed in, when these can read
+ * data), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans), `switchedOff` (the local copy was switched off
+ * in the administration) and `closed` (Mirage has closed the permission for another reason).
  */
 export function accessBelowInactive(facts) {
   const { rule, inactive, above } = facts;
@@ -175,7 +182,7 @@ export function accessBelowInactive(facts) {
     effect,
     depth,
     inactive,
-    message: `${place} is switched off in the portal export. ${liveSite(facts, effect, gap)}${mirageAnswer(facts, effect, open)} ${advice}`,
+    message: `${place} is switched off in the portal export. ${liveSite(facts, effect, gap)}${withoutSignIn(facts, effect)}${mirageAnswer(facts, effect, open)} ${advice}`,
   };
 }
 

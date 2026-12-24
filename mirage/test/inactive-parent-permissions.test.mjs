@@ -216,7 +216,7 @@ async function writeExport(t, records = permissions(), relationships = RELATIONS
   return directory;
 }
 
-async function start(t, directory, { observed, initial = state(), stateFile } = {}) {
+async function start(t, directory, { observed, initial = state(), stateFile, anonymous = false } = {}) {
   const app = await createSimulator({
     sourceDir: path.join(directory, 'portal'),
     solutionRoots: [path.join(directory, 'solution')],
@@ -227,7 +227,7 @@ async function start(t, directory, { observed, initial = state(), stateFile } = 
     initial,
   });
   ownedFixture(t).add(() => app.close());
-  const { cookieHeader: cookie } = app.signIn(ME, { roles: ['Member'] });
+  const cookie = anonymous ? '' : app.signIn(ME, { roles: ['Member'] }).cookieHeader;
   const ask = async (route, init = {}) => {
     const response = await fetch(app.url + route, { ...init, headers: { cookie, ...init.headers } });
     const body = await response.text();
@@ -972,6 +972,154 @@ for (const [name, change, second, { update, remove = update, links = [] }] of [
       );
     }
   });
+
+const ANONYMOUS_ROLE = id('32');
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+const anonymousRole = {
+  'portal/webrole.yml': `- adx_webroleid: ${ROLE}\n  adx_name: Member\n- adx_webroleid: ${ANONYMOUS_ROLE}\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true\n`,
+};
+/** The chain of x_part with the web role of visitors who are not signed in on `open`; `own` is the second permission. */
+function anonymousRecords(change, open, second) {
+  const records = writable(change);
+  if (second) records.own = SECOND.contact.records.own;
+  return Object.fromEntries(
+    Object.entries(records).map(([key, record]) => [
+      key,
+      { ...record, adx_entitypermission_webrole: open.includes(key) ? [ANONYMOUS_ROLE] : [ROLE] },
+    ]),
+  );
+}
+function anonymousState() {
+  const initial = state();
+  const row = (x_partid, x_name, [step, person]) => ({
+    x_partid,
+    x_name,
+    x_step: step && ref(step, 'x_step'),
+    x_person: person && ref(person, 'contact'),
+  });
+  initial.tables.x_part = PAIR_ROWS.map((name) => row(pairId(name), name, PAIRS[name]));
+  return initial;
+}
+const CHAIN = ['accounts', 'steps', 'parts'];
+const NO_ONE = oneOf(`<condition attribute="x_person" operator="eq" value="${NOBODY}" />`);
+const NO_ACCOUNT = oneOf(
+  `<condition entityname="generated_alias_x_acct_0" attribute="x_account" operator="eq" value="${NOBODY}" />`,
+);
+for (const [name, change, open, second, { rows, filter }] of [
+  ['no permission has the role', allActive, [], true, { rows: null }],
+  ['every level is active', allActive, CHAIN, false, { rows: [], filter: NO_ACCOUNT }],
+  ['every level is active, with a second one', allActive, [...CHAIN, 'own'], true, { rows: [] }],
+  ['directly below the inactive one', middleInactive, CHAIN, false, { rows: PAIR_ROWS, filter: EMPTY }],
+  [
+    'directly below the inactive one, with a second one',
+    middleInactive,
+    [...CHAIN, 'own'],
+    true,
+    { rows: [], filter: NO_ONE },
+  ],
+  [
+    'directly below the inactive one, with a second one, the top one without the role',
+    middleInactive,
+    ['steps', 'parts', 'own'],
+    true,
+    { rows: [], filter: NO_ONE },
+  ],
+  ['only the second one has the role', middleInactive, ['own'], true, { rows: [], filter: NO_ONE }],
+])
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a visitor who is not signed in has the empty id, so a Contact or Account condition stands and matches nothing, and an open table is open to this visitor too
+  test(`what a visitor who is not signed in reads (${name})`, async (t) => {
+    const directory = await writeExport(t, anonymousRecords(change, open, second), RELATIONSHIPS, anonymousRole);
+    const site = await start(t, directory, { initial: anonymousState(), anonymous: true });
+    const { api, liquid } = site;
+    const sorted = rows?.toSorted();
+    assert.deepEqual(names(await api('x_parts?$select=x_name')), sorted ?? REFUSED);
+    assert.deepEqual(names(await api(`x_parts?fetchXml=${encodeURIComponent(rowsOf('x_part'))}`)), sorted ?? REFUSED);
+    for (const row of PAIR_ROWS) {
+      const { status, body } = await api(`x_parts(${pairId(row)})?$select=x_name`);
+      assert.deepEqual([status, body.x_name ?? body.error.code], rows?.includes(row) ? [200, row] : REFUSED, row);
+    }
+    const read = await liquid('parts');
+    assert.equal(read.rows, (sorted ?? []).map((row) => `${row};`).join(''));
+    if (!filter) return;
+    assert.ok(read.xml.includes(`<filter type="and">${filter}</filter>`), read.xml);
+    assert.equal(/^<fetch [^>]*distinct="true"/.test(read.xml), filter !== EMPTY);
+  });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the OData list query of a visitor who is not signed in compares with the empty id in braces, and has no filter when the only permission is directly below an inactive one
+test('the OData list query of a visitor who is not signed in', () => {
+  const contact = { ...PART, id: 'own', scope: 'contact', field: 'x_person', relationship: undefined };
+  const sent = (permissions) =>
+    compileODataPermissionQuery(rowsOf('x_part'), { permissions, identity: { roles: ['Member'] } }).xml;
+  const condition = `<condition attribute="x_person" operator="eq" value="{${NOBODY}}" />`;
+  for (const permissions of [[contact], [EVERY_ROW, contact]])
+    assert.ok(sent(permissions).includes(`<filter type="and">${condition}</filter>`));
+  assert.doesNotMatch(sent([EVERY_ROW]), /<filter/);
+});
+
+// @test-kind security+unproven: no recording has a row that holds the empty id; it stays closed to a visitor who is not signed in on every lane and pipeline, also joined and expanded
+test('a row that holds the empty id is closed to a visitor who is not signed in', async (t) => {
+  const pipelines = {
+    tablePermissionQueryPipeline: 'native-classic',
+    odataPermissionQueryPipeline: 'native-classic',
+  };
+  const joined = `<fetch><entity name="x_item">${NAME}<link-entity name="x_part" from="x_item" to="x_itemid" alias="j">${NAME}</link-entity></entity></fetch>`;
+  for (const observed of [undefined, pipelines]) {
+    const records = anonymousRecords(middleInactive, [...CHAIN, 'own', 'items'], true);
+    records.refs = permission('47', 'Refs', 'x_ref', 'global', { adx_entitypermission_webrole: [ANONYMOUS_ROLE] });
+    const initial = anonymousState();
+    Object.assign(initial.tables.x_part[0], {
+      x_person: { id: NOBODY, logical_name: 'contact' },
+      x_item: ref('55', 'x_item'),
+    });
+    initial.tables.x_ref = [
+      { x_refid: id('c0'), x_name: 'ref', x_part: { id: pairId('own'), logical_name: 'x_part' } },
+    ];
+    const directory = await writeExport(t, records, RELATIONSHIPS, anonymousRole);
+    const { api, liquid } = await start(t, directory, { initial, observed, anonymous: true });
+    const expanded = await api('x_refs?$select=x_name&$expand=x_part($select=x_name)');
+    assert.deepEqual([expanded.status, expanded.body.value?.map((row) => row.x_part)], [200, [null]]);
+    assert.deepEqual(names(await api('x_parts?$select=x_name')), []);
+    assert.deepEqual(names(await api(`x_parts?fetchXml=${encodeURIComponent(rowsOf('x_part'))}`)), []);
+    assert.deepEqual(names(await api(`x_parts(${pairId('own')})?$select=x_name`)), REFUSED);
+    assert.equal((await liquid('parts')).rows, '');
+    assert.deepEqual(names(await api('x_items?$select=x_name')), ['I1']);
+    const through = await api(`x_items?fetchXml=${encodeURIComponent(joined)}`);
+    assert.deepEqual([through.status, through.body.value], [200, []]);
+  }
+});
+
+// @test-kind unproven: the writes of a visitor who is not signed in are not recorded; a Contact, Account or Parent permission of an active chain gives none
+test('a scoped permission gives a visitor who is not signed in no write', async (t) => {
+  const records = anonymousRecords(allActive, [...CHAIN, 'own'], true);
+  Object.assign(records.own, { adx_create: true, adx_write: true, adx_delete: true });
+  const directory = await writeExport(t, records, RELATIONSHIPS, anonymousRole);
+  const { app, write } = await start(t, directory, { initial: anonymousState(), anonymous: true });
+  const before = JSON.stringify(app.store.state.tables.x_part);
+  for (const row of PAIR_ROWS)
+    for (const method of ['PATCH', 'DELETE'])
+      assert.equal((await write(method, `x_parts(${pairId(row)})`, { x_name: 'changed' })).status, 403);
+  assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, 403);
+  assert.equal(JSON.stringify(app.store.state.tables.x_part), before);
+});
+
+// @test-kind contract: the finding says plainly that an open table is open without signing in, only when the permission has the web role for that
+test('the finding warns that visitors who are not signed in read the open rows', async (t) => {
+  for (const [open, change] of [
+    [CHAIN, middleInactive],
+    [CHAIN, undefined],
+    [[], middleInactive],
+  ]) {
+    const directory = await writeExport(t, anonymousRecords(change, open, false), RELATIONSHIPS, anonymousRole);
+    const { findings } = await start(t, directory);
+    const { message } = findings().find(({ entity }) => entity === 'x_part');
+    const warning =
+      ' Visitors who are NOT signed in read these rows too, because "Parts" has the web role "Anonymous Users". Mirage does the same.';
+    assert.equal(message.includes(warning), open.length > 0, message);
+  }
+  const directory = await writeExport(t, anonymousRecords(middleInactive, CHAIN, false), RELATIONSHIPS, anonymousRole);
+  const { findings } = await start(t, directory, { observed: { anonymousDataAccess: 'blocked' } });
+  assert.doesNotMatch(findings().find(({ entity }) => entity === 'x_part').message, /NOT signed in/);
+});
 
 // @test-kind unproven: no recording has Append or Append To on both permissions; the rule recorded for Read, Write and Delete is applied
 test('a second permission with Append also decides which rows a lookup can name', async (t) => {

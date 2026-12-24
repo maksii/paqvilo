@@ -510,6 +510,10 @@ export function buildPermissionModel(
       inactive: above?.inactive ?? parent,
       ownRoleIds,
       relationship,
+      anonymousRole:
+        observed?.anonymousDataAccess === 'blocked'
+          ? null
+          : identityModel.webRoles.find((role) => role.anonymous && ownRoleIds.includes(role.id))?.name,
       enhancedAuthorization,
       setting: observed?.tablePermissionOrphans,
       switchedOff: switchedOff.has(rule),

@@ -5,6 +5,7 @@ import {
   grantsRight,
   PARENT_OF_READ,
   permissionOrderGraphFingerprint,
+  visitorId,
   opensEveryRow,
 } from './permission-query.mjs';
 import { parseODataExpression } from './odata-query.mjs';
@@ -549,7 +550,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
         'This terminal OData scope/direction requires a separately qualified conversion.',
         'an end other than a Contact, Account or Self permission',
       );
-    const value = grant.scope === 'account' ? identity.accountId : (identity.contactId ?? identity.id);
+    const value = visitorId(identity, grant.scope);
     if (!value) fail('OData permission terminal has no applicable identity GUID.');
     const field = permissionGrantColumn(grant, primary(grant.entity));
     const terminals = [
