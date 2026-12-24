@@ -26,7 +26,9 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     // input), as hosted controls did; with observed.richTextEmptyValue json-string the input is not marked. An editor
     // the author emptied holds "".
     const absent = html === '' && !emptied && input.dataset.simRichtextEmpty === 'absent';
-    const encoded = absent ? '' : JSON.stringify(html);
+    return writeValue(input, absent ? '' : JSON.stringify(html), inputEvent);
+  };
+  const writeValue = (input, encoded, inputEvent) => {
     const attribute = input.getAttribute('value') ?? '';
     if (input.value === encoded && attribute === encoded) return false;
     input.value = encoded;
@@ -315,12 +317,23 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     let current = paragraphs(clean(initial)),
       shown = '',
       loaded = new WeakSet(),
-      changed = false;
+      changed = false,
+      given = false;
+    // The value as the page brought it. It stays byte for byte until the author or a script changes the text, whatever
+    // calls the editor. Only a value that the sanitizer takes something from is written clean when a script calls it.
+    const brought = input.value;
+    const harmless = !purifier.removed?.some(({ element }) => element?.nodeType !== 8);
+    const untouched = () => harmless && !changed && !given;
     const listeners = new Map();
     const fire = (name, data = {}) => {
       for (const callback of listeners.get(name) || []) callback({ name, editor, ...data });
     };
     const bind = () => {
+      if (untouched()) {
+        if (source) source.value = initial;
+        if (writeValue(input, brought, true)) fire('change');
+        return;
+      }
       if (source) source.value = current;
       if (syncValue(input, current, { inputEvent: true, emptied: changed })) fire('change');
     };
@@ -543,8 +556,14 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       getData,
       setData(value, callback) {
         // A script's value is taken as given; the wrapper belongs to what an author types.
-        current = paragraphs(clean(String(value ?? '')));
-        changed = false;
+        // The text that the page brought, or getData() returned for it, is no change.
+        read();
+        const text = String(value ?? '');
+        if (!untouched() || ![initial, current].includes(text.replaceAll(/\r\n?/g, '\n'))) {
+          current = paragraphs(clean(text));
+          changed = false;
+          given = true;
+        }
         show();
         bind();
         callback?.();
@@ -616,10 +635,17 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
           language: document.documentElement.lang?.split('-')[0] || 'en',
           readOnly: container.dataset.readOnly === 'true',
         });
-        const sync = () => syncValue(input, editor.getData());
+        // The captured editor rewrites the text that it loads; only a change after that is a change of the value.
+        let loaded = null;
+        const sync = () => {
+          const html = editor.getData();
+          if (html === loaded) return;
+          loaded = null;
+          syncValue(input, html);
+        };
         editor.on('change', sync);
         editor.on('instanceReady', () => {
-          sync();
+          loaded = editor.getData();
           container.dataset.mounted = 'ready';
           container.dispatchEvent(new CustomEvent('sim:richtext-ready', { bubbles: true, detail: { field: id } }));
           announceReady(id, configuration);

@@ -324,7 +324,9 @@ takes its marks from the locale data (uncaptured).
 
     In the wrapper each paragraph has `style="margin: 0;"`, a bulleted list has `style="list-style-position: inside;"`
     and each list item has a random `data-list-item-id`. Bold that the author sets is `<strong>`; a stored `<b>` stays
-    `<b>`. `observed.richTextEmptyValue: json-string` (with evidence) writes `""` for an untouched empty column too.
+    `<b>`. A script that calls `updateElement`, or sets the text that `getData` returned, does not change a value either.
+    Only a stored value with markup that the sanitizer removes, such as a script or an event handler, is then written
+    without that markup. `observed.richTextEmptyValue: json-string` (with evidence) writes `""` for an untouched empty column too.
 
   - Not recorded, so a local choice: a numbered list is written like a bulleted one, a value that already has the wrapper
     gets no second one, other markup keeps its own styles, and a value that page script sets with `setData` or `$pages`

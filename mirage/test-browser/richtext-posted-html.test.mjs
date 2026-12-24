@@ -208,6 +208,54 @@ test('the link command writes no script address and leaves the page outside the 
   assert.equal(await body.locator('p').innerText(), 'Storedhttps://example.com/bold');
 });
 
+const EDITOR =
+  "const editor = window.CKEDITOR.instances.x_rich_editor; const input = document.getElementById('x_rich');";
+// @test-kind contract: no call of the editor API, the client API or the form's own checks changes a value that nobody edited; the hosted editor posts such a value as it is stored
+for (const [name, script] of [
+  ['updateElement', 'editor.updateElement(); editor.updateElement();'],
+  ['setData with the text of getData', 'editor.setData(editor.getData());'],
+  ['setData with the text of the source field', "editor.setData(document.getElementById('x_rich_editor').value);"],
+  ['setData, then updateElement', 'editor.setData(editor.getData()); editor.updateElement();'],
+  [
+    'focus and blur',
+    "editor.focus(); document.activeElement.blur(); editor.editable().dispatchEvent(new Event('input'));",
+  ],
+  ['the form checks', "window.Page_ClientValidate?.(''); window.Page_ClientValidate?.();"],
+  ['destroy', 'editor.updateElement(); editor.destroy();'],
+  [
+    'setValue with the text of getValue',
+    "const pages = await window.Microsoft.PowerPages.onPagesClientApiReady(); const control = pages.currentPage.forms.getFormByName('edit').getControlByLogicalName('x_rich'); control.setValue(control.getValue());",
+  ],
+])
+  test(`a stored value stays byte for byte after ${name}`, async (t) => {
+    for (const value of ['plain text', '<p>a</p>tail', 'a\r\nb &amp; "c"', '<P CLASS=x>up', '<!-- c --><p>q</p>']) {
+      const { page, save } = await open(t, 'edit', value);
+      const before = await page.locator('#x_rich').inputValue();
+      await page.evaluate(`(async () => { ${EDITOR} window.sent = input.value; ${script} })()`);
+      assert.equal(await page.locator('#x_rich').inputValue(), before, value);
+      assert.deepEqual(await save(), { posted: before, stored: value }, value);
+    }
+  });
+
+// @test-kind contract: a value that a script sets is written as before, also when it is set back or written past the editor
+test('a value that a script sets is taken, and updateElement keeps it', async (t) => {
+  for (const [script, expected] of [
+    ["editor.setData('new'); editor.updateElement();", '<p>new</p>'],
+    ["editor.setData('new'); editor.setData('plain text');", '<p>plain text</p>'],
+    ['editor.setData(\'<p onclick="x()">new</p>\');', '<p>new</p>'],
+    ["editor.setData(''); editor.updateElement();", null],
+    [
+      "editor.editable().innerHTML = '<p>new</p>'; editor.updateElement();",
+      wrappedRichText('<p style="margin: 0;">new</p>'),
+    ],
+    ["input.value = JSON.stringify('past'); editor.updateElement();", 'plain text'],
+  ]) {
+    const { page, save } = await open(t, 'edit', 'plain text');
+    await page.evaluate(`(() => { ${EDITOR} ${script} })()`);
+    assert.equal((await save()).stored, expected, script);
+  }
+});
+
 // @test-kind contract: the local JSON transport saves an untouched empty editor and an emptied one as null, as the form post does
 test('the JSON transport saves an untouched and an emptied editor as null', async (t) => {
   const json = { observed: { nativeFormTransport: 'json', evidence: 'Invented loopback JSON transport fixture' } };

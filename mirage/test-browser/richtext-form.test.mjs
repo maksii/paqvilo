@@ -380,6 +380,31 @@ test('read-only compatibility forms prevent typing and formatting and retain the
   assert.deepEqual(errors, []);
 });
 
+test('a captured editor that rewrites the text it loads does not change a value that nobody edited', async (t) => {
+  const { app, page, errors } = await fixture(t, { mode: 100000001 });
+  app.store.state.tables.example[0].narrative = 'plain text';
+  await page.route('**/webresources/msdyn_/RichTextEditorControl/**', (route) =>
+    route.fulfill({
+      contentType: route.request().url().endsWith('.json') ? 'application/json' : 'application/javascript',
+      body: route.request().url().endsWith('.json')
+        ? '{}'
+        : `window.CKEDITOR={instances:{},replace(id){let value='<p>'+document.getElementById(id).value+'</p>';const events={};const editor={on(name,fn){events[name]=fn;},fire(name){events[name]?.();},getData(){return value;},setData(next){value=next;this.fire('change');}};this.instances[id]=editor;queueMicrotask(()=>editor.fire('instanceReady'));return editor;}};`,
+    }),
+  );
+  await page.goto(app.url + '/?id=11111111-1111-4111-8111-111111111111');
+  await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
+  const input = page.locator('#narrative');
+  assert.equal(await input.inputValue(), JSON.stringify('plain text'));
+  const set = (html) => page.evaluate((text) => window.CKEDITOR.instances.narrative_editor.setData(text), html);
+  await set('<p>plain text</p>');
+  assert.equal(await input.inputValue(), JSON.stringify('plain text'));
+  await set('<p>new</p>');
+  assert.equal(await input.inputValue(), JSON.stringify('<p>new</p>'));
+  await set('<p>plain text</p>');
+  assert.equal(await input.inputValue(), JSON.stringify('<p>plain text</p>'));
+  assert.deepEqual(errors, []);
+});
+
 test('native adapter change feedback does not create an attribute-mutation loop for unchanged HTML', async (t) => {
   const { app, page, errors } = await fixture(t);
   await page.route('**/webresources/msdyn_/RichTextEditorControl/**', (route) =>

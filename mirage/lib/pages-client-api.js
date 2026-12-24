@@ -1293,8 +1293,12 @@
     const setRichText = (value) => {
       const html = String(value ?? '');
       const editor = richEditor();
-      if (typeof editor?.setData === 'function') editor.setData(html);
-      else {
+      if (typeof editor?.setData === 'function') {
+        // The editor keeps the stored value for its own text (richtext-client.mjs setData).
+        const same = editor.getData?.() === html;
+        editor.setData(html);
+        if (same) return fire(element);
+      } else {
         const area = byId(cell, `${id}_editor`);
         if (area) area.value = html;
       }
