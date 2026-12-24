@@ -288,6 +288,9 @@ Then check the lists below for what your project uses.
   characters gets a new local address and default client ID. Update settings that name the old ones.
 - A workaround that only silences the Application Insights loader can go: `standIn: telemetry` in `localResources`
   covers it.
+- `GET /_services/portal/GetListViewConfiguration/<id>` answers as a live site: 500 with a message without read permission
+  (it was 403), 404 with a message for an unknown id, and the configuration also for a list that no page includes as a
+  modern list. Change a client or test that reads the old answers.
 
 #### Forms
 

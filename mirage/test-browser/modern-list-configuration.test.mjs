@@ -17,6 +17,7 @@ const MAP_LIST = '71000000-0000-4000-8000-000000000004';
 const CALENDAR_LIST = '71000000-0000-4000-8000-000000000005';
 const PLAIN_LIST = '71000000-0000-4000-8000-000000000006';
 const COMPONENT_LIST = '71000000-0000-4000-8000-000000000007';
+const FORM = '71000000-0000-4000-8000-000000000008';
 const VIEW_ALL = '71000000-0000-4000-8000-000000000011',
   VIEW_RANK = '71000000-0000-4000-8000-000000000012';
 const savedQuery = (id, name, order) =>
@@ -119,6 +120,10 @@ async function launch(t, filters = []) {
     [
       'Spot-plain.list.yml',
       `adx_entitylistid: ${PLAIN_LIST}\nadx_name: Spot plain\nadx_entityname: x_spot\nadx_view: ${VIEW_ALL}`,
+    ],
+    [
+      'Spot.basicform.yml',
+      `adx_entityformid: ${FORM}\nadx_name: Spot form\nadx_entityname: x_spot\nadx_mode: 100000001`,
     ],
     [
       'Spot-map.list.yml',
@@ -374,22 +379,44 @@ test('a calendar and a dataset code component list included as modern render and
   assert.deepEqual(errors, []);
 });
 
-// @test-kind security: hosted answers for an anonymous visitor and for a list not included as a modern list are not captured (hosted-f2 summary-F2 LIST-01d captured a signed-in visitor of a modern include), so the configuration route fails closed with inferred refusals: 404 with an empty object unless a source includes the list as a modern list the local adapter serves, 403 AccessDenied unless the visitor may read its table
-test('the list configuration is served only for a served modern include and a visitor who may read its table', async (t) => {
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs with equal status and body: the configuration route answers 500 with the permission text to a visitor and to a signed-in contact who may not read the table, 404 for an unknown id or words, the configuration for a list no page includes as modern, and the one without layouts for a basic form
+test('the list configuration is served only to a visitor who may read the table, whether or not a page includes the list as modern', async (t) => {
   const app = await launch(t);
-  const session = signInHeaders(app, CONTACT, { roles: ['Member'] });
-  const read = async (list, headers = session) => {
-    const response = await fetch(`${app.url}/_services/portal/GetListViewConfiguration/${list}`, { headers });
-    return [response.status, response.status === 200 ? 'configuration' : await response.text()];
+  const member = signInHeaders(app, CONTACT, { roles: ['Member'] });
+  const guest = signInHeaders(app, CONTACT, { roles: ['Guest'] });
+  const read = async (id, headers) => {
+    const response = await fetch(`${app.url}/_services/portal/GetListViewConfiguration${id}`, { headers });
+    const text = await response.text();
+    const kind = [response.headers.get('content-type'), response.headers.get('cache-control')];
+    return { status: response.status, text, kind };
   };
-  assert.deepEqual(await read(LIST), [200, 'configuration']);
-  // Anonymous: no read permission on the table.
-  assert.deepEqual(await read(LIST, {}), [403, '{"AccessDenied":true}']);
-  assert.deepEqual(await read(MAP_LIST, {}), [403, '{"AccessDenied":true}']);
-  // A calendar list included as modern is a served modern include (hosted-f2 summary-F2 LIST-01f): the same read check.
-  assert.deepEqual(await read(CALENDAR_LIST), [200, 'configuration']);
-  assert.deepEqual(await read(CALENDAR_LIST, {}), [403, '{"AccessDenied":true}']);
-  // Included as a classic list only.
-  assert.deepEqual(await read(PLAIN_LIST), [404, '{}']);
-  assert.deepEqual(await read('71000000-0000-4000-8000-0000000000ff'), [404, '{}']);
+  const json = ['application/json; charset=utf-8', 'private'];
+  const denied = {
+    status: 500,
+    text: String.raw`{"message":"You don\u0027t have the appropriate permissions."}`,
+    kind: json,
+  };
+  const absent = { status: 404, text: '{"message":"The requested record was not found."}', kind: json };
+  for (const id of [LIST, MAP_LIST, CALENDAR_LIST, PLAIN_LIST, FORM])
+    for (const headers of [{}, guest]) assert.deepEqual(await read(`/${id}`, headers), denied);
+  for (const id of [LIST, MAP_LIST, CALENDAR_LIST, PLAIN_LIST]) {
+    const { status, text, kind } = await read(`/${id}`, member);
+    assert.deepEqual([status, kind, JSON.parse(text).layouts.length > 0], [200, json, true]);
+  }
+  const form = await read(`/${FORM}`, member);
+  assert.deepEqual([form.status, form.kind], [200, json]);
+  assert.deepEqual(JSON.parse(form.text), {
+    filterenabled: false,
+    getDataUrl: `/_services/entity-grid-data.json/${SITE}`,
+    getAiInsightsUrl: `/_services/entity-grid-ai-summary.json/${SITE}`,
+    layouts: [],
+    defaultViewId: null,
+    modalFormTemplateUrl: `/_portal/modal-form-template-path/${SITE}`,
+  });
+  for (const id of ['71000000-0000-4000-8000-0000000000ff', 'words'])
+    for (const headers of [{}, member]) assert.deepEqual(await read(`/${id}`, headers), absent);
+  for (const id of ['', '/']) {
+    const page = await read(id, member);
+    assert.deepEqual([page.status, page.kind[0]], [404, 'text/html; charset=utf-8'], id);
+  }
 });

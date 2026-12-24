@@ -220,15 +220,6 @@ function forEachModernInclude({ lists = [], pages = [], templates = {} }, visit)
     if (template && typeof template === 'object') scan(`web template ${template.name}`, template.source);
 }
 
-/** The ids (lower case, no braces) of the lists the sources include as modern lists. */
-export function modernListIds(sources) {
-  const ids = new Set();
-  forEachModernInclude(sources, (_owner, _include, list) => {
-    if (list) ids.add(canonical(list.id));
-  });
-  return ids;
-}
-
 export function platformChangeDiagnostics({
   website = {},
   lists = [],

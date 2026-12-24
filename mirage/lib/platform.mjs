@@ -32,7 +32,7 @@ import {
   settingsJson,
 } from './native-services.mjs';
 import { gridItemActions } from './grid-item-actions.mjs';
-import { modernListIds, modernListUnservedActions } from './platform-changes.mjs';
+import { modernListUnservedActions } from './platform-changes.mjs';
 import {
   webFormSession,
   sessionRecord,
@@ -2266,28 +2266,30 @@ function modernListLayouts(model, context, options) {
   });
 }
 
+const LIST_CONFIGURATION_DENIED = { status: 500, body: { message: "You don't have the appropriate permissions." } };
+const LIST_CONFIGURATION_ABSENT = { status: 404, body: { message: 'The requested record was not found.' } };
+
 /**
- * GET /_services/portal/GetListViewConfiguration/<list>: the modern list's configuration (captured keys and values,
- * paqvilo-developer hosted-f2 summary-F2 LIST-01d): the layouts without their FetchXML, layout XML and view name, the
- * default view, the data, AI insights and modal form routes. Null for a list the sources do not hold or a list no
- * source includes as a modern list, `{ AccessDenied: true }` for a
- * visitor without read access to the list's table: what a hosted site answers there is not captured (a signed-in
- * visitor of a modern include was), so the route fails closed with these inferred refusals.
+ * GET /_services/portal/GetListViewConfiguration/<id>, as { status, body } (recorded 2026-12-24, two runs). A list whose
+ * table the visitor may read answers its configuration, whether or not a page includes it as a modern list. Without read
+ * permission the answer is 500, for an id that no list or basic form has 404. The id of a basic form answers the
+ * configuration without layouts.
  */
-export function listViewConfiguration(listId, context, options) {
-  const list = options.portal.lists?.find((candidate) => canonicalId(candidate.id) === canonicalId(listId));
-  if (!list || !modernListIds(options.portal).has(canonicalId(list.id))) return null;
-  const model = listModel({
-    portal: options.portal,
-    metadata: options.metadata,
-    store: options.store,
-    list,
-    schemas: options.schemas,
-  });
-  if (readDenied({ store: options.store, identity: options.identity, config: options.config }, model.entity))
-    return { AccessDenied: true };
+export function listViewConfiguration(id, context, options) {
+  const { portal, store, identity, config } = options;
+  const named = (candidate) => canonicalId(candidate.id) === canonicalId(id);
+  const list = portal.lists?.find(named);
+  const form = list ? null : portal.forms?.find(named);
+  if (!list && !form) return LIST_CONFIGURATION_ABSENT;
+  const model = list ? listModel({ portal, metadata: options.metadata, store, list, schemas: options.schemas }) : null;
+  if (readDenied({ store, identity, config }, model?.entity ?? form.entityName)) return LIST_CONFIGURATION_DENIED;
+  return { status: 200, body: listConfigurationBody(model, context, options) };
+}
+
+/** The captured keys and values: the layouts without their FetchXML, layout XML and view name. */
+function listConfigurationBody(model, context, options) {
   const websiteId = canonicalId(options.portal.website?.id);
-  const layouts = modernListLayouts(model, context, options).map((layout) => ({
+  const layouts = (model ? modernListLayouts(model, context, options) : []).map((layout) => ({
     Configuration: { ...layout.Configuration, ViewName: null, LayoutXml: null, FetchXml: null },
     Base64SecureConfiguration: layout.Base64SecureConfiguration,
     ViewName: layout.ViewName,
@@ -2297,11 +2299,11 @@ export function listViewConfiguration(listId, context, options) {
     Id: layout.Id,
   }));
   return {
-    filterenabled: Boolean(model.filter?.enabled),
+    filterenabled: Boolean(model?.filter?.enabled),
     getDataUrl: `/_services/entity-grid-data.json/${websiteId}`,
     getAiInsightsUrl: `/_services/entity-grid-ai-summary.json/${websiteId}`,
     layouts,
-    defaultViewId: model.views[0]?.id ?? null,
+    defaultViewId: model?.views[0]?.id ?? null,
     modalFormTemplateUrl: `/_portal/modal-form-template-path/${websiteId}`,
   };
 }

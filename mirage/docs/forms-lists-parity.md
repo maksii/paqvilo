@@ -624,8 +624,12 @@ data_grid control from `content.powerapps.com/resource/powerappsportal/controls/
 `locales/en-US/GridTranslation.json` among the page's requests), which Mirage does not serve: a local adapter
 (`data-mirage-component="modern-list"`) draws the grid inside the container; it posts only to a `/_services/` route
 of the portal and opens forms only from the portal's modal form route, refusing other URLs in the configuration. The
-configuration route answers only for a list a source includes as a modern list the adapter serves and a visitor who may
-read its table; otherwise it answers 404 with an empty object, or 403 `{"AccessDenied":true}` to a visitor who may not read the table, which the grid shows as access denied: inferred refusals, since a hosted site's answer to an anonymous visitor or for another list is not captured. Views and view selector, search,
+configuration route answers for every list whose table the visitor may read, whether or not a page includes it as a
+modern list. A visitor or signed-in contact who may not read the table gets 500 with `{"message":"You don\u0027t have the
+appropriate permissions."}`, which the grid shows as access denied. An unknown id, or words in its place, answers 404 with
+`{"message":"The requested record was not found."}`. The id of a basic form answers the configuration with empty
+`layouts` and no default view, under the same permission check (recorded 2026-12-24, two runs). Views and view selector,
+search,
 filters, sorting and the details, edit, create, delete and download actions come from the classic grid engine; a URL
 target opens its page and a basic form opens in a dialog over the modal form route. The import diagnostic
 `MODERN_LIST_LOCAL_MARKUP` names these includes. A workflow action draws nothing, as hosted; other configured actions

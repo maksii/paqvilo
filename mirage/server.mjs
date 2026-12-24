@@ -9497,10 +9497,10 @@ async function startSimulator(options) {
     }
     const previewCookie = requestPublishingPreview(req);
     // The modern list's configuration (lib/platform.mjs listViewConfiguration), read by its grid with a GET.
-    const listConfiguration = /^\/_services\/portal\/GetListViewConfiguration\/([0-9a-f-]{36})\/?$/i.exec(url.pathname);
+    const listConfiguration = /^\/_services\/portal\/GetListViewConfiguration\/([^/]+)\/?$/i.exec(url.pathname);
     if (listConfiguration && req.method === 'GET' && config().pageMode !== 'live') {
       const home = servicePages(portal).home ?? { id: 'service', url: '/', name: '', title: '', metadata: {} };
-      const body = listViewConfiguration(
+      const { status, body } = listViewConfiguration(
         listConfiguration[1],
         renderer.contextForPage(home, url, { user: currentIdentity(), previewCookie }),
         {
@@ -9512,15 +9512,18 @@ async function startSimulator(options) {
           schemas: { ...solutionMetadata.componentSchemas, ...config().componentSchemas },
         },
       );
-      // Inferred refusals (not captured): an unknown or unincluded list answers 404 with an empty object, a visitor who
-      // may not read the list's table 403 with the grid service's AccessDenied body.
-      if (!body || body.AccessDenied) {
-        res.writeHead(body ? 403 : 404, { ...PAGE_HEADERS, 'content-type': 'application/json; charset=utf-8' });
-        return res.end(JSON.stringify(body ?? {}));
-      }
-      res.writeHead(200, { ...PAGE_HEADERS, 'content-type': 'application/json; charset=utf-8' });
-      // The platform indents the configuration with CRLF line breaks (captured).
-      return res.end(JSON.stringify(body, null, 2).replaceAll('\n', '\r\n'));
+      res.writeHead(status, {
+        ...PAGE_HEADERS,
+        'cache-control': 'private',
+        'content-type': 'application/json; charset=utf-8',
+      });
+      // The platform indents the configuration with CRLF line breaks (captured) and writes the apostrophe of a refusal as
+      // an escape (recorded 2026-12-24, two runs).
+      return res.end(
+        status === 200
+          ? JSON.stringify(body, null, 2).replaceAll('\n', '\r\n')
+          : JSON.stringify(body).replaceAll("'", String.raw`\u0027`),
+      );
     }
     // The chart tag's data service (lib/portal-chart-builder.mjs), read by the platform chart script.
     if (url.pathname.toLowerCase() === CHART_BUILDER_PATH && req.method === 'GET' && config().mode !== 'live') {

@@ -847,15 +847,17 @@
         credentials: 'same-origin',
         headers: { 'x-requested-with': 'XMLHttpRequest' },
       });
-      if (response.status === 403) {
+      const answer = response.json();
+      const data = await (response.ok ? answer : answer.catch(() => null));
+      // A visitor who may not read the table gets 500 with this text (recorded 2026-12-24, two runs).
+      if (response.status === 500 && data?.message === "You don't have the appropriate permissions.") {
         more = false;
         show('.view-access-denied');
         return false;
       }
-      const data = response.ok ? await response.json() : null;
       // The data URL receives the anti-forgery token: only a grid service of this portal is used.
       const service = portalRoute(data?.getDataUrl, '/_services/');
-      if (!Array.isArray(data?.layouts) || !data.layouts.length || !service) {
+      if (!response.ok || !Array.isArray(data?.layouts) || !data.layouts.length || !service) {
         more = false;
         show('.view-error');
         return false;
