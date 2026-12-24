@@ -412,19 +412,20 @@ takes its marks from the locale data (uncaptured).
 - **Both requests work on every table for which the contact holds Delete (Delete) or Write (Deactivate), also when no
   form or list of the site offers the action.** With these rights on Anonymous Users they work for a visitor who is not
   signed in (recorded 2026-12-24, two runs). Give these rights only to roles that may delete or change the rows.
-- Without the right the row stays as it is, and the answer depends on the sign-in (recorded 2026-12-24, two runs). The
-  `Message` of Delete is `Permission Denied. You do not have the appropriate Table Permissions to delete this record.`
-  and that of Deactivate `You don't have the appropriate permissions.`, with the apostrophe as `\u0027`.
-
-  | `X-Requested-With: XMLHttpRequest` | Signed-in contact       | Visitor who is not signed in                                                      |
-  | ---------------------------------- | ----------------------- | --------------------------------------------------------------------------------- |
-  | sent                               | 403 with the message    | **200** with the message, and `X-Responded-JSON` with 403 and the sign-in address |
-  | not sent                           | 500 with the error page | 500 with the error page                                                           |
-
-  A client must read `X-Responded-JSON`: the 200 is a refusal. The local grids and forms do, and show it as an error; what
-  a live page shows is not recorded. The refusals of Activate and of the other services are not recorded and keep their
-  local answer.
-
+- Delete, Deactivate and Activate ask for `X-Requested-With: XMLHttpRequest`, in this exact form, and for the
+  anti-forgery token in the header `__RequestVerificationToken` before everything else. Without one of them the answer is
+  500 with the error page and nothing is done, also with all rights (recorded 2026-12-24, two runs).
+- Then the table right decides. Without it, or for a row outside the scope, the row stays as it is and the answer depends
+  on the sign-in (recorded 2026-12-24, two runs). A signed-in contact gets 403. A visitor who is not signed in gets
+  **200**, and `X-Responded-JSON` holds the 403 and the sign-in address: a client must read this header, because the 200
+  is a refusal. Both get the `Message` `Permission Denied. You do not have the appropriate Table Permissions to delete
+this record.` for Delete and `You don't have the appropriate permissions.` for the other two, with the apostrophe as
+  `\u0027`.
+- After a refused click on a form or a list the page is not loaded again: the dialog closes, an alert in `.notifications`
+  shows the message, and the buttons and the row stay. The page of a visitor who is not signed in leaves for the sign-in
+  address without a message (both recorded 2026-12-24, two runs). A modern list shows its error view; not recorded.
+- Not recorded, and answered by Mirage in its own way: a token that does not match (403), the `/_services/` addresses of
+  the table-specific actions without these headers, and a Delete that a subgrid refuses by its own configuration.
 - The request of Activate, of a workflow and of the table-specific actions under a criterion is not recorded. Mirage
   checks it again in the write: a record that does not match, also a bare `<filter>`, answers 403
   `FormActionNotEnabled`, and an aggregate or grouped criterion, one on another table and one that is not valid FetchXML

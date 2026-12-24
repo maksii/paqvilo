@@ -335,10 +335,12 @@ Then check the lists below for what your project uses.
   holds the table right can send the request for any row in its reach, where Deactivate answered 403 before. Protect the
   rows with table permissions. The start names such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`. Both
   requests also work on tables that no form or list offers: check who holds Delete and Write, Anonymous Users included.
-- A refused Delete or Deactivate request of `/_services/` answers as a live site. A signed-in contact gets 403 with the
-  text of the portal in `Message` and without `InnerError`. A visitor who is not signed in gets **200** with that text and
-  the 403 in `X-Responded-JSON`. A request without `X-Requested-With: XMLHttpRequest` gets the 500 error page. Correct
-  clients and tests that take the status 200 for a success; the trace still names the missing permission.
+- Delete, Deactivate and Activate requests of `/_services/` answer as a live site. Without `X-Requested-With:
+XMLHttpRequest` or without the anti-forgery token they get the 500 error page and do nothing: a script with `fetch` must
+  send both headers. Without the right a signed-in contact gets 403 with the text of the portal in `Message` and without
+  `InnerError`, and a visitor who is not signed in gets **200** with that text and the 403 in `X-Responded-JSON`. Correct
+  clients and tests that take this 200 for a success; the trace still names the missing permission. The page shows a
+  refusal to a contact and sends a visitor to the sign-in.
 - The button of a basic form action, also Activate, is hidden only by a full `<fetch>` on the form table that finds no
   row, also an aggregate one. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
   criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, which

@@ -45,21 +45,64 @@ test('a criterion hides Delete and Deactivate or leaves them working', async (t)
   assert.deepEqual(rows(), []);
 });
 
-// @test-kind contract: the local form script shows a refusal, also the one that a visitor whose session ended gets as 200 with the 403 in X-Responded-JSON (that answer was recorded 2026-12-24 on a Power Pages site, two runs; what the page shows was not)
-test('the form shows a refused Delete and Deactivate and keeps the row', async (t) => {
-  const { app, context, page } = await (await formPages(t))(null);
+const ALERT = '.notifications > .notification.alert.alert-danger.error.alert-dismissible';
+/** Counts the page loads after this call. */
+function pageLoads(page) {
+  const loads = [];
+  page.on('load', () => loads.push(page.url()));
+  return loads;
+}
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a refused click closes the dialog, shows the message of the portal and keeps the page, its buttons and the row
+test('the form shows a refused Delete and Deactivate to a contact and stays', async (t) => {
+  const { app, page } = await (await formPages(t))(null);
   await page.locator('button.delete-link').waitFor();
-  await context.clearCookies();
-  const alert = page.locator('.notifications .alert-danger');
+  await app.store.transact(() => {
+    for (const permission of app.store.state.permissions) permission.operations = ['read'];
+  });
+  const loads = pageLoads(page);
+  const alert = page.locator(ALERT);
   await page.locator('button.deactivate-link').click();
   await alert.first().waitFor();
   assert.match(await alert.first().innerText(), /You don't have the appropriate permissions\./);
+  assert.equal(await alert.first().locator('button.close').innerText(), '×');
   await page.locator('button.delete-link').click();
   await page.locator('.modal-delete .modal-footer button.primary').click();
   await alert.nth(1).waitFor();
-  assert.match(await alert.nth(1).innerText(), /Permission Denied\. You do not have the appropriate Table Permissions/);
+  assert.match(
+    await alert.nth(1).innerText(),
+    /Permission Denied\. You do not have the appropriate Table Permissions to delete this record\./,
+  );
+  await page.locator('.modal-delete').waitFor({ state: 'hidden' });
+  for (const kind of ['deactivate', 'delete']) {
+    const button = page.locator(`button.${kind}-link`);
+    assert.deepEqual([await button.isVisible(), await button.isEnabled()], [true, true], kind);
+  }
+  assert.deepEqual(loads, []);
   assert.deepEqual(
     app.store.tableRows('x_order').map((row) => row.statecode),
     [0],
   );
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the page of a visitor who is not signed in leaves for the address in X-Responded-JSON, without a message
+test('the form sends a visitor whose session ended to the sign-in', async (t) => {
+  const open = await formPages(t);
+  for (const [kind, service] of [
+    ['deactivate', 'action-deactivate'],
+    ['delete', 'entity-grid-delete'],
+  ]) {
+    const { app, context, page } = await open(null);
+    await page.locator(`button.${kind}-link`).waitFor();
+    await context.clearCookies();
+    await page.locator(`button.${kind}-link`).click();
+    if (kind === 'delete') await page.locator('.modal-delete .modal-footer button.primary').click();
+    // The site then takes the code of its default language out of the address.
+    await page.waitForURL((url) => /^\/(en-US\/)?SignIn$/.test(url.pathname));
+    assert.match(new URL(page.url()).searchParams.get('ReturnUrl'), new RegExp(`^/_services/${service}/`));
+    assert.deepEqual(
+      app.store.tableRows('x_order').map((row) => row.statecode),
+      [0],
+    );
+  }
 });

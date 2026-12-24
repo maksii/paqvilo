@@ -609,7 +609,12 @@ test('native grid actions activate, deactivate, associate, disassociate and down
   const call = (action, body) =>
     fetch(`${app.url}/_services/${action}/site`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...session },
+      headers: {
+        'content-type': 'application/json',
+        'x-requested-with': 'XMLHttpRequest',
+        __RequestVerificationToken: app.csrf,
+        ...session,
+      },
       body: JSON.stringify(body),
     });
   const child = (id) => app.store.snapshot().tables.child.find((row) => row.childkey === id);

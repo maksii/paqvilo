@@ -1,13 +1,15 @@
-// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the Delete and Deactivate services run for a table that no form, list or page names, and the table permission alone decides; status, headers and raw text of a refusal
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the Delete, Deactivate and Activate services run for a table that no form, list or page names, and the table permission alone decides; status, headers and raw text of a refusal
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { signInHeaders } from '../testing/session.mjs';
 import { CONTACT, NOTE, SITE, startOrderForm } from './fixtures/form-action-criteria.mjs';
 
+const NO_RIGHT = String.raw`{"Message":"You don\u0027t have the appropriate permissions."}`;
 const TEXT = {
   'entity-grid-delete':
     '{"Message":"Permission Denied. You do not have the appropriate Table Permissions to delete this record."}',
-  'action-deactivate': String.raw`{"Message":"You don\u0027t have the appropriate permissions."}`,
+  'action-deactivate': NO_RIGHT,
+  'action-activate': NO_RIGHT,
 };
 const NO_CACHE = ['no-cache, no-store, must-revalidate', 'no-cache', '-1'];
 const ACTIVE = [[0, 1]];
@@ -15,14 +17,21 @@ const INACTIVE = [[1, 2]];
 const AJAX = { 'x-requested-with': 'XMLHttpRequest' };
 const ALL = ['read', 'update', 'delete'];
 
+const withoutUndefined = (headers) =>
+  Object.fromEntries(Object.entries(headers).filter(([, value]) => value !== undefined));
+
 /** A site whose only trace of x_note is one global permission with `operations` for `role`. */
-async function site(t, role, operations) {
-  const app = await startOrderForm(t, null, { rights: [{ roles: [role], operations, scope: 'global' }] });
+async function site(t, role, operations, rights = [{ roles: [role], operations, scope: 'global' }]) {
+  const app = await startOrderForm(t, null, { rights });
   const reference = { LogicalName: 'x_note', Id: NOTE };
   const send = async (service, headers) => {
     const answer = await fetch(`${app.url}/_services/${service}/${SITE}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.portalToken, ...headers },
+      headers: withoutUndefined({
+        'content-type': 'application/json',
+        __RequestVerificationToken: app.portalToken,
+        ...headers,
+      }),
       body: JSON.stringify(service === 'entity-grid-delete' ? reference : { entityReference: reference }),
     });
     return { status: answer.status, headers: answer.headers, text: await answer.text() };
@@ -91,31 +100,62 @@ test('a visitor who is not signed in is refused with 200 and the 403 in X-Respon
     }
 });
 
-test('a refused request without X-Requested-With gets the error page, which names no reason, and changes nothing', async (t) => {
-  const { send, contact, rows } = await site(t, 'Editor', ['read']);
-  const { 'x-requested-with': _, ...session } = contact;
-  for (const service of Object.keys(TEXT))
-    for (const headers of [{}, session]) {
-      const answer = await send(service, headers);
-      assert.equal(answer.status, 500);
-      assert.deepEqual(header(answer, 'content-type', 'x-responded-json'), ['text/html; charset=utf-8', null]);
-      assert.match(answer.text, /^<!DOCTYPE html/);
-      assert.doesNotMatch(answer.text, /permission|x_note|PermissionDenied/i);
-      assert.deepEqual(rows(), ACTIVE);
+function assertErrorPage(answer) {
+  assert.equal(answer.status, 500);
+  assert.deepEqual(header(answer, 'content-type', 'x-responded-json'), ['text/html; charset=utf-8', null]);
+  assert.match(answer.text, /<title>\s*We're sorry, but something went wrong \(500\)/);
+  assert.doesNotMatch(answer.text, /permission|x_note|PermissionDenied|RequestVerificationToken/i);
+}
+/** The headers of a request that is not one of a script of the page, by what is missing. */
+const INCOMPLETE = {
+  'without X-Requested-With': { 'x-requested-with': undefined },
+  'with another X-Requested-With': { 'x-requested-with': 'fetch' },
+  'without the token': { __RequestVerificationToken: undefined },
+  'without both': { 'x-requested-with': undefined, __RequestVerificationToken: undefined },
+};
+for (const [title, changed] of Object.entries(INCOMPLETE))
+  test(`a request ${title} gets the error page and does nothing, with the rights and without them`, async (t) => {
+    for (const [role, operations] of [
+      ['Editor', ALL],
+      ['Anonymous Users', ALL],
+      ['Editor', ['read']],
+    ]) {
+      const { send, contact, rows } = await site(t, role, operations);
+      for (const service of Object.keys(TEXT))
+        for (const session of [AJAX, contact]) {
+          assertErrorPage(await send(service, { ...session, ...changed }));
+          assert.deepEqual(rows(), ACTIVE, service);
+        }
     }
+  });
+
+test('Activate needs Write: 403 for a contact, the sign-in answer for a visitor, 204 with the right', async (t) => {
+  for (const operations of [['read'], ALL]) {
+    const { app, send, contact, rows } = await site(t, 'Editor', operations);
+    await app.store.update('x_note', NOTE, { statecode: 1, statuscode: 2 }, { admin: true });
+    assertRefusedVisitor(await send('action-activate', AJAX), 'action-activate', app);
+    assert.deepEqual(rows(), INACTIVE);
+    const answer = await send('action-activate', contact);
+    if (operations === ALL) assertDone(answer);
+    else assertRefusedContact(answer, 'action-activate');
+    assert.deepEqual(rows(), operations === ALL ? ACTIVE : INACTIVE);
+  }
 });
 
-// @test-kind security: another value of X-Requested-With and the refusal of Activate were not recorded: both keep a 403, and nothing changes
-test('what was not recorded of a refusal stays a 403', async (t) => {
-  const { app, send, contact, rows } = await site(t, 'Editor', ['read']);
-  for (const service of Object.keys(TEXT))
-    for (const session of [{}, contact]) {
-      assert.equal((await send(service, { ...session, 'x-requested-with': 'fetch' })).status, 403);
-      assert.deepEqual(rows(), ACTIVE);
-    }
-  await app.store.update('x_note', NOTE, { statecode: 1, statuscode: 2 }, { admin: true });
-  for (const headers of [AJAX, contact]) {
-    assert.equal((await send('action-activate', headers)).status, 403);
-    assert.deepEqual(rows(), INACTIVE);
+test('a row outside the Contact scope is refused with the texts of a missing right', async (t) => {
+  const rights = [{ roles: ['Editor'], operations: ALL, scope: 'contact', field: 'x_contactid' }];
+  const { send, contact, rows } = await site(t, 'Editor', ALL, rights);
+  for (const service of Object.keys(TEXT)) {
+    assertRefusedContact(await send(service, contact), service);
+    assert.deepEqual(rows(), ACTIVE);
+  }
+});
+
+// @test-kind security: a token that does not match was not recorded: it is refused, and nothing changes
+test('a request with a wrong token is refused', async (t) => {
+  const { send, contact, rows } = await site(t, 'Editor', ALL);
+  for (const service of Object.keys(TEXT)) {
+    assert.equal((await send(service, { ...contact, __RequestVerificationToken: 'f'.repeat(64) })).status, 403);
+    assert.deepEqual(rows(), ACTIVE);
   }
 });

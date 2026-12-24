@@ -296,16 +296,22 @@
       /* keep the transport message */
     }
     const error = new Error(message);
-    error.status = respondedStatus(xhr);
+    error.status = xhr?.status;
     return error;
   }
-  // A visitor who is not signed in gets a refusal as 200, with the real status in X-Responded-JSON.
-  function respondedStatus(xhr) {
+  // A visitor who is not signed in gets a refusal as 200, with the real status and the sign-in address in
+  // X-Responded-JSON. The page leaves for that address and shows no message (recorded 2026-12-24, two runs), so the
+  // promise of the request stays open.
+  function leavesForSignIn(xhr) {
+    let responded;
     try {
-      return Number(JSON.parse(xhr?.getResponseHeader?.('x-responded-json') || '{}').status) || xhr?.status;
+      responded = JSON.parse(xhr.getResponseHeader('x-responded-json') || '{}');
     } catch {
-      return xhr?.status;
+      return false;
     }
+    if (![401, 403].includes(responded.status)) return false;
+    location.assign(responded.headers?.location || '/SignIn');
+    return true;
   }
   function sendJQueryPost($, url, body, value, { json, form, jsonType, multipart, global }) {
     return new Promise((resolve, reject) => {
@@ -328,7 +334,9 @@
         cache: false,
         global,
       })
-        .done((data, _status, xhr) => (respondedStatus(xhr) >= 400 ? reject(errorOf(xhr)) : resolve(data)))
+        .done((data, _status, xhr) => {
+          if (!leavesForSignIn(xhr)) resolve(data);
+        })
         .fail((xhr, _status, thrown) => reject(errorOf(xhr, thrown)));
     });
   }
@@ -338,8 +346,8 @@
     if (!form) xhr.setRequestHeader('__RequestVerificationToken', value);
   }
   function completeXhrPost(xhr, resolve, reject, json) {
-    const status = respondedStatus(xhr);
-    if (status >= 200 && status < 300) {
+    if (leavesForSignIn(xhr)) return;
+    if (xhr.status >= 200 && xhr.status < 300) {
       if (!json || !xhr.responseText) return resolve(null);
       try {
         resolve(JSON.parse(xhr.responseText));
@@ -444,7 +452,7 @@
         // NOSONAR: read actual attributes, not inherited dataset properties
         // NOSONAR: actual attributes exclude inherited dataset values
         () => location.reload(),
-        // LOCAL MODEL: what the page of a live site shows after a refusal is not recorded.
+        // A refusal closes the dialog and shows the message; the page stays (recorded 2026-12-24, two runs).
         (error) => {
           const dialog = row.querySelector('.modal-delete.in, .modal-delete.show');
           if (dialog) hideModal(dialog);

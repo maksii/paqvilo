@@ -135,20 +135,16 @@ for (const [title, criterion] of [
     ]) {
       const before = rows();
       assert.equal(before.length, 1);
-      for (const [refusal, options] of [
-        ['only the right to read', { roles: ['Reader'] }],
-        ['a row out of reach', { roles: ['Owner'] }],
-        ['not signed in', { roles: null }],
-        ['no anti-forgery token', { token: null }],
+      for (const [refusal, options, expected] of [
+        ['only the right to read', { roles: ['Reader'] }, [403, undefined]],
+        ['a row out of reach', { roles: ['Owner'] }, [403, undefined]],
+        ['not signed in', { roles: null }, [200, 403]],
+        ['no anti-forgery token', { token: null }, [500, undefined]],
       ]) {
         const refused = await post(action, options);
         // The site answers a visitor who is not signed in with 200 and the 403 in this header.
         const responded = JSON.parse(refused.headers.get('x-responded-json') ?? '{}').status;
-        assert.deepEqual(
-          [refused.status, responded],
-          options.roles === null ? [200, 403] : [403, undefined],
-          `${action}: ${refusal}`,
-        );
+        assert.deepEqual([refused.status, responded], expected, `${action}: ${refusal}`);
         assert.deepEqual(rows(), before, `${action}: ${refusal}`);
       }
       const answer = await post(action);

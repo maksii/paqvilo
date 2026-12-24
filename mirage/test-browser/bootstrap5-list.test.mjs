@@ -144,9 +144,9 @@ test('Bootstrap 5 lists: platform toolbar, record cells, row menus, pager and em
 });
 
 for (const visitor of [false, true])
-  // @test-kind contract: a grid shows the message of a refused Delete, also of the one that a visitor who is not signed in gets as 200 (the answers were recorded 2026-12-24 on a Power Pages site, two runs)
-  test(`Bootstrap 5 lists: a refused Delete of a ${visitor ? 'visitor' : 'contact'} shows the message of the portal`, async (t) => {
-    const { app, page, grid, errors } = await launch(t);
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a refused Delete closes the dialog, shows the message of the portal and keeps the row without a new grid request; the page of a visitor who is not signed in leaves for the sign-in instead
+  test(`Bootstrap 5 lists: a refused Delete ${visitor ? 'sends a visitor to the sign-in' : 'shows a contact the message of the portal'}`, async (t) => {
+    const { app, page, grid, gridBodies, errors } = await launch(t);
     await grid.locator('tbody tr').first().waitFor();
     const count = app.store.tableRows('account').length;
     if (visitor) {
@@ -154,6 +154,8 @@ for (const visitor of [false, true])
       await grid.locator('tbody tr a.delete-link').first().waitFor({ state: 'attached' });
     }
     await takeDeleteOff(app);
+    const requests = gridBodies.length;
+    const shown = await grid.locator('tbody tr').count();
     const answer = page.waitForResponse((response) => response.url().includes('/_services/entity-grid-delete/'));
     await grid
       .locator('tbody tr a.delete-link')
@@ -162,8 +164,15 @@ for (const visitor of [false, true])
     await grid.locator('.modal-delete.show').waitFor();
     await grid.locator('.modal-delete .modal-footer button.primary').click();
     assert.equal((await answer).status(), visitor ? 200 : 403);
-    const alert = page.locator('.notifications .alert-danger');
+    if (visitor) {
+      await page.waitForURL((url) => /\/signin$/i.test(url.pathname) && url.searchParams.has('ReturnUrl'));
+      assert.equal(app.store.tableRows('account').length, count);
+      return;
+    }
+    const alert = page.locator('.notifications > .notification.alert.alert-danger.error.alert-dismissible');
     await alert.waitFor();
+    await grid.locator('.modal-delete').waitFor({ state: 'hidden' });
+    assert.deepEqual([gridBodies.length, await grid.locator('tbody tr').count()], [requests, shown]);
     assert.match(
       await alert.innerText(),
       /Permission Denied\. You do not have the appropriate Table Permissions to delete this record\./,

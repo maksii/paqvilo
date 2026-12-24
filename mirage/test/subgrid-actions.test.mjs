@@ -337,7 +337,12 @@ test(
     const call = (action, body, headers = { __RequestVerificationToken: app.csrf }) =>
       fetch(app.url + '/_services/' + action + '/site', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...session, ...headers },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...session,
+          ...headers,
+        },
         body: JSON.stringify(body),
       });
     assert.equal((await fetch(app.url + '/_api/children')).status, 404);
@@ -397,7 +402,9 @@ test(
     assert.equal(response.status, 403);
     const remove = (id, headers) =>
       call('entity-grid-delete', { LogicalName: 'child', Id: id, base64SecureConfiguration: secure }, headers);
-    assert.equal((await remove(pendingId, {})).status, 403);
+    // Without the token the service answers the error page (recorded 2026-12-24 on a Power Pages site, two runs).
+    assert.equal((await remove(pendingId, {})).status, 500);
+    assert.equal(app.store.snapshot().tables.child.length, 3);
     assert.equal((await remove(foreignId)).status, 403);
     assert.equal((await remove(acceptedId)).status, 403);
     assert.equal((await remove(pendingId)).status, 204);

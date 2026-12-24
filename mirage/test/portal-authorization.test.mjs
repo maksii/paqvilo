@@ -574,7 +574,12 @@ test('server logic and list action writes run as the mapped user under column se
     assert.equal((await logic({ x_name: 'by logic' })).StatusCode, 204);
     const deactivated = await fetch(`${sim.url}/_services/action-deactivate/${SITE}`, {
       method: 'POST',
-      headers: { ...fixture.alex, 'content-type': 'application/json', __RequestVerificationToken: sim.csrf },
+      headers: {
+        ...fixture.alex,
+        'content-type': 'application/json',
+        'x-requested-with': 'XMLHttpRequest',
+        __RequestVerificationToken: sim.csrf,
+      },
       body: JSON.stringify({ LogicalName: 'x_task', Id: TASK }),
     });
     assert.equal(deactivated.status, 204, await deactivated.text());

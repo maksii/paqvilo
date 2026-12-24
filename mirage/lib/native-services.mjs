@@ -2949,19 +2949,31 @@ function sendError(res, error) {
   sendJson(res, status, { Message: message, InnerError: { Message: message, Code: error.code ?? 'Error' } });
 }
 
+/** The services that recorded requests found behind requireScriptRequest. */
+const SCRIPT_SERVICES = new Set(['entity-grid-delete', 'action-deactivate', 'action-activate']);
+const NOT_A_SCRIPT_REQUEST = 'PortalScriptRequestRequired';
+
 /**
- * A Delete or Deactivate that no table permission allows (recorded 2026-12-24, two runs). A script of a signed-in
- * contact gets 403 with the portal's text. For a visitor who is not signed in the site turns the 403 into its sign-in
- * answer: 200 with the same text, and the 403 in X-Responded-JSON. Without X-Requested-With both get the error page.
- * Another value of X-Requested-With was not recorded and gets the 403.
+ * Delete, Deactivate and Activate ask for the exact X-Requested-With of a script and for the anti-forgery token before
+ * everything else: without one of them the site answers its error page and does nothing, whatever the rights are
+ * (recorded 2026-12-24, two runs). A token that does not match was not recorded and gets the 403 of verifyToken.
  */
-function sendPortalRefusal(req, res, url, { portal, identity, origin }, error) {
+function requireScriptRequest(req) {
+  if (req.headers['x-requested-with'] !== 'XMLHttpRequest')
+    fail('The service needs the header X-Requested-With: XMLHttpRequest.', 500, NOT_A_SCRIPT_REQUEST);
+  if (!req.headers.__requestverificationtoken)
+    fail('The service needs the header __RequestVerificationToken.', 500, NOT_A_SCRIPT_REQUEST);
+}
+
+/**
+ * A Delete, Deactivate or Activate that no table permission allows (recorded 2026-12-24, two runs). A signed-in contact
+ * gets 403 with the portal's text. For a visitor who is not signed in the site turns the 403 into its sign-in answer: 200
+ * with the same text, and the 403 in X-Responded-JSON.
+ */
+function sendPortalRefusal(res, url, { portal, identity, origin }, error) {
   res[HTTP_ERROR] = { code: error.code, message: error.message };
-  const requestedWith = req.headers['x-requested-with'];
-  if (requestedWith === undefined) return sendPlatformError(req, res, portal);
   const refusal = { Message: error.portalRefusal };
-  if (identity?.contactId || identity?.id || requestedWith !== 'XMLHttpRequest')
-    return sendJson(res, error.status, refusal, {}, platformJson);
+  if (identity?.contactId || identity?.id) return sendJson(res, error.status, refusal, {}, platformJson);
   const text = platformJson(refusal);
   res.writeHead(200, {
     'content-type': 'application/json; charset=utf-8',
@@ -3196,7 +3208,7 @@ const RECORD_ACTION_ROUTES = Object.freeze({
 const APPROPRIATE_PERMISSIONS = "You don't have the appropriate permissions.";
 const DELETE_PERMISSION = 'Permission Denied. You do not have the appropriate Table Permissions to delete this record.';
 
-/** Runs the write of the Delete or the Deactivate service; sendPortalRefusal answers a missing table permission. */
+/** Runs the write of one of the services; sendPortalRefusal answers a missing table permission. */
 async function withPortalRefusal(portalRefusal, write) {
   try {
     await write();
@@ -4540,6 +4552,7 @@ export function antiForgeryCookie(csrf) {
       res.end();
       return true;
     }
+    if (SCRIPT_SERVICES.has(normalized)) requireScriptRequest(req);
     verifyToken(req, context.csrf);
     if (GRID_INSIGHT_SERVICES.has(normalized)) {
       // A list's chart data and AI summary stream answer 400 for a list without a chart or an AI summary (hosted F3
@@ -4718,15 +4731,14 @@ export function antiForgeryCookie(csrf) {
         metadata: context.metadata,
         store: context.store,
       });
-      const write = () =>
+      await withPortalRefusal(APPROPRIATE_PERMISSIONS, () =>
         context.change(() =>
           writeOperation(context, 'update', entity, id, {
             statecode: state,
             statuscode: resolved?.statuscode ?? defaultStatus(context.metadata, entity, state),
           }),
-        );
-      // The refusal of Activate is not recorded.
-      await (state ? withPortalRefusal(APPROPRIATE_PERMISSIONS, write) : write());
+        ),
+      );
       res.writeHead(204);
       res.end();
       return true;
@@ -4830,8 +4842,11 @@ export function antiForgeryCookie(csrf) {
     return false;
   } catch (error) {
     span?.fail(error);
-    if (error.portalRefusal) sendPortalRefusal(req, res, url, context, error);
-    else sendError(res, error);
+    if (error.portalRefusal) sendPortalRefusal(res, url, context, error);
+    else if (error.code === NOT_A_SCRIPT_REQUEST) {
+      res[HTTP_ERROR] = { code: error.code, message: error.message };
+      sendPlatformError(req, res, context.portal);
+    } else sendError(res, error);
     return true;
   }
 }
