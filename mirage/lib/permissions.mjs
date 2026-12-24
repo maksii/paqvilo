@@ -368,9 +368,6 @@ function reopen(rule) {
  */
 export function applyPermissionEdit(value, previous, body) {
   const names = (name) => Object.hasOwn(body, name);
-  // A new list of web roles replaces all that Mirage noted about the earlier one.
-  if (names('roleIds'))
-    for (const name of ['unresolvedRoleIds', 'ownRoleIds', 'inheritedRoles']) if (!names(name)) delete value[name];
   if (!names('enabled') && !body.$remove?.includes('enabled')) return;
   const own = value.enabled === false && names('disabledReason') ? body.disabledReason : undefined;
   const reasons = [previous?.disabledReason, ...(previous?.disabledReasons ?? [])];

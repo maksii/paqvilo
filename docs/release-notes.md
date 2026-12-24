@@ -318,6 +318,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A table permission of the Contact, Account or Parent scope that you switch off in `/_sim/` now stays off. Before, Mirage
   switched it on again while it saved the change. A permission that Mirage closed because its web roles were missing
   opens again when they are back, and gets all of them back. Check the permissions that you had switched off, and switch them off once more.
+- `PATCH /_sim/api/permissions/<id>` with `roles` now changes the web roles of an exported permission's local copy. Before,
+  it answered 200 and the earlier web roles kept their access. A name that no active web role has, and `roles` that
+  contradict `roleIds`, are refused with 400. Check the copies whose web roles you changed by name.
 - A table permission that Mirage has closed stays off when you switch it off with a `disabledReason` of your own. Before,
   it opened again when the reason of Mirage was gone.
 - Another grant source on the Access page (`permissionSource`) no longer discards your local table permissions. Copies that

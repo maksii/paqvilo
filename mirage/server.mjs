@@ -171,6 +171,7 @@ import { observedPageErrorResponse, platformErrorDocument } from './lib/page-err
 import { importedPermissions, initialState } from './lib/bootstrap.mjs';
 import { refreshReferencedTables } from './lib/referenced-tables.mjs';
 import { permissionCopyFinding } from './lib/permission-copies.mjs';
+import { applyRoleEdit } from './lib/permission-role-edit.mjs';
 import { permissionSections, restoreConfiguredRules } from './lib/permission-source.mjs';
 import { contentPolicyDefaults as resolvePolicyDefaults } from './lib/content-policy-defaults.mjs';
 import { withFileSourceMap, identityMapUrl } from '../lense/source-map.mjs';
@@ -923,7 +924,10 @@ function editListedConfiguration(target, { kind, key, method, body }, portal) {
   }
   const value = { ...changedDefinition(owner[kind][index], method, body), id: key };
   if (kind === 'endpoints') validateEndpoint(value);
-  if (kind === 'permissions') applyPermissionEdit(value, owner[kind][index], body);
+  if (kind === 'permissions') {
+    applyRoleEdit(value, owner[kind][index], body, portalWebRoles(portal));
+    applyPermissionEdit(value, owner[kind][index], body);
+  }
   if (index < 0) owner[kind].push(value);
   else owner[kind][index] = value;
   if (kind === 'plugins' && (Object.hasOwn(body, 'enabled') || body.$remove?.includes('enabled')))
@@ -7427,7 +7431,7 @@ async function startSimulator(options) {
           target.simulator ??= config();
           const request = { kind, key, method, body };
           if (kind === 'mappings' || kind === 'presets') editKeyedConfiguration(target, request, generatedPresets);
-          else editListedConfiguration(target, request, portal);
+          else editListedConfiguration(target, request, kind === 'permissions' ? permissionPortal(key) : portal);
         };
         if (kind === 'permissions') assertPermissionTable(body);
         await saveEdit(edit);
@@ -7442,6 +7446,11 @@ async function startSimulator(options) {
     }
     throw adminEndpointNotFound();
   }
+  // The website whose export has the table permission: several portals of one organization share the local copies.
+  const permissionPortal = (key) =>
+    portalGroup?.portals
+      .map((read) => read())
+      .find((site) => site.records.some((record) => record.kind === 'tablepermission' && record.id === key)) ?? portal;
   // A local table permission names a table of this runtime, or * for every table.
   const assertPermissionTable = (body) => {
     const entity = body?.entity;

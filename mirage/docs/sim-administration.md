@@ -438,6 +438,9 @@ permission, audit and trace routes also refuse these with 400 and the `parameter
   table mapping. This is also the way for a custom table that a Solution exports only in part: a column outside that part
   is refused. A custom table without any column metadata accepts every column.
 - A table permission whose `entity` is neither a table of the runtime nor `*`: `UnknownEntity`.
+- The web roles of an exported permission's local copy, in `roles` (names) or `roleIds`: a name that no active web role of
+  the website has, a name that two have, and two lists that differ. Send one list and Mirage fills the other. Whole
+  definitions can be sent back: the list that changed counts.
 - An option that a record list cannot apply: `InvalidQueryParameter`. `sort` and `order` (`asc` or `desc`) order the
   complete list (`value`) as they order the paged one (`items`, with `page`, `pageSize` or `search`). `order` needs
   `sort`; `focus` and `partitionid` need `search`. None of these options goes together with an OData option or FetchXML:

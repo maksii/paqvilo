@@ -780,4 +780,120 @@ test('several portals keep every decision, also when the second one changes the 
       assert.deepEqual(await runtime.open(), expected, `${site}, ${source}, restart`);
       if (source === 'configured') assertDecisions(runtime.app, site);
     }
+  // The names are web roles of the website whose export has the permission, whichever site gets the edit.
+  const { url, csrf } = runtime.app.additionalPortals[0];
+  const response = await fetch(`${url}/_sim/api${route('Contact')}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf },
+    body: JSON.stringify({ roles: ['Other'] }),
+  });
+  assert.equal(response.status, 200, await response.text());
+  assert.deepEqual(importedCopy(runtime.app, 'Contact').roleIds, [id('71')]);
+  assert.deepEqual(await runtime.open(), ['Parent']);
+});
+
+test('an edit of the web roles by name applies to the copy of an exported permission', async (t) => {
+  const { start, roles } = await fixture(t);
+  let runtime = await start();
+  const rest = ALL.filter((scope) => scope !== 'Global');
+  const other = id('71');
+  const rolesOf = () => {
+    const copy = importedCopy(runtime.app, 'Global');
+    return [copy.roles, copy.roleIds];
+  };
+  const edit = (body) => runtime.admin('PATCH', route('Global'), body);
+  await edit({ roles: ['Other'] });
+  assert.deepEqual(rolesOf(), [['Other'], [other]]);
+  assert.deepEqual(await runtime.open(), rest);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(await runtime.open(), rest, 'a reload');
+  await runtime.app.close();
+  runtime = await start();
+  assert.deepEqual(await runtime.open(), rest, 'a restart');
+  // The editor sends the whole definition: the list that changed counts.
+  await edit({ ...importedCopy(runtime.app, 'Global'), roles: ['Member', 'Other'] });
+  assert.deepEqual(rolesOf(), [
+    ['Member', 'Other'],
+    [MEMBER, other],
+  ]);
+  assert.deepEqual(await runtime.open(), ALL);
+  await edit({ ...importedCopy(runtime.app, 'Global'), roleIds: [other] });
+  assert.deepEqual(rolesOf(), [['Other'], [other]]);
+  await edit({ roles: [MEMBER] });
+  assert.deepEqual(rolesOf(), [['Member'], [MEMBER]], 'an ID in the place of a name');
+  await edit({ roles: ['Other'], roleIds: [other] });
+  assert.deepEqual(rolesOf(), [['Other'], [other]], 'both alike');
+  await edit({ roles: ['Member'] });
+  // A role that the person took away while it was inactive does not come back.
+  await roles(false);
+  await runtime.admin('POST', '/reload');
+  await edit({ ...importedCopy(runtime.app, 'Global'), roles: ['Other'] });
+  await roles(true);
+  await runtime.admin('POST', '/reload');
+  assert.deepEqual(rolesOf(), [['Other'], [other]], 'an inactive role');
+  await edit({ roles: ['Member'] });
+  assert.deepEqual(await runtime.open(), ALL);
+  for (const body of [{ roles: [] }, { $remove: ['roles'] }, { $remove: ['roles', 'roleIds'] }]) {
+    await edit({ roles: ['Member'] });
+    await edit(body);
+    assert.deepEqual(await runtime.open(), rest, JSON.stringify(body));
+  }
+  await edit({ roles: ['Member'] });
+  await edit({ $remove: ['roleIds'] });
+  assert.deepEqual(rolesOf(), [['Member'], [MEMBER]], 'the names stay');
+});
+
+test('an edit of the web roles that cannot apply is refused and changes nothing', async (t) => {
+  const { start } = await fixture(t);
+  const runtime = await start();
+  const send = async (method, path, body) => {
+    const response = await fetch(`${runtime.app.url}/_sim/api${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': runtime.app.csrf },
+      body: JSON.stringify(body),
+    });
+    return [response.status, (await response.json()).error];
+  };
+  const other = id('71');
+  const refused = [
+    [{ roles: ['Nobody'] }, /no active web role "Nobody".*Member, Other/],
+    [{ roles: ['Other', 'other'] }, /no active web role "other"/],
+    [{ roles: 'Other' }, /roles must be a list/],
+    [{ roles: [null] }, /roles must be a list/],
+    [{ roleIds: other }, /roleIds must be a list/],
+    [{ roles: ['Other'], roleIds: [] }, /name different web roles/],
+  ];
+  const before = structuredClone(importedCopy(runtime.app, 'Global'));
+  for (const [body, message] of refused) {
+    const [status, error] = await send('PATCH', route('Global'), body);
+    assert.equal(status, 400, JSON.stringify(body));
+    assert.match(error.message, message);
+    assert.equal(error.parameter, Object.keys(body).find((name) => message.source.includes(name + ' must')) ?? 'roles');
+  }
+  assert.deepEqual(importedCopy(runtime.app, 'Global'), before);
+  // A copy that was deleted can be created again, with names or IDs.
+  await runtime.admin('DELETE', route('Global'));
+  const { roles, roleIds, ...copy } = before;
+  assert.equal((await send('POST', '/permissions', { ...copy, roles: ['Nobody'] }))[0], 400);
+  assert.equal((await send('POST', '/permissions', { ...copy, roles, roleIds: [other] }))[0], 400);
+  assert.equal(importedCopy(runtime.app, 'Global'), undefined);
+  for (const list of [{ roles: ['Other'] }, { roleIds: [other] }]) {
+    assert.equal((await send('POST', '/permissions', { ...copy, ...list }))[0], 201);
+    assert.deepEqual(importedCopy(runtime.app, 'Global').roles, ['Other']);
+    assert.deepEqual(importedCopy(runtime.app, 'Global').roleIds, [other]);
+    await runtime.admin('DELETE', route('Global'));
+  }
+  // A local rule without IDs can name any web role, one with IDs is kept in step.
+  await runtime.admin('POST', '/permissions', { id: 'names', ...LOCAL, roles: ['Nobody'] });
+  await runtime.admin('PATCH', '/permissions/names', { roles: ['Somebody'] });
+  assert.deepEqual(localRule(runtime.app, 'names').roles, ['Somebody']);
+  await runtime.admin('POST', '/permissions', { id: 'ids', ...LOCAL, roles: ['Member'], roleIds: [MEMBER] });
+  assert.deepEqual(await runtime.open(), ALL);
+  assert.equal((await send('PATCH', '/permissions/ids', { roles: [] }))[0], 400);
+  await runtime.admin('PATCH', '/permissions/ids', { roles: ['Other'] });
+  assert.deepEqual(localRule(runtime.app, 'ids').roleIds, [other]);
+  assert.deepEqual(
+    await runtime.open(),
+    ALL.filter((scope) => scope !== 'Global'),
+  );
 });
