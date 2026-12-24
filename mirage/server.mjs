@@ -3339,6 +3339,7 @@ async function startSimulator(options) {
             gridParent: fetchOptions.gridParent,
             portalView: fetchOptions.portalView,
             gridView: fetchOptions.gridView,
+            nestedJoins: fetchOptions.nestedJoins,
             reportUncheckedRead: fetchOptions.reportUncheckedRead,
           }),
         ),

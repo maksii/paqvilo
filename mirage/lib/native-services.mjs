@@ -1176,6 +1176,9 @@ const JOINED_TABLE_READS = {
   download: null,
 };
 
+/** The grids that read a table joined inside a join as they read one joined to the listed table (recorded 2026-12-24, two runs). */
+const NESTED_JOIN_GRIDS = new Set(['list', 'subgrid', 'entityview']);
+
 /** The kind of a grid read, as JOINED_TABLE_READS names it. */
 function gridReadKind(model, request, context) {
   if (context.secure?.pcf) return 'codeComponent';
@@ -1189,12 +1192,30 @@ function viewOptionsOf(kind, view, addedLinks, context) {
   const known = { name: view.name, ...(addedLinks.length ? { addedLinks } : {}) };
   return {
     ...(joinedTables === 'unchecked' ? { portalView: known } : { gridView: { ...known, joinedTables } }),
+    nestedJoins: NESTED_JOIN_GRIDS.has(kind) ? joinedTables : null,
     reportUncheckedRead: context.reportUncheckedRead,
   };
 }
 
 const linksBelow = (node) =>
   node.children.flatMap((child) => [...(child.name === 'link-entity' ? [child] : []), ...linksBelow(child)]);
+
+/**
+ * The sort as a view grid sends it (recorded 2026-12-24, two runs). A column of a table that the listed one joins gives no
+ * order. A column of a join inside a join orders the listed table by its column of that name. Without one the part is left
+ * out, and a view without another part keeps its own order.
+ */
+function viewGridSort(fetch, sort, rootHas) {
+  const entity = rootEntity(fetch);
+  const aliases = linkAliases(entity);
+  return sort.flatMap((part) => {
+    if (!part.attribute.includes('.')) return [part];
+    const [alias, attribute] = part.attribute.split('.');
+    const link = aliases.get(alias)?.link;
+    if (!link || childNodes(entity, 'link-entity').includes(link)) return [part];
+    return rootHas(attribute) ? [{ ...part, attribute }] : [];
+  });
+}
 
 /** `joined` is false for a grid whose sort by a joined column the portal accepts and sends without an order. */
 function applySort(fetch, sort, joined = true) {
@@ -1217,6 +1238,16 @@ function applySort(fetch, sort, joined = true) {
       text: '',
     });
   }
+}
+
+function sortGrid(fetch, expression, { model, layout, tableFields, joined }) {
+  const allowed = new Set(
+    layout.Columns.filter((column) => column.Type === 0 && !column.SortDisabled).map((column) => column.LogicalName),
+  );
+  const sort = parseGridSortExpression(expression, allowed);
+  const rootHas = (name) => name === model.idColumn || name === model.primaryName || Object.hasOwn(tableFields, name);
+  const nested = !joined && NESTED_JOIN_GRIDS.has(model.kind);
+  applySort(fetch, nested ? viewGridSort(fetch, sort, rootHas) : sort, joined);
 }
 
 /**
@@ -2124,10 +2155,7 @@ export async function executeGridQuery(model, request, context) {
         ),
     });
   }
-  const allowedSort = new Set(
-    layout.Columns.filter((column) => column.Type === 0 && !column.SortDisabled).map((column) => column.LogicalName),
-  );
-  applySort(fetch, parseGridSortExpression(request.sortExpression, allowedSort), joined);
+  sortGrid(fetch, request.sortExpression, { model, layout, tableFields, joined });
   const pageSize = Math.min(Math.max(Number(model.pageSize) || 10, 1), 250);
   // Whole numbers only: a fractional size is floored, and the page stays a safe positive integer (at most 1,000,000).
   const requestedSize = Math.floor(Number(request.pageSize));

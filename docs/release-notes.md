@@ -349,6 +349,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   read, as on a hosted site; Mirage left them empty. A view that only filters on a joined table lists rows by such values
   too. A table permission on the joined table does not hide them. Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED`,
   which names the view and the table, and remove the join and its column where the values must stay hidden.
+  In a list, a subgrid and an `entityview` this includes a join inside a join, also to a table without any permission. A sort
+  by a column of such a join now orders the listed table by its column of the same name.
 - With `tablePermissionQueryPipeline: native-classic`, Mirage checks no joined table of a view, also in nested joins, links
   in a filter, associate dialogs, downloads, feeds and the portal search. `PERMISSION_VIEW_JOIN_UNCHECKED` now names each of
   these tables. The rows did not change. Check the views it names, and remove a join that shows values that must stay

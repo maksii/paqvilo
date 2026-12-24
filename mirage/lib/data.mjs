@@ -10237,14 +10237,17 @@ export class DataStore {
   /**
    * The links of a grid's view whose rows are read without a table permission (openViewJoins), or null for another query.
    * `portalView` is the view of a grid that is recorded to read them so, `gridView` that of any other grid, with what is
-   * recorded for it in `joinedTables`. Enhanced authorization was not recorded.
+   * recorded for it in `joinedTables`; `nestedJoins` is what is recorded for its joins inside a join. Enhanced authorization
+   * was not recorded.
    */
   openViewLinks(root, identity, options) {
     if (!options.portalView && !options.gridView) return null;
     const recorded = options.portalView ? 'unchecked' : options.gridView.joinedTables;
+    const grid = this.portalAuthorization?.customAccessEnabled?.() ? null : recorded;
     return openViewJoins(root, {
       tableOf: (name) => this.resolveMapping(name).logicalName,
-      grid: this.portalAuthorization?.customAccessEnabled?.() ? null : recorded,
+      grid,
+      nestedJoins: options.nestedJoins ? grid : null,
       opens: (link) => this.readsWithoutRowCheck(link, identity),
     });
   }

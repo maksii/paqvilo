@@ -282,33 +282,70 @@ for (const [pipeline, observed] of Object.entries(PIPELINES))
     assert.deepEqual([rows, body.ItemCount, body.PageCount, body.MoreRecords], [['F2/X3'], 3, 3, true]);
   });
 
-// @test-kind security+unproven: enhanced authorization, a join inside a join, a join back to the listed table and a link in a filter are not recorded, so each keeps the permissions of the joined table
+const NESTED = `<link-entity name="x_item" from="x_itemid" to="x_item" alias="p" link-type="outer"><link-entity name="x_none" from="x_item" to="x_itemid" alias="j" link-type="outer"><attribute name="x_name"/></link-entity></link-entity>`;
+
+// @test-kind security+observation: recorded 2026-12-24, two agreeing runs on fresh rows: a view that joins a Global table and then its children in a table without a permission
+test('a list shows the rows of a join inside a join, and nothing else opens', async (t) => {
+  const nested = view(NESTED);
+  const site = await joinedViewSite(t, {
+    views: { nested },
+    files: {
+      'portal/item.sitesetting.yml': "- adx_name: Webapi/x_item/enabled\n  adx_value: 'true'",
+    },
+    edit: scopeRoot,
+  });
+  const listed = await site.list('nested');
+  assert.deepEqual(
+    [listed.rows.toSorted(), listed.count],
+    [['F1/X1', 'F1/X2', 'F1/X3', 'F3/X1', 'F3/X2', 'F3/X3'], 6],
+    'the permission of the listed table holds',
+  );
+  assert.deepEqual(
+    (await site.findings(CODE)).map(({ table }) => table),
+    ['x_none'],
+  );
+  assert.deepEqual((await site.list('nested', { search: 'X3' })).rows, []);
+  const api = await site.get(`/_api/x_refs?fetchXml=${encodeURIComponent(nested.fetchXml)}`);
+  assert.deepEqual([api.status, JSON.parse(api.body).error.code], [403, '90040120']);
+});
+
+// @test-kind security+unproven: enhanced authorization, a join back to the listed table, a link in a filter, the joins inside these and a join inside a join of a lookup dialog are not recorded, so each keeps the permissions of the joined table
 test('reads of a joined table that are not recorded stay closed', async (t) => {
   const enhanced = await joinedViewSite(t, { views: joinedViews, enhanced: true });
   assert.deepEqual(answer(await enhanced.list('x_case')), [['F1/X1', 'F2', 'F3'], 3]);
   assert.deepEqual(await enhanced.findings(CODE), []);
+  const nestedEnhanced = await joinedViewSite(t, { views: { nested: view(NESTED) }, enhanced: true });
+  assert.deepEqual((await nestedEnhanced.list('nested')).rows, ['F1', 'F2', 'F3']);
+  assert.deepEqual(await nestedEnhanced.findings(CODE), []);
 
-  const parent = '<link-entity name="x_item" from="x_itemid" to="x_item" alias="p" link-type="outer">';
   const back =
     '<link-entity name="x_ref" from="x_refid" to="x_refid" alias="j" link-type="outer"><attribute name="x_name"/></link-entity>';
   const site = await joinedViewSite(t, {
     views: {
-      nested: view(
-        `${parent}<link-entity name="x_none" from="x_item" to="x_itemid" alias="j" link-type="outer"><attribute name="x_name"/></link-entity></link-entity>`,
-      ),
       any: view(`<filter>${join('x_none', 'any', isNamed('X3')).replace(' alias="j"', '')}</filter>`, {
         columns: ['x_name'],
       }),
       back: view(back.replace('to="x_refid"', 'to="x_other"')),
+      // F3 leads to F1 and on to the foreign X3.
+      'below-back': view(
+        `<link-entity name="x_ref" from="x_refid" to="x_other" alias="b" link-type="outer">${join('x_case')}</link-entity>`,
+      ),
+      'below-pairs': view(
+        `<link-entity name="x_item_ref" from="x_refid" to="x_refid" intersect="true" link-type="outer"><link-entity name="x_item" from="x_itemid" to="x_itemid" alias="p" link-type="outer">${NESTED.slice(NESTED.indexOf('<link-entity', 1), NESTED.lastIndexOf('</link-entity>'))}</link-entity></link-entity>`,
+      ),
     },
+    lookupView: view(NESTED),
     edit: (state) => {
       scopeRoot(state);
       state.mappings.x_ref.fields.x_other = { dataverseType: 'lookup', targets: ['x_ref'] };
       state.tables.x_ref[0].x_other = { id: id('e2'), logical_name: 'x_ref' };
+      state.tables.x_ref[0].x_case = { id: id('23'), logical_name: 'x_case' };
       state.tables.x_ref[2].x_other = { id: id('e1'), logical_name: 'x_ref' };
     },
   });
-  assert.deepEqual(answer(await site.list('nested')), [['F1', 'F3'], 2]);
+  assert.deepEqual(answer(await site.lookupDialog()), [['F1', 'F3'], 2]);
+  assert.deepEqual(answer(await site.list('below-back')), [['F1', 'F3'], 2]);
+  assert.deepEqual(answer(await site.list('below-pairs')), [['F1', 'F3'], 2]);
   assert.deepEqual(answer(await site.list('any')), [[], 0]);
   assert.deepEqual(answer(await site.list('back')), [['F1', 'F3/F1'], 2]);
 });

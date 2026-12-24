@@ -51,26 +51,30 @@ test('native-classic names every joined table of a view that it does not check',
     assert.deepEqual(nested.rows.toSorted(), ['F1/X1', 'F1/X2', 'F1/X3', 'F3/X1', 'F3/X2', 'F3/X3']);
     assert.deepEqual(nested.tables, ['x_case']);
     assert.equal(nested.reported[0].view, 'nested');
-    assert.match(
-      nested.reported[0].message,
-      /joins x_case\. With tablePermissionQueryPipeline native-classic, .*not recorded/,
-    );
+    assert.match(nested.reported[0].message, /joins x_case\. The portal applies no table permission/);
     assert.deepEqual((await ask('deep')).tables, ['x_none']);
     assert.deepEqual((await ask('any')).tables, ['x_none']);
     assert.deepEqual((await ask('any-scoped')).tables, ['x_case']);
     const back = await ask('back');
     assert.deepEqual([back.rows, back.tables], [['F1/F2', 'F3'], ['x_ref']]);
+    assert.match(
+      back.reported[0].message,
+      /joins x_ref\. With tablePermissionQueryPipeline native-classic, .*not recorded/,
+    );
   }
 });
 
-test('the default pipeline checks the same joins and reports none', async (t) => {
+test('the default pipeline checks the joins that are not recorded and reports a join inside a join', async (t) => {
   const site = await joinedViewSite(t, { views: VIEWS, edit });
   const ask = (key) => outcome(site, () => site.list(key));
-  assert.deepEqual((await ask('nested')).rows.toSorted(), ['F1/X1', 'F1/X2', 'F3/X1', 'F3/X2']);
   assert.deepEqual((await ask('back')).rows, ['F1', 'F3']);
   for (const key of ['any', 'any-scoped']) assert.deepEqual((await ask(key)).rows, [], key);
-  await ask('deep');
   assert.deepEqual(await site.findings(CODE), []);
+  // Recorded 2026-12-24, two runs.
+  const nested = await ask('nested');
+  assert.deepEqual(nested.rows.toSorted(), ['F1/X1', 'F1/X2', 'F1/X3', 'F3/X1', 'F3/X2', 'F3/X3']);
+  assert.deepEqual(nested.tables, ['x_case']);
+  assert.deepEqual((await ask('deep')).tables, ['x_none']);
 });
 
 test('a link with link-type all is reported when its rows are not checked', async (t) => {
@@ -271,16 +275,22 @@ test('every kind of grid read tells the store the name of its view and takes its
 test('what is recorded for a grid decides before the pipeline does', () => {
   const xml = VIEWS.nested.fetchXml.replace('</entity>', `${join('x_none')}</entity>`);
   const root = parseXmlDocument(xml, { root: 'fetch' }).children[0];
-  const open = (grid, opens) =>
-    [...openViewJoins(root, { tableOf: (name) => name, grid, opens: () => opens })].map(([link, recorded]) => [
-      link.attrs.name,
-      recorded,
+  const open = (grid, opens, nestedJoins = grid) =>
+    [...openViewJoins(root, { tableOf: (name) => name, grid, nestedJoins, opens: () => opens })].map(
+      ([link, recorded]) => [link.attrs.name, recorded],
+    );
+  for (const opens of [false, true])
+    assert.deepEqual(open('unchecked', opens), [
+      ['x_item', true],
+      ['x_case', true],
+      ['x_none', true],
     ]);
-  assert.deepEqual(open('unchecked', false), [
+  // A lookup dialog is recorded for the joins of the listed table only.
+  assert.deepEqual(open('unchecked', false, null), [
     ['x_item', true],
     ['x_none', true],
   ]);
-  assert.deepEqual(open('unchecked', true), [
+  assert.deepEqual(open('unchecked', true, null), [
     ['x_item', true],
     ['x_case', false],
     ['x_none', true],

@@ -257,9 +257,16 @@ the view and the table, unless the visitor holds a Global permission on it. It i
 address. To hide the values, remove the join and its
 column from the view.
 
+In a list, a subgrid and an `entityview` this also holds for a join inside a join, at any depth and over a lookup or the
+children of a row (recorded 2026-12-24, two runs, outer joins). In Liquid `fetchxml` such a join gets the filter of its
+permissions, and a table without any permission has no filter and shows all its rows. The portal Web API refuses that table
+with 403 `90040120`.
+
 - The permission of the listed table holds. Its filter is the only one in the query, and **Enable table permissions** off on
   the list changes neither the rows nor the query.
 - The search looks at columns of the listed table only. A sort by a joined column is accepted, but the query has no order.
+  A sort by a column of a join inside a join orders the listed table by its own column of that name. When the listed table
+  has no such column, the order of the view stays (recorded 2026-12-24, two runs).
 - When the requested page of a list or a subgrid has no rows but the grid has some, the site asks once for the page before
   it and answers those rows with the requested page number. So the page after the last one shows the last page again, and a
   later one stays empty.
@@ -268,8 +275,9 @@ column from the view.
   view form of such a lookup is checked.
 
 The default pipeline keeps the permissions of the joined table where nothing was recorded: associate dialogs, the
-portal search, calendar feeds, CSV and Excel downloads, dataset code components, a join inside a join, a many-to-many join,
-a join back to the listed table, a link in a `<filter>`, and enhanced authorization.
+portal search, calendar feeds, CSV and Excel downloads, dataset code components, a join inside a join of a lookup dialog, a
+many-to-many join, a join back to the listed table, a link in a `<filter>`, the joins inside these three, and enhanced
+authorization.
 
 The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site
 shows in the cases above is not recorded. `PERMISSION_VIEW_JOIN_UNCHECKED` names the view and each joined table that is
