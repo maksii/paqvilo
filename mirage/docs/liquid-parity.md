@@ -421,8 +421,12 @@ answers first. `/sitemap.xml` without an exported file is Page Not Found (404) o
 
 `page.parent` passes the same access check as the page: under a draft parent a published child renders for an
 anonymous visitor with an empty `page.parent`, and an administrator who may preview unpublished content gets the
-parent, as on a hosted site. `page.breadcrumbs` leaves out an ancestor the visitor may not read, with the same check;
-that is inferred (only `page.parent` was observed) and fails closed.
+parent, as on a hosted site. `page.breadcrumbs` ends below the nearest ancestor that the visitor may not read: the pages
+above it are missing too, Home included. Under `/x/p1/p2/p3/p4/` with an unreadable `p2`, `p3` has an empty list and no
+parent, and `p4` has only `p3`. This was recorded on 2026-12-24 with a draft and with a Restrict Read rule on `p2`. A page
+under a restricted page opens only with a Grant Change rule; a Restrict Read rule of its own does not open it.
+`sitemap.current` and the other nodes of the site map were not recorded: their `parent` and `breadcrumbs` end at the same
+page.
 
 Header and footer output caching follows `Header/OutputCache/Enabled` and `Footer/OutputCache/Enabled` (literally
 `true`; the site template ships `True`, an upgraded site without the settings renders every request). A hosted site

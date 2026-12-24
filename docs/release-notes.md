@@ -239,6 +239,8 @@ Then check the lists below for what your project uses.
   of `currency: 'de-DE'`. For the currency of a row, write `{{ row.x_money | currency: row, 'x_money' }}`: it prints the
   value with the symbol of the row's currency, as on a hosted site. See
   [Filters and HTML](../mirage/docs/liquid-parity.md#filters-and-html).
+- `page.breadcrumbs` ends below the nearest ancestor that the visitor may not read, as on a hosted site: the pages above
+  it, Home included, are missing too. The `parent` and `breadcrumbs` of `sitemap.current` end there as well.
 - There is no `percent` filter; write `format: 'P0'`. `format: 'P'` prints `50.00%` without a space in English, and
   `base_currency` prints the symbol of the base currency instead of the dollar sign. Update tests that compare these.
 - `format: 'D3'` on a number gives `Format specifier was invalid.`; write `format: '000'`. `#` writes nothing for 0,

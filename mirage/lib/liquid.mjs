@@ -2876,12 +2876,17 @@ export function createPortalRenderer(
     const rights = editingRights(identity, context.user, access);
     context.__editRights = rights;
     context.snippets.editable = rights.snippets;
-    // page.breadcrumbs pass the same access check as page.parent: an ancestor the visitor may not read is left out.
-    // Inferred (fails closed): hosted session F3 captured page.parent only.
-    current.breadcrumbs = current.breadcrumbs.filter((crumb) => {
-      const ancestor = portal.pages.find((item) => item.id === crumb.id);
-      return Boolean(ancestor) && access.target(ancestor).allowed;
-    });
+    // The way up from a page ends below the nearest ancestor that the visitor may not read: the pages above it are missing
+    // too, Home included (recorded 2026-12-24 for page.breadcrumbs and page.parent, with a draft and with a restricted
+    // page, two runs each). The nodes of the site map were not recorded and end there as well.
+    const pagesById = portalPagesById(portal);
+    const readablePage = (id) => {
+      const found = pagesById.get(id);
+      return found && access.target(found).allowed ? found : null;
+    };
+    current.breadcrumbs = current.breadcrumbs.slice(
+      current.breadcrumbs.findLastIndex((crumb) => !readablePage(crumb.id)) + 1,
+    );
     const visible = (p) =>
       !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) &&
       access.target(p).allowed;
@@ -2889,7 +2894,7 @@ export function createPortalRenderer(
     const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p)]));
     for (const p of portal.pages) {
       const node = nodes.get(p.id);
-      node.parent = nodes.get(p.parentId) ?? null;
+      node.parent = nodes.get(readablePage(p.parentId)?.id) ?? null;
       node.entity = { ...node, id: p.id, logical_name: 'adx_webpage' };
       node.children = (pagesByParent.get(p.id) ?? []).filter(visible).map((c) => nodes.get(c.id));
     }
@@ -2937,8 +2942,7 @@ export function createPortalRenderer(
     }
     // page.parent passes the same access check as the page (hosted session F3, AUTH-07e: a draft parent is empty for an
     // anonymous visitor and set for an administrator who may preview it).
-    const parentPage = portal.pages.find((p) => p.id === page.parentId);
-    current.parent = parentPage && access.target(parentPage).allowed ? (nodes.get(parentPage.id) ?? null) : null;
+    current.parent = nodes.get(readablePage(page.parentId)?.id) ?? null;
     // PageDrop.Editable (hosted session F3: false for an anonymous visitor, true for an administrator): Grant Change.
     current.editable = rights.page(page.id);
     current.children = nodes.get(page.id)?.children ?? [];
