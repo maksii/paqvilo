@@ -454,6 +454,13 @@ takes its marks from the locale data (uncaptured).
   The fields' names keep the form view's naming container without the platform's `ctl<n>` index.
 - Action filters of forms and lists match the record by its primary key, which the query selects even when the filter
   lists only other columns.
+- The page of a list with form dialogs holds four frames in this order: `modal-form-insert`, `modal-form-edit`,
+  `modal-form-details` and `modal-form-createrecord`, as recorded on 2026-12-24 (two runs, Bootstrap 5). An open one has
+  the address of its form without the origin. The details and edit frames have the text of the pressed link as `title`,
+  the create frame has none. The frames of the form follow inside: the three closed dialogs of a subgrid, a quick view
+  and a web resource, in the order of the form. A quick view without a record is `about:blank` with `tabindex="-1"`. A
+  live site was read only with a dialog open: the details frame then has `aria-hidden="false"`, also when another dialog
+  is the open one. The `title` after **View details** in the row menu is not recorded.
 - A lookup dialog restores the current selection only when both record ID and table match a row of the authorized grid
   query. Selecting a row updates the control; the record changes only after a successful save.
   **New** is available when the selected view has an enabled insert action for a configured insert form on its table

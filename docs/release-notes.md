@@ -332,6 +332,9 @@ Then check the lists below for what your project uses.
   `FORM_TIMELINE_KEY_WITHOUT_EFFECT` names. It replaces `FORM_TIMELINE_METADATA_UNSUPPORTED`. The control has the class
   `entity-timeline` instead of `entity-notes` on Bootstrap 5, and a script that posts a file must send the page's
   `attachmentSettings`.
+- The frame of an open form dialog of a list or subgrid now has a `src` without the origin, as on a live site, such as
+  `/_portal/modal-form-template-path/…`. Correct a script or test that compares the whole address. The details and edit
+  frames also have a `title`, and a quick view that never showed a record has no `height: 0px`.
 
 #### Queries and Web API
 

@@ -346,7 +346,8 @@
       const loaded = () => {
         observer?.disconnect();
         if (frame.getAttribute('src') === 'about:blank') {
-          frame.style.height = '0px';
+          // A frame that never held a quick view keeps no style (a create form without a parent).
+          if (frame.style.height) frame.style.height = '0px';
           return;
         }
         try {

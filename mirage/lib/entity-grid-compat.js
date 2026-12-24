@@ -1049,7 +1049,8 @@
       }
     }
 
-    openFormModal(modal, src) {
+    /** Opens a form dialog with the page's own path as its frame's address. `title` is the link's text of a row's dialog. */
+    openFormModal(modal, src, title = null) {
       const frame = modal?.querySelector('iframe');
       if (!frame || typeof src !== 'string' || !src) return false;
       let address;
@@ -1059,6 +1060,8 @@
         return false;
       }
       if (address.origin !== location.origin || !['http:', 'https:'].includes(address.protocol)) return false;
+      // The frame's address is written without the origin, so a path that names another host is refused.
+      if (address.pathname.startsWith('//')) return false;
       const loading = modal.querySelector('.form-loading');
       const complete = () => {
         if (loading) loading.style.display = 'none';
@@ -1075,7 +1078,11 @@
           /* cross-origin frames are not inspected */
         }
       };
-      frame.setAttribute('src', address.href);
+      frame.setAttribute('src', address.pathname + address.search + address.hash);
+      if (title != null) frame.setAttribute('title', title);
+      // Only the details frame carries aria-hidden; with an open dialog of the grid it reads "false".
+      for (const hidden of this.element?.querySelectorAll('.modal-form iframe[aria-hidden]') ?? [])
+        hidden.setAttribute('aria-hidden', 'false');
       modal.setAttribute('aria-hidden', 'false');
       showModal(modal);
       return true;
@@ -1701,7 +1708,7 @@
           });
           if (!source) return;
           this.bindFormModal(modal, link);
-          this.openFormModal(modal, this.withReference(source));
+          this.openFormModal(modal, this.withReference(source), link.textContent.trim());
           return;
         }
         case ACTION.Delete:
