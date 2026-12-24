@@ -1070,6 +1070,16 @@ const importedRoleId = (org, role) =>
   key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
 const importedProfileId = (org, profile) =>
   profile.id && GUID_RE.test(profile.id) ? key(profile.id) : uuidV5(org, `fieldsecurityprofile:${key(profile.name)}`);
+/** The roles and profiles that importSolutionSecurity imports, as the solution components addSolutionComponents takes. */
+export function securityComponents(organizationId, { securityRoles = [], fieldSecurityProfiles = [] }) {
+  const component = (kind, type, id) => ({ kind, logical: kind, name: id, id, type });
+  return [
+    ...securityRoles.map((role) => component('role', 20, importedRoleId(organizationId, role))),
+    ...fieldSecurityProfiles.map((profile) =>
+      component('fieldsecurityprofile', 70, importedProfileId(organizationId, profile)),
+    ),
+  ];
+}
 // Which solution owns a role or profile is no change of a person: it follows the import also when the rest stays.
 function importGranting(store, org, kind, id, definition, solutionId, { row, grants }) {
   const table = SECURITY_TABLE[kind] ?? kind;

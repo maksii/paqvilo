@@ -753,3 +753,31 @@ test('changed and deleted roles and profiles of files of their own are exported 
   const again = (await other.exported('Tools')).files;
   assert.deepEqual([fileNames(again), securityOf(again).roles], [[], grants]);
 });
+
+// @test-kind contract: Learn "Solution Component" (componenttype 20 and 70) and "RemoveSolutionComponent": an imported role or profile is a component of its Solution until it is removed from it
+test('an imported role and profile are components of their Solution, and leave its export once removed', async (t) => {
+  const { call, exported, importZip } = await organization(t, { Contoso: FOLDER });
+  await importZip(toolsZip());
+  const [tools] = (await call('GET', "solutions?$filter=uniquename eq 'Tools'")).value;
+  const members = async () =>
+    (await call('GET', `solutioncomponents?$filter=_solutionid_value eq ${tools.solutionid}`)).value
+      .map((row) => `${row.componenttype} ${row.objectid}`)
+      .sort();
+  assert.deepEqual(await members(), [`20 ${ROLE}`, `70 ${PROFILE}`]);
+  const component = (ComponentType, solutioncomponentid) => ({
+    SolutionComponent: { '@odata.type': 'Microsoft.Dynamics.CRM.solutioncomponent', solutioncomponentid },
+    ...{ ComponentType, SolutionUniqueName: 'Tools' },
+  });
+  await call('POST', 'RemoveSolutionComponent', component(20, ROLE));
+  const rootsOf = (files) =>
+    [...files['solution.xml'].matchAll(/<RootComponent type="(\d+)"/g)].map(([, type]) => type);
+  const { files } = await exported('Tools');
+  assert.deepEqual([rootsOf(files), Object.keys(securityOf(files).roles)], [['70'], []]);
+  assert.deepEqual(Object.keys(securityOf(files).profiles), ['x Readers']);
+  // The role itself stays, and comes back into the Solution with the next import.
+  assert.deepEqual((await call('GET', `roles(${ROLE})?$select=name`)).name, 'x Clerk');
+  await importZip(toolsZip());
+  assert.deepEqual(await members(), [`20 ${ROLE}`, `70 ${PROFILE}`]);
+  const again = (await exported('Tools')).files;
+  assert.deepEqual([rootsOf(again).sort(), Object.keys(securityOf(again).roles)], [['20', '70'], ['x Clerk']]);
+});

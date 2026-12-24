@@ -260,6 +260,9 @@ restores the layer below; uninstalling the last solution that carries a role or 
 or field permissions and its user and team associations. Masking rules and their links share this layer table
 ([masking rules of a Solution](#security-messages-and-field-security)).
 
+`ImportSolution` adds the roles and profiles to the `solutioncomponents` of the Solution. `RemoveSolutionComponent` takes one
+out of the Solution and its export; the role or profile itself stays.
+
 `ExportSolution` writes the present names, descriptions, `isinherited`, privileges and permissions and leaves out deleted
 roles and profiles. All of them are in `customizations.xml`, also the ones that the source has in files of their own
 (`Roles/*.xml`, `roles/*.yml`, `fieldsecurityprofiles/*.yml`). Where Dataverse writes a description is not recorded: Mirage

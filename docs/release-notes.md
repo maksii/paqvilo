@@ -987,6 +987,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,
   the start put the ones of the source back. A role that you only renamed now counts as changed, so later imports leave it as
   it is.
+- `ImportSolution` lists roles and profiles in `solutioncomponents`, and `RemoveSolutionComponent` takes them out.
 - Every component that a create or update writes with `MSCRM.SolutionUniqueName`, or with the `SolutionUniqueName`
   parameter over SOAP, [joins that Solution and is exported](../mirage/docs/dataverse-api.md#components-that-a-request-adds):
   also web resources, forms, views, workflows, apps, plug-in assemblies and steps, environment variables, connection

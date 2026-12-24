@@ -68,7 +68,12 @@ import {
 import { markStagedUpgrades } from './state-migration.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { securityDefinitions, mergeInventory } from './solution-inventory.mjs';
-import { hasSolutionSecurity, importSolutionSecurity, ownerColumns } from './dataverse-security.mjs';
+import {
+  hasSolutionSecurity,
+  importSolutionSecurity,
+  ownerColumns,
+  securityComponents,
+} from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
@@ -974,8 +979,10 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const payload = retained.filter(
     (entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name),
   );
-  const imported = importedRoots(retained, roots).filter(({ type, id }) => !isDeletedSecurity(state, type, id));
-  const isDeletedSource = deletedSecurityOf(source?.root, state);
+  const imported = importedRoots(retained, roots).filter(
+    ({ type, id }) => !isDeletedSecurity(state, type, id, row.solutionid),
+  );
+  const isDeletedSource = deletedSecurityOf(source?.root, state, row.solutionid);
   const stated = [...(source?.roots ?? []).filter((item) => !isDeletedSource(item)), ...imported];
   // The root attributes, the SolutionManifest members (Publisher members too) and MissingDependencies are as a Dataverse export
   // writes them. MissingDependencies stays empty: no dependency is computed at export (RetrieveMissingDependencies does that).
@@ -1929,6 +1936,9 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
             managed: archive.solution.managed === true ? new Set([lower(name)]) : new Set(),
           });
           if (hasSolutionSecurity(security)) {
+            addSolutionComponents(api, name, securityComponents(api.settings.organizationId, security), {
+              defaultSolution: false,
+            });
             api.store.state.dataverse ??= {};
             api.store.state.dataverse.securityDiagnostics = [
               ...importSolutionSecurity(api.store, api.settings.organizationId, security, {

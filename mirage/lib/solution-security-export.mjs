@@ -159,13 +159,28 @@ export function securityDocument({ name, data }) {
   return element('ImportExportXml', {}, '', [element(list, {}, '', nodes)]);
 }
 
+// A role or profile that joined the solution and is no member any more: RemoveSolutionComponent took it out. The members a
+// request or an import added stay noted by the name of the solution.
+function isRemovedMember(state, solutionId, { table, type }, id) {
+  const solution = solutionId && rowById(state, 'solution', solutionId);
+  const noted = solution && state.dataverse?.solutionComponents?.[lower(solution.uniquename)];
+  return (
+    Boolean(noted?.some((item) => item.kind === table && guid(item.name) === guid(id))) &&
+    !rows(state, 'solutioncomponent').some(
+      (row) =>
+        guid(row.solutionid) === guid(solutionId) && row.componenttype === type && guid(row.objectid) === guid(id),
+    )
+  );
+}
+
 /**
- * Whether a role or profile (component type 20 or 70) has no part in an export: it has no row, for an import creates the row
- * of each one it brings.
+ * Whether a role or profile (component type 20 or 70) has no part in an export: it has no row (an import creates the row of
+ * each one it brings), or it was removed from the solution of `solutionId`.
  */
-export function isDeletedSecurity(state, type, id) {
+export function isDeletedSecurity(state, type, id, solutionId = null) {
   const component = Object.values(COMPONENTS).find((item) => item.type === Number(type));
-  return Boolean(component && id) && !rowById(state, component.table, id);
+  if (!component || !id) return false;
+  return !rowById(state, component.table, id) || isRemovedMember(state, solutionId, component, id);
 }
 
 /** Writes the present state of the roles and profiles below `root` and adds the ones of `solutionId` that it does not have. */
@@ -187,7 +202,7 @@ export function writePresentSecurity(root, state, solutionId = null) {
       const id = idOf(state, node, component);
       if (lower(node.name) !== lower(component.node) || !id) return true;
       // Two imports of one role under two names leave two elements.
-      if (written.has(guid(id)) || isDeletedSecurity(state, component.type, id)) return false;
+      if (written.has(guid(id)) || isDeletedSecurity(state, component.type, id, solutionId)) return false;
       written.add(guid(id));
       component.write(node, state, rowById(state, component.table, id), privileges);
       return true;
@@ -203,12 +218,12 @@ export function writePresentSecurity(root, state, solutionId = null) {
 }
 
 /** Answers whether a root component (type, id) is a role or profile that `root` defines and that has no part in the export. */
-export function deletedSecurityOf(root, state) {
+export function deletedSecurityOf(root, state, solutionId = null) {
   const deleted = new Set(
     Object.entries(COMPONENTS).flatMap(([name, component]) =>
       ((root && childNamed(root, name)?.children) ?? [])
         .map((node) => idOf(state, node, component))
-        .filter((id) => isDeletedSecurity(state, component.type, id))
+        .filter((id) => isDeletedSecurity(state, component.type, id, solutionId))
         .map((id) => `${component.type}|${guid(id)}`),
     ),
   );
