@@ -17,6 +17,7 @@ import {
   assertTeamCanHoldRoles,
   businessUnitOf,
   grantAccess,
+  isKeptByReplace,
   listsPrivilege,
   ownerColumns,
   ownershipOf,
@@ -258,11 +259,11 @@ function upsertGrant(store, roleId, { privilege, mask }) {
     });
 }
 
-// Removes one privilege from a role, or every privilege when privilegeId is undefined.
-function revokeGrants(store, roleId, privilegeId) {
+// Takes from a role each privilege whose id `revoked` confirms.
+function revokeGrants(store, roleId, revoked) {
   removeWhere(
     tableOf(store, 'roleprivileges'),
-    (g) => sameId(refId(g.roleid), roleId) && (privilegeId === undefined || sameId(refId(g.privilegeid), privilegeId)),
+    (g) => sameId(refId(g.roleid), roleId) && revoked(refId(g.privilegeid)),
   );
 }
 
@@ -500,13 +501,14 @@ function roleGrantOf(store, roleId, privilegeId) {
   return grant && { mask: Number(grant.privilegedepthmask), recordFilterId: key(refId(grant.recordfilterid)) || null };
 }
 
-// The changes a Replace makes: its new grants, plus each privilege the role holds now that the new set drops (mask 0).
+// The changes a Replace makes: its new grants, plus each privilege the role holds now that the new set drops (mask 0). The ones
+// for SharePoint stay.
 function replaceChanges(store, roleId, grants) {
   const kept = new Set(grants.map((g) => key(g.privilege.privilegeid)));
   const dropped = tableOf(store, 'roleprivileges')
     .filter((g) => sameId(refId(g.roleid), roleId) && !kept.has(key(refId(g.privilegeid))))
     .map((g) => tableOf(store, 'privilege').find((p) => sameId(p.privilegeid, refId(g.privilegeid))))
-    .filter(Boolean)
+    .filter((privilege) => privilege && !isKeptByReplace(privilege))
     .map((privilege) => ({ privilege, mask: 0 }));
   return [...grants, ...dropped];
 }
@@ -814,7 +816,7 @@ function operations(api) {
         authorizeTarget(api, c, 'role', roleId);
         assertCallerHoldsChanges(api, c, 'RemovePrivilege', roleId, [{ privilege, mask: 0 }]);
         await write(async () => {
-          revokeGrants(store, roleId, privilege.privilegeid);
+          revokeGrants(store, roleId, (id) => sameId(id, privilege.privilegeid));
           joinSolution(api, c, 'role', roleId);
           await writeAudit(api, {
             entity: 'role',
@@ -838,8 +840,13 @@ function operations(api) {
           grants = grantsOf(store, body(c).Privileges);
         authorizeTarget(api, c, 'role', roleId);
         assertCallerHoldsChanges(api, c, 'ReplacePrivileges', roleId, replaceChanges(store, roleId, grants));
+        const kept = new Set(
+          tableOf(store, 'privilege')
+            .filter(isKeptByReplace)
+            .map((row) => key(row.privilegeid)),
+        );
         await write(async () => {
-          revokeGrants(store, roleId);
+          revokeGrants(store, roleId, (id) => !kept.has(key(id)));
           for (const grant of grants) upsertGrant(store, roleId, grant);
           joinSolution(api, c, 'role', roleId);
           await writeAudit(api, {

@@ -265,10 +265,15 @@ another name, description or `isinherited`) is treated differently by a start an
 A role or profile that you delete comes back with its privileges or permissions at the next start, when a Solution source
 has it, and with the next import. A role from a ZIP then has `isinherited` 1.
 
-Dataverse also gives each new role nine Global privileges (create, read and write `SharePointData`, read
-`SharePointDocument`, and read on plug-in assemblies, plug-in types, SDK messages, steps and step images). Each import puts
-the four for SharePoint into every role of the ZIP. Mirage does neither: it has no `SharePointData` privileges. Grant the
-others yourself where a test needs them.
+`prvCreateSharePointData`, `prvReadSharePointData` and `prvWriteSharePointData` are privileges without a table: no request
+in Mirage needs one of them. `ReplacePrivilegesRole` keeps them and `prvReadSharePointDocument` on a role, as recorded;
+`RemovePrivilegeRole` takes them out. System Customizer holds them here as every other privilege without a table; that is
+not recorded.
+
+Dataverse also gives each new role nine Global privileges: these four, and read on plug-in assemblies, plug-in types, SDK
+messages, steps and step images. Each import puts the four for SharePoint into every role of the ZIP. Mirage does neither
+yet. Grant them yourself where a test needs them. `prvReadSharePointDocument` gives read access to the table
+`sharepointdocument`.
 
 Roles and profiles share one layer table: a managed import pushes a layer, and the next managed import replaces it.
 Uninstalling a managed solution

@@ -157,7 +157,18 @@ const GLOBAL_PRIVILEGES = [
   'prvExportCustomization',
   'prvImportCustomization',
   'prvSendAppNotification',
+  // No table checks these three. Their depths are not recorded beyond Global.
+  'prvCreateSharePointData',
+  'prvReadSharePointData',
+  'prvWriteSharePointData',
 ];
+// The privileges that ReplacePrivilegesRole leaves on a role that it does not name them for (recorded 2026-12-24, two runs).
+const KEPT_BY_REPLACE = new Set(
+  ['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData', 'prvReadSharePointDocument'].map(
+    (name) => name.toLowerCase(),
+  ),
+);
+export const isKeptByReplace = (privilege) => KEPT_BY_REPLACE.has(String(privilege?.name).toLowerCase());
 // The spelling the organization's own privilege list gives a name (native lists prvReadbackgroundoperation, recorded in
 // RetrieveMetadataChanges and RetrieveUserPrivileges), so table metadata names the privilege the organization has.
 const GLOBAL_SPELLINGS = new Map(GLOBAL_PRIVILEGES.map((name) => [name.toLowerCase(), name]));
@@ -446,6 +457,7 @@ const PRIVILEGE_NOUN = {
   annotation: 'Note',
   template: 'EmailTemplate',
   activitypointer: 'Activity',
+  sharepointdocument: 'SharePointDocument',
 };
 // Platform tables the simulator's modules seed (not Solution content), by their documented SchemaName.
 const PLATFORM_NOUN = {

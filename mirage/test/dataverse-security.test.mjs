@@ -201,11 +201,11 @@ test('ensureSecurityModel seeds organization, root unit, roles, SYSTEM user and 
   assert.deepEqual(t.role.map((r) => r.name).sort(), ['Basic User', 'System Administrator', 'System Customizer']);
   assert.ok(t.systemuser.some((u) => u.fullname === 'SYSTEM' && u.systemuserid === uuidV5(ORG, 'systemuser:SYSTEM')));
   // widget: 8 user-owned rights; region: 6 org-owned rights; six org-owned security tables: 6 each, and prvAssignRole. privilege and principalobjectaccess are
-  // OwnershipType None (standard file), so they get none; the four intersect tables own none; 20 miscellaneous privileges (17, plus prvExportCustomization, prvImportCustomization and prvSendAppNotification).
-  assert.equal(t.privilege.length, 8 + 6 + 36 + 1 + 20);
-  // Admins: every privilege at Global (71), less the three System Administrator only privileges (two bypasses, prvBulkDelete) that System Customizer does not hold (68).
+  // OwnershipType None (standard file), so they get none; the four intersect tables own none; 23 miscellaneous privileges (17, plus prvExportCustomization, prvImportCustomization, prvSendAppNotification and the three for SharePointData).
+  assert.equal(t.privilege.length, 8 + 6 + 36 + 1 + 23);
+  // Admins: every privilege at Global (74), less the three System Administrator only privileges (two bypasses, prvBulkDelete) that System Customizer does not hold (71).
   // Basic User: 8 widget rights + Global Read on 7 org-owned tables (region and the six security tables). Miscellaneous privileges reach no Basic User.
-  assert.equal(t.roleprivileges.length, 71 + 68 + 8 + 7);
+  assert.equal(t.roleprivileges.length, 74 + 71 + 8 + 7);
   assert.ok(
     !t.roleprivileges.some(
       (rp) =>
@@ -1745,6 +1745,27 @@ test('every privilege name the gate derives matches at most one seeded privilege
       else assert.ok(matches.length <= 1, `${derived} matches ${matches.join(', ')}`);
     }
   }
+});
+
+// @test-kind security: the SharePointData privileges are in the catalogue for the roles that hold them; no table takes one of them for a right
+test('no table is read or written with a SharePointData privilege', async () => {
+  const store = await standardSeeded();
+  const tables = standardSchema().tables ?? {};
+  const names = ['Create', 'Read', 'Write'].map((right) => `prv${right}SharePointData`);
+  for (const name of names) assert.equal(seededNamed(store, name).length, 1, name);
+  for (const logical of new Set([...Object.keys(store.state.mappings), ...Object.keys(tables)])) {
+    const noun = privilegeNounOf(logical, tables[logical], store.state.mappings[logical]);
+    assert.notEqual(noun.toLowerCase(), 'sharepointdata', logical);
+  }
+  const roleId = await makeRole(store, 'SharePoint Role', []);
+  await grantSeededRows(
+    store,
+    roleId,
+    names.flatMap((name) => seededNamed(store, name)),
+    DEPTH.Global,
+  );
+  const user = staffRow(store, await addStaff(store, 'SharePoint User', { roles: [roleId] }));
+  assert.equal((await webApi(store)('GET', '/widgets', user)).status, 403);
 });
 
 // @test-kind security: a team is business-owned, so the access report gives a Local writer the write right on its own business unit's teams only.

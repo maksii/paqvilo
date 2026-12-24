@@ -882,6 +882,27 @@ test('an export writes a role in the recorded layout and reports the inheritance
   );
 });
 
+const SHAREPOINT = [
+  ...['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData'],
+  'prvReadSharePointDocument',
+];
+
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): ReplacePrivilegesRole leaves the four privileges for SharePoint on a role, all Global, and RemovePrivilegeRole takes them out
+test('ReplacePrivilegesRole keeps the privileges for SharePoint, and RemovePrivilegeRole takes them out', async (t) => {
+  const org = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
+  const grants = async () => (await stateOf(org)).grants;
+  const Privileges = [];
+  for (const name of SHAREPOINT) Privileges.push(await privilegeOf(org, name, 'Global'));
+  await onRole(org, 'AddPrivilegesRole', { Privileges });
+  const four = SHAREPOINT.map((name) => `${name.toLowerCase()} Global`);
+  const own = 'prvcreatexx_box Local';
+  await onRole(org, 'ReplacePrivilegesRole', { Privileges: [await privilegeOf(org, 'prvCreatexx_box', 'Local')] });
+  assert.deepEqual(await grants(), [...four, own].sort());
+  for (const { PrivilegeId: privilegeid } of Privileges)
+    await onRole(org, 'RemovePrivilegeRole', { Privilege: { privilegeid } });
+  assert.deepEqual(await grants(), [own]);
+});
+
 // @test-kind observation: recorded on a hosted environment (2026-12-24, two runs, an unmanaged solution): the ZIP replaces the privileges and the description it holds, whatever a person changed, and leaves isinherited and a description it does not hold; both values of OverwriteUnmanagedCustomizations do the same
 for (const overwrite of [false, true])
   test(`an import puts a changed role back to its ZIP, with OverwriteUnmanagedCustomizations ${overwrite}`, async (t) => {
