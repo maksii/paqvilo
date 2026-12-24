@@ -3,7 +3,8 @@ import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import {
   decidingGrants,
   grantsRight,
-  PARENT_OF_READ,
+  isAnonymous,
+  parentRight,
   permissionOrderGraphFingerprint,
   visitorId,
   opensEveryRow,
@@ -94,11 +95,18 @@ function readGrants(permissions, identity, rules) {
   };
 }
 
+/** Whether a read of the rows of `child` passes through its parent permission; `seen` holds the chain up to `child`. */
+const parentSteps = (selected, identity) => (child, parent, seen) => {
+  const right = parentRight('read', child, { direct: seen.size === 1, signedIn: !isAnonymous(identity) });
+  return selected(parent.entity, right).some((grant) => key(grant.id) === key(parent.id));
+};
+
 /** Structural calibration features, not an authorization or admission result.
  * The documented multi-level CDS limitation must be evidenced independently of
  * the successful single-intersect conversion before a caller enables a fault. */
 export function odataPermissionPathFeatures({ table, permissions = [], identity = {}, rules } = {}) {
   const selected = readGrants(permissions, identity, rules);
+  const passesTo = parentSteps(selected, identity);
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant])),
     grants = selected(table),
     paths = [];
@@ -125,7 +133,7 @@ export function odataPermissionPathFeatures({ table, permissions = [], identity 
         relation = current.relationship;
       if (
         !parent ||
-        !selected(parent.entity, PARENT_OF_READ).some((grant) => key(grant.id) === key(parent.id)) ||
+        !passesTo(current, parent, seen) ||
         relation?.entity !== parent.entity ||
         !relation.from ||
         !relation.to
@@ -300,6 +308,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
     mapping = mappings[table] ?? {};
   const primary = (entity) => mappings[entity]?.idColumn ?? `${entity}id`;
   const selected = readGrants(permissions, identity, rules);
+  const passesTo = parentSteps(selected, identity);
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant]));
   let grants = selected(table);
   // A permission below an inactive parent, without another one, sends no filter either (recorded 2026-12-23, two runs).
@@ -360,7 +369,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
         current.enabled === false ||
         current.observedOrphanParent ||
         !parent ||
-        !selected(parent.entity, PARENT_OF_READ).some((p) => key(p.id) === key(parent.id)) ||
+        !passesTo(current, parent, seen) ||
         r?.entity !== parent.entity ||
         !r.from ||
         !r.to
@@ -427,7 +436,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
       const relation = grant.relationship;
       if (
         !parent ||
-        !selected(parent.entity, PARENT_OF_READ).some((candidate) => key(candidate.id) === key(parent.id)) ||
+        !passesTo(grant, parent, visited) ||
         !relation?.entity ||
         relation.entity !== parent.entity ||
         !relation.from ||
@@ -491,7 +500,7 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
           current.enabled === false ||
           current.observedOrphanParent ||
           !target ||
-          !selected(target.entity, PARENT_OF_READ).some((candidate) => key(candidate.id) === key(target.id)) ||
+          !passesTo(current, target, seen) ||
           r?.entity !== target.entity ||
           !r.from ||
           !r.to

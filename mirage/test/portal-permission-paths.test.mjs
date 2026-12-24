@@ -453,53 +453,122 @@ test('enhanced authorization and blocked anonymous access keep their rule for th
     store.state.permissions[0].scope = 'global';
     for (const rule of store.state.permissions) rule.roles = [];
   });
+  // Only a signed-in visitor was recorded without that Read.
+  assert.deepEqual(names({}), []);
+  await store.transact(() => {
+    store.state.permissions[0].operations = ['read'];
+  });
   assert.deepEqual(names({}), ['L1', 'L2']);
   store.setObserved({ ...store.observed, anonymousDataAccess: 'blocked' });
   assert.deepEqual(names({}), []);
 });
 
-// @test-kind unproven: one step from child to parent is recorded; a longer chain and a many-to-many step apply the same rule to each step, so that all lanes agree
-test('every step of a longer chain asks its parent for its scope only', async (t) => {
-  const intersect = { entity: 'x_note_line', from: 'x_noteid', to: 'x_lineid' };
-  const toLine = { entity: 'x_line', from: 'x_line', to: 'x_lineid', many: false };
-  const throughEdges = { entity: 'x_line', from: 'x_noteid', to: 'x_lineid', many: true, intersect };
+const toLine = { entity: 'x_line', from: 'x_line', to: 'x_lineid', many: false };
+const noteEdges = { entity: 'x_note_line', from: 'x_noteid', to: 'x_lineid' };
+const throughEdges = { entity: 'x_line', from: 'x_noteid', to: 'x_lineid', many: true, intersect: noteEdges };
+/** Permission C on x_note (Parent scope through B on x_line), above it `line` in place of B. N1 leads to L1, N2 to L2. */
+function notesBelowLines(orderRights, lineRights, relationship, line) {
   const note = (n, x_line) => ({ x_noteid: id(7, n), x_name: `N${n}`, x_line });
   const edge = (n, x_lineid) => ({ x_note_lineid: id(8, n), x_noteid: id(7, n), x_lineid });
-  for (const [kind, relationship] of Object.entries({ lookup: toLine, 'many-to-many': throughEdges })) {
-    const site = await start(t, {
-      initial: orderLines([], {
-        lineRights: [],
-        more: {
-          mappings: {
-            x_note: table('x_note', { x_line: lookup('x_line') }, { relationships: { x_note_line: throughEdges } }),
-            x_note_line: { entitySet: 'x_note_lineset', idColumn: 'x_note_lineid', intersect: true, fields: {} },
-          },
-          tables: { x_note: [note(1, L1), note(2, L2)], x_note_line: [edge(1, L1), edge(2, L2)] },
-          permissions: [permission('x_note', 'parent', ['read'], { parentPermissionId: 'on-x_line', relationship })],
-        },
-      }),
-      queries: {
-        ...lineQueries,
-        notes: { set: 'x_notes', columns: ['x_name'], xml: fetchOf('x_note', named) },
-        joined: {
-          set: 'x_notes',
-          columns: ['x_name', 'o.x_name'],
-          xml: fetchOf(
-            'x_note',
-            `${named}<link-entity name="x_line" from="x_lineid" to="x_line">${joinOrder}</link-entity>`,
-          ),
-        },
+  const initial = orderLines(orderRights, {
+    lineRights,
+    more: {
+      mappings: {
+        x_note: table('x_note', { x_line: lookup('x_line') }, { relationships: { x_note_line: throughEdges } }),
+        x_note_line: { entitySet: 'x_note_lineset', idColumn: 'x_note_lineid', intersect: true, fields: {} },
       },
-    });
-    assert.deepEqual(await site.read('x_notes?$select=x_name'), ['N1'], kind);
-    assert.deepEqual(await site.fetchApi('notes'), ['N1'], kind);
-    assert.deepEqual(await site.liquid('notes'), ['N1'], kind);
-    assert.deepEqual(await site.read(`x_notes(${id(7, 2)})?$select=x_name`), unreadable('x_note'), kind);
-    assert.deepEqual(await site.liquid('joined'), ['N1|O1'], kind);
-    assert.deepEqual(await site.fetchApi('joined'), unreadable('x_line'), kind);
-    assert.deepEqual(await site.fetchApi('lines'), unreadable('x_line'), kind);
-    assert.deepEqual(await site.liquid('lines'), [], kind);
+      tables: { x_note: [note(1, L1), note(2, L2)], x_note_line: [edge(1, L1), edge(2, L2)] },
+      permissions: [permission('x_note', 'parent', ['read'], { parentPermissionId: 'on-x_line', relationship })],
+    },
+  });
+  if (line) {
+    initial.mappings.x_line.fields.x_visitor = lookup('contact');
+    initial.tables.x_line[0].x_visitor = CONTACT;
+    initial.permissions[1] = line;
   }
+  return initial;
+}
+const noteQueries = {
+  ...lineQueries,
+  notes: { set: 'x_notes', columns: ['x_name'], xml: fetchOf('x_note', named) },
+  joined: {
+    set: 'x_notes',
+    columns: ['x_name', 'o.x_name'],
+    xml: fetchOf('x_note', `${named}<link-entity name="x_line" from="x_lineid" to="x_line">${joinOrder}</link-entity>`),
+  },
+};
+
+// @test-kind security+unproven: only one step by a lookup was recorded without Read on the parent permission; a longer chain and a many-to-many step need Read at each step
+test('a longer chain and a many-to-many step need Read on every parent permission', async (t) => {
+  const contactLine = (rights) => permission('x_line', 'contact', rights, { field: 'x_visitor' });
+  for (const [kind, relationship, line, shown] of [
+    ['a chain of lookups', toLine, null, false],
+    ['a chain through a many-to-many step', throughEdges, null, false],
+    ['one many-to-many step to a Contact permission', throughEdges, contactLine, false],
+    ['one lookup to a Contact permission', toLine, contactLine, true],
+  ])
+    for (const [orderRights, lineRights] of [
+      [['read'], ['read']],
+      ...(line ? [] : [[['update'], ['read']]]),
+      [['read'], ['update']],
+    ]) {
+      const complete = orderRights.includes('read') && lineRights.includes('read');
+      const label = `${kind}, rights on the order: ${orderRights}, on the line: ${lineRights}`;
+      const site = await start(t, {
+        initial: notesBelowLines(orderRights, lineRights, relationship, line?.(lineRights)),
+        queries: noteQueries,
+      });
+      const seen = complete || shown;
+      assert.deepEqual(await site.read('x_notes?$select=x_name'), seen ? ['N1'] : [], label);
+      assert.deepEqual(await site.fetchApi('notes'), seen ? ['N1'] : [], label);
+      assert.deepEqual(await site.liquid('notes'), seen ? ['N1'] : [], label);
+      assert.deepEqual(await site.read(`x_notes(${id(7, 2)})?$select=x_name`), unreadable('x_note'), label);
+      if (!line) assert.deepEqual(await site.liquid('joined'), complete ? ['N1|O1'] : [], label);
+    }
+});
+
+// @test-kind security+unproven: only a Contact permission was recorded without Read above a Parent scope; the other scopes, and a visitor who is not signed in, need Read there
+test('a parent permission of another scope needs Read before its child rows are shown', async (t) => {
+  const ACCOUNT = id(3, 1);
+  const toPerson = { entity: 'contact', from: 'x_person', to: 'contactid', many: false };
+  const above = {
+    Global: { parent: (rights) => permission('x_order', 'global', rights), rows: ['L1', 'L2'] },
+    Account: { parent: (rights) => permission('x_order', 'account', rights, { field: 'x_account' }), rows: ['L1'] },
+    Self: { parent: (rights) => permission('contact', 'self', rights), relationship: toPerson, rows: ['L1'] },
+    'Global, not signed in': {
+      parent: (rights) => permission('x_order', 'global', rights),
+      rows: ['L1', 'L2'],
+      headers: {},
+    },
+  };
+  for (const [scope, { parent, relationship = lineToOrder, rows, headers }] of Object.entries(above))
+    for (const settings of [{}, CLASSIC])
+      for (const rights of [['read'], ['update', 'create', 'delete', 'append', 'appendTo'], []]) {
+        const label = `${scope}, ${settings === CLASSIC ? 'native-classic' : 'default'}, rights: ${rights}`;
+        const initial = orderLines([]);
+        initial.mappings.account = { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name', fields: {} };
+        initial.tables.account = [{ accountid: ACCOUNT, name: 'Contoso' }];
+        initial.tables.contact[0].parentcustomerid = { id: ACCOUNT, logicalName: 'account' };
+        initial.mappings.x_order.fields.x_account = lookup('account');
+        initial.tables.x_order[0].x_account = ACCOUNT;
+        initial.mappings.x_line.fields.x_person = lookup('contact');
+        initial.tables.x_line[0].x_person = CONTACT;
+        const [, line] = initial.permissions;
+        const root = parent(rights);
+        initial.permissions = [root, { ...line, parentPermissionId: root.id, relationship }];
+        if (headers) for (const rule of initial.permissions) rule.roles = [];
+        const { app, session } = await start(t, { initial, observed: { ...RECORDED_SITE, ...settings } });
+        const names = async (route) => {
+          const response = await fetch(`${app.url}/_api/${route}`, { headers: headers ?? session });
+          const body = await response.json();
+          return response.ok ? body.value.map((row) => row.x_name) : [response.status, body.error.code];
+        };
+        const expected = rights.includes('read') ? rows : [];
+        // The native-classic OData list reports a path that it cannot follow.
+        const list = settings === CLASSIC && !expected.length ? [501, 'NotImplemented'] : expected;
+        assert.deepEqual(await names('x_lines?$select=x_name'), list, label);
+        assert.deepEqual(await names(`x_lines?fetchXml=${encodeURIComponent(lineQueries.lines.xml)}`), expected, label);
+      }
 });
 
 // @test-kind contract: the OData compiler and the calibration of its paths select a parent permission as the row checks do

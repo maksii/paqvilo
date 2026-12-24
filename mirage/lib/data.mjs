@@ -143,7 +143,8 @@ import {
   isAnonymous,
   isOuterLink,
   openViewJoins,
-  PARENT_OF_READ,
+  DIRECT_PARENT_OF_READ,
+  isParentOfRead,
   parentRight,
   opensEveryRow,
   permissionPathTables,
@@ -2067,7 +2068,7 @@ function permissionParentAllows(store, rule, { row, identity, memo, nextChain, o
     .some((parent) =>
       store.allowed(
         mapping.logicalName,
-        parentRight(operation),
+        parentRight(operation, rule, { direct: nextChain.size === 1, signedIn: !isAnonymous(identity) }),
         parent,
         identity,
         nextChain,
@@ -3459,8 +3460,8 @@ export class DataStore {
     const seen = new Set();
     const pending = [...reads];
     while (pending.length) {
-      const [logical, operation, permissionId] = pending.pop();
-      const key = `${logical}\u0000${operation}\u0000${permissionId ?? ''}`;
+      const [logical, operation, permissionId, above = false] = pending.pop();
+      const key = `${logical}\u0000${operation}\u0000${permissionId ?? ''}\u0000${above}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const grants = this.rules(logical, operation, identity).filter(
@@ -3468,8 +3469,9 @@ export class DataStore {
       );
       if (grants.some(opensEveryRow)) continue;
       for (const grant of grants) {
-        const parent = this.portalParentPermissionSource(grant, identity, parentRight(operation));
-        if (parent) pending.push(parent);
+        const right = parentRight(operation, grant, { direct: !above, signedIn: !isAnonymous(identity) });
+        const parent = this.portalParentPermissionSource(grant, identity, right);
+        if (parent) pending.push([...parent, true]);
         yield { grant, parent };
       }
     }
@@ -5591,19 +5593,19 @@ export class DataStore {
     return this.portalAuthorization?.describe().model === 'enhanced';
   }
   /**
-   * The permissions that give `identity` an operation on a table, or that a read may pass through (PARENT_OF_READ).
+   * The permissions that give `identity` an operation on a table, or that a read may pass through (parentRight).
    * `unusable` adds those that the visitor's roles hold and that can grant nothing: Custom Access outside enhanced
    * authorization, and scopes that need a contact for a visitor without one.
    */
   rules(entity, operation, identity = {}, { unusable = false } = {}) {
     // Recorded under standard authorization only: a mapped security role still needs Read on the parent table.
-    if (operation === PARENT_OF_READ && this.enhancedAuthorization()) return this.rules(entity, 'read', identity);
+    if (isParentOfRead(operation) && this.enhancedAuthorization()) return this.rules(entity, 'read', identity);
     // "Disable anonymous access", a tenant governance
     // control that the export can't show: observed.anonymousDataAccess "blocked" keeps
     // anonymous visitors from reading Dataverse data even when a table permission grants
     // the Anonymous Users role; they can still write data.
     if (
-      (operation === 'read' || operation === PARENT_OF_READ) &&
+      (operation === 'read' || isParentOfRead(operation)) &&
       this.observed?.anonymousDataAccess === 'blocked' &&
       !identity.admin &&
       !identity.id &&
@@ -5647,7 +5649,7 @@ export class DataStore {
   grantsWithoutContact(rule, operation, seen = new Set()) {
     const scope = rule.scope ?? 'global';
     if (scope === 'global' || scope === 'custom') return true;
-    if (['contact', 'account', 'self'].includes(scope)) return operation === 'read' || operation === PARENT_OF_READ;
+    if (['contact', 'account', 'self'].includes(scope)) return operation === 'read' || isParentOfRead(operation);
     if (rule.observedOrphanParent?.field) return true;
     if (scope !== 'parent' || seen.has(rule.id)) return false;
     seen.add(rule.id);
@@ -6633,7 +6635,7 @@ export class DataStore {
     const rowsOfParentGrants = (name, permissionIds, source) => {
       const memo = permissionMemo(true);
       const kept = readCopies(source).filter((row) =>
-        permissionIds.some((id) => this.allowed(name, PARENT_OF_READ, row, identity, new Set(), id, memo)),
+        permissionIds.some((id) => this.allowed(name, DIRECT_PARENT_OF_READ, row, identity, new Set(), id, memo)),
       );
       this.traceFiltered(name, identity, source, kept.length, memo);
       return kept;
@@ -10325,20 +10327,20 @@ export class DataStore {
     return options.removedLink === true && options.parentDecides === true && this.associationEnforced();
   }
   /**
-   * Whether a Parent scope gives a right on a child row of the addressed row. That row's own permission needs its scope and
-   * not Read here, as for a read of the child (the same recording); other writes of a child still need that Read.
+   * Whether a Parent scope gives a right on a child row of the addressed row. That row's own permission is asked as for a
+   * read of the child (parentRight, the same recording): a Contact one needs no Read. Other writes of a child still need it.
    */
   grantsBelow(operation, { mapping, row, targetMapping, target, relationship, identity }) {
     const { logicalName } = mapping;
     if (relationship.intersect || !this.relationshipMatches(row, target, relationship, logicalName)) return false;
-    return this.rules(targetMapping.logicalName, operation, identity).some(
-      ({ scope, relationship: link, parentPermissionId, parentId }) =>
-        scope === 'parent' &&
-        link?.entity === logicalName &&
-        !link.intersect &&
-        link.from === relationship.to &&
-        this.allowed(logicalName, PARENT_OF_READ, row, identity, new Set(), parentPermissionId ?? parentId),
-    );
+    const signedIn = !isAnonymous(identity);
+    return this.rules(targetMapping.logicalName, operation, identity).some((rule) => {
+      const { scope, relationship: link, parentPermissionId, parentId } = rule;
+      if (scope !== 'parent' || link?.entity !== logicalName || link.intersect || link.from !== relationship.to)
+        return false;
+      const right = parentRight('read', rule, { direct: true, signedIn });
+      return this.allowed(logicalName, right, row, identity, new Set(), parentPermissionId ?? parentId);
+    });
   }
   /** Whether a write through the collection of a parent does without Write on the child row. */
   writesThroughParent(options) {

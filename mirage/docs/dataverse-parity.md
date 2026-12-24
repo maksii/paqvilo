@@ -654,11 +654,12 @@ permission ([inactive parents](#inactive-parents)).
 
 ### Parent permissions without Read
 
-A Parent permission reads its child rows whatever its parent permission allows: Write only, Create only or no right at
-all. The parent permission must be active and apply to the visitor's web role. Its scope still filters the child rows. To
-hide the child rows, change the child permission or the scope, not Read on the parent permission.
+A Parent permission directly below a Contact permission reads its child rows whatever that permission allows: Write only,
+Create only or no right at all. The Contact permission must be active and apply to the visitor's web role. Its scope still
+filters the child rows. To hide the child rows, change the child permission or the scope, not Read on the parent permission.
 
-These are the answers without Read on the parent permission (recorded 2026-12-22, two runs, standard authorization):
+These are the answers without Read on the parent permission (recorded 2026-12-22, two runs, standard authorization, a
+signed-in visitor, the child table with a lookup to the parent table):
 
 | Read                                                                                           | Answer                                          |
 | ---------------------------------------------------------------------------------------------- | ----------------------------------------------- |
@@ -668,15 +669,20 @@ These are the answers without Read on the parent permission (recorded 2026-12-22
 | Liquid `fetchxml` on the child table with a join to the parent table                           | The child rows with the columns of their parent |
 | Liquid `fetchxml` and `entities` on the parent table                                           | No rows and no error                            |
 
-These cases were not recorded:
+These cases were not recorded. Mirage asks for Read on the parent permission in each of them, and shows no child row
+without it. The hosted site may show the rows, so do not rely on a missing Read to hide them:
 
-- Update, delete, create and association of a child row still need Read on the parent permission. The writes through the
+- A parent permission with the Global, Account or Self scope.
+- A chain of several parent permissions: each of them needs Read.
+- A many-to-many relationship between the two tables.
+- A visitor who is not signed in.
+- Update, delete, create and association of a child row. The writes through the
   [collection of the parent row](#parent-scope-create) do not when that permission has the Contact scope (recorded
   2026-12-24, two runs).
-- [Enhanced authorization](#enhanced-authorization) still needs Read on the parent permission.
-- A chain of several parent permissions follows the recorded rule at each step.
-- The Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor has no Read on
-  the parent table through another permission. With such a permission, that one decides.
+- [Enhanced authorization](#enhanced-authorization).
+
+Also not recorded: the Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor
+has no Read on the parent table through another permission. With such a permission, that one decides.
 
 A `link-entity` to a table that is not enabled for the Web API is accepted at any depth while the query uses none of its
 columns. Such a link only connects two tables. A selected column of that table, or a condition on one, answers 403

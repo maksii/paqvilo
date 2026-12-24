@@ -573,8 +573,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Look for the new info finding `PERMISSION_LIST_LIMIT_UNCHECKED`: it names a table whose list can fail on the hosted site although it
   works in Mirage, because it has many permission paths or would pass the limit by an estimate. The guide lists
   [the paths that are counted](../mirage/docs/dataverse-parity.md#joins-that-permissions-add).
-- A Parent permission shows its child rows although its parent permission grants no Read. Check each such permission: to
-  hide the rows, turn off Read on the child permission.
+- A Parent permission directly below a Contact permission shows a signed-in visitor its child rows although the Contact
+  permission grants no Read. Check each such permission: to hide the rows, turn off Read on the child permission. Below
+  another scope, in a longer chain and for a visitor who is not signed in, Mirage still needs Read on each parent permission.
 - When a query has its own join to the parent table, the join that a permission adds is named
   `generated_alias_<table>_1`. Update tests that compare `q.xml`.
 - A plug-in step on a portal `/_api` read receives a `FetchExpression`.

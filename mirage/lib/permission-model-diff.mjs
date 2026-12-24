@@ -143,7 +143,7 @@ function parentPredicate(permission, role, right, chain, context) {
     issue('PERMISSION_DIFF_PARENT_UNRESOLVED', key);
     return null;
   }
-  const needed = parentRight(right);
+  const needed = parentRight(right, permission, { direct: chain.size === 0, signedIn: true });
   if (!grantsRight(parent, needed)) return false;
   const parentRoles = roleIds(parent);
   if (!parentRoles.includes('*') && !parentRoles.includes(role)) {

@@ -10,16 +10,27 @@ const key = (value) =>
 const node = (name, attrs = {}, children = []) => ({ name, attrs, children, text: '' });
 
 /**
- * What a read asks of the permission above a Parent scope: no right at all. The parent permission must be enabled and
- * held by the visitor, and its scope still filters the child rows (recorded 2026-12-22, two runs). Rule callbacks receive
- * this name in place of an operation.
+ * What a read asks of the permissions above a Parent scope. Rule callbacks receive these names in place of an operation.
+ * PARENT_OF_READ asks for Read. DIRECT_PARENT_OF_READ asks a Contact permission for no right at all, and any other one for
+ * Read. In both cases the parent permission must be enabled and held by the visitor, and its scope filters the child rows.
  */
-export const PARENT_OF_READ = 'parent-of-read';
-/** What `operation` on a child row asks of its parent permission. Only reads are recorded; the others still need Read. */
-export const parentRight = (operation) =>
-  operation === 'read' || operation === PARENT_OF_READ ? PARENT_OF_READ : 'read';
+const PARENT_OF_READ = 'parent-of-read';
+export const DIRECT_PARENT_OF_READ = 'direct-parent-of-read';
+export const isParentOfRead = (right) => right === PARENT_OF_READ || right === DIRECT_PARENT_OF_READ;
+const isLookup = (relationship) => Boolean(relationship) && !relationship.intersect && relationship.many !== true;
+/**
+ * What `operation` on a row under the Parent permission `grant` asks of its parent permission. Without Read there, only
+ * this read is recorded (2026-12-22, two runs): a signed-in visitor, one step by a lookup to a Contact permission.
+ * `direct`: `grant` is on the table that is read, not further up its chain.
+ */
+export function parentRight(operation, grant, { direct = false, signedIn = false } = {}) {
+  if (operation === 'read' && direct && signedIn && isLookup(grant.relationship)) return DIRECT_PARENT_OF_READ;
+  return operation === 'read' || isParentOfRead(operation) ? PARENT_OF_READ : 'read';
+}
 /** Whether the rights of a permission answer an operation, or what a read asks of a parent permission. */
-export const grantsRight = (grant, right) => right === PARENT_OF_READ || (grant.operations ?? ['read']).includes(right);
+export const grantsRight = (grant, right) =>
+  (right === DIRECT_PARENT_OF_READ && grant.scope === 'contact') ||
+  (grant.operations ?? ['read']).includes(isParentOfRead(right) ? 'read' : right);
 /** Whether each right of this permission meets every row of its table: its parent permission is inactive (inactive-parent.mjs). */
 export const belowInactiveParent = (grant) => Boolean(grant.observedOrphanParent?.field);
 /**
@@ -29,7 +40,7 @@ export const belowInactiveParent = (grant) => Boolean(grant.observedOrphanParent
  * Append To follow the rule unrecorded). Create is not recorded beside another permission with Create: each one admits rows.
  */
 export function decidingGrants(grants, right) {
-  if (right === 'create' || right === PARENT_OF_READ) return grants;
+  if (right === 'create' || isParentOfRead(right)) return grants;
   const others = grants.filter((grant) => !belowInactiveParent(grant));
   return others.length ? others : grants;
 }
@@ -821,6 +832,10 @@ function permissionPathStep(context, state, current, descriptors) {
 function parentPermissionStep(context, state, current, descriptors) {
   const relationship = current.relationship;
   const parent = state.byId.get(key(current.parentPermissionId ?? current.parentId));
+  const right = parentRight(context.operation, current, {
+    direct: descriptors.length === 0,
+    signedIn: !isAnonymous(context.identity),
+  });
   if (
     !parent ||
     parent.enabled === false ||
@@ -828,9 +843,7 @@ function parentPermissionStep(context, state, current, descriptors) {
     !relationship.from ||
     !relationship.to ||
     relationship.entity !== parent.entity ||
-    !selectPermissionGrants(context, parent.entity, parentRight(context.operation)).some(
-      (candidate) => key(candidate.id) === key(parent.id),
-    )
+    !selectPermissionGrants(context, parent.entity, right).some((candidate) => key(candidate.id) === key(parent.id))
   )
     return {};
   descriptors.push(relationship);

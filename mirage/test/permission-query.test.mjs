@@ -162,11 +162,19 @@ test('global roots and admin bypass do not append restrictive grants', () => {
   assert.equal(compile([base, account, item], xml, { identity: { admin: true } }).xml, xml);
 });
 
-// @test-kind security: a grant whose ancestors are inactive, missing or cyclic compiles to no permission path
-test('inactive, missing or cyclic ancestors are not silently granted', () => {
+// @test-kind security: a grant whose ancestors are inactive, missing, without Read or cyclic compiles to no permission path; the one recorded path without Read has its own test
+test('inactive, missing, nonreadable or cyclic ancestors are not silently granted', () => {
+  const unreadable = { operations: ['update'] };
+  const lookup = { entity: 'access', from: 'accessid', to: 'accessid' };
   for (const permissions of [
     [base, item],
     [{ ...base, enabled: false }, account, item],
+    [{ ...base, ...unreadable }, account, item],
+    [base, { ...account, ...unreadable }, item],
+    ...['global', 'account', 'self'].map((scope) => [
+      { ...base, scope, ...unreadable },
+      { ...item, parentPermissionId: base.id, relationship: lookup },
+    ]),
   ]) {
     const query = compile(permissions);
     assert.equal(query.permissionGranted, false);
@@ -183,12 +191,17 @@ test('inactive, missing or cyclic ancestors are not silently granted', () => {
   );
 });
 
-// @test-kind observation: recorded 2026-12-22 on a Power Pages site, two runs: the query of a read through a Parent scope is the same whether or not the parent permission grants Read; only reads were recorded, so a query for another right still needs it
-test('a read needs no Read on the parent permission and any other right does', () => {
-  const unreadable = [{ ...base, operations: ['update'] }, account];
+// @test-kind observation: recorded 2026-12-22 on a Power Pages site, two runs: the query of a signed-in visitor's read through a Parent scope, one lookup below a Contact permission, is the same whether or not that permission grants Read; only this was recorded, so another right, a many-to-many step and a visitor who is not signed in still need it
+test('a read needs no Read on a Contact permission directly above it and any other right does', () => {
+  const byLookup = { ...account, relationship: { entity: 'access', from: 'accessid', to: 'accessid' } };
+  const unreadable = [{ ...base, operations: ['update'] }, byLookup];
   const source = xml.replaceAll('item', 'account');
-  assert.equal(compile(unreadable, source).xml, compile([base, account], source).xml);
-  const writable = [unreadable[0], { ...account, operations: ['read', 'update'] }];
+  assert.equal(compile(unreadable, source).xml, compile([base, byLookup], source).xml);
+  assert.equal(compile([unreadable[0], account], source).permissionGranted, false);
+  const anonymous = { identity: { roles: ['member'] } };
+  assert.equal(compile(unreadable, source, anonymous).permissionGranted, false);
+  assert.equal(compile([base, byLookup], source, anonymous).permissionGranted, true);
+  const writable = [unreadable[0], { ...byLookup, operations: ['read', 'update'] }];
   assert.equal(compile(writable, source, { operation: 'update' }).permissionGranted, false);
   assert.equal(compile([base, writable[1]], source, { operation: 'update' }).permissionGranted, true);
 });
