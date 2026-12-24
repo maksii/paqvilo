@@ -72,7 +72,7 @@ test('an Excel download holds every row of the view and asks for 5000', async (t
 });
 
 /** A site whose lists LIST (outer join) and INNER show a calendar; `fields` names its columns by the part of the calendar, `starts` the start of each row. */
-async function calendarSite(t, { fields = {}, edit, pairs, starts = [] } = {}) {
+async function calendarSite(t, { fields = {}, edit, anonymous, pairs, starts = [] } = {}) {
   const views = { cases, inner: pairs?.fetchXml ? pairs : view(pairs ?? join('x_case', 'inner')) };
   const shown = { startdate: 'x_start', enddate: 'x_end', summary: 'x_name', ...fields };
   const calendar = [
@@ -83,6 +83,7 @@ async function calendarSite(t, { fields = {}, edit, pairs, starts = [] } = {}) {
   const viewIds = [10, 11].map((tail) => `a0000000-0000-4000-8000-0000000000${tail}`);
   const site = await joinedViewSite(t, {
     views,
+    anonymous,
     files: Object.fromEntries(
       [LIST, INNER].map((list, index) => [
         `portal/${list}.list.yml`,
@@ -243,8 +244,8 @@ test('the Excel download of a subgrid holds the rows of the parent record with f
 });
 
 /** A view whose rows lead to x_case and on to the row of x_none with the same name. */
-const chain = (type = 'outer') =>
-  view(join('x_case', type, `<attribute name="x_name"/>${join('x_none', type)}`, 'p'), {
+const chain = (type = 'outer', inside = type) =>
+  view(join('x_case', type, `<attribute name="x_name"/>${join('x_none', inside)}`, 'p'), {
     columns: ['x_name', 'p.x_name', 'j.x_name'],
   });
 const linkOn = (state) => {
@@ -287,11 +288,14 @@ test('a join inside a join shows its foreign rows in the dialog, the workbook an
 
 // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the iCalendar address over a join inside a join, both outer, has one event for each row of the listed table and no joined value
 test('the iCalendar address of a join inside a join has one event for each row, from the listed table only', async (t) => {
-  // The inner of the two joined tables has a permission here, of which the query may hold no filter.
+  // The inner of the two joined tables has a Contact permission here, of which the query may hold no filter.
   const pairs = view(join('x_case', 'outer', `<attribute name="x_name"/>${join('x_acct')}`, 'p'), {
     columns: ['x_name', 'p.x_name', 'j.x_name'],
   });
   const edit = (state) => {
+    state.permissions = state.permissions.map((entry) =>
+      entry.id === 'acct' ? contactGrant('acct', 'x_acct') : entry,
+    );
     state.mappings.x_case.fields.x_acct = { dataverseType: 'lookup', targets: ['x_acct'] };
     state.tables.x_case.forEach((row, index) => {
       row.x_acct = { id: state.tables.x_acct[index].x_acctid, logical_name: 'x_acct' };
@@ -313,21 +317,133 @@ test('the iCalendar address of a join inside a join has one event for each row, 
   ]);
 });
 
-// @test-kind security+unproven: only outer joins inside a join are recorded; the iCalendar address reads an inner one as its feed does
-test('the iCalendar address has the events of the feed over an inner join inside a join', async (t) => {
-  // The visitor has no permission on x_none, whose rows F1 to F3 reach through an inner join.
-  const calendar = await calendarSite(t, { pairs: chain('inner'), edit: linkOn });
-  const events = (await calendar.download(INNER)).body.match(/(?<=SUMMARY:)\S+/g).toSorted();
-  assert.deepEqual(events, ['F1', 'F2']);
-  assert.deepEqual(events, await titles(calendar, INNER));
+/** What the rows of a grid answer show: the name of each row and the names that its joins add. */
+const shownRows = ({ body }) =>
+  body.Records.map((record) =>
+    ['x_name', 'p.x_name', 'j.x_name']
+      .map((name) => record.Attributes.find((entry) => entry.Name === name)?.DisplayValue)
+      .filter(Boolean)
+      .join('/'),
+  );
+/** The rows of a sheet below its header, and of a CSV file. */
+const sheetRows = ({ sheet }) =>
+  [
+    ...Map.groupBy(
+      cellsOf(sheet).filter((cell) => !/^[A-Z]+1=/.test(cell)),
+      (cell) => /\d+/.exec(cell)[0],
+    ).values(),
+  ].map((cells) => cells.map((cell) => cell.split('=')[1]).join('/'));
+const csvRows = (text) =>
+  text
+    .split(/\r?\n/)
+    .slice(1)
+    .filter(Boolean)
+    .map((line) => line.replaceAll('"', '').split(',').filter(Boolean).join('/'));
+
+/**
+ * Reads the view `listed` through every grid and asserts its rows. `outerOnly` is what the grids answer that were recorded
+ * for outer joins of a signed-in contact: they also leave no finding. `innerToo` is what the list, the subgrid and the
+ * lookup dialog answer, `events` the calendar feed and the iCalendar address.
+ */
+async function everyGrid(t, listed, { outerOnly, innerToo, events, open = [], edit, anonymous }) {
+  const options = { views: { joined: listed }, edit, anonymous };
+  const site = await joinedViewSite(t, {
+    ...options,
+    subgrids: {
+      Linked: { view: listed, relationship: 'x_item_linked', associate: true },
+      Owned: { view: listed, relationship: 'x_item_refs', associate: true },
+    },
+    lookupView: listed,
+  });
+  const component = await joinedViewSite(t, { ...options, codeComponent: true });
+  if (outerOnly) {
+    const answers = {
+      'associate dialog, many-to-many': shownRows(await site.associateDialog('Linked')),
+      'associate dialog, one-to-many': shownRows(await site.associateDialog('Owned')),
+      'Excel download of a list': sheetRows(await site.excel('joined')),
+      'Excel download of a subgrid': sheetRows(await site.excel('Linked', { subgrid: true })),
+      'CSV download of a list': csvRows(await site.download('joined')),
+      'code component of a list': shownRows(await component.component('joined')),
+    };
+    for (const [grid, rows] of Object.entries(answers)) assert.deepEqual(rows, outerOnly, grid);
+    const told = [];
+    for (const each of [site, component]) told.push(...(await each.findings('PERMISSION_VIEW_JOIN_UNCHECKED')));
+    // The developer is told only of the tables that are read without a permission.
+    assert.deepEqual([...new Set(told.map(({ table }) => table))], open);
+  }
+  if (innerToo)
+    for (const answer of [site.list('joined'), site.subgrid('Linked'), site.lookupDialog()])
+      assert.deepEqual(shownRows(await answer), innerToo);
+  if (events) {
+    const calendar = await calendarSite(t, { pairs: listed, edit, anonymous });
+    assert.deepEqual(await titles(calendar, INNER), events);
+    const summaries = (await calendar.download(INNER)).body.match(/^SUMMARY:\w+/gm) ?? [];
+    assert.deepEqual(
+      summaries,
+      events.map((name) => `SUMMARY:${name}`),
+    );
+  }
+}
+
+// The visitor has no permission on x_none. A recorded inner join of the listed table stays open where it was recorded.
+const FORMS = [
+  [
+    'an inner join of the listed table',
+    () => view(join('x_case', 'inner')),
+    { outerOnly: ['F1/X1'], innerToo: ['F1/X1', 'F2/X3'], events: ['F1', 'F2'] },
+  ],
+  // The outer join of the listed table is recorded, so x_case stays open; the inner one below it drops every row.
+  [
+    'an inner join inside an outer one',
+    () => chain('outer', 'inner'),
+    { outerOnly: [], innerToo: [], events: [], open: ['x_case'] },
+  ],
+  [
+    'an outer join inside an inner one',
+    () => chain('inner', 'outer'),
+    { outerOnly: ['F1/X1'], innerToo: ['F1/X1', 'F2/X3'], events: ['F1', 'F2'] },
+  ],
+];
+for (const [form, listed, expected] of FORMS)
+  // @test-kind security+unproven: not recorded in this form, so the joined table keeps its permission
+  test(`${form} stays checked in every grid that has no recording of it`, async (t) => {
+    await everyGrid(t, listed(), { ...expected, edit: linkOn });
+  });
+
+// @test-kind security+unproven: the grids opened beside lists and subgrids are recorded for a signed-in contact only
+test('a visitor who is not signed in keeps the permission in the dialogs, the downloads, the code component and the calendar', async (t) => {
+  const edit = (state) => {
+    for (const permission of state.permissions)
+      if (['x_item', 'x_ref'].includes(permission.entity))
+        Object.assign(permission, {
+          roles: ['Member', 'Anonymous Users'],
+          operations: ['read', 'update', 'append', 'appendTo'],
+        });
+  };
+  await everyGrid(t, view(join('x_case')), { outerOnly: ['F1', 'F2', 'F3'], edit, anonymous: true });
+  await everyGrid(t, view(join('x_case', 'inner')), { events: [], edit, anonymous: true });
 });
 
+// Of the grids opened beside lists and subgrids, the joined table is recorded under Contact scope, and x_none inside a chain.
+const OTHER_STATES = [
+  ['a table without any permission', 'x_none', ['F1', 'F2', 'F3'], []],
+  ['a table under an Account permission', 'x_acct', ['F1/X1', 'F2', 'F3'], ['F1']],
+];
+for (const [name, table, outerOnly, events] of OTHER_STATES)
+  // @test-kind security+unproven: a join of the listed table to a table in this state is not recorded for these grids
+  test(`${name}, joined from the listed table, stays checked in the dialogs, the downloads, the code component and the calendar`, async (t) => {
+    await everyGrid(t, view(join(table)), { outerOnly });
+    await everyGrid(t, view(join(table, 'inner')), { events });
+  });
+
 // @test-kind security+unproven: these reads of a join inside a join are not recorded, so the inner join keeps its permission
-test('a join inside a join stays checked in a lookup dialog and a CSV download', async (t) => {
+test('a join inside a join stays checked in a lookup dialog, a CSV download and the iCalendar address', async (t) => {
   // x_none has no permission, so an inner join to it leaves no row.
   const site = await joinedViewSite(t, { views: { chain: chain() }, lookupView: chain(), edit: linkOn });
   assert.deepEqual((await site.lookupDialog()).rows, ['F1', 'F2', 'F3']);
   assert.match(await site.download('chain'), /\n"F2","X3",\r?\n/);
+  const calendar = await calendarSite(t, { pairs: chain('inner'), edit: linkOn });
+  assert.doesNotMatch((await calendar.download(INNER)).body, /SUMMARY/);
 });
 
 // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, with the outer join of the view; the dialog's grid was asked with the configuration of the page

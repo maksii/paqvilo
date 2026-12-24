@@ -141,6 +141,7 @@ import {
   decidingGrants,
   filledLookup,
   isAnonymous,
+  isOuterLink,
   openViewJoins,
   PARENT_OF_READ,
   parentRight,
@@ -10529,20 +10530,33 @@ export class DataStore {
   }
   /**
    * The links of a grid's view whose rows are read without a table permission (openViewJoins), or null for another query.
-   * `portalView` is the view of a grid that is recorded to read them so, `gridView` that of any other grid, with what is
-   * recorded for it in `joinedTables`; `nestedJoins` is what is recorded for its joins inside a join. Enhanced authorization
-   * was not recorded.
+   * `portalView` is the view of a grid for which something is recorded, `gridView` that of any other grid; `joinReads` is
+   * what is recorded (JOINED_TABLE_READS in native-services.mjs). Enhanced authorization was not recorded.
    */
   openViewLinks(root, identity, options) {
     if (!options.portalView && !options.gridView) return null;
-    const recorded = options.portalView ? 'unchecked' : options.gridView.joinedTables;
-    const grid = this.portalAuthorization?.customAccessEnabled?.() ? null : recorded;
+    const reads = this.portalAuthorization?.customAccessEnabled?.() ? null : options.joinReads;
     return openViewJoins(root, {
       tableOf: (name) => this.resolveMapping(name).logicalName,
-      grid,
-      nestedJoins: options.nestedJoins ? grid : null,
+      grid: reads ? 'unchecked' : null,
+      nestedJoins: reads?.chain ? 'unchecked' : null,
+      recorded: (link, nested) => this.recordedViewJoin(reads, link, nested, identity),
       opens: (link) => this.readsWithoutRowCheck(link, identity),
     });
+  }
+  /** Whether what is recorded for a grid holds for this link of its view, its visitor and the permission on its table. */
+  recordedViewJoin(reads, link, nested, identity) {
+    if (!nested && !reads.inner && !isOuterLink(link)) return false;
+    const permissions = nested ? reads.chain : reads.direct;
+    if (permissions === 'any') return true;
+    if (isAnonymous(identity)) return false;
+    const table = this.resolveMapping(link.attrs.name).logicalName;
+    const grants = this.rules(table, 'read', identity);
+    if (grants.some(opensEveryRow)) return true;
+    // A permission that does not count, below an inactive one for example, is not the same as none at all.
+    if (!grants.length)
+      return permissions.includes('none') && !this.rules(table, 'read', identity, { unusable: true }).length;
+    return grants.every((grant) => permissions.includes(grant.scope));
   }
   /** Whether the query alone holds the permissions of a table it reads, as under native-classic, so its rows are not checked. */
   readsWithoutRowCheck(node, identity) {

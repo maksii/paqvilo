@@ -253,24 +253,35 @@ lambda inside `or`, `not` or another lambda and a lambda in the `$filter` of an 
 
 ##### Joined tables of lists, subgrids and entityview
 
-The view of a list, a subgrid, an `entityview` or the lookup dialog of a form (recorded 2026-12-24, two runs) gets no
-permission filter for a table that it joins. The same holds for the dialog that associates rows of a subgrid (many-to-many and one-to-many, the latter
-recorded with an outer link), the Excel download of a list
-and the calendar of a list with its iCalendar address (recorded 2026-12-24, two runs), the CSV download of a list and the Excel download of a subgrid
-(recorded 2026-12-24, two runs), and the dataset code component of a list (recorded 2026-12-24, two runs, an outer link). A permission on the
-joined table does not help here, unlike in Liquid `fetchxml` and the portal Web API: the joined column shows the values of
-rows that the visitor may not read, also when the visitor has no permission on that table. A view that only filters on the
-joined table, or joins it with an inner join, lists rows by such values. The finding `PERMISSION_VIEW_JOIN_UNCHECKED` names
-the view and the table, unless the visitor holds a Global permission on it. It is listed once for each view, table and
-address. To hide the values, remove the join and its
-column from the view.
+The hosted site reads some tables that the view of a grid joins without a permission filter (recorded 2026-12-24, two
+runs). Mirage does so only for the joins that were recorded, and asks the permission of the joined table for every other
+join:
 
-In a list, a subgrid and an `entityview` this also holds for a join inside a join, at any depth and over a lookup or the
-children of a row (recorded 2026-12-24, two runs, outer joins), and in the dialog that associates rows of a many-to-many
-subgrid, an Excel download and the calendar with its iCalendar address (recorded 2026-12-24, two runs, outer joins over
-lookups). In Liquid `fetchxml` such a join gets the filter of its
-permissions, and a table without any permission has no filter and shows all its rows. The portal Web API refuses that table
-with 403 `90040120`.
+| Grid                                              | A join of the listed table | A join inside a chain of outer joins |
+| ------------------------------------------------- | -------------------------- | ------------------------------------ |
+| List, subgrid, `entityview`                       | Outer or inner             | Outer                                |
+| Lookup dialog of a basic form                     | Outer or inner             | Checked                              |
+| Calendar of a list, its iCalendar address         | Outer or inner, `Contact`  | Outer, `Contact` or none             |
+| Excel download of a list or a subgrid             | Outer, `Contact`           | Outer, `Contact` or none             |
+| Dialog that associates rows, many-to-many subgrid | Outer, `Contact`           | Outer, none                          |
+| Dialog that associates rows, one-to-many subgrid  | Outer, `Contact`           | Checked                              |
+| CSV download of a list                            | Outer, `Contact`           | Checked                              |
+| Dataset code component of a list                  | Outer, `Contact`           | Checked                              |
+
+`Contact` means that the visitor is signed in and that every permission by which the visitor reads the joined table has
+`Contact` scope. "None" means that the visitor is signed in and has no permission on that table. A Global permission reads
+every row in any case. A missing `link-type` is an inner join.
+
+A permission on the joined table does not help where a join is open, unlike in Liquid `fetchxml` and the portal Web API:
+the joined column shows the values of rows that the visitor may not read, also when the visitor has no permission on that
+table. A view that only filters on the joined table, or joins it with an inner join, lists rows by such values. The finding
+`PERMISSION_VIEW_JOIN_UNCHECKED` names the view and the table, unless the visitor holds a Global permission on it. It is
+listed once for each view, table and address. To hide the values, remove the join and its column from the view.
+
+A join inside a join is open only when it and every join around it are outer joins; such a join can follow a lookup or the
+children of a row, at any depth. An inner join there, and an outer join inside an inner one, keep the permission of the
+joined table. In Liquid `fetchxml` such a join gets the filter of its permissions, and a table without any permission has
+no filter and shows all its rows. The portal Web API refuses that table with 403 `90040120`.
 
 - The permission of the listed table holds. Its filter is the only one in the query, and **Enable table permissions** off on
   the list changes neither the rows nor the query.
@@ -301,11 +312,10 @@ with 403 `90040120`.
 - A form shows the names and IDs of the rows in its lookup controls, also of rows that the visitor may not read. The quick
   view form of such a lookup is checked.
 
-The default pipeline keeps the permissions of the joined table where nothing was recorded: the portal search, the CSV
-download of a subgrid, the dataset code component of a subgrid, a join inside a join of the dialog that associates rows
-of a one-to-many subgrid, of a lookup dialog, of a CSV download or of the code component of a list, a many-to-many join,
-a join back to the listed table, a link
-in a `<filter>`, the joins inside these three, and enhanced authorization.
+The default pipeline keeps the permissions of the joined table where nothing was recorded: every join that the table
+above does not name, the portal search, the CSV download of a subgrid, the dataset code component of a subgrid, a
+many-to-many join, a join back to the listed table, a link in a `<filter>`, the joins inside these three, and enhanced
+authorization.
 
 The `native-classic` pipeline does not check the joined tables of any view. This is Mirage's behaviour: what a hosted site
 shows in the cases above is not recorded. `PERMISSION_VIEW_JOIN_UNCHECKED` names the view and each joined table that is

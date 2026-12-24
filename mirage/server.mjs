@@ -3476,7 +3476,7 @@ async function startSimulator(options) {
             gridParent: fetchOptions.gridParent,
             portalView: fetchOptions.portalView,
             gridView: fetchOptions.gridView,
-            nestedJoins: fetchOptions.nestedJoins,
+            joinReads: fetchOptions.joinReads,
             actionCriterion: fetchOptions.actionCriterion,
             reportUncheckedRead: fetchOptions.reportUncheckedRead,
           }),

@@ -1199,41 +1199,27 @@ const isViewGrid = (model, context) =>
   (model.kind === 'list' || !context.secure?.pcf);
 
 /**
- * What the portal does with the tables that the view of a grid joins: 'unchecked' reads their rows without a table
- * permission, 'checked' keeps the permission. null is not recorded: the pipeline decides (VIEW_JOIN_READS in
- * permission-query.mjs, which says the same by the kind of join).
+ * The only joins of a grid's view that are read without a table permission: what two runs show on a Power Pages site
+ * (2026-12-23 and 2026-12-24). Every other join keeps the permission of its table. `direct` is a join of the listed table
+ * and `chain` a join inside a chain of outer joins, the only chains that were recorded. `inner`: an inner direct join was
+ * recorded too. 'any' is every permission and visitor. A list of permissions is recorded for a signed-in contact only and
+ * names what the visitor holds on the joined table, 'none' for no permission at all (recordedViewJoin in data.mjs).
  */
+const CONTACT = ['contact'];
 const JOINED_TABLE_READS = {
-  list: 'unchecked', // recorded 2026-12-23, as the next two
-  subgrid: 'unchecked',
-  entityview: 'unchecked',
-  lookup: 'unchecked', // the dialog of a basic form (recorded 2026-12-24, two runs)
-  associate: 'unchecked', // the dialog of a many-to-many subgrid (recorded 2026-12-24, two runs), as the next two
-  excelDownload: 'unchecked', // of a list, and of a subgrid (recorded 2026-12-24, two runs)
-  csvDownload: 'unchecked', // of a list (recorded 2026-12-24, two runs)
-  calendarFeed: 'unchecked', // of a list
-  iCalendar: 'unchecked', // the iCalendar address of a list (recorded 2026-12-24, two runs)
-  associateOneToMany: 'unchecked', // the dialog of a one-to-many subgrid (recorded 2026-12-24, two runs)
-  view: null, // the portal search
-  codeComponentList: 'unchecked', // the dataset code component of a list (recorded 2026-12-24, two runs)
-  codeComponent: null, // the dataset code component of another grid
-  calendar: null, // a calendar of another grid
-  download: null, // the CSV download of a subgrid, and every download of another grid
+  list: { inner: true, direct: 'any', chain: 'any' },
+  subgrid: { inner: true, direct: 'any', chain: 'any' },
+  entityview: { inner: true, direct: 'any', chain: 'any' },
+  lookup: { inner: true, direct: 'any' }, // the dialog of a basic form
+  associate: { direct: CONTACT, chain: ['none'] }, // the dialog of a many-to-many subgrid
+  associateOneToMany: { direct: CONTACT },
+  excelDownload: { direct: CONTACT, chain: ['contact', 'none'] }, // of a list, and of a subgrid
+  csvDownload: { direct: CONTACT }, // of a list
+  calendarFeed: { inner: true, direct: CONTACT, chain: ['contact', 'none'] }, // of a list
+  iCalendar: { inner: true, direct: CONTACT, chain: ['contact', 'none'] }, // the iCalendar address of a list
+  codeComponentList: { direct: CONTACT }, // the dataset code component of a list
+  // Not recorded: the portal search (view), a calendar or a code component of another grid, every other download.
 };
-
-/**
- * The grids that read a table joined inside a join as they read one joined to the listed table (recorded 2026-12-24, two
- * runs; two runs for the associate dialog, the Excel download, the calendar feed and the iCalendar address).
- */
-const NESTED_JOIN_GRIDS = new Set([
-  'list',
-  'subgrid',
-  'entityview',
-  'associate',
-  'excelDownload',
-  'calendarFeed',
-  'iCalendar',
-]);
 
 /** The kind of a grid read, as JOINED_TABLE_READS names it. */
 function gridReadKind(model, request, context) {
@@ -1258,11 +1244,11 @@ function downloadKind(grid, format) {
 
 /** What the store must know about the view of a grid. `addedLinks` are the positions of the links that the grid added. */
 function viewOptionsOf(kind, view, addedLinks, context) {
-  const joinedTables = JOINED_TABLE_READS[kind] ?? null;
+  const joinReads = JOINED_TABLE_READS[kind] ?? null;
   const known = { name: view.name, ...(addedLinks.length ? { addedLinks } : {}) };
   return {
-    ...(joinedTables === 'unchecked' ? { portalView: known } : { gridView: { ...known, joinedTables } }),
-    nestedJoins: NESTED_JOIN_GRIDS.has(kind) ? joinedTables : null,
+    ...(joinReads ? { portalView: known } : { gridView: known }),
+    joinReads,
     reportUncheckedRead: context.reportUncheckedRead,
   };
 }
@@ -1316,7 +1302,7 @@ function sortGrid(fetch, expression, { model, layout, tableFields, joined }) {
   );
   const sort = parseGridSortExpression(expression, allowed);
   const rootHas = (name) => name === model.idColumn || name === model.primaryName || Object.hasOwn(tableFields, name);
-  const nested = !joined && NESTED_JOIN_GRIDS.has(model.kind);
+  const nested = !joined && Boolean(JOINED_TABLE_READS[model.kind]?.chain);
   applySort(fetch, nested ? viewGridSort(fetch, sort, rootHas) : sort, joined);
 }
 

@@ -13,6 +13,7 @@ export const id = (tail) => `00000000-0000-4000-8000-0000000000${tail}`;
 export const VISITOR = id('0c');
 export const WEBSITE = id('99');
 const ROLE = id('98');
+const VISITORS_ROLE = 'c0000000-0000-4000-8000-000000000001';
 const text = { dataverseType: 'nvarchar', label: 'Name' };
 const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
 const ref = (tail, logical) => ({ id: id(tail), logical_name: logical });
@@ -159,7 +160,8 @@ const layout = (cells) => [
  * has a subgrid for each entry of `subgrids` ({ view, relationship }) and a lookup dialog with the view `lookupView`. A
  * subgrid with `associate: true` has the dialog that associates rows, with the same view.
  * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files. With
- * `codeComponent` the lists show an invented dataset code component in place of the grid.
+ * `codeComponent` the lists show an invented dataset code component in place of the grid. With `anonymous` the visitor is
+ * not signed in.
  */
 export async function joinedViewSite(
   t,
@@ -172,6 +174,7 @@ export async function joinedViewSite(
     list = '',
     codeComponent = false,
     enhanced = false,
+    anonymous = false,
     liquid = {},
     files: more = {},
   } = {},
@@ -186,7 +189,11 @@ export async function joinedViewSite(
   });
   const files = {
     'portal/website.yml': `adx_websiteid: ${WEBSITE}\nadx_name: Contoso\nadx_enhancedauthorization: ${enhanced ? 3 : 0}`,
-    'portal/webrole.yml': `- adx_webroleid: ${ROLE}\n  adx_name: Member`,
+    'portal/webrole.yml':
+      `- adx_webroleid: ${ROLE}\n  adx_name: Member` +
+      (anonymous
+        ? `\n- adx_webroleid: ${VISITORS_ROLE}\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true`
+        : ''),
     'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
     'portal/sitesetting.yml': ['x_ref', ...JOINED]
       .flatMap((table) => [
@@ -313,7 +320,13 @@ export async function joinedViewSite(
     },
     (context) => context.operation === 'retrievemultiple',
   );
-  const { cookieHeader: cookie } = app.signIn(VISITOR, { roles: ['Member'] });
+  // A visitor who is not signed in keeps the cookie of the first page: an export is served only to who started it.
+  const cookie = anonymous
+    ? (await fetch(`${app.url}/`)).headers
+        .getSetCookie()
+        .map((entry) => entry.split(';')[0])
+        .join('; ')
+    : app.signIn(VISITOR, { roles: ['Member'] }).cookieHeader;
   const open = async (route) => {
     const response = await fetch(app.url + route, { headers: { cookie } });
     return { status: response.status, type: response.headers.get('content-type'), body: await response.text() };

@@ -345,11 +345,13 @@ function hasCheckedPairs({ intersects, parentOf }, link) {
 const VIEW_JOIN_READS = {
   direct: 'unchecked', // from the listed table to another table (recorded 2026-12-23)
   listedTable: null, // from the listed table back to itself
-  nested: 'unchecked', // from such a joined table on to another table, at any depth (recorded 2026-12-24, two runs)
+  nested: 'unchecked', // from such a joined table on to another table, outer at every level (recorded 2026-12-24, two runs)
   manyToMany: null, // to open it, the engine must read all pairs too (openStructuralEdges in data.mjs)
   filter: null,
 };
 const isIntersectLink = (node) => /^(?:true|1)$/i.test(node.attrs.intersect ?? '');
+// A FetchXML join without a link-type is an inner join.
+export const isOuterLink = (node) => /^outer$/i.test(node.attrs['link-type'] ?? '');
 /** `ownerKind` is the kind of the join that this one stands in: below a kind that is not recorded, neither is this one. */
 function viewJoinKind({ link, owner, inFilter }, root, { tableOf, ownerKind }) {
   if (inFilter) return 'filter';
@@ -361,17 +363,28 @@ function viewJoinKind({ link, owner, inFilter }, root, { tableOf, ownerKind }) {
 /**
  * The links of a grid's view whose rows are read without a table permission, each with whether that is recorded. `grid` is
  * what is recorded for the grid, in the words of VIEW_JOIN_READS, and `nestedJoins` the same for its joins inside a join.
- * `opens` tells whether the pipeline reads a link without a check where nothing is recorded.
+ * `recorded` tells whether that holds for one link, with its visitor and its table; a join inside a join is recorded only
+ * where it and every join around it are outer joins. `opens` tells whether the pipeline reads a link without a check where
+ * nothing is recorded.
  */
-export function openViewJoins(root, { tableOf, grid = null, nestedJoins = grid, opens = () => false }) {
+export function openViewJoins(
+  root,
+  { tableOf, grid = null, nestedJoins = grid, recorded = () => true, opens = () => false },
+) {
   const open = new Map();
   const kinds = new Map();
+  // The links that are outer joins inside outer joins only, up to the listed table.
+  const outer = new Set([root]);
   for (const join of linksBelow(root)) {
     const kind = viewJoinKind(join, root, { tableOf, ownerKind: kinds.get(join.owner) });
     kinds.set(join.link, kind);
-    const reads = [kind === 'nested' ? nestedJoins : grid, VIEW_JOIN_READS[kind]];
-    const recorded = reads.every((read) => read === 'unchecked');
-    if (recorded || (!reads.includes('checked') && opens(join.link))) open.set(join.link, recorded);
+    if (outer.has(join.owner) && isOuterLink(join.link)) outer.add(join.link);
+    const nested = kind === 'nested';
+    let read = nested ? nestedJoins : grid;
+    if (read === 'unchecked' && ((nested && !outer.has(join.link)) || !recorded(join.link, nested))) read = null;
+    const reads = [read, VIEW_JOIN_READS[kind]];
+    const shown = reads.every((value) => value === 'unchecked');
+    if (shown || (!reads.includes('checked') && opens(join.link))) open.set(join.link, shown);
   }
   return open;
 }
