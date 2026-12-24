@@ -3820,16 +3820,19 @@ function prepareRow(t, policy, mapping, body, operation, id) {
 // the OData-EntityId and entityid headers of a create).
 // It asks for Write on the addressed row first; without it the answer names that row's table (recorded 2026-12-24, two runs
 // of a Parent scope below a Contact scope). The table permissions of the new row's own table are not asked (the same
-// recording), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. A many-to-many collection was not recorded and
-// asks for them.
+// recording), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. Read on the addressed row is not asked either
+// (recorded 2026-12-24, two runs); the answer holds nothing of that row. A many-to-many collection was not recorded and asks
+// for all of them.
 async function createInNavigation(t) {
   const { mapping, store, target } = t;
   const navigation = target.segment;
   const rel = mapping.relationships[navigation];
   const { id } = locate(t, mapping, target.key);
   const parent = id == null ? null : store.findByKey(mapping, id, { readOnly: true });
+  const options = rel.intersect ? {} : { createdRow: true };
   if (parent) store.assertAssociationSourceWrite(mapping, parent, t.deps.identity);
-  await readRecord(t, mapping, id, target.key);
+  // The read answers for a row that does not exist.
+  if (!parent || !store.createsThroughParent(options)) await readRecord(t, mapping, id, target.key);
   const childMapping = store.resolveMapping(rel.entity);
   const childPolicy = webApiPolicy(policyPortal(store, t.deps), store, childMapping.logicalName, {
     wildcard: 'allowed',
@@ -3837,7 +3840,6 @@ async function createInNavigation(t) {
   const body = await readBody(t);
   assertBindOrigins(t, body, childMapping);
   const prepared = prepareRow(t, childPolicy, childMapping, body, 'create');
-  const options = rel.intersect ? {} : { createdRow: true };
   const { id: createdId } = await writeAndRepresent(t, childMapping, null, async () => {
     // The organization gets an update of the addressed row that carries the new one: Update on the parent, Create and Update
     // on the child (the same runs).
@@ -3851,16 +3853,20 @@ async function createInNavigation(t) {
     await portalAssociation(t, mapping, id, navigation, childId, true, options);
     return created;
   });
-  reportUncheckedCreate(t, childMapping, createdId);
+  if (!rel.intersect) reportUncheckedCreate(t, parent, childMapping, createdId);
   return sendNoContent(t);
 }
 
 /** Tells the developer that the table permissions of a row created through the collection of its parent do not allow it. */
-function reportUncheckedCreate(t, childMapping, createdId) {
+function reportUncheckedCreate(t, parentRow, childMapping, createdId) {
   const { mapping, store, target } = t;
   const [parent, child] = [mapping.logicalName, childMapping.logicalName];
   const row = store.findByKey(childMapping, createdId, { readOnly: true });
-  if (!row || store.allowed(child, 'create', row, t.deps.identity)) return;
+  const identity = t.deps.identity;
+  if (!row || store.allowed(child, 'create', row, identity)) return;
+  const relationship = mapping.relationships[target.segment];
+  const rows = { mapping, row: parentRow, targetMapping: childMapping, target: row, relationship, identity };
+  if (parentRow && store.grantsBelow('create', rows)) return;
   t.deps.reportUncheckedRead?.({
     code: 'WEBAPI_COLLECTION_CREATE_UNCHECKED',
     severity: 'warning',

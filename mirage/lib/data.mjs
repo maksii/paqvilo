@@ -8686,10 +8686,10 @@ export class DataStore {
    * lookup bind on create and update, single- and collection-valued $ref and a many-to-many $ref: either missing grant
    * is 403 90040106 "...associate or disassociate table <related> to <request table>".
    */
-  assertAssociationPermissions(mapping, row, targetMapping, target, identity) {
+  assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly = false } = {}) {
     for (const [logical, operation, record, related] of [
       [mapping.logicalName, 'appendTo', row, targetMapping.logicalName],
-      [targetMapping.logicalName, 'append', target, mapping.logicalName],
+      ...(sourceOnly ? [] : [[targetMapping.logicalName, 'append', target, mapping.logicalName]]),
     ]) {
       const check = () => {
         try {
@@ -10294,19 +10294,35 @@ export class DataStore {
   }
   /**
    * Whether a write creates a row through the one-to-many collection of its parent. The portal checks the parent row then
-   * and not the table permissions of the new row's table: Write, and neither Append nor Append To (recorded 2026-12-24, two
-   * runs). Enhanced authorization was not recorded and checks both.
+   * and not the table permissions of the new row's table: Write, and none of Read, Append and Append To (recorded
+   * 2026-12-24, two runs). Enhanced authorization was not recorded and checks both.
    */
   createsThroughParent(options) {
     return options.createdRow === true && !this.enhancedAuthorization();
   }
   /**
    * Whether a write removes a child row from the one-to-many collection of its parent. The portal asks for Append To on the
-   * parent and Append on the child, and for Write on neither (recorded 2026-12-24, two runs). Without association
-   * enforcement, or with enhanced authorization, which was not recorded, Write stays required.
+   * parent and Append on the child, not for Write on one of them nor for Read on the parent (recorded 2026-12-24, two runs).
+   * Without association enforcement, or with enhanced authorization, which was not recorded, Write stays required.
    */
   unlinksThroughParent(options) {
     return options.removedLink === true && this.associationEnforced() && !this.enhancedAuthorization();
+  }
+  /**
+   * Whether a Parent scope gives a right on a child row of the addressed row. That row's own permission needs its scope and
+   * not Read here, as for a read of the child (the same recording); other writes of a child still need that Read.
+   */
+  grantsBelow(operation, { mapping, row, targetMapping, target, relationship, identity }) {
+    const { logicalName } = mapping;
+    if (relationship.intersect || !this.relationshipMatches(row, target, relationship, logicalName)) return false;
+    return this.rules(targetMapping.logicalName, operation, identity).some(
+      ({ scope, relationship: link, parentPermissionId, parentId }) =>
+        scope === 'parent' &&
+        link?.entity === logicalName &&
+        !link.intersect &&
+        link.from === relationship.to &&
+        this.allowed(logicalName, PARENT_OF_READ, row, identity, new Set(), parentPermissionId ?? parentId),
+    );
   }
   /** Whether a write through the collection of a parent does without Write on the child row. */
   writesThroughParent(options) {
@@ -10327,6 +10343,11 @@ export class DataStore {
   }
   authorizeAssociation({ mapping, row, targetMapping, target, relationship, nativeIntersect, options, identity }) {
     if (!relationship.intersect && this.createsThroughParent(options)) return;
+    if (this.unlinksThroughParent(options)) {
+      const sourceOnly = this.grantsBelow('append', { mapping, row, targetMapping, target, relationship, identity });
+      if (sourceOnly)
+        return this.assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly });
+    }
     if (!nativeIntersect) return this.assertBindingTarget(mapping, row, targetMapping, target, identity);
     try {
       this.assertAssociationPermissions(mapping, row, targetMapping, target, identity);

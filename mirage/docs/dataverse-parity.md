@@ -647,7 +647,8 @@ These are the answers without Read on the parent permission (recorded 2026-12-22
 
 These cases were not recorded:
 
-- Update, delete, create and association of a child row still need Read on the parent permission.
+- Update, delete, create and association of a child row still need Read on the parent permission. The writes through the
+  [collection of the parent row](#parent-scope-create) do not (recorded 2026-12-24, two runs).
 - [Enhanced authorization](#enhanced-authorization) still needs Read on the parent permission.
 - A chain of several parent permissions follows the recorded rule at each step.
 - The Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor has no Read on
@@ -1057,13 +1058,14 @@ Writes through the one-to-many collection of a row, with a Parent scope on the c
 - `$id` works as the absolute address of the row on the portal without percent-encoding, as `$pages.webAPI` sends it (recorded
   on another site). `encodeURIComponent` around it, or `<child set>(<child id>)`, gives the 400. The form with the key of the
   child has no such limit.
-- The `DELETE` needs Append To on the parent row and Append on the child row. Without either it answers 403 `90040106`. Write
-  on neither row is asked (recorded 2026-12-24, two runs).
+- The `DELETE` needs Append To on the parent row and Append on the child row. Without either it answers 403 `90040106`. It asks
+  for neither Write on one of the rows nor Read on the parent row (recorded 2026-12-24, two runs).
 - The `POST` checks the table permission on the parent, and not the one on the child table. A visitor without Create on the
   child table, or without any permission on it, gets 204 and the row is created (recorded 2026-12-24, two runs). The same
   visitor gets 403 `90040103` for a `POST` to the child's own set. Without any permission on the child table the `DELETE`
-  answers 403 `90040106`. Of the rights on the parent row the `POST` needs Write. It asks for neither Append nor Append To
-  (the same recording). Mirage asks for Read as well, which is not recorded.
+  answers 403 `90040106`. Of the rights on the parent row the `POST` needs Write. It asks for none of Read, Append
+  and Append To (the same recording). No answer shows anything of the parent row, and a parent that does not exist answers
+  404 `9004010D`.
 - The finding `WEBAPI_COLLECTION_CREATE_UNCHECKED` (warning) reports such a create, once for each relationship. Check which web
   roles have Write on the parent table.
 

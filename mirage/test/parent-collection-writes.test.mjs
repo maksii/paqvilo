@@ -68,8 +68,8 @@ async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
       tables: {
         contact: [ME, id('0d')].map((contactid) => ({ contactid, fullname: 'Invented', statecode: 0 })),
         x_folder: [
-          { x_folderid: OWN, x_name: 'own', x_owner: ref(ME, 'contact') },
-          { x_folderid: FOREIGN, x_name: 'foreign', x_owner: ref(id('0d'), 'contact') },
+          { x_folderid: OWN, x_name: 'secret own', x_owner: ref(ME, 'contact') },
+          { x_folderid: FOREIGN, x_name: 'secret foreign', x_owner: ref(id('0d'), 'contact') },
         ],
         x_note: [
           { x_noteid: id('71'), x_name: 'own', x_folder: ref(OWN, 'x_folder') },
@@ -87,14 +87,17 @@ async function start(t, { folder = RIGHTS, note = RIGHTS, observed } = {}) {
     },
     ({ operation }) => ['create', 'update'].includes(operation),
   );
+  const send = (method, route, body, headers = {}) =>
+    fetch(`${app.url}/_api/${route}`, {
+      method,
+      headers: { cookie, 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...headers },
+      body: body && JSON.stringify(body),
+    });
   return {
+    send,
     /** The status, code, message and inner code of a write. */
     async write(method, route, body) {
-      const response = await fetch(`${app.url}/_api/${route}`, {
-        method,
-        headers: { cookie, 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
-        body: body && JSON.stringify(body),
-      });
+      const response = await send(method, route, body);
       named.push(response.headers.has('entityid') || response.headers.has('odata-entityid'));
       const { error } = JSON.parse((await response.text()) || '{}');
       return [response.status, ...(error ? [error.code, error.message, error.cdscode].filter(Boolean) : [])];
@@ -182,12 +185,33 @@ test('the lookup of the child: a bind of null fails, its $ref and the plain null
 
 const without = (right) => RIGHTS.filter((name) => name !== right);
 
-// @test-kind security+unproven: a create through the collection of a parent without Read on the parent was not recorded; it stays refused and stores no row
-test('a POST to a collection needs Read on the parent', async (t) => {
-  const { write, notes } = await start(t, { folder: without('read') });
-  const answer = await write('POST', `x_folders(${OWN})/x_notes`, { x_name: 'new' });
-  assert.deepEqual(answer.slice(0, 2), [403, '90040120']);
-  assert.deepEqual(notes(), BEFORE);
+// @test-kind security: a visitor without Read on the parent gets none of its data from a write through its collection
+test('a write through a collection shows nothing of a parent that the visitor may not read', async (t) => {
+  for (const observed of PIPELINES) {
+    const { send, notes } = await start(t, { folder: without('read'), observed });
+    const [reference, missing] = [`x_notes(${id('71')})/$ref`, id('6f')];
+    const post = (parent) => [
+      'POST',
+      `x_folders(${parent})/x_notes?$select=x_name&$expand=x_folder`,
+      { x_name: 'new' },
+    ];
+    for (const [status, request] of [
+      [204, post(OWN)],
+      [403, post(FOREIGN)],
+      [404, post(missing)],
+      [204, ['DELETE', `x_folders(${OWN})/${reference}`]],
+      [403, ['DELETE', `x_folders(${FOREIGN})/${reference}`]],
+      [403, ['GET', `x_folders(${OWN})?$select=x_name`]],
+      [403, ['GET', 'x_folders?$select=x_name']],
+    ]) {
+      const response = await send(...request, ...(request[2] ? [{ prefer: 'return=representation' }] : []));
+      const answer = JSON.stringify([...response.headers]) + (await response.text());
+      assert.equal(response.status, status, `${request[0]} ${request[1]} ${answer}`);
+      if (status === 204) assert.equal(answer.endsWith(']'), true);
+      assert.doesNotMatch(answer, /secret|0000000d|preference-applied/i);
+    }
+    assert.deepEqual(notes(), { ...BEFORE, own: null, new: OWN });
+  }
 });
 
 // @test-kind observation: recorded 2026-12-24, two runs: of the rights on both tables, a create through the collection of a parent needs Write on the parent, an unlink through it Append To on the parent and Append on the child, and a create in the set of the child Create on the child (mirage/docs/dataverse-parity.md)
@@ -204,6 +228,7 @@ test('the rights that writes through a collection need, and the finding of a cre
       [{ folder: without('append') }, [204], [204], [204], 0],
       [{ folder: without('appendTo') }, [204], link, [204], 0],
       [{ folder: without('update') }, noCreate('x_folder'), [204], [204], 0],
+      [{ folder: without('read') }, [204], [204], [204], 0],
     ]) {
       const label = JSON.stringify(grants);
       const { write, notes, findings } = await start(t, { ...grants, observed });

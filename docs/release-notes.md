@@ -1171,8 +1171,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   table.
 - The create through the collection of a parent checks the table permission on the parent only, as recorded on a hosted site.
   The finding `WEBAPI_COLLECTION_CREATE_UNCHECKED` reports a row that the visitor's permissions on its own table do not allow.
-- The create through the collection of a parent needs Write on the parent, not Append To. The removal of a child through its
-  `$ref` needs Append To on the parent and Append on the child, and Write on neither (recorded on a hosted site).
+- The create through the collection of a parent needs Write on the parent, not Read or Append To. The removal of a child
+  through its `$ref` needs Append To on the parent and Append on the child, not Write on one of them or Read on the parent
+  (recorded on a hosted site).
 - `DELETE <set>(<id>)/<navigation>/$ref?$id=…` answers 400 `9004010D` and keeps the link when `$id` is percent-encoded or
   relative, as the portal does. Write the absolute address without `encodeURIComponent`, or use the form with the key of the
   child.
