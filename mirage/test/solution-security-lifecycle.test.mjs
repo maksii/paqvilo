@@ -70,13 +70,24 @@ async function organization(t, sources = { Contoso: FOLDER }) {
     ...{ sim, list, solutionId, write },
     api: () => `${sim().dataverse.origin}/api/data/v9.2`,
     rows: (table) => sim().store.tableRows(table),
+    /** The unique names of the solutions that hold a component. */
+    holders: async (objectid) => {
+      const solutions = new Map((await list('solutions')).map((row) => [row.solutionid, row.uniquename]));
+      const rows = await list(`solutioncomponents?$filter=objectid eq ${objectid}`);
+      return rows.map((row) => solutions.get(row._solutionid_value)).sort((a, b) => a.localeCompare(b));
+    },
     deleteSolution: async (name) => call('DELETE', `solutions(${await solutionId(name)})`, undefined, 204),
-    /** The privileges of the role `x Clerk` by name, and the update right that the profile gives. */
+    /** The privileges of the role `x Clerk` on xx_box by name, and the update right that the profile gives. */
     access: async () => {
       const { RolePrivileges } = await call('GET', `RetrieveRolePrivilegesRole(RoleId=${ROLE})`);
       const [permission] = await list(`fieldpermissions?$filter=_fieldsecurityprofileid_value eq ${PROFILE}`);
       return {
-        role: Object.fromEntries(RolePrivileges.map((item) => [item.PrivilegeName.slice(3, -6), item.Depth])),
+        role: Object.fromEntries(
+          RolePrivileges.filter(({ PrivilegeName }) => /xx_box$/i.test(PrivilegeName)).map((item) => [
+            item.PrivilegeName.slice(3, -6),
+            item.Depth,
+          ]),
+        ),
         update: permission.canupdate,
       };
     },
@@ -106,10 +117,10 @@ test('an unmanaged solution leaves its roles, profiles and masking rules when it
     SECURITY_TABLES.map((table) => before[table] > 0),
     [true, true, true, true],
   );
-  const solutionid = await org.solutionId('Tools');
+  assert.deepEqual(await org.holders(ROLE), ['Default', 'Tools']);
   await org.deleteSolution('Tools');
   assert.deepEqual(counts(org), before);
-  assert.deepEqual(await org.list(`solutioncomponents?$filter=_solutionid_value eq ${solutionid}`), []);
+  assert.deepEqual([await org.holders(ROLE), await org.holders(PROFILE)], [['Default'], ['Default']]);
   const access = { role: { Read: 'Global', Write: 'Basic' }, update: 4 };
   assert.deepEqual(await org.access(), access);
   await org.restart();
@@ -143,6 +154,84 @@ test('a managed solution takes its roles, profiles and masking rules along, and 
   assert.deepEqual(counts(org), base);
   await org.deleteSolution('Base');
   assert.deepEqual(counts(org), empty);
+});
+
+// One role in a managed and in an unmanaged ZIP.
+const MANAGED = { levels: { Read: 'Basic', Create: 'Local', Write: 'Deep' }, description: 'Managed text' };
+const UNMANAGED = { levels: { Read: 'Global', Create: 'Local', Append: 'Local' }, description: 'Unmanaged text' };
+const roleZip = (name, { levels, description }, managed = 0) =>
+  zip(name, { role: roleXml(levels, { description }), managed });
+const roleState = async ({ call, access }) => {
+  const { ismanaged, description } = await call('GET', `roles(${ROLE})`);
+  return { ismanaged: ismanaged?.Value ?? ismanaged, description, levels: (await access()).role };
+};
+
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs, OverwriteUnmanagedCustomizations false): the last import of a role wins in both orders, ismanaged becomes and stays true, and deleting the managed solution takes the role and all its component rows, also out of the unmanaged solution, which stays
+test('a role in a managed and an unmanaged solution follows the last import and leaves with the managed one', async (t) => {
+  const org = await organization(t);
+  const { call, list, holders } = org;
+  const leave = async () => {
+    const { value } = await call('GET', "RetrieveDependenciesForUninstall(SolutionUniqueName='Managed')");
+    assert.deepEqual([value, await holders(ROLE)], [[], ['Default', 'Managed', 'Unmanaged']]);
+    await assign(org);
+    await org.deleteSolution('Managed');
+    await call('GET', `roles(${ROLE})`, undefined, 404);
+    assert.deepEqual([await holders(ROLE), await holders(PROFILE)], [[], []]);
+    assert.equal((await list("solutions?$filter=uniquename eq 'Unmanaged'")).length, 1);
+    assert.deepEqual(rootsOf(await exportOf(org, 'Unmanaged')), []);
+  };
+  await org.importZip(roleZip('Unmanaged', { levels: { Read: 'Local' }, description: 'First' }));
+  // The role is changed after its import, as the recorded one was.
+  await call('PATCH', `roles(${ROLE})`, { description: 'Changed' }, 204);
+  await org.importZip(roleZip('Managed', MANAGED, 1));
+  assert.deepEqual(await roleState(org), { ismanaged: true, ...MANAGED });
+  await org.restart();
+  assert.deepEqual(await roleState(org), { ismanaged: true, ...MANAGED });
+  await leave();
+
+  await org.importZip(roleZip('Managed', MANAGED, 1));
+  assert.deepEqual(await holders(ROLE), ['Default', 'Managed']);
+  assert.deepEqual(rootsOf(await exportOf(org, 'Unmanaged')), [], 'the unmanaged solution does not get the role back');
+  await org.importZip(roleZip('Unmanaged', UNMANAGED));
+  assert.deepEqual(await roleState(org), { ismanaged: true, ...UNMANAGED });
+  await leave();
+});
+
+// @test-kind contract: a solution component names a row that exists: a deleted role, profile, masking rule, masking column or web resource is in no solution
+test('a deleted component leaves every solution, and a role of a source comes back with its rows', async (t) => {
+  const customizations = `<ImportExportXml><Roles>${roleXml({ Read: 'Global' })}</Roles>${profileXml(4)}</ImportExportXml>`;
+  const org = await organization(t, { Contoso: { ...FOLDER, 'Other/Customizations.xml': customizations } });
+  const { call, list, holders } = org;
+  await org.importZip(zip('Tools', { role: { Read: 'Global' } }));
+  const headers = { 'MSCRM.SolutionUniqueName': 'Tools' };
+  const rule = { maskingruleid: id('c1'), name: 'x_Letters', regularexpression: '[A-Z]', maskedcharacter: '*' };
+  await call('POST', 'maskingrules', rule, 204, headers);
+  const link = { attributemaskingruleid: id('c2'), uniquename: 'x_letters', entityname: 'xx_box' };
+  const ofRule = { attributelogicalname: 'xx_text', 'MaskingRuleId@odata.bind': `/maskingrules(${id('c1')})` };
+  await call('POST', 'attributemaskingrules', { ...link, ...ofRule }, 204, headers);
+  const script = { webresourceid: id('c3'), name: 'x_/a.js', webresourcetype: 3, content: 'YQ==' };
+  await call('POST', 'webresourceset', script, 204, headers);
+  for (const tail of ['c1', 'c2', 'c3']) assert.deepEqual(await holders(id(tail)), ['Default', 'Tools']);
+  for (const [table, objectid] of [
+    ['roles', ROLE],
+    ['fieldsecurityprofiles', PROFILE],
+  ]) {
+    assert.deepEqual(await holders(objectid), ['Contoso', 'Default', 'Tools']);
+    await call('DELETE', `${table}(${objectid})`, undefined, 204);
+    assert.deepEqual(await holders(objectid), []);
+  }
+  await call('DELETE', `maskingrules(${id('c1')})`, undefined, 204); // takes its masking column along
+  await call('DELETE', `webresourceset(${id('c3')})`, undefined, 204);
+  for (const tail of ['c1', 'c2', 'c3']) assert.deepEqual(await holders(id(tail)), []);
+  await org.restart();
+  assert.equal((await list(`roles?$filter=roleid eq ${ROLE}`)).length, 1);
+  assert.deepEqual(
+    [await holders(ROLE), await holders(PROFILE)],
+    [
+      ['Contoso', 'Default'],
+      ['Contoso', 'Default'],
+    ],
+  );
 });
 
 const zipFrom = async ({ call }, name) => {

@@ -2053,9 +2053,7 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
             managed: archive.solution.managed === true ? new Set([lower(name)]) : new Set(),
           });
           if (hasSolutionSecurity(security)) {
-            addSolutionComponents(api, name, securityComponents(api.settings.organizationId, security), {
-              defaultSolution: false,
-            });
+            addSolutionComponents(api, name, securityComponents(api.settings.organizationId, security));
             api.store.state.dataverse ??= {};
             api.store.state.dataverse.securityDiagnostics = [
               ...importSolutionSecurity(api.store, api.settings.organizationId, security, {

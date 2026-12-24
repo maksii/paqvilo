@@ -34,7 +34,7 @@ export function listSourceSecurity(api, source, { solutionid, uniquename }) {
   if (!components.length && !listed.size) return;
   const present = new Set(components.map(keyOf));
   const added = components.filter((component) => !listed.has(keyOf(component)));
-  if (added.length) addSolutionComponents(api, uniquename, added, { defaultSolution: false });
+  if (added.length) addSolutionComponents(api, uniquename, added);
   const gone = new Set([...listed].filter((key) => !present.has(key)));
   if (gone.size) dropMembers(state, solutionid, uniquename, gone);
   known[listedKey(solutionid)] = [...present];

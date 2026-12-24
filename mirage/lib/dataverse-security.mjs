@@ -989,6 +989,10 @@ export const SECURITY_LAYERS = Object.freeze({
   attributemaskingrule: rowSecurity('attributemaskingrule', ['entityname', 'attributelogicalname', 'maskingruleid']),
 });
 const SECURITY_TABLE = { securityrole: 'role' };
+/** The table of a component of SECURITY_LAYERS. */
+export const securityTableOf = (kind) => SECURITY_TABLE[kind] ?? kind;
+const layerKey = (org, kind, id) => key(uuidV5(org, `${kind}:${id}`));
+const layerRecord = (store, org, kind, id) => store.state.dataverse?.managedLayers?.[layerKey(org, kind, id)];
 
 // Whether the component is still as its last import left it. The mark of an older state file has fewer members: of a masking
 // rule only its expression and character; of a role or profile only its grants, not as JSON. The import wrote the name then,
@@ -1004,7 +1008,7 @@ function isUnchanged(applied, present) {
 // columns before, so a value that a person gave them still counts as a change at the next start. Answers the new mark.
 function applyStated(store, kind, id, { applied, body, unstated }) {
   const security = SECURITY_LAYERS[kind];
-  const row = rowOfId(store, SECURITY_TABLE[kind] ?? kind, id);
+  const row = rowOfId(store, securityTableOf(kind), id);
   const kept = Object.fromEntries(unstated.filter((name) => row[name] !== undefined).map((name) => [name, row[name]]));
   const earlier = applied?.startsWith('[') ? JSON.parse(applied) : [];
   const mark = JSON.parse(security.apply(store, id, body));
@@ -1033,7 +1037,7 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     layers = {};
     dataverse.managedLayers = layers;
   }
-  const record = (layers[key(uuidV5(org, `${kind}:${id}`))] ??= {
+  const record = (layers[layerKey(org, kind, id)] ??= {
     kind,
     logical: id,
     name,
@@ -1041,11 +1045,11 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     activeOnTop: false,
     seq: 0,
   });
-  const present = Boolean(rowOfId(store, SECURITY_TABLE[kind] ?? kind, id));
+  const present = Boolean(rowOfId(store, securityTableOf(kind), id));
   const customized = record.applied != null && present && !isUnchanged(record.applied, security.signature(store, id));
   if (present && unstated) record.applied = applyStated(store, kind, id, { applied: record.applied, body, unstated });
   else if (!customized) record.applied = security.apply(store, id, body);
-  record.activeOnTop = customized;
+  record.activeOnTop = customized && !(managed && unstated); // a managed definition that won over the change has none on top
   const entry = { solutionid, version: null, body, seq: 0 };
   const at = record.stack.findIndex((item) => sameId(item.solutionid, solutionid));
   if (managed) {
@@ -1069,9 +1073,9 @@ export const hasSolutionSecurity = (source) =>
  * replaces the privilege set (the platform's replace behavior for custom security roles) unless the
  * role was changed after the last import (AddPrivilegesRole, ReplacePrivilegesRole, an update: an unmanaged layer on top), which
  * stays. An unmanaged definition of a Solution source is applied when the role is new, deleted or unchanged since its last
- * import. ImportSolution (`solutionId`) of an unmanaged role replaces its name, privileges and a stated description or
- * isinherited, whatever changed since, and keeps the ones it does not state (recorded 2026-12-24, two runs, with
- * OverwriteUnmanagedCustomizations false and true; the name was not tried). Profiles and masking rules were not recorded: they
+ * import. ImportSolution (`solutionId`) of an unmanaged role, or of a managed one over a role that no managed Solution has,
+ * replaces its name, privileges and a stated description or isinherited, whatever changed since, and keeps the ones it does not
+ * state (recorded 2026-12-24, two runs each; the name was not tried). Profiles and masking rules were not recorded: they
  * follow the rule of a source. Returns the diagnostics.
  */
 export function importSolutionSecurity(
@@ -1090,13 +1094,19 @@ export function importSolutionSecurity(
   for (const link of maskingRuleLinks) importMaskingRuleLink(store, org, solutionId, link);
   return diagnostics;
 }
-// What an import writes about the Solution of a component. Only a managed one owns it: an unmanaged Solution lists it.
-const ownerOf = ({ managed }, solutionId) => ({
-  ismanaged: managed === true,
-  ...(solutionId ? { solutionid: managed === true ? solutionId : null } : {}),
-});
+// Whether a managed Solution other than `solutionid` has a layer of the component.
+const isOwned = (store, org, kind, id, solutionid) =>
+  Boolean(layerRecord(store, org, kind, id)?.stack.some((entry) => !sameId(entry.solutionid, solutionid)));
+// What an import writes about the Solution of a component. Only a managed one owns it: an unmanaged Solution lists it. A
+// component that a managed Solution has stays managed (recorded for a role, 2026-12-24, two runs).
+function ownerOf(store, org, kind, id, { managed, solution }, solutionId) {
+  if (managed === true) return { ismanaged: true, ...(solutionId ? { solutionid: solutionId } : {}) };
+  if (isOwned(store, org, kind, id, solutionId ?? solution ?? null)) return { ismanaged: true };
+  return { ismanaged: false, ...(solutionId ? { solutionid: null } : {}) };
+}
 function importMaskingRule(store, org, solutionId, rule) {
-  pushSecurityLayer(store, org, 'maskingrule', maskingRuleId(store, org, rule.name), rule.name, rule.managed === true, {
+  const id = maskingRuleId(store, org, rule.name);
+  pushSecurityLayer(store, org, 'maskingrule', id, rule.name, rule.managed === true, {
     solutionid: solutionId ?? rule.solution ?? null,
     body: {
       name: rule.name,
@@ -1104,7 +1114,7 @@ function importMaskingRule(store, org, solutionId, rule) {
       description: rule.description ?? null,
       regularexpression: rule.regularExpression,
       maskedcharacter: rule.maskedCharacter,
-      ...ownerOf(rule, solutionId),
+      ...ownerOf(store, org, 'maskingrule', id, rule, solutionId),
     },
   });
 }
@@ -1125,11 +1135,10 @@ function importMaskingRuleLink(store, org, solutionId, link) {
       maskingruleid: link.rule
         ? { id: maskingRuleId(store, org, link.rule), logical_name: 'maskingrule', name: link.rule }
         : null,
-      ...ownerOf(link, solutionId),
+      ...ownerOf(store, org, 'attributemaskingrule', id, link, solutionId),
     },
   });
 }
-const layerRecord = (store, org, kind, id) => store.state.dataverse?.managedLayers?.[key(uuidV5(org, `${kind}:${id}`))];
 const importedRoleId = (org, role) =>
   key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
 const importedProfileId = (org, profile) =>
@@ -1146,8 +1155,8 @@ export function securityComponents(organizationId, { securityRoles = [], fieldSe
 }
 // Which solution owns a role or profile is no change of a person: it follows the import also when the rest stays.
 function importGranting(store, org, kind, id, definition, solutionId, { row, grants, unstated }) {
-  const table = SECURITY_TABLE[kind] ?? kind;
-  const owner = ownerOf(definition, solutionId);
+  const table = securityTableOf(kind);
+  const owner = ownerOf(store, org, kind, id, definition, solutionId);
   pushSecurityLayer(store, org, kind, id, definition.name, definition.managed === true, {
     solutionid: solutionId ?? definition.solution ?? null,
     body: { row: { name: definition.name, description: definition.description ?? null, ...row, ...owner }, grants },
@@ -1184,10 +1193,10 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
   // A source puts nothing into its roles. One that ImportSolution brought too keeps what the import put there.
   if (solutionId || layerRecord(store, org, 'securityrole', id)?.imported) addSharePointGrants(grants, privileges);
   const stated = { description: role.description, isinherited: role.isInherited };
+  // An import wins over what the role has now. How a managed one updates a changed role that is managed is not recorded.
+  const wins = solutionId && (role.managed !== true || !isOwned(store, org, 'securityrole', id, null));
   importGranting(store, org, 'securityrole', id, role, solutionId, {
-    ...(solutionId && role.managed !== true
-      ? { unstated: Object.keys(stated).filter((name) => stated[name] == null) }
-      : {}),
+    ...(wins ? { unstated: Object.keys(stated).filter((name) => stated[name] == null) } : {}),
     row: {
       isinherited: role.isInherited ?? INHERITED_DEFAULT,
       businessunitid: lookupRow(store, 'businessunit', root),

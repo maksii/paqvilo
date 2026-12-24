@@ -20,7 +20,7 @@ import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { readMessageRecords } from './dataverse-message-context.mjs';
 import { whenJobSettled } from './dataverse-async.mjs';
-import { SECURITY_LAYERS, uuidV5 } from './dataverse-security.mjs';
+import { SECURITY_LAYERS, securityTableOf, uuidV5 } from './dataverse-security.mjs';
 import { RECORD_COMPONENT_TYPE, SOLUTION_COMPONENT_TYPE } from './solution-component-types.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import {
@@ -648,6 +648,7 @@ function popSecurityLayer(api, id, layer, kept, topChanged, layers) {
   if (!security) return false;
   if (!kept.length) {
     security.remove(api.store, layer.logical);
+    api.store.rowDeleted?.(securityTableOf(layer.kind), layer.logical); // it leaves every solution
     delete layers[id];
   } else if (topChanged && !layer.activeOnTop) {
     layer.applied = security.apply(api.store, layer.logical, kept.at(-1).body ?? []);

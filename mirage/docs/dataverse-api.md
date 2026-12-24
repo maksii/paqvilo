@@ -259,8 +259,9 @@ another name, description or `isinherited`) is treated differently by a start an
 - **`ImportSolution` of an unmanaged role** takes back what its ZIP names: the privileges with their depths, the name and
   a description. `isinherited`, and a description that the ZIP does not hold, stay as you changed them.
   `OverwriteUnmanagedCustomizations` makes no difference. This is recorded, except for the name, which was not tried.
-- **`ImportSolution` of a profile, a masking rule or anything managed** leaves the changed one as it is. How Dataverse
-  does this is not recorded.
+- **`ImportSolution` of a managed role over an unmanaged one** does the same. This is recorded.
+- **`ImportSolution` of a profile or a masking rule, or of a managed role that a managed solution already has**, leaves
+  the changed one as it is. How Dataverse does this is not recorded.
 
 A role or profile that you delete comes back with its privileges or permissions at the next start, when a Solution source
 has it, and with the next import. A role from a ZIP then has `isinherited` 1.
@@ -287,8 +288,13 @@ restores the layer below; uninstalling the last solution that carries a role or 
 or field permissions and its user and team associations. Masking rules and their links share this layer table
 ([masking rules of a Solution](#security-messages-and-field-security)).
 
-The roles and profiles of a Solution are in its `solutioncomponents`, from a source at each start and from
-`ImportSolution`. `RemoveSolutionComponent` takes one out of the Solution and its export, also after a restart; the role
+**A role in a managed and in an unmanaged solution** follows the last import, in both orders. `ismanaged` becomes true
+with the managed import and stays true. Deleting or uninstalling the managed solution then deletes the role, although the
+unmanaged solution still has it; that solution stays without the role. This is recorded for a role. Profiles and masking
+rules follow the same rule in Mirage, which is not recorded.
+
+The roles and profiles of a Solution are in its `solutioncomponents` and in those of `Default`, from a source at each
+start and from `ImportSolution`. `RemoveSolutionComponent` takes one out of the Solution and its export, also after a restart; the role
 or profile itself stays. One that the source no longer has leaves the Solution at the next start. Masking rules get no
 row yet.
 

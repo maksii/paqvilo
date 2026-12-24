@@ -1125,6 +1125,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   ` ?[A-Z]` was no valid expression. If such a rule or description was imported before, import it again.
 - An emptied display name of a masking rule stays empty after an export and an import. Before, it became the name of the
   rule.
+- A role in a managed and in an unmanaged solution follows the last import, as recorded in Dataverse. A managed import now
+  also wins over a changed role that no managed solution has, and `ismanaged` stays true after an unmanaged import. When
+  the managed solution is deleted, the role is deleted too, although the unmanaged solution had it. Import the unmanaged
+  solution again if a test needs the role after that.
+- An imported role or column security profile is also a component of `Default`, as recorded.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,
