@@ -187,6 +187,23 @@ test('PAGE-05b: {% editable %} of a web link set writes nothing, also for a cont
   assert.match((await renderer.renderPage('/', { user: editor })).html, /\[\|true\]/);
 });
 
+// @test-kind observation: recorded on a hosted Power Pages site, 2026-12-24, two agreeing runs: what the editable flags print for a visitor and for the site's Administrators role, and that snippets.editable is neither true nor false. That a condition reads the other two flags as printed follows from the output.
+test('the editable flags in an output, in == false and in a plain if', async () => {
+  const portal = site();
+  portal.websiteAccess[0].manageWebLinkSets = true;
+  portal.weblinkSets = [{ id: 'aaaaaaaa-0000-4000-8000-0000000000b1', name: 'Default', weblinks: [], metadata: {} }];
+  portal.records.find(({ id }) => id === EDITOR_ROLE).name = 'Administrators';
+  const flag = (name) => `{% if ${name} == false %}F{% elsif ${name} %}T{% else %}N{% endif %}`;
+  portal.templates.body.source =
+    "<x-flags>{% assign nav = weblinks['Default'] %}{% editable nav %}|{{ nav.editable }}|{{ page.editable }}|{{ snippets.editable }}|" +
+    `${flag('nav.editable')}${flag('page.editable')}${flag('snippets.editable')}</x-flags>`;
+  const renderer = createPortalRenderer(portal);
+  const flags = async (user) =>
+    /<x-flags>(.*)<\/x-flags>/.exec((await renderer.renderPage('/', user ? { user } : {})).html)[1];
+  assert.equal(await flags(null), '|false|false||FFN');
+  assert.equal(await flags({ ...editor, roles: ['Administrators'] }), '|true|true||TTN');
+});
+
 test('AUTH-07e: page.parent passes the access check: empty for anonymous under a draft parent, set for an editor', async () => {
   const portal = site();
   portal.pages[0].metadata = { adx_publishingstateid: DRAFT };

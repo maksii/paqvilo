@@ -8,6 +8,8 @@ const ENGLISH = id(1);
 const ROLES = { snippets: id(2), pages: id(3), preview: id(4), all: id(5) };
 const website = (role, rights) => ({ id: `access-${role}`, roleIds: [ROLES[role]], ...rights });
 
+/** Prints F for false, T for a true value and N for nothing. */
+const flag = (name) => `{% if ${name} == false %}F{% elsif ${name} %}T{% else %}N{% endif %}`;
 const SOURCE = [
   "{% editable snippets 'x plain' type: 'html' %}",
   "{% editable snippets 'x missing' type: 'text', default: 'd' %}",
@@ -15,6 +17,7 @@ const SOURCE = [
   "{% editable page 'adx_title' type: 'text' %}",
   '{{ page.editable }}',
   '[{{ snippets.editable }}]',
+  `${flag('snippets.editable')}${flag('page.editable')}`,
 ].join('\n');
 
 const page = (name, url, parentId) => ({
@@ -103,6 +106,7 @@ for (const [roles, editsSnippets, editsPages] of STATES)
     for (const url of ['/granted/', '/granted/below/', '/other/']) {
       const { html } = await renderer.renderPage(url, { user });
       const lines = /<x-part>([\s\S]*)<\/x-part>/.exec(html)[1].split('\n');
-      assert.deepEqual(lines, [...snippets(editsSnippets), ...copy(editsPages && url !== '/other/'), '[]'], url);
+      const edits = editsPages && url !== '/other/';
+      assert.deepEqual(lines, [...snippets(editsSnippets), ...copy(edits), '[]', edits ? 'NT' : 'NF'], url);
     }
   });
