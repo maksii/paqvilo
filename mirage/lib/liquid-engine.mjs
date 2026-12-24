@@ -22,7 +22,7 @@ import {
   netTypeName,
   toInt32,
 } from './liquid-dotnet.mjs';
-import { encodePlaces, writeEncodes } from './liquid-request-text.mjs';
+import { encodeInserts, writeEncodes } from './liquid-request-text.mjs';
 import {
   createRenderBuffer,
   renderFragment,
@@ -125,10 +125,12 @@ const VARIABLE_END_TEXT = String.raw`(?-mix:\}\})`;
 // ---- Runtime value model
 /** DotLiquid Hash: ordered, case-insensitive (OrdinalIgnoreCase naming convention). */
 export class LiquidHash {
-  constructor(entries, { numericPairLookup = true, namedPairLookup = true } = {}) {
+  /** `printed` changes the names and texts that an output of the whole hash shows; a value found by its name stays as it is. */
+  constructor(entries, { numericPairLookup = true, namedPairLookup = true, printed = (text) => text } = {}) {
     this.map = new Map();
     Object.defineProperty(this, 'numericPairLookup', { value: numericPairLookup });
     Object.defineProperty(this, 'namedPairLookup', { value: namedPairLookup });
+    Object.defineProperty(this, 'printed', { value: printed });
     if (entries)
       for (const [key, value] of entries instanceof Map ? entries : Object.entries(entries)) this.set(key, value);
   }
@@ -156,14 +158,6 @@ export class LiquidHash {
   delete(key) {
     this.map.delete(String(key).toLowerCase());
   }
-  /** A copy that prints every name and text as `change` makes it; the names still find their values. */
-  withTexts(change) {
-    const copy = new LiquidHash(null, this);
-    for (const [lower, [key, value]] of this.map)
-      copy.map.set(lower, [change(key), typeof value === 'string' ? change(value) : value]);
-    Object.defineProperty(copy, 'named', { value: this.named?.withTexts(change) });
-    return copy;
-  }
   get size() {
     return this.map.size;
   }
@@ -172,7 +166,10 @@ export class LiquidHash {
   }
   [Symbol.iterator]() {
     return [...this.map.values()]
-      .map(([key, value]) => new KeyValuePair(key, value, this.numericPairLookup, this.namedPairLookup))
+      .map(([key, value]) => {
+        const shown = typeof value === 'string' ? this.printed(value) : value;
+        return new KeyValuePair(this.printed(key), shown, this.numericPairLookup, this.namedPairLookup);
+      })
       [Symbol.iterator]();
   }
 }
@@ -408,16 +405,17 @@ export function tokenize(source, rawTags = new Set(), stats = undefined, encodes
     text = `{% comment %}${comment}{% endcomment %}`;
     offsets = null;
   }
-  const normalized = trailingWhitespaceText(text, offsets);
-  // The whitespace-control pattern starts with a literal '-', so it reads each character once.
+  const written = offsets ? encodeInserts(text) : [];
+  const inserts = written.length && encodes() ? written : [];
+  const normalized = whitespaceControlled(text, offsets, new Set(inserts.map(({ at }) => at)));
+  // The whitespace-control pattern starts with literal characters, so it reads each character once.
   if (stats) stats.positions += text.length;
   const { offsets: origins } = normalized;
   let parts = tokenParts(normalized.text, rawTags, stats);
-  const places = origins ? encodePlaces(String(source)) : [];
-  if (places.length && encodes())
+  if (inserts.length)
     parts = writeEncodes(
       parts,
-      places.map((place) => positionOf(origins, place)),
+      inserts.map((insert) => ({ ...insert, at: positionOf(origins, insert.at) })),
     );
   const tokens = parts.map(({ token }) => token);
   tokenSpans.set(
@@ -439,31 +437,39 @@ function positionOf(offsets, place) {
   return low;
 }
 
-function trailingWhitespaceText(text, offsets) {
-  // Trailing whitespace control: one newline or one run of spaces/tabs, never both.
+/**
+ * Whitespace control over the whole text, also in a raw block (recorded 2026-12-24: it prints its tags without hyphens). An
+ * opening hyphen takes the spaces and tabs before it, a closing one a newline or a run of spaces and tabs after it, never
+ * both. A closing hyphen behind which the site wrote a filter (`written`) is no longer before the end of its tag.
+ */
+function whitespaceControlled(text, offsets, written) {
   const pieces = [],
     mapped = [];
   let previous = 0;
-  for (const match of text.matchAll(/-(\}\}|%\})(\n|\r\n|[ \t]+)?/g)) {
-    pieces.push(text.slice(previous, match.index), match[1]);
-    if (offsets) {
-      for (let i = previous; i < match.index; i++) mapped.push(offsets[i]);
-      mapped.push(offsets[match.index + 1], offsets[match.index + 2]);
+  const keep = (from, to) => {
+    pieces.push(text.slice(from, to));
+    if (offsets) for (let i = from; i < to; i++) mapped.push(offsets[i]);
+  };
+  for (const { 0: found, 1: opening, index } of text.matchAll(/(\{\{|\{%)-|-(?:\}\}|%\})(?:\n|\r\n|[ \t]+)?/g)) {
+    if (opening) {
+      keep(previous, previous + stripTrailingSpacesAndTabs(text.slice(previous, index)).length);
+      keep(index, index + 2);
+    } else {
+      if (written.has(index + 1)) continue;
+      keep(previous, index);
+      keep(index + 1, index + 3);
     }
-    previous = match.index + match[0].length;
+    previous = index + found.length;
   }
-  pieces.push(text.slice(previous));
-  if (offsets) for (let i = previous; i < offsets.length; i++) mapped.push(offsets[i]);
-  text = pieces.join('');
-  offsets = offsets ? mapped : null;
-  return { text, offsets };
+  keep(previous, text.length);
+  return { text: pieces.join(''), offsets: offsets ? mapped : null };
 }
 
 /** The tokens of a text as { token, from, to, code }: the range of each, and whether it is a tag or an output. */
 function tokenParts(text, rawTags, stats) {
   const parts = [];
   const add = (token, from, to, code = false) => parts.push({ token, from, to, code });
-  const start = /(\{\{|\{%)(-)?/g;
+  const start = /\{\{|\{%/g;
   let position = 0;
   let match;
   for (;;) {
@@ -471,9 +477,9 @@ function tokenParts(text, rawTags, stats) {
     match = start.exec(text);
     if (stats) stats.positions += (match ? match.index : text.length) - position;
     if (!match) break;
-    appendLeadingLiteral(text, match, position, add);
-    const isTag = match[1] === '{%';
-    const scanned = scanDelimitedToken(text, match.index, match[0].length, match[1], isTag, stats);
+    if (match.index > position) add(text.slice(position, match.index), position, match.index);
+    const isTag = match[0] === '{%';
+    const scanned = scanDelimitedToken(text, match.index, match[0], isTag, stats);
     add(scanned.token, match.index, scanned.position, true);
     position = scanned.position;
     if (isTag) position = consumeTagBody(text, scanned.token, position, rawTags, add);
@@ -527,14 +533,6 @@ function stripTrailingSpacesAndTabs(value) {
   return value.slice(0, end);
 }
 
-function appendLeadingLiteral(text, match, position, add) {
-  if (match.index <= position) return;
-  let literal = text.slice(position, match.index);
-  // Leading whitespace control: spaces and tabs only (DotLiquid20).
-  if (match[2]) literal = stripTrailingSpacesAndTabs(literal);
-  if (literal !== '') add(literal, position, position + literal.length);
-}
-
 function consumeTagBody(text, token, position, rawTags, add) {
   const name = re(String.raw`^\{%\s*([${WC}]+)`).exec(token)?.[1];
   return name && rawTags.has(name) ? consumeRawTag(text, name, position, add) : position;
@@ -559,11 +557,11 @@ function tagEnd(text, position) {
 }
 
 /** One tag or output. */
-function scanDelimitedToken(text, start, openingLength, opening, isTag, stats) {
-  const body = start + openingLength;
+function scanDelimitedToken(text, start, opening, isTag, stats) {
+  const body = start + opening.length;
   const end = isTag ? tagEnd(text, body) : outputEnd(text, body);
   const position = end < 0 ? text.length : end;
-  const token = opening + text.slice(body, position);
+  const token = text.slice(start, position);
   if (stats) stats.positions += position - start;
   if (end >= 0) return { token, position };
   throw new LiquidSyntaxError(

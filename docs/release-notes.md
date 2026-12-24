@@ -214,6 +214,11 @@ Then check the lists below for what your project uses.
   of a template before it runs it: into each output that starts with one of the three objects, and for the last `assign`
   of each object on the line. Remove `escape` where a page shows `&amp;lt;`. See
   [Text from the request and the user](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user).
+- **An output `{{- params.q }}`, an `assign` written `{%- assign` and `{{ r['q'] }}` after `{% assign r = params %}` print a
+  visitor's text without encoding**, as on the hosted site. Add `| escape` to such an output. A page copy, a content
+  snippet and an included template each count their own `assign` tags.
+- A hyphen after `{{` or `{%` also takes the white space before it inside a `raw` block, and the block prints the tag without
+  its hyphens, as on a hosted site.
 - Everything else takes this text as sent: conditions, filter arguments, `include` parameters, `cycle`, loops over a list
   of `user`, and an `assign` that another `assign` of the same object follows on the same line. Move that `assign` to a
   line of its own, or add `escape` where the page prints the value or puts it into `fetchxml`: there `a&b` or a quote

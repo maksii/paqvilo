@@ -1,25 +1,34 @@
-// How a hosted site encodes text of the request and of the visitor (recorded 2026-12-22): it changes the text of a
-// template before the template is parsed. While Site/EnableDefaultHtmlEncoding is on, it writes ` | encode ` into each
-// line of the page, and of every included template, apart:
+// How a hosted site encodes text of the request and of the visitor (recorded 2026-12-22 and 2026-12-24): it changes the text
+// of a template before the template is parsed. While Site/EnableDefaultHtmlEncoding is on, it writes ` | encode ` into the
+// text of the page, and of every included template, apart:
 //
-//   1. into every output that starts with `request`, `params` or `user`, before the first filter. An output that uses
-//      `escape` stays as it is;
-//   2. for each of the three objects, for the last assign on the line whose value starts with that object. Without a
-//      filter in that assign, after its value. With one, before the first `|` that follows the start of the line's first
-//      assign, whatever that `|` belongs to: another assign, an output, a script or plain text.
+//   1. The assigns, on each line as it is written. For each of `request`, `params` and `user`, the last assign on the line
+//      whose value starts with a member of that object. Without a filter in that assign, after its value. With one, before
+//      the first `|` that follows the start of the line's first assign, whatever that `|` belongs to: another assign, an
+//      output, a script or plain text. The first assign is the first one without a hyphen after `{%`: what stands before it
+//      does not count, and neither does a line without one. A last assign that uses `escape` stays as it is, and so do the
+//      earlier ones of its object.
+//   2. The outputs that start with a member of one of the objects, before the first filter, also when step 1 has written
+//      there. An output that uses `escape` or starts with `{{-` stays as it is.
+//   3. A variable that holds a whole object, `assign r = params` without a filter: every output of the template that starts
+//      with `r.` counts as in step 2, on the lines above too. The assign has to be the first of its line, and the only one
+//      there of that whole object.
 //
-// Nothing else is encoded: a condition, a filter argument, an include parameter, a loop and every earlier assign on the
-// line take the text as the visitor sent it. After that the template is ordinary Liquid, so no value needs to remember
-// where it is from.
+// Nothing else is encoded: a condition, a filter argument, an include parameter, a loop, `{{ r['q'] }}` and every earlier
+// assign on the line take the text as the visitor sent it. After that the template is ordinary Liquid, so no value needs
+// to remember where it is from. A hyphen before the end of a tag no longer stands there when a filter is written behind it,
+// so the white space after that tag stays.
 //
-// Not recorded, and read here in the plainest way: a `|` that step 1 wrote counts as a `|` of the line; an assign with
-// `escape` is no exception; `{%-` is `{%`; `raw`, `comment` and `literal` are text like any other;
-// `user | has_role: 'x'` is no assign of `user` text, while the whole `params` is one, as `request.params` is; an output
-// of any whole object is encoded.
-const OUTPUT = /^\{\{-?\s*(?:request|params|user)(?![\p{L}\p{Mn}\p{Nd}\p{Pc}-])/iu;
+// Not recorded, and read here in the plainest way: `params['q']` is a member like `params.q`; the text that step 1 writes
+// for one object is no `|` for another.
+const NAME = String.raw`[\p{L}\p{Mn}\p{Nd}\p{Pc}-]`;
+const OBJECT = '(request|params|user)';
+const OUTPUT = new RegExp(String.raw`^\{\{\s*${OBJECT}(?=[.[])`, 'iu');
+const VARIABLE_OUTPUT = new RegExp(String.raw`^\{\{\s*(${NAME}+)\.`, 'u');
 const ESCAPE = /\|\s*escape(?![\p{L}\p{Mn}\p{Nd}\p{Pc}])/u;
 const ASSIGN = /^\{%-?\s*assign(?![\p{L}\p{Mn}\p{Nd}\p{Pc}])/u;
-const ASSIGNED_OBJECT = /^\{%-?\s*assign[^=]*=\s*(request(?=[.[])|user(?=[.[])|params(?![\p{L}\p{Mn}\p{Nd}\p{Pc}-]))/iu;
+const ASSIGNED_MEMBER = new RegExp(String.raw`^\{%-?\s*assign[^=]*=\s*${OBJECT}(?=[.[])`, 'iu');
+const ASSIGNED_WHOLE = new RegExp(String.raw`^\{%-?\s*assign\s+(${NAME}+)\s*=\s*${OBJECT}\s*-?%\}$`, 'iu');
 
 /** The outputs and tags that start and end on a line, as { code, at }. */
 function codeOn(line) {
@@ -38,50 +47,78 @@ function codeOn(line) {
 /** Where the filters of an output or an assign start: at its first `|` outside a quoted text, or where it closes. */
 function filtersAt(code) {
   for (const { 0: found, index } of code.matchAll(/"[^"]*"|'[^']*'|\|/g)) if (found === '|') return index;
-  return code.length - (code.at(-3) === '-' ? 3 : 2);
+  return code.length - 2;
 }
 const usesEscape = (code) => ESCAPE.test(code.replaceAll(/"[^"]*"|'[^']*'/g, ''));
 
-/** Where the site writes ` | encode ` on one line. */
-function linePlaces(line) {
-  const outputs = [];
-  const lastAssigns = new Map();
-  let firstAssign = -1;
-  for (const { code, at } of codeOn(line)) {
-    if (OUTPUT.test(code) && !usesEscape(code)) outputs.push(at + filtersAt(code));
-    if (!ASSIGN.test(code)) continue;
-    if (firstAssign < 0) firstAssign = at;
-    const object = ASSIGNED_OBJECT.exec(code)?.[1].toLowerCase();
-    if (object) lastAssigns.set(object, at + filtersAt(code));
-  }
-  const firstPipe = () =>
-    Math.min(line.indexOf('|', firstAssign), outputs.find((place) => place > firstAssign) ?? Infinity);
-  const assigns = [...lastAssigns.values()].map((place) => (line[place] === '|' ? firstPipe() : place));
-  return [...outputs, ...assigns].toSorted((a, b) => a - b);
+/** The assigns of a line that the site reads: from the first one without a hyphen after `{%`. */
+function assignsOf(codes) {
+  const assigns = codes.filter(({ code }) => ASSIGN.test(code));
+  const first = assigns.findIndex(({ code }) => code[2] !== '-');
+  return first < 0 ? [] : assigns.slice(first);
 }
 
-/** The places in the text of a template before which the site writes ` | encode `, in order. */
-export function encodePlaces(source) {
-  const places = [];
+/** Where the site writes a filter for the assigns of a line (step 1). */
+function assignPlaces(line, assigns) {
+  const last = new Map();
+  for (const assign of assigns) {
+    const object = ASSIGNED_MEMBER.exec(assign.code)?.[1].toLowerCase();
+    if (object) last.set(object, assign);
+  }
+  return [...last.values()]
+    .filter(({ code }) => !usesEscape(code))
+    .map(({ code, at }) => {
+      const place = at + filtersAt(code);
+      return line[place] === '|' ? line.indexOf('|', assigns[0].at) : place;
+    });
+}
+
+/** The variables of a line that hold a whole object (step 3). */
+function wholeObjects(assigns) {
+  const found = assigns.map(({ code }) => ASSIGNED_WHOLE.exec(code));
+  const [, name, object] = found[0] ?? [];
+  const same = found.filter((match) => match?.[2].toLowerCase() === object?.toLowerCase());
+  return name && same.length === 1 ? [name] : [];
+}
+
+/** Whether the site writes a filter into an output (steps 2 and 3). */
+const encodesOutput = (code, variables) =>
+  (OUTPUT.test(code) || variables.has(VARIABLE_OUTPUT.exec(code)?.[1])) && !usesEscape(code);
+
+/** What the site writes into the text of a template: { at, text }, in order, one for each place. */
+export function encodeInserts(source) {
+  const lines = [];
   let start = 0;
   for (const line of source.split('\n')) {
-    for (const place of linePlaces(line)) places.push(start + place);
+    const codes = codeOn(line);
+    lines.push({ line, start, codes, assigns: assignsOf(codes) });
     start += line.length + 1;
   }
-  return places;
+  const variables = new Set(lines.flatMap(({ assigns }) => wholeObjects(assigns)));
+  const inserts = new Map();
+  for (const { line, start: from, codes, assigns } of lines) {
+    // A second filter at the same `|` goes before the `|` of the first; that of an output goes before the space too.
+    for (const [at, { length }] of Map.groupBy(assignPlaces(line, assigns), (place) => place))
+      inserts.set(from + at, ' '.repeat(length) + '| encode '.repeat(length));
+    for (const { code, at } of codes) {
+      if (!encodesOutput(code, variables)) continue;
+      const place = from + at + filtersAt(code);
+      inserts.set(place, ` | encode ${inserts.get(place) ?? ''}`);
+    }
+  }
+  return [...inserts].map(([at, text]) => ({ at, text })).toSorted((a, b) => a.at - b.at);
 }
 
-/**
- * A part with ` | encode ` at its places. Plain text is cut there, so that its pieces keep their place in the source; the
- * place of the written text is the `|` after it. A second one at the same `|` goes before the `|` of the first.
- */
-function writtenPart(part, places) {
+/** A part with the `inserts` in it. Plain text is cut there, so that its pieces keep their place in the source; the place of
+ * a written text is the `|` after it. */
+function writtenPart(part, inserts) {
   const pieces = [];
   let from = 0;
-  for (const [at, { length }] of Map.groupBy(places, (place) => place)) {
-    pieces.push({ token: part.token.slice(from, at), from: part.from + from, to: part.from + at });
-    const token = ' '.repeat(length) + '| encode '.repeat(length);
-    pieces.push({ token, from: part.from + at, to: part.from + at + 1 });
+  for (const { at, text } of inserts) {
+    pieces.push(
+      { token: part.token.slice(from, at), from: part.from + from, to: part.from + at },
+      { token: text, from: part.from + at, to: part.from + at + 1 },
+    );
     from = at;
   }
   pieces.push({ token: part.token.slice(from), from: part.from + from, to: part.to });
@@ -91,15 +128,14 @@ function writtenPart(part, places) {
 }
 
 /**
- * The parts of a template with ` | encode ` before each of the `places`. A part is { token, from, to, code }: its text, its
- * range, and whether it is a tag or an output.
+ * The parts of a template with the `inserts` written into them. A part is { token, from, to, code }: its text, its range, and
+ * whether it is a tag or an output.
  */
-export function writeEncodes(parts, places) {
+export function writeEncodes(parts, inserts) {
   let next = 0;
   return parts.flatMap((part) => {
     const here = [];
-    // Counted from the end, because a tag comes without the `-` of its `{%-`.
-    while (places[next] < part.to) here.push(part.token.length - part.to + places[next++]);
+    for (; inserts[next]?.at < part.to; next++) here.push({ ...inserts[next], at: inserts[next].at - part.from });
     return here.length ? writtenPart(part, here) : [part];
   });
 }

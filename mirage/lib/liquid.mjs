@@ -3132,6 +3132,8 @@ export function createPortalRenderer(
           new LiquidHash(value instanceof LiquidHash ? new Map(value.entries()) : value, {
             numericPairLookup: false,
             namedPairLookup: false,
+            // A safeguard of its own: whatever the template says, the whole collection prints no markup of a visitor.
+            printed: (text) => (encodesRequestText() ? htmlEncode(text) : text),
           }).addNamed(value instanceof LiquidHash ? value.named?.map.values() : cookieParams(value)),
         );
       return hashes.get(value);

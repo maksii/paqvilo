@@ -587,22 +587,22 @@ test('the site writes its filter into raw and comment blocks like into any other
   assert.equal(await render(column(0)), column(1), 'the lines of one page');
 });
 
-// @test-kind unproven: an assign with escape, `{%-`, literal blocks, an assign in a comment, whole objects and a pipe that the site wrote into an output before were not recorded; these are the plainest readings of the recorded rule
+// @test-kind unproven: a parameter by its name in brackets, assigns of two objects before one pipe, a substitution block and `escape` in a text were not recorded; these are the plainest readings of the recorded rule. The other forms are recorded in liquid-request-encoding-lines.test.mjs
 test('forms that were not recorded follow the plain reading of the rule', async () => {
   const render = site();
   const strip = '{% assign b = request.params.w | strip %}{{ b }}';
   for (const [source, expected] of [
     [`{% assign a = params.w %}{{ a }}#${strip}`, 'a&amp;b#a&amp;b'],
     [`{% assign a = params.w | strip %}{{ a }}#${strip}`, 'a&amp;amp;b#a&b'],
-    ['{% assign a = params.w | escape %}{{ a }}', 'a&amp;amp;b'],
-    ['{%- assign a = params.w -%} {{- params.w -}}|{{ a }}', 'a&amp;b|a&amp;b'],
+    ['{% assign a = params.w | escape %}{{ a }}', 'a&amp;b'],
+    ['{%- assign a = params.w -%} {{- params.w -}}|{{ a }}', 'a&b|a&b'],
     ["{% assign a = params['w'] %}{{ a }}{{ params['w'] }}{{ Params.w }}", 'a&amp;ba&amp;ba&amp;b'],
     ["{{ params.w | append: '| escape' }}", 'a&amp;b| escape'],
     ['{% literal %}{{ params.w }}{% endliteral %}', '{{ params.w  | encode }}'],
     ['{% assign a = params.w %}{{ a }}{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&b'],
     ['{% assign a = params.w %}{{ a }}\n{% comment %}{% assign a = params.w %}{% endcomment %}', 'a&amp;b\n'],
     ['{% substitution %}{{ params.w }}{% assign a = params.w | strip %}{{ a }}{% endsubstitution %}', 'a&amp;ba&amp;b'],
-    [`{% assign t = 'x' %}{{ params.w }}#${strip}`, 'a&amp;amp;b#a&b'],
+    [`{% assign t = 'x' %}{{ params.w }}#${strip}`, 'a&amp;b#a&amp;b'],
     [`{% assign t = 'x' %}[m | n] {% assign a = user.none | strip %}${strip}`, '[m   | encode | encode | n] a&b'],
     ["{% assign a = params.w %}{% assign r = user | has_role: 'x' %}{{ a }}{{ r }}", 'a&amp;bfalse'],
   ])
@@ -620,7 +620,7 @@ test('an entry of request.params prints nothing and tablerow refuses it', async 
       await render(
         `{% assign r = request.params %}{% for p in ${source} %}({{ p[0] }}{{ p.key }}{{ p }}){% endfor %}{{ r.w }}`,
       ),
-      '()()a&amp;b',
+      '()()a&b',
       source,
     );
   assert.match(
@@ -749,11 +749,11 @@ test('further forms of request and user text follow the rule', async () => {
     ["{{ user.tags | join: ',' }}", 'R&D,x'],
     ["{{ user.tags | join: ',' | escape }}", 'R&amp;D,x'],
     ['{{ user.tags[0] }}', 'R&amp;D'],
-    ['{% assign r = request.params %}{{ r.w }}', 'a&amp;b'],
+    ['{% assign r = request.params %}{{ r.w }}', 'a&b'],
     ["{{ params.none | default: 'x&y' }}", 'x&y'],
-    // Only the text of the template counts, not what the name stands for.
-    ["{% assign params = 'x&y' %}{{ params }}", 'x&amp;y'],
-    ['{% for user in user.tags %}{{ user }}{% endfor %}', 'R&amp;Dx'],
+    // An output without a member of the object gets no filter, whatever the name stands for.
+    ["{% assign params = 'x&y' %}{{ params }}", 'x&y'],
+    ['{% for user in user.tags %}{{ user }}{% endfor %}', 'R&Dx'],
   ])
     assert.equal(await render(source), expected, source);
   await render('{% assign n = user.name %}{% fetchxml r %}<fetch a="{{ user.name }}" b="{{ n }}"/>{% endfetchxml %}');
