@@ -1618,6 +1618,12 @@ parameter:
 - An aggregate query that orders by `attribute` instead of `alias` fails: 500 `9004010A` from the Web API, a Liquid error
   in a template.
 
+### Batch requests on the portal Web API
+
+`POST /_api/$batch` answers 404 `9004010C`: send each request on its own. This is Mirage's answer; Microsoft Learn does not
+mention `$batch` for the portal, and the answer of a hosted site is not recorded. The Dataverse Web API has
+[`$batch`](dataverse-api.md#batch).
+
 ### Portal Web API paging
 
 An OData collection returns at most 5,000 rows per response, with an absolute `@odata.nextLink` carrying
