@@ -65,7 +65,10 @@ async function organization(t, sources) {
     solutionRoots.push(root);
     if (Buffer.isBuffer(files)) await fs.writeFile(root, files);
     else
-      for (const [file, text] of Object.entries({ 'Other/Solution.xml': manifest(name, 0), ...files })) {
+      for (const [file, text] of Object.entries({
+        ...(files['solutions/Contoso/solution.yml'] ? {} : { 'Other/Solution.xml': manifest(name, 0) }),
+        ...files,
+      })) {
         await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
         await fs.writeFile(path.join(root, file), text);
       }
@@ -502,4 +505,30 @@ test('changed and added roles and column security profiles are exported as they 
     [Object.keys(left.roles).sort(), Object.keys(left.profiles)],
     [['x Auditor', 'x Reader'], ['x Writers']],
   );
+});
+
+// The YAML form of Entities/xx_box and of the two masking files. No recording shows the masking files of a YAML repository.
+const YAML_REPOSITORY = {
+  'solutions/Contoso/solution.yml':
+    'SolutionManifest:\n  UniqueName: Contoso\n  Version: 1.0.0.0\n  Managed: 0\n  Publisher:\n    UniqueName: invented\n    CustomizationPrefix: xx\n',
+  'Entities/xx_box/Entity.xml': TABLE,
+  'maskingrules/x_Digits/maskingrule.yml':
+    "maskingrule:\n  '@name': x_Digits\n  displayname:\n    '@default': Digits\n    label:\n      '@description': Digits\n      '@languagecode': '1033'\n  maskedcharacter: '*'\n  regularexpression: '[0-9]'\n",
+  'maskingrules/x_Digits/attributemaskingrules/xx_box_text/attributemaskingrule.yml':
+    "attributemaskingrule:\n  '@uniquename': xx_box_text\n  attributelogicalname: xx_text\n  entityname: xx_box\n",
+};
+// @test-kind contract: the masking files of a YAML repository, in the folders of the recorded XML layout, import and export like the XML ones
+test('a column masked in a YAML repository reads masked, and an export writes the present rule as XML', async (t) => {
+  const { call, text, exported, solutionRoots } = await organization(t, { Contoso: YAML_REPOSITORY });
+  assert.equal(await text(), 'AB-**');
+  assert.deepEqual(masking((await scanSolutionSources(solutionRoots)).diagnostics), []);
+  const [row] = (await call('GET', 'maskingrules')).value;
+  assert.deepEqual([row.name, row.displayname, row.regularexpression], ['x_Digits', 'Digits', '[0-9]']);
+  await call('PATCH', `maskingrules(${row.maskingruleid})`, { regularexpression: '[A-Z]' }, 204);
+  const { zip, files } = await exported('Contoso');
+  assert.deepEqual(maskingFiles(files).sort(), [LINK_FILE, RULE_FILE].sort());
+  assert.match(files[RULE_FILE], /<regularexpression>\[A-Z\]</);
+  const target = await organization(t, { Fabrikam: FOLDER });
+  await target.importZip(zip);
+  assert.equal(await target.text(), '**-12');
 });
