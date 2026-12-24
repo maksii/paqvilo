@@ -70,13 +70,34 @@ function report(text) {
     }
 }
 
+/** A lookup of the caller: another address for a name that passed as loopback is refused. */
+function checkedLookup(lookup) {
+  return function (host, options, done) {
+    if (!isLoopback(host)) return lookup.call(this, host, options, done); // the address that a datagram socket binds to
+    return lookup.call(this, host, options, (error, found, ...rest) => {
+      const addresses = Array.isArray(found) ? found.map((item) => item?.address) : [found];
+      const foreign = error ? undefined : addresses.find((address) => net.isIP(address) && !isLoopback(address));
+      if (foreign) done(refused(`${host} at ${foreign}`));
+      else done(error, found, ...rest);
+    });
+  };
+}
+/** The arguments of a connection with its own lookup checked. Without one Node asks the system, where localhost is this machine. */
+function withCheckedLookup(args, options) {
+  if (typeof options.lookup !== 'function') return args;
+  const checked = { ...options, lookup: checkedLookup(options.lookup) };
+  if (!Array.isArray(args[0])) return [checked, ...args.slice(1)];
+  args[0][0] = checked; // the array carries a mark of Node
+  return args;
+}
+
 // Every TCP and TLS client of Node, fetch included, connects here before it resolves a name.
 const connect = net.Socket.prototype.connect;
 net.Socket.prototype.connect = function guardedConnect(...args) {
   // Node's own callers pass the normalized argument list as one array.
   const [options] = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args);
   const host = options.host || 'localhost';
-  if (options.path || isLoopback(host)) return connect.apply(this, args);
+  if (options.path || isLoopback(host)) return connect.apply(this, withCheckedLookup(args, options));
   this.connecting = true;
   process.nextTick(() => this.destroy(refusal(host, options.port)));
   return this;
@@ -111,6 +132,16 @@ guardLookups(dns, false);
 guardLookups(dns.Resolver.prototype, false);
 guardLookups(dns.promises, true);
 guardLookups(dns.promises.Resolver.prototype, true);
+
+replaceFunction(
+  dgram,
+  'createSocket',
+  (original) =>
+    function (type, listener) {
+      const isChecked = typeof type?.lookup === 'function';
+      return original.call(this, isChecked ? { ...type, lookup: checkedLookup(type.lookup) } : type, listener);
+    },
+);
 
 /** Fails a datagram call as Node does: through its callback, or else as an error of the socket. */
 function guardDatagrams(name, destinationOf) {

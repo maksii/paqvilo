@@ -488,6 +488,8 @@ profiles:
 
 - A call to another host fails before its name is resolved. The error names the host. Only `localhost`, `127.0.0.0/8`
   and `[::1]` are allowed.
+- In Node.js, a `lookup` function that the code passes for `localhost` must return a loopback address; the connection or
+  datagram is refused otherwise.
 - The [rewrites of `pluginOutbound`](dataverse-plugins.md#clr-plug-in-http) apply first, then the check. Rewrites of
   the services in the profile come before the configured ones. With `entraAuthority: local`, calls to
   `https://login.microsoftonline.com/` go to the local authority. The service gets the rewrites at its start. A later

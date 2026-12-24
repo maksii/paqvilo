@@ -347,6 +347,73 @@ test('lookups, datagrams and children of Node services are guarded, and what can
   assert.doesNotMatch(stderr, /invented-secret/);
 });
 
+// Lookups of the code that send the allowed name elsewhere. 192.0.2.1 is reserved for documentation.
+const lookupCalls = `
+import dgram from 'node:dgram';
+import http from 'node:http';
+import net from 'node:net';
+import tls from 'node:tls';
+const port = Number(process.argv[2]);
+const failure = (error) => error.code + ' ' + error.message.split('Refused ')[1];
+const answering = (address, family) => (host, options, done) => {
+  if (net.isIP(host)) return done(null, host, 4); // what a datagram socket binds to
+  if (!options.all) return done(null, address, family);
+  const local = { address: '127.0.0.1', family: 4 };
+  return done(null, address === local.address ? [local] : [local, { address, family }]);
+};
+const viaSocket = (socket) => new Promise((resolve) => {
+  socket.on('error', (error) => resolve(failure(error))).on('connect', () => { socket.destroy(); resolve('connected'); });
+});
+const viaRequest = (options) => new Promise((resolve) => {
+  http.get(options, (response) => { response.resume(); resolve(response.statusCode); }).on('error', (error) => resolve(failure(error)));
+});
+const viaDatagram = (lookup) => new Promise((resolve) => {
+  const socket = dgram.createSocket({ type: 'udp4', lookup });
+  socket.on('error', (error) => { socket.close(); resolve(failure(error)); });
+  socket.send('x', port, 'localhost', (error) => {
+    socket.close();
+    resolve(error ? failure(error) : 'sent');
+  });
+});
+const calls = async (address, family = 4) => {
+  const options = { host: 'localhost', port, lookup: answering(address, family) };
+  return {
+    all: await viaSocket(net.connect(options)),
+    one: await viaSocket(net.connect({ ...options, autoSelectFamily: false })),
+    socket: await viaSocket(new net.Socket().connect(options)),
+    http: await viaRequest(options),
+    ...(address === '127.0.0.1' ? {} : { tls: await viaSocket(tls.connect(options)) }),
+    ...(family === 4 ? { datagram: await viaDatagram(options.lookup) } : {}),
+  };
+};
+const failing = (_host, _options, done) => done(Object.assign(new Error('Refused by the lookup'), { code: 'ENOTFOUND' }));
+console.log(JSON.stringify({
+  other: await calls('192.0.2.1'),
+  other6: await calls('2001:db8::1', 6),
+  local: await calls('127.0.0.1'),
+  failed: await viaSocket(net.connect({ host: 'localhost', port, lookup: failing })),
+}));
+`;
+
+test('a lookup of the code cannot send the name localhost to another address', async (t) => {
+  const directory = await folder(t);
+  const script = path.join(directory, 'lookups.mjs');
+  fs.writeFileSync(script, lookupCalls);
+  const env = guardFor(t, [], { toolchain: null }).environment({ PATH: process.env.PATH }, [process.execPath]);
+  const { port } = new URL(await target(t));
+  const { stdout, stderr } = await output(process.execPath, [script, port], { env });
+  assert.ok(stdout, stderr);
+  const refused = (names, address) =>
+    Object.fromEntries(names.map((name) => [name, `PAQVILO_OUTBOUND_REFUSED localhost at ${address}`]));
+  const streams = ['all', 'one', 'socket', 'http', 'tls'];
+  assert.deepEqual(JSON.parse(stdout), {
+    other: refused([...streams, 'datagram'], '192.0.2.1'),
+    other6: refused(streams, '2001:db8::1'),
+    local: { all: 'connected', one: 'connected', socket: 'connected', http: 200, datagram: 'sent' },
+    failed: 'ENOTFOUND by the lookup',
+  });
+});
+
 // A client library with its own agent, a proxy named by the code, and Node's own proxy support.
 const proxyCalls = `
 import http from 'node:http';
