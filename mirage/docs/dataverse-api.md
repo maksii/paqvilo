@@ -1554,7 +1554,8 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
     rule a link belongs to. A rule changed after its import, also in its name or labels only, stays as it is, as a
     changed role does. An export writes the present rules and links into the same folders, and an emptied label empty: the import then
     leaves the display name empty. Without a `<displayname>` it is the name of the rule. Spaces in the expression and the
-    mask character count and stay, so a rule can mask with a space. A rule or link that you create through the Web API is in the export when the request names the Solution in
+    mask character count and stay, so a rule can mask with a space. The files hold no ids: `ImportSolution` updates a rule or link by
+    its name, and gives a new one a new id. A second rule of the same name answers 400 `0x80072013`. A rule or link that you create through the Web API is in the export when the request names the Solution in
     `MSCRM.SolutionUniqueName`; it then has a `solutioncomponent` row (type 74, a link 9820). The next
     start reads a deleted rule or link from the source again, as it does a deleted role. When the rule of a link is missing or has no expression, the column reads null.
   - **Permission to read unmasked values.** An update that sets `canreadunmasked` on a `fieldpermission` also sets

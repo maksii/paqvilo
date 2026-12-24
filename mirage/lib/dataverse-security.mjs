@@ -7,6 +7,7 @@ import { standardTable } from './solution-standard.mjs';
 import { ownershipKind, relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { guidKey } from './dataverse-values.mjs';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { uuidV5 } from './uuid-v5.mjs';
 import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
@@ -927,13 +928,28 @@ function removeProfile(store, profileId) {
 
 const rowNamed = (store, table, column, name) => rowsOf(store, table).find((row) => key(row[column]) === key(name));
 const rowOfId = (store, table, id) => rowsOf(store, table).find((row) => sameId(row[`${table}id`], id));
-// The rule that a Solution names: the row of that name, or the one its import wrote and that was renamed since.
-const maskingRuleId = (store, org, name) =>
-  rowNamed(store, 'maskingrule', 'name', name)?.maskingruleid ??
+// The rule or link that a Solution names, whose file holds no id: the row of that name, or the one its import wrote and that was
+// renamed since. One that is not there gets the same id at each start of a source.
+const MASKING_NAME = { maskingrule: 'name', attributemaskingrule: 'uniquename' };
+const maskingId = (store, org, table, name) =>
+  rowNamed(store, table, MASKING_NAME[table], name)?.[`${table}id`] ??
   Object.values(store.state.dataverse?.managedLayers ?? {}).find(
-    (record) => record.kind === 'maskingrule' && key(record.name) === key(name),
+    (record) => record.kind === table && key(record.name) === key(name),
   )?.logical ??
-  uuidV5(org, `maskingrule:${key(name)}`);
+  uuidV5(org, `${table}:${key(name)}`);
+// ImportSolution gives it a new id (recorded 2026-12-24, two runs), also where it was deleted: its layers move there.
+function importedMaskingId(store, org, table, name, solutionId) {
+  const known = maskingId(store, org, table, name);
+  if (!solutionId || rowOfId(store, table, known)) return known;
+  const id = randomUUID();
+  const layers = store.state.dataverse?.managedLayers ?? {};
+  const record = layers[layerKey(org, table, known)];
+  if (record) {
+    delete layers[layerKey(org, table, known)];
+    layers[layerKey(org, table, id)] = { ...record, logical: id };
+  }
+  return id;
+}
 
 // A component of one row. Its signature is the list of what its Solution defines, as JSON.
 const rowSecurity = (table, columns) => ({
@@ -1105,7 +1121,7 @@ function ownerOf(store, org, kind, id, { managed, solution }, solutionId) {
   return { ismanaged: false, ...(solutionId ? { solutionid: null } : {}) };
 }
 function importMaskingRule(store, org, solutionId, rule) {
-  const id = maskingRuleId(store, org, rule.name);
+  const id = importedMaskingId(store, org, 'maskingrule', rule.name, solutionId);
   pushSecurityLayer(store, org, 'maskingrule', id, rule.name, rule.managed === true, {
     solutionid: solutionId ?? rule.solution ?? null,
     body: {
@@ -1123,9 +1139,7 @@ function importMaskingRule(store, org, solutionId, rule) {
 function importMaskingRuleLink(store, org, solutionId, link) {
   const ofColumn = (row) => key(row.entityname) === link.entity && key(row.attributelogicalname) === link.attribute;
   if (!link.rule && rowsOf(store, 'attributemaskingrule').some(ofColumn)) return;
-  const id =
-    rowNamed(store, 'attributemaskingrule', 'uniquename', link.name)?.attributemaskingruleid ??
-    uuidV5(org, `attributemaskingrule:${key(link.name)}`);
+  const id = importedMaskingId(store, org, 'attributemaskingrule', link.name, solutionId);
   pushSecurityLayer(store, org, 'attributemaskingrule', id, link.name, link.managed === true, {
     solutionid: solutionId ?? link.solution ?? null,
     body: {
@@ -1133,7 +1147,7 @@ function importMaskingRuleLink(store, org, solutionId, link) {
       entityname: link.entity,
       attributelogicalname: link.attribute,
       maskingruleid: link.rule
-        ? { id: maskingRuleId(store, org, link.rule), logical_name: 'maskingrule', name: link.rule }
+        ? { id: maskingId(store, org, 'maskingrule', link.rule), logical_name: 'maskingrule', name: link.rule }
         : null,
       ...ownerOf(store, org, 'attributemaskingrule', id, link, solutionId),
     },

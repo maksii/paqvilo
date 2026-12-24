@@ -315,6 +315,48 @@ async function roundTrip(t, org) {
 }
 const RULE_FILE = 'maskingrules/x_Digits/maskingrule.xml';
 
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): an import gives a masking rule and a masking column new ids, a role and a profile keep theirs, and the column is bound to the rule; a second rule of the name is refused (one run)
+test('an import gives a masking rule and its column new ids, and the name of a rule is taken once', async (t) => {
+  const org = await organization(t);
+  const { call, list } = org;
+  const file = zip('Tools', { files: MASKING });
+  await org.importZip(file);
+  const ids = async () => {
+    const [link] = await list("attributemaskingrules?$filter=uniquename eq 'xx_box_text'");
+    const { maskingruleid } = await ruleOf(org);
+    assert.equal(link._maskingruleid_value, maskingruleid);
+    return [maskingruleid, link.attributemaskingruleid];
+  };
+  const first = await ids();
+  await org.importZip(file);
+  assert.deepEqual(await ids(), first, 'a rule that is there is updated');
+  await call('DELETE', `maskingrules(${first[0]})`, undefined, 204);
+  await org.importZip(file);
+  const second = await ids();
+  assert.ok(!second.some((item) => first.includes(item)), String(second));
+  await org.restart();
+  assert.deepEqual(await ids(), second);
+  assert.equal((await list(`roles?$filter=roleid eq ${ROLE}`)).length, 1);
+
+  const rule = { name: 'x_Digits', regularexpression: '[0-9]', maskedcharacter: '*' };
+  const { error } = await call('POST', 'maskingrules', rule, 400);
+  assert.deepEqual(
+    [error.code, error.message],
+    [
+      '0x80072013',
+      'Cannot complete the creation of MaskingRule because it violates a database constraint. The violation happens on the key name: x_Digits. Please delete the existing record or use update.',
+    ],
+  );
+  // The managed solution that brought the rule takes the new row along.
+  await call('DELETE', `maskingrules(${second[0]})`, undefined, 204);
+  const managed = zip('Managed', { managed: 1, files: MASKING });
+  await org.importZip(managed);
+  await call('DELETE', `maskingrules(${(await ruleOf(org)).maskingruleid})`, undefined, 204);
+  await org.importZip(managed);
+  await org.deleteSolution('Managed');
+  assert.equal(await ruleOf(org), undefined);
+});
+
 // @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): the spaces around the description of a role stay in the row, in the export, after the import of that ZIP and in the next export
 test('the spaces around the description of a role stay through an export and an import', async (t) => {
   const org = await organization(t);

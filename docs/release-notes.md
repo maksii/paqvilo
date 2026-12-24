@@ -1123,6 +1123,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - An import and an export keep the spaces around the description of a role or profile, and in the expression and the mask
   character of a masking rule. Before, the import removed them: a rule that masks with a space then masked with `*`, and
   ` ?[A-Z]` was no valid expression. If such a rule or description was imported before, import it again.
+- `ImportSolution` gives a new masking rule and a new masking column a new id, as recorded in Dataverse, also after you
+  deleted them. Before, the id came from the name. Find them by name in a test. A second masking rule of the same name is
+  refused with 400 `0x80072013`.
 - An emptied display name of a masking rule stays empty after an export and an import. Before, it became the name of the
   rule.
 - A role in a managed and in an unmanaged solution follows the last import, as recorded in Dataverse. A managed import now

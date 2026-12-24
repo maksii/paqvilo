@@ -791,6 +791,18 @@ function createFieldSecurity({
       }
     },
 
+    /** Refuses a second masking rule of a name (recorded 2026-12-24, one run; an update to a taken name is not recorded). */
+    assertRuleName(mapping, { operation, data = {} } = {}) {
+      if (operation !== 'create' || mapping.logicalName !== 'maskingrule' || !data.name) return;
+      if (!store.tableRows('maskingrule', { readOnly: true }).some((row) => key(row.name) === key(data.name))) return;
+      throw new DataError(
+        `Cannot complete the creation of MaskingRule because it violates a database constraint. The violation happens on the key name: ${data.name}. Please delete the existing record or use update.`,
+        400,
+        'InvalidRequest',
+        { innerCode: '0x80072013' },
+      );
+    },
+
     /**
      * Write hook of the masking tables (recorded 2026-12-22): a masking rule is linked to text and whole numbers only, and a
      * field permission sets canreadunmasked together with canread 4, on a column that has a masking rule.
@@ -911,6 +923,7 @@ export const fieldSecurity = {
     );
     api.recordHooks.add('beforeWrite', (c, mapping, change) => {
       fls.beforeWrite(c, mapping, change);
+      fls.assertRuleName(mapping, change);
       fls.assertMaskingWrite(mapping, change);
     });
     // The API awaits install, so the seed is committed before the first request.
