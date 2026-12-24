@@ -427,6 +427,10 @@ that fails, as the finding `PERMISSION_LINK_BUDGET_EXCEEDED` with the table, the
 (`setting` and `limit`) and the permissions that add the same join (`repeatedJoins`). To need fewer joins, replace
 permissions through the same lookup by one permission that covers them, or read the table with an OData list.
 
+An authored join to the parent table also holds the filters of that table's permissions, and they count with the joins. With 13
+Parent permissions one such join works (14 joins and 13 filter links) and two fail; with 14 permissions one fails (recorded
+2026-12-24, two runs).
+
 Every portal read gives this finding: Liquid `fetchxml`, `entities`, the relation of a record, `entityview`, forms, lists,
 subgrids, lookup dialogs, downloads and the Web API.
 
@@ -510,6 +514,7 @@ joined row.
 | Two Parent permissions through a relationship with many parents, rows and counts       | Recorded 2026-12-23, two runs |
 | 16 Parent permissions through 16 lookups                                               | Recorded 2026-12-23, two runs |
 | 27 and 28 Parent permissions in an OData list, 15 on a joined table                    | Recorded 2026-12-23, two runs |
+| 13 and 14 Parent permissions beside one and two own joins to the parent table          | Recorded 2026-12-24, two runs |
 | 13 and 14 Parent permissions on a joined table, one web role per path                  | Recorded 2026-12-23, two runs |
 | 7 to 10 Parent permissions of two steps, and a list of them with a lookup in `$expand` | Recorded 2026-12-23, two runs |
 | 26 to 28 Parent permissions on the children of a one-to-many `$expand`                 | Recorded 2026-12-23, two runs |

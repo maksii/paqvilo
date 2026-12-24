@@ -1,0 +1,124 @@
+// @test-kind observation: recorded live 2026-12-23 and 2026-12-24, two runs: joins that the reader writes beside Parent permissions of one step, web roles and parents without Read, and permissions on a joined table
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { contact, failedCheck, grant, id, openPathSite, ref, refused } from './support/permission-path-site.mjs';
+
+const relation = (entity, from, to, many) => ({ entity, from, to, many });
+const PARENT = relation('x_parent', 'x_parent', 'x_parentid', false);
+const INVOCATION = 'Liquid error: Exception has been thrown by the target of an invocation.';
+const JOIN = (alias) =>
+  `<link-entity name="x_parent" from="x_parentid" to="x_parent" alias="${alias}" link-type="outer"><attribute name="x_name"/></link-entity>`;
+const joined = (count) =>
+  `<fetch><entity name="x_child"><attribute name="x_name"/><order attribute="x_name"/>${Array.from({ length: count }, (_, index) => JOIN(`o${index + 1}`)).join('')}</entity></fetch>`;
+const REFERENCE =
+  '<fetch><entity name="x_line"><attribute name="x_name"/><link-entity name="x_child" from="x_childid" to="x_child" alias="c" link-type="inner"/></entity></fetch>';
+const byFetch = (set, xml) => `${set}?fetchXml=${encodeURIComponent(xml)}`;
+const printed = (xml) =>
+  `{% fetchxml q %}${xml}{% endfetchxml %}[{% for row in q.results.entities %}{{ row.x_name }}:{{ row['o1.x_name'] }}:{{ row['o2.x_name'] }};{% endfor %}]`;
+const LIST = 'x_children?$select=x_name&$orderby=x_name';
+const own = `x_children(${id('b1')})?$select=x_name`;
+const foreign = `x_children(${id('bf')})?$select=x_name`;
+const names = ({ body }) => body.value.map((row) => row.x_name);
+
+/** A and B are children of the visitor's parents P1 and P2, X is not; `count` Parent permissions, changed by `edit`. */
+function openSite(t, count, { edit = () => {}, liquid = {}, roles } = {}) {
+  const numbers = Array.from({ length: count }, (_, index) => index + 1);
+  const table = (entitySet, idColumn, relationships = {}) => ({
+    entitySet,
+    idColumn,
+    nameColumn: 'x_name',
+    relationships,
+  });
+  const mine = Object.fromEntries(numbers.map((number) => [`x_c${number}`, ref('0c', 'contact')]));
+  const state = {
+    mappings: {
+      contact: { entitySet: 'contacts', idColumn: 'contactid' },
+      x_parent: table('x_parents', 'x_parentid'),
+      x_child: table('x_children', 'x_childid', {
+        x_parent: PARENT,
+        x_team: relation('x_team', 'x_team', 'x_teamid', false),
+      }),
+      x_team: table('x_teams', 'x_teamid'),
+      x_line: table('x_lines', 'x_lineid', { x_child: relation('x_child', 'x_child', 'x_childid', false) }),
+    },
+    tables: {
+      contact: [{ contactid: contact.id }],
+      x_parent: [
+        { x_parentid: id('a1'), x_name: 'P1', ...mine },
+        { x_parentid: id('a2'), x_name: 'P2', ...mine },
+        { x_parentid: id('af'), x_name: 'PX' },
+      ],
+      x_child: [
+        { x_childid: id('b1'), x_name: 'A', x_parent: ref('a1', 'x_parent'), x_team: ref('f1', 'x_team') },
+        { x_childid: id('b2'), x_name: 'B', x_parent: ref('a2', 'x_parent'), x_team: ref('f1', 'x_team') },
+        { x_childid: id('bf'), x_name: 'X', x_parent: ref('af', 'x_parent'), x_team: ref('f1', 'x_team') },
+      ],
+      x_team: [{ x_teamid: id('f1'), x_name: 'T' }],
+      x_line: [{ x_lineid: id('d1'), x_name: 'L', x_child: ref('b1', 'x_child') }],
+    },
+    permissions: [
+      grant('teams', 'x_team', 'global'),
+      grant('lines', 'x_line', 'global'),
+      ...numbers.flatMap((number) => [
+        grant(`parent-${number}`, 'x_parent', 'contact', { field: `x_c${number}` }),
+        grant(`child-${number}`, 'x_child', 'parent', {
+          parentPermissionId: `parent-${number}`,
+          relationship: PARENT,
+        }),
+      ]),
+    ],
+  };
+  edit(state);
+  const columns = { x_parent: 'x_parentid,x_name', x_child: 'x_childid,x_name', x_line: 'x_lineid,x_name' };
+  return openPathSite(t, state, { columns, liquid, listed: 'x_child', roles });
+}
+
+test('own joins to the parent table count with their permission filters beside thirteen and fourteen permissions', async (t) => {
+  const liquid = { none: printed(joined(0)), one: printed(joined(1)), two: printed(joined(2)) };
+  const thirteen = await openSite(t, 13, { liquid });
+  // 14 joins and 13 filters, then 15 and 26.
+  assert.deepEqual(names(await thirteen.api(byFetch('x_children', joined(1)))), ['A', 'B']);
+  assert.equal(await thirteen.text('/one/'), '[A:P1:;B:P2:;]');
+  assert.deepEqual(await thirteen.api(byFetch('x_children', joined(2))), refused);
+  assert.equal(await thirteen.text('/two/'), `[${INVOCATION}]`);
+  const fourteen = await openSite(t, 14, { liquid });
+  assert.deepEqual(names(await fourteen.api(byFetch('x_children', joined(0)))), ['A', 'B']);
+  assert.equal(await fourteen.text('/none/'), '[A::;B::;]');
+  // 15 joins and 14 filters.
+  assert.deepEqual(await fourteen.api(byFetch('x_children', joined(1))), refused);
+  assert.equal(await fourteen.text('/one/'), `[${INVOCATION}]`);
+});
+
+const role = (number) => `Role ${number}`;
+const variants = {
+  'with a web role each': (state) => {
+    for (const permission of state.permissions) {
+      const [, number] = permission.id.split('-');
+      if (number) permission.roles = [role(number)];
+    }
+  },
+  'half of them below a parent without Read': (state) => {
+    for (const permission of state.permissions)
+      if (permission.entity === 'x_parent' && Number(permission.id.split('-')[1]) % 2)
+        permission.operations = ['update'];
+  },
+};
+for (const [name, edit] of Object.entries(variants))
+  test(`sixteen permissions, ${name}, answer every read as sixteen plain ones`, async (t) => {
+    const roles = ['Member', ...Array.from({ length: 16 }, (_, index) => role(index + 1))];
+    const { api, text, list } = await openSite(t, 16, { edit, liquid: { rows: printed(joined(0)) }, roles });
+    assert.deepEqual(names(await api(LIST)), ['A', 'B']);
+    for (const route of [own, foreign]) assert.deepEqual(await api(route), failedCheck);
+    assert.deepEqual(await api(byFetch('x_children', joined(0))), refused);
+    assert.equal(await text('/rows/'), `[${INVOCATION}]`);
+    assert.deepEqual((await list()).body, {
+      InternalServerError: 500,
+      Message: 'Number of link entity: 16 exceed limit 15. isReport=False.',
+    });
+  });
+
+test('sixteen permissions on a joined table refuse the query', async (t) => {
+  const { api, text } = await openSite(t, 16, { liquid: { lines: printed(REFERENCE) } });
+  assert.deepEqual(await api(byFetch('x_lines', REFERENCE)), refused);
+  assert.equal(await text('/lines/'), `[${INVOCATION}]`);
+});
