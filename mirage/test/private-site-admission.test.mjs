@@ -329,3 +329,21 @@ test('a client that follows the redirect of a private site stops at the sign-in'
     assert.ok((await answer.text()).includes('data-contact-id="alex"'), route);
   }
 });
+
+// @test-kind security: a refusal starts no session, also for a refused address and for a request from another origin
+test('a refused address and a refused origin set no cookie', async (t) => {
+  const { app } = await simulator(t, ENTRA, initialState(), {
+    observed,
+    identityProvider: { privateSiteContactIds: ['alex'] },
+  });
+  const fetchSite = { 'sec-fetch-site': 'cross-site' };
+  for (const [route, status, init] of [
+    ['/a%26b/', 500, navigation],
+    ['/', 403, { headers: { origin: 'https://contoso.example' } }],
+    ['/', 403, { method: 'POST', headers: fetchSite }],
+  ]) {
+    const answer = await fetch(app.url + route, { redirect: 'manual', ...init });
+    assert.equal(answer.status, status, route);
+    assert.deepEqual(answer.headers.getSetCookie(), [], route);
+  }
+});

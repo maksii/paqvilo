@@ -8739,10 +8739,14 @@ async function startSimulator(options) {
         })
       )
         return;
+      // The refusal starts no session, as at the edge.
+      res.removeHeader('set-cookie');
       throw error('Cross-origin requests are not allowed.', 403);
     }
-    if (req.headers['sec-fetch-site'] === 'cross-site' && isWrite(req.method))
+    if (req.headers['sec-fetch-site'] === 'cross-site' && isWrite(req.method)) {
+      res.removeHeader('set-cookie');
       throw error('Cross-site writes are not allowed.', 403);
+    }
     // The headers hosted sites send on every response (lib/response-headers.mjs everyResponseHeaders), on the portal's
     // own responses past the origin boundary; the administration keeps its own headers.
     if (!onAdmin(req) && !onApps(req) && !url.pathname.startsWith('/__sim')) sendEveryResponseHeaders(res);
@@ -8752,10 +8756,10 @@ async function startSimulator(options) {
         ['GET', 'HEAD'].includes(req.method) && !url.pathname.startsWith('/_')
           ? pagePathRefusal(url, portal.observed)
           : null;
-      if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, portal.observed);
-      if (await externalSignIn.route(req, res, url, { privateSiteOnly: true })) return;
+      if (!pathRefusal && (await externalSignIn.route(req, res, url, { privateSiteOnly: true }))) return;
       // A refusal starts no session: the cookie of an anonymous visitor's first page is dropped.
       res.removeHeader('set-cookie');
+      if (pathRefusal) return refusePageAddress(req, res, url, pathRefusal, portal.observed);
       // A site that nobody can enter keeps the refusal that names its reason.
       const challenge = privateSiteChallenge(req, url.pathname);
       if (challenge === 'script' && externalSignIn.canAdmitSite()) return challengePrivateSiteScript(res, url);

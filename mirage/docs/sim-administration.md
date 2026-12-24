@@ -176,6 +176,8 @@ private site (2026-12-24, two runs). Not recorded: the last row, other values of
 `X-Responded-JSON` on a web file and on `POST`, and the cache headers of the 302. `/_sim/`, `/_setup/` and
 `/.well-known/paqvilo` are Mirage's own and keep their answers.
 
+A refused address (500) and a request that another origin sends (403) get no cookie either.
+
 A test client must not follow the 302 (`redirect: 'manual'`): the sign-in page answers 200.
 
 A stored contact web-role intersection supplies effective memberships in its corresponding standard or enhanced data

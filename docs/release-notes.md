@@ -970,6 +970,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Forms below).
 - Sign-in under a nonce Content-Security-Policy works for more page copies, and a private site without Microsoft Entra
   sign-in reports `PRIVATE_SITE_ADMISSION_NO_PROVIDER`.
+- A private site sets no visitor cookie with the refusal of an address, and no site sets one with the refusal of another origin.
 - Grids, charts, header notifications, site search and portal chart views handle more real data without failing.
 - `localResources` loads local files or stand-ins for external scripts, style sheets and frames, also ones that page
   script inserts, with or without `confinePortalPages`. `standIn: telemetry` covers the telemetry loaders.
