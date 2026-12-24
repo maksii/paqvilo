@@ -225,6 +225,54 @@ test('the create dialog of a subgrid shows an empty lookup and creates the row b
   assert.equal(site.sent.find(({ operation }) => operation === 'create').target.x_customerref.id, OWN);
 });
 
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the create dialog of a list and of a subgrid below a Contact permission, its lookup left empty, set to an own parent (the list's dialog) and to a foreign one; the JSON transport is Mirage's own way to send the same save
+test('a create dialog keeps the chosen parent and refuses a foreign one in the validation summary', async (t) => {
+  const site = await insertSite(t, { scope: 'contact' });
+  const subgrid = { refentity: 'x_customer', refid: OWN, refrel: 'x_customer_tickets' };
+  const save = {
+    posted: (name, id, query) =>
+      site.submit(
+        'new',
+        'InsertButton',
+        { x_name: name, ...posted(id) },
+        { route: `${MODAL}&${new URLSearchParams({ languagecode: '1033', ...query })}`, modal: true },
+      ),
+    json: (name, id, query) =>
+      site.api('/__sim/forms/entityform/new/submit', 'POST', {
+        values: { x_name: name, ...(id ? { 'x_customerref@odata.bind': `/x_customers(${id})` } : {}) },
+        pageUrl: MODAL,
+        query,
+      }),
+  };
+  for (const [way, send] of Object.entries(save)) {
+    assertSaved(await send(`list empty ${way}`, null, {}), way);
+    assert.equal(site.ticket(`list empty ${way}`).x_customerref, null);
+    assertSaved(await send(`list own ${way}`, OWN, {}), way);
+    assert.equal(site.ticket(`list own ${way}`).x_customerref.id, OWN);
+    for (const [dialog, query] of Object.entries({ list: {}, subgrid })) {
+      const name = `${dialog} foreign ${way}`;
+      site.sent.length = 0;
+      const answer = await send(name, FOREIGN, query);
+      assertRefused(answer, way, { name, id: FOREIGN });
+      assert.equal(site.ticket(name), undefined);
+      assert.deepEqual(
+        site.sent.filter(({ entity }) => entity === 'x_customer').map(({ xml }) => xml),
+        [byId(FOREIGN), byId(FOREIGN, CONTACT_FILTER)],
+        name,
+      );
+      if (way === 'json') continue;
+      const at = [
+        /<form [^>]*id="content_form"/,
+        /<div id="EntityFormPanel" class="crmEntityFormView"/,
+        /<div id="EntityFormControl_EntityFormView" class="entity-form/,
+        /<div id="ValidationSummaryEntityFormControl_EntityFormView"/,
+        /id="x_name"/,
+      ].map((part) => answer.html.search(part));
+      assert.ok(at[0] > 0 && at.every((place, index) => !index || place > at[index - 1]), `${name}: ${at}`);
+    }
+  }
+});
+
 // @test-kind unproven: how a hosted form shows a plug-in step that fails the read of its lookup is not recorded; Mirage shows it as a failure of the Create
 test('a plug-in step that fails the read of the lookup brings the form back', async (t) => {
   const site = await insertSite(t, { scope: 'contact' });

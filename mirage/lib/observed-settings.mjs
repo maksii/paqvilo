@@ -20,7 +20,6 @@ const DEFAULTS = {
   executeWorkflowAccess: 'list-action',
   fetchAllWithoutFilter: 'modeled',
   fetchLinkBudgetError: 'documented',
-  formSubmissionErrorMarkup: 'inline',
   gridDisableSorting: 'honoured',
   hostDirectories: 'host-answers',
   knowledgeEntitiesContentAccess: 'filtered',

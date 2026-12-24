@@ -3979,6 +3979,7 @@ async function startSimulator(options) {
       // FileStorage/CloudStorageAccount: attachment bytes go to storage route portalCloudAttachments (lib/form-service.mjs).
       cloudAttachments: () => organizationHost.providers.storage.forRoute('portalCloudAttachments'),
       diagnostic: recordDiagnostic,
+      observed: config().observed ?? portal.observed,
       verifyCaptcha: useLocalCaptcha()
         ? (scope, proof) =>
             useLocalCaptcha() &&

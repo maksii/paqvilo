@@ -1626,6 +1626,22 @@ async function isMissing({ entity, id }, { store, identity, readProvider, sendsR
   return false;
 }
 
+const FORM_DIALOG = /^\/_portal\/modal-form-template-path(?:\/|$)/i;
+
+/**
+ * The create dialog shows a missing right in the validation summary, without a message panel (recorded 2026-12-24, one
+ * run, for a chosen lookup). A site that states the panel or its text in `observed` keeps the panel.
+ */
+function dialogRefusal(error, observed) {
+  if (error?.code !== 'PermissionDenied' || error.details?.validationErrors?.length) return error;
+  if (observed?.formSubmissionErrorMarkup || observed?.formSubmissionErrorMessage) return error;
+  error.details = {
+    ...error.details,
+    validationErrors: [{ code: 'PermissionDenied', message: APPROPRIATE_PERMISSIONS }],
+  };
+  return error;
+}
+
 /** A plug-in step that fails this read fails the save, as one of the Create does. */
 async function sendLookupRead(readProvider, xml, identity) {
   try {
@@ -1951,6 +1967,8 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     hostChange = (fn) => fn(),
     workflowIdentity = null,
     diagnostic = () => {},
+    // The site's observed block, for how the dialog shows a refusal.
+    observed = null,
     // The zone of the visitor's posted dates (portal-visitor-zone.mjs visitorZone); UTC by default.
     timeZone = 0,
     // Counts the characters the required rich-text check scans ({ scanned }) when given.
@@ -2752,6 +2770,8 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   if (validationErrors.length)
     throw new DataError(validationErrors[0].message, 400, validationErrors[0].code, { validationErrors });
   if (choiceRefusal) throw choiceRefusal;
+  const createDialog =
+    create && kind === 'entityform' && FORM_DIALOG.test(new URL(pageUrl ?? '/', 'http://localhost/').pathname);
   // Native reference parameters (refentity/refid/refrel) relate a created child
   // to its subgrid parent; Set Entity Reference metadata does the same from a query parameter.
   const relateAfterCreate = [];
@@ -2763,6 +2783,8 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         id: canonical(query.refid),
         relationship: query.refrel,
         role: query.refrelrole,
+        // A subgrid's create dialog keeps the parent that the visitor chose (recorded 2026-12-24, two runs).
+        yieldsToChoice: createDialog,
       });
     if (truthy(portalField(componentMetadata, 'setentityreference'))) {
       const sourceType = Number(portalField(componentMetadata, 'referenceentitysourcetype') ?? 756150000);
@@ -2801,6 +2823,8 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
             : relation.schemaName === reference.relationship),
       );
       if (lookup) {
+        const chosen = postedLookups.get(canonical(lookup[1].from));
+        if (reference.yieldsToChoice && chosen && canonical(chosen.id) !== reference.id) continue;
         // The parent of the reference is the column's one value: a value the form posted for the same lookup, for another
         // table of a polymorphic one included, would reach the create beside it.
         deleteColumnValues(values, mapping, canonical(lookup[1].from));
@@ -3057,7 +3081,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const { record, savedRecord, savedId, advanced } = await withFormCloudUploads(
     cloudStore,
     cloudUploads,
-    () => writeUnit(writeProvider, save),
+    () =>
+      writeUnit(writeProvider, save).catch((error) => {
+        throw createDialog ? dialogRefusal(error, observed) : error;
+      }),
     diagnostic,
   );
   // Outcome: success message, redirect, or the next multistep step.

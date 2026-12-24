@@ -317,6 +317,9 @@ Then check the lists below for what your project uses.
   criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, and
   Deactivate posts to `/_services/action-deactivate/` also with a criterion: change tests that expect otherwise.
   [Actions, lookups and modals](../mirage/docs/forms-lists-parity.md#actions-lookups-and-modals) has the details.
+- A create dialog now shows a missing right in the validation summary, without `#MessagePanel`, and a subgrid's create
+  dialog keeps the parent that the visitor chose. Check page scripts and tests that read `#MessagePanel` in the dialog.
+  `observed.formSubmissionErrorMarkup` or `observed.formSubmissionErrorMessage` keeps the panel.
 
 #### Queries and Web API
 

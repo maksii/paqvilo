@@ -200,7 +200,9 @@ takes its marks from the locale data (uncaptured).
   another date column a date without a zone is read as UTC, and a written zone or offset counts. An empty
   column of the current contact clears the target; a column the contact table does not have still fails with 501.
 - **Parent record.** The parent of `refentity`, `refid` and `refrel`, or of Set Entity Reference, is the only value of
-  its lookup column on an insert: a posted value for the same column is ignored. The create dialog of a subgrid shows the
+  its lookup column on an insert: a posted value for the same column is ignored. In the create dialog of a subgrid a
+  parent that the visitor chose is kept, and checked, instead of the page's record (recorded 2026-12-24, two runs). A form
+  on a page with the same parameters is not recorded. The create dialog of a subgrid shows the
   lookup without a name, and the create carries the parent (recorded 2026-12-24, two runs). The hosted site then also sends
   an Update of the new row; its columns are not recorded, so Mirage sends no such Update.
 - **Lookups of an insert.** The hosted form reads the record that a lookup names by its id, and once more with the filter of
@@ -228,8 +230,11 @@ takes its marks from the locale data (uncaptured).
   `role="none"` and its list `role="presentation"`, each item of a field linking to it (`referencecontrolid`). A failed atomic basic-form write also re-renders with escaped posted values and
   `#MessagePanel.alert-danger`; the original error stays in diagnostics. A lookup that names a record the visitor may not
   read is refused in the summary instead, without `#MessagePanel`: "You don't have the appropriate permissions." (recorded
-  2026-12-22 and 2026-12-24, two runs each). The message panel for another missing right, such as Append, is not
-  recorded. `observed.formSubmissionErrorMarkup` shapes only that panel, never the summary. CSRF failures, malformed or forged controls,
+  2026-12-22 and 2026-12-24, two runs each). The create dialog of a list or a subgrid stays open and shows the same
+  summary (recorded 2026-12-24, two runs). Another missing right, such as Append, is not recorded: on a page it shows the
+  message panel, in the create dialog the summary. A site that sets `observed.formSubmissionErrorMarkup` or
+  `observed.formSubmissionErrorMessage` keeps the panel in the dialog too; neither changes the summary of a refused
+  lookup. CSRF failures, malformed or forged controls,
   inaccessible pages and errors before the write keep their error status. The JSON endpoint keeps its status and the
   browser reloads the document with the posted values and error panel. Advanced forms keep their inline save-error
   contract.

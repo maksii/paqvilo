@@ -1,4 +1,4 @@
-// @test-kind unproven: how a form in a modal dialog shows a refused save and keeps the posted values; no hosted site is recorded for it
+// @test-kind unproven: how a form in a modal dialog shows a refused save and keeps the posted values; the place of a refusal follows the create dialog recorded 2026-12-24 (two runs, mirage/test/insert-form-parent-permission.test.mjs), whose refusal had another cause; the panel of a site that states its markup and of a failed plug-in is not recorded
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -95,7 +95,7 @@ test('real frame load follows queued ready handlers, tolerates exceptions and do
   assert.deepEqual(failedRequests, []);
 });
 
-async function fixture(t, transport, errorMarkup = 'inline') {
+async function fixture(t, transport, errorMarkup) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'frame-save-feedback-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const files = {
@@ -123,7 +123,7 @@ async function fixture(t, transport, errorMarkup = 'inline') {
       // The first save names no parent and must be refused; by default such a row is admitted.
       parentScopeUnboundCreate: 'parent-required',
       nativeFormTransport: transport,
-      formSubmissionErrorMarkup: errorMarkup,
+      ...(errorMarkup ? { formSubmissionErrorMarkup: errorMarkup } : {}),
       evidence: 'Synthetic loopback submission fixture',
     },
     initial: {
@@ -174,7 +174,7 @@ async function fixture(t, transport, errorMarkup = 'inline') {
         observed: {
           parentScopeUnboundCreate: 'parent-required',
           nativeFormTransport: transport,
-          formSubmissionErrorMarkup: errorMarkup,
+          ...(errorMarkup ? { formSubmissionErrorMarkup: errorMarkup } : {}),
           evidence: 'Synthetic loopback submission fixture',
         },
       },
@@ -185,8 +185,8 @@ async function fixture(t, transport, errorMarkup = 'inline') {
 }
 
 for (const transport of ['json', 'postback'])
-  for (const markup of ['inline', 'paragraph'])
-    test(`${transport} ${markup} modal save failures re-render posted values and support a successful retry`, async (t) => {
+  for (const markup of [undefined, 'inline', 'paragraph'])
+    test(`${transport} ${markup ?? 'default'} modal save failures re-render posted values and support a successful retry`, async (t) => {
       const app = await fixture(t, transport, markup);
       const context = await browser.newContext();
       ownedFixture(t).add(() => context.close());
@@ -234,11 +234,19 @@ for (const transport of ['json', 'postback'])
       const title = '<span>Posted & kept</span>';
       await frame.locator('#title').fill(title);
       await frame.locator('#InsertButton').click();
-      await page.waitForFunction(() => window.loads === 2);
+      // Mirage's JSON transport shows the summary in the open document; every other answer loads the frame again.
+      const loads = transport === 'json' && !markup ? 1 : 2;
+      const refusal = frame.locator(markup ? '#MessagePanel' : '.validation-summary li');
+      await page.waitForFunction((count) => window.loads === count, loads);
+      await refusal.waitFor();
       assert.equal(await frame.locator('#title').count(), 1, await frame.content());
       assert.equal(await frame.locator('#title').inputValue(), title);
-      assert.equal(await frame.locator('#MessagePanel.alert-danger').isVisible(), true);
-      assert.match(await frame.locator('#MessagePanel').innerText(), /appropriate permissions/);
+      assert.equal(
+        await frame.locator(markup ? '#MessagePanel.alert-danger' : '.validation-summary.alert-danger').isVisible(),
+        true,
+      );
+      assert.match(await refusal.innerText(), /appropriate permissions/);
+      assert.equal(await frame.locator('#MessagePanel').count(), markup ? 1 : 0);
       if (markup === 'paragraph')
         assert.match(await frame.locator('#MessagePanel p').innerText(), /appropriate permissions/);
       assert.equal(await frame.locator('#EntityFormPanel').isVisible(), true);
@@ -256,7 +264,7 @@ for (const transport of ['json', 'postback'])
         document.getElementById('parentid_name').value = 'Invented parent';
       });
       await frame.locator('#InsertButton').click();
-      await page.waitForFunction(() => window.loads === 3);
+      await page.waitForFunction((count) => window.loads === count, loads + 1);
       assert.equal(
         app.store.snapshot().tables.sample.length,
         1,
