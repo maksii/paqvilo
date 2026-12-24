@@ -78,7 +78,11 @@ for (const [pipeline, step] of [
   ['native-classic', false],
 ])
   test(`no filter of a request reaches a foreign row (${pipeline}, ${step ? 'with' : 'without'} a step)`, async (t) => {
-    const observed = pipeline === 'default' ? undefined : { tablePermissionQueryPipeline: pipeline };
+    // With its values, the answer of an $apply shows whose rows it read.
+    const observed = {
+      webApiApply: 'local',
+      ...(pipeline === 'default' ? {} : { tablePermissionQueryPipeline: pipeline }),
+    };
     const site = await joinedViewSite(t, { views, liquid, edit, files, observed });
     if (!step)
       site.app.store.setPluginPipeline(
@@ -101,7 +105,9 @@ for (const [pipeline, step] of [
         condition,
       );
       const segment = await site.get(`/_api/x_refs/$count?${new URLSearchParams({ $filter: condition })}`);
-      assert.deepEqual([segment.status, Number(segment.body.replace(/^\uFEFF/, ''))], [200, own.length], condition);
+      // The scalar route refuses each query of a table with a column list, as recorded, and so tells no number of rows.
+      assert.deepEqual([segment.status, JSON.parse(segment.body).error.cdscode], [400, '0x80060888'], condition);
+      assert.doesNotMatch(segment.body, /F2/, condition);
       if (condition.includes('/')) continue;
       const grouped = await api({ $apply: `filter(${condition})/groupby((x_name))` });
       assert.deepEqual(rows(grouped.value), own, condition);

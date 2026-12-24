@@ -26,6 +26,7 @@ import { authCookieName } from '../lib/auth-session.mjs';
 import { visitorCookieName } from '../lib/visitor-session.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { model, parentId } from './fixtures/subgrid.mjs';
+import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 const SITE = '9a4d1c2e-0000-4000-8000-000000000001';
 const HOME = '9a4d1c2e-0000-4000-8000-000000000010';
@@ -132,20 +133,23 @@ async function setup(t, options = {}, extraFiles = {}) {
   return { portal, renderer, render, child };
 }
 
-/** Plain renderer without a page context. */
+/** Plain renderer of the public reference without a page context. */
 function plain() {
-  const renderer = createPortalRenderer({
-    templates: {},
-    snippets: {},
-    settings: {},
-    pages: [],
-    webFiles: [],
-    records: [],
-    weblinks: {},
-    sitemarkers: {},
-    website: {},
-    pageTemplates: [],
-  });
+  const renderer = createPortalRenderer(
+    {
+      templates: {},
+      snippets: {},
+      settings: {},
+      pages: [],
+      webFiles: [],
+      records: [],
+      weblinks: {},
+      sitemarkers: {},
+      website: {},
+      pageTemplates: [],
+    },
+    { observed: REFERENCE_LIQUID },
+  );
   return (source, data = {}) => renderer.renderString(source, data);
 }
 
@@ -701,7 +705,7 @@ test('capture names, root brackets, nil string operands, sort comparison and rou
 });
 
 test('errors render inline, parse failures render their bare message and missing templates render the platform text', async (t) => {
-  const { render, renderer, portal } = await setup(t);
+  const { render, renderer, portal } = await setup(t, { observed: REFERENCE_LIQUID });
   let result = await render('a{{ 1 | divided_by: 0 }}b');
   assert.equal(result.html, 'aLiquid error: Attempted to divide by zero.b');
   assert.equal(result.diagnostics[0].code, 'liquid-error');
@@ -718,7 +722,7 @@ test('errors render inline, parse failures render their bare message and missing
     '<!doctype html><html><body>{% nosuch %}</body></html>';
   const page = await renderer.renderPage('/child/');
   assert.equal(page.status, 200);
-  assert.equal(page.html, "Unknown tag 'nosuch'");
+  assert.equal(page.html, "Unknown tag 'nosuch'\r\n", 'the text and the line end of a page from a bare web template');
 });
 
 test('include, extends and block resolve web templates by case-insensitive name before runtime templates', async (t) => {
@@ -867,10 +871,14 @@ test('simulator infrastructure errors abort the render; Liquid and Dataverse err
   });
   // Table permissions: a record the user cannot read is nil (EntitySetDrop).
   assert.equal((await render(`[{{ entities.contact['${DENIED}'].fullname }}]`)).html, '[]');
-  // Dataverse faults keep DotLiquid's inline rendering.
-  assert.equal(
-    (await render("{% fetchxml q %}<fetch><entity name='contact'/></fetch>{% endfetchxml %}after")).html,
-    'Liquid error: FetchXML condition requires attributeafter',
+  // Dataverse faults keep DotLiquid's inline rendering, with the text of the portal where the results are read.
+  const fault = await render(
+    "{% fetchxml q %}<fetch><entity name='contact'/></fetch>{% endfetchxml %}after {{ q.results.entities.size }}",
+  );
+  assert.equal(fault.html, 'after Liquid error: Exception has been thrown by the target of an invocation.');
+  assert.match(
+    fault.diagnostics.find(({ code }) => code === 'liquid-fetchxml-error').message,
+    /failed: FetchXML condition requires attribute$/,
   );
   await assert.rejects(render(`{{ entities.contact['${LIVE}'].fullname }}`), (error) => error.code === 'LIVE_BRIDGE');
   await assert.rejects(render("{% entityform name: 'x' %}"), (error) => error.code === 'COMPONENT_SCHEMA_REQUIRED');
@@ -1622,20 +1630,19 @@ test('website languages follow the import and the request: the wet-boew bilingua
   );
 });
 
-test('the observed bootstrapStylesheet setting is validated with its evidence', async () => {
+test('the observed bootstrapStylesheet setting is validated', async () => {
   const { observedConfig } = await import('../lib/project-config.mjs');
   assert.deepEqual(
     observedConfig({ bootstrapStylesheet: 'platform', evidence: 'fixture/reports/home-stylesheet.json' }),
     {
       bootstrapStylesheet: 'platform',
-      evidence: 'fixture/reports/home-stylesheet.json',
     },
   );
   assert.throws(
     () => observedConfig({ bootstrapStylesheet: 'cdn', evidence: 'x' }),
     /bootstrapStylesheet must be platform or web-file/,
   );
-  assert.throws(() => observedConfig({ bootstrapStylesheet: 'web-file' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ bootstrapStylesheet: 'web-file' }));
 });
 
 // @test-kind unproven: default-mode DotLiquid expectations kept as diagnostics; the native include expectations are in the tests above.

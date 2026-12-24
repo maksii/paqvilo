@@ -53,6 +53,8 @@ async function request(store, path, headers = {}, observed, settings = {}) {
 // The list of a site whose pages name the primary key.
 const KEYED_WIDGET = { 'Webapi/widget/fields': 'widgetid,title' };
 
+const LOCAL_HEADERS = { webApiWriteHeaders: 'local' };
+
 test('read responses wait for the SDK observation persistence boundary, including raw properties and 304', async () => {
   for (const [path, headers, expected] of [
     ['/_api/widgets?$select=title', {}, 200],
@@ -71,7 +73,7 @@ test('read responses wait for the SDK observation persistence boundary, includin
       await fn();
       completed = true;
     };
-    const events = await request(store, path, headers);
+    const events = await request(store, path, headers, LOCAL_HEADERS);
     assert.equal(completed, true);
     assert.equal(events[0].status, expected);
     const failure = fixture();
@@ -79,7 +81,7 @@ test('read responses wait for the SDK observation persistence boundary, includin
       await fn();
       throw new DataError('Invented persistence conflict', 409, 'StateConflict');
     };
-    const rejected = await request(failure, path, headers);
+    const rejected = await request(failure, path, headers, LOCAL_HEADERS);
     assert.equal(rejected.length, 2, 'No successful response escapes before commit');
     assert.equal(rejected[0].status, 409);
     assert.match(rejected[1].body.error.message, /persistence conflict/);
@@ -142,7 +144,7 @@ test('evidenced CDS code shape preserves the platform code without enabling inne
   assert.equal(response.status, 400);
   assert.equal(webApiErrorResponse(failure).body.error.cdscode, '0x8004430d');
   assert.equal(webApiErrorResponse(failure, { cdsErrorCode: 'innererror' }).body.error.cdscode, undefined);
-  assert.throws(() => observedConfig({ webApiCdsErrorCode: 'cdscode' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiCdsErrorCode: 'cdscode' }));
 });
 
 test('native API authored-budget admission keeps its separate unexpected-error envelope', () => {
@@ -183,7 +185,7 @@ test('an evidenced global metadata version is preserved as an opaque string in t
   const response = await request(store, '/_api/widgets?fetchXml=' + encodeURIComponent(source), {}, {}, KEYED_WIDGET);
   assert.equal(response[0].status, 200);
   assert.equal(response[1].body['@Microsoft.Dynamics.CRM.globalmetadataversion'], '9007199254740993');
-  assert.throws(() => observedConfig({ webApiGlobalMetadataVersion: '1' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiGlobalMetadataVersion: '1' }));
   assert.throws(() => observedConfig({ webApiGlobalMetadataVersion: 1, evidence: 'Source' }), /numeric string/);
 });
 

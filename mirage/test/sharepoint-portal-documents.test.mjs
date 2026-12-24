@@ -713,26 +713,6 @@ test('with the integration off each scope gives the recorded answer for each kin
 });
 
 const readOnlyCase = contactScope([], ['read'])[0];
-const MISSING_READ_ONLY = {
-  ...REFUSED,
-  folder: [500, NO_ELEMENTS],
-  files: [500, 'PrimaryIdAttribute can not be null.'],
-};
-
-// @test-kind security+observation: recorded 2026-12-24 in two runs, integration off: a signed-in contact with Read only on the table in Contact scope, on a site without a permission on document locations or documents, is refused before the integration check for a readable and an unreadable record alike; a missing record answers 500 to New folder and Add files only
-test('with the integration off a visitor with Read only gets the recorded refusals', async (t) => {
-  const unused = { ...child(EVERY), enabled: false };
-  for (const permissions of [[readOnlyCase], [readOnlyCase, unused]])
-    for (const variant of [{ withStorage: false }, { observed: { sharePointIntegration: 'off' } }]) {
-      const { answers, store } = await contactDocuments(t, { permissions, ...variant });
-      const before = structuredClone(store.state.tables);
-      assert.deepEqual(await answers(OWN), REFUSED, 'readable');
-      assert.deepEqual(await answers(CASE), REFUSED, 'unreadable');
-      assert.deepEqual(await answers(MISSING), MISSING_READ_ONLY, 'missing');
-      assert.deepEqual(store.state.tables, before, 'nothing is written');
-    }
-});
-
 // @test-kind security+observation: recorded 2026-12-24 in two runs, integration off: a signed-in contact with every right on the table in Contact scope, on a site without a permission on document locations: list and Delete are refused for a readable and a missing record alike. The unreadable record, New folder and Add files are not recorded and keep the refusal
 test('with the integration off all rights on the table alone do not tell a missing record', async (t) => {
   const own = contactScope()[0];
@@ -749,10 +729,11 @@ test('with the integration off all rights on the table alone do not tell a missi
   }
 });
 
-// @test-kind security: the neighbours of the recorded visitor with Read only are not recorded: each gets one refusal for an unreadable and a missing record
-test('a neighbour of the visitor with Read only cannot tell a missing record', async (t) => {
+// @test-kind security: a visitor with Read only on the table is not recorded, and neither are its neighbours: the recorded visitor held two more permissions with all rights. Each gets one refusal for an unreadable and a missing record, and "not enabled" for a list that it may read
+test('a visitor with Read only cannot tell a missing record', async (t) => {
   const documentsOf = (entity, roles) => ({ ...child(['read']), entity, roles });
   const neighbours = {
+    'Read only': [readOnlyCase],
     'Read on document locations': [readOnlyCase, child(['read'])],
     'document locations of another role': [readOnlyCase, documentsOf('sharepointdocumentlocation', ['Other'])],
     'documents of another role': [readOnlyCase, documentsOf('sharepointdocument', ['Other'])],
@@ -771,6 +752,7 @@ test('a neighbour of the visitor with Read only cannot tell a missing record', a
     const { answers } = await contactDocuments(t, { permissions, withStorage: false });
     assert.deepEqual(await answers(CASE), REFUSED, `${name}: unreadable`);
     assert.deepEqual(await answers(MISSING), REFUSED, `${name}: missing`);
+    if (name === 'Read only') assert.deepEqual(await answers(OWN), { ...REFUSED, list: [500, NOT_ENABLED] }, name);
   }
   const on = await contactDocuments(t, { permissions: [readOnlyCase] });
   assert.deepEqual(await on.answers(MISSING), REFUSED, 'integration on: missing');

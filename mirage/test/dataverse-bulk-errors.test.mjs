@@ -269,7 +269,7 @@ test('bulk upsert classifies repeated primary IDs before applying create or upda
 
 // @test-kind contract: bulk target type overrides must include evidence.
 test('bulk target typing is a scoped observation', () => {
-  assert.throws(() => observedConfig({ dataverseBulkTargetType: 'required' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ dataverseBulkTargetType: 'required' }));
   assert.throws(
     () => observedConfig({ dataverseBulkTargetType: true, evidence: 'Invented' }),
     /dataverseBulkTargetType/,

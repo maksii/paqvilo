@@ -41,6 +41,7 @@ const CONTENT_PARTS = new Set([
   'snippetTranslations',
   'settings',
   'webFiles',
+  'webFilesWithoutContent',
   'pageTemplates',
   'inactivePageTemplates',
   'weblinks',

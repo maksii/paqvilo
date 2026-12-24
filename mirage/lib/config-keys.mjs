@@ -22,6 +22,7 @@ import { simulationSettings } from './simulation-settings.mjs';
 import { dataverseSettings } from './dataverse-settings.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
 import { platformConfig } from './platform-config.mjs';
+import { withoutConfigEvidence } from './merge-settings.mjs';
 import { renderSettings } from './render-settings.mjs';
 import { traceSettings } from './trace-settings.mjs';
 import { personaContextSettings } from './persona-context-settings.mjs';
@@ -268,6 +269,12 @@ function providersParse(value, label, base, diagnostics) {
   };
 }
 
+/** The path of a `solutionRoots` entry: a path, or `{ sourceRoot: <path> }` with the same meaning; else the entry itself. */
+export const solutionRootPath = (entry) =>
+  isPlainObject(entry) && Object.keys(entry).length === 1 && Object.hasOwn(entry, 'sourceRoot')
+    ? entry.sourceRoot
+    : entry;
+
 /**
  * One row per setting.
  * - scopes: where it may appear: catalogue (site mirage mapping), project (top level), portal (project portal entry).
@@ -296,10 +303,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
     doc: 'Unpacked Solution folders and Solution ZIPs, relative to the portal checkout root.',
     parse: (value, label) => {
       if (!Array.isArray(value)) throw new Error(`${label} must be an array of folders`);
-      value.forEach((root, index) => text(root, `${label}[${index}]`));
+      value.forEach((root, index) => text(solutionRootPath(root), `${label}[${index}]`));
       return value;
     },
-    resolve: (value, { sourceRoot }) => value.map((root) => path.resolve(sourceRoot, root)),
+    resolve: (value, { sourceRoot }) => value.map((root) => path.resolve(sourceRoot, solutionRootPath(root))),
     fallback: [],
   },
   solutionOrder: {
@@ -500,10 +507,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
   observed: {
     scopes: ['catalogue', 'portal', 'project'],
     option: 'observed',
-    doc: 'Observed platform behaviour with its evidence, one text or one per setting (validated by observedConfig).',
+    doc: 'Observed platform behaviour of the site (validated by observedConfig).',
     parse: (value, label) => {
       if (value != null && !isPlainObject(value))
-        throw new Error(`${label} must be an object such as { loginPath: /SignIn, evidence: <where it was observed> }`);
+        throw new Error(`${label} must be an object such as { loginPath: /SignIn }`);
       return value;
     },
     resolve: (value, { sourceRoot }) =>
@@ -616,7 +623,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: 'platform',
     from: ['catalogue', 'portal', 'project'],
     identity: true,
-    doc: 'Platform settings with their evidence.',
+    doc: 'Platform settings of the organization.',
     parse: (value, label) => platformConfig(value, label),
   },
   pluginOutbound: {
@@ -973,11 +980,13 @@ export function runtimeIdentity(options = {}) {
   // Record false too. Earlier portal runtimes always held load and recorded no setting.
   if ((options.runtime?.kind ?? 'power-pages') === 'power-pages')
     identity.jqueryReadyBeforeLoad = options.localOverrides?.compat?.jqueryReadyBeforeLoad === true;
-  // Only the query behavior affects reuse. Keep the project's private evidence out of the session record.
-  if (options.observed?.dataverseExpandLimit === 'joined') identity.dataverseExpandLimit = 'joined';
+  // Only the query behavior affects reuse.
+  if (options.observed?.dataverseExpandLimit !== 'root') identity.dataverseExpandLimit = 'joined';
+  // An `evidence` text changes nothing, so it is no reason for a new process and stays out of the session record.
+  const applied = withoutConfigEvidence(options);
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS)) {
     if (!row.identity || !row.option) continue;
-    const value = stable(options[row.option] ?? null);
+    const value = stable(applied[row.option] ?? null);
     identity[key] =
       row.redact && value !== null
         ? `sha256:${createHash('sha256').update(JSON.stringify(value)).digest('hex')}`
@@ -1034,6 +1043,25 @@ export function startupPresetChoice(args = {}, { project = null, catalogue = nul
         ? 'apply'
         : (project?.presetConfiguration ?? catalogue?.presetConfiguration ?? 'data-only'),
   };
+}
+
+/**
+ * A presetMode the configuration states and the selected startup profile replaces: with a profile the mode is bootstrap,
+ * so that switching profiles keeps the data. Only --preset-mode chooses another one.
+ */
+export function replacedPresetMode(args = {}, sources = {}) {
+  const stated = sources.project?.presetMode ?? sources.catalogue?.presetMode;
+  if (stated === undefined || stated === null || !selectedProfile(args, sources.catalogue)) return [];
+  const { preset, presetMode } = startupPresetChoice(args, sources);
+  if (args['preset-mode'] || !preset || stated === presetMode) return [];
+  return [
+    {
+      code: 'PRESET_MODE_REPLACED_BY_PROFILE',
+      severity: 'info',
+      setting: 'presetMode',
+      message: `presetMode: ${stated} has no effect with the startup profile ${args.profile}: a profile starts with ${presetMode} and keeps the data of an existing state. Pass --preset-mode ${stated} to start with it.`,
+    },
+  ];
 }
 
 /** The preset choice of a command that does not serve: the command line alone, no project or catalogue default. */

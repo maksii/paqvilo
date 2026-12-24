@@ -103,6 +103,32 @@ for (const transport of ['postback', 'json'])
     assert.deepEqual(errors, []);
   });
 
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, on a basic edit form with a file column: a chosen file is part of the one multipart POST of the form, with "upload" in the hidden field, and Delete sets "delete" there
+test('a chosen file is sent with the one post of the form', async (t) => {
+  const site = await ticketSite(t, {
+    liquid: `{% entityform name: "${FORM}" %}`,
+    files: { 'edit.basicform.yml': basicForm(FORM, 'edit', 'adx_hideformonsuccess: false') },
+    schemas: { [FORM]: { entity: 'x_ticket', mode: 100000001, fields: [NAME, DOC] } },
+  });
+  const { page, errors } = await visitor(t, site);
+  await page.goto(`${site.app.url}/?id=${rowId('d', 1)}`);
+  const change = page.locator('[id="x_dochidden_file_change"]');
+  assert.equal(await change.inputValue(), '');
+  await page.locator('[id="x_doc_input_file"]').setInputFiles(text('first.txt'));
+  assert.equal(await change.inputValue(), 'upload');
+  const sent = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') sent.push([request.method(), request.headers()['content-type'].split(';')[0]]);
+  });
+  await save(page, '#UpdateButton');
+  assert.deepEqual(sent, [['POST', 'multipart/form-data']]);
+  assert.equal(site.rows('x_ticket')[0].x_doc_name, 'first.txt');
+  assert.equal(await change.inputValue(), '');
+  await page.locator('#x_doc_delete_button').click();
+  assert.equal(await change.inputValue(), 'delete');
+  assert.deepEqual(errors, []);
+});
+
 const attachSite = (t, extra, { mode = 'insert', transport = 'postback' } = {}) =>
   ticketSite(t, {
     liquid: '{% entityform name: "new" %}',
@@ -289,8 +315,8 @@ const png = (name, size = 300) => ({
 });
 const GOOD = png('good.png');
 const ANY = 'adx_attachfileaccept: "*/*"\nadx_attachfilemaxsize: 2';
-const PNG_ONLY =
-  'adx_attachfileaccept: image/png\nadx_attachfileacceptextensions: .png\nadx_attachfilerestrictaccept: true';
+const PNG_TYPES = 'adx_attachfileaccept: image/png\nadx_attachfileacceptextensions: .png';
+const PNG_ONLY = `${PNG_TYPES}\nadx_attachfilerestrictaccept: true`;
 const LIMIT = '\nadx_attachfilemaxsize: 2';
 const SIZE = 'You’re over the file size limit';
 const TYPE = 'Unsupported file formats';
@@ -302,6 +328,30 @@ const spoil = (method, name, value) => (page) =>
     const spoiled = route.request().method() === method && headers['x-ms-file-name'] === 'second.png';
     return route.continue(spoiled ? { headers: { ...headers, [name]: value } } : {});
   });
+/** Answers the page's request to open second.png in the browser, so the server never sees it. */
+const answer = (status, body) => (page) =>
+  page.route(/InitializeFileUpload/, (route) =>
+    route.request().headers()['x-ms-file-name'] === 'second.png'
+      ? route.fulfill({ status, contentType: 'application/json; charset=utf-8', body })
+      : route.continue(),
+  );
+const NO_PERMISSION =
+  '{"ErrorCode":"AU0005","ErrorMessage":"User does not have required permissions to {0} attachments."}';
+const NO_PLACE = '{"ErrorCode":"AU00039","ErrorMessage":null}';
+// Five files that are chosen together; the organization blocks the last one.
+const EVERY_TYPE = {
+  files: [
+    png('a.png'),
+    text('b.txt'),
+    { ...text('c.zip'), mimeType: 'application/x-zip-compressed' },
+    { ...text('d.xyz'), mimeType: 'application/octet-stream' },
+    { ...text('e.exe'), mimeType: 'application/x-msdownload' },
+  ],
+  sent: ['a.png', 'b.txt', 'c.zip', 'd.xyz'].flatMap((name) => [`POST ${name} 200`, `PUT ${name} 204`]),
+  notes: ['a.png', 'b.txt', 'c.zip', 'd.xyz'],
+  dialogs: { [TYPE]: 'e.exe are not supported. You can upload *  files.' },
+  refused: 'POST e.exe 400 {"ErrorCode":"AU00029","ErrorMessage":null}',
+};
 // Each case: the form, the chosen files, and what the page sent for them, showed and saved.
 const CASES = {
   'two files that are fine': {
@@ -330,7 +380,12 @@ const CASES = {
   'a file of another type': {
     form: PNG_ONLY,
     files: [GOOD, text('words.txt')],
-    dialogs: { [TYPE]: 'words.txt are not supported. You can upload png, .png files.' },
+    dialogs: { [TYPE]: 'words.txt are not supported. You can upload png, .png  files.' },
+  },
+  'a file of another type, without "Restrict files to accept"': {
+    form: PNG_TYPES,
+    files: [GOOD, text('words.txt')],
+    dialogs: { [TYPE]: 'words.txt are not supported. You can upload png, .png  files.' },
   },
   'a file of another type and one over the size, with the messages of the form': {
     form: `${PNG_ONLY}\nadx_attachfilemaxsize: 2\nadx_attachfiletypeerrormessage: Contoso takes pictures\nadx_attachfilesizeerrormessage: Contoso takes small files`,
@@ -345,14 +400,14 @@ const CASES = {
   'two files of another type': {
     form: PNG_ONLY + LIMIT,
     files: [GOOD, text('one.txt'), { ...text('two.csv'), mimeType: 'text/csv' }],
-    dialogs: { [TYPE]: 'one.txt , two.csv are not supported. You can upload png, .png files.' },
+    dialogs: { [TYPE]: 'one.txt , two.csv are not supported. You can upload png, .png  files.' },
   },
   'a file that is over the size and of another type': {
     form: PNG_ONLY + LIMIT,
     files: [{ ...png('large.txt', 5000), mimeType: 'text/plain' }],
     dialogs: {
       [SIZE]: sizeRefusal('large.txt', '2.0 KB'),
-      [TYPE]: 'large.txt are not supported. You can upload png, .png files.',
+      [TYPE]: 'large.txt are not supported. You can upload png, .png  files.',
     },
     sent: [],
     notes: [],
@@ -373,7 +428,7 @@ const CASES = {
   'a name that is only a blocked extension': {
     form: ANY,
     files: [GOOD, text('.exe')],
-    dialogs: { [TYPE]: '.exe are not supported. You can upload * files.' },
+    dialogs: { [TYPE]: '.exe are not supported. You can upload *  files.' },
     refused: 'POST .exe 400 {"ErrorCode":"AU00029","ErrorMessage":null}',
   },
   'a blocked extension with two dots behind it': {
@@ -400,7 +455,7 @@ const CASES = {
   'a file with a blocked extension': {
     form: ANY,
     files: [GOOD, text('words.bat')],
-    dialogs: { [TYPE]: 'words.bat are not supported. You can upload * files.' },
+    dialogs: { [TYPE]: 'words.bat are not supported. You can upload *  files.' },
     refused: 'POST words.bat 400 {"ErrorCode":"AU00029","ErrorMessage":null}',
   },
   'a file whose size the server refuses': {
@@ -409,6 +464,33 @@ const CASES = {
     before: spoil('POST', 'x-ms-file-size', '5000'),
     dialogs: { [SIZE]: sizeRefusal('second.png', '2.0 KB') },
     refused: 'POST second.png 400 {"ErrorCode":"AU00038","ErrorMessage":null}',
+  },
+  'files of every type under */*': { form: ANY, ...EVERY_TYPE },
+  'files of every type under */* with "Restrict files to accept"': {
+    form: `${ANY}\nadx_attachfilerestrictaccept: true`,
+    ...EVERY_TYPE,
+  },
+  'a text file under image/* with "Restrict files to accept"': {
+    form: 'adx_attachfileaccept: image/*\nadx_attachfilerestrictaccept: true',
+    files: [png('a.png'), text('b.txt')],
+    sent: ['POST a.png 200', 'PUT a.png 204'],
+    notes: ['a.png'],
+    dialogs: { [TYPE]: 'b.txt are not supported. You can upload image  files.' },
+  },
+  'a file that the visitor may not attach': {
+    form: PNG_ONLY + LIMIT,
+    files: [GOOD, png('second.png')],
+    before: answer(403, NO_PERMISSION),
+    line: 'second.png could not be uploaded because it doesn’t match the file storage configuration.',
+    refused: `POST second.png 403 ${NO_PERMISSION}`,
+  },
+  'a file for which the server has no place left': {
+    form: PNG_ONLY + LIMIT,
+    files: [GOOD, png('second.png')],
+    before: answer(400, NO_PLACE),
+    dialogs: { 'File upload limit reached': 'None of the files could be uploaded. You can upload a maximum of 5' },
+    refused: `POST second.png 400 ${NO_PLACE}`,
+    full: true,
   },
 };
 /** Chooses the files of a case on the edit form of a ticket and answers what the page shows and has sent. */
@@ -449,9 +531,9 @@ const button = (page) => page.locator('#UpdateButton');
 
 for (const [
   name,
-  { dialogs = {}, line, refused, sent = OPENED, notes = ['good.png'], emptyNotes = 0, ...chosen },
+  { dialogs = {}, line, refused, sent = OPENED, notes = ['good.png'], emptyNotes = 0, full = false, ...chosen },
 ] of Object.entries(CASES))
-  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the requests, texts, Submit and notes of a selection on an edit form that allows several files; the blocked extension is one of the organization's default list, and the size that the server refuses is the page's own request with one changed header
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the requests, texts, Submit and notes of a selection on an edit form that allows several files; the blocked extension is one of the organization's default list, the size that the server refuses is the page's own request with one changed header, and the answers for a missing permission and for no place left were made in the browser
   test(`Attach File on an edit form: ${name}`, async (t) => {
     const { site, page, errors, shown, sent: requests } = await chooseFiles(t, chosen);
     assert.deepEqual(shown, { dialogs, lines: line ? [line] : [] });
@@ -461,7 +543,9 @@ for (const [
     await page.evaluate(() => {
       globalThis.closeModalForFileSize();
       globalThis.closeModalForFileType();
+      globalThis.closeModalForFileLimit();
     });
+    assert.equal((await control(page)).full, full, 'the Upload button');
     await save(page, '#UpdateButton');
     assert.match(await page.locator('#MessagePanel').innerText(), /Saved/);
     // A note without a file stays on the row, also after the save.
@@ -470,6 +554,31 @@ for (const [
     assert.equal(saved.length - notes.length, emptyNotes);
     assert.deepEqual(errors, []);
   });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the browser gives d.xyz an empty type, both requests name application/octet-stream, and the note has that type
+test('Attach File on an edit form: a file without a type is sent and stored as application/octet-stream', async (t) => {
+  const types = [];
+  const { site, errors } = await chooseFiles(t, {
+    form: ANY,
+    files: [text('d.xyz')],
+    before: async (page) => {
+      // Which types a browser knows depends on the computer, so the page reads an empty one for this file.
+      await page.addInitScript(() => Object.defineProperty(File.prototype, 'type', { get: () => '' }));
+      page.on('request', (request) => {
+        if (request.url().includes('/_api/file/')) types.push([request.method(), request.headers()['x-ms-file-type']]);
+      });
+    },
+  });
+  assert.deepEqual(types, [
+    ['POST', 'application/octet-stream'],
+    ['PUT', 'application/octet-stream'],
+  ]);
+  assert.deepEqual(
+    site.rows('annotation').map((note) => [note.filename, note.mimetype]),
+    [['d.xyz', 'application/octet-stream']],
+  );
+  assert.deepEqual(errors, []);
+});
 
 // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: one POST for each empty file, and one red line that grows in the order of the answers. The hosted page sends the requests at once and the second answer came first; Mirage sends one after the other, so the first file is named first
 test('Attach File on an edit form: two empty files share one red line', async (t) => {

@@ -60,7 +60,7 @@ import {
   queryFlag,
 } from './runtime-admin.mjs';
 import { adminRefusal, adminVerdict, answerCode, createAdminApi, readAdminBody } from './admin-api.mjs';
-import { createDiagnosticLog, withSeverity } from './runtime-diagnostics.mjs';
+import { boundedFinding, createDiagnosticLog, withSeverity } from './runtime-diagnostics.mjs';
 import {
   changeOperationOverride,
   changeOperationOverrides,
@@ -91,6 +91,7 @@ import {
   staffActor,
 } from './organization-host.mjs';
 import { observedConfig } from './project-config.mjs';
+import { configEvidenceFindings } from './config-evidence.mjs';
 import { observedRedundancies } from './observed-settings.mjs';
 import { deploymentProfilesSummary, withDefinedVariables } from './deployment-profiles.mjs';
 import { createCanvasHandler } from './canvas-http.mjs';
@@ -459,7 +460,8 @@ function profileDefaultLocation({ setup, project }) {
   };
   const diagnostic = (entry) => {
     const span = entry.traceId || !diagnosticTraces?.enabled ? null : diagnosticTraces.current();
-    return diagnostics.record(span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry);
+    const found = span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry;
+    return diagnostics.record(boundedFinding(withSeverity(found)));
   };
   sourceDiagnostic = diagnostic;
   // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
@@ -495,7 +497,14 @@ function profileDefaultLocation({ setup, project }) {
     };
   early.splice(0).forEach(diagnostic);
   // Findings of the project file (an unknown key of a version-1 project is ignored and reported) at startup.
-  for (const entry of options.project?.diagnostics ?? []) diagnostic(entry);
+  for (const entry of [...(options.project?.diagnostics ?? []), ...(options.configurationFindings ?? [])])
+    diagnostic(entry);
+  for (const entry of configEvidenceFindings({
+    observed: options.observed,
+    platform: options.platform,
+    connections: options.connections,
+  }))
+    diagnostic(entry);
   for (const entry of observedRedundancies(observedConfig(options.observed))) diagnostic(entry);
   const overlay = createSolutionMetadataOverlay({ appsOf: solutionApps, tracker: () => store.stateTracker }),
     metadata = () => overlay(sources.metadata, store.state);

@@ -161,23 +161,21 @@ test('global or administrator rights bypass scoped query construction', async ()
   const admin = fixture();
   assert.equal((await patch(admin, guid(2), { admin: true })).status, 204);
 });
-test('Update admission requires a named site observation', () => {
-  assert.throws(() => observedConfig({ webApiUpdatePermissionQuery: 'native-classic' }), /evidence/);
+test('Update admission requires a known mode', () => {
+  assert.doesNotThrow(() => observedConfig({ webApiUpdatePermissionQuery: 'native-classic' }));
   assert.equal(observedConfig(observed).webApiUpdatePermissionQuery, 'native-classic');
   assert.throws(
     () => observedConfig({ ...observed, webApiUpdatePermissionQuery: 'invented' }),
     /webApiUpdatePermissionQuery/,
   );
 });
-test('independently observed Update and Delete denial text preserves native Unicode and table terminology', () => {
+test('Update and Delete denial text has the native Unicode and table terminology, also with the former setting', () => {
   for (const operation of ['update', 'delete']) {
     const e = new DataError('denied', 403, 'PermissionDenied', { operation, table: 'widget' }),
-      observed = webApiErrorResponse(e, { mutationPermissionText: 'table' }),
-      fallback = webApiErrorResponse(e);
-    assert.equal(observed.body.error.message, `You don’t have permission to ${operation} widget table.`);
-    assert.equal(fallback.body.error.message, `You don't have permission to ${operation} widget entity.`);
+      response = webApiErrorResponse(e);
+    assert.equal(response.body.error.message, `You don’t have permission to ${operation} widget table.`);
   }
-  assert.throws(() => observedConfig({ webApiMutationPermissionText: 'table' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiMutationPermissionText: 'table' }));
   assert.equal(
     observedConfig({ webApiMutationPermissionText: 'table', evidence: 'Invented denial text receipt' })
       .webApiMutationPermissionText,

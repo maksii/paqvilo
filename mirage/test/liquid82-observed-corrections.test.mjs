@@ -65,7 +65,7 @@ test('observed filters reproduce repeated native numeric, registration, HTML and
 
 // @test-kind contract: relative-query observation is opt-in and leaves the absolute-URL path unchanged.
 test('relative query resolution is explicitly selected', async () => {
-  assert.throws(() => observedConfig({ liquidRelativeQueryResolution: 'root' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ liquidRelativeQueryResolution: 'root' }));
   assert.equal(
     observedConfig({ liquidRelativeQueryResolution: 'root', evidence: 'fixture' }).liquidRelativeQueryResolution,
     'root',
@@ -89,7 +89,10 @@ test('relative query resolution is explicitly selected', async () => {
   const source =
     "{{ '../next/?id=1#part' | add_query: 'tab', 'x' }}|{{ 'https://example.test/a#part' | add_query: 'tab', 'x' }}";
   assert.equal(
-    await createPortalRenderer(portal).renderString(source),
+    await createPortalRenderer({
+      ...portal,
+      observed: { liquidRelativeQueryResolution: 'preserve' },
+    }).renderString(source),
     '../next/?id=1&tab=x#part|https://example.test/a?tab=x#part',
   );
   const observed = createPortalRenderer({ ...portal, observed: { liquidRelativeQueryResolution: 'root' } });

@@ -2,6 +2,7 @@ import { assertRelatedRecords, parseFetchXml, DataError } from './data.mjs';
 import { portalField } from './importer.mjs';
 import { siteSetting } from './redirects.mjs';
 import { planFetch, SEMI_JOIN_TYPES } from './fetchxml-engine.mjs';
+import { recordedTextJoins } from './webapi-text-joins.mjs';
 import {
   fieldKind,
   GUID_PATTERN,
@@ -25,6 +26,7 @@ import {
   parseODataExpression,
   parseOrderBy,
 } from './odata-query.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const denied = (message, code = 'WebApiFieldNotEnabled', status = 403, details) => {
   throw new DataError(message, status, code, details);
@@ -485,7 +487,7 @@ export function webApiPolicy(
   // (one target's navigation of a polymorphic lookup) must be listed by name too (dec17-portal
   // r2-probe-window-ab-1797640660728 types and expand phases, runs a and b: <customer>_contact@odata.bind answered 403
   // "Attribute <customer>_contact in table <table> is not enabled for Web Api." with <customer> listed).
-  const navigationByName = portal.observed?.webApiNavigationListing === 'by-name';
+  const navigationByName = observedValue(portal.observed, 'webApiNavigationListing') === 'by-name';
   const enabled = (name, configured) => {
     const rel = mapping.relationships?.[name];
     return (
@@ -924,7 +926,7 @@ export function webApiPolicy(
           'InvalidValue',
           { innerCode: '0x80048d19' },
         ),
-        portal.observed?.webApiErrorDetails === 'odata-wrapper'
+        observedValue(portal.observed, 'webApiErrorDetails') === 'odata-wrapper'
           ? odataConversionDetails(value, 'Edm.Guid', column)
           : null,
       );
@@ -940,7 +942,7 @@ export function webApiPolicy(
         new DataError(`Cannot convert the literal to the expected type 'Edm.Date'.`, 400, 'InvalidValue', {
           innerCode: '0x80048d19',
         }),
-        portal.observed?.webApiErrorDetails === 'odata-wrapper'
+        observedValue(portal.observed, 'webApiErrorDetails') === 'odata-wrapper'
           ? odataConversionDetails(value, 'Edm.Date', column)
           : null,
       );
@@ -977,7 +979,10 @@ export function webApiPolicy(
     // observed.webApiFieldListCase exact: the listing matches names exactly, so a navigation in another case is "not
     // enabled" also while the lookup itself is listed (dec17-portal item-probe-lookup-ab-1797637184112 listed and
     // noappend, runs a and b: 403 90040101 naming pqpcf_Probe with pqpcf_probe listed).
-    if (!enabled(column, writeFields) && (portal.observed?.webApiFieldListCase === 'exact' || !listedInAnyCase(column)))
+    if (
+      !enabled(column, writeFields) &&
+      (observedValue(portal.observed, 'webApiFieldListCase') === 'exact' || !listedInAnyCase(column))
+    )
       notEnabled(column, mapping.logicalName);
   };
   const assertWriteName = (name, column, value, reference) => {
@@ -1083,11 +1088,8 @@ export function webApiPolicy(
       isDateOnlyField(definition ?? store.fieldDefinition(mapping.logicalName, physical))
     )
       written = portalDateOnly(value);
-    else if (
-      portal.observed?.webApiDateParsing === 'month-first' &&
-      fieldKind(definition ?? store.fieldDefinition(mapping.logicalName, physical)) === 'datetime'
-    )
-      written = monthFirstWriteValue(value, portal.observed.webApiTwoDigitYearMax ?? 2049);
+    else if (fieldKind(definition ?? store.fieldDefinition(mapping.logicalName, physical)) === 'datetime')
+      written = monthFirstWriteValue(value, portal.observed?.webApiTwoDigitYearMax ?? 2049);
     return { skip: false, written };
   };
   const prepareWrite = (body, operation = 'update', options = {}) => {
@@ -1197,20 +1199,14 @@ export function webApiPolicy(
   };
 }
 
-/**
- * observed.webApiFetchNameAttributes: ignored. A portal Web API FetchXML <attribute> naming a virtual display column
- * (<lookup>name, statecodename) needs no listing, returns no value and is not named in the context URL, listed or not
- * (hosted Power Pages site, 2026-12-05, three captures; a condition or an order on it is checked like any column).
- */
-export const fetchNameAttributesIgnored = (store) => store.observed?.webApiFetchNameAttributes === 'ignored';
-
 // Only a table whose columns a query uses must be enabled for the Web API: links into tables that are not enabled answered
 // 200 at any depth, and a selected column or a condition on one 403 90040101 naming the column and its table (recorded live
 // 2026-12-22, two runs; dec17-portal scope-item-contact-parent-ab-1797636566155 contact-link-fetch for an outer link). The
 // read grant on each table still applies. An order, an aggregate, a grouping and all-attributes are refused as a selected
 // column is, while an outer link from an enabled table was accepted on two text columns, alone and with one inner link in
-// it (same day, two runs each; isRecordedTextJoin). Any other join on a column no relationship uses can compare its value
-// as a condition does; it was not recorded and stays refused.
+// it (same day, two runs each; isEmptiedOuterJoin). With Global Read on every table more of them were recorded
+// (webapi-text-joins.mjs). Any other join on a column no relationship uses can compare its value as a condition does; it was
+// not recorded and stays refused.
 function joinsByRelationship(store, mapping, column) {
   const table = mapping.logicalName;
   if (column === mapping.idColumn) return true;
@@ -1242,11 +1238,22 @@ function linkPolicy(portal, store, node) {
   }
 }
 
-/** Validate every FetchXML table/column and project aliased output explicitly. */
-export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJoinFields = false } = {}) {
+/**
+ * Validate every FetchXML table/column and project aliased output explicitly. readsEveryRow(table): the visitor is a signed-in
+ * contact with Global Read on it, which the recorded text joins need (webapi-text-joins.mjs).
+ */
+export function webApiFetchPolicy(
+  portal,
+  store,
+  xml,
+  rootEntity,
+  { structuralJoinFields = false, readsEveryRow = () => false } = {},
+) {
   // Join keys need no Web API listing (also the native-classic lane); observed.webApiFetchJoinFields: listed checks them.
   structuralJoinFields ||= store.observed?.webApiFetchJoinFields !== 'listed';
-  const ignoredNames = fetchNameAttributesIgnored(store);
+  // An <attribute> naming a virtual display column (<lookup>name, statecodename) needs no listing, returns no value and is
+  // not named in the context URL, listed or not (hosted Power Pages site, 2026-12-05, three captures; a condition or an
+  // order on it is checked like any column).
   // The root's ignored name attributes: the evaluator may still read a value for one, which the answer leaves out.
   const ignoredRootNames = new Set();
   const root = parseFetchXml(xml),
@@ -1260,6 +1267,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
     aliases = new Map(),
     attributeAliases = new Set(),
     nodePolicies = new Map(),
+    owners = new Map(),
     rootMapping = store.resolveMapping(rootEntity);
   const nodePolicy = (node, parent) => {
     const links = node.children.filter((child) => child.name === 'link-entity');
@@ -1302,7 +1310,10 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       else aliases.set(null, policy);
       parent = node;
     }
-    for (const child of node.children ?? []) collect(child, parent);
+    for (const child of node.children ?? []) {
+      owners.set(child, node);
+      collect(child, parent);
+    }
   }
   collect(root);
   const policyFor = (entityname, fallback) => {
@@ -1331,10 +1342,9 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       assertNamed(policyFor(other, owner), column);
     }
   };
-  // observed.webApiFetchAllAttributes: refused. <all-attributes/> reads the table as All Columns, which a column list does
-  // not enable (dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 fetchxml-all-attributes: 403
-  // 90040101 "Attribute All Columns in table pqpcf_item is not enabled for Web Api."); by default the answer is projected.
-  const allAttributesRefused = store.observed?.webApiFetchAllAttributes === 'refused';
+  // <all-attributes/> reads the table as All Columns, which a column list does not enable (dec17-portal
+  // spare-more2-a-1797640261018 and spare-more2-b-1797640448536 fetchxml-all-attributes: 403 90040101 "Attribute All
+  // Columns in table pqpcf_item is not enabled for Web Api.", and the upstream-fields-star replay cases).
   // The aggregated attributes of an entity are checked before its other children, whatever their order (dec17-portal
   // spare-more3-a-1797646605273 and spare-more3-b-1797646665599 fetchxml-aggregate-check-order groupby-first and
   // aggregate-first: with the groupby column and the counted key both unlisted, each order named the counted key).
@@ -1342,25 +1352,21 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   // spare-more2-b-1797640448536 fetchxml-aggregate-unlisted-column: aggregate="count" on it answered 403 90040101).
   function assertAggregatedChildren(node, policy) {
     for (const child of node.children)
-      if (
-        child.name === 'attribute' &&
-        child.attrs.aggregate &&
-        !(ignoredNames && policy.virtualName?.(child.attrs.name))
-      )
-        assertNamed(policy, child.attrs.name);
+      if (child.name === 'attribute' && child.attrs.aggregate) assertNamed(policy, child.attrs.name);
   }
-  const refusesAllColumns = (policy) =>
-    policy.disabled || (allAttributesRefused && policy.fields && !policy.fields.includes('*'));
+  const refusesAllColumns = (policy) => policy.disabled || (policy.fields && !policy.fields.includes('*'));
   // A query that names no attribute at all reads All Columns too (recorded live 2026-12-23, two runs).
   const namesAttribute = (node) =>
     (node.children ?? []).some((child) =>
       child.name === 'link-entity' ? namesAttribute(child) : ['attribute', 'all-attributes'].includes(child.name),
     );
-  const readsAllColumns = (node) =>
-    node.name === 'entity' && allAttributesRefused && !plan.aggregate && !namesAttribute(node);
+  const readsAllColumns = (node) => node.name === 'entity' && !plan.aggregate && !namesAttribute(node);
   function assertAttribute(child, node, policy) {
-    if (!(ignoredNames && policy.virtualName?.(child.attrs.name))) assertNamed(policy, child.attrs.name);
-    else if (node.name === 'entity' && !child.attrs.alias) ignoredRootNames.add(child.attrs.name);
+    // Recorded for the root table without an alias. An alias, as a grouping and an aggregate need, or a linked table is not
+    // recorded, so the name is checked there like any column.
+    const ignored = node.name === 'entity' && !child.attrs.alias && policy.virtualName?.(child.attrs.name);
+    if (ignored) ignoredRootNames.add(child.attrs.name);
+    else assertNamed(policy, child.attrs.name);
   }
   function walkEntityChildren(node, policy) {
     if (readsAllColumns(node) && refusesAllColumns(policy)) allColumnsDenied(policy.mapping);
@@ -1383,6 +1389,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
   function assertJoinKey(policy, name) {
     if (name && policy && (!structuralJoinFields || policy.disabled)) policy.assert(name);
   }
+  const isTextColumn = (mapping, name) => fieldKind(store.fieldDefinition(mapping.logicalName, name)) === 'string';
   // Every condition and order that names a link of the query, by its link.
   const namedLinks = new Set();
   function collectNamedLinks(node) {
@@ -1401,25 +1408,38 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
       !namedLinks.has(node)
     );
   }
-  // The one join on columns without a relationship that was recorded: an outer link directly under the enabled root, on two
-  // text columns. One inner link in it drops the parents without a match and returns its listed columns, as recorded, so
-  // such a query shows whether a value equals one of the closed table. Every other content, an aggregate and an unlisted
-  // root column stay refused; the last one was recorded too.
-  function isRecordedTextJoin(node, policy, parent) {
-    const text = (mapping, name) => fieldKind(store.fieldDefinition(mapping.logicalName, name)) === 'string';
+  const isTextJoin = (node, policy, parent) =>
+    policy.disabled &&
+    parent.allowedFetch(node.attrs.to) &&
+    isTextColumn(policy.mapping, node.attrs.from) &&
+    isTextColumn(parent.mapping, node.attrs.to);
+  // The join on columns without a relationship that was recorded first and needs no Global Read: an outer link directly under
+  // the enabled root, on two text columns. One inner link in it drops the parents without a match and returns its listed
+  // columns, as recorded, so such a query shows whether a value equals one of the closed table. An unlisted root column
+  // stays refused, which was recorded too.
+  function isEmptiedOuterJoin(node) {
     const content = node.children.filter((child) => child.name !== 'attribute');
     return (
-      policy.disabled &&
       node.attrs['link-type'] === 'outer' &&
       plan.root.children.includes(node) &&
       content.length <= 1 &&
       content.every(isRecordedInnerLink) &&
-      !plan.aggregate &&
-      parent.allowedFetch(node.attrs.to) &&
-      text(policy.mapping, node.attrs.from) &&
-      text(parent.mapping, node.attrs.to)
+      !plan.aggregate
     );
   }
+  const tableOf = (node) => nodePolicies.get(node).mapping;
+  const isRecordedTextJoin = recordedTextJoins({
+    query: plan,
+    ownerOf: (link) => owners.get(link),
+    isClosed: (link) => nodePolicies.get(link).disabled === true,
+    alongRelationship: (link) =>
+      joinsByRelationship(store, tableOf(link), link.attrs.from) &&
+      joinsByRelationship(store, tableOf(plan.parentOf.get(link)), link.attrs.to),
+    isNamed: (link) => namedLinks.has(link),
+  });
+  const readsEveryTable = () => [...nodePolicies.values()].every(({ mapping }) => readsEveryRow(mapping.logicalName));
+  const isRecordedJoin = (node, policy, parent) =>
+    isTextJoin(node, policy, parent) && (isEmptiedOuterJoin(node) || (isRecordedTextJoin(node) && readsEveryTable()));
   function walkEntityNode(node, parent) {
     const policy = nodePolicies.get(node);
     if (!parent && policy.mapping.logicalName !== rootMapping.logicalName)
@@ -1431,7 +1451,7 @@ export function webApiFetchPolicy(portal, store, xml, rootEntity, { structuralJo
         // dec17-portal spare-more fetchxml-entity-mismatch, runs a and b: 400 9004010D, cdscode 0x80060888.
         { innerCode: '0x80060888' },
       );
-    if (!structuralJoinFields || !parent || !isRecordedTextJoin(node, policy, parent))
+    if (!structuralJoinFields || !parent || !isRecordedJoin(node, policy, parent))
       assertJoinKey(policy, node.attrs.from);
     assertJoinKey(parent, node.attrs.to);
     walkEntityChildren(node, policy);

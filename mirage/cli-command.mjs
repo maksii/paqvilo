@@ -11,6 +11,7 @@ import { SolutionFileCache, shareSolutionParses } from './lib/solution-cache.mjs
 import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
 import { additionalPortalOptions, portalEntryOptions } from './lib/shared-organization.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
+import { configEvidenceFindings } from './lib/config-evidence.mjs';
 import { runtimeSettings } from './lib/runtime-config.mjs';
 import { simulationSettings } from './lib/simulation-settings.mjs';
 import {
@@ -80,7 +81,8 @@ let createPortalRenderer, builtinPresets, presetDescriptor, loadOrganizationSour
 let assertSolutionOrder, resolveSolutionRoots;
 let bootstrapProject, loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary;
 let resolveDeploymentProfiles, deploymentProfilesSummary;
-let runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset;
+let runtimeOptions, configuredSettingKeys, startupPresetChoice, replacedPresetMode, commandLinePreset;
+let settingsWithoutEffect;
 const loadPresets = async () => ({ builtinPresets, presetDescriptor } = await import('./lib/presets.mjs'));
 const loadCommandModules = async () => {
   await loadPresets();
@@ -90,8 +92,9 @@ const loadCommandModules = async () => {
   ({ bootstrapProject, loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary } =
     await import('./lib/project-config.mjs'));
   ({ resolveDeploymentProfiles, deploymentProfilesSummary } = await import('./lib/deployment-profiles.mjs'));
-  ({ runtimeOptions, configuredSettingKeys, startupPresetChoice, commandLinePreset } =
+  ({ runtimeOptions, configuredSettingKeys, startupPresetChoice, replacedPresetMode, commandLinePreset } =
     await import('./lib/config-keys.mjs'));
+  ({ settingsWithoutEffect } = await import('./lib/settings-without-effect.mjs'));
 };
 const valueOptions = new Set([
   'source',
@@ -496,8 +499,8 @@ async function readScenario(args, givenScenario) {
   return { ...value, file: givenScenario };
 }
 
-// Shown at every severity: findings about the saved state against the loaded packs (lib/pack-state.mjs), and observed
-// settings that change nothing (lib/observed-settings.mjs).
+// Shown at every severity: findings about the saved state against the loaded packs (lib/pack-state.mjs), and settings
+// that change nothing (lib/observed-settings.mjs, lib/config-evidence.mjs, lib/settings-without-effect.mjs).
 const LISTED_CODES = new Set([
   'DATASET_DRIFT',
   'DATASET_VERSION_UNAVAILABLE',
@@ -506,7 +509,11 @@ const LISTED_CODES = new Set([
   'PACK_RULES_UNAVAILABLE',
   'PRESET_DRIFT',
   'PRESET_VERSION_UNAVAILABLE',
+  'OBSERVED_VALUE_FORMER_DEFAULT',
   'OBSERVED_VALUE_REDUNDANT',
+  'CONFIG_EVIDENCE_UNUSED',
+  'PRESET_MODE_REPLACED_BY_PROFILE',
+  'SETTING_WITHOUT_EFFECT',
 ]);
 
 /** What the text of a preflight report names: unsatisfied requirements and findings no requirement line explains. */
@@ -624,13 +631,28 @@ async function configurationCheckFor(command, args, cwd, site) {
   return watchConfiguration({ args, cwd, site: site ?? null });
 }
 
-/** The options of the configuration that preflight and inspect check, resolved as serve resolves them. */
-async function checkedOptions(args, context) {
-  const { options } = await checkedScope(args, context);
-  return options;
-}
+/**
+ * Findings about the configuration files themselves, those of the selected catalogue site and of the project: values that
+ * change nothing, and for a start (`mirage`: the resolved settings of the site) one that the selected profile replaces.
+ */
+const configurationFindings = async ({ catalogue, project, mirage }, args) => [
+  ...(await settingsWithoutEffect({ catalogue, project })),
+  ...replacedPresetMode(args, { project, catalogue: mirage }),
+];
 
-/** checkedOptions with the catalogue settings of the site they are of, and that site's configuration. */
+/**
+ * All findings about the configuration files that inspect lists: those a loaded project file has, else the evidence
+ * texts of the site (`mirage`), and the values that change nothing. A start and preflight add the first two themselves.
+ */
+const inspectedConfiguration = async ({ catalogue, project, mirage }) => [
+  ...(project?.diagnostics ?? configEvidenceFindings(mirage)),
+  ...(await configurationFindings({ catalogue, project })),
+];
+
+/**
+ * The options of the configuration that preflight and inspect check, resolved as serve resolves them, with the
+ * catalogue settings of the site they are of, and that site's configuration.
+ */
 async function checkedScope(args, context) {
   const { cwd, project, profileMirage, runtime, simulation } = context;
   const { options, presetCatalogue, site } = await preflightScope(args, { cwd, project, profileMirage, runtime });
@@ -822,10 +844,14 @@ async function runPreflight(args, context) {
   const parses = await shareStoredParses(args, context);
   let report;
   try {
-    const options = await checkedOptions(args, context);
+    const { options, catalogue: mirage, site } = await checkedScope(args, context);
     const scenario = await readScenario(args, givenScenario);
     report = await (runtime.kind === 'power-pages' ? preflight : standalonePreflight)({
       ...options,
+      configurationFindings: await configurationFindings(
+        { catalogue: site ?? context.siteSettings, project: context.project, mirage },
+        args,
+      ),
       scenario,
       strict: args.strict === true,
     });
@@ -1139,7 +1165,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             },
             entities: Object.keys(source.metadata.entities),
             diagnostics: [
-              ...(project?.diagnostics ?? []),
+              ...(await inspectedConfiguration({ catalogue: siteSettings, project, mirage: profileMirage })),
               ...withStepsNotRun(steps.sourceFindings(source.metadata.diagnostics), steps.operations),
               ...steps.diagnostics,
               ...source.solutionData.diagnostics,
@@ -1184,6 +1210,10 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           );
           const simulator = await createSimulator({
             configurationCheck,
+            configurationFindings: await configurationFindings(
+              { catalogue: siteSettings, project, mirage: profileMirage },
+              args,
+            ),
             ...runtimeOptions({ project, catalogue: profileMirage, args }),
             ...selectedPluginSettings(profileMirage),
             configuredSettings: configuredSettingKeys({ project, catalogue: profileMirage }),
@@ -1342,7 +1372,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             defaultReference: project.defaultReference?.id ?? null,
             dataPacks: project.dataPacks,
             // Findings of the project file itself (an unknown key of a version-1 project is ignored and reported).
-            diagnostics: [...(project.diagnostics ?? []), ...personaWarnings],
+            diagnostics: [...(await inspectedConfiguration({ catalogue: siteSettings, project })), ...personaWarnings],
             solutionDiagnostics: bootstrapped.solutionData.diagnostics,
           },
           findings,
@@ -1353,6 +1383,10 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           throw new Error('The configured portal count exceeds the available port range.');
         const sessions = [];
         const configurationCheck = await configurationCheckFor(command, args, cwd, args.site);
+        const fileFindings = await configurationFindings(
+          { catalogue: siteSettings, project, mirage: profileMirage },
+          args,
+        );
         // The portals share their Solution roots: each file is parsed once during startup.
         const sharedParses = shareSolutionParses();
         const closeSessions = async () => {
@@ -1374,6 +1408,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               ...runtimeOptions({ project, portal, catalogue: profileMirage, args }),
               configuredSettings: configuredSettingKeys({ project, portal, catalogue: profileMirage }),
               configurationCheck,
+              configurationFindings: fileFindings,
               onStartup: reportStartup,
               stateDir,
               setup: args.config
@@ -1554,6 +1589,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             ...metadataFindings,
             ...solutionData.diagnostics,
             ...personaWarnings,
+            ...(await inspectedConfiguration({ catalogue: selectedConfig, mirage: siteMirage })),
           ];
           const choice = startupPresetChoice(args, { project, catalogue: siteMirage });
           printInspection(
@@ -1669,6 +1705,10 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           const simulator = await createSimulator({
             additionalPortals: members.map(portalEntryOptions),
             configurationCheck,
+            configurationFindings: await configurationFindings(
+              { catalogue: selectedConfig ?? siteSettings, project, mirage: siteMirage },
+              args,
+            ),
             // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
             ...runtimeOptions({ project, portal: configuredPortal, catalogue: siteMirage, args }),
             ...selectedPluginSettings(siteMirage),
@@ -1921,6 +1961,9 @@ async function catalogueSiteMirage(args, cwd, project) {
     return standaloneCatalogueConfiguration(catalogue, name, args);
   }
   return {
+    configFile: catalogue.configFile,
+    configDir: catalogue.configDir,
+    sourceRoot: catalogue.sourceRoot,
     mirageConfig: resolveMirageConfig(selected.mirage, {
       analysis: selected.analysis,
       configDir: catalogue.configDir,

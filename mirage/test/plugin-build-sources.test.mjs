@@ -371,7 +371,14 @@ const contentProject = async (t, { files, flags } = {}) => {
     (await fixture.diagnostics(sources))
       .filter(({ code }) => code === 'PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE')
       .map(({ message }) => message);
-  return { ...fixture, build, unavailable, stale: () => fixture.stale(sources), staleByTime: () => fixture.stale() };
+  return {
+    ...fixture,
+    build,
+    unavailable,
+    stale: () => fixture.stale(sources),
+    staleByTime: () => fixture.stale({ folders: at('src'), compare: 'time' }),
+    staleByDefault: () => fixture.stale(),
+  };
 };
 const replace = (file, from, to) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll(from, to));
 
@@ -459,5 +466,30 @@ test(
     assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Plugin.cs', 'newer']]);
     fs.rmSync(at('src/A/A.csproj'));
     assert.match((await unavailable()).join('\n'), /no project builds Contoso\.A/);
+  },
+);
+
+test(
+  'without compare the content decides where a matching PDB allows it, else the time, and nothing warns about hashes',
+  { skip: NO_COMPILER },
+  async (t) => {
+    const { at, build, diagnostics, staleByDefault, staleByTime } = await contentProject(t);
+    build();
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(at('src/A/Plugin.cs'), later, later);
+    assert.equal((await staleByTime()).length, 1);
+    assert.deepEqual(await staleByDefault(), [], 'the same content with a new time, as after a checkout');
+    replace(at('src/B/Plugin.cs'), 'return 2', 'return 20');
+    fs.utimesSync(at('src/B/Plugin.cs'), day(1), day(1));
+    assert.deepEqual(await staleByDefault(), [['Contoso.B.dll', 'src/B/Plugin.cs', 'changed']]);
+    fs.rmSync(at('builds/Contoso.A.pdb'));
+    assert.deepEqual(await staleByDefault(), [
+      ['Contoso.A.dll', 'src/A/Plugin.cs', 'newer'],
+      ['Contoso.B.dll', 'src/B/Plugin.cs', 'changed'],
+    ]);
+    assert.deepEqual(
+      (await diagnostics()).filter(({ code }) => code === 'PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE'),
+      [],
+    );
   },
 );

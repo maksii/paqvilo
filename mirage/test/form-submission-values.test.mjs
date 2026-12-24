@@ -240,13 +240,14 @@ test('a refused survey group answers the form with its message, the posted value
       'constant sum with a field error',
       [group('m0', 'x_count', SUM, total), group('m1', 'x_second', SUM)],
       { x_count: '3', x_second: 'abc' },
-      ['Total must be 10', 'Beta must be a valid integer value.'],
+      // Recorded: no line of the constant sum on a basic form of a signed-in contact.
+      ['Beta must be a valid integer value.'],
     ],
     [
       'two groups',
       [group('m0', 'x_count', SUM, total), group('m1', 'x_second', SUM), ...choices],
       { x_count: '3', x_second: '4' },
-      ['Total must be 10', 'Choose one colour'],
+      ['Choose one colour'],
     ],
     [
       'rank tie',
@@ -255,7 +256,7 @@ test('a refused survey group answers the form with its message, the posted value
         group('m1', 'x_second', RANK),
       ],
       { x_count: '1', x_second: '1' },
-      ['Each rank once'],
+      ['Each rank once', 'Another response has already been ranked with the same value.'],
     ],
   ]) {
     const site = await ticketSite(t, {
@@ -269,10 +270,36 @@ test('a refused survey group answers the form with its message, the posted value
     const answer = await site.submit('new', 'InsertButton', { x_name: 'Typed text', ...values });
     assert.equal(answer.status, 200, label);
     for (const message of messages) assert.ok(answer.html.includes(message), `${label}: ${message}`);
+    assert.ok(!answer.html.includes('Total must be 10</'), label);
     assert.match(answer.html, /The form could not be submitted for the following reasons:/);
     assert.match(answer.html, /value="Typed text"/, label);
     assert.equal(site.rows('x_ticket').length, 2, label);
   }
+});
+
+// @test-kind observation: recorded on the hosted site, a basic form posted without the page's script by a signed-in contact, two runs: another total than a constant sum asks for is saved
+test('a constant sum that only the page script checks is saved and a finding says so', async (t) => {
+  const site = await ticketSite(t, {
+    liquid: '{% entityform name: "new" %}',
+    files: {
+      'new.basicform.yml': basicForm('new', 'insert'),
+      'm0.basicformmetadata.yml': group(
+        'm0',
+        'x_count',
+        SUM,
+        'adx_constantsumminimumtotal: 10\nadx_constantsummaximumtotal: 10',
+      ),
+      'm1.basicformmetadata.yml': group('m1', 'x_second', SUM),
+    },
+    schemas: { new: { ...INSERT, fields: SURVEY } },
+  });
+  const answer = await site.submit('new', 'InsertButton', { x_name: 'Sum text', x_count: '3', x_second: '3' });
+  assert.equal(answer.status, 200);
+  assert.match(answer.html, /Saved/);
+  const row = site.rows('x_ticket').find((entry) => entry.x_name === 'Sum text');
+  assert.deepEqual([row?.x_count, row?.x_second], [3, 3]);
+  const { diagnostics } = await (await fetch(`${site.app.url}/_sim/api/diagnostics`)).json();
+  assert.equal(diagnostics.filter((entry) => entry.code === 'FORM_CONSTANT_SUM_NOT_CHECKED').length, 1);
 });
 
 test('a file outside the size or types of Attach File answers the form with its message and saves nothing', async (t) => {

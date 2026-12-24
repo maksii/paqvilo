@@ -380,7 +380,7 @@ const FORMS = [
 ];
 const inColumns = (posted) => Object.fromEntries(COLUMNS.map(({ name }) => [name, posted]));
 const summaryLines = (html) =>
-  [...(html.split('<ul role="presentation">')[1]?.split('</ul>')[0] ?? '').matchAll(/<a [^>]*>([^<]*)<\/a>/g)].map(
+  [...(/class="validation-header">.*?<ul>(.*?)<\/ul>/s.exec(html)?.[1] ?? '').matchAll(/<a [^>]*>([^<]*)<\/a>/g)].map(
     ([, line]) => line.trim(),
   );
 

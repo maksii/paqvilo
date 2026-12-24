@@ -323,6 +323,8 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
       501,
       'PermissionGrantOrderUnqualified',
     );
+  // Each Self permission adds the same condition, so their order does not matter (recorded 2026-12-24, two runs, for two).
+  const sameConditions = !isAnonymous(identity) && grants.every(({ scope }) => scope === 'self');
   if (grantOrder && !global && (grants.length > 1 || grantOrder.tables?.[table])) {
     const groups = grantOrder.tables?.[table];
     const ranks = new Map((groups ?? []).flatMap((group, index) => group.map((id) => [key(id), index])));
@@ -333,7 +335,7 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
         'PermissionGrantOrderUnqualified',
       );
     grants = [...grants].sort((left, right) => ranks.get(key(left.id)) - ranks.get(key(right.id)));
-  } else if (!global && grants.length > 1 && !anyGrantOrder)
+  } else if (!global && grants.length > 1 && !anyGrantOrder && !sameConditions)
     throw new DataError(
       'Multiple OData grants require their own observed source order.',
       501,
@@ -561,8 +563,8 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
           grant.id,
           chain.length,
         );
-      // The key of a Self row is the lookup itself, so its table is not joined (recorded 2026-12-24, two runs, for one lookup
-      // and a visitor who is not signed in; the form of the query does not depend on the id).
+      // The key of a Self row is the lookup itself, so its table is not joined (recorded 2026-12-24, two runs, for one lookup,
+      // for a signed-in visitor and for one who is not).
       const [own] = chain;
       if (chain.length === 1 && current.scope === 'self' && terminal.attrs.attribute === own.to) {
         const direct = condition(own.from, 'eq', terminal.attrs.value);

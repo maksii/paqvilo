@@ -429,10 +429,10 @@ test('PAGE-03c: the generic error page carries the dialog and the DevTools serve
   };
   const page = observedPageErrorResponse({ method: 'GET', error, observed, portal, requestPath: '/invented/', now });
   assert.equal(page.status, 500);
-  assert.match(page.body, /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(page.body, /<title>We're sorry, but something went wrong \(500\)<\/title>/);
   assert.match(
     page.body,
-    /<div class='dialog' role='main'><h1>We&#39;re sorry, but something went wrong\. Please try again, and if this persists, contact the website administrator\.<\/h1><h1>Error ID # \[[0-9a-f-]{36}\]<\/h1><p><small>11\/27\/2026 5:51:17 AM&nbsp;UTC<\/small><\/p><\/div>/,
+    /<div class='dialog' role='main'><h1>We're sorry, but something went wrong\. Please try again, and if this persists, contact the website administrator\.<\/h1><h1>Error ID # \[[0-9a-f-]{36}\]<\/h1><p><small>11\/27\/2026 5:51:17 AM&nbsp;UTC<\/small><\/p><\/div>/,
   );
   assert.ok(page.body.indexOf('updateDevToolRuntime') < page.body.indexOf("<div class='dialog'"));
   assert.equal(page.body.includes('invented table message'), true, 'RTDV01 names the Dataverse error');

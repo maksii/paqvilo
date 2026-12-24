@@ -57,19 +57,31 @@ test('native-classic names every joined table of a view that it does not check',
     assert.deepEqual((await ask('any-scoped')).tables, ['x_case']);
     const back = await ask('back');
     assert.deepEqual([back.rows, back.tables], [['F1/F2', 'F3'], ['x_ref']]);
-    assert.match(
-      back.reported[0].message,
-      /joins x_ref\. With tablePermissionQueryPipeline native-classic, .*not recorded/,
-    );
+    // A list reads a join back to the listed table as recorded; of an entityview only this pipeline does.
+    const why = {
+      list: /joins x_ref\. The portal applies no table permission/,
+      entityview: /joins x_ref\. With tablePermissionQueryPipeline native-classic, .*not recorded/,
+    };
+    assert.match(back.reported[0].message, why[read]);
   }
 });
 
 test('the default pipeline checks the joins that are not recorded and reports a join inside a join', async (t) => {
   const site = await joinedViewSite(t, { views: VIEWS, edit });
   const ask = (key) => outcome(site, () => site.list(key));
-  assert.deepEqual((await ask('back')).rows, ['F1', 'F3']);
-  for (const key of ['any', 'any-scoped']) assert.deepEqual((await ask(key)).rows, [], key);
+  // Not recorded for an entityview.
+  assert.deepEqual((await outcome(site, () => site.entityview('back'))).rows, ['F1', 'F3']);
+  for (const key of ['any', 'any-scoped'])
+    assert.deepEqual((await outcome(site, () => site.entityview(key))).rows, [], key);
   assert.deepEqual(await site.findings(CODE), []);
+  // Recorded 2026-12-24, two runs: a list opens a join with link-type any in a filter, and names it.
+  for (const [key, table] of [
+    ['any', 'x_none'],
+    ['any-scoped', 'x_case'],
+  ]) {
+    const { rows, tables } = await ask(key);
+    assert.deepEqual([rows, tables], [[], [table]], key);
+  }
   // Recorded 2026-12-24, two runs.
   const nested = await ask('nested');
   assert.deepEqual(nested.rows.toSorted(), ['F1/X1', 'F1/X2', 'F1/X3', 'F3/X1', 'F3/X2', 'F3/X3']);
@@ -278,7 +290,7 @@ test('what is recorded for a grid decides before the pipeline does', () => {
   const xml = VIEWS.nested.fetchXml.replace('</entity>', `${join('x_none')}</entity>`);
   const root = parseXmlDocument(xml, { root: 'fetch' }).children[0];
   const open = (grid, opens, nestedJoins = grid) =>
-    [...openViewJoins(root, { tableOf: (name) => name, grid, nestedJoins, opens: () => opens })].map(
+    [...openViewJoins(root, { tableOf: (name) => name, mappings: {}, grid, nestedJoins, opens: () => opens })].map(
       ([link, recorded]) => [link.attrs.name, recorded],
     );
   for (const opens of [false, true])

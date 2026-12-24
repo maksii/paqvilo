@@ -733,7 +733,7 @@ test('a page copy, a snippet and an included template each count their own assig
   const { sim } = await startMonitorRuntime(closers, { prefix: 'liquid-lines-', files, state: monitorState() });
   const response = await fetch(`${sim.url}/?q=a%26b&w=c%26d`);
   assert.deepEqual(
-    (await response.text()).split('\n'),
+    (await response.text()).replace(/\r\n$/, '').split('\n'),
     PARTS.map(([, printed]) => printed),
   );
 });

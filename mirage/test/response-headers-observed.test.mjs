@@ -66,9 +66,9 @@ test('the observed HSTS header is sent on http loopback responses only', () => {
   );
 });
 
-// @test-kind contract: observed.strictTransportSecurity accepts only an RFC 6797 header value with evidence
+// @test-kind contract: observed.strictTransportSecurity accepts only an RFC 6797 header value
 test('observed.strictTransportSecurity is validated', () => {
-  assert.throws(() => observedConfig({ strictTransportSecurity: HSTS }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ strictTransportSecurity: HSTS }));
   for (const value of ['max-age=31536000', 'max-age="600"; preload', 'max-age=0', ' max-age=1;includeSubDomains '])
     assert.equal(
       observedConfig({ strictTransportSecurity: value, evidence: 'invented capture' }).strictTransportSecurity,
@@ -136,7 +136,7 @@ test('the observed platform default policy applies only while the site has no CS
     siteHttpPolicyDiagnostics(portal({}, observed)).map((entry) => entry.code),
     ['PORTAL_HTTP_CSP_PLATFORM_DEFAULT', 'PORTAL_HTTP_CSP_LOOPBACK_TRANSPORT'],
   );
-  assert.throws(() => observedConfig({ defaultContentSecurityPolicy: 'platform' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ defaultContentSecurityPolicy: 'platform' }));
   assert.throws(
     () => observedConfig({ defaultContentSecurityPolicy: 'strict', evidence: 'invented capture' }),
     /defaultContentSecurityPolicy/,

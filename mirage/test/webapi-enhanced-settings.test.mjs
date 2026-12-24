@@ -1,3 +1,4 @@
+// @test-kind contract: a site setting of the Web API works the same from each export format
 // Webapi/* site settings drive the local Web API the same way whether the
 // portal export uses the standard model (adx_ YAML), mspp_-named YAML or the
 // enhanced data model (powerpagecomponent type 9 with JSON content).
@@ -98,6 +99,11 @@ for (const [format, files] of Object.entries(FORMATS))
     assert.deepEqual((await response.json()).error, {
       code: '90040101',
       message: 'Attribute secret in table contact is not enabled for Web Api.',
+      innererror: {
+        code: '90040101',
+        message: 'Attribute secret in table contact is not enabled for Web Api.',
+        type: 'AttributePermissionIsMissing',
+      },
     });
     response = await call('/_api/contacts(00000000-0000-0000-0000-000000000001)', {
       method: 'PATCH',
@@ -112,5 +118,10 @@ for (const [format, files] of Object.entries(FORMATS))
     assert.deepEqual((await response.json()).error, {
       code: '9004010C',
       message: 'Resource not found for the segment account.',
+      innererror: {
+        code: '9004010C',
+        message: 'Resource not found for the segment account.',
+        type: 'ResourceDoesNotExists',
+      },
     });
   });

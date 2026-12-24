@@ -239,27 +239,32 @@ const hashesUnavailable = (assembly, build, reason) => ({
   message: `Cannot compare the sources of ${build.file} by content: ${reason}. Mirage compares timestamps instead.`,
 });
 
-/** Compares every project of a build by content; the files it cannot compare are left for the timestamps. */
-function compareContent(assembly, build, projects, sourcesOf, diagnostics) {
+/**
+ * Compares every project of a build by content; the files it cannot compare are left for the timestamps. `missing` names
+ * the projects without a matching PDB.
+ */
+function compareContent(build, projects, sourcesOf) {
   const unknown = [],
     missing = [];
   for (const project of projects) {
     const sources = sourcesOf(project);
     const documents = project.names.map((name) => buildDocuments(path.dirname(build.file), name)).find(Boolean);
     const result = contentChange(project.folder, sources, documents);
-    if (result.change) return { change: result.change, unknown: [] };
+    if (result.change) return { change: result.change, unknown: [], missing: [] };
     if (!result.compared && sources.length) missing.push(project.names[0]);
     unknown.push(...result.unknown);
   }
-  if (missing.length)
-    diagnostics.push(hashesUnavailable(assembly, build, `no matching portable PDB for ${missing.join(', ')}`));
-  return { change: null, unknown };
+  return { change: null, unknown, missing };
 }
 
-/** `check(assembly, build)` reports a build that is older than its sources, or was built from other ones. */
+/**
+ * `check(assembly, build)` reports a build that is older than its sources, or was built from other ones. Without
+ * `compare` the content decides where a matching PDB allows it, else the timestamps; only `compare: content` reports that
+ * the hashes are missing.
+ */
 export function pluginBuildSourceCheck(setting, diagnostics) {
   const parsed = parseSetting('pluginAssemblySources', setting);
-  const { folders, exclude = [], compare = 'time' } = parsed?.folders ? parsed : { folders: parsed };
+  const { folders, exclude = [], compare } = parsed?.folders ? parsed : { folders: parsed };
   const exclusions = listOf(exclude).map((folder) => path.resolve(folder));
   const excluded = (file) => exclusions.some((folder) => inside(folder, path.resolve(file)));
   const tree = sourceTrees(excluded, diagnostics),
@@ -277,11 +282,14 @@ export function pluginBuildSourceCheck(setting, diagnostics) {
     const files = byName.get(assembly.name.trim().toLowerCase());
     const projects = files && projectClosure(files, project);
     let candidates = projects ? projects.flatMap(sourcesOf) : everything;
-    let change = null;
-    if (compare === 'content' && projects)
-      ({ change, unknown: candidates } = compareContent(assembly, build, projects, sourcesOf, diagnostics));
-    else if (compare === 'content')
+    let change = null,
+      missing = [];
+    if (compare !== 'time' && projects)
+      ({ change, unknown: candidates, missing } = compareContent(build, projects, sourcesOf));
+    if (compare === 'content' && !projects)
       diagnostics.push(hashesUnavailable(assembly, build, `no project builds ${assembly.name}`));
+    else if (compare === 'content' && missing.length)
+      diagnostics.push(hashesUnavailable(assembly, build, `no matching portable PDB for ${missing.join(', ')}`));
     const newest = newestOf(candidates.filter(({ unsure }) => !unsure)),
       unsure = newestOf(candidates.filter((source) => source.unsure));
     if (!change && newest?.mtimeMs > mtimeMs) change = { ...newest, reason: 'newer' };

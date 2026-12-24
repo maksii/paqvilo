@@ -78,13 +78,19 @@ export function profileDatasets(items = [], label = 'startupProfile.datasets') {
   return datasets;
 }
 
+/** The port of a companion service: Mirage chooses a free one, unless readinessUrl names the port of the program. */
+const companionPort = ({ port, readinessUrl }) => (port === undefined && readinessUrl === undefined ? 0 : port);
+
 function readiness(entry, field) {
-  const { port, readinessPath, readinessUrl } = entry;
+  const { readinessPath, readinessUrl } = entry;
+  const port = companionPort(entry);
   if (port === undefined) {
     if (typeof readinessUrl === 'string' && readinessUrl.includes('${origin}'))
       throw new Error(field + '.readinessUrl takes ${origin} only with port: 0.');
-    if (readinessPath !== undefined || typeof readinessUrl !== 'string' || !URL.canParse(readinessUrl))
-      throw new Error(field + '.readinessUrl must be a loopback URL, or set port: 0 with readinessPath.');
+    if (readinessPath !== undefined)
+      throw new Error(field + '.readinessPath belongs to a port that Mirage chooses: remove it or readinessUrl.');
+    if (typeof readinessUrl !== 'string' || !URL.canParse(readinessUrl))
+      throw new Error(field + '.readinessUrl must be a loopback URL, or leave it out and Mirage chooses a free port.');
     return readinessUrl;
   }
   if (port !== 0) throw new Error(field + '.port must be 0 for dynamic allocation.');
@@ -263,7 +269,7 @@ export function companions(services, at, base, outbound) {
   return serviceApps(apps, at).map((app, index) => ({
     ...app,
     dir: path.resolve(base ?? '.'),
-    dynamic: services[index].port === 0,
+    dynamic: companionPort(services[index]) === 0,
     ...serviceOverrides(services[index], at + '[' + index + ']', outbound),
   }));
 }

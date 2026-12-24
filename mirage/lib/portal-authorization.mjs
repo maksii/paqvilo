@@ -736,6 +736,20 @@ export function createPortalAuthorization({
       if (user && fls && !fls.canWrite(user, logical, column, operation, id))
         throw denied(operation, user, column, logical);
     },
+    /**
+     * Standard model: the first of the columns that column security keeps the site's application user from writing, as
+     * { column, user }, else null. A column with a masking rule is not asked: what a form answers there is not recorded.
+     */
+    refusedColumn(identity, logical, columns, operation, id) {
+      const fls = fieldSecurity();
+      if (enhanced(identity) || !fls?.hasSecuredColumn(logical)) return null;
+      const user = reader(identity);
+      // refusesCondition: the column has a masking rule that this user does not unmask for every record.
+      const column = columns.find(
+        (name) => !fls.canWrite(user, logical, name, operation, id) && !fls.refusesCondition(user, logical, name),
+      );
+      return column === undefined ? null : { column, user };
+    },
     /** The systemuser row a portal read runs as (reader above); a read never creates the application user. */
     readerUser(identity = {}) {
       return reader(identity);

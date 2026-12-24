@@ -11,6 +11,8 @@ const integerSetting = (min, max, unit) => (value, label) => {
 const HEAP_MIN_MB = 256;
 const HEAP_MAX_MB = 1_048_576;
 
+/** startupTimeout when nothing states it: the longest start-up silence allowed, in milliseconds. */
+export const STARTUP_TIMEOUT_DEFAULT = 120_000;
 export const startupTimeoutSetting = integerSetting(1000, 600_000, 'milliseconds');
 export const nodeHeapSetting = integerSetting(HEAP_MIN_MB, HEAP_MAX_MB, 'MB');
 

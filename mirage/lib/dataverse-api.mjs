@@ -127,6 +127,7 @@ import { nodeValue } from './dataverse-json-reader.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
 import { asRolePrivilege, byPrivilegeId } from './dataverse-security-messages.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const GLOBAL_DISCO = 'https://globaldisco.crm.dynamics.com';
@@ -1834,7 +1835,7 @@ async function recordCall(d, route, common) {
     collectionActions: d.operations?.collectionActions,
     collectionFunctions: d.operations?.collectionFunctions,
     embedded: common.embedded,
-    dataverseExpandLimit: d.observed?.dataverseExpandLimit,
+    dataverseExpandLimit: observedValue(d.observed, 'dataverseExpandLimit'),
     dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
     propertyOrder: d.propertyOrder,
     metadataOrders: new Map(),
@@ -2972,6 +2973,7 @@ async function runOperation(d, op, route, paramsText, common, target) {
   if (!result) return { status: 204 };
   // A row below another output of a custom API or a process action (recorded 2026-12-22). The operation has run by then.
   if (result.nestsRow && fullMetadata(call)) throw unknownEntitySet();
+  if (result.unwritable) throw result.unwritable;
   const jsonBody = result.body !== null && typeof result.body === 'object' && !Buffer.isBuffer(result.body);
   if (!jsonBody) return result;
   // Native operation responses are application/json; odata.metadata=minimal with no charset.

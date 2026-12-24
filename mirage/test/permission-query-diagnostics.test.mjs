@@ -144,7 +144,7 @@ test('scoped reads return each row once in both pipelines, and an authored disti
     { pages: [], templates: {}, settings: {}, snippets: {} },
     { fetchXml: (xml) => s.fetchXml(xml, visitor, { portalRequest: true }) },
   );
-  await renderer.renderString(`{% fetchxml rows %}${query(false)}{% endfetchxml %}`, {
+  await renderer.renderString(`{% fetchxml rows %}${query(false)}{% endfetchxml %}{{ rows.results.entities.size }}`, {
     __diagnostics: pageDiagnostics,
     request: { path: '/synthetic/' },
   });
@@ -169,7 +169,7 @@ test('expanded link failures identify generated links, grants and the configured
 test('catalogue platform defaults reach new stores and local overrides keep precedence', () => {
   const platform = { QueryLinkEntityLimit: 50, evidence: 'Invented support-approved setting' };
   mirageSettings({ platform }, 'sites.synthetic.mirage');
-  assert.throws(() => mirageSettings({ platform: { QueryLinkEntityLimit: 50 } }, 'defaults.mirage'), /evidence/);
+  assert.doesNotThrow(() => mirageSettings({ platform: { QueryLinkEntityLimit: 50 } }, 'defaults.mirage'));
   const resolved = resolveMirageConfig({ platform }, { configDir: process.cwd(), sourceRoot: process.cwd() });
   const data = state();
   data.simulator = { platformOverrides: { QueryLinkEntityLimit: 25 } };

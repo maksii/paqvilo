@@ -442,7 +442,8 @@ test('a bare navigation maps the platform script without adding a hold or alteri
   assert.ok(requests.includes(app.url + asset));
   assert.ok(!requests.some((url) => url.includes('/__sim/frame-ready/')));
   assert.deepEqual(await page.evaluate(() => [typeof window.jQuery, document.readyState]), ['undefined', 'complete']);
-  assert.equal(await (await fetch(app.url)).text(), body);
+  // A page of a web template ends with one line end, as on the recorded sites.
+  assert.equal(await (await fetch(app.url)).text(), body + '\r\n');
 });
 
 // @test-kind contract+security: confinement maps only recognized platform assets and refuses unrelated scripts.

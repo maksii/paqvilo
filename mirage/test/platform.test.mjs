@@ -510,6 +510,7 @@ test('mapped form and list query identity, render escaping and original custom s
       return { fullname: '<Ada>', active: true };
     },
     query: async () => ({ value: [{ contactid: 'abc', fullname: '<Ada>' }] }),
+    rules: () => [],
   };
   const portal = {
     forms: [{ id: 'form', name: 'Edit contact', mode: 100000001, js: 'window.formScript=true;' }],

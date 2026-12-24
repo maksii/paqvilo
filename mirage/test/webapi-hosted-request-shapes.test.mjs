@@ -250,8 +250,10 @@ test('a JSON.NET portal routes hosted URL shapes as the hosted Web API does', as
   assert.equal(head.text, '');
 });
 
-test('without the JSON.NET observation the local routes keep their answers', async (t) => {
-  const { call } = await portal(t, { observed: null });
+test('a site without the JSON.NET gateway keeps the local routes', async (t) => {
+  const { call } = await portal(t, {
+    observed: { webApiReadResponse: 'local' },
+  });
   assert.equal((await call('GET', `/_api/x_items(${ITEM})/?$select=x_name`)).status, 404);
 });
 
@@ -270,8 +272,10 @@ test('HEAD and OPTIONS of a published table answer 406 without a site observatio
 });
 
 // @test-kind unproven: HEAD and OPTIONS of an address that names no table were not recorded
-test('the service documents keep their answers without a site observation', async (t) => {
-  const { call } = await portal(t, { observed: null });
+test('the service documents keep their answers on a site without the JSON.NET gateway', async (t) => {
+  const { call } = await portal(t, {
+    observed: { webApiReadResponse: 'local' },
+  });
   for (const route of ['/_api/$metadata', "/_api/EntityDefinitions(LogicalName='x_item')"])
     for (const method of ['HEAD', 'OPTIONS'])
       assert.notEqual((await call(method, route)).status, 406, `${method} ${route}`);

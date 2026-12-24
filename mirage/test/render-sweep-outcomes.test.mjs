@@ -7,7 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderSweep } from '../render-sweep.mjs';
-import { compareBaseline, loadSweepCases, loadSweepExpectations } from '../lib/render-sweep-outcomes.mjs';
+import { FETCH_ERROR_CODE } from '../lib/liquid-fetch-finding.mjs';
+import { INVOCATION_FAILED } from '../lib/permission-limit.mjs';
+import {
+  compareBaseline,
+  liquidErrorTexts,
+  loadSweepCases,
+  loadSweepExpectations,
+} from '../lib/render-sweep-outcomes.mjs';
 import { isPublishedPage, pageAccess } from '../lib/page-access.mjs';
 import { importPortal } from '../lib/importer.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
@@ -416,4 +423,31 @@ test('a JSON response that does not parse fails, and one baseline entry covers a
     loadSweepExpectations(await list('expected.json', [{ outcome: 'server-error', message: 'x' }])),
     /without "route" names a liquid-error by its "message"/,
   );
+});
+
+// @test-kind contract: a sweep and its baseline name the cause that the finding of a failed query has, not only the text of the page
+test('a sweep names the cause of each failed query, and an expected failure can name the text or the cause', () => {
+  const result = {
+    liquidErrors: [{ message: INVOCATION_FAILED }, { message: 'divide by zero' }],
+    liquidNotices: [
+      { code: FETCH_ERROR_CODE, message: 'The query q of x_ref failed: a' },
+      { code: 'liquid-log', message: 'log' },
+    ],
+    inlineErrors: [`Liquid error: ${INVOCATION_FAILED}]`],
+    otherDiagnostics: [],
+  };
+  const cause = `${INVOCATION_FAILED} The query q of x_ref failed: a`;
+  assert.deepEqual(liquidErrorTexts(result), [cause, 'divide by zero']);
+  // A query over a limit has its own finding, so its text is not explained by the cause of another query.
+  assert.deepEqual(liquidErrorTexts({ ...result, otherDiagnostics: ['FETCH_JOIN_LIMIT_EXCEEDED'] }), [
+    cause,
+    INVOCATION_FAILED,
+    'divide by zero',
+    `Liquid error: ${INVOCATION_FAILED}]`,
+  ]);
+  assert.deepEqual(liquidErrorTexts({ ...result, liquidNotices: [] }), [
+    INVOCATION_FAILED,
+    'divide by zero',
+    `Liquid error: ${INVOCATION_FAILED}]`,
+  ]);
 });

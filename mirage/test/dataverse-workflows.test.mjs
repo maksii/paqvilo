@@ -1361,6 +1361,31 @@ it('a PAC-exported WorkflowAction is the list action, and a workflow of another 
   assert.ok(entries.some((entry) => entry.code === 'EXECUTE_WORKFLOW_HOSTED_ACCESS' && entry.severity === 'warning'));
 });
 
+// @test-kind contract: the local list workflow bridge is stricter than a hosted site, so each refused run names its reason
+it('a refused list workflow names the workflow and the criterion that the row does not meet', async (t) => {
+  const { app, post, id, unlisted, filtered, reader } = await portalListWorkflowFixture(t);
+  const findings = async () => {
+    const answer = await fetch(`${app.url}/_sim/api/diagnostics`, { headers: { 'x-sim-csrf': app.csrf } });
+    const { diagnostics } = await answer.json();
+    return diagnostics.filter((entry) => entry.code === 'EXECUTE_WORKFLOW_HOSTED_ACCESS');
+  };
+  for (let run = 0; run < 2; run += 1) assert.equal((await post({ recordId: filtered })).status, 403);
+  const [unmet, ...repeated] = await findings();
+  assert.equal(repeated.length, 0, 'one finding for one cause');
+  const { name } = app.store.tableRows('workflow').find((row) => row.workflowid === id);
+  assert.deepEqual([unmet.severity, unmet.table, unmet.workflow], ['warning', 'contoso_widget', name]);
+  assert.match(unmet.criterion, /attribute="name" operator="eq" value="alpha"/);
+  assert.ok(unmet.message.includes(name) && unmet.message.includes(unmet.criterion), unmet.message);
+  assert.match(unmet.message, /not available for the selected record/);
+
+  assert.equal((await post({ session: reader })).status, 403);
+  assert.equal((await post({ workflowId: unlisted })).status, 403);
+  const messages = (await findings()).map((entry) => entry.message);
+  assert.equal(messages.length, 3);
+  assert.ok(messages.some((message) => message.includes('requires read and write access')));
+  assert.ok(messages.some((message) => message.includes('not available on the list')));
+});
+
 // @test-kind observation: paqvilo-developer hosted-f2 summary-F2 OPS-01f (workflow-v2.json, runs a and b, 2026-11-26): with a token the hosted service runs any on-demand workflow on the posted record as the site's application user, with no list action, signed configuration or table permission (204); without a token it runs nothing and answers 200 with an empty body; a workflow of another table answers 500 with the Dataverse message. Mirage does this only with observed.executeWorkflowAccess any-on-demand
 it('observed any-on-demand access runs the posted workflow as the hosted service does', async (t) => {
   const { app, post, unlisted, otherTable, selected, filtered, reader } = await portalListWorkflowFixture(t, {

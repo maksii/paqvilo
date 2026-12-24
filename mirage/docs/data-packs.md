@@ -266,10 +266,9 @@ profiles:
 To run a .NET Azure Functions project as a companion, use the [local Functions host](azure-functions.md).
 
 A companion runs **trusted local code with Mirage administration access**. Use an argument array and a working
-directory under the catalogue folder. For fixed ports use `readinessUrl` as above. For an ephemeral port use
-`port: 0` with an optional `readinessPath` (default `/`) or `readinessUrl: '${origin}/ready'`.
-Bind the child to `127.0.0.1` on the supplied
-`PORT`. Mirage reserves all ports before starting the first service. It starts services in order, waiting for a
+directory under the catalogue folder. Mirage chooses a free port for each service, as with `port: 0`, and asks
+`readinessPath` (default `/`) whether the service is ready. Bind the child to `127.0.0.1` on the supplied `PORT`. For a
+program with a port of its own, state `readinessUrl` with that port, as above. Mirage reserves all ports before starting the first service. It starts services in order, waiting for a
 successful loopback GET without following redirects. A ready listener already on a fixed port is refused.
 The startup guard defaults to 120 seconds and accepts `timeoutMs` from 1,000 to 300,000.
 
@@ -289,7 +288,6 @@ profiles:
     companionServices:
       - name: relay
         command: [node, relay.mjs]
-        port: 0
         readinessPath: /ready
         passEnv: [SAMPLE_RELAY_ROOT]
         captureStderr: true
@@ -297,7 +295,6 @@ profiles:
         environmentVariables: { sample_Relay: '${origin}/messages' }
       - name: worker
         command: [node, worker.mjs]
-        port: 0
         readinessPath: /health
         env:
           RELAY_URL: '${relay.origin}'
@@ -468,6 +465,42 @@ details, which also apply to the `devServer.env` of a [Code App](code-apps.md), 
   value that looks like a secret; the diagnostic `COMPANION_PLAIN_SECRET` then names it. A value stays masked while a
   setting that is not listed, of this or another service in the group, has the same value and is masked. The credentials
   Mirage issues and the common forms of credentials are always masked.
+
+#### Which keys a service needs
+
+`name` and `command` are enough for a program that listens on `PORT` and answers `/`. Add another key only when its line
+applies:
+
+| Key                                             | State it when                                                                                                         |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `cwd`                                           | the program must run in another folder than that of the configuration file                                            |
+| `readinessPath`                                 | the program does not answer `/`                                                                                       |
+| `readinessUrl`                                  | the program has a port of its own                                                                                     |
+| `timeoutMs`                                     | the program needs more than two minutes to become ready                                                               |
+| `env`, `passEnv`                                | the program needs a value                                                                                             |
+| `plainEnv`                                      | a value that is no secret is masked in the log                                                                        |
+| `logFile`                                       | you want to read the output later                                                                                     |
+| `captureStderr`                                 | there is no `logFile`, and a failed start must show the last error lines. With `logFile` the error names the file     |
+| `stdin: pipe`                                   | the program must clean up when the runtime is killed. A program that reads its input to the end waits forever with it |
+| `outbound: loopback-only`                       | the service must not call other hosts. We advise it for each service that needs no real host                          |
+| `admin: false`                                  | the service does not call `/_sim/api`. We advise it for each such service, which then gets no administration token    |
+| `managedIdentity`, `entraAuthority`, `clientId` | the service signs in                                                                                                  |
+| `rewriteFrom`, `pluginOutbound`                 | plug-ins call the real address of the service                                                                         |
+
+Several services can share their lines with a YAML anchor:
+
+```yaml
+companionServices:
+  - &local
+    name: orders
+    command: [node, orders.mjs]
+    admin: false
+    outbound: loopback-only
+    logFile: true
+  - <<: *local
+    name: prices
+    command: [node, prices.mjs]
+```
 
 #### Outbound guard
 
@@ -1089,7 +1122,7 @@ visitor's current permissions. A changed, foreign or reused-elsewhere value is r
 `InvalidDataSummaryRequest` before any read, and a value is valid only while the simulator that signed it runs.
 
 Generative AI governance for site users (Copilot hub, at tenant, environment or site level) is not in the export. Record a
-site whose governance blocks it as `observed.siteUserGenerativeAi: disabled` with evidence: every summary request then
+site whose governance blocks it as `observed.siteUserGenerativeAi: disabled`: every summary request then
 answers 400 `90041001` `Generative AI features are disabled` before the site switch, any read or the pack. Hosted model
 output and the hosted recommendation format are not modelled. Without the pack, normal portal dispatch applies.
 [Power Pages Data Summarization API](https://learn.microsoft.com/en-us/power-pages/configure/data-summarization-api)

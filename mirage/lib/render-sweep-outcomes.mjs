@@ -4,6 +4,8 @@
  */
 import fs from 'node:fs/promises';
 import YAML from 'yaml';
+import { FETCH_ERROR_CODE } from './liquid-fetch-finding.mjs';
+import { INVOCATION_FAILED, isReadLimit } from './permission-limit.mjs';
 
 /** How a swept request can fail; an expectation names one or more of these. */
 const SWEEP_OUTCOMES = ['liquid-error', 'server-error', 'request-failed', 'injected', 'invalid-json', 'expectation'];
@@ -147,6 +149,21 @@ export function resultOutcomes(result) {
   return outcomes;
 }
 
+/**
+ * The Liquid errors of a result. The page prints one text for every failed query, so each of them stands here with the cause
+ * that its finding names: an expected failure can name the text or the cause. A query over a limit has another finding, and
+ * its text stays as it is.
+ */
+export function liquidErrorTexts(result) {
+  const printed = [...(result.liquidErrors ?? []).map(({ message }) => message), ...(result.inlineErrors ?? [])];
+  const causes = (result.liquidNotices ?? [])
+    .filter(({ code }) => code === FETCH_ERROR_CODE)
+    .map(({ message }) => `${INVOCATION_FAILED} ${message}`);
+  if (!causes.length) return printed;
+  const limited = (result.otherDiagnostics ?? []).some((code) => isReadLimit({ code }));
+  return [...causes, ...(limited ? printed : printed.filter((text) => !text.includes(INVOCATION_FAILED)))];
+}
+
 const splitUrl = (url) => {
   const parsed = new URL(url, 'http://local.invalid'); // NOSONAR: reserved placeholder host, not a real transport
   parsed.searchParams.sort();
@@ -162,7 +179,7 @@ function observations(runs) {
       url: result.url,
       persona: result.role ?? run.persona,
       outcomes: resultOutcomes(result),
-      errors: [...result.liquidErrors.map((diagnostic) => diagnostic.message), ...result.inlineErrors],
+      errors: liquidErrorTexts(result),
     })),
   );
 }

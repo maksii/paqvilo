@@ -134,7 +134,7 @@ import {
 } from './plugin-query.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
 import {
-  anyFilterLinks,
+  anyLinksWith,
   compilePermissionFetchXml,
   grantsRight,
   belowInactiveParent,
@@ -142,6 +142,8 @@ import {
   filledLookup,
   isAnonymous,
   holdsNoPermissionRow,
+  holdsOnlyIgnoredCustomAccess,
+  isListedLookupJoin,
   isRecordedAnonymousLink,
   isOuterLink,
   openViewJoins,
@@ -155,11 +157,13 @@ import {
 } from './permission-query.mjs';
 import { recordedRequest } from './inactive-parent.mjs';
 import { PERMISSION_OPERATIONS } from './permission-shape.mjs';
+import { fetchRight, rightOperation } from './liquid-fetch-rights.mjs';
 import {
   compileCustomTablePermission,
   customTablePermissionFilter,
   customTablePermissionDefinition,
 } from './custom-table-permission.mjs';
+import { expandLambdas, filterLambdas, lambdaTables, refusesNestedLambda } from './lambda-permissions.mjs';
 import { rebindPermissionQuery } from './permission-query-mutation.mjs';
 import { assertPortalAggregateOrders, preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { zoneOffsetFunction } from './portal-query-time-zone.mjs';
@@ -233,19 +237,20 @@ import {
   structuralIntersects,
   xmlEscapeAttribute,
 } from './fetchxml-engine.mjs';
+import { observedValue } from './observed-settings.mjs';
 import { fetchColumnReads, odataColumnReads } from './query-column-reads.mjs';
 import {
   columnValue,
   compileODataPredicate,
   evaluateApply,
   expressionPaths,
+  outerLambdas,
   parseApply,
   parseExpand,
   parseODataExpression,
   parseOrderBy,
   parseSelect,
   sortRows,
-  separateLambdas,
 } from './odata-query.mjs';
 import {
   fieldKind,
@@ -399,7 +404,12 @@ function portalApplyAnswer(steps, rows, applyContext, options, observed) {
   if (options.portalRequest === true && navigationGroupby(steps)) return navigationGroups(steps, rows, applyContext);
   if (options.portalRequest === true && filteredAggregate(steps))
     return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
-  if (options.portalRequest === true && observed?.webApiApply === 'rows-only' && rowsOnlyApply(steps)) {
+  if (
+    options.portalRequest === true &&
+    !options.dataSummary &&
+    observedValue(observed, 'webApiApply') === 'rows-only' &&
+    rowsOnlyApply(steps)
+  ) {
     const matched = steps[0].kind === 'filter' ? evaluateApply([steps[0]], rows, applyContext).rows : rows;
     return { value: matched.map(() => ({})), rowsOnly: true };
   }
@@ -676,6 +686,9 @@ function rebaseAfterCallbacks(store, ...states) {
   if (pending.rowVersion != null) merged.rowVersion = Math.max(merged.rowVersion ?? 0, pending.rowVersion);
   return merged;
 }
+// Why the any or all of a portal $filter can depend on rows that the visitor may not read (PERMISSION_LAMBDA_UNCHECKED).
+const LAMBDA_ON_OTHER_ROWS = 'The portal checks the table permission and the condition on separate rows',
+  LAMBDA_WITHOUT_PERMISSION = 'Inside $expand the portal does not check the table permission';
 // Tracing (trace-store.mjs): a read inside one of these spans is already covered and opens no store span of its own.
 const COVERED_READS = new Set(['dataverse', 'store', 'read', 'bulk']);
 const READ_LABEL = { retrieve: 'Retrieve', retrievemultiple: 'RetrieveMultiple', fetchxml: 'FetchXml' };
@@ -1040,9 +1053,13 @@ function addFormattedLookupValue(out, key, value, mapping, mappings, tables) {
   if (target) out[name + formattedAnnotation] = primaryNameValue(targetMapping, target, relationship.entity) ?? '';
 }
 
+/** `invalidName` marks the error for a caller that shows it in another place (previewQuery in liquid.mjs). */
+const invalidName = (name, ...details) =>
+  Object.assign(new DataError(`Invalid entity or field name: ${name}`, 400, 'InvalidRequest', ...details), {
+    invalidName: true,
+  });
 const safeName = (name) => {
-  if (!/^[\w.-]+$/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name))
-    throw new DataError(`Invalid entity or field name: ${name}`);
+  if (!/^[\w.-]+$/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) throw invalidName(name);
   return name;
 };
 const scalar = (value) => (value && typeof value === 'object' ? (value.id ?? value.value ?? value) : value);
@@ -1966,6 +1983,13 @@ function traceRetentionError(original, persistence) {
   return failure;
 }
 
+/** An update that names a state without a status reason takes the default one of that state. */
+function stampDefaultStatus(mapping, row, data) {
+  if (!own(data, 'statecode') || own(data, 'statuscode')) return;
+  const status = mapping.stateStatusDefaults?.[scalar(row.statecode)];
+  if (status !== undefined) row.statuscode = clone(status);
+}
+
 function concurrencyBehaviorOption(options) {
   if (options.omitConcurrencyBehavior) return { concurrencyBehavior: null };
   if (options.pluginConcurrencyBehavior === undefined) return {};
@@ -1984,8 +2008,10 @@ function concurrencyBehaviorOption(options) {
   if (filledLookup(rule)) return field(row, filledLookup(rule)) != null;
   if (rule.identityRelationship) return permissionIdentityRelationshipAllows(store, rule, row, identity, memo);
   const column = permissionGrantColumn(rule, mapping.idColumn);
-  if (scope === 'contact' && contactlessCreate(store, operation, row, column)) return true;
-  if ((scope === 'contact' || scope === 'account') && !lookupMatchesTable(row, column, scope)) return false;
+  if (scope === 'contact' || scope === 'account') {
+    if (ownerlessCreate(store, rule, { operation, row, column, identity })) return true;
+    if (!lookupMatchesTable(row, column, scope)) return false;
+  }
   const value = scalar(field(row, column));
   if (scope === 'self' || scope === 'contact')
     return Boolean(identity.contactId || identity.id) && equal(value, identity.contactId ?? identity.id);
@@ -1994,20 +2020,68 @@ function concurrencyBehaviorOption(options) {
   throw new DataError(`Unsupported permission scope ${scope}`);
 }
 
-// observed.contactScopeUnboundCreate: admit — a Create whose row leaves a Contact-scope grant's contact lookup empty is
-// admitted by that grant; the scope then limits later reads and writes of the row (dec17-portal scope-item-contact-parent
-// contact.a and contact.b: a Web API POST without the contact bind answered 204, its DELETE 403). By default the new row
-// must name the visitor's contact.
-function contactlessCreate(store, operation, row, column) {
-  return (
-    creatingRow(store, operation, row) &&
-    store.observed?.contactScopeUnboundCreate === 'admit' &&
-    field(row, column) == null
-  );
+const RIGHT_NAMES = {
+  read: 'Read',
+  create: 'Create',
+  update: 'Write',
+  delete: 'Delete',
+  append: 'Append',
+  appendTo: 'Append To',
+};
+const EVERY_RIGHT = Object.keys(RIGHT_NAMES);
+// The creates without the contact or the account of the visitor that are recorded, two runs each: the scope and the exact
+// rights of the permission, and whether the visitor is signed in. By default the create is a Web API request that names no
+// other row; `binds` admits a row of another lookup, `form` a basic form on a page. The signed-in visitors held a Self permission on
+// contact with Read, Append and Append To. A further recorded combination is one more line here.
+const RECORDED_UNBOUND_CREATES = [
+  { scope: 'contact', signedIn: true, rights: EVERY_RIGHT, binds: true },
+  { scope: 'contact', signedIn: true, rights: EVERY_RIGHT.filter((right) => right !== 'delete'), form: true },
+  { scope: 'contact', signedIn: true, rights: ['create', 'read', 'update'] },
+  { scope: 'contact', signedIn: true, rights: ['create', 'read'] },
+  { scope: 'contact', signedIn: true, rights: ['create'] },
+  { scope: 'contact', signedIn: false, rights: EVERY_RIGHT },
+  { scope: 'account', signedIn: false, rights: EVERY_RIGHT },
+];
+const exactRights = (rule, rights) => EVERY_RIGHT.every((right) => grantsRight(rule, right) === rights.includes(right));
+const recordedVisitors = (rule, identity) =>
+  RECORDED_UNBOUND_CREATES.filter(({ scope, signedIn }) => scope === rule.scope && signedIn === !isAnonymous(identity));
+const recordedUnboundCreate = (rule, identity) =>
+  recordedVisitors(rule, identity).find(({ rights }) => exactRights(rule, rights));
+
+// A Create whose row leaves the contact or account lookup of a Contact- or Account-scope grant empty. The portal admits the
+// recorded ones under standard authorization (RECORDED_UNBOUND_CREATES); the scope then limits later reads and writes: the
+// visitor cannot read, change or delete the row. In every other state the row still needs its contact or account.
+// observed.contactScopeUnboundCreate: "admit" admits every such portal create of a Contact scope, "contact-required" none.
+function ownerlessCreate(store, rule, { operation, row, column, identity }) {
+  if (!creatingRow(store, operation, row) || field(row, column) != null) return false;
+  const mode = store.observed?.contactScopeUnboundCreate;
+  if (mode === 'contact-required') return false;
+  if (mode === 'admit' && rule.scope === 'contact') return true;
+  return !unrecordedOwnerlessCreate(store, rule, { operation, row, identity }).length;
+}
+
+/** What keeps a create without the visitor's contact or account from being a recorded one; empty for a recorded one. */
+function unrecordedOwnerlessCreate(store, rule, { operation, row, identity }) {
+  const visitors = recordedVisitors(rule, identity);
+  const recorded = recordedUnboundCreate(rule, identity);
+  const rights = EVERY_RIGHT.filter((right) => grantsRight(rule, right)).map((right) => RIGHT_NAMES[right]);
+  const permission = `the permission ${rule.name ?? rule.id}`;
+  return [
+    [
+      store.webApiCreatedRows.has(row) || (identity.basicForm && (!recorded || recorded.form)),
+      identity.basicForm
+        ? 'a basic form saves the row with these rights'
+        : 'the create is no Web API request and no basic form of a page',
+    ],
+    [!store.enhancedAuthorization(), 'the site uses enhanced authorization'],
+    [visitors.length > 0, `the visitor is signed in and ${permission} has Account scope`],
+    [!visitors.length || recorded, `${permission} gives exactly ${rights.join(', ')}`],
+    [operation === 'create' || !recorded || recorded.binds, 'the row names a row of another lookup'],
+  ].flatMap(([known, fact]) => (known ? [] : [fact]));
 }
 
 // The Create of a row, and the Append To its own lookup binds need while that Create validates them: an unbound create
-// admitted by observed.contactScopeUnboundCreate or parentScopeUnboundCreate binds its other lookups too (dec17-portal
+// admitted under a Contact or a Parent scope (ownerlessCreate, unboundParentCreate) binds its other lookups too (dec17-portal
 // scope-item-contact-parent, runs a and b: contact.a/b create-parent bound the probe without a contact, contactread.a/b
 // create-contact bound the contact without a probe; both 204).
 function creatingRow(store, operation, row) {
@@ -2211,6 +2285,20 @@ function namesODataPipeline(error) {
   return error;
 }
 
+/** The Update inside the Associate of a row that a form has just created; the form tells a step that refuses it (savedLinkRefusal). */
+function* savedLinkUpdate(update) {
+  try {
+    yield* update;
+  } catch (error) {
+    if (error?.traceError?.step && (error.status ?? 400) < 500) savedLinkRefusals.add(error);
+    throw error;
+  }
+}
+const savedLinkRefusals = new WeakSet();
+/** The step that refused the Update inside the Associate of a new row: { step, message }; null for any other error. */
+export const savedLinkRefusal = (error) =>
+  savedLinkRefusals.has(error) ? { step: error.traceError.step, message: error.message } : null;
+
 const dataverseFields = (options) => (options.dataverseWebApi ? options.metadata : null);
 
 // The rows of a collection expansion as projectRow writes them.
@@ -2360,6 +2448,8 @@ export class DataStore {
     // paging can bind to the data without digesting the whole state per request.
     this.revision = 0;
     this.isolatedCount = 0;
+    // The rows that a portal Web API request creates (ownerlessCreate).
+    this.webApiCreatedRows = new WeakSet();
     trackWork(this);
   }
   /**
@@ -3252,7 +3342,7 @@ export class DataStore {
     };
     const admitted =
       fetchXml != null
-        ? this.collectPortalFetchReadSources(fetchXml, right, permitted, addRead)
+        ? this.collectPortalFetchReadSources(fetchXml, { right, identity }, permitted, addRead)
         : this.collectPortalNavigationReadSources(
             { table, id, expand, navigation, queryPaths },
             permitted,
@@ -3429,10 +3519,10 @@ export class DataStore {
     result.totalRecordCount = 0;
     return result;
   }
-  collectPortalFetchReadSources(xml, right, permitted, addRead) {
+  collectPortalFetchReadSources(xml, { right, identity }, permitted, addRead) {
     const fetch = parseFetchXml(xml);
     const root = fetch.children.find((node) => node.name === 'entity')?.attrs.name;
-    const operation = this.liquidFetchPermissionOptions({ right }).operation;
+    const { operation } = this.liquidFetchPermissionOptions({ right }, identity, fetch);
     if (!root || !permitted(this.resolveMapping(root).logicalName, operation)) return false;
     const visit = (node) => {
       if (node.name === 'link-entity' && node.attrs.name && permitted(this.resolveMapping(node.attrs.name).logicalName))
@@ -3531,7 +3621,7 @@ export class DataStore {
     const joined = new Map();
     if (options.liquidTag !== true || identity.admin || this.state.settings.permissionMode === 'permissive')
       return joined;
-    const operation = this.liquidFetchPermissionOptions(options).operation ?? 'read';
+    const { operation = 'read' } = this.liquidFetchPermissionOptions(options, identity, plan.fetch);
     if (operation !== 'read' || !plan.links.length) return joined;
     const parents = new Map();
     const root = this.resolveMapping(plan.root.attrs.name).logicalName;
@@ -5318,6 +5408,17 @@ export class DataStore {
         previous,
       );
   }
+  /**
+   * Append and AppendTo for the lookups that PreValidation steps add to a Create, as for the lookups the caller sends. The
+   * lookups that a PreOperation step adds need neither (both recorded 2026-12-24, two runs).
+   */
+  authorizeAddedLookups(mapping, target, sent, options) {
+    const added = [...(this.pluginStepColumns?.get(target) ?? [])].filter(
+      (name) => own(target, name) && !own(sent, name),
+    );
+    if (added.length)
+      options.authorizeStepLookups?.(mapping, Object.fromEntries(added.map((name) => [name, target[name]])));
+  }
   skipExportedPluginPhase(mapping, operation, stage, options, stepsRun) {
     if (
       this.pluginPipeline &&
@@ -5593,10 +5694,7 @@ export class DataStore {
   /** The mapping of a table by its logical or set name. `readOnly`: as for tableRows, for a caller that changes nothing of it. */
   resolveMapping(entity, { readOnly = false } = {}) {
     // A missing or empty name matches no table; an absent logical name is an invalid argument, not a table lookup.
-    if (typeof entity !== 'string' || entity === '')
-      throw new DataError(`Invalid entity or field name: ${entity}`, 400, 'InvalidRequest', {
-        innerCode: '0x80040203',
-      });
+    if (typeof entity !== 'string' || entity === '') throw invalidName(entity, { innerCode: '0x80040203' });
     safeName(entity);
     let logical = entity;
     let m = own(this.state.mappings, entity) ? memberOf(this.state.mappings, entity, readOnly) : undefined;
@@ -5626,13 +5724,47 @@ export class DataStore {
     if (extra) resolved.relationships = { ...extra, ...m?.relationships };
     return resolved;
   }
+  /**
+   * The empty contact or account lookup that keeps a visitor's Contact- or Account-scope permission off this row, as
+   * { rule, scope, column }; null when there is none.
+   */
+  emptyOwnerColumn(mapping, row, identity) {
+    for (const rule of this.rules(mapping.logicalName, 'read', identity)) {
+      if (rule.scope !== 'contact' && rule.scope !== 'account') continue;
+      const column = permissionGrantColumn(rule, mapping.idColumn);
+      if (field(row, column) == null) return { rule, scope: rule.scope, column };
+    }
+    return null;
+  }
+  /** The finding about a new row that its visitor cannot read because it names no contact or account; null without one. */
+  hiddenCreateFinding(mapping, id, identity) {
+    const row = this.findByKey(mapping, id, { readOnly: true });
+    if (!row || this.allowed(mapping.logicalName, 'read', row, identity)) return null;
+    const empty = this.emptyOwnerColumn(mapping, row, identity);
+    if (!empty) return null;
+    const { rule, scope, column } = empty;
+    const needs = ['append', 'appendTo'].every((right) => grantsRight(rule, right))
+      ? ''
+      : ' For that the permission also needs Append and Append To.';
+    const bind = isAnonymous(identity)
+      ? `Only a signed-in visitor can bind ${column} to their ${scope}.`
+      : `Bind ${column} to the ${scope} of the visitor in the request.${needs}`;
+    return {
+      code: 'WEBAPI_CREATED_ROW_HIDDEN',
+      severity: 'warning',
+      table: mapping.logicalName,
+      column,
+      message: `The visitor created a row of ${mapping.logicalName} that they cannot read, change or delete, because its ${scope} column ${column} is empty and their table permission has ${scope === 'account' ? 'Account' : 'Contact'} scope. The portal admits this create. ${bind}`,
+    };
+  }
   enhancedAuthorization() {
     return this.portalAuthorization?.describe().model === 'enhanced';
   }
   /**
    * The permissions that give `identity` an operation on a table, or that a read may pass through (parentRight).
+   * `ownerless` adds the recorded permissions that let a visitor without a contact create a row (createRules).
    */
-  rules(entity, operation, identity = {}) {
+  rules(entity, operation, identity = {}, { ownerless = false } = {}) {
     // Recorded under standard authorization only: a mapped security role still needs Read on the parent table.
     if (isParentOfRead(operation) && this.enhancedAuthorization()) return this.rules(entity, 'read', identity);
     // "Disable anonymous access", a tenant governance
@@ -5671,15 +5803,24 @@ export class DataStore {
     // First which permissions decide, then what they give a visitor without a contact: one that gives nothing still closes
     // the rights that it shares with a permission directly below an inactive one.
     const deciding = decidingGrants(usable, operation);
-    return anonymous ? deciding.filter((p) => this.grantsWithoutContact(p, operation, identity)) : deciding;
+    if (!anonymous) return deciding;
+    return deciding.filter(
+      (p) =>
+        this.grantsWithoutContact(p, operation, identity) || (ownerless && Boolean(recordedUnboundCreate(p, identity))),
+    );
+  }
+  /** The permissions that may admit a new row; for the row of a Web API request also the recorded ones without a contact. */
+  createRules(mapping, row, identity) {
+    return this.rules(mapping.logicalName, 'create', identity, { ownerless: this.webApiCreatedRows.has(row) });
   }
   /**
    * Whether a table permission counts for a visitor without a contact. For a read, the
    * Contact, Account and Self scopes and parent chains rooted in them count: the portal
    * compares with the empty id (visitorId), so a list answers 200 without rows and a read by
-   * id 403 90040120 (recorded 2026-12-24, two runs). They give no write, except a create
-   * without a parent below them (createsWithoutSignIn). A permission directly below an inactive one gives each
-   * of its rights (recorded 2026-12-24, two runs), where recordedRequest lets it count.
+   * id 403 90040120 (recorded 2026-12-24, two runs). They give no change and no delete (recorded,
+   * two runs), and of the creates only the recorded ones of createRules and those without a
+   * parent below them (createsWithoutSignIn). A permission directly below an inactive one gives
+   * each of its rights (recorded 2026-12-24, two runs), where recordedRequest lets it count.
    */
   grantsWithoutContact(rule, operation, visitor, seen = new Set()) {
     const scope = rule.scope ?? 'global';
@@ -5782,8 +5923,11 @@ export class DataStore {
     const cached = row && typeof row === 'object' ? memo.results.get(row) : null;
     if (cacheKey != null && cached?.has(cacheKey)) return cached.get(cacheKey);
     const nextChain = new Set([...chain, visit]);
-    const result = memo
-      .rules(mapping.logicalName, operation, identity)
+    const rules =
+      operation === 'create' && this.webApiCreatedRows.has(row)
+        ? this.createRules(mapping, row, identity)
+        : memo.rules(mapping.logicalName, operation, identity);
+    const result = rules
       .filter((rule) => !permissionId || equal(rule.id, permissionId))
       .some((rule) => permissionRuleAllows(this, rule, { row, mapping, identity, memo, nextChain, operation }));
     if (cacheKey != null && row && typeof row === 'object') {
@@ -5796,8 +5940,36 @@ export class DataStore {
     }
     return result;
   }
+  /** Why a create without the visitor's contact or account is refused although the hosted site may accept it, or ''. */
+  ownerlessCreateHint(mapping, operation, row, identity) {
+    if (!creatingRow(this, operation, row) || !row || this.observed?.contactScopeUnboundCreate != null) return '';
+    // Also a permission that gives this visitor nothing (rules leaves it out), as a Contact one without a contact.
+    const held = (this.portalPermissions ?? this.state.permissions).filter(
+      (rule) =>
+        rule.enabled !== false &&
+        grantsRight(rule, 'create') &&
+        !holdsNoPermissionRow([rule], mapping.logicalName, identity),
+    );
+    for (const rule of held) {
+      const { scope } = rule,
+        column = permissionGrantColumn(rule, mapping.idColumn);
+      if ((scope !== 'contact' && scope !== 'account') || field(row, column) != null) continue;
+      const facts = unrecordedOwnerlessCreate(this, rule, { operation, row, identity }).join(' and ');
+      if (!facts) continue;
+      const bind = isAnonymous(identity)
+        ? `Only a signed-in visitor can bind ${column} to their ${scope}`
+        : `Bind ${column} to the ${scope} of the visitor`;
+      const setting =
+        scope === 'contact' && !isAnonymous(identity)
+          ? ' To accept such rows here, set observed.contactScopeUnboundCreate to admit.'
+          : '';
+      return `. The new row leaves its ${scope} column ${column} empty. The hosted site may accept it: Mirage refuses because this case is not recorded (${facts}). ${bind}: without it the visitor cannot read the row afterwards.${setting}`;
+    }
+    return '';
+  }
   assertAllowed(entity, operation, row, identity, related) {
-    const memo = this.permissionMemo({ portalRead: operation === 'read' });
+    const memo = this.permissionMemo({ portalRead: operation === 'read' }),
+      mapping = this.resolveMapping(entity);
     if (this.allowed(entity, operation, row, identity, new Set(), null, memo))
       this.tracePermission(entity, operation, identity, memo, { result: 'allow' });
     else {
@@ -5840,7 +6012,7 @@ export class DataStore {
           operation,
           table: entity,
           permissions,
-          message,
+          message: message + this.ownerlessCreateHint(mapping, operation, row, identity),
           model,
         },
         ...(related ? { related } : {}),
@@ -6454,7 +6626,7 @@ export class DataStore {
       fetchLimits: fetchLimitsOf(platform),
       // "strict" rejects FetchXML columns that complete Solution metadata lacks.
       fetchColumnValidation: settings.fetchColumnValidation,
-      fetchAllWithoutFilter: this.observed?.fetchAllWithoutFilter,
+      fetchAllWithoutFilter: observedValue(this.observed, 'fetchAllWithoutFilter'),
     };
   }
   /**
@@ -6954,6 +7126,12 @@ export class DataStore {
     const target = this.pathMapping(ctx, mapping, segments.slice(0, -1));
     return ctx.definition(target.logicalName, segments.at(-1));
   }
+  /** The $filter of one $expand. */
+  expandPredicate(ctx, spec, target, query) {
+    const expression = parseODataExpression(spec.filter, query);
+    const lambdas = query.lambdaReads?.(expression, spec.navigation, target);
+    return compileODataPredicate(expression, target, { ...ctx, ...lambdas });
+  }
   /** Compile nested $expand options once per query. */
   prepareExpand(ctx, mapping, specs, query, portalPrimaryOrder = false) {
     return specs.map((spec) => {
@@ -6972,7 +7150,7 @@ export class DataStore {
         sourceLogical: mapping.logicalName,
         rel,
         target,
-        predicate: spec.filter ? compileODataPredicate(parseODataExpression(spec.filter, query), target, ctx) : null,
+        predicate: spec.filter ? this.expandPredicate(ctx, spec, target, query) : null,
         order: parseOrderBy(spec.orderby, query),
         primaryOrder:
           (query.dataverseExpand || portalPrimaryOrder) &&
@@ -6989,6 +7167,7 @@ export class DataStore {
           ...query,
           pickedParents: undefined,
           ordersHiddenChildren: false,
+          lambdaReads: undefined,
         }),
         providerRows: rel.many !== false && this.portalProviderExpansion(target),
       };
@@ -7777,14 +7956,63 @@ export class DataStore {
     // The platform reads $apply instead of $filter when a request has both.
     if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply)) {
       const expression = parseODataExpression(p.$filter, queryOptions);
-      const separate = this.opensUncheckedReads(options, ctx.identity) ? separateLambdas(expression) : new Set();
-      if (separate.size) this.reportLambdas(separate, mapping, ctx, options);
-      rows = rows.filter(compileODataPredicate(expression, mapping, { ...ctx, separateLambdas: separate }));
+      const lambdas = this.lambdaReads(expression, mapping, ctx, options);
+      rows = rows.filter(compileODataPredicate(expression, mapping, { ...ctx, ...lambdas }));
     }
     return rows;
   }
+  /** The permissions and relationships that decide which rows the lambdas of a $filter read (lambda-permissions.mjs). */
+  lambdaTables({ identity }) {
+    return lambdaTables(
+      (table) => this.rules(table, 'read', identity),
+      (table, navigation) => {
+        const link = this.relationshipsFor(this.resolveMapping(table), identity)[navigation];
+        return link
+          ? { table: this.resolveMapping(link.entity).logicalName, manyToMany: Boolean(link.intersect) }
+          : null;
+      },
+    );
+  }
+  /** The lambdas of a list's $filter that read rows without their table permission, for compileODataPredicate. */
+  lambdaReads(expression, mapping, ctx, options) {
+    if (!this.opensUncheckedReads(options, ctx.identity) || !outerLambdas(expression).length) return {};
+    const tables = this.lambdaTables(ctx);
+    if (refusesNestedLambda(expression, mapping.logicalName, tables))
+      throw new DataError(
+        'The portal Web API refuses any or all around another any or all over a table with a Contact permission.',
+        400,
+        'InvalidQuery',
+        { phase: 'backend', innerCode: '0x80060888' },
+      );
+    const { ownTable, ...lambdas } = filterLambdas(expression, mapping.logicalName, tables);
+    this.reportLambdas(lambdas.uncheckedLambdas, mapping, ctx, options, LAMBDA_ON_OTHER_ROWS);
+    const tests = ownTable.map((navigation) => this.pointsAtReadableRow(mapping, navigation, ctx, options));
+    return { ...lambdas, readableRow: (row) => tests.every((test) => test(row)) };
+  }
+  /** Whether a row points at a permitted row of its own table: the test of an `any` over the rows that point at it. */
+  pointsAtReadableRow(mapping, navigation, ctx, options) {
+    const { logicalName: table } = mapping;
+    const { from, to } = this.relationshipsFor(mapping, ctx.identity)[navigation];
+    options.reportUncheckedRead?.({
+      code: 'PERMISSION_LAMBDA_OWN_TABLE',
+      severity: 'warning',
+      table,
+      message: `The $filter tests with any the rows of ${table} that point at each row through ${to}. The portal then keeps a row only when its own ${to} leads to a row that the visitor may read, so rows can be missing although the visitor may read them and the matching row. Ask for the matching rows with a $filter on ${table} itself and read ${to} from the answer.`,
+    });
+    const above = { entity: table, from: to, to: from, many: false };
+    return (row) => ctx.related(row, above, table).length > 0;
+  }
+  /** The same for the $filter of each $expand directly in a list. */
+  expandLambdaReads(ctx, mapping, options) {
+    if (options.id != null || options.ids || !this.opensUncheckedReads(options, ctx.identity)) return undefined;
+    return (expression, navigation, target) => {
+      const lambdas = new Set(expandLambdas(expression, mapping.logicalName, navigation, this.lambdaTables(ctx)));
+      this.reportLambdas(lambdas, target, ctx, options, LAMBDA_WITHOUT_PERMISSION);
+      return { uncheckedLambdas: lambdas };
+    };
+  }
   /** Tells the developer which tables a visitor can test beyond the rows that table permissions let them read. */
-  reportLambdas(lambdas, mapping, ctx, options) {
+  reportLambdas(lambdas, mapping, ctx, options, reason) {
     const tables = new Set(
       [...lambdas].map(
         (node) =>
@@ -7798,7 +8026,7 @@ export class DataStore {
           code: 'PERMISSION_LAMBDA_UNCHECKED',
           severity: 'warning',
           table,
-          message: `The $filter tests rows of ${table} with any or all. The portal checks the table permission and the condition on separate rows, so the result can depend on rows that the visitor may not read. Remove the condition where that matters, and do not rely on table permissions to keep such values secret.`,
+          message: `The $filter tests rows of ${table} with any or all. ${reason}, so the result can depend on rows that the visitor may not read. Remove the condition where that matters, and do not rely on table permissions to keep such values secret.`,
         });
   }
   queryApplyCore(m, p, order, sortOptions, ctx, queryOptions, { rows, options }) {
@@ -7933,8 +8161,8 @@ export class DataStore {
       ctx,
       m,
       parseExpand(p.$expand, 0, queryOptions.dataverseExpand ? 'dataverse' : undefined),
-      queryOptions,
-      options.portalRequest === true && this.observed?.webApiReadResponse === 'jsonnet-indented',
+      { ...queryOptions, lambdaReads: this.expandLambdaReads(ctx, m, options) },
+      options.portalRequest === true && observedValue(this.observed, 'webApiReadResponse') === 'jsonnet-indented',
     );
     const values = rows.map((row) =>
       this.projectRow(ctx, m, row, select, expand, options.includeKeys === true, options.moreChildren),
@@ -8596,7 +8824,18 @@ export class DataStore {
       ...Object.fromEntries(Object.entries(target).filter(([name]) => attributes.has(name))),
     };
   }
-  validateBindings(mapping, input, row, identity, previous = null, nativeContactAssociation = null, pendingParent) {
+  /**
+   * Checks the lookups that `input` sets. `nativeContactAssociation` and `pendingParent` belong to a create; `lookupReference`
+   * says that a PUT of the lookup's `$ref` wrote it where the named row is not checked (setsReferenceUnchecked).
+   */
+  validateBindings(
+    mapping,
+    input,
+    row,
+    identity,
+    previous = null,
+    { nativeContactAssociation = null, pendingParent, lookupReference = false } = {},
+  ) {
     const relationships = withOwnerNavigation(this.relationshipsFor(mapping, identity), input, row, identity);
     // A portal rule: a Dataverse write has already refused the binds its tables do not have.
     if (this.associationEnforced() && !identity?.dataverse)
@@ -8608,7 +8847,7 @@ export class DataStore {
         key.endsWith('@odata.bind') ? (relationships[key.slice(0, -11)]?.from ?? key.slice(0, -11)) : key,
       ),
     );
-    const context = { identity, previous, nativeContactAssociation, pendingParent };
+    const context = { identity, previous, nativeContactAssociation, pendingParent, lookupReference };
     for (const relationship of this.scopeBareLookups(mapping, relationships, changed, row, previous))
       this.validateBindingRelationship(mapping, relationship, changed, row, context);
   }
@@ -8650,7 +8889,7 @@ export class DataStore {
     return this.rowIndex(target, rows, id, { partitionId: row[`${relationship.from}pid`] }) >= 0;
   }
   validateBindingRelationship(mapping, relationship, changed, row, context) {
-    const { identity, previous, nativeContactAssociation, pendingParent } = context;
+    const { identity, previous, nativeContactAssociation, pendingParent, lookupReference } = context;
     // Primary-key joins describe table inheritance, not a visitor-authored
     // lookup. The generated key is visible to plug-ins before those related
     // platform rows exist and must not be admitted as an association.
@@ -8677,6 +8916,10 @@ export class DataStore {
       return;
     if (!target && uncheckedLookup(mapping.logicalName, relationship.from, targetMapping.logicalName)) return;
     if (!target) throw new DataError('Lookup target does not exist', 400, 'InvalidLookup');
+    if (lookupReference)
+      return this.assertAssociationPermissions(mapping, previous, targetMapping, target, identity, {
+        sourceOnly: true,
+      });
     // A configured form's server-owned current-contact stamp is not an
     // explicit visitor lookup. Target existence, other fields and plugin
     // changes still follow the same validation path.
@@ -8717,6 +8960,27 @@ export class DataStore {
       !this.allowed(targetMapping.logicalName, 'appendTo', target, identity)
     )
       this.assertAllowed(targetMapping.logicalName, 'appendTo', target, identity, mapping.logicalName);
+  }
+  /**
+   * Whether a PUT of the `$ref` of the lookup `relationship` leaves the row that it names unchecked, where a bind of the same
+   * lookup is checked (option `lookupReference`). Recorded 2026-12-24 under standard authorization for a signed-in visitor
+   * and a `row` in reach through a Parent permission of this lookup, directly below a Contact permission, both with every
+   * right.
+   */
+  setsReferenceUnchecked(mapping, row, relationship, identity) {
+    if (!row || !identity?.contactId || !this.associationEnforced() || this.enhancedAuthorization()) return false;
+    const holdsAll = (rule) => PERMISSION_OPERATIONS.every((right) => grantsRight(rule, right));
+    const parents = this.rules(relationship.entity, 'append', identity).filter(
+      (rule) => rule.scope === 'contact' && holdsAll(rule),
+    );
+    return this.rules(mapping.logicalName, 'update', identity).some(
+      (rule) =>
+        rule.scope === 'parent' &&
+        holdsAll(rule) &&
+        equal(rule.relationship?.from, relationship.from) &&
+        parents.some(({ id }) => equal(id, rule.parentPermissionId)) &&
+        this.allowed(mapping.logicalName, 'update', row, identity, new Set(), rule.id),
+    );
   }
   /**
    * Power Pages table permissions define Append as attaching another record to the specified record and Append To as
@@ -8787,7 +9051,14 @@ export class DataStore {
    */
   parentAssociationDenial(mapping, row, identity) {
     if (!this.associationEnforced()) return null;
-    for (const { scope, relationship, parentPermissionId } of this.rules(mapping.logicalName, 'create', identity)) {
+    for (const rule of this.createRules(mapping, row, identity)) {
+      const { scope, relationship, parentPermissionId } = rule;
+      if (this.webApiCreatedRows.has(row) && recordedUnboundCreate(rule, identity)) {
+        // Recorded with these creates: another contact or account than the visitor's is refused as an association.
+        const link = { entity: scope, from: permissionGrantColumn(rule, mapping.idColumn) };
+        const refused = this.associationDenial(mapping, row, link, identity);
+        if (refused) return refused;
+      }
       if (scope !== 'parent' || relationship?.intersect || !relationship?.from) continue;
       // A parent permission without Read was not recorded: that create keeps its own refusal.
       const readable = this.rules(relationship.entity, 'read', identity).some(({ id }) =>
@@ -9037,6 +9308,7 @@ export class DataStore {
     delete childOptions.derivedCreateColumns;
     delete childOptions.authorizeEffectiveWrite;
     delete childOptions.afterPreValidation;
+    delete childOptions.authorizeStepLookups;
     delete childOptions.activityParties;
     delete childOptions.pendingParent;
     delete childOptions.bulkRow;
@@ -9149,11 +9421,12 @@ export class DataStore {
     // A duplicate primary key is refused after PreValidation and PreOperation, at the main operation (recorded native
     // privilege: Create 10 and 20 run, then 412 0x80040237); assertUniqueIdentity runs again before the row is stored.
     const throughParent = this.createsThroughParent(options);
+    if (options.webApiCreate === true) this.webApiCreatedRows.add(row);
     if (
       !throughParent &&
       !identity.admin &&
       this.state.settings.permissionMode !== 'permissive' &&
-      !this.rules(m.logicalName, 'create', identity).length
+      !this.createRules(m, row, identity).length
     )
       this.assertAllowed(m.logicalName, 'create', row, identity);
     row.createdon ??= this.recordStamp();
@@ -9193,6 +9466,7 @@ export class DataStore {
     const originalTarget = clone(pluginTarget);
     yield [m, 'create', 10, pluginTarget, row, null, identity, changedAttributes, options];
     options.afterPreValidation?.(m.logicalName, 'create', pluginTarget, null);
+    this.authorizeAddedLookups(m, pluginTarget, originalTarget, options);
     this.orderChoices(m, options, pluginTarget, row);
     // Showing authored inputs before platform stamps must not change their
     // established stored values when no observer edits that input column.
@@ -9356,7 +9630,10 @@ export class DataStore {
     const outerCreatedRow = this.bindingCreatedRow;
     this.bindingCreatedRow = row;
     try {
-      this.validateBindings(m, bindingInput, row, identity, null, nativeContactAssociation, options.pendingParent);
+      this.validateBindings(m, bindingInput, row, identity, null, {
+        nativeContactAssociation,
+        pendingParent: options.pendingParent,
+      });
     } finally {
       this.deferredRowBindingChecks = outerRowBindingChecks;
       this.bindingCreatedRow = outerCreatedRow;
@@ -9535,18 +9812,18 @@ export class DataStore {
     };
     const row = this.touchRow(rows[index], input, this.systemColumnsFor(options.systemColumns, m, input));
     if (m.logicalName === 'annotation') markDocument(row, data);
-    if (own(data, 'statecode') && !own(data, 'statuscode')) {
-      const status = m.stateStatusDefaults?.[scalar(row.statecode)];
-      if (status !== undefined) row.statuscode = clone(status);
-    }
+    stampDefaultStatus(m, row, data);
     stampActivityUpdate(row, changes, rows[index], m.logicalName, platformActivity(m));
     if (options.coerce) this.assertStateStatus(m, row, options);
     this.assertUpdatedRow(m, rows[index], row, identity);
-    this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index]);
+    this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index], {
+      lookupReference: options.lookupReference,
+    });
     for (const name of blanks) changes[name] = '';
     // A file or image route changes columns of the row that its Target can leave out (dataverse-files.mjs updateFile).
     Object.assign(row, options.fileChange?.row);
     Object.assign(changes, options.fileChange?.target);
+    for (const name of options.fileChange?.hidden ?? []) delete changes[name];
     return yield* this.commitUpdateSteps(m, rows, index, row, identity, changes, options, data);
   }
   /** The systemColumns option: a plain object, or a function (mapping, row) => columns evaluated per row. */
@@ -9674,7 +9951,9 @@ export class DataStore {
       // Only the caller's bindings are authorized: platform stamps and lookups a plug-in sets
       // or changes in the Target are not visitor-authored associations.
       const bindingInput = this.pluginBindingInput(mapping, rawInput, target, identity, { sentOnly: true });
-      this.validateBindings(mapping, withoutPlatformLookups(bindingInput, options, identity), row, identity, latest);
+      const bindings = withoutPlatformLookups(bindingInput, options, identity);
+      const { lookupReference } = options;
+      this.validateBindings(mapping, bindings, row, identity, latest, { lookupReference });
     }
     options.mainOperation?.(mapping, 'update', row, latest, target, { identity, options });
     // The derived currency columns the main operation wrote reach the stage-40 and asynchronous Targets of a written money
@@ -10336,7 +10615,7 @@ export class DataStore {
     // A portal $ref removing a web role membership checks the association rights only (hosted session F1, AUTH-03c).
     if (options.associationOnly === true) return context;
     // After the association check (native order): Write on the request's row.
-    if (relationship.intersect || !this.unlinksThroughParent(options))
+    if (relationship.intersect || !(this.unlinksThroughParent(options) || options.savedLink === true))
       this.assertAssociationSourceWrite(mapping, row, identity, {
         named: !relationship.intersect || this.siteMembership(edgeMapping.logicalName),
       });
@@ -10349,14 +10628,39 @@ export class DataStore {
   /**
    * Whether the right of the visitor on a parent row decides a write through its one-to-many collection, so that the rights on
    * the child row are not all asked (option `parentDecides`). Recorded 2026-12-24, two runs, for a signed-in visitor whose
-   * permission on the parent table has the Contact scope, under standard authorization. Another scope of the parent, a
-   * visitor who is not signed in and enhanced authorization are not recorded: the rights on both rows are asked there.
+   * permission on the parent table has the Contact scope, under standard authorization. Another scope of the parent and
+   * enhanced authorization are not recorded: the rights on both rows are asked there. For a create below a Global permission
+   * see createsBelowGlobalParent.
    */
   parentDecides(operation, mapping, row, identity) {
     if (!row || !identity?.contactId || this.enhancedAuthorization()) return false;
     return this.rules(mapping.logicalName, operation, identity).some(
       ({ id, scope }) =>
         scope === 'contact' && this.allowed(mapping.logicalName, operation, row, identity, new Set(), id),
+    );
+  }
+  /**
+   * The same for a create below a Global permission. Recorded 2026-12-24, two runs, under standard authorization, for a
+   * signed-in contact and for a visitor who is not signed in, where that permission on the parent table gave every right, and the child table had no permission, or
+   * only a Parent one below that permission with every right except Create. With Create too it cannot give less.
+   */
+  createsBelowGlobalParent(mapping, childTable, identity) {
+    if (!(isAnonymous(identity) || identity.contactId) || this.enhancedAuthorization()) return false;
+    const holds = (rule, rights) => rights.every((right) => grantsRight(rule, right));
+    const parents = this.rules(mapping.logicalName, 'update', identity).filter(
+      (rule) => isGlobal(rule) && holds(rule, PERMISSION_OPERATIONS),
+    );
+    if (!parents.length) return false;
+    const onChild = (this.portalPermissions ?? this.state.permissions).filter(
+      (rule) => !holdsNoPermissionRow([rule], childTable, identity),
+    );
+    const besidesCreate = PERMISSION_OPERATIONS.filter((right) => right !== 'create');
+    return (
+      onChild.length === 0 ||
+      (onChild.length === 1 &&
+        holds(onChild[0], besidesCreate) &&
+        this.rules(childTable, 'read', identity).includes(onChild[0]) &&
+        parents.some(({ id }) => equal(id, onChild[0].parentPermissionId)))
     );
   }
   /**
@@ -10376,7 +10680,8 @@ export class DataStore {
   }
   /**
    * Whether a Parent scope gives a right on a child row of the addressed row. That row's own permission is asked as for a
-   * read of the child (parentRight, the same recording): a Contact one needs no Read. Other writes of a child still need it.
+   * read of the child (parentRight), but only a Contact one needs no Read: nothing else is recorded for these writes. Other
+   * writes of a child still need it.
    */
   grantsBelow(operation, { mapping, row, targetMapping, target, relationship, identity }) {
     const { logicalName } = mapping;
@@ -10386,13 +10691,40 @@ export class DataStore {
       const { scope, relationship: link, parentPermissionId, parentId } = rule;
       if (scope !== 'parent' || link?.entity !== logicalName || link.intersect || link.from !== relationship.to)
         return false;
-      const right = parentRight('read', rule, { direct: true, signedIn });
+      const right = parentRight('read', rule, { direct: true, signedIn, collectionWrite: true });
       return this.allowed(logicalName, right, row, identity, new Set(), parentPermissionId ?? parentId);
     });
   }
-  /** Whether a write through the collection of a parent does without Write on the child row. */
+  /**
+   * Whether the Parent scope of a many-to-many relationship gives Append on a row that the same save has just created and
+   * now links to `row` by that relationship. Recorded 2026-12-24, two runs, for a parent permission with Contact scope.
+   */
+  appendsCreatedRow({ mapping, row, targetMapping, relationship, options, identity }) {
+    if (options.createdRow !== true || !relationship.intersect || this.enhancedAuthorization()) return false;
+    const { logicalName } = mapping,
+      { entity, from, to } = relationship.intersect;
+    const contactScoped = new Set(
+      this.rules(logicalName, 'read', identity)
+        .filter(({ scope }) => scope === 'contact')
+        .map(({ id }) => id),
+    );
+    return this.rules(targetMapping.logicalName, 'append', identity).some(
+      ({ scope, relationship: link, parentPermissionId }) =>
+        scope === 'parent' &&
+        link?.entity === logicalName &&
+        link.intersect?.entity === entity &&
+        link.intersect.from === to &&
+        link.intersect.to === from &&
+        contactScoped.has(parentPermissionId) &&
+        this.allowed(logicalName, 'read', row, identity, new Set(), parentPermissionId),
+    );
+  }
+  /**
+   * Whether a write through the collection of a parent does without Write on the child row. savedLink: the Associate of a
+   * link that the create of the child has already stored (a subgrid's create dialog).
+   */
   writesThroughParent(options) {
-    return this.createsThroughParent(options) || this.unlinksThroughParent(options);
+    return options.savedLink === true || this.createsThroughParent(options) || this.unlinksThroughParent(options);
   }
   /**
    * Write on the row whose collection a request changes. The portal reports its absence as 403 90040103 "...create records
@@ -10407,16 +10739,25 @@ export class DataStore {
       throw error;
     }
   }
+  /** The same rights as the create asked for its lookup: Append To on the child and Append on the parent. */
+  assertSavedLink({ mapping, row, targetMapping, target, relationship, identity }) {
+    const child = { mapping: targetMapping, row: { ...target, [relationship.to]: clone(row[relationship.from]) } };
+    const parent = { mapping, row };
+    this.assertBindingTarget(child.mapping, child.row, parent.mapping, parent.row, identity);
+  }
   authorizeAssociation({ mapping, row, targetMapping, target, relationship, nativeIntersect, options, identity }) {
     if (!relationship.intersect && this.createsThroughParent(options)) return;
+    if (!relationship.intersect && options.savedLink === true)
+      return this.assertSavedLink({ mapping, row, targetMapping, target, relationship, identity });
     if (this.unlinksThroughParent(options)) {
       const sourceOnly = this.grantsBelow('append', { mapping, row, targetMapping, target, relationship, identity });
       if (sourceOnly)
         return this.assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly });
     }
     if (!nativeIntersect) return this.assertBindingTarget(mapping, row, targetMapping, target, identity);
+    const sourceOnly = this.appendsCreatedRow({ mapping, row, targetMapping, relationship, options, identity });
     try {
-      this.assertAssociationPermissions(mapping, row, targetMapping, target, identity);
+      this.assertAssociationPermissions(mapping, row, targetMapping, target, identity, { sourceOnly });
     } catch (error) {
       if (
         options.portalRequest === true &&
@@ -10458,21 +10799,24 @@ export class DataStore {
     for (let index = edges.length - 1; index >= 0; index--)
       if (removed.has(edges[index])) this.removeRow(edgeMapping.logicalName, edges, index);
   }
+  /** The value that linking or unlinking a row through a collection writes into its lookup, or undefined for no write. */
+  collectionReference({ row, stored: target, relationship, mapping, associate, options }) {
+    const linked = () => this.relationshipMatches(row, target, relationship, mapping.logicalName);
+    // A link that is stored already keeps its reference, so that every step sees the lookup as the create stored it.
+    if (associate)
+      return clone(options.savedLink === true && linked() ? target[relationship.to] : row[relationship.from]);
+    // A Dataverse collection $ref DELETE writes null even when this lookup is empty or names another row.
+    const clears =
+      options.clearLookup === true || (options.touchNullLookup === true && field(target, relationship.to) === null);
+    return clears || linked() ? null : undefined;
+  }
   *applyCollectionAssociationSteps(context) {
-    const { row, stored: target, targetMapping, relationship, associate, identity, options } = context;
+    const { stored: target, targetMapping, relationship, identity, options } = context;
     if (relationship.to === targetMapping.idColumn)
       throw new DataError('Collection mapping cannot reassign a target primary key', 400, 'InvalidAssociation');
     const throughParent = this.writesThroughParent(options);
     if (!throughParent) this.assertAllowed(targetMapping.logicalName, 'update', context.target, identity);
-    let value;
-    if (associate) value = clone(row[relationship.from]);
-    // A Dataverse collection $ref DELETE writes null even when this lookup is empty or names another row.
-    else if (
-      options.clearLookup === true ||
-      (options.touchNullLookup === true && field(target, relationship.to) === null) ||
-      this.relationshipMatches(row, target, relationship, context.mapping.logicalName)
-    )
-      value = null;
+    const value = this.collectionReference(context);
     if (value === undefined) return;
     const rows = this.state.tables[targetMapping.logicalName];
     const input = { ...target, [relationship.to]: value };
@@ -10482,15 +10826,20 @@ export class DataStore {
       [relationship.to]: clone(value),
       [targetMapping.idColumn]: target[targetMapping.idColumn],
     };
-    yield* this.commitUpdateSteps(targetMapping, rows, rows.indexOf(target), next, identity, relinkTarget, {
+    const update = this.commitUpdateSteps(targetMapping, rows, rows.indexOf(target), next, identity, relinkTarget, {
       bypassCustomPlugins: options.bypassCustomPlugins === true,
       bypassCustomAsync: options.bypassCustomAsync === true,
       bypassStepIds: options.bypassStepIds,
       ...(options.omitConcurrencyBehavior ? { omitConcurrencyBehavior: true } : {}),
       ...(options.removedLink === true ? { removedLink: true } : {}),
       ...(options.parentDecides === true ? { parentDecides: true } : {}),
+      // The Update inside the Associate of a portal is the same portal call: it runs as the application user (recorded
+      // 2026-12-24, two runs, for a subgrid's create dialog; the Web API and Disassociate are not recorded).
+      ...(options.portalRequest === true ? { portalRequest: true } : {}),
+      ...(options.savedLink === true ? { savedLink: true } : {}),
       ...(options.createdRow === true ? { createdRow: true, createdLink: { [relationship.to]: value } } : {}),
     });
+    yield* options.savedLink === true ? savedLinkUpdate(update) : update;
   }
   /** startup: the tables a declared pack DATA file owns keep the file's rows (pack DATA is authoritative at startup). */
   async applyPreset(
@@ -10530,16 +10879,28 @@ export class DataStore {
    * Dataverse schema strictly (public /_api?fetchXml=); the default "portal"
    * profile models Liquid/list/lookup execution through the portal.
    */
-  liquidFetchPermissionOptions(options = {}) {
-    if (this.observed?.liquidFetchRights !== 'native-classic' || options.profile === 'webapi') return {};
-    const right = String(options.right ?? 'read').toLowerCase();
-    let operation = 'read';
-    if (right === 'write') operation = 'update';
-    else if (right === 'create') operation = 'create';
-    else if (right === 'delete') operation = 'delete';
-    else if (right === 'append') operation = 'append';
-    else if (right === 'appendto') operation = 'appendTo';
-    return { operation, unscopedCreate: operation === 'create' };
+  liquidFetchPermissionOptions({ right, profile }, identity, query) {
+    if (this.observed?.liquidFetchRights === 'read-only' || profile === 'webapi') return {};
+    if (rightOperation(right) === 'read') return { operation: 'read' };
+    if (identity.admin || this.state.settings.permissionMode === 'permissive') return { operation: 'read' };
+    const fetch = typeof query === 'string' ? parseFetchXml(query) : query;
+    const root = fetch.children.find(({ name }) => name === 'entity');
+    if (!root?.attrs.name) return { operation: 'read' };
+    const table = this.resolveMapping(root.attrs.name).logicalName;
+    const joins = (node) => node.children.some((child) => child.name === 'link-entity' || joins(child));
+    return fetchRight(right, {
+      table,
+      grants: this.heldGrants(table, identity),
+      native: this.observed?.liquidFetchRights === 'native-classic',
+      signedIn: !isAnonymous(identity),
+      joins: joins(root),
+      aggregate: /^(?:true|1)$/i.test(fetch.attrs.aggregate ?? ''),
+      enhanced: this.enhancedAuthorization(),
+    });
+  }
+  /** Every table permission of the visitor on a table, whatever right it grants. */
+  heldGrants(table, identity) {
+    return [...new Set(PERMISSION_OPERATIONS.flatMap((operation) => this.rules(table, operation, identity)))];
   }
   /**
    * How the Liquid tag writes the permissions of a joined table into the query. The default pipeline also checks the rows of
@@ -10557,6 +10918,7 @@ export class DataStore {
       rowsChecked: this.observed?.tablePermissionQueryPipeline !== 'native-classic',
       tableOf: (name) => this.resolveMapping(name).logicalName,
       opensLink: (link, root) => this.opensLiquidLink(link, root, identity, options),
+      opensInAnyLink: (link) => this.opensInAnyLink(link, identity, options),
       principalExists: (table, id) => {
         if (!own(this.state.mappings, table)) return false;
         const mapping = this.resolveMapping(table);
@@ -10576,6 +10938,25 @@ export class DataStore {
   opensUncheckedReads(options, identity) {
     return !isAnonymous(identity) && this.readsByStandardModel(options);
   }
+  /** The links of a portal query that get no permission filter and no row check because of a link-type="any" link. */
+  uncheckedAnyLinks(tree, identity, options) {
+    if (!this.opensUncheckedReads(options, identity)) return [];
+    return anyLinksWith(tree, (link) => this.opensInAnyLink(link, identity, options));
+  }
+  /**
+   * Whether a link that stands directly inside an any link is read without a permission in Liquid and a Web API fetchXml:
+   * an inner one to a table that a signed-in contact reads by Contact permissions only, or holds no permission row for
+   * (recorded 2026-12-23 and 2026-12-24, behind a many-to-many pair and behind a lookup).
+   */
+  opensInAnyLink(link, identity, options) {
+    const authored = options.liquidTag === true || options.authoredPortalFetchXml === true;
+    if (!authored || !this.opensUncheckedReads(options, identity)) return false;
+    if ((link.attrs['link-type'] ?? 'inner') !== 'inner') return false;
+    const table = this.resolveMapping(link.attrs.name).logicalName;
+    if (holdsNoPermissionRow(this.portalPermissions ?? this.state.permissions, table, identity)) return true;
+    const grants = this.rules(table, 'read', identity);
+    return grants.length > 0 && grants.every((grant) => grant.scope === 'contact');
+  }
   /**
    * Whether the visitor's web roles hold a table permission with Read on a table, also one that gives nothing: an ignored
    * Custom Access permission, one below it, or one whose parent is missing.
@@ -10586,20 +10967,23 @@ export class DataStore {
   }
   /**
    * Whether a Liquid query reads the table of `link` without a permission. Recorded for a signed-in contact without a
-   * permission on the table, or without Read on it (2026-12-23, two runs). For a visitor who is not signed in: below a
-   * Global permission on the listed table, no permission of any web role on the joined one (isRecordedAnonymousLink).
+   * permission on the table, or without Read on it (2026-12-23, two runs). Recorded below a Global permission on the listed
+   * table (2026-12-24, two runs): an ignored Custom Access permission on the table of a lookup, and for a visitor who is not
+   * signed in a table without a permission of any web role.
    */
   opensLiquidLink(link, root, identity, options) {
     if (options.liquidTag !== true || !this.readsByStandardModel(options)) return false;
     const joined = this.resolveMapping(link.attrs.name);
-    if (!isAnonymous(identity)) return !this.holdsReadRow(joined.logicalName, identity);
+    const table = joined.logicalName;
+    if (!isAnonymous(identity) && !this.holdsReadRow(table, identity)) return true;
     const listed = this.resolveMapping(root.attrs.name);
+    if (!this.rules(listed.logicalName, 'read', identity).some(isGlobal)) return false;
+    const permissions = this.portalPermissions ?? this.state.permissions;
+    const byLookup = isListedLookupJoin(link, root, { listed, joined });
+    if (!isAnonymous(identity)) return byLookup && holdsOnlyIgnoredCustomAccess(permissions, table, identity);
     return (
-      isRecordedAnonymousLink(link, root, { listed, joined }) &&
-      this.rules(listed.logicalName, 'read', identity).some(isGlobal) &&
-      !(this.portalPermissions ?? this.state.permissions).some(({ entity }) =>
-        [joined.logicalName, '*'].includes(entity),
-      )
+      (byLookup || isRecordedAnonymousLink(link, root, { listed, joined })) &&
+      !permissions.some(({ entity }) => [table, '*'].includes(entity))
     );
   }
   /** Whether a query is a portal read under the standard permission model. Enhanced authorization was not recorded. */
@@ -10619,18 +11003,60 @@ export class DataStore {
     const reads = this.portalAuthorization?.customAccessEnabled?.() ? null : options.joinReads;
     return openViewJoins(root, {
       tableOf: (name) => this.resolveMapping(name).logicalName,
+      mappings: this.state.mappings,
       grid: reads ? 'unchecked' : null,
-      nestedJoins: reads?.chain ? 'unchecked' : null,
-      recorded: (link, nested) => this.recordedViewJoin(reads, link, nested, identity),
+      nestedJoins: reads?.chain || reads?.innerChain ? 'unchecked' : null,
+      recorded: (link, place) => this.recordedViewJoin(reads, link, place, identity),
       opens: (link) => this.readsWithoutRowCheck(link, identity),
     });
   }
   /** Whether what is recorded for a grid holds for this link of its view, its visitor and the permission on its table. */
-  recordedViewJoin(reads, link, nested, identity) {
-    // Nothing is recorded for a visitor who is not signed in.
-    if (isAnonymous(identity)) return false;
+  recordedViewJoin(reads, link, { nested, outerChain, kind, path }, identity) {
     const direct = isOuterLink(link) ? 'outer' : 'inner';
-    const states = reads[nested ? 'chain' : direct];
+    // Of a visitor who is not signed in, only joins of the listed table are recorded.
+    if (isAnonymous(identity)) return kind === 'direct' && this.recordedForAnonymous(reads, link, direct, identity);
+    if (nested) return this.recordedViewChain(reads, path, outerChain, identity);
+    let states = reads[direct];
+    // These kinds of join are recorded for fewer grids, under their own names.
+    if (kind === 'listedTable' || kind === 'manyToMany') states = reads[kind]?.[direct];
+    if (kind === 'anyFilter') states = reads.anyFilter;
+    return this.holdsViewState(states, link, identity);
+  }
+  /**
+   * Whether the last join of a chain, `path` from the listed table on, is recorded as open for a signed-in visitor. A chain of
+   * outer joins is, for the CSV download of a subgrid only behind a table that is read whole (chainFromGlobal). A chain with an
+   * inner join is recorded two joins deep and without a filter in a join, to a second table under Contact scope. The first one
+   * was under Contact scope too, and for the CSV download of a list under a Global permission (innerChainFromGlobal).
+   */
+  recordedViewChain(reads, path, outerChain, identity) {
+    const first = this.resolveMapping(path[0].attrs.name).logicalName;
+    const fromGlobal = this.rules(first, 'read', identity).some(opensEveryRow);
+    if (outerChain) {
+      if (reads.chainFromGlobal && !fromGlobal) return false;
+      return this.holdsViewState(reads.chain, path.at(-1), identity);
+    }
+    if (path.length !== 2 || fromGlobal !== Boolean(reads.innerChainFromGlobal)) return false;
+    if (path.some((link) => link.children.some(({ name }) => name === 'filter'))) return false;
+    return path.every((link) => this.holdsViewState(reads.innerChain, link, identity));
+  }
+  /**
+   * Whether a join of the listed table is recorded as open for a visitor who is not signed in: an outer join of the lookup
+   * dialog to a table that no permission of theirs covers, and in a plain view a join, outer or inner, without links or a
+   * filter of its own, to a table without a permission of any web role.
+   */
+  recordedForAnonymous(reads, link, direct, identity) {
+    if (direct === 'outer' && this.holdsViewState(reads.anonymousOuter, link, identity)) return true;
+    const plain = !link.children.some((child) => child.name === 'filter' || child.name === 'link-entity');
+    return (
+      Boolean(reads.anonymousUnheld) && plain && !this.holdsAnyRow(this.resolveMapping(link.attrs.name).logicalName)
+    );
+  }
+  /** Whether any web role has a table permission row for a table. */
+  holdsAnyRow(table) {
+    return (this.portalPermissions ?? this.state.permissions).some(({ entity }) => [table, '*'].includes(entity));
+  }
+  /** Whether the visitor holds on the table of `link` one of `states` (JOINED_TABLE_READS), or a Global permission. */
+  holdsViewState(states, link, identity) {
     if (!states) return false;
     const table = this.resolveMapping(link.attrs.name).logicalName;
     if (holdsNoPermissionRow(this.portalPermissions ?? this.state.permissions, table, identity))
@@ -10686,7 +11112,7 @@ export class DataStore {
       linkTypes: identity.admin ? undefined : linkTypes,
       profile: webapi ? 'webapi' : 'liquid',
       dropsTop: options.authoredPortalFetchXml ? !identity.admin : options.liquidTag === true,
-      authoring: identity.admin ? null : this.observed?.portalFetchXmlAuthoring,
+      authoring: identity.admin ? null : observedValue(this.observed, 'portalFetchXmlAuthoring'),
     });
   }
   /** The author's links whose rows the portal reads without a table permission. */
@@ -10694,7 +11120,7 @@ export class DataStore {
     if (!options.permissionQuery?.permissionGranted) return [];
     const open = this.openViewLinks(plan.root, identity, options);
     if (open) return [...open.keys()].filter((link) => !permissionLinkNodes.has(link));
-    const any = new Set(this.opensUncheckedReads(options, identity) ? anyFilterLinks(plan.fetch) : []);
+    const any = new Set(this.uncheckedAnyLinks(plan.fetch, identity, options));
     return plan.links.filter(
       (link) =>
         !permissionLinkNodes.has(link) && (any.has(link) || this.opensLiquidLink(link, plan.root, identity, options)),
@@ -10944,7 +11370,7 @@ export class DataStore {
       seedAliasesFromAuthoredLinks: native || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
       ...this.linkedPermissionOptions(identity, options),
-      ...this.liquidFetchPermissionOptions(options),
+      ...this.liquidFetchPermissionOptions(options, identity, xml),
     });
     preview.authoredXml = authoredXml;
     return preview;
@@ -11041,7 +11467,7 @@ export class DataStore {
         [authored.root, ...authored.links].map((node) => [node, this.resolveMapping(node.attrs.name)]),
       );
       const intersects = structuralIntersects(authored, mappingOf);
-      const unchecked = new Set(this.opensUncheckedReads(options, identity) ? anyFilterLinks(authored.fetch) : []);
+      const unchecked = new Set(this.uncheckedAnyLinks(authored.fetch, identity, options));
       linkedPermissionOrdinals = authored.links.flatMap((link, index) =>
         intersects.has(link) || unchecked.has(link) ? [] : [index],
       );
@@ -11076,7 +11502,7 @@ export class DataStore {
       seedAliasesFromAuthoredLinks: nativeAdmission || options.liquidTag === true,
       liquidTag: options.liquidTag === true,
       ...this.linkedPermissionOptions(identity, options),
-      ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options) : {}),
+      ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options, identity, xml) : {}),
     });
     permissionQuery.authoredXml = authoredXml;
     const forced = permissionQuery.diagnostics.find((entry) => entry.code === 'PERMISSION_QUERY_DISTINCT_FORCED');
@@ -11129,7 +11555,9 @@ export class DataStore {
       });
     const aggregate = /^(?:true|1)$/i.test(fetch.attrs.aggregate ?? '');
     if (
-      (nativeAdmission || (options.liquidTag === true && !identity.admin && aggregate)) &&
+      (nativeAdmission ||
+        (permissionQuery.operation ?? 'read') !== 'read' ||
+        (options.liquidTag === true && !identity.admin && aggregate)) &&
       options.profile !== 'webapi' &&
       !permissionQuery.permissionGranted
     ) {
@@ -11333,7 +11761,12 @@ export class DataStore {
       options.permissionQuery?.permissionGranted;
     let rawQueryNodes = nativeBackend ? this.nativeQueryNodes(plan, permissionLinkNodes, identity, options) : undefined;
     const unchecked = this.uncheckedLinks(plan, permissionLinkNodes, identity, options);
+    // Recorded for a signed-in contact only: for any other visitor the rows stay checked (checksForAnonymous).
+    if (options.permissionQuery?.opensRoot && !isAnonymous(identity)) unchecked.push(plan.root);
     if (unchecked.length) rawQueryNodes = new Set([...(rawQueryNodes ?? []), ...unchecked]);
+    // The pairs of a many-to-many join of a view are read whole only where that is recorded.
+    const openView = unchecked.length ? this.openViewLinks(plan.root, identity, options) : null;
+    const openPairs = new Set(unchecked.filter((link) => openView?.get(link)));
     // An OData filter beside the FetchXML names its columns outside the plan.
     const columnReads = () => (options.rootODataFilter ? null : fetchColumnReads(plan, rootMapping.logicalName));
     // The platform adds a subgrid's parent link itself, so its table needs no grant of the visitor.
@@ -11387,6 +11820,7 @@ export class DataStore {
       // The portal writes the permission of a many-to-many target into the target's link and nothing into the link of the
       // intersect table, so an outer join keeps the pair (recorded 2026-12-23, two runs).
       openStructuralEdges: portalAuthoredFetch && this.readsByStandardModel(options),
+      openGridPairs: openPairs,
       nativeLiquidStructuralEndpoints:
         portalAuthoredFetch && nativeBackend && options.liquidTag === true && profile === 'portal',
       omitLookupDisplayProjection:

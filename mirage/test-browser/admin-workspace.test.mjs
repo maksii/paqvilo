@@ -611,11 +611,11 @@ test('scenarios, environment variables, references, enrichment, state transfer a
   assert.equal(await fact('Solution layers').innerText(), 'None');
   assert.equal(await fact('Environment variable definitions').innerText(), '0');
   // No LoginPath setting and no observed one: the platform default sign-in path. The observed
-  // headers are listed per response kind with their evidence.
-  assert.equal(await fact('Sign-in page').innerText(), '/signin (platform default)');
+  // headers are listed per response kind.
+  assert.equal(await fact('Sign-in page').innerText(), '/SignIn (platform default)');
   assert.equal(
     await fact('Observed platform behaviour').innerText(),
-    'headers (page x-content-type-options=nosniff; webFile x-content-type-options=nosniff, access-control-allow-origin=https://embed.synthetic.invalid) (evidence: synthetic fixture)',
+    'headers (page x-content-type-options=nosniff; webFile x-content-type-options=nosniff, access-control-allow-origin=https://embed.synthetic.invalid)',
   );
   assert.match(await fact('Startup').innerText(), /^\d+ ms/);
   assert.equal(await fact('Last source reload').innerText(), 'None since start');

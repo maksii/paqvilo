@@ -1250,6 +1250,8 @@ function effectiveProfileChanges(changes, profile) {
     settingEnvironmentVariables[r.name] = lookup && schemaName ? { id: lookup, schemaName } : lookup || schemaName;
   }
   const webFiles = [];
+  // Active web files that nothing is served for: the platform still links a bootstrap.min.css among them (liquid.mjs).
+  const webFilesWithoutContent = [];
   const webFileRecords = byKind('webfile');
   // Attachment lookups are independent; resolve them concurrently, then keep record order.
   const attachments = await mapLimit(webFileRecords, LOOKUP_CONCURRENCY, async (r) => {
@@ -1265,6 +1267,7 @@ function effectiveProfileChanges(changes, profile) {
     }
     return null;
   });
+  const webFileUrl = (parent, partial) => `${parent.replace(/\/$/, '')}/${partial}`;
   for (const [index, r] of webFileRecords.entries()) {
     const parent = pageUrl(field(r, 'parentpageid'));
     const file = attachments[index];
@@ -1285,12 +1288,14 @@ function effectiveProfileChanges(changes, profile) {
         file: r._file,
         message: `Web file ${unserved.label(r, r.id)} is not served: ${reasons.join('; ')}.`,
       });
+      if (reasons.length === 1 && !hasSource)
+        webFilesWithoutContent.push({ id: r.id, name: r.name, url: webFileUrl(parent, partial), metadata: r });
       continue;
     }
     webFiles.push({
       id: r.id,
       name: r.name,
-      url: `${parent.replace(/\/$/, '')}/${partial}`,
+      url: webFileUrl(parent, partial),
       file,
       // The folder a profile-supplied file is served from instead of the export (see the deployment profile loop).
       ...(r._suppliedFile?.root ? { root: r._suppliedFile.root } : {}),
@@ -1680,6 +1685,7 @@ function effectiveProfileChanges(changes, profile) {
     settings,
     settingEnvironmentVariables,
     webFiles,
+    webFilesWithoutContent,
     pageTemplates,
     inactivePageTemplates,
     weblinks,

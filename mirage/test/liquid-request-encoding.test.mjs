@@ -137,8 +137,9 @@ test('request.query, path_and_query and url keep their own percent encoding and 
   assert.equal(await render("{{ request.url | split: '?' | last }}"), 'q=&quot;&lt;%26%27|tail&amp;w=a%26b');
 });
 
+// A query runs when the page reads its results.
 const FETCH =
-  '{% assign a = request.params[\'q\'] %}{% assign p = a | split: \'|\' %}{% fetchxml q %}<fetch><entity name="x_order"><attribute name="x_name"/><filter><condition attribute="{{ p[0] }}" operator="like" value="%{{ p[1] }}%"/></filter></entity></fetch>{% endfetchxml %}';
+  '{% assign a = request.params[\'q\'] %}{% assign p = a | split: \'|\' %}{% fetchxml q %}<fetch><entity name="x_order"><attribute name="x_name"/><filter><condition attribute="{{ p[0] }}" operator="like" value="%{{ p[1] }}%"/></filter></entity></fetch>{% endfetchxml %}{% assign read = q.results %}';
 
 test('a piece of a split is encoded once inside fetchxml', async () => {
   const queries = [];
@@ -180,7 +181,8 @@ async function servedTemplate(t, source, encoding) {
   return async (query, headers) => {
     const response = await fetch(`${sim.url}/?${encoded(query)}`, { headers });
     assert.equal(response.status, 200);
-    return response.text();
+    // Without the line end that the site adds to a page of a bare web template.
+    return (await response.text()).replace(/\r\n$/, '');
   };
 }
 
@@ -252,7 +254,10 @@ test('fetchxml gets the same encoded value from a direct, an escaped and an assi
   for (const { q } of VALUES)
     for (const printed of ['{{ request.params.q }}', '{{ request.params.q | escape }}', '{{ a }}']) {
       xml.length = 0;
-      await render(`{% assign a = request.params.q %}{% fetchxml r %}${query(printed)}{% endfetchxml %}`, { q });
+      await render(
+        `{% assign a = request.params.q %}{% fetchxml r %}${query(printed)}{% endfetchxml %}{% assign read = r.results %}`,
+        { q },
+      );
       assert.deepEqual(xml, [query(once(q))], printed);
     }
 });
@@ -304,7 +309,8 @@ test('url_decode of an output decodes percent-encoded markup after the encoding'
 test('fetchxml gets a decoded value escaped, except percent-encoded markup', async () => {
   const xml = [];
   const render = page({}, { fetchXml: async (query) => (xml.push(query), { entities: [] }) });
-  const source = '{% fetchxml r %}<fetch a="{{ params.q | url_decode }}"/>{% endfetchxml %}';
+  const source =
+    '{% fetchxml r %}<fetch a="{{ params.q | url_decode }}"/>{% endfetchxml %}{% assign read = r.results %}';
   await render(source, { q: `"<&'` });
   await render(source, { q: '%3C' });
   assert.deepEqual(xml, [`<fetch a="${ONCE}"/>`, '<fetch a="<"/>']);
@@ -451,7 +457,7 @@ test('a value is encoded once at its assign and never again through split, inclu
       ['x_name~a&b"|', condition('x_name', 'a&amp;b&quot;')],
     ]) {
       xml.length = 0;
-      const source = `{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}${condition('{{ kv[0] }}', value)}{% endfor %}{% endcapture %}{{ f }}{% fetchxml r %}{{ f }}{% endfetchxml %}`;
+      const source = `{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}${condition('{{ kv[0] }}', value)}{% endfor %}{% endcapture %}{{ f }}{% fetchxml r %}{{ f }}{% endfetchxml %}{% assign read = r.results %}`;
       assert.equal(await render(source, { q }), printed, value);
       assert.deepEqual(xml, [printed], value);
     }
@@ -771,7 +777,9 @@ test('further forms of request and user text follow the rule', async () => {
     ['{% for user in user.tags %}{{ user }}{% endfor %}', 'R&Dx'],
   ])
     assert.equal(await render(source), expected, source);
-  await render('{% assign n = user.name %}{% fetchxml r %}<fetch a="{{ user.name }}" b="{{ n }}"/>{% endfetchxml %}');
+  await render(
+    '{% assign n = user.name %}{% fetchxml r %}<fetch a="{{ user.name }}" b="{{ n }}"/>{% endfetchxml %}{% assign read = r.results %}',
+  );
   assert.deepEqual(xml, [`<fetch a="${NAME}" b="${NAME}"/>`]);
 });
 
@@ -912,7 +920,7 @@ test('a fetchxml body gets encoded text from an output and an assign, and text a
   const run = async (q, source) => {
     sent.length = 0;
     const context = renderer.contextForPage(PAGE, `/orders/?${encoded({ q })}`);
-    await renderer.renderString(source, { ...context, user });
+    await renderer.renderString(`${source}{% assign read = r.results %}`, { ...context, user });
     assert.equal(sent.length, 1, source);
     return sent[0];
   };
@@ -956,7 +964,8 @@ test('an assigned user column in a fetchxml body is encoded like the column itse
     observed: {},
     fetchXml: async (query) => (sent.push(query), { entities: [] }),
   });
-  const source = '{% assign n = user.name %}{% fetchxml r %}{{ user.name }}|{{ n }}{% endfetchxml %}';
+  const source =
+    '{% assign n = user.name %}{% fetchxml r %}{{ user.name }}|{{ n }}{% endfetchxml %}{% assign read = r.results %}';
   for (const name of ['a"b', 'a&b', "O'Brien <b>"])
     await renderer.renderString(source, { ...renderer.contextForPage(PAGE, '/orders/'), user: { name } });
   assert.deepEqual(sent, ['a&quot;b|a&quot;b', 'a&amp;b|a&amp;b', 'O&#39;Brien &lt;b&gt;|O&#39;Brien &lt;b&gt;']);
@@ -977,13 +986,19 @@ test('a served fetchxml with text inserted as sent answers the inline XML error'
   }
 });
 
-// @test-kind security: such text can add attributes to the query, and the error that names one must not print a tag on the page
+// @test-kind security: such text can add attributes or elements to the query, and no error of the query, at the tag or at its results, prints any of it as a tag on the page
 test('the error of a query with request text in it prints no tag', async (t) => {
   const body = await servedTemplate(
     t,
-    `{% fetchxml q %}<fetch><entity name="x_item"><filter><condition attribute="x_name" operator="eq" value="{{ 'x' | append: params.q }}"/></filter></entity></fetch>{% endfetchxml %}`,
+    `{% fetchxml q %}<fetch><entity name="x_item"><filter><condition attribute="x_name" operator="eq" value="{{ 'x' | append: params.q }}"/></filter></entity></fetch>{% endfetchxml %}[{{ q.results.entities.size }}]`,
   );
-  const text = await body({ q: '" entityname="&lt;img src=x&gt;' });
-  assert.match(text, /Liquid error: .*&lt;img src=x/);
-  assert.doesNotMatch(text, /<img/);
+  // Dataverse refuses the attribute: the page prints the text of the portal, which repeats nothing of the query.
+  const refused = await body({ q: '" entityname="&lt;img src=x&gt;' });
+  assert.equal(refused.trim(), '[Liquid error: Exception has been thrown by the target of an invocation.]');
+  // The text is no XML: the tag prints the error.
+  for (const q of ['" &lt;img src=x&gt;="1', '"/><&lt;img src=x&gt; a="']) {
+    const text = await body({ q });
+    assert.match(text, /^\s*Liquid error: [^\n]+\[\]\s*$/, q);
+    assert.doesNotMatch(text, /<img/, q);
+  }
 });

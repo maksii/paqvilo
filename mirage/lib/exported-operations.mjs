@@ -32,6 +32,7 @@ import { deleteOperatorLine } from './server-logic-source.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 // URL rewrites (longest prefix wins), applied before the loopback check: the connector runtime's one rule.
 import { rewrite as rewritten } from './connector-runtime.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -995,6 +996,7 @@ function hostedActionHeaders(organization, principal, requestId) {
       api: organization.api,
     };
     const answer = await operation.handle(c);
+    if (answer?.unwritable) throw answer.unwritable;
     const status = answer?.status ?? 200;
     const defaults = hostedAction && status === 200 ? hostedActionHeaders(organization, principal, c.requestId) : {};
     return { status, body: answer?.body ?? '', headers: { ...defaults, ...answer?.headers } };
@@ -1096,8 +1098,9 @@ export async function importOperationWorkflows(layers = []) {
  * Response answers 202 { runId, status: 'Waiting' }, and resumes through /_sim/api/flow-waits or its wait timer.
  * `onRun(runId)` receives a tracked run's id once it starts. With `responseClosed` the caller does not wait for the Response
  * (a Power Pages request without an eventData string, hosted session F8): the run runs and its Response action fails.
- * `observed` (the site's observations): powerPagesFlowTriggerSchema "not-enforced" runs a Power Pages trigger with input its
- * declared schema refuses, as hosted session F8 recorded; the default "enforced" refuses it (flow-runtime validateTriggerInput). */
+ * `observed` (the site's observations): powerPagesFlowTriggerSchema "not-enforced", the default, runs a Power Pages trigger
+ * with input its declared schema refuses, as hosted session F8 recorded; "enforced" refuses it (flow-runtime
+ * validateTriggerInput). */
 export function runExportedCloudFlow({
   record,
   workflows,
@@ -1118,7 +1121,7 @@ export function runExportedCloudFlow({
   const runs = flowRunsOf(store);
   const started = {
     ...context,
-    powerPagesTriggerSchema: observed?.powerPagesFlowTriggerSchema === 'not-enforced' ? 'not-enforced' : 'enforced',
+    powerPagesTriggerSchema: observedValue(observed, 'powerPagesFlowTriggerSchema'),
   };
   const args = {
     definition,

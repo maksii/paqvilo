@@ -4,7 +4,7 @@ import { DataStore } from '../lib/data.mjs';
 
 const member = { contactId: 'c1', accountId: 'a1', roles: ['Member'] };
 
-const chainAdmits = { parentScopeUnboundCreate: 'global-chain', evidence: 'Invented observation' };
+const chainAdmits = { parentScopeUnboundCreate: 'global-chain' };
 const storeOf = async (options, observed = chainAdmits) => {
   const store = new DataStore({ state: state(options) });
   store.setObserved(observed);
@@ -57,7 +57,7 @@ const state = ({ rootScope = 'global', rootEnabled = true } = {}) => ({
 
 // @test-kind security: privilege check: with observed.parentScopeUnboundCreate parent-required a Parent-scope create grant does not admit a new row that names no parent, even under an active Global root; by default it still needs the parent below a Custom Access root, below a permission that is switched off and, below a Self root, under enhanced authorization
 test('parent-required refuses a new row that names no parent, and so does the default outside the recorded roots', async () => {
-  const required = { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' };
+  const required = { parentScopeUnboundCreate: 'parent-required' };
   for (const [options, observed, enhanced = false] of [
     [{}, required],
     [{ rootScope: 'contact' }, required],
@@ -165,7 +165,7 @@ test('a create that names no parent is refused in a longer chain and without a s
 
 // @test-kind contract: observed.tablePermissionOrphans unrestricted opens a chain below an inactive permission that is not recorded; a create without a parent follows it, and parent-required still refuses it
 test('a create that names no parent follows the setting that opens a chain below an inactive permission', async () => {
-  const required = { parentScopeUnboundCreate: 'parent-required', evidence: 'Invented observation' };
+  const required = { parentScopeUnboundCreate: 'parent-required' };
   for (const [levels, identity] of [
     [3, member],
     [1, visitor],

@@ -41,6 +41,7 @@ async function open(t, form, stored = null, options = {}) {
     page,
     body,
     stored: () => site.rows('x_ticket')[0].x_rich ?? null,
+    count: () => site.rows('x_ticket').length,
     press: (name) => page.getByRole('button', { name }).click(),
     /** Presses the form's button: the posted text of the column and the stored value. */
     save: async () => {
@@ -125,6 +126,109 @@ test('bold, markup characters, a bulleted list and a link', async (t) => {
   );
 });
 
+/** Selects a word of the editor's text and presses a button of the toolbar. */
+async function mark({ body, press }, word, name) {
+  await body.evaluate((element, text) => {
+    const walker = element.ownerDocument.createTreeWalker(element, 4);
+    while (walker.nextNode()) {
+      const start = walker.currentNode.data.indexOf(text);
+      if (start < 0) continue;
+      element.focus();
+      element.ownerDocument
+        .getSelection()
+        .setBaseAndExtent(walker.currentNode, start, walker.currentNode, start + text.length);
+      return;
+    }
+    throw new Error(`The editor has no text ${text}`);
+  }, word);
+  await press(name);
+}
+
+test('italic, underline, strikethrough, subscript and superscript of selected words', async (t) => {
+  const editor = await open(t, 'insert');
+  await editor.body.click();
+  await editor.page.keyboard.type('italic underline strike below above plain');
+  for (const [word, name] of [
+    ['italic', 'Italic'],
+    ['underline', 'Underline'],
+    ['strike', 'Strikethrough'],
+    ['below', 'Subscript'],
+    ['above', 'Superscript'],
+  ])
+    await mark(editor, word, name);
+  assert.deepEqual(
+    await editor.save(),
+    written(
+      wrappedRichText(
+        '<p style="margin: 0;"><i>italic</i> <u>underline</u> <s>strike</s> <sub>below</sub> <sup>above</sup> plain</p>',
+      ),
+    ),
+  );
+});
+
+test('a numbered list, and an item whose whole text is italic', async (t) => {
+  const editor = await open(t, 'insert');
+  const { page, body, press, save } = editor;
+  await body.click();
+  await press('Numbered List');
+  await page.keyboard.type('one');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('two');
+  await mark(editor, 'one', 'Italic');
+  const { posted, stored } = await save();
+  assert.equal(posted, JSON.stringify(stored));
+  const ids = [...stored.matchAll(/data-list-item-id="(e[0-9a-f]{32})"/g)].map(([, id]) => id);
+  assert.equal(new Set(ids).size, 2);
+  assert.equal(
+    stored,
+    wrappedRichText(
+      `<ol style="list-style-position: inside;"><li class="ck-list-marker-italic" data-list-item-id="${ids[0]}"><i>one</i></li><li data-list-item-id="${ids[1]}">two</li></ol>`,
+    ),
+  );
+});
+
+test('script markup: typed it is text, pasted it is dropped, written into the hidden input it is refused', async (t) => {
+  const typed = await open(t, 'insert');
+  await typed.body.click();
+  await typed.page.keyboard.type('<script>alert(1)</script>');
+  assert.deepEqual(
+    await typed.save(),
+    written(wrappedRichText('<p style="margin: 0;">&lt;script&gt;alert(1)&lt;/script&gt;</p>')),
+  );
+  const html = '<p>a</p><script>alert(1)</script><p>b</p>';
+  const pasted = await open(t, 'insert');
+  await pasted.body.click();
+  await pasted.body.evaluate((element, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/html', text);
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, html);
+  assert.deepEqual(
+    await pasted.save(),
+    written(wrappedRichText('<p style="margin: 0;">a</p><p style="margin: 0;">b</p>')),
+  );
+  const forced = await open(t, 'insert');
+  await forced.page.evaluate((text) => (document.getElementById('x_rich').value = text), JSON.stringify(html));
+  await forced.page.locator('#InsertButton').click();
+  await forced.page.locator('#MessagePanel.alert-danger').waitFor();
+  assert.match(await forced.page.locator('#MessageLabel').innerText(), /^\s*Request validation has detected/);
+  assert.equal(await forced.page.locator('#x_rich').inputValue(), JSON.stringify(html));
+  assert.equal(forced.count(), 0);
+});
+
+// @test-kind unproven: what the hosted editor writes when a part of an item is italic, or when the italic is taken back, was not recorded
+test('an item that is not italic as a whole has no class for it', async (t) => {
+  const item = (attributes, html) =>
+    wrappedRichText(`<ol style="list-style-position: inside;"><li${attributes}>${html}</li></ol>`);
+  const id = ` data-list-item-id="e${'0'.repeat(32)}"`;
+  const part = await open(t, 'edit', item(id, 'one two'));
+  await mark(part, 'one', 'Italic');
+  assert.equal((await part.save()).stored, item(id, '<i>one</i> two'));
+  const taken = await open(t, 'edit', item(` class="ck-list-marker-italic"${id}`, '<i>one</i>'));
+  await mark(taken, 'one', 'Italic');
+  assert.equal((await taken.save()).stored, item(id, 'one'));
+});
+
 test('a stored value without a change is posted as it is stored', async (t) => {
   const { page, body, save } = await open(t, 'edit', '<p>Before <b>bold</b></p>');
   await body.click();
@@ -161,7 +265,7 @@ test('a changed value that already has the wrapper gets no second one', async (t
   assert.deepEqual(await save(), written(wrappedRichText('<p style="margin: 0;">Hello again</p>')));
 });
 
-// @test-kind unproven: the hosted toolbar has these commands, but what they write was not recorded
+// @test-kind unproven: the recorded marks were set on selected words, not before typing, and what a block quote writes was recorded in one run only
 test('the other commands format the text of the editor, also when another field has the selection', async (t) => {
   const { page, press, save, body } = await open(t, 'edit', '<p>Stored</p>');
   await caretToEnd(body);

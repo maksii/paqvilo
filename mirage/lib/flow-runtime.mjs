@@ -101,8 +101,8 @@ const WRITES = new Set([
   'AppendToArrayVariable',
   'AppendToStringVariable',
 ]);
-/** Child flow nesting and trigger chain depth share this bound (flow-triggers.mjs). */
-export const FLOW_MAX_DEPTH = 16;
+/** How deep child flows nest. The runs of row triggers that start each other are counted apart (flow-triggers.mjs). */
+const FLOW_MAX_DEPTH = 16;
 // A waiting action stops the interpreter: executeFlowDefinition answers { status: 'Waiting', suspended } instead of failing.
 class FlowSuspended extends Error {
   constructor(actionPath, wait) {
@@ -247,11 +247,11 @@ const schemaValidationOption = (trigger) =>
   trigger.operationOptions.split(',').every((option) => option.trim() === 'EnableSchemaValidation');
 // The schema's keywords are inspected for every Request trigger, so an unsupported schema fails whatever the body is. The body of
 // an Http trigger is checked against the schema only when Schema Validation is on.
-// A Power Pages trigger's input is checked at its run's start as `powerPagesSchema` says (runExportedCloudFlow): "enforced" (the
-// default) checks the declared schema and reports FLOW_TRIGGER_SCHEMA_ENFORCED when it refuses; "not-enforced"
-// (observed.powerPagesFlowTriggerSchema) runs the flow with what was sent, as hosted session F8 (envelope group, two runs)
-// recorded for a missing required field, a string for a number, an undeclared property and {}. A resume (no value) does not
-// check it again.
+// A Power Pages trigger's input is checked at its run's start as `powerPagesSchema` says (runExportedCloudFlow):
+// "not-enforced" (the default of observed.powerPagesFlowTriggerSchema) runs the flow with what was sent, as hosted session F8
+// (envelope group, two runs) recorded for a missing required field, a string for a number, an undeclared property and {}, and
+// reports FLOW_TRIGGER_SCHEMA_MISMATCH; "enforced" refuses it and reports FLOW_TRIGGER_SCHEMA_ENFORCED. A resume (no value)
+// does not check it again.
 /**
  * @param {object} trigger
  * @param {unknown} input
@@ -259,8 +259,11 @@ const schemaValidationOption = (trigger) =>
  *   powerPagesSchema (a resume, a direct call) a Power Pages trigger's input is not checked.
  */
 export function validateTriggerInput(trigger, input, { powerPagesSchema, diagnostic = null } = {}) {
-  if (trigger.kind === 'powerpages' && powerPagesSchema !== 'enforced') return;
   const schema = trigger.inputs?.schema ?? {};
+  if (trigger.kind === 'powerpages' && powerPagesSchema !== 'enforced') {
+    if (powerPagesSchema && diagnostic) reportSchemaMismatch(input, schema, diagnostic);
+    return;
+  }
   try {
     inspectSchema(schema, 0, { schemas: 0, checks: 0 });
     if (trigger.kind === 'Http' && !schemaValidationOption(trigger)) return;
@@ -271,11 +274,23 @@ export function validateTriggerInput(trigger, input, { powerPagesSchema, diagnos
         code: 'FLOW_TRIGGER_SCHEMA_ENFORCED',
         severity: 'warning',
         message:
-          "A hosted site runs a Power Pages flow with whatever its caller sent and does not check the trigger's declared schema (paqvilo-developer hosted-f8 summary-F8 section 3). Mirage refused the input: " +
+          "A hosted site runs a Power Pages flow with whatever its caller sent and does not check the trigger's declared schema. Mirage refused the input: " +
           error.message +
-          ' Set observed.powerPagesFlowTriggerSchema to not-enforced, with evidence, to reproduce the hosted behaviour.',
+          ' Delete observed.powerPagesFlowTriggerSchema to run the flow as the hosted site does.',
       });
     throw error;
+  }
+}
+/** The hosted site says nothing about input that does not fit the trigger, so the finding does. */
+function reportSchemaMismatch(input, schema, diagnostic) {
+  try {
+    validateFlowInput(input, schema);
+  } catch (error) {
+    diagnostic({
+      code: 'FLOW_TRIGGER_SCHEMA_MISMATCH',
+      severity: 'warning',
+      message: `The page sent input that does not fit the trigger of this flow: ${error.message} The flow runs with what was sent, as on a hosted site.`,
+    });
   }
 }
 const responseStatus = (code) => Number.isInteger(code) && code >= 200 && code <= 599 && (code < 300 || code >= 400);
@@ -562,7 +577,7 @@ function inspectDataverseTrigger(trigger, settingErrors) {
     p.filteringattributes !== undefined &&
     (typeof p.filteringattributes !== 'string' ||
       (p.filteringattributes.trim() !== '' &&
-        p.filteringattributes.split(',').some((v) => !/^\s*[a-z]\w*\s*$/i.test(v))))
+        p.filteringattributes.split(',').some((v) => !/^\s*(?:[a-z]\w*|_[a-z]\w*_value)\s*$/i.test(v))))
   )
     errors.push('Trigger select columns require scalar logical names.');
   if (p.filterexpression !== undefined && typeof p.filterexpression !== 'string')

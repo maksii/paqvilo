@@ -160,13 +160,15 @@ const idOf = (mapping, row, prefix = '') => row?.[`${prefix}${idColumnOf(mapping
 // read refusal and the AccessDenied code are a guess.
 /** The column-security refusal of a write (also used by dataverse-customapi.mjs for low-code plug-in changes, and by dataverse-records.mjs for a link). */
 export function denied(operation, user, name, entity) {
-  return new DataError(
-    `Caller user with Id ${user.systemuserid} does not have ${operation} permissions to a ${name} secured field on entity ${entity}. The requested operation could not be completed.`,
-    403,
-    'AccessDenied',
-    { innerCode: INNER_CODE[operation] },
-  );
+  const error = new DataError(deniedMessage(operation, user, name, entity), 403, 'AccessDenied', {
+    innerCode: INNER_CODE[operation],
+  });
+  // What was refused, for a caller that names the column and the table in another way (a basic form).
+  error.columnSecurity = { operation, user, column: name, entity };
+  return error;
 }
+export const deniedMessage = (operation, user, name, entity) =>
+  `Caller user with Id ${user.systemuserid} does not have ${operation} permissions to a ${name} secured field on entity ${entity}. The requested operation could not be completed.`;
 
 export const LOOKUP_KINDS = new Set(['lookup', 'customer', 'owner']);
 /**

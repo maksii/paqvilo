@@ -284,7 +284,7 @@ test('a portal read resolves the secured columns of its tables once, whatever th
   const reads = {
     query: (top) => sim.store.query('x_item', { ...params, $top: top }, identity, undefined, portalRead).value,
     fetchXml: (top) =>
-      sim.store.fetchXml(FETCH.replace('<fetch>', `<fetch top="${top}">`), identity, portalRead).entities,
+      sim.store.fetchXml(FETCH.replace('<fetch>', `<fetch count="${top}">`), identity, portalRead).entities,
   };
   const mappings = sim.store.state.mappings;
   for (const [name, read] of Object.entries(reads)) {

@@ -110,11 +110,13 @@ test('the first expanded row of the whole page decides for the expanded rows of 
 const fetchXml = (inner) =>
   `x_items?fetchXml=${encodeURIComponent(`<fetch><entity name="x_item">${inner}</entity></fetch>`)}`;
 test('in fetchXml a later row with a file has its name, although the first row has none', async () => {
-  const { value } = await read(
+  const { value, '@odata.context': context } = await read(
     fetchXml(
       `<attribute name="x_name"/><attribute name="x_doc"/><order attribute="x_name"/><filter><condition attribute="x_parent" operator="eq" value="${cases.B}"/></filter>`,
     ),
   );
+  // The context leaves the name out then.
+  assert.deepEqual(/\(([^)]*)\)$/.exec(context)[1].split(',').sort(), ['x_doc', 'x_itemid', 'x_name']);
   const [first, later] = value;
   assert.deepEqual([first.x_name, 'x_doc' in first, 'x_doc_name' in first], ['B1', false, false]);
   assert.deepEqual([later.x_name, typeof later.x_doc, later.x_doc_name], ['B2', 'string', 'B2.txt']);

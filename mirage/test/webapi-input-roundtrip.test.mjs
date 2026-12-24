@@ -51,6 +51,8 @@ async function start(t) {
   const app = await createSimulator({
     sourceDir: directory,
     watch: false,
+    // The client errors of a malformed reference; the recorded site answers 500 for them.
+    observed: { webApiReferenceErrors: 'dataverse' },
     initial: {
       mappings: {
         probeentry: {

@@ -356,7 +356,10 @@ export async function joinedViewSite(
     : app.signIn(VISITOR, { roles: ['Member'] }).cookieHeader;
   const open = async (route) => {
     const response = await fetch(app.url + route, { headers: { cookie } });
-    return { status: response.status, type: response.headers.get('content-type'), body: await response.text() };
+    const type = response.headers.get('content-type'),
+      text = await response.text();
+    // Without the line end that the site adds to a page of a bare web template.
+    return { status: response.status, type, body: type?.startsWith('text/html') ? text.replace(/\r\n$/, '') : text };
   };
   const get = async (route) => {
     const { status, body } = await open(route);
@@ -374,7 +377,9 @@ export async function joinedViewSite(
       headers: { cookie, 'content-type': 'application/json', __RequestVerificationToken: app.portalToken },
       body: JSON.stringify({ base64SecureConfiguration: secure, page: 1, pageSize: 10, ...request }),
     });
-    const body = await response.json();
+    // A view that the portal cannot read answers with the page of the web server.
+    const json = response.headers.get('content-type')?.includes('json');
+    const body = json ? await response.json() : await response.text();
     const attributeOf = (record, name) => record.Attributes.find((entry) => entry.Name === name)?.DisplayValue;
     return {
       status: response.status,

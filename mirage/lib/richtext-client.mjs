@@ -104,7 +104,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
   };
   // Recorded 2026-12-24 in two runs: the hosted editor (RichTextEditorControlV2) writes this element around every value
   // the author changed, with a margin on each paragraph and a position and item ids on a bulleted list. A value nobody
-  // changed is posted as it is stored. A numbered list was not recorded; it is written like a bulleted one.
+  // changed is posted as it is stored.
   const WRAPPER =
     '<div class="ck-content" data-wrapper="true" dir="ltr" style="--ck-image-style-spacing: 1.5em; --ck-inline-image-style-spacing: calc(var(--ck-image-style-spacing) / 2); font-family: Segoe UI; font-size: 11pt;">';
   const wrapped = (html) => {
@@ -198,11 +198,27 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         .join('');
     }
   };
-  // What the browser's commands write and what the hosted editor writes for it (strikethrough was not recorded).
+  // What the browser's commands write and what the hosted editor writes for it (recorded 2026-12-24, two runs).
   const COMMAND_ELEMENTS = [
     ['b', 'strong'],
     ['strike', 's'],
   ];
+  // A list item whose whole text is italic has this class before its id (recorded 2026-12-24, two runs). Bold, and italic
+  // together with another mark, were not recorded: such an item keeps what it has.
+  const ITALIC_MARKER = 'ck-list-marker-italic';
+  const markItalicItems = (copy) => {
+    for (const item of copy.querySelectorAll('li')) {
+      if (!item.querySelector('i')) {
+        item.classList.remove(ITALIC_MARKER);
+        if (!item.classList.length) item.removeAttribute('class');
+      } else if ([...item.childNodes].every((node) => node.nodeName === 'I' && !node.childElementCount)) {
+        const name = item.dataset.listItemId;
+        delete item.dataset.listItemId;
+        item.classList.add(ITALIC_MARKER);
+        item.dataset.listItemId = name;
+      }
+    }
+  };
   /**
    * The body's markup as the hosted editor writes it: bold that the author set is a strong element, a stored b element
    * stays one. `loaded` holds these elements and the texts with no-break spaces that the stored value brought.
@@ -224,6 +240,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     for (const paragraph of copy.querySelectorAll('p'))
       if ([...paragraph.children].some((child) => child.matches(BLOCKS)))
         paragraph.replaceWith(...paragraph.childNodes);
+    markItalicItems(copy);
     // The empty line that the editor keeps after an image at the end (openLine) is not part of the value.
     if (copy.lastElementChild?.matches('figure + p') && isEmptied(copy.lastElementChild))
       copy.lastElementChild.remove();
@@ -240,10 +257,10 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     return value;
   };
   /**
-   * Stores an image file as the hosted editor does, recorded 2026-12-24: a rich text file row that names the table, the
-   * column and, when the form has one, the row, then the image column's bytes. Returns the address that the text reads.
+   * Stores a file as the hosted editor does, recorded 2026-12-24: a rich text file row that names the table, the column
+   * and, when the form has one, the row, then the bytes of its image or file column. Returns the address for the text.
    */
-  const storeImage = async (images, field, file) => {
+  const storeFile = async (images, field, file, column) => {
     const send = async (path, method, headers, body) => {
       const response = await fetch('/_api/' + images.entitySet + path, {
         method,
@@ -255,7 +272,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         },
         body,
       });
-      if (!response.ok) throw new Error('The image was refused (' + response.status + '): ' + (await response.text()));
+      if (!response.ok) throw new Error('The file was refused (' + response.status + '): ' + (await response.text()));
       return response;
     };
     const parent = {
@@ -268,8 +285,8 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     // A header takes no other characters; a name with them was not recorded.
     const name = file.name.replaceAll(/[^\x20-\x7e]/gu, encodeURIComponent);
     const bytes = { 'content-type': 'application/octet-stream', 'x-ms-file-name': name };
-    await send('(' + row + ')/' + images.column, 'PUT', bytes, file);
-    return '/api/data/v9.1/' + images.entitySet + '(' + row + ')/' + images.column + '/$value?size=full';
+    await send('(' + row + ')/' + column, 'PUT', bytes, file);
+    return '/api/data/v9.1/' + images.entitySet + '(' + row + ')/' + column + '/$value?size=full';
   };
   const compatibilityEditor = (id, input, container, configuration) => {
     state.richTextCompatibilityStyle ||= installStyles();
@@ -392,7 +409,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       console.error(error);
     };
     const run = (command, value = null) => document.execCommand(command, false, value); // NOSONAR: deprecated API kept for compatibility
-    // Pasted or dropped markup enters through the sanitizer, as setData does; files alone are stored as images.
+    // Pasted or dropped markup enters through the sanitizer, as setData does; files alone are stored.
     const insertClean = async (event, data) => {
       const html = data?.getData('text/html');
       const text = data?.getData('text/plain');
@@ -401,7 +418,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       event.preventDefault();
       if (readOnly) return;
       if (!html && !text) {
-        for (const file of images ? files : []) await insertImage(file);
+        for (const file of images ? files : []) await insertFile(file, event.type);
         return;
       }
       if (html) run('insertHTML', make('div', {}, pageContent(html)).innerHTML);
@@ -457,19 +474,59 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       dismiss.addEventListener('click', () => notice.remove());
       view.append(notice);
     };
-    /** Stores an image and puts it into the text as a block of its own, after the line of the caret. */
-    const insertImage = async (file) => {
+    /** Stores a text or PDF file and puts a link to it, with a no-break space after it, at the caret. */
+    const insertAttachment = async (file, extension) => {
+      const range = caret().cloneRange();
+      range.collapse(false);
+      const link = range.startContainer.parentElement.closest('a');
+      if (link && editing.contains(link)) range.setStartAfter(link);
+      try {
+        const address = await storeFile(images, id, file, images.fileColumn);
+        const attached = make(
+          'a',
+          { class: 'rte_attachment_' + extension, href: address, 'data-value': address },
+          file.name,
+        );
+        const space = document.createTextNode('\u00a0');
+        loaded.add(space);
+        if (!editing.contains(range.startContainer)) range.selectNodeContents(editing);
+        range.collapse(false);
+        const line = range.startContainer;
+        if (line.nodeName === 'P' && isEmptied(line)) line.replaceChildren(attached, space);
+        else {
+          range.insertNode(space);
+          range.insertNode(attached);
+        }
+        document.getSelection().collapse(space, 1);
+        sync();
+      } catch (error) {
+        console.error(error);
+        uploadFailed();
+      }
+    };
+    /** Takes a file as far as it was recorded: an image any way, a text or PDF file attached, a text file pasted. */
+    const insertFile = async (file, way) => {
       if (images.unsupported) return report(new Error(images.unsupported));
       container.querySelector('[data-sim-richtext-error]')?.setAttribute('hidden', '');
       const size = await createImageBitmap(file).catch(() => null);
-      // What the hosted editor does with another kind of file was not recorded.
-      if (!size) return report(new Error("Mirage's editor takes only image files that the browser can show."));
+      if (size) return insertImage(file, size);
+      const extension = /\.(txt|pdf)$/i.exec(file.name)?.[1].toLowerCase();
+      if (extension && (way === 'attach' || (way === 'paste' && extension === 'txt')))
+        return insertAttachment(file, extension);
+      report(
+        new Error(
+          "Mirage's editor takes only image files that the browser can show, .txt and .pdf files from File Attachment and pasted .txt files.",
+        ),
+      );
+    };
+    /** Stores an image and puts it into the text as a block of its own, after the line of the caret. */
+    const insertImage = async (file, size) => {
       const { width, height } = size;
       size.close();
       let line = caret().startContainer;
       while (line !== editing && line.parentNode !== editing) line = line.parentNode;
       try {
-        const src = await storeImage(images, id, file);
+        const src = await storeFile(images, id, file, images.column);
         const figure = make(
           'figure',
           {
@@ -520,7 +577,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
         menu.hidden = true;
         if (images.unsupported) return report(new Error(images.unsupported));
         const picker = make('input', { type: 'file', accept: '*' });
-        picker.addEventListener('change', () => insertImage(picker.files[0]));
+        picker.addEventListener('change', () => insertFile(picker.files[0], 'attach'));
         picker.click();
       });
       menu.addEventListener('focusout', () => (menu.hidden = true));

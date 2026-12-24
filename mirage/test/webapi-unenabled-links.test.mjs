@@ -17,7 +17,7 @@ const table = (name, fields, relationships) => ({
   relationships,
 });
 const parent = (entity) => ({ entity, from: `${entity}ref`, to: `${entity}id`, many: false });
-const state = (readable) => ({
+const state = (readable, scopes = {}) => ({
   mappings: {
     x_order: table('x_order', { x_hidden: text, x_batchref: lookup('x_batch') }, { x_batchref: parent('x_batch') }),
     x_batch: table('x_batch', { x_graderef: lookup('x_grade') }, { x_graderef: parent('x_grade') }),
@@ -36,7 +36,7 @@ const state = (readable) => ({
   permissions: readable.map((entity) => ({
     id: entity,
     entity,
-    scope: 'global',
+    scope: scopes[entity] ?? 'global',
     roles: ['Member'],
     operations: ['read'],
   })),
@@ -51,8 +51,13 @@ const state = (readable) => ({
   },
 });
 
-async function start(t, { settings = LISTED, readable = TABLES, observed } = {}) {
-  const call = await startPortalSite(t, { settings, initial: state(readable), name: 'unenabled-links', observed });
+async function start(t, { settings = LISTED, readable = TABLES, observed, scopes } = {}) {
+  const call = await startPortalSite(t, {
+    settings,
+    initial: state(readable, scopes),
+    name: 'unenabled-links',
+    observed,
+  });
   // The query of the recording; each argument is what a link holds beside its nested link.
   return async ({ root = '', batch = '', grade = '', label = '<attribute name="x_flag"/>', head = '' } = {}) => {
     const xml =
@@ -148,18 +153,24 @@ test('with listed join fields a column of a table that is not enabled stays refu
   assert.deepEqual((await listed({ batch: '<attribute name="x_code"/>' })).slice(0, 2), [403, '90040101']);
 });
 
-// @test-kind security+observation: recorded live 2026-12-22, two equal runs: an outer link from an enabled table may join a table that is not enabled on two text columns, while a column of it stays refused; an inner link on such columns and a join on them below such a table were not recorded and stay refused, because they compare the value as a condition does
-test('a join on a column no relationship uses is accepted only as an outer link from an enabled table', async (t) => {
+// @test-kind security+observation: recorded live 2026-12-22, two equal runs: an outer link from an enabled table may join a table that is not enabled on two text columns, while a column of it stays refused; an inner link on such columns was recorded on 2026-12-24 (webapi-text-joins.test.mjs) with Global Read on every table only, so it stays refused under another scope, and a join on them below such a table was not recorded and stays refused, because they compare the value as a condition does
+test('a join on a column no relationship uses is accepted only as recorded', async (t) => {
   const read = await start(t);
-  const probe = (from, to, type = '', inner = '') =>
-    read({ root: `<link-entity name="x_batch" from="${from}" to="${to}" alias="p"${type}>${inner}</link-entity>` });
+  const scoped = await start(t, { scopes: { x_batch: 'contact' } });
+  const probe = (from, to, type = '', inner = '', query = read) =>
+    query({ root: `<link-entity name="x_batch" from="${from}" to="${to}" alias="p"${type}>${inner}</link-entity>` });
   const outer = ' link-type="outer"';
   const row = [['O1', 'yes', undefined]];
   assert.deepEqual(names(await probe('x_code', 'x_code', outer)), row);
   for (const inner of ['<attribute name="x_code"/>', condition('x_code', 'B1')])
     assert.deepEqual(await probe('x_code', 'x_code', outer, inner), refused('x_code', 'x_batch'));
-  for (const type of ['', ' link-type="inner"', ' link-type="exists"'])
-    assert.deepEqual(await probe('x_code', 'x_code', type), refused('x_code', 'x_batch'), type);
+  for (const type of ['', ' link-type="inner"', ' link-type="exists"']) {
+    assert.deepEqual(await probe('x_code', 'x_code', type), [], `${type}: no batch has the code of an order`);
+    const closed = await probe('x_code', 'x_code', type, '', scoped);
+    assert.deepEqual(closed, refused('x_code', 'x_batch'), `${type}: a Contact permission`);
+    const named = await probe('x_code', 'x_code', type, '<attribute name="x_code"/>');
+    assert.deepEqual(named, refused('x_code', 'x_batch'), `${type}: a column`);
+  }
   assert.deepEqual(names(await probe('x_batchid', 'x_batchref')), row);
   for (const type of ['', outer]) {
     const below = `<link-entity name="x_label" from="x_flag" to="x_code" alias="p"${type}/>`;
@@ -206,9 +217,10 @@ test('one inner link in an outer text join drops the parents without a match and
     assert.deepEqual(await read(link, '<attribute name="x_hidden"/>'), refused('x_hidden', 'x_order'), link);
 });
 
-// @test-kind security+observation: recorded live 2026-12-22, two equal runs each: an outer link on two text columns is accepted when it is empty or holds one inner link with columns only; anything else inside it that drops or empties the rows without a match would tell a visitor whether a value of theirs is stored in a table that is not enabled, and an unlisted root column was recorded as refused
+// @test-kind security+observation: recorded live 2026-12-22, two equal runs each: an outer link on two text columns is accepted when it is empty or holds one inner link with columns only; with Global Read on every table some more contents were recorded on 2026-12-24 (webapi-text-joins.test.mjs), named here; under another scope of the permission, and for every other content, anything else inside it that drops or empties the rows without a match would tell a visitor whether a value of theirs is stored in a table that is not enabled, and an unlisted root column was recorded as refused
 test('an outer join on text columns with anything else in it, below another link or on an unlisted column is refused', async (t) => {
-  const read = await start(t);
+  const open = await start(t);
+  const scoped = await start(t, { scopes: { x_batch: 'contact' } });
   const link = (name, from, to, rest = '', inner = '') =>
     `<link-entity name="${name}" from="${from}" to="${to}"${rest}>${inner}</link-entity>`;
   const outer = ' alias="p" link-type="outer"';
@@ -219,7 +231,14 @@ test('an outer join on text columns with anything else in it, below another link
   const filtersInner = '<filter><condition entityname="q" attribute="x_flag" operator="eq" value="yes"/></filter>';
   const comparesInner = '<filter><condition attribute="x_code" operator="eq" valueof="q.x_flag"/></filter>';
   const inFilter = (type) => `<filter>${label(` link-type="${type}"`)}</filter>`;
-  for (const [name, root] of [
+  // No batch has the code of an order, so an inner link leaves no order; any in a filter of the outer join leaves both.
+  const recorded = new Map([
+    ...['two inner links', 'a filter in the inner link', 'an order in the inner link', 'a link in a filter'].map(
+      (name) => [name, []],
+    ),
+    ['any', [['O1', 'yes', undefined]]],
+  ]);
+  const queries = [
     ['two inner links', guess(grade(' alias="q"') + label(' alias="r"'))],
     ['a link in the inner link', guess(grade(' alias="q"', link('x_label', 'x_graderef', 'x_gradeid', ' alias="r"')))],
     ['a filter in the inner link', guess(label(' alias="q"', condition('x_flag', 'yes')))],
@@ -246,20 +265,26 @@ test('an outer join on text columns with anything else in it, below another link
     ['a link in a filter', `<filter>${link('x_batch', 'x_code', 'x_code', ' link-type="any"')}</filter>`],
     ['an unlisted column of the enabled table', guess('', 'x_hidden')],
     ['a key on the enabled side', guess('', 'x_batchref')],
-  ]) {
-    const [status, code, message] = await read({ root });
-    assert.deepEqual([status, code], [403, '90040101'], name);
-    if (!['a condition', 'an order'].includes(name)) assert.equal(message, closed[2], name);
-  }
+  ];
+  for (const [name, root] of queries)
+    for (const read of [open, scoped]) {
+      const answer = await read({ root });
+      if (read === open && recorded.has(name)) {
+        assert.deepEqual(names(answer), recorded.get(name), name);
+        continue;
+      }
+      const [status, code, message] = answer;
+      assert.deepEqual([status, code], [403, '90040101'], name);
+      if (!['a condition', 'an order'].includes(name)) assert.equal(message, closed[2], name);
+    }
   const count = '<attribute name="x_code" alias="n" aggregate="count"/>';
-  assert.deepEqual(await read({ head: ' aggregate="true"', label: '', root: count + guess('') }), closed, 'aggregate');
+  const aggregate = { head: ' aggregate="true"', label: '' };
   const counted = count + guess(grade(' alias="q"'));
-  assert.deepEqual(
-    await read({ head: ' aggregate="true"', label: '', root: counted }),
-    closed,
-    'aggregate, inner link',
-  );
-  assert.deepEqual(names(await read({ root: guess('') })), [['O1', 'yes', undefined]], 'the recorded form');
+  assert.deepEqual((await open({ ...aggregate, root: count + guess('') }))[0]?.n, 1, 'aggregate');
+  assert.deepEqual(await scoped({ ...aggregate, root: count + guess('') }), closed, 'aggregate, Contact permission');
+  for (const read of [open, scoped])
+    assert.deepEqual(await read({ ...aggregate, root: counted }), closed, 'aggregate, inner link');
+  assert.deepEqual(names(await open({ root: guess('') })), [['O1', 'yes', undefined]], 'the recorded form');
 });
 
 // @test-kind security: a link without columns must not read through a table the visitor has no read permission on; the outer link of dec17-portal scope-item-contact-parent-ab-1797636566155 answered 403 90040120

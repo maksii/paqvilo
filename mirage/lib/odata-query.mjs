@@ -585,28 +585,20 @@ function pathNavigation(currentMapping, currentRow, head, ctx) {
   return navigation;
 }
 
-/** Whether an expression holds an any or all. */
-function holdsLambda(node) {
-  if (node.type === 'lambda') return true;
-  return [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])].some(
-    (part) => part?.type && holdsLambda(part),
+/** The any and all lambdas of an expression, without those inside another one. */
+export function outerLambdas(node) {
+  if (node.type === 'lambda') return [node];
+  return [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])].flatMap((part) =>
+    part?.type ? outerLambdas(part) : [],
   );
 }
 
 /**
  * Compile an AST into a predicate over store rows.
  * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
- *        hiddenColumn?(mapping,attr) -> (row) => whether column security hides it, or null }
+ *        hiddenColumn?(mapping,attr) -> (row) => whether column security hides it, or null,
+ *        uncheckedLambdas?, readableLambdas?, readableRow?(row) (lambda-permissions.mjs) }
  */
-/**
- * The any and all lambdas that a portal $filter requires by themselves: alone or joined with `and`. How the portal sends one
- * inside `or`, `not` or another lambda is not recorded; its condition reads only the rows the visitor may read.
- */
-export function separateLambdas(ast) {
-  if (ast?.type === 'and') return new Set([...separateLambdas(ast.left), ...separateLambdas(ast.right)]);
-  return new Set(ast?.type === 'lambda' ? [ast] : []);
-}
-
 export function compileODataPredicate(ast, mapping, ctx) {
   const settings = ctx.settings ?? {};
   const options = (definition) => ({
@@ -668,7 +660,9 @@ export function compileODataPredicate(ast, mapping, ctx) {
     if (hidden && ctx.nativeQuery && depth && scope.size === 0) return { value: undefined, definition, unjoined: true };
     return { value: columnValue(currentRow, head), definition, hidden };
   };
-  const collection = (segments, row, rowMapping, scope, navigateLast = ctx.navigate) => {
+  const lambdaNavigation = (node) =>
+    node.body && ctx.uncheckedLambdas?.has(node) ? ctx.navigateUnchecked : ctx.navigate;
+  const collection = (segments, row, rowMapping, scope, navigateLast) => {
     let [head, ...rest] = segments;
     let currentRow = row,
       currentMapping = rowMapping;
@@ -762,7 +756,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
     if (node.type === 'lambda') {
       const body = node.body ? readsHidden(node.body) : () => false;
       return (row, rowMapping, scope) => {
-        const { rows, mapping: target } = collection(node.path, row, rowMapping, scope);
+        const { rows, mapping: target } = collection(node.path, row, rowMapping, scope, lambdaNavigation(node));
         return rows.some((item) =>
           body(item, target, new Map([...scope, [node.variable, { row: item, mapping: target }]])),
         );
@@ -1014,11 +1008,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
       case 'lambda': {
         boundPath(node.path);
         const body = node.body ? truth(node.body) : null;
-        const separate = ctx.separateLambdas?.has(node);
+        // Read over every related row, also those that the visitor may not read (lambda-permissions.mjs).
+        const navigateLast = lambdaNavigation(node);
         // A direct Dataverse read asks whether a related row meets the condition, so any and all are never unknown (recorded
         // 2026-12-23, two runs): a row with a stored null does not meet it and fails all, and one whose column is hidden from
         // the caller neither meets nor fails it. A lambda in a lambda is not recorded and stays unknown.
-        const settles = ctx.nativeQuery && node.body && !holdsLambda(node.body);
+        const settles = ctx.nativeQuery && node.body && !outerLambdas(node.body).length;
         const hidden = settles && ctx.hiddenColumn ? readsHidden(node.body) : null;
         // any: true if one item is true; all: false if one item is false; else
         // unknown when an item is unknown.
@@ -1029,13 +1024,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
         let overNone = !decisive && !ctx.lambdaAllNeedsRows;
         if (!decisive && ctx.nativeQuery) overNone = null;
         return (row, rowMapping, scope) => {
-          const permitted = collection(node.path, row, rowMapping, scope);
-          const targetMapping = permitted.mapping;
-          if (!body) return permitted.rows.length > 0;
-          // The portal asks for a row that the visitor may read and, apart from it, for the rows of the condition
-          // (recorded 2026-12-23, two runs).
-          if (separate && permitted.rows.length === 0) return false;
-          const { rows } = separate ? collection(node.path, row, rowMapping, scope, ctx.navigateUnchecked) : permitted;
+          const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope, navigateLast);
+          if (!body) return rows.length > 0;
           if (rows.length === 0) return overNone;
           const scopeOf = (item) => new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]);
           let unknown = false;
@@ -1077,7 +1067,11 @@ export function compileODataPredicate(ast, mapping, ctx) {
     }
   };
   const predicate = truth(ast);
-  return (row) => predicate(row, mapping, new Map()) === true;
+  const readable = ctx.readableLambdas ?? [];
+  return (row) =>
+    predicate(row, mapping, new Map()) === true &&
+    ctx.readableRow?.(row) !== false &&
+    readable.every(({ path }) => collection(path, row, mapping, new Map(), ctx.navigate).rows.length > 0);
 }
 
 // ---- Query options

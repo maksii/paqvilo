@@ -64,6 +64,31 @@ test('a running site lists the form, the column and the setting before the form 
   );
 });
 
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: with Site/DisableFormDataSafeHtmlValidation false the element that the editor writes around a changed value is refused
+test('an editor column is reported while the site refuses the markup of the editor', () => {
+  const portal = (value) => ({
+    forms: [{ id: 'edit', name: 'Edit' }],
+    settings: { 'Site/DisableFormDataSafeHtmlValidation': value },
+    records: [
+      {
+        kind: 'basicformmetadata',
+        adx_entityform: 'edit',
+        adx_type: 100000000,
+        adx_attributelogicalname: 'x_rich',
+        adx_controlstyle: 756150001,
+      },
+    ],
+  });
+  const schemas = {
+    edit: { fields: ['x_rich', 'x_plain'].map((name) => ({ name, richText: { name: EDITOR.name } })) },
+  };
+  assert.deepEqual(
+    richTextImageFindings(portal('false'), schemas).map(({ code, form, field }) => [code, form, field]),
+    [['RICHTEXT_REFUSED_BY_SAFE_HTML', 'Edit', 'x_rich']],
+  );
+  assert.deepEqual(richTextImageFindings(portal('true'), schemas), []);
+});
+
 test('a step of a multistep form is reported, and an unreadable configuration is left to the render', () => {
   const portal = (text) => ({
     advancedForms: [{ id: 'wizard', name: 'Wizard' }],

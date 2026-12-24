@@ -11,6 +11,8 @@ import {
   OWN_TEXTS,
   PERMISSIONS,
   PLAIN,
+  SECOND_FORM,
+  SECOND_ORDER,
   SITE,
   changeTimeline,
   startTimeline,
@@ -36,7 +38,9 @@ async function openTimeline(t, options) {
   const app = await startTimeline(t, options);
   const headers = signInHeaders(app, CONTACT, { roles: ['Editor'] });
   const html = await (await fetch(`${app.url}/?id=${ORDER}`, { headers })).text();
-  const settings = /data-attachmentsettings="([^"]*)"/.exec(html)?.[1];
+  const settingsIn = (page) => /data-attachmentsettings="([^"]*)"/.exec(page)?.[1];
+  const settings = settingsIn(html);
+  const settingsOf = async (address) => settingsIn(await (await fetch(app.url + address, { headers })).text());
   const comment = async (files, { attachmentSettings = settings, text = 'A comment' } = {}) => {
     const body = files.length ? new FormData() : new URLSearchParams();
     for (const [name, value] of Object.entries({
@@ -57,7 +61,7 @@ async function openTimeline(t, options) {
     });
     return [response.status, await response.text()];
   };
-  return { app, html, settings, comment };
+  return { app, html, settings, settingsOf, comment };
 }
 
 // With the live site's own messages the two cases of three files and the one of a good file and a wrong type are from one
@@ -296,15 +300,21 @@ const REFUSED = [
   '{"Message":"Invalid_Request","InnerError":{"Message":"Invalid_Request","Code":"Invalid_Request"}}',
 ];
 
-// @test-kind security: the signed file settings hold for the record, table and site that the page showed; a request that takes those of another page is refused and stores nothing. A safeguard of Mirage's own: a live site takes those of another record of the same form (recorded 2026-12-24, two runs), and the request does not tell of which form they are; another table or site is not recorded
-test('file settings of another record, table or site store nothing', async (t) => {
+// @test-kind security: the signed file settings of another table or site, of another kind, and of another record from a multistep form step are not recorded; each is refused and stores nothing. The settings of another record from a basic form are not refused any more: a live site takes them (recorded 2026-12-24, two runs, a signed-in contact with every right on the records, comments and notes; the answer and the stored rows were read)
+test('file settings of another table or site, or of another record of a step, store nothing', async (t) => {
   for (const step of [false, true]) {
     const open = await openTimeline(t, { timeline: UNRESTRICTED, step });
     const strict = await openTimeline(t, { step });
     const otherRecord = '73000000-0000-4000-8000-0000000000a1';
     const page = unprotectConfiguration(open.settings);
     assert.deepEqual(await open.comment([TEXT]), [201, ''], 'the own settings of the page');
-    for (const change of [{ parent: otherRecord }, { entity: 'x_claim' }, { w: otherRecord }, { t: 'subgrid' }])
+    const others = [
+      { entity: 'x_claim' },
+      { w: otherRecord },
+      { t: 'subgrid' },
+      { form: otherRecord, entity: 'x_claim' },
+    ];
+    for (const change of step ? [{ parent: SECOND_ORDER }, ...others] : others)
       assert.deepEqual(
         await strict.comment([OK], { attachmentSettings: protectConfiguration({ ...page, ...change }) }),
         REFUSED,
@@ -314,39 +324,102 @@ test('file settings of another record, table or site store nothing', async (t) =
   }
 });
 
-// @test-kind contract: the refusal of the settings of another record names both records and says that a live site accepts them; the own settings, and those of another table or site, give no such finding
-test('the refusal of the file settings of another record says what a live site does', async (t) => {
-  const CODE = 'TIMELINE_ATTACHMENT_SETTINGS_OTHER_RECORD';
-  const { app, comment, settings } = await openTimeline(t);
-  const page = unprotectConfiguration(settings);
-  const other = '73000000-0000-4000-8000-0000000000a1';
-  const send = (change) => comment([OK], { attachmentSettings: protectConfiguration({ ...page, ...change }) });
-  assert.deepEqual(await comment([OK]), [201, '']);
-  for (const change of [
-    { entity: 'x_claim', parent: other },
-    { w: other, parent: other },
-  ])
-    assert.deepEqual(await send(change), REFUSED);
-  assert.deepEqual(await findings(app, CODE), []);
-  assert.deepEqual(await send({ parent: other }), REFUSED);
-  const [message, ...more] = await findings(app, CODE);
+const TEXT_FILES = {
+  ...PLAIN,
+  AttachFileAccept: 'text/plain',
+  AttachFileAcceptExtensions: '.txt',
+  AttachFileMaximumSize: 10,
+  AttachFileRestrictErrorMessage: [{ LCID: 1033, Value: 'other wrong type' }],
+  AttachFileMaximumSizeErrorMessage: [{ LCID: 1033, Value: 'other too big' }],
+};
+const OTHER_RECORD = 'TIMELINE_ATTACHMENT_SETTINGS_OTHER_RECORD';
+
+test('file settings of another basic form of the table count with their own rules and texts', async (t) => {
+  const { app, comment, settingsOf } = await openTimeline(t, { timeline: OWN_TEXTS, secondTimeline: TEXT_FILES });
+  const attachmentSettings = await settingsOf(`/second/?id=${ORDER}`);
+  const page = unprotectConfiguration(attachmentSettings);
+  assert.deepEqual([page.form, page.parent], [SECOND_FORM, ORDER], 'the settings that the other form wrote');
+  assert.deepEqual(await comment([OK], { attachmentSettings }), [400, '{"Message":"other wrong type"}']);
+  assert.deepEqual(await comment([['long.txt', 'text/plain', 11 * KB]], { attachmentSettings }), [
+    400,
+    '{"Message":"other too big"}',
+  ]);
+  assert.deepEqual(storedComments(app), NOTHING);
+  assert.deepEqual(await comment([TEXT], { attachmentSettings }), [201, '']);
+  assert.deepEqual(storedComments(app), stored(TEXT));
+  assert.deepEqual(await comment([TEXT]), [400, '{"Message":"wrong type"}'], 'the own settings of the page');
+});
+
+test('file settings of another record of the form are taken with their rules, and a finding warns', async (t) => {
+  const { app, comment, settingsOf } = await openTimeline(t, { timeline: OWN_TEXTS });
+  const attachmentSettings = await settingsOf(`/?id=${SECOND_ORDER}`);
+  assert.equal(unprotectConfiguration(attachmentSettings).parent, SECOND_ORDER);
+  assert.deepEqual(await comment([OK2]), [201, '']);
+  assert.deepEqual(await findings(app, OTHER_RECORD), [], 'the own settings of the page');
+  app.store.state.tables.adx_portalcomment = [];
+  app.store.state.tables.annotation = [];
+  assert.deepEqual(await comment([TEXT], { attachmentSettings }), [400, '{"Message":"wrong type"}']);
+  assert.deepEqual(await comment([BIG], { attachmentSettings }), [400, '{"Message":"too big"}']);
+  assert.deepEqual(storedComments(app), NOTHING);
+  assert.deepEqual(await comment([OK], { attachmentSettings }), [201, '']);
+  assert.deepEqual(storedComments(app), stored(OK), 'on the record that the request names');
+  const [message, ...more] = await findings(app, OTHER_RECORD);
   assert.deepEqual(more, []);
-  for (const part of [page.parent, other, 'A live site accepts the settings of another record of the same form'])
+  for (const part of [ORDER, SECOND_ORDER, 'as on a live site', 'the most generous settings'])
     assert.ok(message.includes(part), part);
 });
 
-// @test-kind security: a page that is open while the sources change follows the rules of the changed form, as an open grid does (not recorded)
-test('an open page follows the timeline settings of reloaded sources', async (t) => {
-  for (const step of [false, true]) {
-    const { app, comment } = await openTimeline(t, { timeline: UNRESTRICTED, step });
-    await changeTimeline(app, OWN_TEXTS);
-    assert.deepEqual(await comment([TEXT]), [400, '{"Message":"wrong type"}']);
-    assert.deepEqual(storedComments(app), NOTHING);
-    assert.deepEqual(await comment([OK]), [201, '']);
-    await changeTimeline(app, null);
-    assert.deepEqual(await comment([OK]), REFUSED, 'the form offers no Add any more');
-    assert.deepEqual(storedComments(app), stored(OK));
-  }
+const OLDER = 'TIMELINE_ATTACHMENT_SETTINGS_OLDER';
+test('an open page keeps the file rules it was written with, also after adding is switched off', async (t) => {
+  const { app, comment, settingsOf } = await openTimeline(t, { timeline: OWN_TEXTS });
+  const address = `/?id=${ORDER}`;
+  const long = ['long.txt', 'text/plain', 11 * KB];
+  const wrongType = [400, '{"Message":"wrong type"}'];
+  assert.deepEqual(await comment([OK]), [201, '']);
+  await changeTimeline(app, TEXT_FILES);
+  const second = { attachmentSettings: await settingsOf(address) };
+  assert.deepEqual(await comment([TEXT], second), [201, ''], 'a fresh page has the new rules');
+  assert.deepEqual(await comment([OK], second), [400, '{"Message":"other wrong type"}']);
+  assert.deepEqual(await findings(app, OLDER), [], 'a fresh page');
+  assert.deepEqual(await comment([OK]), [201, ''], 'the page from before');
+  for (const file of [TEXT, long]) assert.deepEqual(await comment([file]), wrongType, file[0]);
+  assert.equal((await findings(app, OLDER)).length, 1);
+  await changeTimeline(app, { ...TEXT_FILES, CreateEnabled: false });
+  const fresh = await (
+    await fetch(app.url + address, { headers: signInHeaders(app, CONTACT, { roles: ['Editor'] }) })
+  ).text();
+  assert.match(fresh, /entity-timeline" data-add-enabled="False"/);
+  assert.doesNotMatch(fresh, /modal-addnote|class="addnote/);
+  assert.deepEqual(await comment([OK]), [201, '']);
+  assert.deepEqual(await comment([TEXT]), wrongType);
+  assert.deepEqual(await comment([TEXT], second), [201, '']);
+  assert.deepEqual(
+    storedComments(app).comments.map((row) => row.notes[0][0]),
+    [OK, TEXT, OK, OK, TEXT].map(([name]) => name),
+  );
+});
+
+// @test-kind security: an older page brings its file rules only: the visitor's rights are those of now, and a form without its Timeline metadata, which was not recorded, takes no file
+test('an older page needs the rights on the comment and a form with Timeline metadata', async (t) => {
+  const denied = await openTimeline(t, { permissions: without('adx_portalcomment', 'create') });
+  await changeTimeline(denied.app, { ...PLAIN, CreateEnabled: false });
+  assert.deepEqual(await denied.comment([OK]), NO_CREATE);
+  const removed = await openTimeline(t);
+  await changeTimeline(removed.app, null);
+  assert.deepEqual(await removed.comment([OK]), REFUSED);
+  for (const { app } of [denied, removed]) assert.deepEqual(storedComments(app), NOTHING);
+});
+
+// @test-kind security: a step of a multistep form that is open while the sources change follows the rules of the changed form, as an open grid does (not recorded; the page of a basic form keeps its rules, recorded 2026-12-24 in two runs)
+test('an open step follows the timeline settings of reloaded sources', async (t) => {
+  const { app, comment } = await openTimeline(t, { timeline: UNRESTRICTED, step: true });
+  await changeTimeline(app, OWN_TEXTS);
+  assert.deepEqual(await comment([TEXT]), [400, '{"Message":"wrong type"}']);
+  assert.deepEqual(storedComments(app), NOTHING);
+  assert.deepEqual(await comment([OK]), [201, '']);
+  await changeTimeline(app, null);
+  assert.deepEqual(await comment([OK]), REFUSED, 'the form offers no Add any more');
+  assert.deepEqual(storedComments(app), stored(OK));
 });
 
 // @test-kind contract: the finding FORM_TIMELINE_KEY_WITHOUT_EFFECT names the form or step and the keys, and says when every file is refused

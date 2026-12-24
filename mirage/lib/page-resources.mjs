@@ -1378,7 +1378,15 @@ function unmatchedRoute(route, key, unmatched, pages, exported) {
     };
   if (unmatched.kind === 'render')
     return { ...route, kind: 'not-found', path: key, page: unmatched.page, status: unmatched.status };
-  return { ...route, kind: 'unmapped', path: key, page: null, status: unmatched.status };
+  return {
+    ...route,
+    kind: 'unmapped',
+    path: key,
+    page: null,
+    status: unmatched.status,
+    // A redirect that names only a site marker answers 500 (siteMarkerRedirect).
+    ...(unmatched.finding ? { reason: unmatched.finding.message } : {}),
+  };
 }
 
 /** Moves `url` to the path inside its language prefix and records the language on `route`. */
@@ -1636,7 +1644,11 @@ function walkOtherRoute(route, pageRoute, context) {
       dependencies.push(descriptor);
     }
   } else if (route.kind === 'unmapped')
-    unresolved.push({ kind: 'page', expression: route.path, reason: 'No imported page matches this route.' });
+    unresolved.push({
+      kind: 'page',
+      expression: route.path,
+      reason: route.reason ?? 'No imported page matches this route.',
+    });
 }
 
 /** Resolves the forms and lists the walked sources name, including those their own JavaScript names, until none is new. */

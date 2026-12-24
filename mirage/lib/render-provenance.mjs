@@ -428,7 +428,8 @@ export function appendRenderFragment(buffer, fragment) {
   }
 }
 
-function renderCallSite(previous) {
+/** The span, in its exported source, of the node that a trace renders; null when no source holds it. */
+export function renderCallSite(previous) {
   const callerSpan = previous.node?.span;
   const callerMap = previous.source?.offsetMap?.find(
     (map) => callerSpan && map.start <= callerSpan.start && map.end >= callerSpan.end,

@@ -125,7 +125,8 @@ function fixture(observed, events = []) {
 }
 
 test('default and observed reads hydrate storage attachments after commit and before final serialization', async () => {
-  for (const observed of [{}, { webApiReadResponse: 'jsonnet-indented' }]) {
+  for (const observed of [{ webApiReadResponse: 'local' }, {}]) {
+    const indented = !observed.webApiReadResponse;
     const events = [],
       deps = fixture(observed, events),
       out = response();
@@ -141,10 +142,7 @@ test('default and observed reads hydrate storage attachments after commit and be
     assert.equal(body.value[0].documentbody, 'U3RvcmVkIGJ5dGVz');
     assert.equal(
       out.body,
-      JSON.stringify(body, null, observed.webApiReadResponse ? 2 : undefined).replaceAll(
-        '\n',
-        observed.webApiReadResponse ? '\r\n' : '\n',
-      ),
+      JSON.stringify(body, null, indented ? 2 : undefined).replaceAll('\n', indented ? '\r\n' : '\n'),
     );
     assert.equal(out.sends, 1);
     const failed = fixture(observed),
@@ -275,7 +273,8 @@ test('authored FetchXML preserves date-shaped lookup display names and their ali
   });
   assert.equal(out.statusCode, 200, out.body);
   const [row] = JSON.parse(out.body).value;
-  assert.equal(row.categoryidname, displayName);
+  // Without an alias the portal Web API leaves the name out (recorded).
+  assert.equal(Object.hasOwn(row, 'categoryidname'), false);
   assert.equal(row.label, displayName);
   assert.equal(row['label@OData.Community.Display.V1.AttributeName'], 'categoryidname');
   assert.equal(row['categoryidname@OData.Community.Display.V1.FormattedValue'], undefined);
@@ -316,7 +315,8 @@ test('observed raw response profiles retain collection and created-record trace 
 });
 
 test('real server response observation retains audit counts, trace identity and hydrated wire bytes in both profiles', async (t) => {
-  for (const observed of [{}, { webApiReadResponse: 'jsonnet-indented', webApiWriteResponse: 'portal-classic' }]) {
+  for (const observed of [{ webApiReadResponse: 'local', webApiWriteResponse: 'local' }, {}]) {
+    const indented = !observed.webApiReadResponse;
     const source = await makeTemporaryDirectory(path.join(os.tmpdir(), 'webapi-response-integration-'));
     ownedFixture(t).remove(() => fs.rm(source, { recursive: true, force: true }));
     await fs.writeFile(
@@ -355,13 +355,7 @@ test('real server response observation retains audit counts, trace identity and 
       body = JSON.parse(raw);
     assert.equal(body.value[0].documentbody, bytes);
     assert.deepEqual(events, ['begin', 'commit']);
-    assert.equal(
-      raw,
-      JSON.stringify(body, null, observed.webApiReadResponse ? 2 : undefined).replaceAll(
-        '\n',
-        observed.webApiReadResponse ? '\r\n' : '\n',
-      ),
-    );
+    assert.equal(raw, JSON.stringify(body, null, indented ? 2 : undefined).replaceAll('\n', indented ? '\r\n' : '\n'));
     const readTree = await endedTree(app.trace, read.headers.get('x-trace-id'));
     assert.deepEqual(readTree.spans.find((span) => span.kind === 'webapi').output, { status: 200, rowCount: 1 });
     const auditPage = await (
@@ -376,10 +370,7 @@ test('real server response observation retains audit counts, trace identity and 
       body: JSON.stringify({ annotationid: createdId, subject: 'Created response' }),
     });
     assert.equal(created.status, 204, await created.text());
-    assert.equal(
-      created.headers.get('content-type'),
-      observed.webApiWriteResponse ? null : 'application/json; charset=utf-8',
-    );
+    assert.equal(created.headers.get('content-type'), indented ? null : 'application/json; charset=utf-8');
     const createTree = await endedTree(app.trace, created.headers.get('x-trace-id'));
     const span = createTree.spans.find((row) => row.kind === 'webapi');
     assert.equal(span.recordId, createdId);

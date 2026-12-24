@@ -1,17 +1,14 @@
-// @test-kind observation: native Power Pages basic-form plug-in refusal display, 7 captures on 2026-11-15 (Insert and Edit forms, synchronous PreValidation InvalidPluginExecutionException, Site/EnableCustomPluginError absent and true)
-// Invented schema and loopback fixtures only. A refused basic-form save re-renders the form with the generic Error ID text, or the
-// plug-in's message when Site/EnableCustomPluginError is true; the trace and the runtime diagnostic keep the plug-in's message.
+// @test-kind observation: hosted basic-form plug-in refusal display, recorded 2026-12-24 (two passes on each of two sites, signed-in contact, insert and edit form, InvalidPluginExecutionException in stages 10, 20 and 40): Site/EnableCustomPluginError absent and true both show the plug-in's own text. The generic Error ID text of the 7 captures of 2026-11-15 (setting absent) no longer reproduces on the same site, table and step.
+// Invented schema and loopback fixtures only. A refused basic-form save re-renders the form with the plug-in's message; the cases
+// that are not recorded keep the generic Error ID text. The trace and the runtime diagnostic always keep the plug-in's message.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { createSimulator } from '../server.mjs';
+import { DataError } from '../lib/data.mjs';
 import { nativeFormControlIds } from '../lib/native-postback.mjs';
-import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { signInHeaders } from '../testing/session.mjs';
+import { REFUSAL, startItemForm } from './support/refused-form-site.mjs';
 import { endedTree } from './support/trace-scenario.mjs';
 
-const REFUSAL = 'Invented refusal: title too short.';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const unknownFailure = (id) => `An unknown failure has occurred. Error ID # [${id}]`;
@@ -21,78 +18,47 @@ const element = (html, pattern) => {
   return match[0];
 };
 
-async function fixture(t, { edit = false, customPluginError } = {}) {
-  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'form-plugin-error-display-'));
-  const settings = [
-    ['Site/BootstrapV5Enabled', 'true'],
-    ...(customPluginError === undefined ? [] : [['Site/EnableCustomPluginError', customPluginError]]),
-  ];
-  const files = {
-    'website.yml': 'adx_websiteid: fixture-site\nadx_name: Invented plug-in error display',
-    'Home.webpage.yml':
-      'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true\nadx_pagetemplateid: template',
-    'Main.pagetemplate.yml':
-      'adx_pagetemplateid: template\nadx_webtemplateid: main\nadx_usewebsiteheaderandfooter: true',
-    'Main.webtemplate.yml': 'adx_webtemplateid: main\nadx_name: Main',
-    'Main.webtemplate.source.html': '<form id="liquid_form">{% entityform name: "Item" %}</form>',
-    'Item.basicform.yml': `adx_entityformid: item\nadx_name: Item\nadx_mode: ${edit ? 100000001 : 100000000}\nadx_recordidquerystringparametername: itemid`,
-    'sitesetting.yml': settings
-      .map(([name, value], index) => `- adx_sitesettingid: s${index}\n  adx_name: ${name}\n  adx_value: "${value}"`)
-      .join('\n'),
-  };
-  for (const [name, source] of Object.entries(files)) await fs.writeFile(path.join(root, name), source);
-  const app = await createSimulator({
-    sourceDir: root,
-    watch: false,
-    trace: { level: 'full' },
-    initial: {
-      mappings: {
-        item: {
-          entitySet: 'items',
-          idColumn: 'itemid',
-          fields: { title: { dataverseType: 'nvarchar' }, description: { dataverseType: 'memo' } },
-        },
-      },
-      tables: { item: [{ itemid: 'item-1', title: 'Stored title', description: 'Stored description' }] },
-      settings: { permissionMode: 'permissive' },
-      // The local model of the captured PreValidation step: an invented declarative rule that refuses a short title.
-      plugins: [
-        {
-          id: 'short-title',
-          entity: 'item',
-          operations: ['create', 'update'],
-          validate: [{ field: 'title', pattern: '^.{3,}', message: REFUSAL }],
-        },
-      ],
-      simulator: {
-        mode: 'local',
-        pageMode: 'local',
-        identity: { roles: [] },
-        live: {},
-        endpoints: [],
-        componentSchemas: {
-          item: {
-            entity: 'item',
-            fields: [
-              { name: 'title', type: 'text', label: 'Title' },
-              { name: 'description', type: 'textarea', label: 'Description' },
-            ],
-          },
-        },
-      },
+const CONTACT = 'c0000000-0000-4000-8000-000000000001';
+const DIALOG = '/_portal/modal-form-template-path/fixture-site?entityformid=item';
+
+async function fixture(t, { edit = false, customPluginError, signedIn = false, dialog = false, stage } = {}) {
+  const app = await startItemForm(t, {
+    edit,
+    settings: [
+      ['Site/BootstrapV5Enabled', 'true'],
+      ...(customPluginError === undefined ? [] : [['Site/EnableCustomPluginError', customPluginError]]),
+    ],
+    columns: { description: { dataverseType: 'memo' } },
+    mappings: {
+      contact: { entitySet: 'contacts', idColumn: 'contactid', fields: { fullname: { dataverseType: 'nvarchar' } } },
     },
+    tables: {
+      contact: [{ contactid: CONTACT, fullname: 'Invented contact', statecode: 0 }],
+      item: [{ itemid: 'item-1', title: 'Stored title', description: 'Stored description' }],
+    },
+    fields: [
+      { name: 'title', type: 'text', label: 'Title' },
+      { name: 'description', type: 'textarea', label: 'Description' },
+    ],
+    trace: { level: 'full' },
   });
-  ownedFixture(t).add(async () => {
-    await app.close();
-    await fs.rm(root, { recursive: true, force: true });
-  });
-  const route = edit ? '/?itemid=item-1' : '/';
-  const controls = nativeFormControlIds('entityform', 'item');
+  if (stage)
+    app.store.setPluginPipeline(
+      (context) => {
+        if (context.entity === 'item' && context.stage === stage && ['create', 'update'].includes(context.operation))
+          throw new DataError(REFUSAL, 400, 'PluginValidation');
+      },
+      () => true,
+    );
+  const cookie = signedIn ? signInHeaders(app, CONTACT) : {};
+  let route = edit ? '/?itemid=item-1' : '/';
+  if (dialog) route = DIALOG;
+  const controls = nativeFormControlIds('entityform', 'item', { modal: dialog });
   const post = (button, values) =>
     fetch(app.url + route, {
       method: 'POST',
       redirect: 'manual',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...cookie },
       body: new URLSearchParams([
         ['__EVENTTARGET', controls.buttons + button],
         ['__EVENTARGUMENT', ''],
@@ -118,7 +84,21 @@ async function refused(response, text) {
   return html;
 }
 
-test("a plug-in refusal of a basic-form insert shows the unknown failure with the response's request id when Site/EnableCustomPluginError is absent", async (t) => {
+for (const edit of [false, true])
+  for (const stage of [10, 20, 40])
+    test(`a refusal in stage ${stage} of a basic-form ${edit ? 'update' : 'insert'} shows the plug-in's text when Site/EnableCustomPluginError is absent`, async (t) => {
+      const { app, post } = await fixture(t, { edit, stage, signedIn: true });
+      const response = await post(edit ? 'UpdateButton' : 'InsertButton', { title: 'Typed', description: 'Posted' });
+      const html = await refused(response, REFUSAL);
+      assert.doesNotMatch(html, /An unknown failure has occurred|Error ID/);
+      assert.match(element(html, /<input [^>]*id="title"[^>]*>/), /value="Typed"/);
+      assert.deepEqual(app.store.snapshot().tables.item, [
+        { itemid: 'item-1', title: 'Stored title', description: 'Stored description' },
+      ]);
+    });
+
+// @test-kind unproven: a visitor without a sign-in is not recorded since the generic text of 2026-11-15 stopped to reproduce (2026-12-24, signed-in contact only); Mirage keeps the generic text
+test("without a sign-in, a plug-in refusal of an insert shows the unknown failure with the response's request id", async (t) => {
   const { app, post, route } = await fixture(t);
   const first = await fetch(app.url + route);
   assert.doesNotMatch(await first.text(), /<input [^>]*id="btnCloseMessage"/);
@@ -136,11 +116,9 @@ test("a plug-in refusal of a basic-form insert shows the unknown failure with th
 });
 
 test('a plug-in refusal of a basic-form update keeps the posted values and the stored record when Site/EnableCustomPluginError is absent', async (t) => {
-  const { app, post } = await fixture(t, { edit: true });
+  const { app, post } = await fixture(t, { edit: true, signedIn: true });
   const response = await post('UpdateButton', { title: 'ab', description: 'Posted description' });
-  const id = response.headers.get('x-ms-request-id');
-  assert.match(id, GUID);
-  const html = await refused(response, unknownFailure(id));
+  const html = await refused(response, REFUSAL);
   assert.match(element(html, /<input [^>]*id="title"[^>]*>/), /value="ab"/);
   assert.match(html, /<textarea [^>]*id="description"[^>]*>Posted description<\/textarea>/);
   assert.deepEqual(app.store.snapshot().tables.item, [
@@ -170,13 +148,29 @@ test('Site/EnableCustomPluginError is read case-insensitively', async (t) => {
   await refused(await post('InsertButton', { title: 'ab' }), REFUSAL);
 });
 
-// @test-kind compatibility: Microsoft Learn, Display plug-in error (https://learn.microsoft.com/power-pages/admin/view-portal-error-log#display-plugin-error): absent is false. The recordings differ: on 2026-11-15 a refusal in PreValidation showed the unknown failure without the setting; on 2026-12-24 (two runs) a refusal in PreOperation showed the plug-in's message without the setting and with false
-test('Site/EnableCustomPluginError false keeps the unknown failure text', async (t) => {
+// @test-kind compatibility: Microsoft Learn, Display plug-in error (https://learn.microsoft.com/power-pages/admin/view-portal-error-log#display-plugin-error), describes a generic text for false. A hosted site contradicts it (recorded 2026-12-24, two runs, signed-in contact, insert and edit form, refusal in PreOperation): false shows the plug-in's own text, as absent and true do
+test("Site/EnableCustomPluginError false shows a signed-in contact the plug-in's text too", async (t) => {
+  for (const edit of [false, true]) {
+    const { post } = await fixture(t, { edit, stage: 20, customPluginError: 'false', signedIn: true });
+    const html = await refused(await post(edit ? 'UpdateButton' : 'InsertButton', { title: 'Typed' }), REFUSAL);
+    assert.doesNotMatch(html, /An unknown failure has occurred|Error ID/);
+  }
+});
+
+// @test-kind unproven: false is recorded for a signed-in contact only; without a sign-in Mirage keeps the generic text
+test('without a sign-in, Site/EnableCustomPluginError false keeps the unknown failure text', async (t) => {
   const { post } = await fixture(t, { customPluginError: 'false' });
   const response = await post('InsertButton', { title: 'ab' });
   const id = response.headers.get('x-ms-request-id');
   assert.match(id, GUID);
   await refused(response, unknownFailure(id));
+});
+
+// @test-kind unproven: the create dialog is not part of the recording of 2026-12-24; Mirage keeps the generic text there
+test('in a dialog, a plug-in refusal shows the unknown failure when Site/EnableCustomPluginError is absent', async (t) => {
+  const { post } = await fixture(t, { signedIn: true, dialog: true });
+  const response = await post('InsertButton', { title: 'ab' });
+  await refused(response, unknownFailure(response.headers.get('x-ms-request-id')));
 });
 
 // @test-kind contract: Paqvilo's tracing and diagnostics design (docs/design/tracing.md): a refused activity keeps the plug-in's message whatever the page shows

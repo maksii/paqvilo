@@ -26,8 +26,7 @@ const MIRAGE = {
   companionServices: {
     kind: 'list',
     stage: 5,
-    example:
-      'companionServices:\n  - name: worker\n    command: [node, worker.mjs]\n    port: 0\n    readinessPath: /ready\n',
+    example: 'companionServices:\n  - name: worker\n    command: [node, worker.mjs]\n    readinessPath: /ready\n',
   },
   profiles: { kind: 'object', stage: 5, example: 'profiles:\n  team-a:\n    preset: invented-starter\n' },
   operations: {
@@ -61,7 +60,7 @@ const MIRAGE = {
   observed: {
     kind: 'object',
     stage: 3,
-    example: 'observed:\n  loginPath: /SignIn\n  evidence:\n    loginPath: Invented capture note, 2026-01-01\n',
+    example: 'observed:\n  loginPath: /login\n',
   },
   dataModel: { kind: 'choice', choices: ['standard', 'enhanced'], stage: 3, example: 'dataModel: enhanced\n' },
   compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: true\n' },
@@ -86,7 +85,7 @@ const MIRAGE = {
   platform: {
     kind: 'object',
     stage: 2,
-    example: 'platform:\n  QueryLinkEntityLimit: 15\n  evidence: Invented support note\n',
+    example: 'platform:\n  QueryLinkEntityLimit: 15\n',
   },
   uploadedAssemblies: {
     kind: 'choice',
@@ -138,7 +137,7 @@ const MIRAGE = {
   connections: {
     kind: 'object',
     stage: 8,
-    example: 'connections:\n  invented-fixture:\n    provider: fixture\n    evidence: Invented local fixture\n',
+    example: 'connections:\n  invented-fixture:\n    provider: fixture\n',
   },
   secrets: {
     kind: 'object',

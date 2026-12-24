@@ -196,7 +196,7 @@ test('a wildcard column list refuses any table as 403 90040122', async (t) => {
     path.join(options.sourceDir, 'sitesetting.yml'),
     "- adx_name: Webapi/pqf7_case/fields\n  adx_value: '*'\n",
   );
-  const app = await createSimulator({ ...options, observed: { evidence: 'Invented site without inner errors.' } });
+  const app = await createSimulator({ ...options, observed: {} });
   ownedFixture(t).add(() => app.close());
   const { cookie } = signInHeaders(app, F7_CONTACT, { roles: [F7_ROLE] });
   const response = await fetch(`${app.url}/_api/pqf7_cases(${F7_RECORD})?$select=pqf7_name`, {
@@ -204,7 +204,15 @@ test('a wildcard column list refuses any table as 403 90040122', async (t) => {
   });
   assert.equal(response.status, 403);
   assert.deepEqual(await response.json(), {
-    error: { code: '90040122', message: 'You are unauthorized to process this request.' },
+    error: {
+      code: '90040122',
+      message: 'You are unauthorized to process this request.',
+      innererror: {
+        code: '90040122',
+        message: 'You are unauthorized to process this request.',
+        type: 'WebApiUnAuthorizedAccess',
+      },
+    },
   });
 });
 

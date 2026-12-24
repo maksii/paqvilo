@@ -17,8 +17,8 @@
  * Recorded chains: the inactive permission has the Account scope, or it has the Parent scope directly below an active one with
  * the Account scope; at most three permissions, and the lowest one has a web role of its own. Without a sign-in only the
  * second chain, directly below the inactive permission, through /_api and Liquid. Below an inactive Contact permission only
- * the create of an insert form. Below an inactive Global permission only its direct child, for a visitor who is signed in,
- * through /_api and Liquid: reads, changes, deletes and creates.
+ * the create of an insert form. Below an inactive Global permission only its direct child, with and without a sign-in, through
+ * /_api and Liquid: reads, changes, deletes and creates.
  *
  * observed.tablePermissionOrphans: by default Mirage opens what is recorded. "unrestricted" also opens the cases below that
  * say so. "closed" keeps the tables closed.
@@ -39,6 +39,16 @@ const connects = (relationship, from, to) =>
 
 const active = (permission) => permission.enabled !== false;
 const isGlobal = (permission) => (permission.scope ?? 'global') === 'global';
+/**
+ * Whether the relationship is the recorded many-to-many one: directly below an inactive Account permission, and the child gives
+ * only Read (2026-12-24, two runs, for a visitor who is signed in, through /_api and Liquid).
+ */
+function recordedManyToMany({ relationship, rule, parent, inactive, above }) {
+  if (above || relationship?.type !== 'many-to-many' || inactive.scope !== 'account') return false;
+  const { entity1, entity2 } = relationship;
+  const joins = (one, two) => one === rule.entity && two === parent.entity;
+  return (joins(entity1, entity2) || joins(entity2, entity1)) && (rule.operations ?? ['read']).join() === 'read';
+}
 /** Whether the live site was recorded below this inactive permission. `higher`: the permissions above it, the nearest first. */
 function recordedInactive({ inactive, higher, above }) {
   if (inactive.scope === 'account') return true;
@@ -60,14 +70,14 @@ function unknownScope({ inactive, higher }) {
 const NOT_RECORDED = [
   { when: ({ relationship }) => !relationship, why: unknownRelationship, unrestricted: () => false },
   {
-    when: ({ relationship }) => relationship.type === 'many-to-many',
+    when: (facts) => facts.relationship.type === 'many-to-many' && !recordedManyToMany(facts),
     why: ({ rule, parent }) =>
       `Its relationship from ${rule.entity} to ${parent.entity} is many-to-many, and ${NOT_KNOWN}`,
     unrestricted: ({ above }) => Boolean(above),
   },
   {
     // The lookup is on the parent table.
-    when: ({ relationship, rule, parent }) => !connects(relationship, rule, parent),
+    when: (facts) => !recordedManyToMany(facts) && !connects(facts.relationship, facts.rule, facts.parent),
     why: ({ rule, parent }) =>
       `Its relationship is no lookup from ${rule.entity} to ${parent.entity}, and ${NOT_KNOWN}`,
     unrestricted: ({ above }) => Boolean(above),
@@ -83,7 +93,7 @@ const NOT_RECORDED = [
     unrestricted: () => true,
   },
   {
-    when: ({ above }) => above?.effect === 'unknown',
+    when: ({ above }) => above?.effect === 'unknown' || above?.manyToMany,
     why: ({ parent }) => `For its parent permission ${quoted(parent)}, ${NOT_KNOWN}`,
     unrestricted: () => true,
   },
@@ -133,7 +143,7 @@ export const throughPath = (path, identity) =>
 
 const EVERYONE = 'everyone',
   SIGNED_IN = 'signed in',
-  SIGNED_IN_READER = 'signed in, /_api and Liquid',
+  API_AND_LIQUID = '/_api and Liquid',
   INSERT_FORM = 'insert form';
 /** The rights that were recorded below an inactive Global permission. */
 const GLOBAL_CHILD_RIGHTS = new Set(['read', 'create', 'update', 'delete']);
@@ -141,19 +151,20 @@ const GLOBAL_CHILD_RIGHTS = new Set(['read', 'create', 'update', 'delete']);
 function recordedFor({ above, inactive, setting }, formOnly) {
   if (setting === 'unrestricted') return undefined;
   if (formOnly) return INSERT_FORM;
-  if (isGlobal(inactive)) return SIGNED_IN_READER;
+  if (isGlobal(inactive)) return API_AND_LIQUID;
   return above || inactive.scope !== 'parent' ? SIGNED_IN : EVERYONE;
 }
-const onlySignedIn = (recorded) => [SIGNED_IN, SIGNED_IN_READER].includes(recorded);
 /** Whether a permission below an inactive one is recorded for this right, visitor and part of the portal. */
 export function recordedRequest(grant, operation, identity) {
   const recorded = grant.observedOrphanParent?.recorded ?? grant.observedOrphanAncestor?.recorded;
   if (!recorded || identity.admin) return true;
   const signedIn = Boolean(identity.contactId || identity.id);
+  if (grant.observedOrphanParent && grant.relationship?.intersect && [FORM, SERVICE].includes(identity.requestPart))
+    return false;
   if (recorded === INSERT_FORM) return signedIn && operation === 'create' && identity.requestPart === FORM;
-  if (recorded === SIGNED_IN_READER)
-    return signedIn && ![FORM, SERVICE].includes(identity.requestPart) && GLOBAL_CHILD_RIGHTS.has(operation);
-  return signedIn || (recorded === EVERYONE && ![FORM, SERVICE].includes(identity.requestPart));
+  const direct = ![FORM, SERVICE].includes(identity.requestPart);
+  if (recorded === API_AND_LIQUID) return direct && GLOBAL_CHILD_RIGHTS.has(operation);
+  return signedIn || (recorded === EVERYONE && direct);
 }
 
 /** What the live site does: 'none', 'unknown', 'all' rows or the rows with a 'filled' lookup to the parent table. */
@@ -184,7 +195,7 @@ function changes({ rule }) {
  */
 export function besideOthers(rule, permissions, anonymousRoleIds) {
   const anonymous = (permission) =>
-    (permission.observedOrphanParent?.recorded ?? EVERYONE) === EVERYONE &&
+    ![SIGNED_IN, INSERT_FORM].includes(permission.observedOrphanParent?.recorded) &&
     (permission.roleIds ?? []).some((roleId) => anonymousRoleIds.has(roleId));
   return permissions
     .filter(
@@ -224,7 +235,7 @@ function liveSite(facts, effect, gap) {
  * 2026-12-24, two runs). `anonymousReads`: the tenant lets them read data; they can write either way.
  */
 function withoutSignIn({ rule, anonymousRole, anonymousReads }, effect, recorded) {
-  if (!anonymousRole || onlySignedIn(recorded) || (effect !== 'all' && effect !== 'filled')) return '';
+  if (!anonymousRole || recorded === SIGNED_IN || (effect !== 'all' && effect !== 'filled')) return '';
   const verbs = [...(anonymousReads ? ['read'] : []), ...changeVerbs(rule)];
   const rows = verbs.length ? `${listed(verbs)} these rows` : '';
   const can = [rows, gives(rule, 'create') ? 'create new ones' : ''].filter(Boolean).join(' and ');
@@ -236,7 +247,7 @@ function withoutSignIn({ rule, anonymousRole, anonymousReads }, effect, recorded
 
 /** What the finding adds when the permission has that web role and only signed-in visitors are recorded. */
 function signInNeeded({ rule, anonymousRole }, open, recorded) {
-  if (!open || !anonymousRole || !onlySignedIn(recorded)) return '';
+  if (!open || !anonymousRole || recorded !== SIGNED_IN) return '';
   return ` What visitors who are NOT signed in can do on the live site then is not recorded, and Mirage opens nothing for them. ${quoted(rule)} has the web role "${anonymousRole}": remove this role if they should not reach these rows.`;
 }
 
@@ -250,14 +261,16 @@ function closedBecause({ rule, parent, above, setting, switchedOff, closed }) {
 
 function mirageAnswer(facts, effect, open, recorded) {
   if (effect === 'none') return '';
+  if (open && recorded && recordedManyToMany(facts))
+    return ' Over a many-to-many relationship this is recorded for reads through /_api and Liquid and a visitor who is signed in. Mirage opens the table for these and keeps it closed for everything else.';
   if (open && recorded === INSERT_FORM)
     return ` Only an insert form is recorded: a visitor who is signed in creates a row there when the lookup to ${facts.parent.entity} stays empty. Mirage opens this form and keeps everything else closed.`;
   if (!open) {
     const reason = effect === 'unknown' ? null : closedBecause(facts);
     return reason ? ` Mirage keeps the table closed, because ${reason}.` : ' Mirage keeps this permission closed.';
   }
-  if (recorded === SIGNED_IN_READER)
-    return ' This is recorded for /_api and Liquid and a visitor who is signed in. Mirage opens the table for these and keeps it closed for everything else.';
+  if (recorded === API_AND_LIQUID)
+    return ' This is recorded for /_api and Liquid. Mirage opens the table for these and keeps it closed for everything else.';
   return effect === 'unknown'
     ? ' Mirage opens it, because observed.tablePermissionOrphans is "unrestricted".'
     : ' Mirage does the same.';
@@ -265,7 +278,7 @@ function mirageAnswer(facts, effect, open, recorded) {
 
 /**
  * What the inactive permission `inactive` does to the permission `rule` below it:
- * `{ open, effect, depth, inactive, recorded, formOnly, message }`.
+ * `{ open, effect, depth, inactive, recorded, manyToMany, formOnly, message }`.
  * The other facts: `parent` (the direct parent permission), `above` (what this function gave for that parent, or null when it
  * is the inactive one), `ownRoleIds` (the active web roles that the export gives the permission itself), `relationship` (its
  * relationship metadata), `higher` (the permissions above the inactive one in the export, the nearest first),
@@ -296,6 +309,7 @@ export function accessBelowInactive(facts) {
     depth,
     inactive,
     recorded,
+    manyToMany: recordedManyToMany(facts),
     formOnly: open && formOnly,
     message: `${place} is switched off in the portal export. ${liveSite(facts, effect, gap)}${withoutSignIn(facts, effect, recorded)}${mirageAnswer(facts, effect, open, recorded)}${signInNeeded(facts, open, recorded)} ${advice}`,
   };

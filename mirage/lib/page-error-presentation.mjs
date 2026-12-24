@@ -3,6 +3,7 @@ import { portalField } from './importer.mjs';
 import { pageSnippetRecords } from './page-snippets.mjs';
 import { localizedSnippet } from './portal-languages.mjs';
 import { siteSetting } from './redirects.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const TITLE = "We're sorry, but something went wrong (500)";
 const HEADING =
@@ -110,7 +111,8 @@ export function observedPageErrorResponse({
   now = Date.now(),
 } = {}) {
   const selected =
-    error?.errorPage === true || (observed?.pageErrorPresentation === 'generic-error' && method === 'GET');
+    error?.errorPage === true ||
+    (observedValue(observed, 'pageErrorPresentation') === 'generic-error' && method === 'GET');
   if (!selected || (error?.status ?? error?.statusCode) !== 500) return null;
   const id = randomUUID();
   const markup = errorSnippetMarkup(portal, languageId);
@@ -120,12 +122,12 @@ export function observedPageErrorResponse({
     "<script type = 'text/javascript'>\r\n\tdocument.addEventListener('contentSnippetLoaded', function() {\r\n\t\tdocument.dispatchEvent(new CustomEvent('updateDevToolRuntime',\r\n\t\t\t{\r\n\t\t\t\tdetail: " +
     scriptJson(log) +
     '\r\n\t\t\t}));\r\n\t});\r\n</script>';
-  const heading = custom ? markup : `<h1>${escape(HEADING)}</h1>`;
+  const heading = custom ? markup : `<h1>${HEADING}</h1>`;
   return {
     status: 500,
     headers: { 'content-type': 'text/html; charset=utf-8' },
     custom,
-    body: `<!doctype html><html><head><title>${escape(TITLE)}</title></head><body>${script}<div class='dialog' role='main'>${heading}<h1>Error ID # [${id}]</h1><p><small>${dialogTime(now)}&nbsp;UTC</small></p></div></body></html>`,
+    body: `<!doctype html><html><head><title>${TITLE}</title></head><body>${script}<div class='dialog' role='main'>${heading}<h1>Error ID # [${id}]</h1><p><small>${dialogTime(now)}&nbsp;UTC</small></p></div></body></html>`,
   };
 }
 

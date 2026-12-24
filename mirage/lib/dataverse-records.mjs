@@ -6783,7 +6783,8 @@ export function createRecordHandlers({
       return answer(error);
     }
   }
-  async function createData(c, mapping, body, { keeps = false } = {}) {
+  // businessRules: the object through which a single write raises the errors of its rules after stage 10 (business rules).
+  async function createData(c, mapping, body, { keeps = false, businessRules } = {}) {
     const data = createPayload(mapping, body, c.method === 'PATCH' && !c.embedded);
     deferCreateRefusal(c, mapping, data);
     bindsOf(c, mapping, data, null);
@@ -6793,7 +6794,7 @@ export function createRecordHandlers({
     derivedCreateColumns.set(data, prepareCreateState(mapping, data));
     const parent = c.linkedParent;
     if (parent?.ownKey === false) linkedKeys.get(data).add(parent.key);
-    const info = { operation: 'create', data, existing: null, linkedKeys: linkedKeys.get(data) };
+    const info = { operation: 'create', data, existing: null, linkedKeys: linkedKeys.get(data), businessRules };
     await beforeWrite(c, mapping, info);
     if (parent) assertNestedLink(c, parent, data[mapping.idColumn]);
     if (keeps && info.keep) keptRows.set(data, info.keep);
@@ -6872,11 +6873,11 @@ export function createRecordHandlers({
     );
   }
 
-  async function updateData(c, mapping, body, existing) {
+  async function updateData(c, mapping, body, existing, businessRules) {
     const data = bindsOf(c, mapping, payload(mapping, body, true, c.embedded), existing);
     authorizeAppend(c, mapping, boundColumns(data));
     delete data[mapping.idColumn];
-    await beforeWrite(c, mapping, { operation: 'update', data, existing });
+    await beforeWrite(c, mapping, { operation: 'update', data, existing, businessRules });
     // Transition handlers (e.g. canceling an async job) choose their own reason when the caller omitted it.
     applyStateStatus(mapping, data, existing);
     return data;
@@ -7045,13 +7046,14 @@ export function createRecordHandlers({
           })
         : null;
     if (refusal) throw refusal;
+    const businessRules = {};
     if (ifMatch == null) {
       const read = upsertExistenceCheck(c, mapping, key, body);
       if (typeof read?.then === 'function') await read;
     }
     if (key.row) {
       // A value of the key that names the row is written as any other, with and without If-Match (live open36 patch.*).
-      const data = await updateData(c, mapping, body, key.row);
+      const data = await updateData(c, mapping, body, key.row, businessRules);
       await withKeyViolation(mapping, data, () =>
         store.updateRecordAsync(
           logical,
@@ -7061,6 +7063,7 @@ export function createRecordHandlers({
           updateOptions(c, {
             ifMatch,
             ifNoneMatch,
+            businessRules,
             ...(ifMatch == null ? { preValidationSourceOperation: 'upsert' } : {}),
           }),
         ),
@@ -7068,7 +7071,7 @@ export function createRecordHandlers({
       await afterWrite(c, mapping, { operation: 'update', id: key.row[mapping.idColumn] });
       return { created: false, id: key.row[mapping.idColumn] };
     }
-    const data = await createData(c, mapping, body);
+    const data = await createData(c, mapping, body, { businessRules });
     // An upsert create keeps the key values the body sets, even when they differ from the URL, and copies only the
     // missing ones from the URL.
     if (key.alternate)
@@ -7087,6 +7090,7 @@ export function createRecordHandlers({
           c,
           {
             ifNoneMatch,
+            businessRules,
             ...(ifMatch == null ? { preValidationSourceOperation: 'upsert' } : {}),
             ...(createId ? { sdkCreateId: createId } : {}),
           },
@@ -7098,6 +7102,11 @@ export function createRecordHandlers({
     return { created: true, id: row[mapping.idColumn] };
   }
 
+  // The check of the lookups that a PreValidation step adds to a Create of the Dataverse Web API, the one case recorded.
+  const stepLookupCheck = (c) =>
+    c.dataverseHttpReader && !c.portal
+      ? { authorizeStepLookups: (mapping, lookups) => authorizeLookups(c, mapping, lookups) }
+      : {};
   async function createEntity(c) {
     const { mapping } = c;
     let body = bodyOf(mapping.entitySet, c.body, c);
@@ -7110,14 +7119,15 @@ export function createRecordHandlers({
       }
     }
     const row = await runWrite(async () => {
-      const data = await createData(c, mapping, body, { keeps: true });
+      const businessRules = {};
+      const data = await createData(c, mapping, body, { keeps: true, businessRules });
       const created = await keepingRow(c, mapping, data, () =>
         withKeyViolation(mapping, data, () =>
           store.createRecordAsync(
             mapping.logicalName,
             data,
             c.identity,
-            createOptions(c, { ifNoneMatch: c.headers['if-none-match'] }, data),
+            createOptions(c, { ifNoneMatch: c.headers['if-none-match'], businessRules, ...stepLookupCheck(c) }, data),
           ),
         ),
       );
@@ -8901,6 +8911,7 @@ export function createRecordHandlers({
           operation,
           data: cloneStateData(target),
           existing: previous ? cloneStateData(previous) : null,
+          businessRules: extra.businessRules,
         }),
         { sync: true },
       );
@@ -9019,11 +9030,13 @@ export function createRecordHandlers({
       existing: null,
       sync,
       linkedKeys: assertNestedCreates(c, mapping, data),
+      // The rows of a bulk message keep their errors before its steps.
+      businessRules: postWriteEffects ? undefined : {},
     };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
     if (hookInfo.keep) keptRows.set(data, hookInfo.keep);
     const write = sync ? store.createRecord : store.createRecordAsync;
-    const options = createOptions(actorOf(c), extra, data);
+    const options = createOptions(actorOf(c), { ...extra, businessRules: hookInfo.businessRules }, data);
     if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;
     const row = yield {
       name: 'store',
@@ -9079,12 +9092,17 @@ export function createRecordHandlers({
     if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
     if (c.user && (!authorized || authorizeOwner)) authorizeOwnerChange(c, mapping, data, existing);
     delete data[mapping.idColumn];
-    const hookInfo = { operation: 'update', data, existing, sync };
+    const businessRules = postWriteEffects ? undefined : {};
+    const hookInfo = { operation: 'update', data, existing, sync, businessRules };
     yield* writeHooks('beforeWrite', c, mapping, hookInfo);
     // An SDK UpdateMultiple checks a status reason against the stored state and derives a missing one, as the Web API does.
     if (stateRules) applyStateStatus(mapping, data, existing);
     const write = sync ? store.updateRecord : store.updateRecordAsync;
-    const options = updateOptions(actorOf(c), { ...(partitionId === undefined ? {} : { partitionId }), ...extra });
+    const options = updateOptions(actorOf(c), {
+      ...(partitionId === undefined ? {} : { partitionId }),
+      ...extra,
+      businessRules,
+    });
     if (hookInfo.platformLookups?.length) options.platformLookups = hookInfo.platformLookups;
     const row = yield {
       name: 'store',

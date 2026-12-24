@@ -1,6 +1,6 @@
 // Test-only: the part of JSON Schema draft-07 that schemas/*.schema.json use. An unknown keyword is an error of the
 // test, so a schema can never rely on a check that this file does not make.
-const NAMES = new Set(['$schema', 'title', 'description', 'definitions']);
+const NAMES = new Set(['$schema', 'title', 'description', 'deprecated', 'definitions']);
 const typeName = (value) => {
   if (value === null) return 'null';
   return Array.isArray(value) ? 'array' : typeof value;

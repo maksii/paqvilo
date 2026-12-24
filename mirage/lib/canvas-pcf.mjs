@@ -183,7 +183,6 @@ export function canvasPcfApps(apps, catalog, options = {}) {
       raw.diagnostics,
       raw.assetDiagnostics,
       display,
-      options.displayEvidence,
       options.enabled,
       options.watch,
     ]);
@@ -207,7 +206,7 @@ export function canvasPcfApps(apps, catalog, options = {}) {
       ...source,
       app: {
         ...source.app,
-        ...(display ? { display, ...(observed ? { displayEvidence: options.displayEvidence ?? null } : {}) } : {}),
+        ...(display ? { display } : {}),
       },
       codeComponents,
     };

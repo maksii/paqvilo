@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
 import { renderComponent } from '../lib/platform.mjs';
-import { deletePortalSubgridRecord, subgridActionUrl } from '../lib/subgrid-actions.mjs';
+import { deletePortalSubgridRecord, subgridActionApplies, subgridActionUrl } from '../lib/subgrid-actions.mjs';
 import { subgridModel, gridData, formCells } from '../lib/native-services.mjs';
 import {
   model,
@@ -289,7 +289,7 @@ test('exported grid redirects, labels and row filters retain source actions and 
   );
 });
 
-test('native grid deletes reject unrelated rows, immutable action-filter failures and denied identities', async () => {
+test('native grid deletes reject unrelated rows and denied identities, and do not ask the action filter', async () => {
   const { portal, schemas, state } = model(),
     store = await new DataStore({ state }).init(),
     identity = state.simulator.identity;
@@ -297,10 +297,6 @@ test('native grid deletes reject unrelated rows, immutable action-filter failure
   await assert.rejects(
     deletePortalSubgridRecord('entityform', 'parent', 'Children', foreignId, { parentId }, options),
     (e) => e.code === 'SubgridRowNotRelated',
-  );
-  await assert.rejects(
-    deletePortalSubgridRecord('entityform', 'parent', 'Children', acceptedId, { parentId }, options),
-    (e) => e.code === 'SubgridDeleteNotEnabled',
   );
   await assert.rejects(
     deletePortalSubgridRecord('entityform', 'parent', 'Other', pendingId, { parentId }, options),
@@ -323,6 +319,9 @@ test('native grid deletes reject unrelated rows, immutable action-filter failure
     { deleted: true, id: pendingId },
   );
   assert.equal(store.snapshot().tables.child.length, 2);
+  // Its status does not fit the filter of the action, which only hides the button.
+  await deletePortalSubgridRecord('entityform', 'parent', 'Children', acceptedId, { parentId }, options);
+  assert.equal(store.snapshot().tables.child.length, 1);
 });
 
 // Hang guard only: it drives a runtime, the CLI or child processes through this file's fixtures; on a loaded slow host that is slow, not hung.
@@ -407,7 +406,7 @@ test(
     assert.equal((await remove(pendingId, {})).status, 500);
     assert.equal(app.store.snapshot().tables.child.length, 3);
     assert.equal((await remove(foreignId)).status, 403);
-    assert.equal((await remove(acceptedId)).status, 403);
+    assert.equal(app.store.snapshot().tables.child.length, 3);
     assert.equal((await remove(pendingId)).status, 204);
     assert.equal(app.store.snapshot().tables.child.length, 2);
   },
@@ -463,23 +462,22 @@ test('advanced grid actions bind the selected exported step and live deletes use
 });
 
 test('native grid action filters use the current exported website context', async () => {
-  const { portal, schemas, state, settings } = model();
+  const { portal, state, settings } = model();
   state.tables.child[0].site = 'site';
   settings.ItemActions[1].FilterCriteria = settings.ItemActions[1].FilterCriteria.replace(
     '<filter>',
     '<filter><condition attribute="site" operator="eq" uitype="adx_website" value="source-design-placeholder"/>',
   );
-  portal.records[0].adx_subgrid_settings = JSON.stringify(settings);
   const store = await new DataStore({ state }).init();
-  await deletePortalSubgridRecord(
-    'entityform',
-    'parent',
-    'Children',
-    pendingId,
-    { parentId },
-    { portal, store, schemas, identity: state.simulator.identity },
-  );
-  assert.equal(store.snapshot().tables.child.length, 2);
+  const applies = await subgridActionApplies(settings.ItemActions[1], {
+    entity: 'child',
+    idColumn: 'childkey',
+    recordId: pendingId,
+    readProvider: store,
+    identity: state.simulator.identity,
+    context: { website: portal.website },
+  });
+  assert.equal(applies, true);
 });
 
 // @test-kind contract: a grid action filter reads the row key whatever the authored projection selects; the portal's permission-trimmed read is distinct by default and returns only selected columns.
@@ -488,25 +486,21 @@ test('native grid action filters that select other columns than the key still ad
     '<attribute name="name"/>',
     '<attribute name="childkey" alias="key"/><attribute name="name"/>',
   ]) {
-    const { portal, schemas, state, settings } = model();
+    const { state, settings } = model();
     settings.ItemActions[1].FilterCriteria = settings.ItemActions[1].FilterCriteria.replace(
       '<entity name="child">',
       `<entity name="child">${projection}`,
     );
-    portal.records[0].adx_subgrid_settings = JSON.stringify(settings);
     const store = await new DataStore({ state }).init();
-    const options = { portal, store, schemas, identity: state.simulator.identity };
-    await assert.rejects(
-      deletePortalSubgridRecord('entityform', 'parent', 'Children', acceptedId, { parentId }, options),
-      (e) => e.code === 'SubgridDeleteNotEnabled',
-      projection,
-    );
-    assert.deepEqual(
-      await deletePortalSubgridRecord('entityform', 'parent', 'Children', pendingId, { parentId }, options),
-      { deleted: true, id: pendingId },
-      projection,
-    );
-    assert.equal(store.snapshot().tables.child.length, 2, projection);
+    const applies = (recordId) =>
+      subgridActionApplies(settings.ItemActions[1], {
+        entity: 'child',
+        idColumn: 'childkey',
+        recordId,
+        readProvider: store,
+        identity: state.simulator.identity,
+      });
+    assert.deepEqual([await applies(acceptedId), await applies(pendingId)], [false, true], projection);
   }
 });
 
@@ -543,5 +537,71 @@ test('a subgrid without a relationship lists its whole view with no parent filte
   assert.ok(
     data.Records.some((record) => record.Id === foreignId),
     JSON.stringify(data.Records.map((record) => record.Id)),
+  );
+});
+
+// @test-kind security+unproven: a subgrid's delete is not recorded; like the recorded delete service it asks no criterion, so the Delete right alone protects the row, with the refusals recorded for that service
+test('a subgrid delete removes no row that the visitor may not delete, whatever the criterion of the button says', async (t) => {
+  const refusal = {
+    Message: 'Permission Denied. You do not have the appropriate Table Permissions to delete this record.',
+  };
+  // The visitor deletes the children of the own contact only, and reads the others or not at all. The row that the
+  // criterion matches is another's.
+  for (const others of ['readable', 'out of reach']) {
+    const app = await simulatorFixture(t, {
+      edit: (state) => {
+        state.tables.child[0].owner = 'somebody';
+        state.tables.child[1].owner = 'editor';
+        const child = state.permissions.find(({ entity }) => entity === 'child');
+        const own = { ...child, id: 'own-child', scope: 'contact', field: 'owner', operations: ['read', 'delete'] };
+        if (others === 'readable') state.permissions.push(own);
+        child.operations = ['read'];
+        if (others !== 'readable') Object.assign(child, own, { id: child.id });
+      },
+    });
+    const session = signInHeaders(app, 'editor', { roles: ['Editor'] });
+    const page = await (await fetch(app.url + '/?id=' + parentId, { headers: session })).text();
+    const secure = layoutsOf(page)[0].Base64SecureConfiguration;
+    const remove = (id, headers = session) =>
+      fetch(app.url + '/_services/entity-grid-delete/site', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-requested-with': 'XMLHttpRequest',
+          __RequestVerificationToken: app.csrf,
+          ...headers,
+        },
+        body: JSON.stringify({ LogicalName: 'child', Id: id, base64SecureConfiguration: secure }),
+      });
+    const rows = () => app.store.tableRows('child').map((row) => row.childkey);
+    const contact = await remove(pendingId);
+    assert.deepEqual([contact.status, await contact.json()], [403, refusal], others);
+    // A visitor who is not signed in gets the refusal as 200 with the status in the header.
+    const visitor = await remove(pendingId, {});
+    assert.deepEqual([visitor.status, await visitor.json()], [200, refusal], others);
+    assert.equal(JSON.parse(visitor.headers.get('x-responded-json')).status, 403, others);
+    assert.deepEqual(rows(), [pendingId, acceptedId, foreignId], others);
+    assert.equal((await remove(acceptedId)).status, 204, others);
+    assert.deepEqual(rows(), [pendingId, foreignId], others);
+  }
+});
+
+// @test-kind unproven: a subgrid without a relationship lists its whole view, so a delete on it names no parent; no capture
+test('a delete on a subgrid without a relationship removes the row of its view', async () => {
+  const { portal, schemas, state } = model();
+  formCells(schemas.parent).find((cell) => cell.id === 'Children').relationship = '';
+  const store = await new DataStore({ state }).init(),
+    identity = state.simulator.identity;
+  await deletePortalSubgridRecord(
+    'entityform',
+    'parent',
+    'Children',
+    foreignId,
+    {},
+    { portal, store, schemas, identity },
+  );
+  assert.deepEqual(
+    store.snapshot().tables.child.map((row) => row.childkey),
+    [pendingId, acceptedId],
   );
 });

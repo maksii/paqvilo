@@ -77,7 +77,6 @@ companionServices:
   - name: worker
     command: [node, index.mjs]
     cwd: services/worker
-    port: 0
     readinessPath: /ready
     admin: false
     environmentVariables:

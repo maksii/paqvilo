@@ -103,7 +103,6 @@ test('custom workspaces search and page lookups, retain selections and edit rela
     observed: {
       sdkMessages,
       codeComponents: { [id]: 'exa_ExamplePages.ExampleAccountFields' },
-      evidence: 'Sample component tag and manifest',
     },
   });
   await signInContext(context, sim, 'a4300000-0000-4000-8000-000000002001');

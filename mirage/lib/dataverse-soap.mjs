@@ -1879,7 +1879,7 @@ const resultsXml = (results) =>
 function faultParts(error, c) {
   if (!(error instanceof DataError))
     return { code: signed('0x80040216'), hex: '0x80040216', message: 'An unexpected error occurred.' };
-  let hex = String(error.details?.innerCode ?? '');
+  let hex = String(error.details?.apiAnswer?.code ?? error.details?.innerCode ?? '');
   if (!HEX.test(hex))
     hex =
       error.code === 'NotFound'
@@ -1952,6 +1952,16 @@ function bodyXml(result) {
   return `<svc:${result.name}Response>${inner}</svc:${result.name}Response>`;
 }
 
+// The ErrorDetails of a fault: of the requests of a bulk message that failed, and of a plug-in's exception.
+function faultDetails({ bulkApiErrorDetails, errorDetails } = {}) {
+  const details = new Map();
+  if (bulkApiErrorDetails)
+    details.set('Plugin.BulkApiErrorDetails', { type: 'string', value: JSON.stringify(bulkApiErrorDetails) });
+  for (const [name, value] of Object.entries(errorDetails ?? {}))
+    details.set(name, Number.isInteger(value) ? { type: 'int', value } : value);
+  return details;
+}
+
 function faultEnvelope(error, c, api) {
   const { code, message } = faultParts(error, c);
   const at = new Date(api.clock?.() ?? Date.now());
@@ -1960,11 +1970,9 @@ function faultEnvelope(error, c, api) {
     message,
     timestamp: (Number.isNaN(at.getTime()) ? new Date() : at).toISOString(),
     faultedRequestIndex: error?.faultedRequestIndex,
-    errorDetails: error?.details?.bulkApiErrorDetails
-      ? new Map([
-          ['Plugin.BulkApiErrorDetails', { type: 'string', value: JSON.stringify(error.details.bulkApiErrorDetails) }],
-        ])
-      : new Map(),
+    traceText: error?.details?.traceText,
+    exceptionSource: error?.details?.exceptionSource,
+    errorDetails: faultDetails(error?.details),
   });
 }
 

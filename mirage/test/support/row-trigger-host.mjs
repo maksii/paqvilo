@@ -16,7 +16,7 @@ const FLOW = '7a5e0000-0000-4000-8000-000000000011',
   DATAVERSE = '/apis/shared_commondataserviceforapps',
   SECRET = 'PAQVILO_TEST_ROW_TRIGGER_SECRET';
 const COLUMNS = {
-  x_row: { x_name: 'string', x_note: 'string', x_count: 'integer' },
+  x_row: { x_name: 'string', x_note: 'string', x_count: 'integer', x_parent: 'lookup' },
   x_log: { x_name: 'string', x_trigger: 'memo' },
 };
 
@@ -45,7 +45,7 @@ const LOG = {
 /**
  * `trigger` { message, columns?, filter?, conditions? } and `actions` of the flow, which logs its trigger by default; `child` is the
  * definition of its child flow. Answers
- * { api(method, path, body?), create(row), settle(), starts(), runs(), notes, store, owner }: starts() are the logged triggers since the
+ * { api(method, path, body?), create(row), settle(), turn(on), starts(), runs(), notes, store, owner }: starts() are the logged triggers since the
  * last call, as { message, body }.
  */
 export async function rowTriggerHost(t, { message, columns, filter, conditions, actions = LOG, child }) {
@@ -56,7 +56,14 @@ export async function rowTriggerHost(t, { message, columns, filter, conditions, 
       entitySet: name + 's',
       idColumn: name + 'id',
       nameColumn: 'x_name',
-      fields: Object.fromEntries(Object.entries(fields).map(([column, type]) => [column, { type }])),
+      fields: Object.fromEntries(
+        Object.entries(fields).map(([column, type]) => [
+          column,
+          type === 'lookup' ? { type, target: name, targets: [name] } : { type },
+        ]),
+      ),
+      relationships:
+        name === 'x_row' ? { x_Parent: { entity: 'x_row', from: 'x_parent', to: 'x_rowid', many: false } } : {},
     };
     state.tables[name] = [];
   }
@@ -92,7 +99,8 @@ export async function rowTriggerHost(t, { message, columns, filter, conditions, 
     ...(conditions ? { conditions: conditions.map((expression) => ({ expression })) } : {}),
   };
   const definition = { properties: { definition: { triggers: { Row: trigger }, actions } } },
-    workflows = new Map([[FLOW, { name: 'Invented row flow', file: '/invented/flow.json', active: true, definition }]]),
+    workflow = { name: 'Invented row flow', file: '/invented/flow.json', active: true, definition },
+    workflows = new Map([[FLOW, workflow]]),
     identities = new Map([
       [
         FLOW,
@@ -156,6 +164,9 @@ export async function rowTriggerHost(t, { message, columns, filter, conditions, 
     store,
     runs: () => runs.list({}),
     settle: () => backend.settle(),
+    turn: (on) => {
+      workflow.active = on;
+    },
     create: async (row) => {
       const { id, status, text } = await api('POST', 'x_rows', row);
       if (status !== 204) throw new Error(`The row was not created: ${status} ${text}`);

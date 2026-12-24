@@ -91,7 +91,9 @@ test('a later Solution layer deactivates a server logic of an earlier one, and a
 
 // @test-kind contract+observation+security: catalogue modes and mocks are Paqvilo design and a caller without the role is refused; the flow API answers (eventData input, the declared schema enforced by default, IncorrectFlowId for a workflow without a consumer) follow hosted session F8 envelope and roles groups (paqvilo-developer hosted-f8 summary-F8.md)
 test('discovered placeholders, automatic declarative flows and editable responses stay local and role guarded', async (t) => {
-  const { app } = await operationFixture(t);
+  const { app } = await operationFixture(t, {
+    observed: { powerPagesFlowTriggerSchema: 'enforced' },
+  });
   const csrf = app.csrf;
   const admin = (route, method = 'GET', body) =>
     fetch(app.url + '/__sim/api' + route, {
@@ -117,8 +119,8 @@ test('discovered placeholders, automatic declarative flows and editable response
       body: JSON.stringify({ eventData: JSON.stringify(body) }),
     });
   assert.deepEqual(await (await trigger({ Message: 'Local' })).json(), { Message: 'Local' });
-  // The declared trigger schema is enforced by default (hosted does not enforce it: observed.powerPagesFlowTriggerSchema
-  // not-enforced, covered in exported-operations.test.mjs).
+  // This site enforces the declared trigger schema (observed.powerPagesFlowTriggerSchema; the default does not, covered in
+  // exported-operations.test.mjs).
   const refused = await trigger({ Message: 12 });
   assert.equal(refused.status, 400);
   assert.equal((await refused.json()).ErrorCode, 'IncorrectPayload');

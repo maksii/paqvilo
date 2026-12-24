@@ -64,11 +64,9 @@
       request.onerror = () => reject(request); // NOSONAR: rejection value is part of the contract
       request.send(body);
     });
-  // The form that holds the control, and its settings for page scripts.
+  // The form that holds the control.
   const formOf = () =>
     byId('AttachFile')?.closest?.('div:has(> script[data-paqvilo-mirage-form-config])') ?? document.body;
-  const formConfig = () =>
-    JSON.parse(formOf()?.querySelector?.('script[data-paqvilo-mirage-form-config]')?.textContent || '{}');
   // Submit is disabled while a file that the server has opened is not complete. A file that fails after that never
   // completes, so Submit stays disabled until the page is loaded again.
   let unfinished = 0;
@@ -89,12 +87,14 @@
   const upload = async (file) => {
     const verification = await token();
     const common = { formId: value('_HiddenField_FormID'), formType: value('_HiddenField_FormType') };
+    // A file whose type the browser does not know is named application/octet-stream (recorded 2026-12-24, two runs).
+    const type = file.type || 'application/octet-stream';
     const headers = {
       __RequestVerificationToken: verification,
-      'Content-Type': file.type || 'application/octet-stream',
+      'Content-Type': type,
       // Percent-encoded for every name (recorded 2026-12-24, two runs).
       'x-ms-file-name': encodeURIComponent(file.name),
-      'x-ms-file-type': file.type,
+      'x-ms-file-type': type,
       'x-ms-form-session-id': value('_HiddenField_InstanceId'),
       'X-Requested-With': 'XMLHttpRequest',
     };
@@ -146,9 +146,11 @@
     byId('AttachFile')?.click();
     byId('UploadButton')?.blur();
   };
+  // Set when the server answers that the record takes no more files.
+  let limitReached = false;
   const updateButton = () => {
     const button = byId('UploadButton');
-    if (button) button.disabled = retainedCount + chosen.length >= maxFiles();
+    if (button) button.disabled = limitReached || retainedCount + chosen.length >= maxFiles();
   };
   const listFile = (file, info) => {
     const item = document.createElement('div');
@@ -187,12 +189,18 @@
       modal: 'ModalToShowErrorForFileType',
       body: 'file-type',
       own: 'data-file-type-error-message',
-      text: (names) => `${names} are not supported. You can upload ${acceptedKinds()} files.`,
+      text: (names) => `${names} are not supported. You can upload ${acceptedKinds()}  files.`,
+    },
+    // The server's answer that the record takes no more files. The text names no file and has no full stop, and the Upload
+    // button stays disabled (recorded 2026-12-24, two runs, on a record without files).
+    limit: {
+      modal: 'ModalToShowErrorForFileLimit',
+      body: 'file-limit',
+      text: () => `None of the files could be uploaded. You can upload a maximum of ${maxFiles()}`,
     },
   };
-  // FormAttachmentType is the local answer for a type outside the form's; the hosted one was not recorded.
   // An invalid name (AU0009) shows the text of an empty file (recorded 2026-12-24, two runs).
-  const REFUSALS = { AU0009: 'empty', AU00010: 'empty', AU00029: 'type', AU00038: 'size', FormAttachmentType: 'type' };
+  const REFUSALS = { AU0009: 'empty', AU00010: 'empty', AU00029: 'type', AU00038: 'size', AU00039: 'limit' };
   const refusalsOf = (failure) => {
     if (Array.isArray(failure)) return failure;
     try {
@@ -201,8 +209,9 @@
       return ['other'];
     }
   };
-  // The red line names the files in the order of the answers. The second text was recorded for one refused block (AU00036)
-  // and one failed note (AU00016). Not recorded: other failures, which show it too, several files of it, and both texts.
+  // The red line names the files in the order of the answers. The second text was recorded for one refused block (AU00036),
+  // one failed note (AU00016) and one missing permission (AU0005, whose own message is not shown). Not recorded: other
+  // failures, which show it too, several files of it, and both texts.
   const LINES = {
     empty: (names) => `${names} could not be uploaded because it has null size.`,
     other: (names) => `${names} could not be uploaded because it doesn’t match the file storage configuration.`,
@@ -217,7 +226,8 @@
       const names = namesOf(failures, refusal);
       if (!names) continue;
       const body = byId(dialog.body);
-      if (body) body.textContent = byId('AttachFile')?.getAttribute?.(dialog.own)?.trim() || dialog.text(names);
+      const own = dialog.own && byId('AttachFile')?.getAttribute?.(dialog.own)?.trim();
+      if (body) body.textContent = own || dialog.text(names);
       const modal = byId(dialog.modal);
       if (modal) modal.style.display = 'block';
     }
@@ -231,13 +241,15 @@
     if (text) text.textContent = lines.join(' ');
     error.style.display = '';
   };
-  // Whether the form accepts the file's type or extension, as the server reads the same settings.
+  // Whether the form accepts the file's type or extension. The page asks this also without "Restrict files to accept", which
+  // only the server heeds (recorded 2026-12-24, two runs).
   const accepts = ({ name, type }) => {
     const entries = value('_HiddenField_SupportedType')
       .split(',')
       .map((entry) => entry.trim().toLowerCase())
       .filter(Boolean);
     const matches = (entry) => {
+      if (entry === '*/*') return true;
       if (entry.startsWith('.')) return name.toLowerCase().endsWith(entry);
       return entry.endsWith('/*') ? type.toLowerCase().startsWith(entry.slice(0, -1)) : type.toLowerCase() === entry;
     };
@@ -249,7 +261,7 @@
     const limit = limitOf();
     const refusals = [];
     if (limit > 0 && file.size > limit) refusals.push('size');
-    if (formConfig().restrictsFiles && !accepts(file)) refusals.push('type');
+    if (!accepts(file)) refusals.push('type');
     if (refusals.length) throw refusals; // NOSONAR: the refusals, read by refusalsOf
     return upload(file);
   };
@@ -261,7 +273,9 @@
         try {
           return await checkedUpload(file);
         } catch (failure) {
-          failures.push({ name: file.name, refusals: refusalsOf(failure) });
+          const refusals = refusalsOf(failure);
+          if (refusals.includes('limit')) limitReached = true;
+          failures.push({ name: file.name, refusals });
           showFailures(failures);
           throw failure;
         }

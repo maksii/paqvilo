@@ -4,8 +4,8 @@
 /** Default ceilings, shared by all roots of one analysis. */
 export const ANALYSIS_LIMITS = Object.freeze({
   roots: 128,
-  files: 10000,
-  directories: 10000,
+  files: 50000,
+  directories: 50000,
   entries: 100000,
   fileBytes: 2 * 1024 * 1024,
   archiveBytes: 2 * 1024 * 1024,

@@ -722,12 +722,18 @@ function* searchFilterValues(text) {
 }
 
 // ---- Filter catalogue
-const parameterCountMismatch = () =>
-  new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+/** The portal's text of a filter error names no cause; the finding gives `reason` with it (LiquidContext handleError). */
+const withReason = (error, reason) => Object.assign(error, { reason });
+const argumentMismatch = (filter, input, operand) =>
+  withReason(
+    new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException'),
+    `The filter ${filter} does not take a ${netTypeName(input)} with a ${netTypeName(operand)}.`,
+  );
+
 function validateObservedTimes(input, operand) {
   const stringArray = Array.isArray(input) && input.length > 0 && input.every((item) => typeof item === 'string');
   if ((numberKind(input) === 'int' && typeof operand === 'string') || (stringArray && numberKind(operand) === 'int'))
-    throw parameterCountMismatch();
+    throw argumentMismatch('times', input, operand);
   if (stringArray && numberKind(operand) === 'decimal')
     throw new LiquidError(
       "Unable to cast object of type 'System.String[]' to type 'System.IConvertible'.",
@@ -740,9 +746,9 @@ export function createFilters(host = {}) {
   // host.clock is the runtime clock (wall time when absent): the date filter's now and today, and time-only values.
   const clock = clockFunction(host.clock ?? systemClock);
   // Recorded 2026-12-24, two runs, for plus, minus, times, divided_by and modulo: an integer takes no text.
-  const refuseText = (input, operand) => {
+  const refuseText = (filter, input, operand) => {
     if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
-      throw parameterCountMismatch();
+      throw argumentMismatch(filter, input, operand);
   };
   const filters = {
     // ---- DotLiquid StandardFilters (DotLiquid20)
@@ -953,19 +959,19 @@ export function createFilters(host = {}) {
     plus(input, operand) {
       // DotLiquid20: a string input concatenates (string.Concat uses object.ToString()).
       if (typeof input === 'string') return input + netToString(operand);
-      refuseText(input, operand);
+      refuseText('plus', input, operand);
       return mathOperation(input, operand, 'add');
     },
     minus(input, operand) {
-      refuseText(input, operand);
+      refuseText('minus', input, operand);
       if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'int')
-        throw parameterCountMismatch();
+        throw argumentMismatch('minus', input, operand);
       if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'decimal')
         return mathOperation(toNetDecimal(input), operand, 'subtract');
       return mathOperation(input, operand, 'subtract');
     },
     times(input, operand) {
-      refuseText(input, operand);
+      refuseText('times', input, operand);
       if (host.timesDispatch === 'observed') {
         if (numberKind(input) === 'decimal' && typeof operand === 'string')
           return mathOperation(input, toNetDecimal(operand), 'multiply');
@@ -986,11 +992,14 @@ export function createFilters(host = {}) {
         numberKind(operand) === 'int' &&
         asInt(operand) === 0
       )
-        throw new LiquidError(
-          'Exception has been thrown by the target of an invocation.',
-          'System.Reflection.TargetInvocationException',
+        throw withReason(
+          new LiquidError(
+            'Exception has been thrown by the target of an invocation.',
+            'System.Reflection.TargetInvocationException',
+          ),
+          'The filter divided_by divides a whole number by zero.',
         );
-      refuseText(input, operand);
+      refuseText('divided_by', input, operand);
       if (
         host.filterErrors === 'observed' &&
         numberKind(input) &&
@@ -1003,7 +1012,7 @@ export function createFilters(host = {}) {
       return mathOperation(input, operand, 'divide');
     },
     modulo(input, operand) {
-      refuseText(input, operand);
+      refuseText('modulo', input, operand);
       return mathOperation(input, operand, 'modulo');
     },
     uniq(input) {

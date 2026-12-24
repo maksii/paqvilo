@@ -2616,6 +2616,16 @@
         return webApiFailure(operation, entityType, error, surface);
       }
     };
+    // A component that pages by maxPageSize gets every row on a hosted site, so say it: in hostCalls, and once in the console.
+    let pageSizeNoted = false;
+    const notePageSize = record('webAPI.retrieveMultipleRecords maxPageSize', () => {
+      if (pageSizeNoted) return;
+      pageSizeNoted = true;
+      console.warn(
+        'Paqvilo: PCF webAPI.retrieveMultipleRecords: maxPageSize has no effect on a Power Pages site. ' +
+          'Every row of the query comes back and there is no next page to follow.',
+      );
+    });
     const unsupportedWebApi = (operation) => () =>
       webApi(operation, null, () =>
         Promise.reject(new Error('PCF webAPI.' + operation + ' is not available on the local Power Pages host')),
@@ -3045,14 +3055,16 @@
           ],
           // The host ignores maxPageSize (no Prefer header, every row of the query) and a FetchXML top, and resolves
           // { entities, nextLink: undefined } (captured, paqvilo-developer pcf-parity summary-F section 1, runs fa and
-          // fb, field and dataset hosts alike).
+          // fb, field and dataset hosts alike; three runs on 2026-12-24 show the page size without effect again).
           retrieveMultipleRecords: [
             4,
-            (entityType, query) =>
-              webApi('retrieveMultipleRecords', entityType, async () => {
+            (entityType, query, maxPageSize) => {
+              if (maxPageSize !== undefined) notePageSize();
+              return webApi('retrieveMultipleRecords', entityType, async () => {
                 const { result } = await api(entityType, options(query ?? ''), 'GET');
                 return { entities: result.value ?? [], nextLink: undefined };
-              }),
+              });
+            },
           ],
           execute: [1, unsupportedWebApi('execute')],
           executeMultiple: [1, unsupportedWebApi('executeMultiple')],

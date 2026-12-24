@@ -67,8 +67,8 @@ test('native powerbi tag renders a labelled placeholder with redacted query valu
   assert.equal(diagnostics[0].component, 'powerbi');
 });
 
-test('site-observed empty Power BI output requires evidence and does not infer integration state', async () => {
-  assert.throws(() => observedConfig({ powerBiOutput: 'empty' }), /evidence/);
+test('site-observed empty Power BI output does not infer integration state', async () => {
+  assert.doesNotThrow(() => observedConfig({ powerBiOutput: 'empty' }));
   assert.throws(() => observedConfig({ powerBiOutput: 'enabled', evidence: 'invented capture' }), /powerBiOutput/);
   const diagnostics = [];
   const observed = observedConfig({ powerBiOutput: 'empty', evidence: 'invented capture of five native outputs' });

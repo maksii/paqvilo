@@ -123,7 +123,7 @@ const FLOWS = {
 };
 
 // The site records the hosted trigger-schema behaviour (observed.powerPagesFlowTriggerSchema not-enforced, hosted session F8
-// envelope group) unless `triggerSchema` is null: Mirage's default then enforces the declared schema.
+// envelope group) unless `triggerSchema` is null: Mirage's default is then the same.
 async function hostedSite(t, { observed = null, triggerSchema = 'not-enforced', anonymousLogic = false } = {}) {
   const observations = {
     ...(triggerSchema ? { powerPagesFlowTriggerSchema: triggerSchema } : {}),
@@ -318,9 +318,31 @@ test('a flow run started by the portal copies no state, and a failed one keeps i
   );
 });
 
-// @test-kind contract: Mirage's default (Paqvilo design, kept fail-closed) refuses a Power Pages trigger input that its declared schema refuses and reports FLOW_TRIGGER_SCHEMA_ENFORCED, naming the hosted behaviour (hosted session F8 envelope group, paqvilo-developer hosted-f8 summary-F8.md section 3: the flow runs with what was sent) and observed.powerPagesFlowTriggerSchema, which reproduces it
-test('by default a Power Pages trigger input the declared schema refuses fails the run before any action and is reported', async (t) => {
+// @test-kind contract: the flow runs with what was sent, as recorded (the test above); Mirage tells the developer, once per flow and cause, what does not fit the trigger
+test('a flow that runs with input its trigger schema refuses is reported once per cause', async (t) => {
   const { app, post, runs } = await hostedSite(t, { triggerSchema: null });
+  for (const sent of [{ num: 1 }, { num: 1 }, { text: 'invented type', num: 'abc' }, { text: 'invented', num: 2 }])
+    assert.equal((await post(FLOWS.echo.id, event(sent))).status, 200, JSON.stringify(sent));
+  assert.equal(runs(FLOWS.echo).length, 4);
+  const diagnostics = await (
+    await fetch(`${app.url}/__sim/api/diagnostics`, { headers: { 'x-sim-csrf': app.csrf } })
+  ).json();
+  const entries = (Array.isArray(diagnostics) ? diagnostics : (diagnostics.diagnostics ?? [])).filter(
+    (entry) => entry.code === 'FLOW_TRIGGER_SCHEMA_MISMATCH',
+  );
+  assert.deepEqual(
+    entries.map(({ severity, count, message }) => [severity, count, /text|num/.exec(message)?.[0]]),
+    [
+      ['warning', 2, 'text'],
+      ['warning', 1, 'num'],
+    ],
+  );
+  for (const entry of entries) assert.ok(entry.flow, 'the finding names the flow');
+});
+
+// @test-kind contract: observed.powerPagesFlowTriggerSchema enforced refuses a Power Pages trigger input that its declared schema refuses and reports FLOW_TRIGGER_SCHEMA_ENFORCED, naming the hosted behaviour (the flow runs with what was sent) and the setting
+test('with an enforced schema a Power Pages trigger input the declared schema refuses fails the run before any action and is reported', async (t) => {
+  const { app, post, runs } = await hostedSite(t, { triggerSchema: 'enforced' });
   for (const sent of [{ num: 1 }, { text: 'invented type', num: 'abc' }, {}]) {
     const response = await post(FLOWS.echo.id, event(sent));
     assert.equal(response.status, 400, JSON.stringify(sent));
@@ -569,19 +591,18 @@ test('observed.portalId is the page Portal.id and the flow siteId; without it bo
   );
 });
 
-// @test-kind contract: observed.portalId is validated as a GUID and needs evidence, as every observation does (mirage/lib/project-config.mjs, docs/configuration.md)
-test('observed.portalId takes a GUID with evidence', async () => {
+// @test-kind contract: observed.portalId is validated as a GUID (mirage/lib/project-config.mjs, docs/configuration.md)
+test('observed.portalId takes a GUID', async () => {
   const { observedConfig } = await import('../lib/project-config.mjs');
   assert.deepEqual(
     observedConfig({ portalId: 'F8000000-0000-4000-8000-0000000000BB', evidence: 'Invented evidence' }),
     {
       portalId: 'f8000000-0000-4000-8000-0000000000bb',
-      evidence: 'Invented evidence',
     },
   );
   for (const portalId of ['not-a-guid', '{f8000000-0000-4000-8000-0000000000bb}', 42])
     assert.throws(() => observedConfig({ portalId, evidence: 'Invented evidence' }), /portalId must be a GUID/);
-  assert.throws(() => observedConfig({ portalId: 'f8000000-0000-4000-8000-0000000000bb' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ portalId: 'f8000000-0000-4000-8000-0000000000bb' }));
 });
 
 async function enableTrigger(app, cookie) {

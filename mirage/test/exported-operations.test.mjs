@@ -725,7 +725,7 @@ test('operation registrations are explicit, validated and ambiguous names fail c
   assert.throws(() => validatePack(pack), /map exported names to functions/);
 });
 
-// @test-kind contract+observation: a flow is selected by its exported process id and an unknown connector needs an explicit action choice, and a Power Pages trigger's declared schema is enforced by default with a warning diagnostic (Paqvilo design); observed.powerPagesFlowTriggerSchema not-enforced runs it with what was sent (hosted session F8 envelope group, paqvilo-developer hosted-f8 summary-F8.md section 3)
+// @test-kind contract+observation: a flow is selected by its exported process id and an unknown connector needs an explicit action choice, and a Power Pages trigger runs by default with what was sent, whatever its declared schema says (hosted session F8 envelope group, paqvilo-developer hosted-f8 summary-F8.md section 3); observed.powerPagesFlowTriggerSchema enforced refuses such input with a warning diagnostic (Paqvilo design)
 test('flow definition is selected by exported process id and unknown connectors require an explicit action choice', async (t) => {
   const { dir } = await source(t, '');
   await fs.mkdir(path.join(dir, 'Workflows'));
@@ -754,11 +754,13 @@ test('flow definition is selected by exported process id and unknown connectors 
   const workflows = await importOperationWorkflows([{ dir }]);
   const context = { record: { processId: role }, workflows, input: { City: 'London' } };
   assert.deepEqual(runExportedCloudFlow(context), { status: 200, body: { City: 'London' } });
-  // A Power Pages trigger's declared schema is enforced by default; each refusal reports that a hosted site runs the flow.
+  // A site can record that a Power Pages trigger's declared schema is enforced; each refusal reports that a hosted site
+  // runs the flow.
   const diagnostics = [];
   const enforced = {
     ...context,
-    diagnostic: (entry) => entry.code === 'FLOW_TRIGGER_SCHEMA_ENFORCED' && diagnostics.push(entry),
+    observed: { powerPagesFlowTriggerSchema: 'enforced' },
+    diagnostic: (entry) => entry.code.startsWith('FLOW_TRIGGER_SCHEMA_') && diagnostics.push(entry),
   };
   assert.throws(() => runExportedCloudFlow({ ...enforced, input: {} }), { status: 400, message: /required/ });
   assert.throws(() => runExportedCloudFlow({ ...enforced, input: { City: 42 } }), {
@@ -775,19 +777,22 @@ test('flow definition is selected by exported process id and unknown connectors 
   assert.match(diagnostics[1].message, /invalid type.*observed\.powerPagesFlowTriggerSchema/s);
   assert.deepEqual(runExportedCloudFlow({ ...enforced, input: { City: 'Paris' } }).body, { City: 'Paris' });
   assert.equal(diagnostics.length, 2, 'an accepted input reports nothing');
-  // The observation reproduces the hosted site, which ran the flow with what was sent (hosted session F8, envelope group).
-  const hosted = {
-    ...enforced,
-    observed: { powerPagesFlowTriggerSchema: 'not-enforced', evidence: 'invented site observation' },
-  };
+  // By default the flow runs with what was sent, as on the hosted site (hosted session F8, envelope group).
+  const hosted = { ...enforced, observed: null };
   assert.deepEqual(runExportedCloudFlow({ ...hosted, input: { City: 42 } }), { status: 200, body: { City: 42 } });
   assert.deepEqual(runExportedCloudFlow({ ...hosted, input: {} }), { status: 200, body: { City: null } });
-  assert.equal(diagnostics.length, 2, 'the observed site reports nothing');
+  assert.deepEqual(
+    diagnostics.slice(2).map(({ code, message }) => [code, /invalid type|required/.exec(message)?.[0]]),
+    [
+      ['FLOW_TRIGGER_SCHEMA_MISMATCH', 'invalid type'],
+      ['FLOW_TRIGGER_SCHEMA_MISMATCH', 'required'],
+    ],
+  );
   // A Button trigger's schema is enforced whatever the observation says.
   definition.properties.definition.triggers.manual.kind = 'Button';
   workflows.get(role).definition = definition;
   assert.throws(() => runExportedCloudFlow({ ...hosted, input: { City: 42 } }), /invalid type/);
-  assert.equal(diagnostics.length, 2, 'a Button trigger refusal is no Power Pages report');
+  assert.equal(diagnostics.length, 4, 'a Button trigger refusal is no Power Pages report');
   assert.throws(() => runExportedCloudFlow({ ...context, input: {} }), /required/);
   assert.throws(() => runExportedCloudFlow({ ...context, input: { City: 42 } }), /invalid type/);
   definition.properties.definition.triggers.manual.inputs.schema = {
@@ -869,7 +874,7 @@ async function assertOperationRefusals(t, serverLogicResponse, refusedToken) {
     watch: false,
     dataPacks: [{ module: path.join(dir, 'pack.mjs') }],
     liveBridge,
-    observed: { serverLogicResponse, evidence: 'Invented loopback fixture.' },
+    observed: { serverLogicResponse },
     initial: {
       version: 1,
       tables: {},

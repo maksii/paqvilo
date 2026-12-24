@@ -1702,7 +1702,7 @@ function registerSharedCapabilities(c, add, providers, api, connectors) {
       kind: classified.kind,
       qualification: classified.qualification,
       customizationLevel: item.customizationLevel ?? null,
-      evidencePresent: Boolean(classified.evidence),
+      evidencePresent: classified.kind !== 'unknown',
     };
   });
   const unknownOwnership = ownership.filter((item) => item.kind === 'unknown').length;
@@ -1711,7 +1711,7 @@ function registerSharedCapabilities(c, add, providers, api, connectors) {
     kind: 'inventory',
     level: 'contract',
     operations: [],
-    reason: `${unknownOwnership}/${ownership.length} source plug-in ownership classifications are unqualified. Unknown source extensions retain the explicit local custom-adapter bypass contract; system/Microsoft ownership requires evidence.`,
+    reason: `${unknownOwnership}/${ownership.length} source plug-in ownership classifications are unqualified. Unknown source extensions retain the explicit local custom-adapter bypass contract; system/Microsoft ownership is stated in observed.businessLogicOwnership.`,
     seams: {
       diagnostic: unknownOwnership ? 'PLUGIN_BYPASS_OWNERSHIP_UNKNOWN' : null,
       steps: ownership,

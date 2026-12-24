@@ -30,6 +30,8 @@ const named = (name, additionalProperties) => ({
 });
 const ref = (name) => ({ $ref: `#/definitions/${name}` });
 const described = (description, shape) => ({ description, ...shape });
+/** The text that earlier versions required beside some settings. Any value is accepted, and none has an effect. */
+const unusedEvidence = described('No effect. Delete it, or keep it as a YAML comment.', { deprecated: true });
 
 /** The shape with null allowed: null clears the value of a shared file in a personal one. */
 function nullable(shape) {
@@ -100,8 +102,8 @@ const passedVariable = pattern(
 );
 
 // Folders, files and commands.
-const pluginFolder = either(text, closed({ sourceRoot: text }, ['sourceRoot']));
-const pluginFolders = either(pluginFolder, list(pluginFolder, { minItems: 1 }));
+const checkoutPath = either(text, closed({ sourceRoot: text }, ['sourceRoot']));
+const pluginFolders = either(checkoutPath, list(checkoutPath, { minItems: 1 }));
 const profileFile = either(text, closed({ source: text }, ['source']), closed({ sourceRoot: text }, ['sourceRoot']));
 const profileSections = ['pages', 'environmentVariables', 'connectionReferences'];
 
@@ -275,7 +277,7 @@ const connection = closed({
   connector: text,
   provider: either(choice(...CONNECTION_PROVIDERS), pattern(String.raw`^(?:pack|custom-connector):[\w.-]+$`)),
   principal: either(text, closed({ pack: text, identity: text }), closed({ objectId: guid })),
-  evidence: text,
+  evidence: unusedEvidence,
   settings: closed({
     rewrites: map(text),
     auth: described(
@@ -395,9 +397,13 @@ const observedSettings = {
       orientation: choice('Portrait', 'Landscape'),
     }),
   ),
-  sdkMessages: map(closed({ name: text, evidence: text, availability, filterAvailability: map(availability) })),
-  businessLogicOwnership: map(closed({ kind: choice('system', 'microsoft', 'custom', 'unknown'), evidence: text })),
-  pluginSources: map(closed({ path: text, evidence: text, root: text })),
+  sdkMessages: map(
+    closed({ name: text, evidence: unusedEvidence, availability, filterAvailability: map(availability) }),
+  ),
+  businessLogicOwnership: map(
+    closed({ kind: choice('system', 'microsoft', 'custom', 'unknown'), evidence: unusedEvidence }),
+  ),
+  pluginSources: map(closed({ path: text, evidence: unusedEvidence, root: text })),
   formSubmissionErrorMessage: text,
   fetchPreOperationSerialization: map(choice('compact')),
   webApiGlobalMetadataVersion: pattern(String.raw`^\d{1,20}$`),
@@ -461,10 +467,7 @@ const observedSettings = {
 };
 const observed = closed({
   ...observedSettings,
-  evidence: described(
-    'Where the behaviour was observed: one text for the whole block, or a mapping with a text for each setting of it.',
-    either(text, closed(same(Object.keys(observedSettings), text))),
-  ),
+  evidence: unusedEvidence,
 });
 
 const PLATFORM_TYPES = {
@@ -481,7 +484,7 @@ const platform = closed({
       described(platformPurpose(setting), PLATFORM_TYPES[setting.type](setting)),
     ]),
   ),
-  evidence: described('The source of these settings.', text),
+  evidence: unusedEvidence,
 });
 
 const browser = closed({
@@ -499,7 +502,7 @@ const browser = closed({
 /** The value of each row of MIRAGE_SETTINGS. */
 export const SETTING_SHAPES = {
   project: text,
-  solutionRoots: list(text),
+  solutionRoots: list(checkoutPath),
   solutionOrder: choice('derived', 'explicit'),
   dataPacks: list(either(text, closed({ id: identifier, module: text }, ['module']))),
   connectorScripts: list(closed({ connector: text, sha256: pattern('^[0-9a-fA-F]{64}$') }, ['connector', 'sha256'])),

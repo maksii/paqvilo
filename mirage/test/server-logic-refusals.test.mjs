@@ -22,10 +22,7 @@ const WORD = "function get(){\n  var bag={a:1};\n  delete bag.a;\n  return JSON.
 /** Server logics as { name, code, roles, inactive, solution }; `solution` adds an active copy in a Solution folder. */
 async function site(t, logics, { serverLogicResponse = 'hosted', page = '', serverLogicTimeoutMs } = {}) {
   // null leaves the setting out, so the default applies.
-  const observed = serverLogicResponse && {
-    serverLogicResponse,
-    evidence: 'Invented loopback fixture (list-zt-other).',
-  };
+  const observed = serverLogicResponse && { serverLogicResponse };
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'server-logic-refusals-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const files = {
@@ -210,7 +207,7 @@ test('the serverlogic tag gives the recorded success and status code, and the pa
     const { app, findings } = await site(t, logics, { page, serverLogicResponse });
     const response = await fetch(app.url);
     assert.equal(response.status, 200);
-    assert.equal(await response.text(), [...calls.map(([, printed]) => printed), 'end'].join('\n'));
+    assert.equal(await response.text(), [...calls.map(([, printed]) => printed), 'end\r\n'].join('\n'));
     // Only the two calls that succeed ran.
     assert.equal((await findings('SERVER_LOGIC_LOG')).length, 2);
   }
@@ -223,7 +220,7 @@ test('data of a serverlogic tag is an object: it prints nothing and a text filte
   const { app } = await site(t, [{ name: 'x_logic' }], { page });
   assert.equal(
     await (await fetch(app.url)).text(),
-    "[]\n[Liquid error: Object of type 'Adxstudio.Xrm.Web.Mvc.Liquid.ServerLogicDataDrop' cannot be converted to type 'System.String'.]\n[true200]",
+    "[]\n[Liquid error: Object of type 'Adxstudio.Xrm.Web.Mvc.Liquid.ServerLogicDataDrop' cannot be converted to type 'System.String'.]\n[true200]\r\n",
   );
 });
 

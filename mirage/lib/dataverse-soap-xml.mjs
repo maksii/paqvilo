@@ -631,29 +631,35 @@ export function fault({
   message,
   timestamp,
   traceText = null,
+  // The source of a plug-in's own exception: its ExceptionSource and OriginalException.
+  exceptionSource = null,
   errorDetails = new Map(),
   faultedRequestIndex,
 }) {
   if (!Number.isInteger(errorCode)) throw new TypeError('fault errorCode must be a signed integer');
   const transaction = faultedRequestIndex != null;
+  const source = (name) => (exceptionSource == null ? '' : plain(name, exceptionSource));
   const typeAttr = transaction ? ' i:type="a:ExecuteTransactionFault"' : '';
   const derivedNs = transaction ? ` xmlns:a="${NS.o}"` : '';
   const derived = transaction ? `<a:FaultedRequestIndex>${faultedRequestIndex}</a:FaultedRequestIndex>` : '';
-  return envelope(
+  const body =
     '<s:Fault><faultcode>s:Client</faultcode><faultstring xml:lang="en-US">' +
-      esc(message) +
-      '</faultstring>' +
-      `<detail><OrganizationServiceFault xmlns="${NS.a}" xmlns:i="${NS.i}"${derivedNs}${typeAttr}>` +
-      `<ErrorCode>${errorCode}</ErrorCode>` +
-      // ErrorDetailCollection is in xrm/2011 under the default namespace.
-      `<ErrorDetails xmlns:b="${NS.b}">${pairItems(errorDetails, (v) => encodeValue('b:value', v), 'KeyValuePairOfstringanyType')}</ErrorDetails>` +
-      plain('Message', message) +
-      plain('Timestamp', timestamp) +
-      `<InnerFault i:nil="true"/>` +
-      (traceText == null ? `<TraceText i:nil="true"/>` : plain('TraceText', traceText)) +
-      derived +
-      '</OrganizationServiceFault></detail></s:Fault>',
-  );
+    esc(message) +
+    '</faultstring>' +
+    `<detail><OrganizationServiceFault xmlns="${NS.a}" xmlns:i="${NS.i}"${derivedNs}${typeAttr}>` +
+    `<ErrorCode>${errorCode}</ErrorCode>` +
+    // ErrorDetailCollection is in xrm/2011 under the default namespace.
+    `<ErrorDetails xmlns:b="${NS.b}">${pairItems(errorDetails, (v) => encodeValue('b:value', v), 'KeyValuePairOfstringanyType')}</ErrorDetails>` +
+    plain('Message', message) +
+    plain('Timestamp', timestamp) +
+    source('ExceptionSource') +
+    `<InnerFault i:nil="true"/>` +
+    source('OriginalException') +
+    (traceText == null ? `<TraceText i:nil="true"/>` : plain('TraceText', traceText)) +
+    derived +
+    '</OrganizationServiceFault></detail></s:Fault>';
+  // A reader takes a bare carriage return for part of a line break and drops it: the lines of a trace would lose theirs.
+  return envelope(body.replaceAll('\r', '&#xD;'));
 }
 
 const SOAP_HEADERS = (root) => {

@@ -23,6 +23,7 @@ import { isLoopbackUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMess
 import { tracedFetch } from './trace-hosts.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { isFromSource, withKeptChanges } from './kept-source-columns.mjs';
+import { projectOwnership } from './plugin-bypass.mjs';
 import { stepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
 
 const NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'); // same as dataverse-api.mjs DATAVERSE_NAMESPACE
@@ -675,6 +676,7 @@ function stepFromRow(store, row, images, contractOf) {
   const endpoint = type ? null : rowById(store, 'serviceendpoint', 'serviceendpointid', row.eventhandler);
   const assembly = rowById(store, 'pluginassembly', 'pluginassemblyid', type?.pluginassemblyid);
   const entity = filter && filter.primaryobjecttypecode !== 'none' ? filter.primaryobjecttypecode : null;
+  const ownership = projectOwnership(store.observed?.businessLogicOwnership, id);
   const step = {
     id,
     name: row.name ?? id,
@@ -686,11 +688,8 @@ function stepFromRow(store, row, images, contractOf) {
     message: message?.name ?? null,
     messageEvidence: 'dataverse-row',
     messageSourceFile: null,
-    messageObservation: null,
     entity,
-    ...(store.observed?.businessLogicOwnership?.[id]
-      ? { bypassOwnership: store.observed.businessLogicOwnership[id] }
-      : {}),
+    ...(ownership ? { bypassOwnership: ownership } : {}),
     // A step on a 'none' filter is unfiltered, like one registered with no filter.
     messageFilterId: entity ? String(filter.sdkmessagefilterid).toLowerCase() : null,
     // A filter that is not there (its table is missing) leaves the step without a table: it must not run for each one.

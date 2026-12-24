@@ -35,6 +35,7 @@ import { catalogueStateFile } from './lib/source-state.mjs';
 import { unknownPortal } from './lib/close-matches.mjs';
 import { loadProjectConfig, projectOrigin, projectStateFile, observedConfig } from './lib/project-config.mjs';
 import { runtimeOptions } from './lib/config-keys.mjs';
+import { configEvidenceFindings, configEvidenceFindingsOf } from './lib/config-evidence.mjs';
 import { hostInputs } from './lib/plugin-step-report.mjs';
 import {
   countBy,
@@ -286,6 +287,7 @@ async function standaloneSiteInputs(args) {
     analysisLimits: mirage.analysisLimits,
     deploymentProfiles: selectedProfiles(options.deploymentProfiles, args['deployment-profile']),
     environmentVariables: options.environmentVariables ?? {},
+    diagnostics: configEvidenceFindings(mirage),
     pluginAssemblyBuilds: mirage.pluginAssemblyBuilds ?? null,
     pluginAssemblySources: mirage.pluginAssemblySources ?? null,
     ...(mirage.selectedPluginRoot ? { selectedPluginRoot: mirage.selectedPluginRoot } : {}),
@@ -319,6 +321,7 @@ async function projectReportInputs(args) {
     origin: projectOrigin(project, portal),
     observed: portal.observed,
     platform: portal.platform,
+    evidenceTexts: configEvidenceFindingsOf(project),
     environmentVariables: project.environmentVariables,
     pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
     pluginAssemblySources: project.pluginAssemblySources ?? null,
@@ -388,6 +391,7 @@ async function portalReportInputs(args) {
     rootSource: resolved.source,
     observed: siteMirage?.observed ?? null,
     platform: siteMirage?.platform,
+    evidenceTexts: configEvidenceFindings(siteMirage),
     pluginAssemblyBuilds: siteMirage?.pluginAssemblyBuilds ?? null,
     pluginAssemblySources: siteMirage?.pluginAssemblySources ?? null,
     ...(siteMirage?.selectedPluginRoot ? { selectedPluginRoot: siteMirage.selectedPluginRoot } : {}),
@@ -529,7 +533,7 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     portal: portal.diagnostics,
     solution: schema.diagnostics,
     metadata: plugins.diagnostics,
-    bootstrap: [...(state.simulator.importDiagnostics ?? []), ...sizes.diagnostics],
+    bootstrap: [...(state.simulator.importDiagnostics ?? []), ...(inputs.evidenceTexts ?? []), ...sizes.diagnostics],
   });
   const report = {
     platformSettings: platformSettingEntries(state),

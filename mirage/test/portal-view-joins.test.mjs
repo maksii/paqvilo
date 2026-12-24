@@ -312,7 +312,7 @@ test('a list shows the rows of a join inside a join, and nothing else opens', as
   assert.deepEqual([api.status, JSON.parse(api.body).error.code], [403, '90040120']);
 });
 
-// @test-kind security+unproven: enhanced authorization, a join back to the listed table, a link in a filter, the joins inside these and a join inside a join of a lookup dialog are not recorded, so each keeps the permissions of the joined table
+// @test-kind security+unproven: enhanced authorization, a join back to the listed table of an entityview, the joins inside a join back or a many-to-many join, and a join inside a join of a lookup dialog are not recorded, so each keeps the permissions of the joined table
 test('reads of a joined table that are not recorded stay closed', async (t) => {
   const enhanced = await joinedViewSite(t, { views: joinedViews, enhanced: true });
   assert.deepEqual(answer(await enhanced.list('x_case')), [['F1/X1', 'F2', 'F3'], 3]);
@@ -350,7 +350,8 @@ test('reads of a joined table that are not recorded stay closed', async (t) => {
   assert.deepEqual(answer(await site.list('below-back')), [['F1', 'F3'], 2]);
   assert.deepEqual(answer(await site.list('below-pairs')), [['F1', 'F3'], 2]);
   assert.deepEqual(answer(await site.list('any')), [[], 0]);
-  assert.deepEqual(answer(await site.list('back')), [['F1', 'F3/F1'], 2]);
+  // A list reads this join without a permission (recorded), an entityview keeps it.
+  assert.deepEqual((await site.entityview('back')).rows, ['F1', 'F3/F1']);
 });
 
 /** The view that each query of a grid of this kind asks the store to read with its joins open, null for a checked one. */
@@ -372,7 +373,7 @@ async function askedOpen(kind, request = {}, extra = {}, model = {}) {
 const FEED = { calendarWindow: { from: 0, to: 1, feed: true } };
 const PCF = { secure: { pcf: true } };
 
-// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download of another grid than a list, an Excel download of another one than a list or a subgrid, a calendar of another grid, the portal search and the dataset code component of another grid than a list
+// @test-kind security+unproven: only the grids named here and in the next test are recorded, so no other one asks the store to open its joins: a CSV download of another grid than a list or a subgrid, an Excel download of another one than a list or a subgrid, a calendar of another grid, the portal search and the dataset code component of another grid than a list
 test('only the recorded grids ask to read joined tables unchecked', async () => {
   for (const kind of ['list', 'subgrid', 'entityview'])
     assert.deepEqual(await askedOpen(kind), [{ name: 'View' }], kind);
@@ -382,7 +383,8 @@ test('only the recorded grids ask to read joined tables unchecked', async () => 
   // The portal search reads views of the kind "view".
   assert.deepEqual(await askedOpen('view'), [null]);
   assert.deepEqual(await askedOpen('list', { download: true }), [null]);
-  assert.deepEqual(await askedOpen('subgrid', { download: 'csv' }), [null]);
+  for (const kind of ['entityview', 'lookup', 'associate', 'view'])
+    assert.deepEqual(await askedOpen(kind, { download: 'csv' }), [null], `CSV download of ${kind}`);
   assert.deepEqual(await askedOpen('list', { download: 'csv' }, PCF), [null]);
   // A dataset code component sends conditions of its own, which could test every column of the joined rows.
   assert.deepEqual(await askedOpen('subgrid', {}, PCF), [null]);
@@ -408,6 +410,8 @@ test('the associate dialog of a one-to-many subgrid asks to read joined tables u
 test('the CSV download of a list and the Excel download of a subgrid ask to read joined tables unchecked', async () => {
   assert.deepEqual(await askedOpen('list', { download: 'csv' }), [{ name: 'View' }]);
   assert.deepEqual(await askedOpen('subgrid', { download: 'excel' }), [{ name: 'View' }]);
+  // Which joins of it are opened is narrower: list-joined-columns.test.mjs.
+  assert.deepEqual(await askedOpen('subgrid', { download: 'csv' }), [{ name: 'View' }]);
 });
 
 // @test-kind security+observation: recorded 2026-12-24, two agreeing runs, for a visitor whose Liquid and Web API reads leave the foreign value empty; list-joined-columns.test.mjs shows the rows

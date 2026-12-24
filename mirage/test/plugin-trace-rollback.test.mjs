@@ -103,7 +103,11 @@ test('a rejected plugin leaves its correlated trace queryable over Web API while
   const logs = await json(await request('GET', '/plugintracelogs'), 200);
   assert.equal(logs.value.length, 1);
   assert.equal(logs.value[0].messageblock, 'Synthetic rejection detail');
-  assert.equal(logs.value[0].exceptiondetails, 'Synthetic plugin rejection');
+  // Every failing run of a synchronous Create step names the fault, an ordinary exception too (recorded 2026-12-24, two runs).
+  assert.equal(
+    logs.value[0].exceptiondetails.split('\r\n')[0],
+    'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]: Synthetic plugin rejection',
+  );
   assert.equal(logs.value[0].depth, 1);
   assert.equal(logs.value[0].mode, 0);
   assert.deepEqual(store.tableRows('x_item'), seed().tables.x_item);

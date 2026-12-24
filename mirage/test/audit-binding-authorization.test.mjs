@@ -111,6 +111,7 @@ test('authenticated portal scalar HTTP create/update with complete audit relatio
   const sim = await simulatorFixture(t, {
     prefix: 'paq-audit-bindings-',
     watch: false,
+    observed: { webApiWriteHeaders: 'local' },
     trace: { level: 'full' },
     files: {
       'website.yml': 'adx_websiteid: invented\nadx_name: Invented audit fixture',

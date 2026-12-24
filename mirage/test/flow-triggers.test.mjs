@@ -192,7 +192,7 @@ test('Explicit mock/disabled choices do not require original activation or backe
   assert.ok(notes.some((n) => n.code === 'FLOW_TRIGGER_ACTIVATION_OVERRIDE'));
   assert.equal(workflow.active, false);
 });
-test('Empty source select list means no filter; lookup fields and unknown kinds do not become scalar filters', async (t) => {
+test('Empty source select list means no filter, a cleared lookup counts as a written column, and an unknown column fails', async (t) => {
   const { store, runner, workflow, notes } = setup(t, { filter: '' }),
     parameters = workflow.definition.properties.definition.triggers.row.inputs.parameters;
   parameters['subscriptionRequest/filteringattributes'] = '';
@@ -201,15 +201,16 @@ test('Empty source select list means no filter; lookup fields and unknown kinds 
   await store.update('widget', row.widgetid, { description: 'No select filter' }, { admin: true });
   await runner.drain();
   assert.equal(store.snapshot().tables.audit.length, 2);
+  // A lookup among the select columns counts, also when it is cleared (recorded on hosted flows, 2026-12-24, two runs).
   parameters['subscriptionRequest/filteringattributes'] = 'parentid';
   await store.update('widget', row.widgetid, { parentid: null }, { admin: true });
   await runner.drain();
-  assert.equal(store.snapshot().tables.audit.length, 2);
+  assert.equal(store.snapshot().tables.audit.length, 3);
   parameters['subscriptionRequest/filteringattributes'] = 'unknown';
   await store.update('widget', row.widgetid, { unknown: 'No metadata' }, { admin: true });
   await runner.drain();
   assert.ok(notes.some((n) => n.code === 'FLOW_TRIGGER_FAILED' && /field kind/.test(n.error.message)));
-  assert.equal(store.snapshot().tables.audit.length, 2);
+  assert.equal(store.snapshot().tables.audit.length, 3);
 });
 
 test('committed Dataverse trigger conditions filter before flow history or connector effects without rolling back the source row', async (t) => {

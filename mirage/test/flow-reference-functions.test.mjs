@@ -442,6 +442,44 @@ test('a time that a clock change skips or repeats fails, and the times around it
   });
 });
 
+// @test-kind observation: recorded on hosted flows, 2026-12-24, two runs: the time zone names that convertToUtc and convertFromUtc take and refuse
+test('a time zone is a Windows or IANA name in any letter case, UTC or GMT, and no other name of UTC or an offset', () => {
+  const at = '2026-07-01T12:00:00',
+    clock = (expression) => value(expression).slice(11, 16);
+  for (const [zone, utc, local] of [
+    ...['UTC', 'utc', 'Etc/UTC', 'GMT', 'Etc/GMT', 'Greenwich Standard Time'].map((name) => [name, '12:00', '12:00']),
+    ['GMT Standard Time', '11:00', '13:00'],
+    ['w. europe standard time', '10:00', '14:00'],
+    ['europe/berlin', '10:00', '14:00'],
+    ['Asia/Kolkata', '06:30', '17:30'],
+    ['India Standard Time', '06:30', '17:30'],
+  ]) {
+    assert.equal(clock(`convertToUtc('${at}', '${zone}')`), utc, zone);
+    assert.equal(clock(`convertFromUtc('${at}', '${zone}')`), local, zone);
+  }
+  assert.equal(value(`convertToUtc('${at}', 'UTC')`), at + '.0000000Z');
+  assert.equal(value(`convertFromUtc('${at}', 'UTC')`), at + '.0000000');
+  for (const zone of [
+    'Coordinated Universal Time',
+    'Coordinated Universal Time ',
+    '(UTC) Coordinated Universal Time',
+    'Z',
+    '+01:00',
+    'CET',
+    'W. Europe Daylight Time',
+    '',
+  ])
+    for (const [name, rest] of [
+      ['convertToUtc', ''],
+      ['convertFromUtc', ''],
+      ['convertTimeZone', ", 'UTC'"],
+    ])
+      assert.throws(() => value(`${name}('${at}', '${zone}'${rest})`), {
+        code: 'LocalFlowExpression',
+        message: `In the template language function '${name}', the value provided for the time zone id '${zone}' was not valid. `,
+      });
+});
+
 test('date functions read and write locales, and keep a timestamp without a zone without one', () => {
   assert.deepEqual(
     ...table([

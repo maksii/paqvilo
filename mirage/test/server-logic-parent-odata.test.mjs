@@ -14,10 +14,11 @@ const observed = { serverLogicParentODataError: ['item'], evidence };
 const id = (n) => '10000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const member = { roles: ['Reader'], contactId: id(1) };
 
-// @test-kind contract: site observations require evidence and a list of unique logical table names
-test('the Server Logic Parent OData observation requires explicit tables and evidence', () => {
-  assert.deepEqual(observedConfig({ serverLogicParentODataError: ['Item'], evidence }), observed);
-  assert.throws(() => observedConfig({ serverLogicParentODataError: ['item'] }), /evidence/);
+// @test-kind contract: site observations require a list of unique logical table names
+test('the Server Logic Parent OData observation requires explicit tables', () => {
+  const parsed = { serverLogicParentODataError: ['item'] };
+  assert.deepEqual(observedConfig({ serverLogicParentODataError: ['Item'], evidence }), parsed);
+  assert.deepEqual(observedConfig(parsed), parsed);
   for (const bad of [true, 'item', [], ['*'], ['item', 'Item'], ['items(1)'], [null]])
     assert.throws(() => observedConfig({ serverLogicParentODataError: bad, evidence }), /serverLogicParentODataError/);
 });

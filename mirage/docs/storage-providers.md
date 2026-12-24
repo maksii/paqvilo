@@ -157,14 +157,12 @@ install option, else `api.providers.storage`; both hosts pass one.
 ## Web file CDN
 
 Mirage can model a warm [Power Pages CDN](https://learn.microsoft.com/en-us/power-pages/configure/configure-cdn)
-on loopback. To reproduce a site's observed configuration, add the following to its portal entry and
-replace the evidence description with your own record.
+on loopback. To reproduce a site's observed configuration, add the following to its portal entry.
 
 ```yaml
 observed:
   siteVisibility: public
   contentDeliveryNetwork: enabled
-  evidence: Production CDN configuration and anonymous response capture
 ```
 
 Request an exported image twice as an anonymous visitor. Use two direct HTTP requests without cache
@@ -190,7 +188,7 @@ edge behavior separately.
 ### Azure Front Door static routing
 
 For sites using the separate [Azure Front Door example for Power Pages](https://learn.microsoft.com/en-us/power-pages/configure/azure-front-door),
-set `observed.contentDeliveryNetwork` to `azure-front-door-static` with public visibility and evidence.
+set `observed.contentDeliveryNetwork` to `azure-front-door-static` with public visibility.
 This selects the example's static rule set. Keep `enabled` for the built-in Power Pages CDN above.
 
 - Anonymous GET requests for web files at paths ending in `.css`, `.png`, `.jpg`, `.js`, `.svg`, `.woff` or
@@ -302,10 +300,9 @@ conditions that have no local equivalent and are never answered. `FU00017` (a la
 either, because a request without `chunkSize` gets the 500 page.
 
 Learn documents the routes, settings, error table, permissions, `.azure.txt` name and the note updates per chunk.
-For a site with matching evidence, set `observed.azureFileResponse` to `hosted` and supply `observed.evidence`.
-Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
+The answers follow the recorded site by default (`observed.azureFileResponse: hosted`). Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
 `text/html; charset=utf-8`, then 204 on upload and 200 on download. The note, its placeholder and the download
-used `application/octet-stream`. Read the ID with `response.text()`. The default `local` mode keeps the JSON
+used `application/octet-stream`. Read the ID with `response.text()`. The `local` mode keeps the JSON
 string and extension-based download type. Both modes enforce the configured file and MIME allowlists and use
 local provider keys. Hosted mode applies the captured binary type to every admitted extension on the site.
 Other file types, SAS and uploads in several chunks remain unverified on the hosted service.

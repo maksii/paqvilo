@@ -195,7 +195,7 @@ metadata and packs supply project behaviour. State writes follow the
 Project files declare portals, Solutions, reference origins and explicit pack modules. They can also set the
 [port, state file and browser](../../docs/configuration.md#port-state-file-and-browser), with personal values in
 `<name>.local.yml`. Site-specific `observed` settings
-with evidence supply behaviour that cannot be exported, such as a deployment-specific login path or response header. Do
+supply behaviour that cannot be exported, such as a deployment-specific login path or response header. Do
 not use customer names as runtime selectors. Inspect `inspect`, `bootstrap-report` and `portal-matrix` JSON for imported
 components, unresolved tables/fields and missing sources.
 

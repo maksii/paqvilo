@@ -369,6 +369,38 @@
   function confirmFormWorkflow(row, button, body) {
     confirmFormDialog(row, button, body, '.modal-form-workflow', () => ({ workflowId: button.dataset.ppWorkflowId }));
   }
+  /**
+   * The workflow button of a basic form posts the request of a list's link and loads the page again (recorded 2026-12-24,
+   * two runs). A button with a question asks it first. The question is HTML: it comes from the metadata of the site and
+   * never from a visitor.
+   */
+  function runFormWorkflow(row, button, reference) {
+    const run = async () => {
+      try {
+        await post(
+          button.dataset.url,
+          { workflow: { LogicalName: 'workflow', Id: button.dataset.workflowid }, entity: reference },
+          { json: false },
+        );
+        location.reload();
+      } catch (error) {
+        notify(row, error.message);
+      }
+    };
+    const question = button.dataset.modalConfirmation;
+    const modal = question ? row.querySelector('.modal-run-workflow') : null;
+    if (!modal) return run();
+    modal.querySelector('.modal-body').innerHTML = richNoteHtml(question);
+    const primary = modal.querySelector('.modal-footer button.primary');
+    primary.onclick = async () => {
+      if (primary.disabled) return;
+      primary.disabled = true;
+      await run();
+      hideModal(modal);
+      primary.disabled = false;
+    };
+    return showModal(modal);
+  }
   // Resolve Case asks for the resolution subject and description in its dialog, then posts them with the action.
   function confirmResolveCase(row, button, body) {
     confirmFormDialog(row, button, body, '.modal-resolvecase', (modal) => ({
@@ -418,6 +450,7 @@
       Id: (control.querySelector('input[id$="_EntityFormView_EntityID"]')?.value ?? '').replace(/[{}]/g, ''),
     };
     const formAction = button.dataset.ppFormAction;
+    if (!formAction && button.classList.contains('workflow-link')) return runFormWorkflow(row, button, reference);
     const body = formAction
       ? {
           action: formAction,
@@ -475,7 +508,7 @@
   document.addEventListener('click', (event) => {
     if (
       event.target.closest(
-        '.form-custom-actions button.delete-link, .form-custom-actions button.activate-link, .form-custom-actions button.deactivate-link, .form-custom-actions button.create-related-record-link, .form-custom-actions button.form-workflow-link, .form-custom-actions button[data-pp-form-action]',
+        '.form-custom-actions button.delete-link, .form-custom-actions button.activate-link, .form-custom-actions button.deactivate-link, .form-custom-actions button.create-related-record-link, .form-custom-actions button.form-workflow-link, .form-custom-actions button.workflow-link, .form-custom-actions button[data-pp-form-action]',
       )
     )
       void formActionClick(event);
@@ -1627,8 +1660,24 @@
           if (window.parent !== globalThis) link.target = '_top'; // NOSONAR: window and globalThis are compared deliberately
         }
       }
+      if (action.Type === ACTION.Workflow) this.describeWorkflowLink(link, action);
       link.__ppAction = action;
       return link;
+    }
+
+    describeWorkflowLink(link, action) {
+      link.dataset.workflowid = String(action.Workflow.Id);
+      link.dataset.url = String(action.URL?.Path ?? '');
+      if (action.CustomizeModal) {
+        const shown = shownDialogTexts(action);
+        link.dataset.modal = String(action.ShowModal);
+        if (shown) link.dataset.modalTitle = shown.Title;
+        link.dataset.modalConfirmation = action.Confirmation;
+        if (shown) {
+          link.dataset.modalPrimaryAction = shown.PrimaryButtonText;
+          link.dataset.modalCancelAction = shown.CloseButtonText;
+        }
+      }
     }
 
     itemActionClass(action, record, formTarget) {
@@ -1642,7 +1691,7 @@
         case ACTION.Delete:
           return record.CanDelete ? 'delete-link' : null;
         case ACTION.Workflow:
-          return record.CanWrite && action.Workflow?.Id ? 'workflow-link' : null;
+          return this.workflowActionClass(action, record);
         case ACTION.Disassociate:
           return this.disassociateActionClass(record);
         case ACTION.Deactivate:
@@ -1652,6 +1701,13 @@
         default:
           return this.recordActionClass(action, record);
       }
+    }
+
+    // The link of a list needs no Write (recorded 2026-12-24 for a Global read permission, two runs); on a subgrid Read
+    // alone is not recorded.
+    workflowActionClass(action, record) {
+      const allowed = record.CanWrite || !this.element.classList.contains('subgrid');
+      return allowed && action.Workflow?.Id ? 'workflow-link' : null;
     }
 
     recordActionClass(action, record) {
@@ -1799,12 +1855,11 @@
                 {
                   workflow: { LogicalName: 'workflow', Id: action.Workflow?.Id },
                   entity: { LogicalName: record.EntityName, Id: record.Id },
-                  base64SecureConfiguration: this.layout.Base64SecureConfiguration,
-                  filter: this.state.filter ?? this.userFilter(),
                 },
                 { json: false },
               ),
-            { force: action.ShowModal === 1 },
+            // ShowModal 1 opens the dialog only with an own title or button text (recorded 2026-12-24, two runs).
+            { force: Boolean((action.ShowModal === 1 && action.CustomizeModal) || action.LocalDialog) },
           );
         default:
           if (RECORD_ACTIONS[action.Type]) return this.runRecordAction(action, record);
@@ -1873,7 +1928,13 @@
       };
       if (!modal || !force) return run();
       const body = modal.querySelector('.modal-body');
-      if (body && action.Confirmation) body.innerHTML = action.Confirmation;
+      // Markup in the Confirmation of a workflow is markup in the dialog (recorded 2026-12-24, two runs). A script in it
+      // is not recorded and never runs. Without a Confirmation the body stays as the last action left it (recorded for a
+      // list with a WorkflowDialog, two runs).
+      if (body && action.Confirmation)
+        body.innerHTML = action.Type === ACTION.Workflow ? richNoteHtml(action.Confirmation) : action.Confirmation;
+      const shown = shownDialogTexts(action);
+      if (shown) drawDialogTexts(modal, shown);
       const primary = modal.querySelector('.modal-footer button.primary');
       if (primary) {
         const replacement = primary.cloneNode(true);
@@ -2400,6 +2461,29 @@
       if ((tag === 'td' || tag === 'th') && /^\d{1,3}$/.test(span)) element.setAttribute(name, span);
     }
     return element;
+  }
+  // The title and button texts that the dialog of a workflow action shows. The server puts them into Modal for a list with a
+  // WorkflowDialog, whose texts fill the gaps of the action (recorded 2026-12-24, two runs).
+  function shownDialogTexts(action) {
+    if (action.Type !== ACTION.Workflow || !action.CustomizeModal) return null;
+    const { Title, PrimaryButtonText, CloseButtonText } = action.Modal ?? {};
+    if (!Title && !PrimaryButtonText && !CloseButtonText) return null;
+    return {
+      Title: Title ?? '',
+      PrimaryButtonText: PrimaryButtonText ?? '',
+      CloseButtonText: CloseButtonText ?? '',
+    };
+  }
+  // Their markup is markup in the dialog. The size, classes and dismiss text of the list's dialog are not drawn.
+  function drawDialogTexts(modal, { Title, PrimaryButtonText, CloseButtonText }) {
+    const primary = modal.querySelector('.modal-footer button.primary');
+    if (Title) modal.querySelector('.modal-title').innerHTML = richNoteHtml(Title);
+    if (PrimaryButtonText) {
+      primary.innerHTML = richNoteHtml(PrimaryButtonText);
+      primary.title = PrimaryButtonText;
+      primary.setAttribute('aria-label', PrimaryButtonText);
+    }
+    if (CloseButtonText) modal.querySelector('.modal-footer button.cancel').innerHTML = richNoteHtml(CloseButtonText);
   }
   function richNoteHtml(html, images = true) {
     const source = new DOMParser().parseFromString(String(html ?? ''), 'text/html').body;

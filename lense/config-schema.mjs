@@ -1,6 +1,6 @@
 // Validate configuration before it can become a browser URL, path, or routing rule.
 import { nameChoices } from '../mirage/lib/close-matches.mjs';
-import { catalogueKeys, parseSetting } from '../mirage/lib/config-keys.mjs';
+import { catalogueKeys, parseSetting, solutionRootPath } from '../mirage/lib/config-keys.mjs';
 import { ownProfiles } from '../mirage/lib/startup-profiles.mjs';
 import { parseAnalysisLimits } from './analysis/limits.mjs';
 import { boolean, httpUrl, keys, object, string, validateBrowser } from './browser-settings.mjs';
@@ -292,10 +292,18 @@ export function validateCatalogue(root) {
   validateOrganizations(root);
 }
 
+// `{ sourceRoot: <path> }`, the spelling of pluginAssemblySources, says of a Solution root what its string form means too.
+function plainSolutionRoots(mirage) {
+  if (Array.isArray(mirage?.solutionRoots)) mirage.solutionRoots = mirage.solutionRoots.map(solutionRootPath);
+}
+
 // Normalize shorthand before merging, so a personal baseline override retains the shared URL.
 export function normalizeCatalogue(value, name) {
   object(value, name);
   const out = structuredClone(value);
+  const sites = Object.values({ ...out.sites }).map((site) => site?.mirage);
+  for (const mirage of [out.defaults?.mirage, ...Object.values({ ...out.organizations }), ...sites])
+    plainSolutionRoots(mirage);
   if (out.sites && typeof out.sites === 'object') {
     for (const site of Object.values(out.sites)) {
       if (!site?.environments || typeof site.environments !== 'object') continue;

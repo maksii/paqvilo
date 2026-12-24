@@ -279,7 +279,7 @@ test('a serverLogicTimeoutMs above ServerLogic/TimeoutInSeconds runs exported co
     options: {
       serverLogicTimeoutMs: 10_000,
       // Only the local response mode names the bound it applied.
-      observed: { serverLogicResponse: 'local', evidence: 'Local development envelope' },
+      observed: { serverLogicResponse: 'local' },
     },
     expectedStatus: null,
   });

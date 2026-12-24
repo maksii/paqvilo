@@ -29,3 +29,44 @@ export function initializePluginOperation(frame, store, parent, { createdOn, req
           value: frame.asyncOperation ? frame.createdOn : String(frame.createdOn).replace(/Z$/, ''),
         };
 }
+
+/**
+ * Runs the record operations of `fn` under the message that the platform sends for a request: they share its correlation
+ * id and have it as their parent context. Recorded is its name; its stage and empty parameters are assumed. The message
+ * belongs to this request alone, also while its transaction waits for another one.
+ */
+export const underPlatformMessage = (store, MessageName, fn) =>
+  store.withOperationContext(() => runUnderMessage(store, MessageName, fn));
+
+async function runUnderMessage(store, MessageName, fn) {
+  const guid = (value) => ({ $type: 'Guid', value });
+  const none = () => ({ $type: 'ParameterCollection', values: {} });
+  const identity = {};
+  initializePluginOperation(identity, store, null);
+  const values = {
+    MessageName,
+    PrimaryEntityName: 'none',
+    SecondaryEntityName: 'none',
+    PrimaryEntityId: guid('00000000-0000-0000-0000-000000000000'),
+    Stage: 30,
+    Mode: 0,
+    Depth: 1,
+    IsInTransaction: true,
+    IsolationMode: 2,
+    RequestId: guid(identity.requestId),
+    OperationId: guid(identity.operationId),
+    CorrelationId: guid(identity.correlationId),
+    OperationCreatedOn: identity.createdOnWire,
+    InputParameters: none(),
+    OutputParameters: none(),
+    SharedVariables: none(),
+    ParentContext: null,
+  };
+  const previous = store.pluginMainOperation;
+  store.pluginMainOperation = { context: { $type: 'ExecutionContext', values }, depth: 1, exactDepth: true };
+  try {
+    return await fn();
+  } finally {
+    store.pluginMainOperation = previous;
+  }
+}

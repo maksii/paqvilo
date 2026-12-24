@@ -37,6 +37,11 @@ const STAND_INS = {
     'app.powerbi.com/view': '',
   },
 };
+// What the page reads in a finding, per stand-in.
+const STAND_IN_SERVICES = {
+  telemetry: 'Application Insights, Google Tag Manager, Google Analytics and Microsoft Clarity',
+  'report-embed': 'Power BI report frames',
+};
 const EMPTY = {
   script: ['text/javascript; charset=utf-8', '/* Local stand-in: the external script is not loaded. */\n'],
   link: ['text/css; charset=utf-8', '/* Local stand-in: the external style sheet is not loaded. */\n'],
@@ -92,6 +97,16 @@ export function localResourceSettings(value, label = 'localResources', base = un
     };
   });
 }
+
+/**
+ * The stand-ins of a project that states no `localResources`. Confinement blocks these services anyway, and a page that
+ * waits for one of them stops there, so both are answered while it is on: never without it, and not the external content
+ * that `policy` admits.
+ */
+const derivedStandIn = (policy) => (entry) =>
+  policy.confinePortalPages === true &&
+  policy.externalAssets !== true &&
+  !(entry.standIn === 'report-embed' && (policy.externalFrameOrigins ?? []).includes('https://app.powerbi.com'));
 
 // The local address of an external URL: `{ index, path }`, or null when no entry maps it. `rules` holds one
 // [text, isPrefix, script name] list per entry, without the scheme and its default port. A URL configured without a
@@ -380,9 +395,20 @@ function replacementsOf(node, rules) {
   return { index: found.index, edits };
 }
 
-/** The runtime's side of `localResources`: rewrites documents, answers the local URLs and reports what was replaced. */
-export function createLocalResources(entries, { projectRoot, mime, diagnostics, recordDiagnostic }) {
-  const rules = entries.map(rulesOf);
+/**
+ * The runtime's side of `localResources`: rewrites documents, answers the local URLs and reports what was replaced.
+ * `stated` is the checked setting, or undefined when the project states none. `policy()` reads the current content policy;
+ * a caller that has read it passes it, because each read copies the simulator's state.
+ */
+export function createLocalResources(
+  stated,
+  { projectRoot, mime, diagnostics, recordDiagnostic, policy = () => ({}) },
+) {
+  const entries = stated ?? Object.keys(STAND_INS).map((standIn) => ({ standIn }));
+  // Confinement can be switched while the runtime serves. An entry keeps its number, and has no rules while it is off.
+  const selection = (current) => (stated === undefined ? derivedStandIn(current ?? policy()) : () => true);
+  const activeEntries = (current) => entries.filter(selection(current));
+  const rulesFor = (active) => entries.map((entry) => (active.includes(entry) ? rulesOf(entry) : []));
   const shown = (entry) => path.relative(projectRoot, entry.file).replaceAll('\\', '/');
   // A query can carry a key: reports name the URL without it.
   const address = (entry) => entry.url.split('?')[0];
@@ -403,7 +429,20 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
       `The local file ${shown(entry)} for ${address(entry)} cannot be read. Pages get 404 for it; the external URL is not requested.`,
     );
   }
-  function reportReplaced(entry) {
+  function reportDerived(active) {
+    if (diagnostics.some((item) => item.code === 'LOCAL_RESOURCE_STAND_IN')) return;
+    const standIns = active.map(({ standIn }) => standIn);
+    recordDiagnostic({
+      code: 'LOCAL_RESOURCE_STAND_IN',
+      severity: 'info',
+      standIn: standIns.join(', '),
+      message: `confinePortalPages blocks external content, so Mirage answers these services locally: ${standIns
+        .map((name) => STAND_IN_SERVICES[name])
+        .join('; ')}. Pages get a stand-in, not the service, and nothing is sent. localResources: [] switches it off.`,
+    });
+  }
+  function reportReplaced(entry, active) {
+    if (stated === undefined) return reportDerived(active);
     if (entry.standIn) {
       if (!diagnostics.some((item) => item.code === 'LOCAL_RESOURCE_STAND_IN' && item.standIn === entry.standIn))
         recordDiagnostic({
@@ -422,8 +461,10 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
     );
   }
 
-  function localize(html, { injectedScripts = null } = {}) {
-    if (!entries.length) return html;
+  function localize(html, { injectedScripts = null, contentPolicy } = {}) {
+    const active = activeEntries(contentPolicy);
+    if (!active.length) return html;
+    const rules = rulesFor(active);
     const pending = [parse(html, { sourceCodeLocationInfo: true })],
       edits = [];
     while (pending.length) {
@@ -433,7 +474,7 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
       const found = replacementsOf(node, rules);
       if (!found) continue;
       edits.push(...found.edits);
-      reportReplaced(entries[found.index]);
+      reportReplaced(entries[found.index], active);
     }
     const text = replaceAt(
       html,
@@ -448,15 +489,15 @@ export function createLocalResources(entries, { projectRoot, mime, diagnostics, 
     );
   }
 
-  const clientScript = () => `{
-const rules = ${JSON.stringify(rules)}, root = ${JSON.stringify(LOCAL_RESOURCE_ROOT)}, attributes = ${JSON.stringify(SOURCE_ATTRIBUTE)};
+  const clientScript = (active) => `{
+const rules = ${JSON.stringify(rulesFor(active))}, root = ${JSON.stringify(LOCAL_RESOURCE_ROOT)}, attributes = ${JSON.stringify(SOURCE_ATTRIBUTE)};
 const address = ${localAddress};
 const local = (tag, value) => address(rules, root, tag, value)?.path ?? null;
 (${installPolicies})(root, local);
 (${installMarkup})((${markupRewriter})(attributes, local, ${replaceAt}));
 (${installInPage})(rules, root, address, attributes);
 (${installAdoption})(attributes, local);
-${entries.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, address);` : ''}
+${active.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, address);` : ''}
 }
 `;
 
@@ -479,17 +520,20 @@ ${entries.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, ad
 
   /** The answer to a local resource URL, or null when the path names none. The request selects an entry, never a file. */
   async function answer(pathname) {
-    if (!entries.length || !pathname.startsWith(LOCAL_RESOURCE_ROOT)) return null;
-    if (pathname === CLIENT) return { status: 200, contentType: EMPTY.script[0], body: Buffer.from(clientScript()) };
+    if (!pathname.startsWith(LOCAL_RESOURCE_ROOT)) return null;
+    const active = activeEntries();
+    if (!active.length) return null;
+    if (pathname === CLIENT)
+      return { status: 200, contentType: EMPTY.script[0], body: Buffer.from(clientScript(active)) };
     const [, number, element, script] =
       /^(\d{1,3})\/(script|link|iframe|data)(?:\/([a-z-]+))?$/.exec(pathname.slice(LOCAL_RESOURCE_ROOT.length)) ?? [];
     const entry = entries[number];
-    if (!entry) return null;
+    if (!active.includes(entry)) return null;
     if (!entry.standIn) return script || element === 'data' ? null : fileAnswer(entry);
     const scripts =
       entry.standIn === 'telemetry' && element === 'script' ? TELEMETRY_SCRIPTS : { '': EMPTY[element][1] };
     if (!Object.hasOwn(scripts, script ?? '')) return null;
-    reportReplaced(entry);
+    reportReplaced(entry, active);
     return { status: 200, contentType: EMPTY[element][0], body: Buffer.from(scripts[script ?? '']) };
   }
 
@@ -500,10 +544,10 @@ ${entries.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, ad
     check() {
       for (const entry of entries) if (entry.file && !existsSync(entry.file)) reportMissing(entry);
     },
-    status: () =>
-      entries.map((entry) =>
+    status: (contentPolicy) =>
+      activeEntries(contentPolicy).map((entry) =>
         entry.standIn
-          ? { standIn: entry.standIn }
+          ? { standIn: entry.standIn, ...(stated === undefined && { derived: true }) }
           : { url: address(entry), file: shown(entry), available: existsSync(entry.file) },
       ),
   };

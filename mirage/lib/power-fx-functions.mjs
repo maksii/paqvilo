@@ -47,6 +47,7 @@ import {
   located,
   member,
   nameOwner,
+  operandError,
   numberSeparators,
   readAll,
   round15,
@@ -155,7 +156,7 @@ function rowsOf(fx, value, operation) {
   if (value instanceof FxDataSource) return readAll(fx, value, operation);
   if (value instanceof FxUntyped && Array.isArray(value.raw))
     return value.raw.map((item) => ({ Value: item === null ? null : new FxUntyped(item) }));
-  if (Array.isArray(value)) return value;
+  if (Array.isArray(value)) return operandError(value) ?? value;
   if (isBlank(value)) return [];
   return fail('InvalidArgument', `${operation} needs a table.`);
 }
@@ -1264,7 +1265,8 @@ export const FUNCTIONS = {
     max: 1,
     errors: true,
     fn(fx, value) {
-      if (value instanceof FxError) return value;
+      const failed = operandError(value);
+      if (failed) return failed;
       if (isBlank(value) || (Array.isArray(value) && !value.length)) return null;
       // Error("text") is a Custom error with that message (recorded 2026-12-24, two runs).
       if (typeof value === 'string') return fxError(ErrorKind.Custom, value);
@@ -2304,10 +2306,12 @@ export const FUNCTIONS = {
     lazy: true,
     fn(fx, args) {
       const values = args.map((arg) => evaluateRow(fx, arg));
-      const failed = values.filter((value) => value instanceof FxError);
-      if (failed.length) return failed.length === 1 ? failed[0] : new FxError(failed.flatMap((error) => error.errors));
       if (values.length === 1 && values[0] instanceof FxUntyped) return rowsOf(fx, values[0], 'Table');
-      return values.flatMap((value) => (Array.isArray(value) ? value : [isRecord(value) ? value : { Value: value }]));
+      // An error stays as its row; the table is no error (recorded 2026-12-24 in ExecuteFxExpression, two runs).
+      return values.flatMap((value) => {
+        if (Array.isArray(value)) return value;
+        return [isRecord(value) || value instanceof FxError ? value : { Value: value }];
+      });
     },
   },
   With: {

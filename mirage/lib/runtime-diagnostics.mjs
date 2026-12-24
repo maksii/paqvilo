@@ -1,4 +1,5 @@
-// The runtime findings of both hosts: their severity and the bounded buffers they are kept in.
+// The runtime findings of both hosts: their severity, the length of their texts and the bounded buffers they are kept in.
+import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 
 // The severities a diagnostic answers with; the level of its log line is the same word.
@@ -38,33 +39,78 @@ const PROGRESS = new Set([
 ]);
 // Entries written for every run, successful or not: only one that carries an error is more than information.
 const RUN_RECORDS = new Set(['CONNECTOR_INVOKE', 'FLOW_ACTION']);
-// Findings about a query or a page of the project, raised by every read that runs it. Their other fields and the text can name what
-// one visitor or one request holds, so CAUSE_FIELDS alone tell two causes apart.
+// Findings about a query, a page, a form or the sign-in of the project, raised by every request that meets the cause.
+// Their other fields and the text can name what one visitor or one request holds, so causeFields alone tell two causes
+// apart.
 const QUERY_FINDINGS = new Set([
   'CALENDAR_JOINED_COLUMN',
   'CSV_DOWNLOAD_COLUMNS_MOVED',
+  'EXTERNAL_LOGIN_PARAMETER_IGNORED',
+  'EXTERNAL_LOGIN_PROVIDER_ERROR',
+  'EXTERNAL_LOGIN_PROVIDER_UNKNOWN',
   'FETCH_JOIN_LIMIT_EXCEEDED',
+  'FORM_CONSTANT_SUM_NOT_CHECKED',
+  'FORM_COMPONENT_VALUE_MALFORMED',
+  'FORM_SECURED_COLUMN_REFUSED',
   'MASKING_STORED_VALUE_TESTED',
   'ODATA_PERMISSION_QUERY_MODELED',
   'PAGE_FOOTER_OVERLAP',
   'PERMISSION_ANY_LINK_UNCHECKED',
   'PERMISSION_JOIN_NOT_RECORDED',
   'PERMISSION_JOIN_WITHOUT_READ',
+  'PERMISSION_LAMBDA_OWN_TABLE',
   'PERMISSION_LAMBDA_UNCHECKED',
   'PERMISSION_LINK_BUDGET_EXCEEDED',
   'PERMISSION_LIST_LIMIT_UNCHECKED',
   'PERMISSION_QUERY_DISTINCT_FORCED',
   'PERMISSION_VIEW_JOIN_UNCHECKED',
+  'PORTAL_VIEW_LINK_REFUSED',
+  'REDIRECT_SITE_MARKER_NULL_REFERENCE',
   'WEBAPI_ADDRESS_TOO_LONG',
+  'WEBAPI_APPLY_VALUES_DROPPED',
   'WEBAPI_COLLECTION_ADDRESS_REFUSED',
   'WEBAPI_COLLECTION_CREATE_UNCHECKED',
+  'WEBAPI_LINK_TYPE_IGNORED',
   'WEBAPI_NESTED_EXPAND_EMPTY',
+  'LIQUID_FETCH_CREATE_OPENS_TABLE',
+  'LIQUID_FETCH_RIGHT_UNRECORDED',
+  'liquid-fetchxml-error',
+  'WEBAPI_REFERENCE_TARGET_UNCHECKED',
+  'WEBAPI_CREATED_ROW_HIDDEN',
+  'WEBAPI_WRITE_HEADER_IGNORED',
 ]);
-const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path', 'selector'];
+const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path', 'selector', 'form', 'column'];
+// A failed query of a page has a tag. A tag of a known template fails for one cause on every page that shows it.
+const TAG_FIELDS = ['code', 'table', 'variable', 'reason', 'template', 'file', 'line'];
+function causeFields({ code, template }) {
+  if (code !== 'liquid-fetchxml-error') return CAUSE_FIELDS;
+  return template ? TAG_FIELDS : [...TAG_FIELDS, 'path'];
+}
 // The address of a portal Web API or OData feed read, and a key in it: what stands in parentheses, quoted text included
 // (a doubled quote is two quoted texts in a row).
 const KEYED_ADDRESS = /^\/_(?:api|odata)\//i;
 const ADDRESS_KEY = /\((?:'[^']*'|[^()'/])*\)/g;
+
+// A finding can quote what a request holds: each of its texts is kept to this length.
+const FINDING_TEXT_LIMIT = 4000;
+
+/** `text`, or its first `limit` characters with a mark that says that it is cut and how long it was. */
+export const cutText = (text, limit) =>
+  // A copy of its own: a slice would keep the whole of a long text alive.
+  text.length > limit
+    ? Buffer.from(`${text.slice(0, limit)}… [cut, ${text.length} characters]`, 'utf16le').toString('utf16le')
+    : text;
+
+/** The finding with each of its texts cut to the limit; what a run or the code of the project writes stays whole. */
+export const boundedFinding = (finding) =>
+  isOutput(finding)
+    ? finding
+    : Object.fromEntries(
+        Object.entries(finding).map(([field, value]) => [
+          field,
+          typeof value === 'string' ? cutText(value, FINDING_TEXT_LIMIT) : value,
+        ]),
+      );
 
 // The severity of a diagnostic: its own when valid, else derived from its code, its error and its HTTP status.
 function diagnosticSeverity(entry) {
@@ -95,7 +141,7 @@ function withoutRowKeys(finding) {
 
 /** Whether two findings have one cause: the same query or element of the project, else the same finding word for word. */
 function sameCause(a, b) {
-  if (CAUSE_FIELDS.some((field) => a[field] !== b[field])) return false;
+  if (causeFields(a).some((field) => a[field] !== b[field])) return false;
   return QUERY_FINDINGS.has(a.code) || isDeepStrictEqual(withoutOccurrence(a), withoutOccurrence(b));
 }
 

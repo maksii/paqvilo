@@ -4,7 +4,6 @@ import {
   triggerPrincipal,
   flowDefinitionHash,
   RECURRENCE_FREQUENCIES,
-  FLOW_MAX_DEPTH,
   zoneParts,
   zonedInstant,
 } from './flow-runtime.mjs';
@@ -283,20 +282,87 @@ function resolveTriggerMapping(item, trigger, store, note) {
     return TRIGGER_MAPPING_FAILED;
   }
 }
+// How often the runs of row triggers may start each other in a row: a local safeguard against an endless loop. A hosted flow
+// started itself 13 times in a row without an end (recorded 2026-12-24, two runs); its own limit is not recorded. The cost grows
+// with each run alone, so 32 runs end an endless loop within seconds.
+const TRIGGER_CHAIN_DEPTH = 32;
 function flowTriggerLimitExceeded(chain, runs, limits) {
   return (
-    chain.depth >= Math.min(limits.maxDepth ?? 8, FLOW_MAX_DEPTH) || runs > Math.min(limits.maxChainRuns ?? 100, 1000)
+    chain.depth >= Math.min(limits.maxDepth ?? TRIGGER_CHAIN_DEPTH, TRIGGER_CHAIN_DEPTH) ||
+    runs > Math.min(limits.maxChainRuns ?? 100, 1000)
   );
 }
 // Findings about the definition of a flow, reported once per flow.
 const DEFINITION_FINDINGS = new Set(['FLOW_TRIGGER_SUBSCRIPTION_FAILED', 'FLOW_TRIGGER_FILTER_IGNORED']);
-// A trigger for added rows only takes no select columns: the flow turns on, but its subscription fails and it never runs
-// (recorded 2026-12-24, two runs). "Deleted" and "added or deleted" with select columns are not recorded and run here.
-const SUBSCRIPTION_FAULT = Object.freeze({
-  code: '0x80040203',
-  message: 'To use FilteringAttributes, your trigger must include an Update event',
-});
-const subscriptionFails = (trigger) => trigger.message === 1 && trigger.selectColumns.length > 0;
+const LOOKUP_TYPES = new Set(['lookup', 'customer', 'owner']);
+// The logical name of a lookup that a select column names as _<lookup>_value, or null.
+function lookupOfValueName(store, entity, column) {
+  const name = /^_(\w+)_value$/.exec(column)?.[1],
+    field = name ? store.fieldDefinition(entity, name) : null;
+  return LOOKUP_TYPES.has(String(field?.dataverseType ?? field?.type ?? '').toLowerCase()) ? name : null;
+}
+// Why the subscription of a flow fails, as { message, advice }, or null: the flow turns on and never runs (recorded 2026-12-24, two
+// runs each, for added rows only with select columns, and for modified rows with a lookup named _<lookup>_value). The change types
+// that also include modified rows follow the second case here. "Deleted" and "added or deleted" with select columns are not
+// recorded and run here.
+function subscriptionFault(trigger, store) {
+  if (!trigger.selectColumns.length) return null;
+  if (trigger.message === 1)
+    return {
+      message: 'To use FilteringAttributes, your trigger must include an Update event',
+      advice: 'Remove the select columns, or choose a change type that includes modified rows.',
+    };
+  if (![3, 4, 6, 7].includes(trigger.message)) return null;
+  const wrong = trigger.selectColumns.filter((column) => lookupOfValueName(store, trigger.table, column));
+  if (!wrong.length) return null;
+  const names = wrong.map((column) => lookupOfValueName(store, trigger.table, column));
+  return {
+    message: `The following filtering attributes are not valid in entity ${trigger.table}: ${wrong.join(', ')}`,
+    advice: `Name the lookup by its logical name in the select columns: ${names.join(', ')}.`,
+  };
+}
+// { _<lookup>_type, _statecode_label, _statuscode_label } of a connector row: the entity set of each lookup and the labels.
+function triggerRowExtras(store, row) {
+  const extras = {};
+  for (const [name, value] of Object.entries(row)) {
+    const table = row[name + '@Microsoft.Dynamics.CRM.lookuplogicalname'],
+      set = value != null && table ? entitySetOf(store, table) : null;
+    if (set) extras[name.replace(/_value$/, '_type')] = set;
+  }
+  for (const name of ['statecode', 'statuscode']) {
+    const label = row[name + '@OData.Community.Display.V1.FormattedValue'];
+    if (label != null) extras[`_${name}_label`] = label;
+  }
+  return extras;
+}
+function entitySetOf(store, table) {
+  try {
+    return store.resolveMapping(table).entitySet ?? null;
+  } catch {
+    return null;
+  }
+}
+/**
+ * The body of a row trigger (recorded 2026-12-24, two runs): of an added or modified row its Web API row without the empty columns,
+ * of a deleted row only its id. RunAsSystemUserId is the flow owner, the documented default of "Run as".
+ */
+function triggerBody(store, event, mapping, userId) {
+  const id = event.row[mapping.idColumn],
+    facts = {
+      ItemInternalId: id,
+      SdkMessage: { create: 'Create', update: 'Update', delete: 'Delete' }[event.operation],
+      RunAsSystemUserId: userId,
+    };
+  if (event.operation === 'delete') return { [mapping.idColumn]: id, ...facts };
+  const row = dataverseConnectorRow(store, event.entity, cloneStateData(event.row)),
+    present = Object.fromEntries(Object.entries(row).filter(([, value]) => value != null));
+  return {
+    ...present,
+    ...triggerRowExtras(store, present),
+    ...facts,
+    ...(present.versionnumber === undefined ? {} : { RowVersion: String(present.versionnumber) }),
+  };
+}
 function checkTriggerActivation(item, workflow, record) {
   if (workflow.active === true) return;
   if (item.configuration?.activation !== 'local-enabled')
@@ -310,21 +376,17 @@ function checkTriggerActivation(item, workflow, record) {
     message: 'The local configuration activates this flow; exported activation remains unchanged.',
   });
 }
+// An update that writes a select column starts the flow. A lookup counts by its logical name, also when it is cleared or bound to
+// the same row again (recorded 2026-12-24, two runs); a customer or owner column follows it here (not recorded).
 function triggerSelectColumnsMatch(trigger, event, store) {
-  const scalar = trigger.selectColumns.filter((name) => {
-    const field = store.fieldDefinition(event.entity, name);
-    if (!field) throw new Error('Select-column field kind is absent from the imported metadata: ' + name);
-    return !['lookup', 'customer', 'owner'].includes(String(field.dataverseType ?? field.type ?? '').toLowerCase());
-  });
-  return scalar.some((name) => event.submittedAttributes.includes(name));
+  for (const name of trigger.selectColumns)
+    if (!store.fieldDefinition(event.entity, name))
+      throw new Error('Select-column field kind is absent from the imported metadata: ' + name);
+  return trigger.selectColumns.some((name) => event.submittedAttributes.includes(name));
 }
 // Filter rows are no $filter (recorded 2026-12-23): `startswith(...) eq false` counts, letter case matters, and a row without the
 // value meets neither a text function nor its negation, while `ne` a text takes it.
 function triggerFilterMatches(trigger, event, store, profile, mapping) {
-  if (event.operation === 'delete')
-    throw new Error(
-      'Delete trigger filters require native payload/filter evidence; this combination is not yet implemented.',
-    );
   const query = store.queryContext(
       { admin: true, id: profile.userId },
       { dialect: 'dataverse', odataNullEquality: true },
@@ -401,13 +463,14 @@ function stageFlowItem(event, item, context) {
   )
     return;
   if (skipConfiguredFlow(item, workflow, note)) return;
-  if (subscriptionFails(trigger)) {
+  const fault = subscriptionFault(trigger, store);
+  if (fault) {
     note('FLOW_TRIGGER_SUBSCRIPTION_FAILED', {
       operationKey: item.key,
       severity: 'warning',
       name: workflow.name ?? item.name ?? null,
-      error: SUBSCRIPTION_FAULT,
-      message: `The trigger has select columns but runs only for added rows. Power Automate turns such a flow on and never runs it: "${SUBSCRIPTION_FAULT.message}". Remove the select columns, or choose a change type that includes modified rows.`,
+      error: { code: '0x80040203', message: fault.message },
+      message: `Power Automate turns this flow on but never runs it, because its trigger cannot subscribe: "${fault.message}". ${fault.advice}`,
     });
     return;
   }
@@ -417,7 +480,12 @@ function stageFlowItem(event, item, context) {
     known = counts.get(chain.id) ?? chainRuns.get(chain.id),
     runs = (known ?? (event.chain ? (flowRunsOf(store)?.chainRuns(chain.id) ?? 0) : 0)) + 1;
   if (flowTriggerLimitExceeded(chain, runs, limits)) {
-    note('FLOW_TRIGGER_LIMIT', { operationKey: item.key, chainId: chain.id, depth: chain.depth });
+    note('FLOW_TRIGGER_LIMIT', {
+      operationKey: item.key,
+      chainId: chain.id,
+      depth: chain.depth,
+      message: `The flow was not started again: ${chain.depth} runs of row triggers started each other in a row, ${runs - 1} runs in all. This is a local safeguard against an endless loop. End the loop with a trigger condition or filter rows.`,
+    });
     return;
   }
   // Committed work is never dropped: every run is a durable Ready job, run FIFO; a large backlog is only reported.
@@ -485,6 +553,16 @@ export function createFlowTriggerRunner({
       message: `${name} ${String(status ?? 'ran').toLowerCase()}${onEntity}.`,
     };
   };
+  // Every deleted row starts the flow, whatever its filter rows say (recorded 2026-12-24, two runs, for a trigger of deleted
+  // rows only; the change types that also include deleted rows follow it here, not recorded).
+  const filterIgnored = (workflow, item) =>
+    record('FLOW_TRIGGER_FILTER_IGNORED', {
+      operationKey: item.key,
+      severity: 'info',
+      name: workflow.name ?? item.name ?? null,
+      message:
+        'The filter rows of the trigger have no effect on deleted rows, as in Power Automate: every deleted row starts the flow.',
+    });
   const run = async ({ id, payload: { key, chain, attempts }, event }) => {
     // The run joins the committing request's correlation as an asynchronous child of it.
     const correlationId = event.correlationId ?? chain.id;
@@ -536,7 +614,6 @@ export function createFlowTriggerRunner({
             processId: item.processId,
             name: workflow.name ?? null,
             trigger: 'Automated',
-            depth: chain.depth + 1,
             store,
             steps: item.configuration?.steps,
             connectors: connectors ?? undefined,
@@ -588,14 +665,11 @@ export function createFlowTriggerRunner({
         !triggerSelectColumnsMatch(trigger, event, store)
       )
         return skipped('SelectColumns');
-      if (trigger.filter && !triggerFilterMatches(trigger, event, store, serviceProfile, mapping))
+      if (trigger.filter && event.operation === 'delete') filterIgnored(workflow, item);
+      else if (trigger.filter && !triggerFilterMatches(trigger, event, store, serviceProfile, mapping))
         return skipped('FilterExpression');
       requireExportedFlowMode(item);
-      // The trigger body is the connector's Web API row (_<lookup>_value with annotations, choice integers).
-      const input = {
-        ...dataverseConnectorRow(store, event.entity, cloneStateData(event.row)),
-        SdkMessage: { create: 'Create', update: 'Update', delete: 'Delete' }[event.operation],
-      };
+      const input = triggerBody(store, event, mapping, serviceProfile.userId);
       return { item, workflow, definition, connectionReferences, serviceProfile, input };
     }
   };

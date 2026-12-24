@@ -58,6 +58,27 @@ test('a standalone runtime starts a companion passed in the documented shape', a
   assert.equal((await fetch(`http://127.0.0.1:${port}/ready`)).status, 200);
 });
 
+test('Mirage chooses a free loopback port for a service that states neither port nor readinessUrl', async (t) => {
+  const root = await workspace(t);
+  const { port, ...unstated } = worker;
+  assert.equal(port, 0);
+  const [parsed] = parseSetting('companionServices', [unstated], { base: root });
+  assert.deepEqual(parsed, parseSetting('companionServices', [worker], { base: root })[0]);
+  // An address of the program itself is asked as it is written, and gets no other port.
+  const fixed = { name: 'worker', command: ['node'], readinessUrl: 'http://127.0.0.1:41234/ready' };
+  const [stated] = parseSetting('companionServices', [fixed], { base: root });
+  assert.deepEqual([stated.dynamic, stated.localAppUrl], [false, fixed.readinessUrl]);
+  const preset = await start(t, {
+    ...standalone,
+    projectRoot: root,
+    stateFile: path.join(root, 's.json'),
+    companionServices: [unstated],
+  });
+  assert.equal(preset.companionServices, 'ready');
+  const chosen = await fs.readFile(path.join(root, 'port.txt'), 'utf8');
+  assert.equal(await (await fetch(`http://127.0.0.1:${chosen}/ready`)).text(), 'worker');
+});
+
 test('a portal starts the companion of a startup profile body, with its log beside the state file', async (t) => {
   const root = await workspace(t);
   const preset = await start(t, {
@@ -182,7 +203,18 @@ test('a malformed companion is refused by name before anything starts', async (t
     [{ companionServices: 'worker' }, /^companionServices must be a list/],
     [{ companionServices: [null] }, /^companionServices\[0\] must be a mapping/],
     [{ companionServices: [{ ...worker, prot: 0 }] }, /companionServices\[0\]\.prot/],
-    [{ companionServices: [{ name: 'worker', command: ['node'] }] }, /^companionServices\[0\]\.readinessUrl must be/],
+    [
+      { companionServices: [{ name: 'worker', command: ['node'], readinessPath: 'ready' }] },
+      /^companionServices\[0\]\.readinessPath must be an absolute path/,
+    ],
+    [
+      {
+        companionServices: [
+          { name: 'worker', command: ['node'], readinessPath: '/ready', readinessUrl: 'http://127.0.0.1:41234/' },
+        ],
+      },
+      /^companionServices\[0\]\.readinessPath belongs to a port that Mirage chooses/,
+    ],
     [{ companionServices: [{ ...worker, port: 80 }] }, /^companionServices\[0\]\.port must be 0/],
     // A service in the shape of a Code App, and the fields that both share: named as a service writes them.
     [

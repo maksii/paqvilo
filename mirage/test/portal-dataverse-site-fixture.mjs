@@ -11,8 +11,11 @@ import { accessToken, inventedSecret, jsonOf, jsonRequests } from './support/sig
 const APP = '90000000-0000-4000-8000-000000000001';
 const VISITOR = '80000000-0000-4000-8000-000000000001';
 
-/** `webApi` maps each table of the portal Web API to its listed columns; `initial` holds the mappings and the rows. */
-export async function startPortalAndDataverse(t, { webApi, initial, observed }) {
+/**
+ * `webApi` maps each table of the portal Web API to its listed columns; `initial` holds the mappings and the rows; `files`
+ * are more files of the export.
+ */
+export async function startPortalAndDataverse(t, { webApi, initial, observed, files = {} }) {
   const secret = `PAQ_TWO_LANE_SECRET_${process.pid}`;
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'two-lanes-'));
   const owned = ownedFixture(t);
@@ -31,6 +34,7 @@ export async function startPortalAndDataverse(t, { webApi, initial, observed }) 
       ])
       .join('\n'),
   );
+  for (const [name, content] of Object.entries(files)) await fs.writeFile(path.join(sourceDir, name), content);
   const app = await createSimulator({
     sourceDir,
     watch: false,
@@ -65,11 +69,12 @@ export async function startPortalAndDataverse(t, { webApi, initial, observed }) 
   return {
     app,
     organization: jsonRequests({ api: { origin }, token }),
-    async portal(method, route, body) {
+    async portal(method, route, body, headers = {}) {
       const response = await fetch(`${app.url}/_api/${route}`, {
         method,
         headers: {
           ...visitor,
+          ...headers,
           __RequestVerificationToken: app.csrf,
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
@@ -78,6 +83,7 @@ export async function startPortalAndDataverse(t, { webApi, initial, observed }) 
       const text = await response.text();
       return { status: response.status, headers: response.headers, text, json: jsonOf(text) };
     },
+    page: (route) => fetch(app.url + route, { headers: visitor, redirect: 'manual' }),
     async soap(message, envelope) {
       const response = await fetch(`${origin}/XRMServices/2011/Organization.svc/web`, {
         method: 'POST',
@@ -93,7 +99,7 @@ export async function startPortalAndDataverse(t, { webApi, initial, observed }) 
     rows: (table) => app.store.state.tables[table],
     async findings(code) {
       const listed = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
-      return (listed.diagnostics ?? listed).filter((entry) => entry.code === code);
+      return (listed.diagnostics ?? listed).filter((entry) => code === undefined || entry.code === code);
     },
   };
 }

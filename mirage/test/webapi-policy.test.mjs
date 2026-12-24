@@ -661,7 +661,9 @@ test('FetchXML applies the lookup column grant to generated names supplied in pr
     adx_permissions: [746610000],
   };
   const portal = {
-    settings: { ...settings, 'Webapi/contact/fields': 'fullname,companyid,companyidname' },
+    // Only a table without a column list answers all-attributes: a site with the wildcard exemption.
+    settings: { ...settings, 'Webapi/contact/fields': '*' },
+    observed: { webApiWildcard: 'exempt' },
     webApiIdentity: { roleSource: 'memberships', roleIds: ['reader'] },
     records: [
       {
@@ -679,11 +681,27 @@ test('FetchXML applies the lookup column grant to generated names supplied in pr
   const project = webApiFetchPolicy(portal, store, xml, 'contact');
   assert.deepEqual(project(returned), { contactid: 'person', fullname: 'Sample contact' });
   const explicit = xml.replace('<all-attributes/>', '<attribute name="companyidname"/>');
-  assert.throws(() => webApiFetchPolicy(portal, store, explicit, 'contact'), { code: 'WebApiFieldNotEnabled' });
+  // A query that names the display column answers no value for it, before and after the grant.
+  const named = () => webApiFetchPolicy(portal, store, explicit, 'contact')(returned);
+  assert.equal(Object.hasOwn(named(), 'companyidname'), false);
+  // With a column list all-attributes is refused, and a listed display column stays without a value.
+  const listed = {
+    ...portal,
+    observed: undefined,
+    settings: { ...settings, 'Webapi/contact/fields': 'fullname,companyid,companyidname' },
+  };
+  assert.throws(() => webApiFetchPolicy(listed, store, xml, 'contact'), {
+    code: 'WebApiFieldNotEnabled',
+    details: { attribute: 'All Columns', table: 'contact' },
+  });
+  const beside = explicit.replace('<attribute', '<attribute name="fullname"/><attribute');
+  const answered = { contactid: 'person', fullname: 'Sample contact' };
+  assert.deepEqual(webApiFetchPolicy(listed, store, beside, 'contact')(returned), answered);
 
   lookupGrant.adx_permissions = [746610001];
   assert.deepEqual(webApiFetchPolicy(portal, store, xml, 'contact')(returned), returned);
-  assert.deepEqual(webApiFetchPolicy(portal, store, explicit, 'contact')(returned), returned);
+  assert.equal(Object.hasOwn(named(), 'companyidname'), false);
+  assert.deepEqual(webApiFetchPolicy(listed, store, beside, 'contact')(returned), answered);
 });
 
 test('FetchXML resolves forward-declared link aliases without skipping their column policy', () => {
@@ -883,6 +901,8 @@ test('native lookup bindings do not publish target endpoints and enforce source 
     sourceDir: directory,
     initial,
     watch: false,
+    // The invented rows have names for IDs; a portal reads a GUID or a key only.
+    observed: { webApiReferenceErrors: 'dataverse' },
   });
   ownedFixture(t).add(() => app.close());
   const csrf = app.csrf;
@@ -1361,7 +1381,10 @@ test('observed fetchLinkBudgetError governs an authored FetchXML query that exce
       const response = await fetch(app.url + '/_api/contacts?fetchXml=' + encodeURIComponent(xml));
       assert.equal(response.status, 500);
       assert.deepEqual(await response.json(), {
-        error: { code: '9004010A', message: 'An unexpected error occurred while processing the request' },
+        error: {
+          code: '9004010A',
+          message: 'An unexpected error occurred while processing the request',
+        },
       });
       const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
       return diagnostics.find(({ code }) => code === 'PortalQueryAdmissionFailure').message;

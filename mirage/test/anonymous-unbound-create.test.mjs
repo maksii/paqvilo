@@ -73,7 +73,7 @@ async function start(t, { observed, edit = () => {}, enhanced = false } = {}) {
     sourceDir: directory,
     port: 0,
     watch: false,
-    ...(observed && { observed: { ...observed, evidence: 'Invented site of the creates without a sign-in' } }),
+    ...(observed && { observed }),
     initial: {
       version: 1,
       settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
@@ -209,4 +209,84 @@ test('without a sign-in no other way creates or links a row below an Account or 
     assert.deepEqual(app.store.rules(table, 'create', throughForm(visitor)), [], table);
   }
   assert.deepEqual(TABLES.map(rows), before);
+});
+
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  // @test-kind security+unproven: a longer chain is not recorded for a visitor who is not signed in: its rows cannot name a parent either, also not one that the visitor has just created
+  test(`without a sign-in no row of a longer chain names a parent (${pipeline})`, async (t) => {
+    const { call, rows } = await start(t, { observed });
+    for (const table of ['x_deep', 'x_reply']) {
+      const [column, target] = CHILDREN[table];
+      const own = await call('POST', `${target}s`, { x_name: 'own' });
+      assert.equal(own.answer, '204', target);
+      const before = rows(table);
+      for (const key of [1, 2, 3].map((number) => rowId(target, number)).concat(own.entityId)) {
+        const bound = { x_name: 'new', [`${column}@odata.bind`]: `/${target}s(${key})` };
+        assert.equal((await call('POST', `${table}s`, bound)).answer, '403 90040106', `${table} ${key}`);
+      }
+      assert.deepEqual(rows(table), before, table);
+    }
+  });
+
+/** The tables whose first permission has one of the recorded scopes, with the change that gives x_note a Contact scope. */
+const FIRST_SCOPES = [
+  [['x_doc', 'x_step', 'x_line', 'x_note'], () => {}],
+  [['x_note'], ({ x_note }) => Object.assign(x_note, { scope: 'contact', field: 'x_person' })],
+];
+const REFUSED = { list: '200', byId: '403 90040120', patch: '403 90040102', remove: '403 90040104' };
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a visitor who is not signed in, a first permission with all rights in the Contact, Account, Parent or Parent below Self scope and a Global one with only Write, only Delete or only Create beside it: each right is decided by the permissions that give it, and reads stay closed
+test('without a sign-in a Global permission with one right opens exactly this right', async (t) => {
+  for (const observed of Object.values(PIPELINES))
+    for (const [right, opened] of [
+      ['update', { patch: '204' }],
+      ['delete', { remove: '204' }],
+      ['create', {}],
+    ])
+      for (const [tables, change] of FIRST_SCOPES) {
+        const edit = (permissions) => {
+          change(permissions);
+          for (const table of tables) {
+            const { id: first, entity, roles } = permissions[table];
+            permissions[`second-${table}`] = {
+              id: `second-${first}`,
+              entity,
+              roles,
+              scope: 'global',
+              operations: [right],
+            };
+          }
+        };
+        const { call, rows } = await start(t, { observed, edit });
+        const inParentScope = (table) => tables.length > 1 && RECORDED.includes(table);
+        // The rows of the tables below come first: a removed row empties the lookups that name it.
+        for (const table of tables.toReversed()) {
+          const [column, target] = CHILDREN[table];
+          const label = `${table} ${right} ${tables.length}`;
+          for (const number of [1, 2]) {
+            const body = { x_name: 'bound', [`${column}@odata.bind`]: `/${target}s(${targetId(target, number)})` };
+            const { answer } = await call('POST', `${table}s`, body);
+            // The site answers 90040106 in every scope. Mirage refuses with 90040103 below a Contact or an Account permission.
+            if (inParentScope(table)) assert.equal(answer, '403 90040106', label);
+            else assert.match(answer, /^403 900401(?:03|06)$/, label);
+          }
+          assert.equal(rows(table).length, 3, label);
+          for (const key of [1, 2, 3].map((number) => rowId(table, number))) {
+            const list = await call('GET', `${table}s?$select=x_name`);
+            const found = {
+              list: list.answer,
+              byId: (await call('GET', `${table}s(${key})?$select=x_name`)).answer,
+              patch: (await call('PATCH', `${table}s(${key})`, { x_name: 'changed' })).answer,
+            };
+            const row = rows(table).find((entry) => entry[`${table}id`] === key);
+            assert.equal(row.x_name === 'changed', right === 'update', label);
+            found.remove = (await call('DELETE', `${table}s(${key})`)).answer;
+            assert.deepEqual([found, list.value], [{ ...REFUSED, ...opened }, []], label);
+          }
+          assert.equal(rows(table).length, right === 'delete' ? 0 : 3, label);
+          // The first permission in Parent scope admits this row alone; the others need the Create of the second one here.
+          if (right === 'create' || inParentScope(table))
+            assert.equal((await call('POST', `${table}s`, { x_name: 'new' })).answer, '204', label);
+        }
+      }
 });

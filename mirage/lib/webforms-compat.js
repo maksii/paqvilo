@@ -674,6 +674,22 @@
     w.ValidatorUpdateIsValid();
     list.querySelector('a')?.focus();
   }
+  /** The close button of a message panel (messageCloseButton in lib/platform.mjs). */
+  function messageCloseButton({ name, className = 'btn-close', dismiss = 'data-bs-dismiss' }) {
+    const button = document.createElement('input');
+    button.type = 'submit';
+    button.name = name;
+    button.value = 'x';
+    button.id = 'btnCloseMessage';
+    button.className = className;
+    button.setAttribute(dismiss, 'alert');
+    button.setAttribute('aria-label', 'close');
+    button.style.borderStyle = 'none';
+    button.addEventListener('click', () =>
+      w.WebForm_DoPostBackWithOptions(new w.WebForm_PostBackOptions(button.name, '', true, '', '', false, false)),
+    );
+    return button;
+  }
   function showSuccess(form, message, hide) {
     let panel = form.querySelector('#MessagePanel');
     if (!panel) {
@@ -688,21 +704,7 @@
       variant?.className ?? 'message alert alert-info success alert alert-success success alert alert-success';
     panel.setAttribute('role', 'alert');
     panel.replaceChildren();
-    if (variant?.closeButton) {
-      const button = document.createElement('input');
-      button.type = 'submit';
-      button.name = variant.closeButton.name;
-      button.value = 'x';
-      button.id = 'btnCloseMessage';
-      button.className = 'btn-close';
-      button.dataset.bsDismiss = 'alert';
-      button.setAttribute('aria-label', 'close');
-      button.style.borderStyle = 'none';
-      button.addEventListener('click', () =>
-        w.WebForm_DoPostBackWithOptions(new w.WebForm_PostBackOptions(button.name, '', true, '', '', false, false)),
-      );
-      panel.append(button);
-    }
+    if (variant?.closeButton) panel.append(messageCloseButton(variant.closeButton));
     const label = document.createElement('span');
     label.id = 'MessageLabel';
     label.textContent = message;
@@ -763,12 +765,16 @@
     panel.setAttribute('role', 'alert');
     const label = document.createElement('span');
     label.id = 'MessageLabel';
+    // The shapes of formErrorPanel (lib/form-error-presentation.mjs).
     if (markup === 'paragraph') {
       const paragraph = document.createElement('p');
       paragraph.textContent = message;
       label.append(paragraph);
-    } else label.textContent = message;
-    panel.replaceChildren(label);
+    } else if (markup) label.textContent = message;
+    else
+      label.innerHTML = `<p class="text-danger"><span class="fa fa-exclamation-triangle" aria-hidden="true"></span> ${escapeHtml(message)}</p>`;
+    const close = markup ? null : configOf(form)?.errorCloseButton;
+    panel.replaceChildren(...(close ? [messageCloseButton(close)] : []), label);
     panel.style.display = '';
   }
   // The page's local verification token first: the platform makes no token request for a postback;

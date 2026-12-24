@@ -64,11 +64,12 @@ for (const [label, script] of [
     assert.equal(rows.status, 200);
     assert.match(rows.headers.get('content-type'), /^application\/json/);
     const body = await rows.text();
-    assert.equal(body, '{"rows":[{"n":1},{"n":2}],"total":2}');
+    // The site adds a line end to a page of a bare web template.
+    assert.equal(body, '{"rows":[{"n":1},{"n":2}],"total":2}\r\n');
     assert.deepEqual(JSON.parse(body), { rows: [{ n: 1 }, { n: 2 }], total: 2 });
     const part = await fetch(new URL('/part/', app.url));
     assert.equal(part.status, 200);
-    assert.equal(await part.text(), '<div class="fragment">a &amp; b</div>');
+    assert.equal(await part.text(), '<div class="fragment">a &amp; b</div>\r\n');
   });
 }
 

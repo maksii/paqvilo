@@ -171,7 +171,7 @@ function resolveSubgridForm(kind, componentId, body, rowId, portal, schemas) {
   } else if (body?.stepId) fail('Basic forms do not accept an advanced step', 400, 'InvalidFormStep');
   if (schema.formXml) schema = { ...schema, ...schemaFromFormXml(schema.formXml, schema) };
   const parentId = schema.recordId ?? body?.parentId;
-  if (!parentId || !rowId) fail('Native grid delete requires parent and row identifiers');
+  if (!rowId) fail('Native grid delete requires a row identifier');
   if (schema.recordId && canonical(schema.recordId) !== canonical(body?.parentId))
     fail('Native grid parent differs from its form', 403, 'SubgridParentMismatch');
   return { definition, schema, parentId };
@@ -184,6 +184,9 @@ function resolveSubgridRelation(schema, gridId, store) {
     ) ?? [];
   const cell = cells.find((item) => item.type === 'subgrid' && item.id === gridId);
   if (!cell) fail('Grid is not bound to the exported form', 403, 'SubgridNotBound');
+  // A subgrid without a relationship lists its whole view (applyRelationship in native-services.mjs): no parent bounds
+  // its rows.
+  if (!String(cell.relationship ?? '').trim()) return { cell };
   const mapping = store.resolveMapping(schema.entity);
   const [navigation, relation] =
     Object.entries(mapping.relationships ?? {}).find(
@@ -200,25 +203,10 @@ function resolveSubgridDeleteTarget({ kind, componentId, gridId, body, rowId, po
   return { ...form, ...relation };
 }
 
-/** Native grid deletes require a declared action and a currently related, readable child. */
-export async function deletePortalSubgridRecord(
-  kind,
-  componentId,
-  gridId,
-  rowId,
-  body,
-  { portal, store, schemas = {}, identity = {}, readProvider = store, writeProvider = store },
-) {
-  const { definition, schema, parentId, cell, mapping, navigation, relation } = resolveSubgridDeleteTarget({
-    kind,
-    componentId,
-    gridId,
-    body,
-    rowId,
-    portal,
-    schemas,
-    store,
-  });
+/** The row of a subgrid with a relationship must be a readable child of the parent record of the form. */
+async function assertRelatedRow({ schema, parentId, cell, mapping, navigation, relation }, rowId, providers) {
+  const { store, identity, readProvider } = providers;
+  if (!parentId) fail('Native grid delete requires a parent identifier');
   const parent = await readProvider.get(schema.entity, parentId, identity);
   const row = await readProvider.get(cell.entity, rowId, identity);
   if (!parent || !row) fail('Native grid parent or row does not exist', 404, 'SubgridRecordNotFound');
@@ -239,25 +227,36 @@ export async function deletePortalSubgridRecord(
       scalar(parent[relation.from]) != null &&
       canonical(scalar(parent[relation.from])) === canonical(scalar(row[relation.to]));
   if (!related) fail('Native grid row is not related to its selected parent', 403, 'SubgridRowNotRelated');
+}
+
+/**
+ * Native grid deletes require a declared action and, with a relationship, a currently related, readable child. The
+ * FilterCriteria of the action is not asked: it only decides which rows show the button, and table permissions decide the
+ * request. Recorded for the delete service from a form's buttons (2026-12-24, two runs), not from a subgrid.
+ */
+export async function deletePortalSubgridRecord(
+  kind,
+  componentId,
+  gridId,
+  rowId,
+  body,
+  { portal, store, schemas = {}, identity = {}, readProvider = store, writeProvider = store },
+) {
+  const target = resolveSubgridDeleteTarget({
+    kind,
+    componentId,
+    gridId,
+    body,
+    rowId,
+    portal,
+    schemas,
+    store,
+  });
+  const { definition, schema, cell } = target;
+  if (target.relation) await assertRelatedRow(target, rowId, { store, identity, readProvider });
   const settings = subgridSettings(portal, definition, schema, gridId);
-  const actions = gridItemActions(settings).filter((action) => action.Type === 'CrmEntityFormView-DeleteAction');
-  const targetMapping = store.resolveMapping(cell.entity);
-  let enabled = false;
-  for (const action of actions)
-    if (
-      await subgridActionApplies(action, {
-        entity: cell.entity,
-        idColumn: targetMapping.idColumn,
-        recordId: rowId,
-        readProvider,
-        identity,
-        context: { website: portal.website },
-      })
-    ) {
-      enabled = true;
-      break;
-    }
-  if (!enabled) fail('Exported grid does not permit deletion of this row', 403, 'SubgridDeleteNotEnabled');
+  if (!gridItemActions(settings).some((action) => action.Type === 'CrmEntityFormView-DeleteAction'))
+    fail('Exported grid does not permit deletion', 403, 'SubgridDeleteNotEnabled');
   const remove = writeProvider.delete ?? writeProvider.remove;
   if (!remove) fail('Native grid write provider cannot delete', 501, 'SubgridDeleteProviderRequired');
   await remove.call(writeProvider, cell.entity, rowId, identity);

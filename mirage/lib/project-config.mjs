@@ -18,12 +18,12 @@ import { isSolutionRoot, SOLUTION_ROOT_KINDS } from '../solution-root-path.mjs';
 import { solutionSideFileHashes } from './solution-content-fingerprint.mjs';
 import { SolutionFileCache } from './solution-cache.mjs';
 import { applyObserved } from './redirects.mjs';
-import { normalizeObservedEvidence } from './observed-settings.mjs';
+import { configEvidenceFindings } from './config-evidence.mjs';
 import { isTenantAuthority } from './external-login.mjs';
 import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { parseSetting, projectKeys } from './config-keys.mjs';
-import { deepMerge } from './merge-settings.mjs';
+import { deepMerge, withoutConfigEvidence, withoutEvidence } from './merge-settings.mjs';
 import { withoutReplacedBrowser } from '../../lense/browser-settings.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
@@ -106,8 +106,11 @@ function validateOrigin(value, label, allowLoopback = false) {
 /** Observed values that are a choice between documented behaviours. */
 export const OBSERVED_CHOICES = {
   formSubmissionErrorMarkup: ['inline', 'paragraph'],
+  // Which refusals carry innererror while the site sets Webapi/error/innererror to true: each one (default, as recorded), or
+  // failures of Dataverse only.
   webApiInnerError: ['all-errors', 'dataverse-errors'],
   webApiUpdatePermissionQuery: ['native-classic'],
+  // Accepted without effect (lib/observed-settings.mjs WITHOUT_EFFECT), as each choice below that says so.
   webApiMutationPermissionText: ['table'],
   // Defaults first: the text of every hosted capture (the demo site, hosted session F1) and the cdscode F1 sent.
   webApiCdsErrorMessage: ['Common Data Service error occurred.', 'CDS error occurred.'],
@@ -115,23 +118,27 @@ export const OBSERVED_CHOICES = {
   webApiAntiForgery: ['cookie-mismatch-403', 'decryption-401'],
   webApiReferenceErrors: ['dataverse', 'unexpected'],
   webApiInvalidDate: ['invalid-format', 'crm-minimum'],
+  // Accepted without effect.
   webApiDateParsing: ['iso', 'month-first'],
   // Stable reader exception/message wrappers differ by site; generated CLR stacks are not reproduced.
   webApiErrorDetails: ['diagnostic', 'odata-wrapper'],
   webApiCollectionUnlink: ['navigation', 'lookup'],
   // The code component host's EntityDefinitions read: refused (every recording since 2026-12-17) or answered (2026-11-26).
   webApiEntityDefinitions: ['refused', 'answered'],
+  // The portal's gateway: by default as three recorded sites answer ("ignored", "portal-empty-204", "jsonnet-indented");
+  // "local" is the answer of a Dataverse Web API without that gateway.
   webApiWriteHeaders: ['local', 'ignored'],
   webApiWriteResponse: ['local', 'portal-classic', 'portal-empty-204'],
   webApiReadResponse: ['local', 'jsonnet-indented'],
   // The server logic response envelope: Mirage's documented one, or the hosted site's (server.mjs hostedServerLogicCall).
   serverLogicResponse: ['local', 'hosted'],
   azureFileResponse: ['local', 'hosted'],
-  webApiFileDownload: ['portal-range'],
+  webApiFileDownload: ['local', 'portal-range'],
   // GET routes below an entity: "refused" (hosted session F1: /<column> and navigations to another table answer 403 All
   // Columns, a collection navigation to the same table names itself; lib/webapi-handler.mjs assertMemberRead) or
   // "served" (the former local model).
   webApiMemberReads: ['refused', 'served'],
+  // Accepted without effect.
   webApiCountSegment: ['count', 'select-error'],
   webApiRequestBody: ['strict', 'portal-classic'],
   anonymousDataAccess: ['allowed', 'blocked'],
@@ -155,7 +162,7 @@ export const OBSERVED_CHOICES = {
   liquidFetchExecution: ['eager', 'lazy-query-drop'],
   liquidFetchTop: ['drop-valid'],
   // The portal object model's authoring conversion of Liquid and Web API FetchXML (lib/portal-fetchxml.mjs).
-  portalFetchXmlAuthoring: ['portal-classic'],
+  portalFetchXmlAuthoring: ['local', 'portal-classic'],
   // eq-userid, ne-userid, eq-businessid and ne-businessid of portal FetchXML evaluate against the site's application user.
   portalFetchIdentityOperators: ['application-user'],
   liquidFetchRights: ['read-only', 'native-classic'],
@@ -194,37 +201,36 @@ export const OBSERVED_CHOICES = {
   // /_odata/<feed> answers the Page Not Found page) or "served" (a site observed still serving them).
   listODataFeeds: ['removed', 'served'],
   modalLoadOrdering: ['ready', 'immediate'],
+  // Accepted without effect.
   modalFormShell: ['signed-in-zero-website', 'signed-in-exported-or-zero-website'],
-  // The website segment of /_portal/modal-form-template-path/<segment>/: "exported-or-zero" (default: other ids answer
-  // 404) or "any-segment" (the platform ignores its value but answers 404 without one; server.mjs modal route).
+  // Accepted without effect.
   modalFormWebsite: ['exported-or-zero', 'any-segment'],
   // Web API FetchXML join keys (link-entity from/to): "structural" (default: they need no Webapi/<table>/fields listing,
   // as on the native-classic lane; lib/webapi-policy.mjs webApiFetchPolicy) or "listed" (they are checked as columns).
   webApiFetchJoinFields: ['listed', 'structural'],
-  // Web API FetchXML <attribute> of a virtual name column (<lookup>name, statecodename): "ignored" admits it without a
-  // listing, returns no value for it and leaves it out of the context URL, listed or not; default "checked" treats it as
-  // a column. Conditions and orders are checked either way.
+  // Accepted without effect.
   webApiFetchNameAttributes: ['checked', 'ignored'],
   // A portal Create (Web API or form) whose row leaves a Parent-scope grant's lookup empty: by default the grant admits it
   // in the recorded cases (lib/data.mjs unboundParentCreate), "global-chain" at any level below a Global root but under no
   // other active root, and "parent-required" never.
   parentScopeUnboundCreate: ['parent-required', 'global-chain'],
-  // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: "contact-required" (default: the row
-  // must name the visitor's contact) or "admit" (the grant admits it; lib/data.mjs contactlessCreate).
+  // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: by default the grant admits the recorded
+  // cases only (RECORDED_UNBOUND_CREATES in lib/data.mjs), "admit" each portal create of a signed-in visitor and
+  // "contact-required" none.
   contactScopeUnboundCreate: ['contact-required', 'admit'],
   // A portal Web API OData collection read of a table with a read grant whose Parent-scope chain passes a many-to-many
   // relationship: "unexpected-error" answers 400 0x80040216 (lib/webapi-handler.mjs assertChainQueryable); by default
   // the chain is evaluated.
   webApiManyToManyParentChain: ['unexpected-error'],
-  webApiNavigationListing: ['by-name'],
+  webApiNavigationListing: ['local', 'by-name'],
   webApiPagingCursor: ['keyset'],
   // A Global read without $top or $filter paged by Prefer odata.maxpagesize (dec17-portal spare runs); by default the
   // preference is ignored there, as the code component host's Global read of pcf-parity summary-F answered every row.
   webApiGlobalPaging: ['maxpagesize'],
-  webApiApply: ['rows-only'],
+  webApiApply: ['local', 'rows-only'],
   // The Web API field listing matches the navigation of a $ref exactly too; a body property always (dataverse-parity.md).
-  webApiFieldListCase: ['exact'],
-  // A FetchXML <all-attributes/> on a table with a column list is refused as All Columns (dataverse-parity.md).
+  webApiFieldListCase: ['local', 'exact'],
+  // Accepted without effect.
   webApiFetchAllAttributes: ['refused'],
   // An empty rich text column's hidden value input: "absent" (default: no value attribute, kept empty after load, as
   // hosted RichTextEditorControls rendered it; lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs) or
@@ -254,7 +260,7 @@ export const OBSERVED_CHOICES = {
   dataverseBulkTargetType: ['inferred', 'required'],
   dataverseChoiceCursor: ['value', 'label'],
   dataverseExpandLimit: ['root', 'joined'],
-  // Which Bootstrap stylesheet the layout links: the platform's /css/bootstrap.min.css or the
+  // Which Bootstrap stylesheet the layout links: the platform's own (platformBootstrapPath) or the
   // site's bootstrap.min.css web file (read by lib/liquid.mjs; default from the export).
   bootstrapStylesheet: ['platform', 'web-file'],
   // Site visibility (Power Platform admin, not exported): "private" renders the platform's
@@ -273,7 +279,7 @@ export const OBSERVED_CHOICES = {
   webApiWildcard: ['enforced', 'exempt'],
   webApiLookupFields: ['explicit-wire', 'logical-aliases'],
   // A site's Liquid math adapter may convert string inputs before decimal multiplication.
-  // The pinned DotLiquid contract remains the default; a different result needs site evidence.
+  // The pinned DotLiquid contract remains the default.
   liquidDecimalStringMultiply: ['dotliquid', 'convert'],
   liquidTimesDispatch: ['dotliquid', 'observed'],
   liquidFilterErrors: ['dotliquid', 'observed'],
@@ -365,12 +371,9 @@ function applyObservedBasics(value, label, observed) {
     if (
       !Number.isInteger(value.webApiTwoDigitYearMax) ||
       value.webApiTwoDigitYearMax < 99 ||
-      value.webApiTwoDigitYearMax > 9999 ||
-      value.webApiDateParsing !== 'month-first'
+      value.webApiTwoDigitYearMax > 9999
     )
-      throw new Error(
-        `${label}.webApiTwoDigitYearMax requires month-first parsing and an integer from 99 through 9999`,
-      );
+      throw new Error(`${label}.webApiTwoDigitYearMax requires an integer from 99 through 9999`);
     observed.webApiTwoDigitYearMax = value.webApiTwoDigitYearMax;
   }
 }
@@ -459,7 +462,7 @@ function applyObservedFetchSettings(value, label, observed) {
 }
 
 function normalizeObservedPluginSource(name, source, label) {
-  const fields = ['path', 'evidence', 'root'];
+  const fields = ['path', 'root'];
   const relative = typeof source?.path === 'string' ? source.path.replaceAll('\\', '/') : '';
   if (
     !/^[_a-z][\w.+`]{0,249}$/i.test(name) ||
@@ -476,20 +479,16 @@ function normalizeObservedPluginSource(name, source, label) {
       .some(
         (part) => !part || part === '.' || part === '..' || /^(?:\.git|\.paqvilo|node_modules|bin|obj)$/i.test(part),
       ) ||
-    typeof source.evidence !== 'string' ||
-    !source.evidence.trim() ||
-    source.evidence.length > 2000 ||
     // A relative root is resolved against the folder of the file that declares it.
     (source.root !== undefined &&
       // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
       (typeof source.root !== 'string' || !source.root.trim() || /[\x00-\x1f]/.test(source.root)))
   )
     throw new Error(
-      `${label}.pluginSources requires exact type names, relative .cs paths, evidence and an optional trusted root${expectedKeys(fields)}`,
+      `${label}.pluginSources requires exact type names, relative .cs paths and an optional trusted root${expectedKeys(fields)}`,
     );
   return {
     path: relative,
-    evidence: source.evidence,
     ...(source.root ? { root: source.root } : {}),
   };
 }
@@ -502,17 +501,15 @@ function applyObservedPluginSources(value, label, observed) {
     Array.isArray(value.pluginSources) ||
     Object.keys(value.pluginSources).length > 1000
   )
-    throw new Error(
-      `${label}.pluginSources must map at most 1000 exact plugin type names to source paths with evidence`,
-    );
+    throw new Error(`${label}.pluginSources must map at most 1000 exact plugin type names to source paths`);
   observed.pluginSources = {};
   for (const [name, source] of Object.entries(value.pluginSources)) {
-    observed.pluginSources[name] = normalizeObservedPluginSource(name, source, label);
+    observed.pluginSources[name] = normalizeObservedPluginSource(name, withoutEvidence(source), label);
   }
 }
 
 function normalizeObservedSdkMessage(message, id, label, observed) {
-  const fields = ['name', 'evidence', 'availability', 'filterAvailability'];
+  const fields = ['name', 'availability', 'filterAvailability'];
   if (
     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) ||
     !message ||
@@ -520,12 +517,9 @@ function normalizeObservedSdkMessage(message, id, label, observed) {
     Array.isArray(message) ||
     Object.keys(message).some((key) => !fields.includes(key)) ||
     typeof message.name !== 'string' ||
-    !/^[a-z][a-z0-9_]{0,199}$/i.test(message.name) ||
-    typeof message.evidence !== 'string' ||
-    !message.evidence.trim() ||
-    message.evidence.length > 2000
+    !/^[a-z][a-z0-9_]{0,199}$/i.test(message.name)
   )
-    throw new Error(`${label}.sdkMessages requires GUID keys, SDK names and evidence${expectedKeys(fields)}`);
+    throw new Error(`${label}.sdkMessages requires GUID keys and SDK names${expectedKeys(fields)}`);
   if (Object.hasOwn(observed.sdkMessages, id)) throw new Error(`${label}.sdkMessages has a duplicate SDK message GUID`);
   if (message.availability !== undefined && ![0, 1, 2].includes(message.availability))
     throw new Error(`${label}.sdkMessages availability must be 0 (server), 1 (client) or 2 (both)`);
@@ -548,7 +542,6 @@ function normalizeObservedSdkMessage(message, id, label, observed) {
     throw new Error(`${label}.sdkMessages filterAvailability has a duplicate logical table name`);
   observed.sdkMessages[id] = {
     name: message.name,
-    evidence: message.evidence,
     ...(message.availability !== undefined ? { availability: message.availability } : {}),
     ...(message.filterAvailability
       ? {
@@ -571,11 +564,11 @@ function applyObservedSdkMessages(value, label, observed) {
     Array.isArray(value.sdkMessages) ||
     Object.keys(value.sdkMessages).length > 1000
   )
-    throw new Error(`${label}.sdkMessages must map at most 1000 SDK message GUIDs to names with evidence`);
+    throw new Error(`${label}.sdkMessages must map at most 1000 SDK message GUIDs to names`);
   observed.sdkMessages = {};
   for (const [raw, message] of Object.entries(value.sdkMessages)) {
     const id = raw.replace(/[{}]/g, '').toLowerCase();
-    normalizeObservedSdkMessage(message, id, label, observed);
+    normalizeObservedSdkMessage(withoutEvidence(message), id, label, observed);
   }
 }
 
@@ -585,18 +578,13 @@ function normalizeObservedOwnership(ownership, id, label, observed) {
     !ownership ||
     typeof ownership !== 'object' ||
     Array.isArray(ownership) ||
-    Object.keys(ownership).some((key) => !['kind', 'evidence'].includes(key)) ||
-    !['system', 'microsoft', 'custom', 'unknown'].includes(ownership.kind) ||
-    typeof ownership.evidence !== 'string' ||
-    !ownership.evidence.trim() ||
-    ownership.evidence.length > 2000
+    Object.keys(ownership).some((key) => key !== 'kind') ||
+    !['system', 'microsoft', 'custom', 'unknown'].includes(ownership.kind)
   )
-    throw new Error(
-      `${label}.businessLogicOwnership requires GUID keys, a system/microsoft/custom/unknown kind and evidence`,
-    );
+    throw new Error(`${label}.businessLogicOwnership requires GUID keys and a system/microsoft/custom/unknown kind`);
   if (Object.hasOwn(observed.businessLogicOwnership, id))
     throw new Error(`${label}.businessLogicOwnership has a duplicate GUID`);
-  observed.businessLogicOwnership[id] = { kind: ownership.kind, evidence: ownership.evidence };
+  observed.businessLogicOwnership[id] = { kind: ownership.kind };
 }
 
 function applyObservedBusinessLogicOwnership(value, label, observed) {
@@ -607,13 +595,11 @@ function applyObservedBusinessLogicOwnership(value, label, observed) {
     Array.isArray(value.businessLogicOwnership) ||
     Object.keys(value.businessLogicOwnership).length > 1000
   )
-    throw new Error(
-      `${label}.businessLogicOwnership must map at most 1000 business logic GUIDs to evidenced ownership`,
-    );
+    throw new Error(`${label}.businessLogicOwnership must map at most 1000 business logic GUIDs to an ownership kind`);
   observed.businessLogicOwnership = {};
   for (const [raw, ownership] of Object.entries(value.businessLogicOwnership)) {
     const id = raw.replace(/[{}]/g, '').toLowerCase();
-    normalizeObservedOwnership(ownership, id, label, observed);
+    normalizeObservedOwnership(withoutEvidence(ownership), id, label, observed);
   }
 }
 
@@ -835,7 +821,6 @@ function applyServerLogicTimeout(value, label, observed) {
 
 // The observed settings with a value of their own; OBSERVED_CHOICES names those that take one of a list.
 const OBSERVED_KEYS = [
-  'evidence',
   'loginPath',
   'portalApplicationUser',
   'portalApplicationUserId',
@@ -869,21 +854,21 @@ const OBSERVED_KEYS = [
 ];
 
 /**
- * Observed platform behaviour that the export cannot express, recorded per site with the
- * evidence for it: `{ loginPath?, headers?, webApiInnerError?, anonymousDataAccess?, bootstrapStylesheet?, evidence }`.
+ * Observed platform behaviour that the export cannot express, recorded per site:
+ * `{ loginPath?, headers?, webApiInnerError?, anonymousDataAccess?, bootstrapStylesheet? }`.
  * loginPath is the sign-in path the platform redirects to when the export sets no
- * Authentication/ApplicationCookie/LoginPath (sites without it answer /signin or /SignIn
- * online); webApiInnerError and anonymousDataAccess are read by the Web API and data
- * layers. Keys that are not given stay absent so each consumer applies its own default.
- * Any observation requires evidence naming where it was observed: one text, or one per key
- * (lib/observed-settings.mjs).
+ * Authentication/ApplicationCookie/LoginPath (/SignIn on every recorded site);
+ * webApiInnerError and anonymousDataAccess are read by the Web API and data layers. Keys
+ * that are not given stay absent so each consumer applies its own default.
+ * An `evidence` text of an earlier version is left out; lib/config-evidence.mjs reports it once.
  */
 export function observedConfig(value, label = 'observed') {
   if (value == null) return null;
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
   const known = [...OBSERVED_KEYS, ...Object.keys(OBSERVED_CHOICES)];
   for (const key of Object.keys(value))
-    if (!known.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(known)}`);
+    if (key !== 'evidence' && !known.includes(key))
+      throw new Error(`Unknown ${label} key '${key}'${expectedKeys(known)}`);
   const observed = {};
   if (Object.hasOwn(value, 'dataverseAttributeErrorContexts')) {
     const property = Object.getOwnPropertyDescriptor(value, 'dataverseAttributeErrorContexts');
@@ -919,14 +904,13 @@ export function observedConfig(value, label = 'observed') {
   applyObservedStrictTransportSecurity(value, label, observed);
   applyObservedEdge(value, label, observed);
   if (!Object.keys(observed).length) return null;
-  const evidence = normalizeObservedEvidence(value, observed, label);
   // A denied native Liquid right answers an empty result only in the native table-permission pipeline, so the
-  // observation is refused without it (as webApiTwoDigitYearMax is without month-first parsing).
+  // observation is refused without it.
   if (observed.liquidFetchRights === 'native-classic' && observed.tablePermissionQueryPipeline !== 'native-classic')
     throw new Error(
       `${label}.liquidFetchRights native-classic requires tablePermissionQueryPipeline native-classic; set both or neither`,
     );
-  return { ...observed, evidence };
+  return observed;
 }
 function normalizePortal(entry, index) {
   if (typeof entry === 'string') entry = { path: entry };
@@ -1199,7 +1183,9 @@ async function resolveProjectPortal({
     ...portal,
     ...contentPolicyDefaults(raw),
     ...contentPolicyDefaults(portal),
-    platform: parseSetting('platform', portal.platform ?? raw.platform, { label: `portals.${portal.id}.platform` }),
+    platform: withoutEvidence(
+      parseSetting('platform', portal.platform ?? raw.platform, { label: `portals.${portal.id}.platform` }),
+    ),
     deploymentProfiles: resolveDeploymentProfiles(portal.deploymentProfiles ?? raw.deploymentProfiles, base, {
       sourceDir,
       sourceRoot: base,
@@ -1237,7 +1223,7 @@ function resolveProjectSettings(raw, runtime, base, diagnostics, inherited) {
   if (settings.observed) settings.observed = observedConfig(settings.observed);
   expandOperationGroups(settings, 'project');
   if (runtime.kind !== 'power-pages') resolveStandaloneSettings(settings, raw, base, inherited);
-  return settings;
+  return withoutConfigEvidence(settings);
 }
 
 function resolveStandaloneSettings(settings, raw, base, inherited) {
@@ -1347,10 +1333,15 @@ export async function resolveProjectConfig(raw, configFile, { local = null, ...o
   }
   // The shared file must be valid on its own, as a catalogue must be: a local value cannot hide its errors.
   await resolveProject(raw, absoluteConfig, { ...options, checkSources: false });
-  const merged = mergeProjectLocal(raw, localProjectDocument(local, raw.version));
+  const personal = localProjectDocument(local, raw.version);
+  const merged = mergeProjectLocal(raw, personal);
+  const documents = [
+    [raw, absoluteConfig],
+    [personal, local.file],
+  ];
   let project;
   try {
-    project = await resolveProject(merged, absoluteConfig, options);
+    project = await resolveProject(merged, absoluteConfig, { ...options, documents });
   } catch (error) {
     // The shared file alone is valid, so the reader looks into the local file first.
     error.message = `With ${localName}: ${error.message}`;
@@ -1359,10 +1350,50 @@ export async function resolveProjectConfig(raw, configFile, { local = null, ...o
   return { ...project, localFile: local.file };
 }
 
+/** One finding for each file with an `evidence` text: the project file, its local file and the catalogue it extends. */
+function fileEvidenceFindings(raw, base, documents, inherited) {
+  const catalogue = raw.catalogue ?? raw.extends;
+  return [...documents, [inherited, catalogue && path.resolve(base, catalogue)]].flatMap(([document, file]) =>
+    configEvidenceFindings(document, file),
+  );
+}
+
+/**
+ * `resolve(raw, local?)` of one project file: the document with the personal document over it, and what that resolves to
+ * without reading sources. `localFile` is the path of the personal document. A catalogue that the document extends is
+ * read once.
+ */
+export function projectResolver(configFile, localFile, processEnv = process.env) {
+  const absoluteConfig = path.resolve(configFile);
+  const catalogues = new Map();
+  const inheritedBy = (raw) => {
+    const key = JSON.stringify([raw.catalogue, raw.extends, raw.site, raw.runtime, raw.version]);
+    if (!catalogues.has(key))
+      catalogues.set(key, inheritedProjectSettings(raw, path.dirname(absoluteConfig), processEnv));
+    return catalogues.get(key);
+  };
+  return async (raw, local) => {
+    const merged = local ? mergeProjectLocal(raw, local) : raw;
+    const inherited = await inheritedBy(merged);
+    const documents = [
+      [raw, absoluteConfig],
+      [local, localFile],
+    ];
+    const resolved = await resolveProject(merged, absoluteConfig, { checkSources: false, documents, inherited });
+    return { raw: merged, resolved };
+  };
+}
+
 async function resolveProject(
   raw,
   absoluteConfig,
-  { checkSources = true, allowMissingSolutions = false, processEnv = process.env },
+  {
+    checkSources = true,
+    allowMissingSolutions = false,
+    processEnv = process.env,
+    documents = [[raw, absoluteConfig]],
+    inherited: given,
+  },
 ) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Project configuration must be an object');
   if (!VERSIONS.includes(raw.version))
@@ -1371,7 +1402,8 @@ async function resolveProject(
   const diagnostics = [];
   checkProjectConfigKeys(raw, diagnostics);
   const base = path.dirname(absoluteConfig);
-  const inherited = await inheritedProjectSettings(raw, base, processEnv);
+  const inherited = given ?? (await inheritedProjectSettings(raw, base, processEnv));
+  diagnostics.push(...fileEvidenceFindings(raw, base, documents, inherited));
   const portalEntries = list(raw.portals, 'portals').map((entry, index) => normalizePortal(entry, index));
   const runtime = parseSetting('runtime', raw.runtime ?? inherited.runtime);
   assertRuntimeSettings(raw, portalEntries, runtime);

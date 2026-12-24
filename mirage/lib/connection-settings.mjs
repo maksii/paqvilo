@@ -3,6 +3,7 @@
 
 import { validBlobContainer } from './storage-settings.mjs';
 import { expectedKeys } from './close-matches.mjs';
+import { withoutEvidence } from './merge-settings.mjs';
 
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const CREDENTIAL = /secret|password|key|token/i;
@@ -21,7 +22,7 @@ function credentialFree(value, label, depth = 0) {
 const PROVIDER =
   /^(?:dataverse|http|fixture|memory-queue|azure-blob|azure-queues|azure-tables|approvals|outbox|pack:[\w.-]+|custom-connector:[\w.-]+)$/;
 const AUTH_KEYS = ['apiKey', 'username', 'password', 'token', 'clientId', 'clientSecret'];
-function validateConnectionPrincipalAndEvidence(entry, at) {
+function validateConnectionPrincipal(entry, at) {
   const principal = entry.principal;
   if (
     principal !== undefined &&
@@ -44,8 +45,6 @@ function validateConnectionPrincipalAndEvidence(entry, at) {
     throw new Error(
       `${at}.principal must name a pack connection principal ({ pack, identity } or a name) or a Dataverse user ({ objectId })`,
     );
-  if (entry.evidence !== undefined && typeof entry.evidence !== 'string')
-    throw new Error(`${at}.evidence must be text`);
 }
 
 function validateConnectionAuth(at, auth) {
@@ -146,7 +145,7 @@ export function validateBlobConnection(entry, at) {
     );
 }
 
-const CONNECTION_KEYS = ['connector', 'provider', 'principal', 'evidence', 'settings'];
+const CONNECTION_KEYS = ['connector', 'provider', 'principal', 'settings'];
 
 /** Validates the project `connections` map; returns a plain copy. Credentials are never accepted as literals. */
 /* NOSONAR */ export function connectionSettings(value, label = 'connections') {
@@ -158,7 +157,8 @@ const CONNECTION_KEYS = ['connector', 'provider', 'principal', 'evidence', 'sett
     if (!id.trim() || id.length > 250 || ['__proto__', 'constructor', 'prototype'].includes(id))
       throw new Error(`${label} has an invalid connection id`);
     if (!isMap(entry)) throw new Error(`${at} must be an object`);
-    for (const key of Object.keys(entry))
+    // An `evidence` text has no effect and is reported once (config-evidence.mjs).
+    for (const key of Object.keys(withoutEvidence(entry)))
       if (!CONNECTION_KEYS.includes(key)) throw new Error(`Unknown ${at} key '${key}'${expectedKeys(CONNECTION_KEYS)}`);
     if (
       entry.connector !== undefined &&
@@ -169,7 +169,7 @@ const CONNECTION_KEYS = ['connector', 'provider', 'principal', 'evidence', 'sett
       throw new Error(
         `${at}.provider must be dataverse, http, fixture, memory-queue, azure-blob, azure-queues, azure-tables, approvals, outbox, pack:<id> or custom-connector:<name>`,
       );
-    validateConnectionPrincipalAndEvidence(entry, at);
+    validateConnectionPrincipal(entry, at);
     if (entry.provider === 'azure-queues') validateQueueConnection(entry, at);
     if (entry.provider === 'azure-tables') validateTableConnection(entry, at);
     if (entry.provider === 'azure-blob') validateBlobConnection(entry, at);

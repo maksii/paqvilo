@@ -5,7 +5,7 @@ import { createSimulator } from '../../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
 
 /** A site whose home page holds the timeline of one order, on a basic form or on a step of a multistep form. */
-export const [CONTACT, SITE, ORDER, FORM, STEP, WIZARD] = [1, 2, 3, 4, 5, 6].map(
+export const [CONTACT, SITE, ORDER, FORM, STEP, WIZARD, SECOND_ORDER, SECOND_FORM] = [1, 2, 3, 4, 5, 6, 7, 8].map(
   (n) => `73000000-0000-4000-8000-00000000000${n}`,
 );
 const text = (value) => [{ LCID: 1033, Value: value }];
@@ -53,7 +53,7 @@ export const PERMISSIONS = [
  * The site's files. `timeline` is the timeline metadata of the form, or null; `notes` its Notes metadata; `step` puts them
  * on a multistep form step.
  */
-function siteFiles({ timeline, notes = null, step, bootstrap5 }) {
+function siteFiles({ timeline, notes = null, secondTimeline = null, step, bootstrap5 }) {
   const metadata = (owner) =>
     `adx_type: 756150000\n${owner}\nadx_timeline_settings: |-\n  ${JSON.stringify(timeline)}\n`;
   const form = step
@@ -78,6 +78,16 @@ function siteFiles({ timeline, notes = null, step, bootstrap5 }) {
             }
           : {}),
       };
+  // Another basic form of the same table, on the page /second/.
+  const second = secondTimeline && {
+    'second.basicform.yml': `adx_entityformid: ${SECOND_FORM}\nadx_name: Second\nadx_entityname: x_order\nadx_mode: 100000001\nadx_recordidquerystringparametername: id`,
+    'second.basicformmetadata.yml': `adx_entityformmetadataid: second-timeline\nadx_entityform: ${SECOND_FORM}\nadx_type: 756150000\nadx_timeline_settings: |-\n  ${JSON.stringify(secondTimeline)}\n`,
+    'second.webpage.yml':
+      'adx_webpageid: second\nadx_name: Second\nadx_partialurl: second\nadx_parentpageid: home\nadx_pagetemplateid: second',
+    'second.pagetemplate.yml': 'adx_pagetemplateid: second\nadx_webtemplateid: second',
+    'second.webtemplate.yml': 'adx_webtemplateid: second\nadx_name: Second',
+    'second.webtemplate.source.html': '{% entityform name: "Second" %}',
+  };
   const owner = step ? `adx_webformstep: ${STEP}` : `adx_entityform: ${FORM}`;
   const notesFile = step ? 'notes.advancedformmetadata.yml' : 'notes.basicformmetadata.yml';
   const notesId = step ? 'adx_webformmetadataid' : 'adx_entityformmetadataid';
@@ -92,6 +102,7 @@ function siteFiles({ timeline, notes = null, step, bootstrap5 }) {
     'home.webtemplate.source.html': step ? '{% webform name: "Order steps" %}' : '{% entityform name: "Order" %}',
     'sitesetting.yml': `- adx_name: Site/BootstrapV5Enabled\n  adx_value: ${bootstrap5}`,
     ...form,
+    ...second,
   };
 }
 
@@ -107,13 +118,13 @@ export async function changeTimeline(app, timeline) {
 
 export async function startTimeline(
   t,
-  { timeline = PLAIN, notes = null, step = false, bootstrap5 = true, permissions = PERMISSIONS, defaultTab = 'ActivitiesTab' } = {},
+  { timeline = PLAIN, notes = null, secondTimeline = null, step = false, bootstrap5 = true, permissions = PERMISSIONS, defaultTab = 'ActivitiesTab' } = {},
 ) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'timeline-files-'));
   const owned = ownedFixture(t);
   owned.remove(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'site'));
-  for (const [name, body] of Object.entries(siteFiles({ timeline, notes, step, bootstrap5 })))
+  for (const [name, body] of Object.entries(siteFiles({ timeline, notes, secondTimeline, step, bootstrap5 })))
     await fs.writeFile(path.join(root, 'site', name), body);
   const rows = [
     [{ name: 'x_name' }],
@@ -144,7 +155,10 @@ export async function startTimeline(
       },
       tables: {
         contact: [{ contactid: CONTACT, fullname: 'Ada' }],
-        x_order: [{ x_orderid: ORDER, x_name: 'Order one' }],
+        x_order: [
+          { x_orderid: ORDER, x_name: 'Order one' },
+          { x_orderid: SECOND_ORDER, x_name: 'Order two' },
+        ],
         annotation: [],
         adx_portalcomment: [],
       },
@@ -154,12 +168,12 @@ export async function startTimeline(
         permissionSource: 'configured',
         componentSchemas: step
           ? { [WIZARD]: { initialStepId: STEP, steps: [{ stepId: STEP, nextStepId: null, title: 'One', ...schema }] } }
-          : { [FORM]: schema },
+          : { [FORM]: schema, [SECOND_FORM]: schema },
       },
     },
   });
   owned.add(() => app.close());
-  sites.set(app, { directory: path.join(root, 'site'), step, bootstrap5 });
+  sites.set(app, { directory: path.join(root, 'site'), secondTimeline, step, bootstrap5 });
   return app;
 }
 
@@ -171,6 +185,7 @@ export function storedComments(app) {
     comments: app.store.tableRows('adx_portalcomment').map((row) => ({
       text: row.description,
       state: [row.statecode, row.statuscode, row.adx_portalcommentdirectioncode],
+      ...(row.regardingobjectid?.id === ORDER ? {} : { regarding: row.regardingobjectid }),
       notes: of(row.activityid).map((note) => [
         note.filename,
         note.mimetype,

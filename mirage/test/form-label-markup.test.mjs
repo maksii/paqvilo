@@ -27,7 +27,7 @@ test('authored form labels preserve presentation markup and strip executable con
     config: { observed: { subgridLabelMarkup: 'encoded' } },
   });
   assert.match(encoded, /&lt;span class=&quot;x&quot;/);
-  assert.throws(() => observedConfig({ subgridLabelMarkup: 'sanitized' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ subgridLabelMarkup: 'sanitized' }));
   assert.throws(() => observedConfig({ subgridLabelMarkup: 'raw', evidence: 'Synthetic' }), /encoded or sanitized/);
   assert.equal(
     observedConfig({

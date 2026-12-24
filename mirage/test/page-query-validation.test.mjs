@@ -44,9 +44,9 @@ test('requestValidation diagnostic turns the refusal off', () => {
 });
 
 // @test-kind contract: an observed setting names its evidence and one of its known values.
-test('query validation configuration requires site evidence and a known mode', () => {
+test('query validation configuration requires a known mode', () => {
   assert.equal(observedConfig(observed).requestValidation, 'aspnet-query');
-  assert.throws(() => observedConfig({ requestValidation: 'aspnet-query' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ requestValidation: 'aspnet-query' }));
   assert.throws(() => observedConfig({ requestValidation: 'all-input', evidence: 'invented' }), /requestValidation/);
 });
 
@@ -207,7 +207,7 @@ test('the refusal does not scan Web API JSON or filters', async (t) => {
   assert.equal((await filtered.json()).value[0].title, title);
 });
 
-// @test-kind observation: hosted Power Pages captures of 2026-12-22 (two equal runs, GET, signed in): a less-than, greater-than or ampersand character in the path of a portal Web API read answers the same 500 page, in the place of the table, below a table and in a key, while a query value or name with markup is accepted
+// @test-kind observation: hosted Power Pages captures of 2026-12-22 (two equal runs, GET, signed in): a less-than, greater-than or ampersand character in the path of a portal Web API read answers the same 500 page, in the place of the table, below a table and in a key, while a query value or name with markup does not meet that rule
 test('a refused character in the path of a Web API read answers the error page of the site', async (t) => {
   const app = await start(t);
   const read = (route) => fetch(app.url + '/_api/' + route);
@@ -225,8 +225,19 @@ test('a refused character in the path of a Web API read answers the error page o
     assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8', route);
     assert.match(await response.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/, route);
   }
-  for (const query of ['x=%3Cscript%3E', 'x=a%26%2360%3B', '%3Ca=1'])
-    assert.equal((await read(`validationwidgets?$select=title&$top=1&${query}`)).status, 200, query);
+  // The query string reaches the Web API, which refuses the unknown name itself (recorded in two later sessions).
+  for (const [query, name] of [
+    ['x=%3Cscript%3E', 'x'],
+    ['x=a%26%2360%3B', 'x'],
+    ['%3Ca=1', '<a'],
+  ]) {
+    const response = await read(`validationwidgets?$select=title&$top=1&${query}`);
+    assert.equal(response.status, 400, query);
+    assert.deepEqual((await response.json()).error, {
+      code: '9004010B',
+      message: `The ${name} query parameter is not supported`,
+    });
+  }
   assert.equal((await read('nosuchwidgets')).headers.get('content-type').startsWith('application/json'), true);
 });
 

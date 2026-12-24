@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
+import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 function renderer(observed, options = {}) {
   return createPortalRenderer(
@@ -18,13 +19,13 @@ function renderer(observed, options = {}) {
       sitemarkers: {},
       website: {},
       pageTemplates: [],
-      observed,
+      observed: { ...REFERENCE_LIQUID, ...observed },
     },
     options,
   );
 }
 
-test('decimal string multiplication remains the pinned reference unless explicitly observed', async () => {
+test('decimal string multiplication of the pinned reference can be selected', async () => {
   const source = "{{ '2' | times: 1.0 }}";
   const expected =
     "Liquid error: The binary operator Multiply is not defined for the types 'System.String' and 'System.Decimal'.";

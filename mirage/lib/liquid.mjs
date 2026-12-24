@@ -4,6 +4,7 @@ import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { debugMarkup, debugScript, exportFieldFile } from './source-debug.mjs';
 import { renderSettings } from './render-settings.mjs';
+import { fetchErrorFinding, renderedNode } from './liquid-fetch-finding.mjs';
 import { FetchRenderCache } from './fetch-render-cache.mjs';
 //
 // The engine (liquid-engine.mjs) reproduces DotLiquid at SyntaxCompatibility.DotLiquid20,
@@ -47,7 +48,7 @@ import {
   CKEDITOR_BASEPATH,
   platformShell,
   bootstrapVariant,
-  PLATFORM_BOOTSTRAP_STYLESHEET,
+  platformBootstrapPath,
   pwaShellMarkup,
   breadcrumbTitleScript,
   SEARCH_PAGE_CONTENT,
@@ -127,6 +128,7 @@ import {
 } from './render-provenance.mjs';
 import { componentRenderResult } from './component-provenance.mjs';
 import { codeComponentGuid, liquidRenderHalt, PCF_PAGE_STATE } from './code-components.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const htmlEscape = (value) =>
   String(value ?? '').replace(
@@ -719,7 +721,7 @@ class EntityRecordDrop extends LiquidDrop {
   }
 }
 const ENTITIES_ENHANCED_HIDDEN =
-  "entities.knowledgearticle answers nil for an article outside the visitor's content access levels while KnowledgeManagement/ContentAccessLevel/Enabled is true. A hosted enhanced data model site returns every article through entities (the setting reaches only knowledge.articles, fetchxml and the Knowledge Article page); Mirage keeps the article hidden. Set observed.knowledgeEntitiesContentAccess to unfiltered, with evidence, to reproduce the hosted site.";
+  "entities.knowledgearticle answers nil for an article outside the visitor's content access levels while KnowledgeManagement/ContentAccessLevel/Enabled is true. A hosted enhanced data model site returns every article through entities (the setting reaches only knowledge.articles, fetchxml and the Knowledge Article page); Mirage keeps the article hidden. Set observed.knowledgeEntitiesContentAccess to unfiltered to reproduce the hosted site.";
 const ENTITIES_UNFILTERED =
   'entities.knowledgearticle returns every article although KnowledgeManagement/ContentAccessLevel/Enabled is true (observed.knowledgeEntitiesContentAccess unfiltered): on an enhanced data model site the setting has no effect through entities, as on a hosted site, while knowledge.articles and fetchxml return no article and the Knowledge Article page fails with 500.';
 class EntityTableDrop extends LiquidDrop {
@@ -1147,17 +1149,12 @@ function fetchDiagnostics(context, value) {
 }
 /** A query over a limit by itself shows the page only the invocation error, so the reason is a finding. */
 function ownLimitDiagnostic(context, error) {
-  if (!passesLinkLimit(error) || exceedsPermissionLimit(error)) return;
   context.diagnostic(
     'PortalQueryAdmissionFailure',
     `The joins and filter links of the query itself pass a limit, without those of table permissions. ${error.message}`,
     { path: context.engine.portalHost.request(context)?.path },
   );
 }
-/** Whether the portal reports a failed query where a page reads its results; the query itself stays readable. */
-const failsAtResults = (error) => passesLinkLimit(error) || error?.details?.filterLinkType != null;
-const invocationError = (cause) =>
-  new LiquidError((exceedsPermissionLimit(cause) && limitText('fetchxml', cause)) || INVOCATION_FAILED, { cause });
 /** Runs a read of the portal; over the limit of joins it fails with the text of its kind (permission-limit.mjs). */
 async function shownRead(kind, read) {
   try {
@@ -1167,87 +1164,121 @@ async function shownRead(kind, read) {
     throw text == null ? error : new LiquidError(text, { cause: error });
   }
 }
-class LazyFetchXmlQueryDrop extends LiquidDrop {
-  constructor({ xml, preview, host, context, right, failure = null }) {
+/** Runs the query of a tag. Without a table permission that grants Read the result is empty, not an error. */
+async function runFetchXml({ xml, host, context, right }) {
+  context.state.fetchCache ??= new FetchRenderCache();
+  const options = {
+    right,
+    fetchCache: context.state.fetchCache,
+    language: context.environments[0]?.get('__language'),
+    liquidTag: true,
+  };
+  let result;
+  try {
+    result = (await host.fetchXml(xml, host.user(context), host.request(context), options)) ?? {};
+  } catch (error) {
+    fetchDiagnostics(context, error);
+    // Failures of the simulator still propagate.
+    if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
+    return { entities: [], permission_granted: false, global_permission_granted: false };
+  }
+  fetchDiagnostics(context, result);
+  return result;
+}
+/** `results` of a query: the members of its EntityCollection. */
+function fetchResults(result, { xml, host }) {
+  const entityName = fetchEntityName(result, xml);
+  // An enhanced site with content access levels on returns no knowledge article through fetchxml (hosted session F3,
+  // AUTH-07c); the standard model's fetchxml is not filtered (not captured).
+  const hidden = entityName === 'knowledgearticle' && enhancedContentAccessLevels(host.portal);
+  const shown = hidden ? { ...result, entities: [], more_records: false, paging_cookie: null } : result;
+  const multiSelect = host.choiceColumns(entityName);
+  return {
+    entity_name: entityName,
+    min_active_row_version: shown.min_active_row_version ?? null,
+    more_records: shown.more_records ?? false,
+    paging_cookie: shown.paging_cookie ?? null,
+    total_record_count: shown.total_record_count ?? -1,
+    total_record_count_limit_exceeded: shown.total_record_count_limit_exceeded ?? false,
+    ...shown,
+    entities: (shown.entities ?? []).map((row) => liquidRecord(row, undefined, { multiSelect })),
+  };
+}
+/**
+ * The object of a fetchxml tag: its query runs once, when the page first reads `results`, and never when no page reads them.
+ * `preview` is the query with the table permissions of the visitor, null where only the run itself knows it (a live site).
+ */
+class FetchXmlQueryDrop extends LiquidDrop {
+  constructor(query, preview) {
     super();
-    // The failure of a query that has run already: reading its results reports it.
-    this.failure = failure;
-    this.xml = xml;
+    this.query = query;
     this.preview = preview;
-    this.host = host;
-    this.context = context;
-    this.right = right;
-    this.pending = null;
+    this.run = null;
+    this.results = null;
   }
   liquidGet(key) {
     switch (String(key).toLowerCase()) {
       case 'xml':
-        return this.preview.xml;
+        return this.preview?.xml ?? this.query.xml;
       case 'permission_granted':
-        return this.preview.permissionGranted ?? true;
+        return this.preview ? (this.preview.permissionGranted ?? true) : this.granted('permission_granted', true);
       case 'global_permission_granted':
-        return this.preview.globalPermissionGranted ?? false;
+        return this.preview
+          ? (this.preview.globalPermissionGranted ?? false)
+          : this.granted('global_permission_granted', false);
       case 'rules_exist':
-        return this.preview.rules_exist ?? true;
+        return this.preview?.rules_exist ?? true;
       case 'results':
-        this.pending ??= this.load();
-        return this.pending;
+        this.results ??= this.load().then((result) => fetchResults(result, this.query));
+        return this.results;
       default:
         return undefined;
     }
   }
-  async load() {
-    if (this.failure) throw invocationError(this.failure);
-    let result;
+  async granted(name, otherwise) {
+    return (await this.load())[name] ?? otherwise;
+  }
+  load() {
+    this.run ??= this.execute();
+    return this.run;
+  }
+  /** Any failure of the query prints the text of the portal in place of what reads the results (recorded on three sites). */
+  async execute() {
     try {
-      const fetchXml = this.host.fetchXml,
-        xml = this.xml;
-      const user = this.host.user(this.context),
-        request = this.host.request(this.context),
-        right = this.right;
-      this.context.state.fetchCache ??= new FetchRenderCache();
-      result =
-        (await fetchXml.call(this.host, xml, user, request, {
-          right,
-          fetchCache: this.context.state.fetchCache,
-          language: this.context.environments[0]?.get('__language'),
-          liquidTag: true,
-        })) ?? {};
+      return await runFetchXml(this.query);
     } catch (error) {
-      fetchDiagnostics(this.context, error);
       if (isInfrastructureError(error)) throw error;
-      ownLimitDiagnostic(this.context, error);
-      if (Number(error?.status) === 403)
-        result = { entities: [], permission_granted: false, global_permission_granted: false };
-      else if (this.host.observed?.liquidFetchErrorMessage === 'target-invocation' || failsAtResults(error))
-        throw invocationError(error);
-      else throw error;
+      this.reportFailure(error);
+      throw new LiquidError(INVOCATION_FAILED, { cause: error });
     }
-    fetchDiagnostics(this.context, result);
-    const entityName = fetchEntityName(result, this.xml);
-    return {
-      entity_name: entityName,
-      min_active_row_version: result.min_active_row_version ?? null,
-      more_records: result.more_records ?? false,
-      paging_cookie: result.paging_cookie ?? null,
-      total_record_count: result.total_record_count ?? -1,
-      total_record_count_limit_exceeded: result.total_record_count_limit_exceeded ?? false,
-      ...result,
-      entities: (result.entities ?? []).map((row) =>
-        liquidRecord(row, undefined, { multiSelect: this.host.choiceColumns(entityName) }),
-      ),
-    };
+  }
+  /** The page prints no cause. An error over a limit of joins or filter links has its own finding. */
+  reportFailure(error) {
+    if (error?.details?.permissionDiagnostic) return;
+    const { context, variable, rendered, xml } = this.query;
+    if (passesLinkLimit(error)) {
+      ownLimitDiagnostic(context, error);
+      return;
+    }
+    const { message, ...finding } = fetchErrorFinding(error, { variable, rendered, table: fetchEntityName({}, xml) });
+    context.diagnostic(finding.code, message, finding);
   }
 }
 /**
- * The result of a query over the join budget, or with a link type that a filter does not take, null after any other failure:
- * the query stays readable and its results print the error of the portal (recorded 2026-12-23, two runs each).
+ * The query of a tag as the portal writes it for the visitor, null on a host that cannot tell before the query runs. A join
+ * without a valid table name is no error of the tag: null leaves it to the run, which reports it (FetchXmlQueryDrop.execute).
  */
-async function failedQueryDrop({ xml, host, context, right }, failure) {
-  if (!failsAtResults(failure) || !host.previewFetchXml) return null;
-  const options = { right, liquidTag: true };
-  const preview = await host.previewFetchXml(xml, host.user(context), host.request(context), options);
-  return new LazyFetchXmlQueryDrop({ xml, preview, host, context, right, failure });
+async function previewQuery({ xml, host, context, right }) {
+  try {
+    const preview = await host.previewFetchXml?.(xml, host.user(context), host.request(context), {
+      right,
+      liquidTag: true,
+    });
+    return preview ?? null;
+  } catch (error) {
+    if (error?.invalidName !== true) throw error;
+    return null;
+  }
 }
 class FetchXmlTag extends Block {
   parse(tokens) {
@@ -1269,69 +1300,8 @@ class FetchXmlTag extends Block {
     const right = this.attributes.get('right')
       ? formatItem(await context.resolve(this.attributes.get('right').value))
       : undefined;
-    if (host.observed?.liquidFetchExecution === 'lazy-query-drop') {
-      if (!host.previewFetchXml) throw new LiquidError('Lazy FetchXML requires a source permission preview provider.');
-      const preview = await host.previewFetchXml(xml, host.user(context), host.request(context), {
-        right,
-        liquidTag: true,
-      });
-      if (typeof preview?.xml !== 'string') throw new LiquidError('Lazy FetchXML preview has no compiled query.');
-      context.assignGlobal(this.variable, new LazyFetchXmlQueryDrop({ xml, preview, host, context, right }));
-      return;
-    }
-    let results;
-    try {
-      const fetchXml = host.fetchXml;
-      const user = host.user(context),
-        request = host.request(context),
-        queryRight = right;
-      context.state.fetchCache ??= new FetchRenderCache();
-      results =
-        (await fetchXml.call(host, xml, user, request, {
-          right: queryRight,
-          fetchCache: context.state.fetchCache,
-          language: context.environments[0]?.get('__language'),
-          liquidTag: true,
-        })) ?? {};
-    } catch (error) {
-      fetchDiagnostics(context, error);
-      ownLimitDiagnostic(context, error);
-      // FetchXmlQueryDrop: without a table permission granting read, results is an empty collection rather than an error; simulator infrastructure failures still propagate.
-      const failed = await failedQueryDrop({ xml, host, context, right }, error);
-      if (failed) {
-        context.assignGlobal(this.variable, failed);
-        return;
-      }
-      if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
-      results = { entities: [], permission_granted: false, global_permission_granted: false };
-    }
-    fetchDiagnostics(context, results);
-    const multiSelect = host.choiceColumns(fetchEntityName(results, xml));
-    // An enhanced site with content access levels on returns no knowledge article through fetchxml (hosted session F3,
-    // AUTH-07c); the standard model's fetchxml is not filtered (not captured).
-    const hiddenArticles =
-      fetchEntityName(results, xml) === 'knowledgearticle' && enhancedContentAccessLevels(host.portal);
-    if (hiddenArticles) results = { ...results, more_records: false, paging_cookie: null };
-    const entities = hiddenArticles
-      ? []
-      : (results.entities ?? []).map((row) => liquidRecord(row, undefined, { multiSelect }));
-    // FetchXmlQueryDrop: results exposes the EntityCollection members; xml the executed query.
-    context.assignGlobal(this.variable, {
-      xml: results.xml ?? xml,
-      permission_granted: results.permission_granted ?? true,
-      global_permission_granted: results.global_permission_granted ?? false,
-      rules_exist: results.rules_exist ?? true,
-      results: {
-        entity_name: fetchEntityName(results, xml),
-        min_active_row_version: results.min_active_row_version ?? null,
-        more_records: results.more_records ?? false,
-        paging_cookie: results.paging_cookie ?? null,
-        total_record_count: results.total_record_count ?? -1,
-        total_record_count_limit_exceeded: results.total_record_count_limit_exceeded ?? false,
-        ...results,
-        entities,
-      },
-    });
+    const query = { xml, host, context, right, variable: this.variable, rendered: renderedNode(context) };
+    context.assignGlobal(this.variable, new FetchXmlQueryDrop(query, await previewQuery(query)));
   }
 }
 /** Substitution: a raw block rendered with a fresh context over the request globals. */
@@ -2011,10 +1981,23 @@ export function metafilterGroupsFor(source, query) {
 }
 
 /**
+ * The active web files bootstrap.min.css without content that a Bootstrap 5 site links all the same; their address
+ * answers 404, so the page loads no Bootstrap (recorded 2026-12-24, two runs). Not recorded: a Bootstrap 3 site, which
+ * links the platform's stylesheet here, and any other web file without content.
+ */
+export function emptyBootstrapFiles(portal) {
+  if (!portal.webFilesWithoutContent?.length || bootstrapVariant(portal.settings) !== 'BootstrapV5') return [];
+  return portal.webFilesWithoutContent.filter(
+    (file) => /\/bootstrap\.min\.css$/i.test(file.url) && !portal.webFiles.some((other) => other.url === file.url),
+  );
+}
+
+/**
  * The stylesheets the platform layout links for a page (Adxstudio StyleExtensions.ContentStyles): web files whose
  * partial URL ends with ".css" and whose parent is the page or one of its ancestors, root first, then by display
  * order. bootstrap.min.css takes its own slot: the Head/Bootstrap snippet when it exists (bootstrapSnippet), else the
  * web file of that name when observed.bootstrapStylesheet (default: the home page has one) selects it (bootstrapFile).
+ * A bootstrap.min.css without content counts too on a Bootstrap 5 site (emptyBootstrapFiles).
  * The platform keeps record (creation) order, which exports do not carry; locally the order is deterministic: page
  * path root first, then display order, then name. The snippet is the one of `languageId`, as every snippet of the page.
  * Shared by the renderer and source inspection.
@@ -2036,7 +2019,8 @@ export function contentStylesheetFiles(portal, page, languageId = null) {
       .replace(/[{}]/g, '')
       .toLowerCase();
   };
-  const styles = (portal.webFiles ?? [])
+  const isBootstrap = (entry) => entry.partial.toLowerCase() === 'bootstrap.min.css';
+  const styles = [...(portal.webFiles ?? []), ...emptyBootstrapFiles(portal)]
     .map((file, index) => ({
       file,
       index,
@@ -2053,13 +2037,12 @@ export function contentStylesheetFiles(portal, page, languageId = null) {
       if (a.name > b.name) return 1;
       return a.index - b.index;
     });
-  const isBootstrap = (entry) => entry.partial.toLowerCase() === 'bootstrap.min.css';
   const bootstrapSnippet = localizedSnippet(portal, 'Head/Bootstrap', languageId);
   // A per-site observed.bootstrapStylesheet selects the platform stylesheet or exported web file.
   // The default is the web file when the home page has one.
   const homeHasBootstrap = styles.some((entry) => entry.offset === path.length - 1 && isBootstrap(entry));
   const bootstrapMode = portal.observed?.bootstrapStylesheet ?? (homeHasBootstrap ? 'web-file' : 'platform');
-  // Otherwise the platform's /css/bootstrap.min.css applies; it belongs to the platform bundle
+  // Otherwise the platform's own stylesheet (platformBootstrapPath) applies; it belongs to the platform bundle
   // slot (lib/platform-manifest.mjs), which serves captured or local bytes, so this slot is empty.
   const bootstrapFile = bootstrapMode === 'web-file' ? (styles.find(isBootstrap)?.file ?? null) : null;
   return {
@@ -2068,6 +2051,12 @@ export function contentStylesheetFiles(portal, page, languageId = null) {
     content: styles.filter((entry) => !isBootstrap(entry)).map((entry) => entry.file),
   };
 }
+
+const emptyBootstrapFinding = (file) => ({
+  code: 'BOOTSTRAP_WEB_FILE_EMPTY',
+  severity: 'warning',
+  message: `The page links the web file ${file.url}, which is active but has no content in the export. If it has none on the live site either, its address answers 404 there and the page loads no Bootstrap. Upload the content of the file, or export the site again if the live file has content. To use the platform's Bootstrap 5 stylesheet instead, deactivate the web file.`,
+});
 
 // ---- Renderer
 // Header and footer output cache lifetime from the render that filled the copy (hosted session F3: 5:00 to 5:23).
@@ -2254,17 +2243,17 @@ export function createPortalRenderer(
     clock,
     baseCurrency: options.baseCurrency,
     moneyFormat,
-    decimalStringMultiply: (options.observed ?? portal.observed)?.liquidDecimalStringMultiply,
-    timesDispatch: (options.observed ?? portal.observed)?.liquidTimesDispatch,
-    filterErrors: (options.observed ?? portal.observed)?.liquidFilterErrors,
-    filterRegistration: (options.observed ?? portal.observed)?.liquidFilterRegistration,
+    decimalStringMultiply: observedValue(options.observed ?? portal.observed, 'liquidDecimalStringMultiply'),
+    timesDispatch: observedValue(options.observed ?? portal.observed, 'liquidTimesDispatch'),
+    filterErrors: observedValue(options.observed ?? portal.observed, 'liquidFilterErrors'),
+    filterRegistration: observedValue(options.observed ?? portal.observed, 'liquidFilterRegistration'),
     escapeOnce: (options.observed ?? portal.observed)?.liquidEscapeOnce,
     stripHtmlScriptText: (options.observed ?? portal.observed)?.liquidStripHtmlScriptText,
     runtimeCompatibility: (options.observed ?? portal.observed)?.liquidRuntimeCompatibility,
-    htmlVoidSerialization: (options.observed ?? portal.observed)?.liquidHtmlVoidSerialization,
+    htmlVoidSerialization: observedValue(options.observed ?? portal.observed, 'liquidHtmlVoidSerialization'),
     htmlSafeInput: (options.observed ?? portal.observed)?.liquidHtmlSafeInput,
-    pathAndQueryFragment: (options.observed ?? portal.observed)?.liquidPathAndQueryFragment,
-    relativeQueryResolution: (options.observed ?? portal.observed)?.liquidRelativeQueryResolution,
+    pathAndQueryFragment: observedValue(options.observed ?? portal.observed, 'liquidPathAndQueryFragment'),
+    relativeQueryResolution: observedValue(options.observed ?? portal.observed, 'liquidRelativeQueryResolution'),
     renderLiquid: async (source, context) => {
       const origin = liquidFilterOrigin(source, context);
       if (!origin) {
@@ -3189,7 +3178,7 @@ export function createPortalRenderer(
     const environment = applyObservedLiquidObjects(
       { ...context },
       {
-        mode: (options.observed ?? portal.observed)?.liquidObjectCompatibility,
+        mode: observedValue(options.observed ?? portal.observed, 'liquidObjectCompatibility'),
         pageIdentity: metadata?.adx_webpageid ?? metadata?.mspp_webpageid ?? metadata?.webpageid ?? metadata?.id,
       },
     );
@@ -3554,7 +3543,7 @@ export function createPortalRenderer(
           bodyFragment,
           css,
           js,
-          portal.observed?.webTemplateResponseNewline === 'crlf' ? '\r\n' : '',
+          observedValue(portal.observed, 'webTemplateResponseNewline') === 'crlf' ? '\r\n' : '',
         );
         const document = mime.includes('text/html') && isHtmlDocument(body);
         return finishRender(fragment, index, {
@@ -3656,13 +3645,16 @@ export function createPortalRenderer(
       // Site/BootstrapV5Enabled selects. jQuery, moment and the compatibility adapters come
       // from the bundles' local equivalents. A captured shell supplies the deployed bundle
       // names; its other resources stay in their lists.
+      const variant = bootstrapVariant(portal.settings);
       const bootstrapStyles = () => {
         if (options.shellStyles) return assets(cssNames, 'css');
-        if (contentStyles) return contentStyles.bootstrap || PLATFORM_BOOTSTRAP_STYLESHEET;
+        if (contentStyles)
+          return contentStyles.bootstrap || `<link rel="stylesheet" href="${platformBootstrapPath(variant)}">`;
         return '';
       };
+      if (contentStyles?.emptyBootstrap) diagnostics.push(emptyBootstrapFinding(contentStyles.emptyBootstrap));
       const platform = platformShell({
-        variant: bootstrapVariant(portal.settings),
+        variant,
         profile: shellProfile,
         websiteId: portal.website?.id,
         languageCode: layoutLanguageCode(context),
@@ -3947,7 +3939,7 @@ export function createPortalRenderer(
    * web files whose partial URL ends with ".css" and whose parent is the page or one of its
    * ancestors, root first, then by display order. bootstrap.min.css is linked first on its own:
    * the Head/Bootstrap snippet when it exists, else the content style of that name (the platform
-   * default /css/bootstrap.min.css is the platform bundle slot's). Hrefs are the web file URLs
+   * default (platformBootstrapPath) is the platform bundle slot's). Hrefs are the web file URLs
    * without a query: the platform's occasional cache-busting query is not derivable from the export.
    */
   async function contentStylesheets(page, context) {
@@ -3960,7 +3952,13 @@ export function createPortalRenderer(
     const content = [];
     for (const file of selected.content) content.push(await link(file));
     // bootstrapSnippet: the Bootstrap slot is the Head/Bootstrap snippet's own markup (render provenance).
-    return { bootstrap, content: content.join(''), bootstrapSnippet: selected.bootstrapSnippet != null };
+    const { bootstrapFile } = selected;
+    return {
+      bootstrap,
+      content: content.join(''),
+      bootstrapSnippet: selected.bootstrapSnippet != null,
+      emptyBootstrap: emptyBootstrapFiles(portal).find((file) => file === bootstrapFile) ?? null,
+    };
   }
   /** Exported, active web role records for role names, as entity objects of the site's data model. */
   function webRoleRecords(roleNames) {

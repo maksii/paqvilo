@@ -19,28 +19,28 @@ import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 
-test('Web API primitive headers use the same evidence and validation as general API headers', () => {
+test('Web API primitive headers use the same validation as general API headers', () => {
   const headers = { webApiValue: { 'Cache-Control': ' no-cache ' } };
-  assert.deepEqual(observedConfig({ headers, evidence: 'Raw property fixture' }), {
-    headers: { webApiValue: { 'cache-control': 'no-cache' } },
-    evidence: 'Raw property fixture',
-  });
-  assert.throws(() => observedConfig({ headers }), /evidence must name the observation behind headers/);
+  const parsed = { headers: { webApiValue: { 'cache-control': 'no-cache' } } };
+  assert.deepEqual(observedConfig({ headers, evidence: 'Raw property fixture' }), parsed);
+  assert.deepEqual(observedConfig({ headers }), parsed);
   assert.throws(
     () => observedConfig({ headers: { webApiValue: { 'Cache-Control': 'no-cache\r\nX-Bad: value' } }, evidence: 'e' }),
     /headers\.webApiValue\.Cache-Control must be a header name with a one-line value/,
   );
 });
 
-test('inactive-parent permission replay is an explicit site observation requiring evidence', () => {
-  assert.throws(() => observedConfig({ tablePermissionOrphans: 'unrestricted' }), /evidence must name/);
+test('inactive-parent permission replay is an explicit site observation', () => {
+  assert.deepEqual(observedConfig({ tablePermissionOrphans: 'unrestricted' }), {
+    tablePermissionOrphans: 'unrestricted',
+  });
   assert.throws(
     () => observedConfig({ tablePermissionOrphans: 'global', evidence: 'Invented observation' }),
     /must be closed or unrestricted/,
   );
   assert.deepEqual(
     observedConfig({ tablePermissionOrphans: 'unrestricted', evidence: 'Invented inactive-parent capture' }),
-    { tablePermissionOrphans: 'unrestricted', evidence: 'Invented inactive-parent capture' },
+    { tablePermissionOrphans: 'unrestricted' },
   );
 });
 
@@ -461,7 +461,7 @@ test('project serve exposes the resolved project and falls back to the default r
   }
 });
 
-test('portals record observed site behaviour with its evidence; observations are validated', async (t) => {
+test('portals record observed site behaviour; observations are validated', async (t) => {
   const root = await workspace(t);
   const file = path.join(root, 'mirage.project.json');
   await fs.writeFile(
@@ -481,23 +481,20 @@ test('portals record observed site behaviour with its evidence; observations are
   const project = await loadProjectConfig(file);
   assert.deepEqual(
     project.portals.map((portal) => portal.observed),
-    [{ loginPath: '/SignIn', evidence: 'parity/live-signin-redirect.json' }, null],
+    [{ loginPath: '/SignIn' }, null],
   );
   assert.deepEqual(projectSummary(project, 'catalog').portals[0].observed, {
     loginPath: '/SignIn',
-    evidence: 'parity/live-signin-redirect.json',
   });
   assert.equal(observedConfig(undefined), null);
   assert.equal(observedConfig({ evidence: 'only evidence' }), null);
   // Web API and data observations  share the mechanism; absent keys stay absent.
   assert.deepEqual(observedConfig({ webApiInnerError: 'all-errors', evidence: 'fixture/reports/inner-errors.json' }), {
     webApiInnerError: 'all-errors',
-    evidence: 'fixture/reports/inner-errors.json',
   });
   assert.deepEqual(observedConfig({ anonymousDataAccess: 'blocked', loginPath: '/SignIn', evidence: 'e' }), {
     loginPath: '/SignIn',
     anonymousDataAccess: 'blocked',
-    evidence: 'e',
   });
   assert.throws(
     () => observedConfig({ webApiInnerError: 'some', evidence: 'e' }),
@@ -509,37 +506,25 @@ test('portals record observed site behaviour with its evidence; observations are
   );
   assert.deepEqual(observedConfig({ redirect301: 'temporary', evidence: 'fixture/redirect-wire.json' }), {
     redirect301: 'temporary',
-    evidence: 'fixture/redirect-wire.json',
   });
   assert.throws(
     () => observedConfig({ redirect301: 'permanent', evidence: 'e' }),
     /observed\.redirect301 must be configured or temporary/,
   );
-  assert.throws(
-    () => observedConfig({ redirect301: 'temporary' }),
-    /observed\.evidence must name the observation behind redirect301/,
-  );
-  assert.throws(
-    () => observedConfig({ webApiInnerError: 'all-errors' }),
-    /observed\.evidence must name the observation behind webApiInnerError/,
-  );
+  assert.deepEqual(observedConfig({ redirect301: 'temporary' }), { redirect301: 'temporary' });
+  assert.deepEqual(observedConfig({ webApiInnerError: 'all-errors' }), { webApiInnerError: 'all-errors' });
   // The Web API wildcard exemption (Webapi/<table>/fields = "*") is an observation too.
   assert.deepEqual(observedConfig({ webApiWildcard: 'exempt', evidence: 'fixture/reports/wildcard.json' }), {
     webApiWildcard: 'exempt',
-    evidence: 'fixture/reports/wildcard.json',
   });
   assert.deepEqual(observedConfig({ webApiWildcard: 'enforced', evidence: 'e' }), {
     webApiWildcard: 'enforced',
-    evidence: 'e',
   });
   assert.throws(
     () => observedConfig({ webApiWildcard: 'allowed', evidence: 'e' }),
     /observed\.webApiWildcard must be enforced or exempt/,
   );
-  assert.throws(
-    () => observedConfig({ webApiWildcard: 'exempt' }),
-    /observed\.evidence must name the observation behind webApiWildcard/,
-  );
+  assert.deepEqual(observedConfig({ webApiWildcard: 'exempt' }), { webApiWildcard: 'exempt' });
   // Response headers the platform adds per kind (page, webFile); names are lower-cased.
   assert.deepEqual(
     observedConfig({
@@ -554,7 +539,6 @@ test('portals record observed site behaviour with its evidence; observations are
         page: { 'x-content-type-options': 'nosniff' },
         webFile: { 'access-control-allow-origin': 'https://app.powerbi.com' },
       },
-      evidence: 'wave3/report.json',
     },
   );
   assert.equal(observedConfig({ headers: { page: {} }, evidence: 'e' }), null);
@@ -579,17 +563,16 @@ test('portals record observed site behaviour with its evidence; observations are
       webApiCdsErrorMessage: 'Common Data Service error occurred.',
       webApiAntiForgery: 'decryption-401',
       webApiReferenceErrors: 'unexpected',
-      evidence: 'loopback-fixture',
     },
   );
   assert.throws(() => observedConfig({ webApiAntiForgery: 'any', evidence: 'e' }), /observed.webApiAntiForgery/);
-  assert.throws(() => observedConfig({ webApiReferenceErrors: 'unexpected' }), /evidence/);
-  assert.throws(() => observedConfig({ webApiInvalidDate: 'crm-minimum' }), /evidence/);
+  assert.equal(observedConfig({ webApiReferenceErrors: 'unexpected' }).webApiReferenceErrors, 'unexpected');
+  assert.equal(observedConfig({ webApiInvalidDate: 'crm-minimum' }).webApiInvalidDate, 'crm-minimum');
   assert.equal(
     observedConfig({ webApiInvalidDate: 'crm-minimum', evidence: 'loopback' }).webApiInvalidDate,
     'crm-minimum',
   );
-  assert.throws(() => observedConfig({ liquidDecimalStringMultiply: 'convert' }), /evidence/);
+  assert.equal(observedConfig({ liquidDecimalStringMultiply: 'convert' }).liquidDecimalStringMultiply, 'convert');
   assert.equal(
     observedConfig({ liquidDecimalStringMultiply: 'convert', evidence: 'loopback/math.json' })
       .liquidDecimalStringMultiply,
@@ -599,7 +582,7 @@ test('portals record observed site behaviour with its evidence; observations are
     () => observedConfig({ liquidDecimalStringMultiply: 'coerce', evidence: 'loopback' }),
     /liquidDecimalStringMultiply must be dotliquid or convert/,
   );
-  assert.throws(() => observedConfig({ liquidTimesDispatch: 'observed' }), /evidence/);
+  assert.equal(observedConfig({ liquidTimesDispatch: 'observed' }).liquidTimesDispatch, 'observed');
   assert.equal(
     observedConfig({ liquidTimesDispatch: 'observed', evidence: 'loopback/dispatch.json' }).liquidTimesDispatch,
     'observed',
@@ -623,7 +606,7 @@ test('portals record observed site behaviour with its evidence; observations are
     liquidEditableMetadata: 'observed',
     liquidMissingData: 'empty',
   })) {
-    assert.throws(() => observedConfig({ [key]: value }), /evidence/);
+    assert.deepEqual(observedConfig({ [key]: value }), { [key]: value });
     assert.equal(observedConfig({ [key]: value, evidence: 'loopback/observations.json' })[key], value);
     assert.throws(() => observedConfig({ [key]: 'unverified', evidence: 'loopback' }), new RegExp(key));
   }
@@ -635,10 +618,7 @@ test('portals record observed site behaviour with its evidence; observations are
     () => observedConfig({ headers: { page: { 'x-a': 'line\nbreak' } }, evidence: 'e' }),
     /must be a header name with a one-line value/,
   );
-  assert.throws(
-    () => observedConfig({ headers: { page: { 'x-a': 'b' } } }),
-    /observed\.evidence must name the observation behind headers/,
-  );
+  assert.deepEqual(observedConfig({ headers: { page: { 'x-a': 'b' } } }), { headers: { page: { 'x-a': 'b' } } });
   // The built-in Microsoft Entra provider's authority seen on the site (external sign-in).
   assert.deepEqual(
     observedConfig({
@@ -647,7 +627,6 @@ test('portals record observed site behaviour with its evidence; observations are
     }),
     {
       azureAdAuthority: 'https://login.windows.net/0f0f0f0f-1111-4222-8333-444444444444/',
-      evidence: 'signin-chain/summary.json',
     },
   );
   assert.deepEqual(
@@ -672,7 +651,7 @@ test('portals record observed site behaviour with its evidence; observations are
       /observed\.azureAdAuthority must be the observed Microsoft Entra authority of one tenant/,
       authority,
     );
-  assert.throws(() => observedConfig({ loginPath: '/SignIn' }), /observed\.evidence must name the observation/);
+  assert.deepEqual(observedConfig({ loginPath: '/SignIn' }), { loginPath: '/SignIn' });
   assert.throws(() => observedConfig({ loginPath: '//evil.example/SignIn', evidence: 'x' }), /site-relative path/);
   assert.throws(
     () => observedConfig({ loginPath: '/SignIn', evidence: 'x', casing: 'upper' }),

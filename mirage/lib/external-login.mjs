@@ -88,7 +88,7 @@ export function admissionLifetimeDiagnostic(portal) {
   return {
     code: 'PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME',
     severity: 'warning',
-    message: `Private-site admission ends ${duration / 1000} seconds after admission, at Authentication/ApplicationCookie/ExpireTimeSpan. A hosted site kept an admission for at least 59 minutes with a 6-minute application cookie lifetime, without issuing it again (hosted session F4 AUTH-06h); set observed.privateSiteAdmissionLifetime to fixed-day, with evidence, for a 24-hour admission whatever the cookie lifetime.`,
+    message: `Private-site admission ends ${duration / 1000} seconds after admission, at Authentication/ApplicationCookie/ExpireTimeSpan. A hosted site kept an admission for at least 59 minutes with a 6-minute application cookie lifetime, without issuing it again (hosted session F4 AUTH-06h); set observed.privateSiteAdmissionLifetime to fixed-day for a 24-hour admission whatever the cookie lifetime.`,
   };
 }
 

@@ -1001,7 +1001,10 @@ export class LiquidContext {
       this.diagnostic('liquid-syntax-error', message);
       return `Liquid syntax error: ${errorText(message)}`;
     }
-    this.diagnostic(error instanceof LiquidError ? 'liquid-error' : 'liquid-runtime-error', message);
+    this.diagnostic(
+      error instanceof LiquidError ? 'liquid-error' : 'liquid-runtime-error',
+      error?.reason ? `${error.reason} The portal prints "${message}".` : message,
+    );
     return `Liquid error: ${errorText(message)}`;
   }
   checkLimits() {

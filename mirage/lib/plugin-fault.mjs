@@ -10,7 +10,7 @@ export const SANDBOX_WORKER_CRASH = {
 };
 
 // Same URL as dataverse-odata.mjs cdsHelpLink (kept here so this module has no Dataverse import).
-const cdsHelpLink = (code) =>
+export const cdsHelpLink = (code) =>
   `http://go.microsoft.com/fwlink/?LinkID=398563&error=Microsoft.Crm.CrmException%3a${code.slice(2)}&client=platform`;
 
 // Generic CLR SubErrorCode native sends when the plug-in names no errorCode of its own.
@@ -49,7 +49,7 @@ export function notePluginFault(error, { pluginType = null, step = null, stage =
   const type = pluginErrorType(source, inner, error);
   const identity = {
     ...(type ? { type } : {}),
-    code: pluginErrorCode(inner, type, error),
+    code: error.details?.apiAnswer?.code ?? pluginErrorCode(inner, type, error),
     // The CLR host names the OperationStatus member; a number is its value.
     status: OPERATION_STATUS.includes(source?.operationStatus)
       ? source.operationStatus
@@ -64,44 +64,91 @@ export function notePluginFault(error, { pluginType = null, step = null, stage =
   return identity;
 }
 
+const PLUGIN_EXECUTION = 'PluginExecution';
+// What the Web API and SOAP answer for the PluginHttpStatusCode of an InvalidPluginExecutionException (recorded 2026-12-24, two
+// runs, a synchronous Create step). Another status is not recorded and answers as an exception without one.
+const HTTP_ANSWERS = { 409: { status: 409, code: '0x80048d08' } };
+
+// Which plug-in ran and what it traced; a run without a trace line ends after the empty line (recorded 2026-12-24, two runs).
+function traceText({ name, id, type, traces, assembly, label = `CustomApi '${name}' implementation` }) {
+  const owner = assembly ?? (type.includes('.') ? type.slice(0, type.lastIndexOf('.')) : type);
+  const lines = traces.length ? `\t\r\n\t${traces.join('\r\n\t')}\r\n\t\r\n` : '';
+  return `\r\n[${owner}: ${type}]\r\n[${id}: ${label}]\r\n\r\n${lines}`;
+}
+
+// A Boolean detail is written as .NET writes it.
+const annotationText = (value) => {
+  if (typeof value === 'boolean') return value ? 'True' : 'False';
+  return String(value);
+};
+
+// The details of a fault that leaves a plug-in: typed for SOAP, and as the annotations of the Web API.
+function faultAnswer({ code, message, errorDetails }, plugin) {
+  const text = traceText(plugin);
+  return {
+    errorDetails,
+    traceText: text,
+    cdsAnnotations: {
+      ...Object.fromEntries(
+        Object.entries(errorDetails).map(([name, value]) => [
+          `Microsoft.PowerApps.CDS.ErrorDetails.${name}`,
+          annotationText(value),
+        ]),
+      ),
+      'Microsoft.PowerApps.CDS.HelpLink': cdsHelpLink(code),
+      'Microsoft.PowerApps.CDS.TraceText': text,
+      'Microsoft.PowerApps.CDS.InnerError.Message': message,
+    },
+  };
+}
+
+const PLATFORM_DETAIL = /^(?:OperationStatus$|SubErrorCode$|Plugin\.|Api)/;
+/**
+ * The details of a fault of a service call that a plug-in lets out: those the call gave (of the plug-in that threw, or of the
+ * platform for a missing row), with the trace text of the plug-in that made the call. null for a fault that names none.
+ */
+export function letOutFault({ code, message, errorDetails }, plugin) {
+  const given = Object.fromEntries(
+    Object.entries(errorDetails ?? {}).filter(
+      ([name, value]) => PLATFORM_DETAIL.test(name) && typeof value !== 'object',
+    ),
+  );
+  if (!Object.keys(given).length && code !== '0x80040224') return null;
+  return faultAnswer({ code, message, errorDetails: given }, plugin);
+}
+
 // Native plug-in faults, with the annotations native sends (they appear only when Prefer asks for them). The plug-in's
 // own InvalidPluginExecutionException is 0x80040265 with its message; an errorCode it names is not the top-level code but
 // the signed SubErrorCode. Any other throw is unhandled (0x80040224), and so is a timeout, whose message names the type.
-// Assumed: the assembly is the type's namespace, and the trace block is the one-line
-// layout native sends; the timeout annotations are the unhandled ones. `plugin.label` names a step's own handler in the
-// trace block (a custom API names its implementation).
+// Assumed: the timeout annotations are the unhandled ones, and an assembly nobody names has the type's namespace as its name.
+// `plugin.label` names a step's own handler in the trace text (a custom API names its implementation).
 export function pluginFailure(error, plugin, timeoutMs) {
-  const { name, id, type, traces, label = `CustomApi '${name}' implementation` } = plugin;
+  const { id, type, traces } = plugin;
   const fault = error?.pluginFault === 'InvalidPluginExecutionException';
   const code = fault ? '0x80040265' : '0x80040224';
   const limit = timeoutMs % 60000 === 0 ? `${timeoutMs / 60000}-minute` : `${timeoutMs / 1000}-second`;
   const message = fault ? String(error.message) : timeoutMessage(error, type, limit);
-  const trace = traces.join('\n');
-  const assembly = type.includes('.') ? type.slice(0, type.lastIndexOf('.')) : type;
-  const cds = {
-    ...(fault
-      ? {
-          // The OperationStatus value (Failed, 0, unless the plug-in names one: a CLR host sends its member name).
-          'Microsoft.PowerApps.CDS.ErrorDetails.OperationStatus': String(
-            OPERATION_STATUS.includes(error.operationStatus)
-              ? OPERATION_STATUS.indexOf(error.operationStatus)
-              : Number(error.operationStatus ?? 0) | 0, // NOSONAR: bitwise coercion keeps an integer value
-          ),
-          'Microsoft.PowerApps.CDS.ErrorDetails.SubErrorCode': String(
-            error.errorCode == null ? PLUGIN_SUBERROR : Number(error.errorCode) | 0, // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
-          ),
-          'Microsoft.PowerApps.CDS.ErrorDetails.Plugin.ExceptionFromPluginExecute': type,
-          'Microsoft.PowerApps.CDS.ErrorDetails.Plugin.ExceptionRetriable': 'False',
-          'Microsoft.PowerApps.CDS.ErrorDetails.Plugin.ExceptionSource': 'PluginExecution',
-          'Microsoft.PowerApps.CDS.ErrorDetails.Plugin.OriginalException': 'PluginExecution',
-          'Microsoft.PowerApps.CDS.ErrorDetails.Plugin.PluginTrace': trace,
-        }
-      : {}),
-    'Microsoft.PowerApps.CDS.HelpLink': cdsHelpLink(code),
-    'Microsoft.PowerApps.CDS.TraceText': `\r\n[${assembly}: ${type}]\r\n[${id}: ${label}]\r\n\r\n\t\r\n\t${trace}\r\n\t\r\n`,
-    'Microsoft.PowerApps.CDS.InnerError.Message': message,
-  };
-  const failure = new DataError(message, 400, 'InvalidRequest', { innerCode: code, cdsAnnotations: cds });
+  const errorDetails = fault
+    ? {
+        // The OperationStatus value (Failed, 0, unless the plug-in names one: a CLR host sends its member name).
+        OperationStatus: OPERATION_STATUS.includes(error.operationStatus)
+          ? OPERATION_STATUS.indexOf(error.operationStatus)
+          : Number(error.operationStatus ?? 0) | 0, // NOSONAR: bitwise coercion keeps an integer value
+        SubErrorCode: error.errorCode == null ? PLUGIN_SUBERROR : Number(error.errorCode) | 0, // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
+        'Plugin.ExceptionFromPluginExecute': type,
+        'Plugin.ExceptionRetriable': false,
+        'Plugin.ExceptionSource': PLUGIN_EXECUTION,
+        'Plugin.OriginalException': PLUGIN_EXECUTION,
+        'Plugin.PluginTrace': traces.join('\r\n'),
+      }
+    : {};
+  const apiAnswer = fault ? HTTP_ANSWERS[error.httpStatus] : undefined;
+  const failure = new DataError(message, 400, 'InvalidRequest', {
+    innerCode: code,
+    exceptionSource: PLUGIN_EXECUTION,
+    ...(apiAnswer ? { apiAnswer } : {}),
+    ...faultAnswer({ code: apiAnswer?.code ?? code, message, errorDetails }, plugin),
+  });
   // The connector of a flow stops waiting at the same time and does not see this answer (flow-template-errors.mjs).
   if (error?.timedOut) failure.noAnswer = { kind: 'timeout' };
   notePluginFault(failure, {

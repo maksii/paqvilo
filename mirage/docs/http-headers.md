@@ -17,7 +17,6 @@ A site records the header that it sends as an observation:
 ```yaml
 observed:
   strictTransportSecurity: max-age=31536000; includeSubDomains; preload
-  evidence: <where the header was observed>
 ```
 
 The value must follow RFC 6797: one `max-age`, plus `includeSubDomains` and `preload` if the site sends them. The value
@@ -63,7 +62,6 @@ observed:
   corsPages:
     - /identity-layout/
   siteVisibility: public
-  evidence: <where the cross-origin answer was observed>
 ```
 
 `corsPages` needs `siteVisibility: public` in the same observation, because a private site cannot be read across
@@ -151,7 +149,6 @@ observed:
         action: Block
         matchConditions:
           - { matchVariable: RequestUri, operator: StartsWith, values: [/private] }
-  evidence: <where the allow list and the rules were read>
 ```
 
 ### IP restrictions
@@ -208,7 +205,6 @@ client and the second blocks other requests, following the [Power Pages example]
 
 ```yaml
 observed:
-  evidence: invented proxy and client fixture
   firewall:
     mode: Prevention
     addressFacts:

@@ -79,7 +79,7 @@ Also test shared packs against every intended site's fixture. The source-free
 runtime activation still filters `matches({ portal })`. Do not match arbitrary
 websites merely to make a test pass.
 
-`observed` facts require this site's evidence and `platform` settings must describe
+`observed` facts must come from this site and `platform` settings must describe
 the intended local experiment. The recipe invents neither. Follow the installed
 configuration and deployment-profile documentation for those advanced settings.
 

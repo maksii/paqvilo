@@ -216,14 +216,14 @@ test('observed every-script scope nonces every script element and hashes every h
   assert.deepEqual(proven.scriptPolicy.handlerHashes, []);
 });
 
-// @test-kind contract: observed.scriptNonceScope is a per-site choice that needs evidence; the default is the fail-closed "proven"
-test('observed.scriptNonceScope accepts proven or every-script with evidence', async () => {
+// @test-kind contract: observed.scriptNonceScope is a per-site choice; the default is the fail-closed "proven"
+test('observed.scriptNonceScope accepts proven or every-script', async () => {
   const { observedConfig } = await import('../lib/project-config.mjs');
   assert.equal(
     observedConfig({ scriptNonceScope: 'every-script', evidence: 'invented capture' }).scriptNonceScope,
     'every-script',
   );
-  assert.throws(() => observedConfig({ scriptNonceScope: 'every-script' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ scriptNonceScope: 'every-script' }));
   assert.throws(() => observedConfig({ scriptNonceScope: 'all', evidence: 'invented capture' }), /scriptNonceScope/);
 });
 

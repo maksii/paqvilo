@@ -228,10 +228,11 @@ function decodePluginEntity(value, store) {
   const row = Object.fromEntries(
     Object.entries(value.attributes ?? {}).map(([name, item]) => [name, decodePluginValue(item, store)]),
   );
-  const primary = store?.resolveMapping(value.logicalName).idColumn;
+  // An entity without a table is free data.
+  const primary = value.logicalName ? store?.resolveMapping(value.logicalName).idColumn : null;
   return rememberPluginValue(
     {
-      '@odata.type': 'Microsoft.Dynamics.CRM.' + value.logicalName,
+      '@odata.type': 'Microsoft.Dynamics.CRM.' + (value.logicalName || 'expando'),
       ...row,
       ...(primary && value.id ? { [primary]: value.id } : {}),
     },

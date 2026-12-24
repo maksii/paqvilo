@@ -272,8 +272,8 @@ test('origin settings are parsed strictly', () => {
 });
 
 // @test-kind contract: observed.corsPages is a validated per-site observation that needs a public site and evidence
-test('observed.corsPages requires evidence, a public site and canonical page paths', () => {
-  assert.throws(() => observedConfig({ corsPages: ['/a/'], siteVisibility: 'public' }), /evidence/);
+test('observed.corsPages requires a public site and canonical page paths', () => {
+  assert.doesNotThrow(() => observedConfig({ corsPages: ['/a/'], siteVisibility: 'public' }));
   assert.throws(() => observedConfig({ corsPages: ['/a/'], evidence: 'invented capture' }), /siteVisibility public/);
   assert.throws(
     () => observedConfig({ corsPages: ['/a/'], siteVisibility: 'private', evidence: 'invented capture' }),

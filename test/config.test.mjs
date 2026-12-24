@@ -3,7 +3,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig, loadCatalogue, loadDevTargets } from '../lense/config.mjs';
+import { loadConfig, loadCatalogue, loadDevTargets, resolveMirageConfig } from '../lense/config.mjs';
 import { setEnvLine, rememberSelection } from '../lense/commands/use.mjs';
 import { resolveCatalogue } from '../lense/api.mjs';
 import { pickSiteAndEnv } from '../lense/prompt.mjs';
@@ -924,6 +924,44 @@ test('Mirage settings resolve projects and data packs from the catalogue folder 
     'a personal null clears inherited settings',
   );
   assert.equal((await load()).mirage, undefined, 'the resolved settings never collide with the Mirage-mode flag');
+});
+
+test('a Solution root takes the spelling of pluginAssemblySources, with the meaning of its string form', async (t) => {
+  const root = tempDirSync('solution-root-spelling-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, 'paqvilo.config.yml');
+  const read = (spelled) => {
+    const roots = JSON.stringify([spelled('../solutions/Base'), '../solutions/Business']);
+    fs.writeFileSync(
+      config,
+      `sourceRoot: checkout
+defaults: { mirage: { solutionRoots: ${roots} } }
+sites:
+  alpha: { source: alpha, mirage: { solutionRoots: ${roots} } }
+  beta: { source: beta }
+  gamma: { source: gamma }
+organizations:
+  shared: { portals: [gamma], solutionRoots: ${roots} }
+`,
+    );
+    return loadCatalogue({ config }, {});
+  };
+  const named = read((sourceRoot) => ({ sourceRoot }));
+  assert.deepEqual(
+    named,
+    read((text) => text),
+  );
+  const { solutionRoots } = resolveMirageConfig(named.sites.alpha.mirage, {
+    configDir: root,
+    sourceRoot: named.sourceRoot,
+  });
+  // The checkout is the base in both spellings, not the folder of the catalogue.
+  assert.deepEqual(
+    solutionRoots,
+    ['Base', 'Business'].map((name) => path.join(root, 'solutions', name)),
+  );
+  for (const refused of [{ sourceRoot: 1 }, { path: '../solutions' }, { sourceRoot: '../a', extra: true }])
+    assert.throws(() => read(() => refused), /solutionRoots\[0\] must be a non-empty string/);
 });
 
 test('Mirage settings are schema checked', async () => {

@@ -3141,7 +3141,6 @@ async function inspectedWebFile(portal, file) {
                   name: step.typeName,
                   kind: 'plugin-code',
                   sourceFile: step.codeSourceFile,
-                  evidence: step.codeSourceEvidence,
                 },
               ]
             : []),

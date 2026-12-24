@@ -10,7 +10,7 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 import { portalRecordWrites } from '../lib/form-service.mjs';
 import { submitNativePostback } from '../lib/native-form-submission.mjs';
 import { nativeFormControlIds, nativeFormPostbackDescriptor } from '../lib/native-postback.mjs';
-import { ticketSite, basicForm, rowId } from './support/ticket-forms-site.mjs';
+import { ticketSite, basicForm, rowId, CONTACT } from './support/ticket-forms-site.mjs';
 
 const NAME = { name: 'x_name', type: 'text', label: 'Name' };
 const DOC = { name: 'x_doc', type: 'file', dataverseType: 'file', label: 'Document' };
@@ -76,6 +76,186 @@ test('a chosen file and image are stored, kept, replaced and deleted with the re
   assert.equal(row(site).x_photo ?? null, null);
   assert.equal(await content(site, 'x_doc'), null);
 });
+
+/** The Update messages of a save: the stage, the parent message, the columns of the Target and the file the row has then. */
+const messagesOf = (site) => {
+  const seen = [];
+  site.app.store.setPluginPipeline(({ entity, operation, stage, target }) => {
+    if (entity !== 'x_ticket' || operation !== 'update' || ![20, 40].includes(stage)) return;
+    const parent = site.app.store.pluginMainOperation?.context.values.MessageName ?? null;
+    const columns = Object.fromEntries(
+      Object.entries(target).filter(([name]) => !/^modified/.test(name) && name !== 'x_ticketid'),
+    );
+    seen.push({ stage, parent, columns, file: row(site).x_doc_name ?? null });
+  });
+  return () => seen.splice(0);
+};
+/** Saves the edit form with the unchanged name; `row` are the messages of the record, `file` those of its file. */
+const saver = (site) => {
+  const messages = messagesOf(site);
+  return async (values) => {
+    const saved = await update(site, { x_name: 'Ticket 1', ...values });
+    assert.equal(saved.status, 200);
+    assert.match(saved.html, /Saved/);
+    const [file, record] = [[], []];
+    for (const { stage, parent, columns, file: held } of messages())
+      if ('x_doc' in columns) file.push([stage, parent, columns]);
+      else record.push([stage, columns, held]);
+    return { file, record };
+  };
+};
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, as a signed-in contact with a Global table permission, on a basic edit form with a file column: the file is stored first, then one Update of the row without its unchanged name; another file replaces the first one, an untouched file stays, Delete empties the column, and each save shows the success message
+test('an edit form stores its file before the update of the record', async (t) => {
+  const site = await editSite(t, { fields: [NAME, DOC] });
+  const save = saver(site);
+  const recordWith = (file) => [20, 40].map((stage) => [stage, {}, file]);
+
+  const added = await save({ x_doc_input_file: text('first.txt'), x_dochidden_file_change: 'upload' });
+  const first = row(site);
+  assert.deepEqual(added.record, recordWith('first.txt'));
+  assert.deepEqual([first.x_doc_name, String(await content(site, 'x_doc'))], ['first.txt', 'hello']);
+
+  const kept = await save({ x_dochidden_file_change: '', x_dochidden_file_id: first.x_doc });
+  assert.deepEqual([kept.record, row(site).x_doc], [recordWith('first.txt'), first.x_doc]);
+
+  const replaced = await save({ x_doc_input_file: text('second.txt', 'new'), x_dochidden_file_change: 'upload' });
+  const second = row(site);
+  assert.deepEqual(replaced.record, recordWith('second.txt'));
+  assert.notEqual(second.x_doc, first.x_doc);
+  assert.deepEqual(Object.keys(site.app.store.state.dataverse.files), [second.x_doc]);
+
+  const removed = await save({ x_dochidden_file_change: 'delete', x_dochidden_file_id: second.x_doc });
+  assert.deepEqual(removed.record, recordWith(null));
+  assert.deepEqual([row(site).x_doc ?? null, await content(site, 'x_doc')], [null, null]);
+  assert.deepEqual(Object.keys(site.app.store.state.dataverse.files), []);
+});
+
+// @test-kind unproven: the messages of the file itself were not visible in the recording of a form; they are those recorded for the portal's PUT and DELETE of a file
+test('the file of an edit form sends the messages of a file request', async (t) => {
+  const site = await editSite(t, { fields: [NAME, DOC] });
+  const save = saver(site);
+  const at = (parent, file) => [20, 40].map((stage) => [stage, parent, { x_doc: file }]);
+  const COMMIT = 'CommitFileBlocksUpload';
+  const added = await save({ x_doc_input_file: text('first.txt') });
+  assert.deepEqual(added.file, at(COMMIT, row(site).x_doc));
+  const replaced = await save({ x_doc_input_file: text('second.txt') });
+  assert.deepEqual(replaced.file, [...at(COMMIT, null), ...at(COMMIT, row(site).x_doc)]);
+  const removed = await save({ x_dochidden_file_change: 'delete' });
+  assert.deepEqual(removed.file, at('DeleteFile', null));
+});
+
+const UNKNOWN = rowId('f', 9);
+for (const [name, change, id] of [
+  ['the text null', '', 'null'],
+  ['the file id of another row', '', 'other'],
+  ['no file id', '', ''],
+  ['an unknown file id', '', UNKNOWN],
+  ['a text that is no id', '', 'abc'],
+  ['a deletion of the text null', 'delete', 'null'],
+  ['a chosen file and the file id of another row', 'upload', 'other'],
+])
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, as a signed-in contact with a Global table permission, on a basic edit form of a row with a file: the success message, and the files of the edited row and of another own row
+  test(`a form save with another value in the hidden file id: ${name}`, async (t) => {
+    const { site, files, post } = await twoFiles(t);
+    const [own, other] = files();
+    await post(id === 'other' ? other[0] : id, change);
+    const [after, untouched] = files();
+    assert.deepEqual(untouched, other);
+    if (change === 'upload') {
+      assert.notEqual(after[0], own[0]);
+      assert.deepEqual([after[1], String(await content(site, 'x_doc'))], ['third.txt', 'third']);
+    } else assert.deepEqual(after, own);
+  });
+
+const DELETED = 'FORM_FILE_OF_ANOTHER_ROW_DELETED';
+const findings = async (site) =>
+  (await (await fetch(`${site.app.url}/_sim/api/diagnostics`)).json()).diagnostics.filter(
+    ({ code }) => code === DELETED,
+  );
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, as a signed-in contact with a Global table permission with every right, on a basic edit form of a row with a file: a deletion with the file id of a second own row of the table deletes that row's file, the edited row keeps its own, and the save shows the success message
+test('a deletion with the file id of another row deletes the file of that row', async (t) => {
+  const { site, files, post } = await twoFiles(t);
+  const [own, other] = files();
+  await post(other[0], 'delete');
+  assert.deepEqual(files(), [own, [null, null]]);
+  assert.deepEqual(Object.keys(site.app.store.state.dataverse.files), [own[0]]);
+  const [finding, ...more] = await findings(site);
+  assert.deepEqual(more, []);
+  assert.match(finding.message, /deleted the file in 'x_doc' of x_ticket dddddddd-0000-4000-8000-000000000002\./);
+  assert.match(finding.message, /follows the file id that the page posts in x_dochidden_file_id, not the edited row\./);
+});
+
+// @test-kind security: a posted file id deletes the file of another row only for a signed-in visitor with every right on that row of the form's own table; each other case was not recorded and deletes nothing
+test('a deletion with the file id of a row without every right deletes neither file', async (t) => {
+  const { site, files, post } = await twoFiles(t, {
+    mutate: (initial) => {
+      initial.mappings.x_tag.fields.x_doc = { dataverseType: 'file' };
+      initial.tables.x_ticket[0].x_party = { id: CONTACT, logical_name: 'contact' };
+    },
+  });
+  const { store } = site.app;
+  const writes = portalRecordWrites(store);
+  const file = { operation: 'upload', ...text('tag.txt', Buffer.from('tag').toString('base64')) };
+  const member = { contactId: CONTACT, roles: ['Member'] };
+  await writes.file('x_tag', rowId('b', 1), 'x_doc', file, member);
+  const tagFile = site.rows('x_tag')[0].x_doc;
+  assert.ok(tagFile);
+
+  const before = files();
+  const other = before[1][0];
+  const rules = store.state.permissions;
+  const ticket = rules.find(({ entity }) => entity === 'x_ticket');
+  // The edited row belongs to the visitor and keeps every right; only `rule` reaches the other row.
+  const own = { ...ticket, id: 'own', scope: 'contact', field: 'x_party' };
+  const permit = (...rule) => {
+    store.state.permissions = [...rules.filter((item) => item !== ticket), own, ...rule];
+  };
+  const closed = async (label, id) => {
+    await post(id, 'delete');
+    assert.deepEqual(files(), before, label);
+    assert.equal(site.rows('x_tag')[0].x_doc, tagFile, label);
+    assert.deepEqual(await findings(site), [], label);
+  };
+  for (const right of ticket.operations) {
+    permit({ ...ticket, operations: ticket.operations.filter((name) => name !== right) });
+    await closed(`without ${right}`, other);
+  }
+  permit();
+  await closed('no right', other);
+  permit(ticket);
+  await closed('a row of another table', tagFile);
+
+  // Not signed in, although the permission holds for every visitor.
+  permit({ ...ticket, roles: [] }, { ...ticket, id: 'anonymous', roles: ['Anonymous Users'] });
+  assert.equal(writes.rowOfFile('x_ticket', 'x_doc', other, { roles: ['Anonymous Users'] }), null);
+  permit(ticket);
+  assert.equal(writes.rowOfFile('x_ticket', 'x_doc', other, member), rowId('d', 2));
+});
+
+/** Two own rows with a file each; `post` saves the edit form of the first one with values in its hidden fields. */
+async function twoFiles(t, options = {}) {
+  const site = await editSite(t, { fields: [NAME, DOC], ...options });
+  for (const [route, name] of [
+    [ROUTE, 'own.txt'],
+    [`/?id=${rowId('d', 2)}`, 'other.txt'],
+  ])
+    await update(site, { x_doc_input_file: text(name) }, { route });
+  const files = () => site.rows('x_ticket').map(({ x_doc, x_doc_name }) => [x_doc, x_doc_name]);
+  assert.deepEqual(
+    files().map(([, name]) => name),
+    ['own.txt', 'other.txt'],
+  );
+  const post = async (fileId, change) => {
+    const chosen = change === 'upload' ? { x_doc_input_file: text('third.txt', 'third') } : {};
+    const values = { x_dochidden_file_id: fileId, x_dochidden_file_change: change, ...chosen };
+    const saved = await update(site, values);
+    assert.equal(saved.status, 200);
+    assert.match(saved.html, /Saved/);
+  };
+  return { site, files, post };
+}
 
 test('what a column refuses is a message at the form and leaves the whole record unchanged', async (t) => {
   const site = await editSite(t, {
@@ -167,15 +347,17 @@ test('an insert form offers no upload and ignores a posted file', async (t) => {
   assert.equal(site.ticket('New').x_doc ?? null, null);
 });
 
-test('a visitor without Write on the table stores no file', async (t) => {
+test('a visitor without Write on the table stores no file and runs no step', async (t) => {
   const site = await editSite(t, {
     mutate: (initial) => {
       initial.permissions.find((rule) => rule.entity === 'x_ticket').operations = ['read'];
     },
   });
+  const messages = messagesOf(site);
   await update(site, { x_doc_input_file: text('first.txt') });
   assert.equal(row(site).x_doc ?? null, null);
   assert.equal(row(site).x_name, 'Ticket 1');
+  assert.deepEqual(messages(), []);
 });
 
 test('an advanced form step stores the files of its record, and the next step can delete them', async (t) => {
@@ -307,7 +489,7 @@ export default { id: 'contoso-files', name: 'Contoso files', description: 'Inven
   assert.equal(await content(site, 'x_doc'), null);
 });
 
-test('the live bridge sends the file after the record, and a refused record sends no file', async (t) => {
+test('the live bridge sends the file before the record, and a refused file sends no record', async (t) => {
   const requests = [];
   let refuse = false;
   const answer = (status, body = {}) => ({ status, headers: {}, body: Buffer.from(JSON.stringify(body)) });
@@ -339,18 +521,18 @@ test('the live bridge sends the file after the record, and a refused record send
   const saved = await update(site, { x_doc_input_file: text('a file.txt', 'live') });
   assert.equal(saved.status, 200, saved.html.slice(0, 400));
   assert.deepEqual(requests, [
-    ['PATCH', `/_api/x_tickets(${RECORD})`, JSON.stringify({ x_name: 'Typed' })],
     ['PUT', `/_api/x_tickets(${RECORD})/x_doc?x-ms-file-name=a%20file.txt`, 'live'],
+    ['PATCH', `/_api/x_tickets(${RECORD})`, JSON.stringify({ x_name: 'Typed' })],
   ]);
   requests.length = 0;
   await update(site, { x_dochidden_file_change: 'delete' });
-  assert.deepEqual(requests[1], ['DELETE', `/_api/x_tickets(${RECORD})/x_doc`, undefined]);
+  assert.deepEqual(requests[0], ['DELETE', `/_api/x_tickets(${RECORD})/x_doc`, undefined]);
   requests.length = 0;
   refuse = true;
   await update(site, { x_doc_input_file: text('a.txt') });
   assert.deepEqual(
     requests.map(([method]) => method),
-    ['PATCH'],
+    ['PUT'],
   );
 });
 

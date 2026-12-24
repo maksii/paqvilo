@@ -70,11 +70,11 @@ test('each settings contract names what it accepts where it refuses a key', () =
     [() => secretSettings({ 'contoso/key': x_key }), 'source, '],
     [() => storageSettings({ storage: { local: x_key } }), 'kind, '],
     [() => messagingSettings({ local: { kind: 'local-queue', ...x_key } }), 'kind, '],
-    [() => connectionSettings({ contoso: x_key }), 'connector, provider, principal, evidence, settings'],
+    [() => connectionSettings({ contoso: x_key }), 'connector, provider, principal, settings'],
     [() => connectionSettings({ contoso: { settings: x_key } }), 'rewrites, auth, parameters'],
     [() => codeAppSettings([{ name: 'contoso', ...x_key }]), 'name, dir, localAppUrl, config, devServer'],
     [() => observedFirewall({ ...x_key, customRules: [] }, 'observed.firewall'), 'mode, customRules, addressFacts'],
-    [() => observedConfig({ evidence: 'recorded for Contoso', ...x_key }), 'evidence, loginPath, '],
+    [() => observedConfig({ evidence: 'recorded for Contoso', ...x_key }), 'loginPath, '],
   ];
   for (const [refused, expected] of cases)
     assert.throws(refused, (error) => {
@@ -91,8 +91,8 @@ test('a combined refusal of a configuration names the accepted keys', () => {
   const cases = [
     [observed({ webApiFetchXmlTransport: x_key }), 'encoding, maxHeaderXmlBytes, maxUrlXmlBytes, maxConstructed'],
     [observed({ tablePermissionGrantOrder: x_key }), 'normalizedGraphHash, tables'],
-    [observed({ sdkMessages: { [id]: x_key } }), 'name, evidence, availability, filterAvailability'],
-    [observed({ pluginSources: { 'Contoso.Plugin': x_key } }), 'path, evidence, root'],
+    [observed({ sdkMessages: { [id]: x_key } }), 'name, availability, filterAvailability'],
+    [observed({ pluginSources: { 'Contoso.Plugin': x_key } }), 'path, root'],
     [observed({ canvasDisplay: { contoso: x_key } }), 'designWidth, '],
     [() => compileFormattedTimeZone(x_key), 'evidence, rules'],
     [() => validateRichTextConfiguration(JSON.stringify(x_key)), 'defaultSupportedProps'],

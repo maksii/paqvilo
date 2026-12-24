@@ -109,7 +109,7 @@ function assertRefused(answer, { form, id, column = 'x_customerref', entity = 'x
   assert.deepEqual(entries(answer.html), [REFUSAL], form);
   assert.match(
     summary(answer.html),
-    /^<div id="ValidationSummary\w*EntityFormView" class="validation-summary alert alert-error alert-danger alert-block"\s+tabindex="0">/,
+    /^<div id="ValidationSummary\w*EntityFormView" class="validation-summary alert alert-error alert-danger alert-block"\s+role="alert">/,
   );
   assert.match(
     summary(answer.html),

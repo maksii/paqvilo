@@ -147,7 +147,7 @@ WS-Federation provider with `ExternalLogoutEnabled` signs out with `wa=wsignout1
 These flows follow the Microsoft Learn setup pages and the SAML 2.0 FAQ. The platform's exact requests, claim types,
 default for `ValidateAudience`, refusal pages and logout routing are not verified against a hosted site.
 
-For a private-site fixture, set `observed.siteVisibility` to `private` with evidence and set
+For a private-site fixture, set `observed.siteVisibility` to `private` and set
 `identityProvider.privateSiteContactIds` to the approved local contact IDs. A visitor is admitted through the local
 Microsoft Entra provider. The admission session grants access to portal routes, where portal contact sign-in and
 web roles still apply independently. An empty list refuses all fixture identities. A private visibility observation
@@ -159,7 +159,7 @@ does not sign the browser in to the portal, and LogOff keeps it. It ends at a fi
 `Authentication/ApplicationCookie/ExpireTimeSpan` after admission (24 hours without the setting), and is never renewed.
 After it, the visitor is one without admission again. A hosted site showed only a lower bound: an admission stayed
 valid through LogOff and for at least 59 minutes with a 6-minute application cookie lifetime, without being issued
-again. A deadline shorter than 24 hours reports the warning `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, keeps
+again. A deadline shorter than 24 hours reports the warning `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day` keeps
 admission 24 hours whatever the cookie lifetime. Those 24 hours are inferred, not observed.
 
 A visitor without admission, also with an unknown or ended admission cookie or only a portal sign-in, gets nothing of
@@ -240,7 +240,7 @@ the status a hosted site answered after a lockout.
 A hosted site answers a registration with a taken user name or address with `The username "<name>" is already taken.`
 or `The email "<address>" is already taken.`, which reveals which accounts exist. Mirage answers 409 "These details
 cannot be used for local registration." for both, naming neither, and reports the warning
-`LOCAL_ACCOUNT_DUPLICATE_HOSTED_MESSAGES`; `observed.registrationDuplicateMessages: named`, with evidence, answers the
+`LOCAL_ACCOUNT_DUPLICATE_HOSTED_MESSAGES`; `observed.registrationDuplicateMessages: named` answers the
 hosted messages with 200.
 
 These answers are local choices that were not observed on a hosted site:
@@ -285,7 +285,7 @@ token. Each item has `to`, `kind` (`confirm`, `reset` or `mfa`), the platform's 
 A confirmation link redirects to the profile page with `?Message=ConfirmEmailSuccess` and is used once: a second use
 answers 403 "Invalid token." and reports the warning `LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE`. A hosted site lets the
 link be used again until the account's stamp or address changes;
-`observed.confirmationLinkReuse: reusable`, with evidence, reproduces that. A reset link is used once.
+`observed.confirmationLinkReuse: reusable` reproduces that. A reset link is used once.
 
 Five wrong passwords (`MaxFailedAccessAttemptsBeforeLockout`) lock the account for a day
 (`DefaultAccountLockoutTimeSpan`), and wrong two-factor codes count toward the same lockout. With
@@ -374,6 +374,29 @@ protected JWT header carries `nonce`, including an empty string when omitted. Th
 and profile, `aud` and `appid` (both empty without a client ID), and the observed Power Pages `scp` and
 `lp_sdes` claims. `scp` uses `observed.portalId` when known and the exported website ID for a
 local-only site. The public key endpoint returns the PEM-encoded RSA public key.
+
+`POST /_services/auth/portalusertoken` is a second address, used by the site agent script. For a signed-in contact it
+answers 200 `application/jwt` without an anti-forgery token, as recorded; `GET` answers 404 without a body. The two tokens
+are signed with the same key, but have different claims:
+
+| Claim                                                | `/_services/auth/token`                                        | `/_services/auth/portalusertoken`                                                               |
+| ---------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `sub`                                                | Contact ID                                                     | Contact ID, also in `oid`                                                                       |
+| `given_name`, `family_name`, `email`, `phone_number` | From the contact                                               | From the contact, and `name` with both names. A contact with a telephone number is not recorded |
+| `preferred_username`                                 | Username, email or name                                        | A GUID that is not the contact ID: local value                                                  |
+| `aud`, `appid`                                       | The `client_id` of the request, empty without one              | One GUID for both: local value                                                                  |
+| `scp`                                                | Portal ID                                                      | A GUID: local value                                                                             |
+| `userid`                                             | None                                                           | A text: local value                                                                             |
+| `tid`                                                | None                                                           | The tenant ID of the local Dataverse, else a local value                                        |
+| `lp_sdes`                                            | Yes                                                            | None                                                                                            |
+| `exp`                                                | `ImplicitGrantFlow/TokenExpirationTime`, 15 minutes without it | One hour                                                                                        |
+| `nonce` in the JWT header                            | The `nonce` of the request                                     | Empty                                                                                           |
+
+Mirage cannot know a _local value_ of the hosted site. It invents one that stays the same for the website. Do not compare it
+in a check, and do not copy it into the settings of an API. An API that checks `aud` needs the token of
+`/_services/auth/token` with a registered `client_id`. What the second address does with `client_id`, `nonce` or
+`ImplicitGrantFlow/TokenExpirationTime` is not recorded; Mirage ignores them. The token of a signed-out visitor is not recorded either; Mirage gives it `iat`, `nbf`, `exp`
+and `iss` only. Mirage refuses a request that comes from another site with 403.
 
 Parameter names, registered client matching and the `token` response type are case-insensitive. Form values take
 precedence over query values. The first occurrence in each source wins when a key repeats. The token preserves the
@@ -1225,22 +1248,28 @@ The Power Pages host also serves the reads that join other facts to an activity.
   other fields, `traceId` and `spanId` included, are those of the latest occurrence. `status.diagnostics` (`total`,
   `byCode`) counts these entries. A reload of the sources removes the entries, and their counts start again.
   - `PERMISSION_JOIN_WITHOUT_READ`, `PERMISSION_JOIN_NOT_RECORDED`, `PERMISSION_ANY_LINK_UNCHECKED`,
-    `PERMISSION_LAMBDA_UNCHECKED`, `PERMISSION_VIEW_JOIN_UNCHECKED`, `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED`,
-    `PERMISSION_QUERY_DISTINCT_FORCED`, `ODATA_PERMISSION_QUERY_MODELED`, `MASKING_STORED_VALUE_TESTED` and
-    `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for each code, `table`, `readTable`, `view` and `path`. So has
-    `WEBAPI_COLLECTION_ADDRESS_REFUSED`, whose `path` has `<id>` for the ID of the row, so it is listed once for each
-    relationship, `WEBAPI_COLLECTION_CREATE_UNCHECKED`, once for each relationship too, `WEBAPI_NESTED_EXPAND_EMPTY`, once
-    for each `$expand`, and `WEBAPI_ADDRESS_TOO_LONG`, whose `path` has `<id>` too. So have `CALENDAR_JOINED_COLUMN`, once
-    for each calendar address, and `CSV_DOWNLOAD_COLUMNS_MOVED`, once for each view. `PAGE_FOOTER_OVERLAP` is listed once
-    for each page (`path`) and covered element (`selector`), at most 50 in all
-    ([what it means](../../docs/configuration.md#footer-over-the-page-content)). Two pages or two tables give two entries.
-    Details that depend on the visitor or the request, such as `grantPaths` or the number of rows in the message, are those
-    of the latest occurrence. The `path` of these findings has `<id>` for each key in a Web API or OData address, so the
+    `PERMISSION_LAMBDA_UNCHECKED`, `PERMISSION_LAMBDA_OWN_TABLE`, `PERMISSION_VIEW_JOIN_UNCHECKED`, `PORTAL_VIEW_LINK_REFUSED`,
+    `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED`, `PERMISSION_QUERY_DISTINCT_FORCED`,
+    `ODATA_PERMISSION_QUERY_MODELED`, `MASKING_STORED_VALUE_TESTED`, `WEBAPI_LINK_TYPE_IGNORED`, `LIQUID_FETCH_CREATE_OPENS_TABLE`, `LIQUID_FETCH_RIGHT_UNRECORDED` and `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for
+    each code, `table`, `readTable`, `view` and `path`. So has `WEBAPI_COLLECTION_ADDRESS_REFUSED`, whose `path` has
+    `<id>` for the ID of the row, so it is listed once for each relationship, `WEBAPI_COLLECTION_CREATE_UNCHECKED`, once
+    for each relationship too, `WEBAPI_NESTED_EXPAND_EMPTY`, once for each `$expand`, `WEBAPI_REFERENCE_TARGET_UNCHECKED`, once for each lookup, and `WEBAPI_ADDRESS_TOO_LONG`,
+    whose `path` has `<id>` too. So have `WEBAPI_WRITE_HEADER_IGNORED`,
+    `WEBAPI_APPLY_VALUES_DROPPED`, `WEBAPI_CREATED_ROW_HIDDEN` and `REDIRECT_SITE_MARKER_NULL_REFERENCE`. So have
+    `CALENDAR_JOINED_COLUMN`, once for each calendar address, and
+    `CSV_DOWNLOAD_COLUMNS_MOVED`, once for each view. `PAGE_FOOTER_OVERLAP` is listed once for each page (`path`) and
+    covered element (`selector`), at most 50 in all ([what it
+    means](../../docs/configuration.md#footer-over-the-page-content)). Two pages or two tables give two entries. So have `EXTERNAL_LOGIN_PARAMETER_IGNORED`, `EXTERNAL_LOGIN_PROVIDER_UNKNOWN` and `EXTERNAL_LOGIN_PROVIDER_ERROR`, once for each sign-in address. `FORM_SECURED_COLUMN_REFUSED`, `FORM_CONSTANT_SUM_NOT_CHECKED` and `FORM_COMPONENT_VALUE_MALFORMED` have one entry for each form and column. Details
+    that depend on the visitor or the request, such as `grantPaths` or the number of rows in the message, are those of
+    the latest occurrence. The `path` of these findings has `<id>` for each key in a Web API or OData address, so the
     reads of all rows by ID are one entry. The request of `traceId` holds the address as it was asked.
-  - The findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
+  - `liquid-fetchxml-error`, a [Liquid query that failed](dataverse-parity.md#when-a-liquid-query-runs), has one entry for
+    each `table`, `variable`, `reason`, `template`, `file` and `line`, whichever page shows the template. A tag without a known
+    template has one for each `path`.
+  - The other findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
     `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same. So are those of the search
     summary, the chart builder, knowledge content access levels, an observed stylesheet or rich-text configuration that
-    its source left behind, and `FILE_API_SETTING_INVALID`.
+    its source left behind, and `FILE_API_SETTING_INVALID`. So is `FLOW_TRIGGER_SCHEMA_MISMATCH`, once for each flow and reason.
   - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.
     They are listed once too, with the time of the latest occurrence and without `lastTime`.
   - A failed read of a native service (the data of a list, subgrid, lookup dialog or calendar, a download, a timeline) is a
@@ -1248,6 +1277,9 @@ The Power Pages host also serves the reads that join other facts to an activity.
     permissions (403) and a missing record (404) are answers and no findings.
   - A refused or failed request, a run (plug-in, flow, connector) and a finding of the sources keep an entry each, without
     `lastTime`.
+- A finding can quote what a request holds, so each of its texts (`message`, `path` and the others) is cut after 4,000
+  characters and ends with `… [cut, <length> characters]`. A sign-in finding quotes a name or a value of the request up to
+  100 characters, ten names, and the error description of an identity provider up to 500. Output is not cut.
 - To follow new findings, read `/logs?type=diagnostic&since=<sequence>`: the log has a line for each occurrence, with its
   own `time`, `traceId` and details. In `/diagnostics`, compare `lastTime`, or `time` where there is none.
 - `GET /_sim/api/diagnostics?traceId=<id>` narrows the findings and the portal request ring to one activity. A finding

@@ -39,7 +39,6 @@ PAC export carries no website creation date. A site that sends the default recor
 ```yaml
 observed:
   defaultContentSecurityPolicy: platform
-  evidence: <where the header was observed>
 ```
 
 Mirage then sends that text while the site has no `HTTP/Content-Security-Policy` setting, and the info diagnostic
@@ -112,7 +111,6 @@ A site that relies on the hosted behaviour records it as an observation:
 ```yaml
 observed:
   scriptNonceScope: every-script
-  evidence: <where the scripts were observed running>
 ```
 
 Every script element whose start tag can carry the attribute then gets the nonce, and every inline handler its hash,

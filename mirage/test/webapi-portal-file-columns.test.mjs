@@ -33,7 +33,7 @@ const allow = (entity) => ({
 });
 
 // A document with an uploaded file and one without, each named by a review.
-async function site(t, { files = {}, file = { dataverseType: 'file' }, upload = true } = {}) {
+async function site(t, { files = {}, file = { dataverseType: 'file' }, upload = true, tables = {} } = {}) {
   const app = await simulatorFixture(t, {
     prefix: 'portal-file-columns-',
     files: { ...FILES, ...files },
@@ -73,6 +73,7 @@ async function site(t, { files = {}, file = { dataverseType: 'file' }, upload = 
           { x_reviewid: LINKED, x_name: 'Full', x_document: { id: FULL, logical_name: 'x_document' } },
           { x_reviewid: UNLINKED, x_name: 'Vacant', x_document: { id: EMPTY, logical_name: 'x_document' } },
         ],
+        ...tables,
       },
       permissions: [allow('x_document'), allow('x_review')],
       settings: { permissionMode: 'enforce' },
@@ -203,6 +204,188 @@ test('a $select list names a missing file null, a single row and an expanded row
   assert.deepEqual(ofFile(expanded.json.x_document), { x_file: null });
 });
 
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, each answer read twice, as a signed-in contact, with the file column alone in the fields setting: which reads answer the file, its name and the key of the row, and the text of each refusal
+test('a file column that is alone in the fields setting is read with its name and the key, but not as all columns', async (t) => {
+  const { call, row } = await site(t, {
+    files: { 'sitesetting.yml': FILES['sitesetting.yml'].replace('x_name,x_file,x_document_reviews', 'x_file') },
+  });
+  const query = (set, xml) => `${set}?fetchXml=${encodeURIComponent(`<fetch>${xml}</fetch>`)}`;
+  const documents = (inner) => query('x_documents', `<entity name="x_document">${inner}</entity>`);
+  const reviews = (inner) => query(REVIEWS('').set, REVIEWS(inner).xml);
+  const FILE = '<attribute name="x_file"/>';
+  const KEY = `<filter><condition attribute="x_documentid" operator="eq" value="${FULL}"/></filter>`;
+  const read = async (route) => {
+    const answer = await call(route);
+    assert.equal(answer.status, 200, `${route} ${answer.raw}`);
+    return answer.json;
+  };
+  const values = ({ x_file, x_file_name, x_documentid }) => ({ x_file, x_file_name, x_documentid });
+  const full = { x_file: row(FULL).x_file, x_file_name: 'summary.json', x_documentid: FULL };
+
+  assert.deepEqual(values(await read(`x_documents(${FULL})?$select=x_file`)), full);
+  assert.deepEqual(values(await read(`x_documents(${FULL})`)), full);
+  assert.deepEqual(values((await read(documents(FILE))).value[0]), full);
+  const expanded = await read(`x_reviews(${LINKED})?$select=x_name&$expand=x_document($select=x_file)`);
+  assert.deepEqual(values(expanded.x_document), full);
+  const linked = (await read(reviews(FILE))).value[0];
+  assert.deepEqual(
+    [linked['d.x_file'], linked['d.x_file_x_file_name'], linked.x_reviewid],
+    [full.x_file, full.x_file_name, LINKED],
+  );
+
+  const refused = (attribute) => ({
+    error: { code: '90040101', message: `Attribute ${attribute} in table x_document is not enabled for Web Api.` },
+  });
+  for (const [route, attribute] of [
+    [documents('<all-attributes/>'), 'All Columns'],
+    [documents(`<all-attributes/>${KEY}`), 'All Columns'],
+    [reviews('<all-attributes/>'), 'All Columns'],
+    [documents(FILE + KEY), 'x_documentid'],
+    [`x_documents?$select=x_file&$filter=x_documentid eq ${FULL}`, 'x_documentid'],
+  ]) {
+    const answer = await call(route);
+    assert.deepEqual([answer.status, answer.json], [403, refused(attribute)], route);
+  }
+});
+
+// The rows of the recording: D1, D4 and D5 have no file, and C5 has no document.
+const FILED = ['D2', 'D3', 'D6'];
+const DOCUMENTS_OF = { C1: ['D1'], C2: ['D2'], C3: ['D3', 'D4'], C4: ['D5', 'D6'], C5: [] };
+const idOf = (name) => G((name.startsWith('C') ? 100 : 200) + Number(name[1]));
+async function firstRows(t) {
+  const listed = FILES['sitesetting.yml']
+    .replace('x_name,x_file,x_document_reviews', 'x_documentid,x_name,x_review,x_file,x_file_name,createdon')
+    .replace('x_name,x_document"', 'x_reviewid,x_name"');
+  const { call } = await site(t, {
+    files: { 'sitesetting.yml': listed },
+    upload: false,
+    tables: {
+      x_review: Object.keys(DOCUMENTS_OF).map((name) => ({ x_reviewid: idOf(name), x_name: name })),
+      x_document: Object.entries(DOCUMENTS_OF).flatMap(([parent, names]) =>
+        names.map((name) => ({
+          x_documentid: idOf(name),
+          x_name: name,
+          x_review: { id: idOf(parent), logical_name: 'x_review' },
+        })),
+      ),
+    },
+  });
+  for (const name of FILED) {
+    const headers = { 'content-type': 'application/octet-stream', 'x-ms-file-name': `${name}.txt` };
+    const answer = await call(`x_documents(${idOf(name)})/x_file`, { method: 'PUT', body: 'invented', headers });
+    assert.equal(answer.status, 204, answer.raw);
+  }
+  return async (route) => {
+    const answer = await call(route);
+    assert.equal(answer.status, 200, `${route} ${answer.raw}`);
+    return answer.json;
+  };
+}
+const hasFile = (row) => FILED.includes(row.x_name);
+// Each row with its file and the name of the file: `named` is whether the first row has a file.
+const assertFileNames = (rows, names, named, label) => {
+  assert.deepEqual(
+    rows.map((row) => row.x_name),
+    names,
+    label,
+  );
+  for (const row of rows) {
+    assert.equal(typeof row.x_file, hasFile(row) ? 'string' : 'object', `${label} ${row.x_name}`);
+    const expected = hasFile(row) ? `${row.x_name}.txt` : null;
+    assert.deepEqual(
+      Object.entries(row).filter(([key]) => key === 'x_file_name'),
+      named ? [['x_file_name', expected]] : [],
+      `${label} ${row.x_name}`,
+    );
+  }
+};
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, each answer read twice, as a signed-in contact with a Global table permission: the first row of a $select list, and the first related row of all rows of the page, decides whether the rows carry the name of a file
+test('the first row of a portal read decides whether its rows carry the name of a file', async (t) => {
+  const read = await firstRows(t);
+  const list = async (order) => (await read(`x_documents?$select=x_name,x_file&$orderby=${order}`)).value;
+  assertFileNames(await list('x_name'), ['D1', 'D2', 'D3', 'D4', 'D5', 'D6'], false, 'list');
+  assertFileNames(await list('x_name desc'), ['D6', 'D5', 'D4', 'D3', 'D2', 'D1'], true, 'list descending');
+
+  const related = '$expand=x_review_documents($select=x_name,x_file;$orderby=x_name)';
+  const expanded = async (filter) => {
+    const { value } = await read(`x_reviews?$select=x_name&$orderby=x_name${filter}&${related}`);
+    return value.flatMap((row) => row.x_review_documents);
+  };
+  assertFileNames(await expanded(''), ['D1', 'D2', 'D3', 'D4', 'D5', 'D6'], false, 'expanded list');
+  const later = "&$filter=x_name eq 'C2' or x_name eq 'C3' or x_name eq 'C4'";
+  assertFileNames(await expanded(later), ['D2', 'D3', 'D4', 'D5', 'D6'], true, 'expanded list from C2');
+  const empty = await read(
+    `x_reviews?$select=x_name&$orderby=x_name desc&$filter=x_name eq 'C1' or x_name eq 'C5'&${related}`,
+  );
+  assertFileNames(
+    empty.value.flatMap((row) => row.x_review_documents),
+    ['D1'],
+    false,
+    'expanded list from C5',
+  );
+  for (const [parent, named] of [
+    ['C1', false],
+    ['C2', true],
+    ['C3', true],
+    ['C4', false],
+  ]) {
+    const one = await read(`x_reviews(${idOf(parent)})?$select=x_name&${related}`);
+    assertFileNames(one.x_review_documents, DOCUMENTS_OF[parent], named, parent);
+  }
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, each answer read twice, as a signed-in contact with a Global table permission: a fetchXml read names every file, whatever the first row has, and its context lists the name only when the first row has a file
+test('a portal fetchXml read names every file and lists the name when the first row has a file', async (t) => {
+  const read = await firstRows(t);
+  const [NAME, FILE, UP] = ['<attribute name="x_name"/>', '<attribute name="x_file"/>', '<order attribute="x_name"/>'];
+  const DOWN = UP.replace('/>', ' descending="true"/>');
+  for (const [inner, columns] of [
+    [NAME + FILE + UP, 'x_name,x_documentid,x_file'],
+    [NAME + FILE + DOWN, 'x_name,x_file,x_documentid,x_file_name'],
+    [FILE + UP, 'x_documentid,x_name,x_file'],
+    [FILE + DOWN, 'x_file,x_documentid,x_name,x_file_name'],
+    [FILE, 'x_documentid,x_file'],
+  ]) {
+    const xml = `<fetch><entity name="x_document">${inner}</entity></fetch>`;
+    const body = await read(`x_documents?fetchXml=${encodeURIComponent(xml)}`);
+    assert.equal(contextColumns(body), columns, inner);
+    assert.equal(body.value.length, 6);
+    const names = body.value.map((row) => row.x_file_name).filter(Boolean);
+    assert.deepEqual(
+      names.sort(),
+      FILED.map((name) => `${name}.txt`),
+    );
+    for (const row of body.value) assert.equal('x_file' in row, 'x_file_name' in row, inner);
+  }
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, as a signed-in contact with a Global table permission: a file column in a matchfirstrowusingcrossapply link, with and without an alias of the link, answers the file and its name of every related row, since the site sends the link without its type
+test('a portal fetchXml read names the files of a link that loses its type', async (t) => {
+  const read = await firstRows(t);
+  for (const [alias, key] of [
+    ['', 'x_document1'],
+    [' alias="d"', 'd'],
+  ]) {
+    const link = `<link-entity name="x_document" from="x_review" to="x_reviewid"${alias} link-type="matchfirstrowusingcrossapply"><attribute name="x_file"/></link-entity>`;
+    const xml = `<fetch><entity name="x_review"><attribute name="x_name"/><order attribute="x_name"/>${link}</entity></fetch>`;
+    const { value } = await read(`x_reviews?fetchXml=${encodeURIComponent(xml)}`);
+    assert.deepEqual(
+      value.map((row) => row.x_name),
+      ['C1', 'C2', 'C3', 'C3', 'C4', 'C4'],
+    );
+    const named = value.filter((row) => row[`${key}.x_file`]);
+    assert.deepEqual(named.map((row) => row[`${key}.x_file_x_file_name`]).sort(), ['D2.txt', 'D3.txt', 'D6.txt']);
+    for (const row of value) {
+      const keys = Object.keys(row).filter((name) => name.startsWith(`${key}.`) && !name.includes('@'));
+      assert.equal(keys.length, named.includes(row) ? 2 : 0, JSON.stringify(row));
+    }
+    const annotation = '@OData.Community.Display.V1.AttributeName';
+    assert.ok(named.every((row) => row[`${key}.x_file${annotation}`] === 'x_file'));
+    assert.ok(named.every((row) => `${key}.x_file_x_file_name${annotation}` in row));
+  }
+});
+
 // @test-kind observation: hosted Power Pages, seen once on 2026-12-22: a list with $expand=<children>($select=x_file) answers x_file_name with null for a child without a file
 test('a collection expanded in a list names a missing file null', async (t) => {
   const listed = FILES['sitesetting.yml'].replace('"x_name,x_document"', '"x_name,x_document,x_review_documents"');
@@ -259,7 +442,7 @@ test('a file column in the body of a PATCH or a POST is ignored', async (t) => {
     const created = await call('x_documents', { method: 'POST', body: { x_name: name, x_file: value } });
     assert.equal(created.status, 204, created.raw);
     const stored = await call(`x_documents?$select=x_file&$filter=x_name eq '${name}'`);
-    assert.deepEqual(stored.json.value.map(ofFile), [{ x_file: null, x_file_name: null }]);
+    assert.deepEqual(stored.json.value.map(ofFile), [{ x_file: null }]);
   }
   // The column's own route still removes the file.
   assert.equal((await call(`x_documents(${FULL})/x_file`, { method: 'DELETE' })).status, 204);

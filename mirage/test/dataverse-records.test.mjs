@@ -3219,7 +3219,7 @@ test('unqualified child references and expansions use SQL GUID order before limi
 });
 
 // @test-kind contract: the portal uses the Dataverse expression dialect with its own expansion grammar and ordering
-test('portal expansions preserve source order and reject Dataverse-only options', async () => {
+test('portal expansions are ordered by ID, or keep the source order with local responses, and reject Dataverse-only options', async () => {
   const t = await setup();
   const widget = await create(t, 'widgets', { name: 'Parent' });
   for (const key of ['2', '1'])
@@ -3233,10 +3233,10 @@ test('portal expansions preserve source order and reject Dataverse-only options'
       dialect: 'dataverse',
       portalRequest: true,
     });
-  assert.deepEqual(
-    query('widget_gadgets($select=name)').value[0].widget_gadgets.map((g) => g.name),
-    ['2', '1'],
-  );
+  const names = () => query('widget_gadgets($select=name)').value[0].widget_gadgets.map((g) => g.name);
+  assert.deepEqual(names(), ['1', '2']);
+  t.store.observed = { ...t.store.observed, webApiReadResponse: 'local' };
+  assert.deepEqual(names(), ['2', '1']);
   assert.throws(() => query('widget_gadgets($count=true)'), /Unsupported expand option/);
   assert.throws(() => query('widget_gadgets/$ref'), /Malformed expand/);
 });

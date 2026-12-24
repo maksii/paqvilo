@@ -121,6 +121,65 @@ test('the implicit grant token endpoint issues a signed ID token for the signed-
   assert.equal(redirect.status, 302);
 });
 
+// @test-kind observation: the portal user token of a signed-in contact, two live runs on one site (paqvilo-developer list-aj-webapi RESULTS.md W10): claims and their order, header, lifetime, cache header, no anti-forgery token asked for, GET 404 without a body
+test('the portal user token carries the recorded claims of the signed-in contact', async (t) => {
+  const { app, session } = await servicesFixture(t);
+  const address = `${app.url}/_services/auth/portalusertoken`;
+  const issue = async (target, headers) => {
+    const response = await fetch(target, { method: 'POST', headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/jwt; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'), 'private, no-cache, no-store, must-revalidate');
+    const [header, payload, signature] = (await response.text()).split('.');
+    const key = await (await fetch(`${new URL(target).origin}/_services/auth/publickey`)).text();
+    assert.equal(createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(key, signature, 'base64url'), true);
+    assert.deepEqual(decode(header), { typ: 'JWT', alg: 'RS256', nonce: '' });
+    return decode(payload);
+  };
+  const claims = await issue(address, session);
+  assert.deepEqual(Object.keys(claims), [
+    ...['sub', 'preferred_username', 'phone_number', 'given_name', 'family_name', 'email', 'oid', 'name', 'userid'],
+    ...['aud', 'appid', 'tid', 'scp', 'iat', 'nbf', 'exp', 'iss'],
+  ]);
+  const { sub, phone_number, given_name, family_name, email, oid, name, iss } = claims;
+  assert.deepEqual(
+    [sub, phone_number, given_name, family_name, email, oid, name, iss],
+    [CONTACT, '', 'Ada', 'Lovelace', 'ada@example.test', CONTACT, 'Ada Lovelace', new URL(app.url).host],
+  );
+  const guid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+  for (const claim of ['preferred_username', 'aud', 'tid', 'scp']) {
+    assert.match(claims[claim], guid, claim);
+    assert.ok(![CONTACT, SITE, '00000000-0000-0000-0000-000000000000'].includes(claims[claim]), claim);
+  }
+  assert.equal(claims.appid, claims.aud);
+  assert.doesNotMatch(claims.userid, guid);
+  assert.equal(claims.exp - claims.nbf, 3600);
+  assert.ok([0, 1].includes(claims.nbf - claims.iat));
+  const read = await fetch(address, { headers: session });
+  assert.deepEqual([read.status, await read.text()], [404, '']);
+
+  // The values Mirage invents stay the same for the project.
+  const again = await servicesFixture(t);
+  const later = await issue(`${again.app.url}/_services/auth/portalusertoken`, again.session);
+  const times = { iat: 0, nbf: 0, exp: 0, iss: '' };
+  assert.deepEqual({ ...later, ...times }, { ...claims, ...times });
+});
+
+// @test-kind security: the portal user token names the signed-in contact, so a page of another site must not get one, and a signed-out visitor's names nobody
+test('the portal user token is refused to other sites and names nobody signed out', async (t) => {
+  const { app, session } = await servicesFixture(t);
+  const address = `${app.url}/_services/auth/portalusertoken`;
+  for (const foreign of [{ origin: 'https://contoso.example' }, { 'sec-fetch-site': 'cross-site' }]) {
+    const refused = await fetch(address, { method: 'POST', headers: { ...session, ...foreign } });
+    assert.equal(refused.status, 403, JSON.stringify(foreign));
+    assert.doesNotMatch(refused.headers.get('content-type') ?? '', /jwt/);
+    assert.doesNotMatch(await refused.text(), /eyJ/);
+  }
+  const anonymous = await fetch(address, { method: 'POST' });
+  assert.equal(anonymous.status, 200);
+  assert.deepEqual(Object.keys(decode((await anonymous.text()).split('.')[1])), ['iat', 'nbf', 'exp', 'iss']);
+});
+
 // @test-kind contract+observation: the portal token endpoint accepts the documented implicit token response type and rejects other explicit types with the id hosted session F4 answered response_type=code with (paqvilo-developer hosted-f4 implicit runs a and b).
 test('the implicit grant endpoint validates the requested response type', async (t) => {
   const { app, session } = await servicesFixture(t);

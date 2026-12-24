@@ -29,12 +29,19 @@ const annotationGrant = (operations) => ({
 // (allow multiple off, as the "single" form). Both are required and accept 1 MB files.
 async function fixture(
   t,
-  { notes = [], annotation = ['create', 'append', 'update'], form = MULTIPLE, formExtra = '' } = {},
+  {
+    notes = [],
+    annotation = ['create', 'append', 'update'],
+    form = MULTIPLE,
+    formExtra = '',
+    sizeKb = 1024,
+    maxFiles = 1,
+  } = {},
 ) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'attach-staged-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const attach = (multiple) =>
-    `\nadx_attachfile: true\nadx_attachfilerequired: true\nadx_attachfilelabel: Case file\nadx_attachfilemaxsize: 1024${multiple ? '\nadx_attachfileallowmultiple: true\nadx_maximumnooffiles: 1' : ''}${formExtra}`;
+    `\nadx_attachfile: true\nadx_attachfilerequired: true\nadx_attachfilelabel: Case file\nadx_attachfilemaxsize: ${sizeKb}${multiple ? '\nadx_attachfileallowmultiple: true\nadx_maximumnooffiles: ' + maxFiles : ''}${formExtra}`;
   const files = {
     'website.yml': `adx_websiteid: ${SITE}\nadx_name: Attach`,
     'Home.webpage.yml':
@@ -63,7 +70,21 @@ adx_hideformonsuccess: false${attach(false)}`,
           fields: { title: { dataverseType: 'nvarchar' } },
         },
         contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' },
-        annotation: { entitySet: 'annotations', idColumn: 'annotationid', nameColumn: 'subject' },
+        annotation: {
+          entitySet: 'annotations',
+          idColumn: 'annotationid',
+          nameColumn: 'subject',
+          fields: { objectid: { dataverseType: 'lookup', targets: ['sample'] } },
+          relationships: {
+            objectid_sample: {
+              entity: 'sample',
+              from: 'objectid',
+              to: 'sampleid',
+              many: false,
+              schemaName: 'sample_Annotations',
+            },
+          },
+        },
       },
       tables: {
         sample: [{ sampleid: RECORD, title: 'Invented case' }],
@@ -74,7 +95,7 @@ adx_hideformonsuccess: false${attach(false)}`,
         { id: 'persona-sample', entity: 'sample', scope: 'global', roles: ['Persona'], operations: ['read', 'update'] },
         ...(annotation ? [annotationGrant(annotation)] : []),
       ],
-      settings: { permissionMode: 'enforce' },
+      settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
       simulator: {
         mode: 'local',
         pageMode: 'local',
@@ -99,7 +120,7 @@ adx_hideformonsuccess: false${attach(false)}`,
     assert.equal(response.status, 200);
     return response.text();
   };
-  const initialize = async (name = 'invented.txt', size = 3) =>
+  const initialize = async (name = 'invented.txt', size = 3, type = 'text/plain') =>
     remember(
       await fetch(
         `${app.url}/_api/file/InitializeFileUpload/note?${new URLSearchParams({ formType: 'basic', formId: form, regardingId: RECORD })}`,
@@ -111,13 +132,13 @@ adx_hideformonsuccess: false${attach(false)}`,
             'content-type': 'text/plain',
             'x-ms-file-name': name,
             'x-ms-file-size': String(size),
-            'x-ms-file-type': 'text/plain',
+            'x-ms-file-type': type,
             'x-ms-form-session-id': '',
           },
         },
       ),
     );
-  const block = (staged, body = 'abc') =>
+  const block = (staged, body = 'abc', type = 'text/plain') =>
     fetch(
       `${app.url}/_api/file/UploadFileBlock/note?${new URLSearchParams({ offset: '0', fileSize: String(body.length), chunkSize: '4194304', noteId: staged.AnnotationId, formType: 'basic', formId: form })}`,
       {
@@ -127,7 +148,7 @@ adx_hideformonsuccess: false${attach(false)}`,
           __RequestVerificationToken: app.csrf,
           'content-type': 'text/plain',
           'x-ms-file-continuation-token': staged.FileContinuationToken,
-          'x-ms-file-type': 'text/plain',
+          'x-ms-file-type': type,
           'x-ms-form-session-id': '',
         },
         body,
@@ -325,6 +346,104 @@ test('with annotation Create, Append and Write the block writes the file into th
     [staged.AnnotationId, 'invented-k.txt', 'text/plain', true, '*WEB*'],
   );
   assert.equal(control(await page()).maxFile, '0');
+});
+
+// @test-kind security: the save of an uploaded file asks for Write on its note, though the link itself asks for no Append To (hosted session F2, attach runs k and l); that a visitor who has lost Write between the upload and the save is refused is not recorded
+test('the save of an uploaded file is refused when the visitor may no longer write its note', async (t) => {
+  const { app, initialize, block, post, notes } = await fixture(t);
+  const staged = await (await initialize('invented.txt', 3)).json();
+  assert.equal((await block(staged)).status, 204);
+  const before = structuredClone(notes());
+  const grant = app.store.state.permissions.find(({ entity }) => entity === 'annotation');
+  await app.store.transact(() => {
+    grant.operations = ['create', 'append', 'appendTo'];
+  });
+  const refused = await (await post([staged.AnnotationId])).text();
+  assert.doesNotMatch(refused, />Saved</);
+  assert.match(refused, /You don't have the appropriate permissions|alert-danger/);
+  assert.deepEqual(notes(), before);
+});
+
+/** Every phase of the messages on the notes: the message, its stage, its parent message and the names in its Target. */
+function noteMessages(store) {
+  const pipeline = store.pluginPipeline;
+  const checkpoint = store.pluginPipelineRequiresCheckpoint;
+  const seen = [];
+  const recorder = (context) => {
+    const { entity, operation, stage, target } = context;
+    if (entity === 'annotation' && ['create', 'update'].includes(operation)) {
+      const parent = store.pluginMainOperation?.context.values;
+      seen.push({ message: `${operation} ${stage}`, parent: parent?.MessageName ?? null, target: { ...target } });
+    }
+    return pipeline(context);
+  };
+  const { steps, diagnostic, clrUploads } = pipeline;
+  Object.assign(recorder, { steps, diagnostic, clrUploads });
+  store.setPluginPipeline(
+    recorder,
+    () => true,
+    (context) => checkpoint(context),
+  );
+  return () => seen.splice(0);
+}
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, on an edit form: the messages and Target columns of the note of one file. The values of filepointer, storagepointer and prefix were not recorded, and the stage and parameters of the parent message are assumed
+test('the note of an attached file is created empty, then given its file, then linked by the save', async (t) => {
+  const { app, page, initialize, block, post, notes } = await fixture(t, {
+    annotation: ['read', 'create', 'append', 'update'],
+  });
+  await page();
+  const taken = noteMessages(app.store);
+  const stages = (entries) => entries.map(({ message, parent }) => [message, parent]);
+  const modified = ['modifiedby', 'modifiedon', 'modifiedonbehalfby'];
+
+  const staged = await (await initialize('invented.txt', 3)).json();
+  const created = taken();
+  assert.deepEqual(stages(created), [
+    ['create 10', null],
+    ['create 20', null],
+    ['create 40', null],
+  ]);
+  for (const { message, target } of created) {
+    assert.match(target.subject, /^Note created on /);
+    assert.deepEqual([target.notetext, target.isdocument, target.objecttypecode], ['*WEB*', false, 'sample']);
+    assert.equal(target.objectid.id, RECORD);
+    assert.equal(target.filesize, message === 'create 10' ? undefined : 0);
+    for (const name of ['documentbody', 'filename']) assert.equal(Object.hasOwn(target, name), false, name);
+  }
+
+  assert.equal((await block(staged)).status, 204);
+  const written = taken();
+  assert.deepEqual(stages(written), [
+    ['update 20', 'CommitAnnotationBlocksUpload'],
+    ['update 40', 'CommitAnnotationBlocksUpload'],
+  ]);
+  const columns = ['filename', 'filepointer', 'filesize', 'isdocument', 'mimetype', 'prefix', 'storagepointer'];
+  for (const { target } of written) {
+    assert.deepEqual(Object.keys(target).sort(), [...columns, ...modified].sort());
+    assert.deepEqual([target.filename, target.filesize, target.isdocument], ['invented.txt', 3, true]);
+  }
+
+  assert.equal((await post([staged.AnnotationId])).status, 200);
+  const linked = taken();
+  assert.deepEqual(stages(linked), [
+    ['update 10', null],
+    ['update 20', null],
+    ['update 40', null],
+  ]);
+  for (const { message, target } of linked) {
+    const names = ['objectid', 'objecttypecode', ...(message === 'update 10' ? [] : modified)];
+    assert.deepEqual(Object.keys(target).sort(), names.sort(), message);
+    assert.equal(target.objectid.id, RECORD);
+  }
+  // The save leaves the file of the upload in place.
+  const [note, ...others] = notes();
+  assert.equal(others.length, 0);
+  assert.deepEqual([note.filename, note.filesize, note.isdocument], ['invented.txt', 3, true]);
+  const download = await fetch(`${app.url}/_entity/annotation/${staged.AnnotationId}`, {
+    headers: signInHeaders(app, CONTACT, { roles: ['Persona'] }),
+  });
+  assert.deepEqual([download.status, await download.text()], [200, 'abc']);
 });
 
 test('a successful upload that is never submitted leaves its note with the file on the record', async (t) => {
@@ -575,7 +694,88 @@ test('InitializeFileUpload leaves an empty note for a blocked extension with one
   }
 });
 
-// @test-kind security: with Restrict Files To Accept, the form's accepted types are enforced on the declared file at InitializeFileUpload, before any note is created or any byte is staged; hosted refuses such files in the browser and its server answer was not captured, so the 400 takes the hosted AU shape with the form service's own code and message (inferred)
+const PNG_TYPES = '\nadx_attachfileaccept: image/png\nadx_attachfileacceptextensions: .png';
+const RESTRICTED = PNG_TYPES + '\nadx_attachfilerestrictaccept: true';
+const TOO_LARGE = '{"ErrorCode":"AU00038","ErrorMessage":null}';
+const EMPTY = '{"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}';
+// Each row: the name, x-ms-file-type, x-ms-file-size and the refusal; no refusal is a 200 with an empty note.
+const DECLARED = {
+  'accepts image/png and .png, restricted': [
+    RESTRICTED,
+    [
+      ['good.png', 'image/png', 300],
+      ['words.txt', 'image/png', 300],
+      ['words.png', 'text/plain', 300],
+      ['words.txt', 'text/plain', 300, BLOCKED],
+      ['edge.png', 'image/png', 2048],
+      ['edge1.png', 'image/png', 2049, TOO_LARGE],
+      ['empty.png', 'image/png', 0, EMPTY],
+      ['words.bat', 'image/png', 300, BLOCKED],
+      ['words.bat', 'text/plain', 300, BLOCKED],
+      ['large.txt', 'text/plain', 5000, BLOCKED],
+      ['large.bat', 'text/plain', 5000, BLOCKED],
+      ['empty.txt', 'text/plain', 0, EMPTY],
+    ],
+  ],
+  'accepts every type': [
+    '\nadx_attachfileaccept: "*/*"',
+    [
+      ['words.bat', 'text/plain', 300, BLOCKED],
+      ['large.bat', 'text/plain', 5000, TOO_LARGE],
+      ['empty.bat', 'text/plain', 0, EMPTY],
+    ],
+  ],
+  'accepts image/*, restricted': [
+    '\nadx_attachfileaccept: image/*\nadx_attachfilerestrictaccept: true',
+    [
+      ['a.png', 'image/png', 300],
+      ['b.txt', 'text/plain', 26, BLOCKED],
+    ],
+  ],
+  'accepts image/png and .png, not restricted': [PNG_TYPES, [['words.txt', 'text/plain', 300]]],
+};
+/** Sends the declared files of a form with a limit of 2 KB, one after the other. */
+async function declare(t, formExtra, rows) {
+  const { initialize, notes, app } = await fixture(t, { formExtra, sizeKb: 2, maxFiles: 40 });
+  for (const [name, type, size, refusal] of rows) {
+    const label = `${name} ${type} ${size}`;
+    const before = notes().length;
+    const answer = await initialize(name, size, type);
+    const text = await answer.text();
+    if (refusal) assert.deepEqual([answer.status, text, notes().length], [400, refusal, before], label);
+    else {
+      assert.equal(answer.status, 200, label);
+      const note = notes().find((row) => row.annotationid === JSON.parse(text).AnnotationId);
+      assert.deepEqual([notes().length, note.notetext, note.filesize], [before + 1, '*WEB*', 0], label);
+      assert.deepEqual([note.filename ?? null, note.mimetype ?? null], [null, null], label);
+    }
+  }
+  return app;
+}
+for (const [form, [formExtra, rows]] of Object.entries(DECLARED))
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, by requests without the page's checks: the server refuses an empty file, then a type and extension outside the form's when they are restricted, then the size, then a blocked extension
+  test(`InitializeFileUpload checks the declared file in the recorded order: ${form}`, (t) =>
+    declare(t, formExtra, rows));
+
+// @test-kind security: the names that end in dots, blanks or a stream are refused whatever else is wrong with the file; only the names on a form without a type restriction were recorded
+test('InitializeFileUpload takes no blocked file under another name when the form restricts types or size', async (t) => {
+  const rows = [
+    ['x.exe.', 'text/plain', 300, BLOCKED],
+    ['x.exe.', 'image/png', 5000, TOO_LARGE],
+    ['x.exe.', 'image/png', 0, EMPTY],
+  ];
+  for (const name of ['x.exe..', 'x.exe%3A%3A%24DATA', 'x.png%3A%3A%24DATA'])
+    for (const [type, size] of [
+      ['image/png', 300],
+      ['text/plain', 300],
+      ['image/png', 5000],
+      ['image/png', 0],
+    ])
+      rows.push([name, type, size, INVALID_NAME]);
+  await declare(t, RESTRICTED, rows);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: with Restrict Files To Accept, a file outside the accepted types answers this body at InitializeFileUpload, before any note is created or any byte is staged; the finding is local
 test('InitializeFileUpload refuses a file outside the accepted types of the form and stores nothing', async (t) => {
   const typed = await fixture(t, {
     formExtra:
@@ -583,8 +783,45 @@ test('InitializeFileUpload refuses a file outside the accepted types of the form
   });
   const page = await typed.initialize('page.html', 3);
   assert.equal(page.status, 400);
-  assert.equal((await page.json()).ErrorCode, 'FormAttachmentType');
+  assert.equal(await page.text(), BLOCKED);
   assert.equal(typed.notes().length, 0);
+  // The answer has no text: the finding says which types the form accepts.
+  const { diagnostics } = await (await fetch(`${typed.app.url}/_sim/api/diagnostics`)).json();
+  const [finding, ...others] = diagnostics.filter(({ code }) => code === 'FORM_ATTACHMENT_TYPE_REFUSED');
+  assert.equal(others.length, 0);
+  assert.equal(
+    finding.message,
+    'Attach File refused a file of type "text/plain": page.html is not of the file type(s) "image/*,.png". The form has "Restrict files to accept" on.',
+  );
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: with Restrict Files To Accept, the type */* lets every type pass and stores the file under its name and type, and an extension that the organization blocks is still refused; the hint counts the room left on the row
+test('the type */* with Restrict Files To Accept takes every file but a blocked one', async (t) => {
+  const { page, initialize, block, notes } = await fixture(t, {
+    formExtra: '\nadx_attachfileaccept: "*/*"\nadx_attachfilerestrictaccept: true',
+    maxFiles: 5,
+  });
+  const files = [
+    ['a.png', 'image/png'],
+    ['b.txt', 'text/plain'],
+    ['c.zip', 'application/x-zip-compressed'],
+    ['d.xyz', 'application/octet-stream'],
+  ];
+  const room = async () =>
+    /^You can upload a maximum of \d files, each up to 1MB\./.exec(control(await page()).hint)?.[0];
+  assert.equal(await room(), 'You can upload a maximum of 5 files, each up to 1MB.');
+  for (const [name, type] of files) {
+    const started = await initialize(name, 3, type);
+    assert.equal(started.status, 200, name);
+    assert.equal((await block(await started.json(), 'abc', type)).status, 204, name);
+  }
+  const refused = await initialize('e.exe', 3, 'application/x-msdownload');
+  assert.deepEqual([refused.status, await refused.text()], [400, BLOCKED]);
+  assert.deepEqual(
+    notes().map((note) => [note.filename, note.mimetype]),
+    files,
+  );
+  assert.equal(await room(), 'You can upload a maximum of 1 files, each up to 1MB.');
 });
 
 // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a block of the visitor's own upload with an invented continuation token is refused with this body, and the staged note stays without a file

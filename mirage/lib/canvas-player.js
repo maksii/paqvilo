@@ -986,7 +986,6 @@
     return `${diagnostic.code || 'Diagnostic'}: ${diagnostic.message || ''} ${diagnostic.source || ''}${diagnostic.line ? ':' + diagnostic.line : ''}`;
   }
   function appendCanvasDiagnostics(geometry) {
-    if (source.app?.displayEvidence) inspector.append(node('p', `Display observation: ${source.app.displayEvidence}`));
     if (geometry?.incomplete) inspector.append(node('p', 'Scale to fit needs observed design width and height.'));
     inspector.append(
       node(

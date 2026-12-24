@@ -607,7 +607,6 @@ function validateLinkNode(node, parent, linkDepth, state) {
       `A link-entity inside a filter must use link-type any, not any, all or not all (found ${type}).`,
       400,
       'InvalidFetchXml',
-      { filterLinkType: type },
     );
   if (['exists', 'in', 'matchfirstrowusingcrossapply'].includes(type)) {
     const label = { exists: 'Exists', in: 'In', matchfirstrowusingcrossapply: 'MatchFirstRowUsingCrossApply' }[type];
@@ -1514,7 +1513,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       // endpoint's own link. A bare intersect has no authored endpoint context: its row grants are checked here.
       const authored = children(link, 'link-entity')[0];
       const endpointLink = ctx.nativeLiquidStructuralEndpoints ? authored : undefined;
-      const open = ctx.openStructuralEdges && authored !== undefined;
+      const open = (ctx.openStructuralEdges || ctx.openGridPairs?.has(link)) && authored !== undefined;
       const readable = new Set(
         open
           ? []
@@ -2401,8 +2400,9 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     }
   // The portal's Web API answers the name of a file beside the file: x_file_name for x_file of the queried table, also
   // when the attribute has an alias, and after the key of a linked one, d.x_file_x_file_name, or doc_x_file_name with the
-  // alias doc (recorded live 2026-12-22, two equal runs). A file without an alias in a cross-applied link, or beside its
-  // selected name in a link, is not recorded and keeps its answer.
+  // alias doc (recorded live 2026-12-22, two equal runs). The portal sends a cross-applied link as an inner one, so
+  // the names are the same (recorded live 2026-12-24, two runs); one that observed.webApiFetchXmlLinkTypes keeps cross-applied, and a file
+  // beside its selected name in a link, are not recorded and keep their answers.
   const collectFileName = (file) => {
     const name = `${file.attribute}_name`;
     const linked = file.alias != null;

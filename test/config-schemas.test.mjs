@@ -145,7 +145,6 @@ test('a misspelled key fails at every level', () => {
     [project, { version: 2, dataverse: { applications: [{ ...application, role: [] }] } }, 'role'],
     [project, { version: 2, platform: { MaxUploadFilesize: 1, evidence: 'Invented' } }, 'MaxUploadFilesize'],
     [project, { version: 2, observed: { loginpath: '/SignIn' } }, 'loginpath'],
-    [project, { version: 2, observed: { evidence: { loginpath: 'Invented' } } }, 'loginpath'],
   ])
     assert.match(schemaErrors(document, document, value).join('\n'), new RegExp(`\\.${key}: unknown key`));
 });
@@ -169,6 +168,7 @@ test('the short forms, a cleared value and a personal file with one setting vali
     [project, { observed: { loginPath: '/SignIn', evidence: 'Invented' } }],
     [project, { observed: { firewall: { mode: 'prevention', customRules: [] } } }],
     [project, { observed: { loginPath: '/SignIn', evidence: { loginPath: 'Invented' } } }],
+    [project, { observed: { loginPath: '/SignIn', evidence: { loginpath: 'Invented' } } }],
   ])
     assert.deepEqual(schemaErrors(document, document, value), [], JSON.stringify(value));
 });

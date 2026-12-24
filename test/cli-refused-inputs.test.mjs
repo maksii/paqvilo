@@ -44,7 +44,7 @@ test('inspect refuses an unknown startup preset and lists the available ones', a
 
 test('inspect refuses observed settings that preflight refuses, with the same message', async (t) => {
   const { run, write } = smallPortal(t);
-  const observed = { loginPath: '/SignIn', webApiInnerError: 'all-errors', evidence: { webApiInnerError: 'seen' } };
+  const observed = { loginPath: '/SignIn', webApiInnerError: 'some' };
   write('observed.yml', contosoCatalogue({ observed }));
   const target = ['--config', 'observed.yml', '--site', 'contoso'];
   const [inspect, preflight] = await Promise.all([
@@ -52,7 +52,7 @@ test('inspect refuses observed settings that preflight refuses, with the same me
     run('mirage', 'preflight', ...target),
   ]);
   assert.equal(inspect.status, 1);
-  assert.match(inspect.stderr, /observed\.evidence must name the observation behind loginPath/);
+  assert.match(inspect.stderr, /observed\.webApiInnerError must be all-errors or dataverse-errors/);
   assert.equal(inspect.stderr, preflight.stderr);
 });
 

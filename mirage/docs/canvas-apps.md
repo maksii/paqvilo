@@ -76,7 +76,7 @@ colours. The Source column and the player's origin line name each app's source.
 - **Display.** Screen size, scale to fit, lock aspect ratio, lock orientation and orientation come from the `.msapp`'s
   `Properties.json` (or the retired `CanvasManifest.json`). Where the source lacks them, set
   `observed.canvasDisplay.<appUniqueName>` with `designWidth`, `designHeight` (1–8192), `scaleToFit`,
-  `lockAspectRatio`, `lockOrientation` and `orientation` (`Portrait`/`Landscape`) plus `observed.evidence`; an observed
+  `lockAspectRatio`, `lockOrientation` and `orientation` (`Portrait`/`Landscape`); an observed
   field overrides the source. Scale-to-fit needs both design dimensions. Scaling, letterboxing and orientation lock are
   local approximations shown in the inspector.
 - **Resolution and zoom.** The Resolution list opens at the running instance's size, else the size chosen earlier in
@@ -216,11 +216,16 @@ Functions, low-code plug-ins and Canvas apps use.
   its own properties, a blank as neither, and a table as 405 `0x8004023b`. An error value is 400 `0x80040265` with every error
   of the expression and its place (`Error 2-3: Invalid operation: division by zero.;`). A formula that does not check is 400
   `0x80040224`; `Error()` with a blank, with `ErrorKind.Custom` alone or with a record without `Kind` does not check. The text
-  of most syntax errors is Mirage's own, and `Table()` with an error in one row answers that error. An `api.fxEvaluator`
-  gives the members of the answer itself. The fault of an error in a custom API or a low-code plug-in is not recorded.
+  of most syntax errors is Mirage's own. An `api.fxEvaluator` gives the members of the answer itself. Outside the purpose of a
+  local development tool: `Error(Table(...))` with a record without `Kind`, and the exact fault of an error in a custom API or
+  a low-code plug-in.
+- `Table()` keeps an error in one row as that row, and the table itself is no error
+  ([Learn](https://learn.microsoft.com/power-platform/power-fx/error-handling#errors-in-tables)). As the result of
+  `ExecuteFxExpression` such a table is 400 `0x80040224`, as recorded. A function that reads its rows answers the errors.
 - `Sort` and `SortByColumns` put a blank last in both directions, keep the order of rows with equal keys, and order text by the
   culture of the language: `_`, `10`, `9`, `a`, `A`, `ä`, `b` (same recording, in English). A sort that is delegated to a
-  Dataverse table has the order of Dataverse, where a null is first when ascending.
+  Dataverse table has the order of Dataverse, where a null is first when ascending; the hosted order of such a sort is outside
+  the purpose of a local development tool.
 
 The optional [PAC differential check](power-fx-oracle.md) compares a fixed corpus with Microsoft's console evaluator.
 

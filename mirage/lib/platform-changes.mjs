@@ -63,7 +63,8 @@ const MODERN_LIST_ACTIONS = new Set([
   'CrmEntityFormView-CreateAction',
   'CrmEntityFormView-DeleteAction',
   'CrmEntityFormView-DownloadAction',
-  // A workflow action draws nothing on a hosted list either (hosted-f2 summary-F2 LIST-01d).
+  // Without WorkflowId it draws nothing on a hosted list either (hosted-f2 summary-F2 LIST-01d). The page reports a
+  // workflow action that Mirage leaves out (platform.mjs renderModernList).
   'CrmEntityFormView-WorkflowAction',
   'WorkflowAction',
 ]);

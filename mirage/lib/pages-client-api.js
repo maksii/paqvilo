@@ -493,7 +493,7 @@
       const links = [...(configuration().ItemActionLinks ?? [])];
       const details = configuration().DetailsActionLink;
       if (details?.Enabled && !links.some((link) => link.Type === 1)) links.unshift(details);
-      return links.filter((link) => link.Enabled !== false && [1, 2, 4].includes(link.Type));
+      return links.filter((link) => link.Enabled !== false && [1, 2, 4, 7].includes(link.Type));
     };
     const formUrl = (link, id) => {
       if (link.URL?.PathWithQueryString) {
@@ -525,7 +525,7 @@
       dialog.querySelector('iframe').src = 'about:blank';
       void restart();
     });
-    const post = async (service, payload) =>
+    const post = async (service, payload, headers = {}) =>
       fetch(`/_services/${service}/${website}`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -533,11 +533,12 @@
           'content-type': 'application/json; charset=utf-8',
           'x-requested-with': 'XMLHttpRequest',
           __RequestVerificationToken: await token(),
+          ...headers,
         },
         body: JSON.stringify(payload),
       });
     const removeMessageBar = () => element.querySelector('.ms-MessageBar')?.remove();
-    // The message bar of a Delete. Its markup and texts are recorded; its place above the table is not.
+    // The message bar of a Delete or a workflow. Its markup and texts are recorded; its place above the table is not.
     const messageBar = (modifier, message, live = {}) => {
       const bar = document.createElement('div');
       bar.className = `ms-MessageBar ${modifier}`;
@@ -576,8 +577,66 @@
       messageBar('ms-MessageBar--success', 'Record deleted successfully');
       void restart();
     }
+    // The dialog of a workflow (recorded 2026-12-24, two runs): its texts are fixed, and the visitor reads the tags of the
+    // Confirmation. Resolves whether the visitor confirmed. The markup around the texts is local.
+    const confirmWorkflow = (question) =>
+      new Promise((resolve) => {
+        const asked = document.createElement('dialog');
+        asked.className = 'ms-Dialog-main';
+        asked.setAttribute('aria-label', 'Workflow');
+        const add = (tag, content, value) => {
+          const child = document.createElement(tag);
+          child.textContent = content;
+          if (tag === 'button') {
+            child.type = 'button';
+            child.value = value;
+          }
+          asked.append(child);
+          return child;
+        };
+        add('h2', 'Workflow');
+        add('button', '×', '').setAttribute('aria-label', 'Close');
+        add('p', question);
+        add('button', 'Confirm', 'confirm').className = 'ms-Button--primary';
+        add('button', 'Cancel', '');
+        asked.addEventListener('click', ({ target }) => {
+          if (target.localName === 'button') asked.close(target.value);
+        });
+        asked.addEventListener('close', () => {
+          asked.remove();
+          resolve(asked.returnValue === 'confirm');
+        });
+        element.append(asked);
+        asked.showModal();
+      });
+    // A workflow runs for a reader too and shows its success (recorded 2026-12-24 for a signed-in contact, two runs each).
+    // A refusal is not recorded: the list shows its error view.
+    async function runWorkflow(link, id) {
+      if (link.ShowModal === 1 && !(await confirmWorkflow(link.Confirmation))) return;
+      let response;
+      try {
+        response = await post(
+          'execute-workflow',
+          {
+            entity: { Id: id, LogicalName: configuration().EntityName ?? layout.EntityName },
+            workflow: { Id: link.Workflow.Id, LogicalName: link.Workflow.LogicalName },
+          },
+          { accept: 'application/json, text/plain, */*', 'content-type': 'application/json' },
+        );
+      } catch (error) {
+        console.error(error);
+      }
+      if (response?.status !== 204) {
+        removeMessageBar();
+        show('.view-error');
+        return;
+      }
+      messageBar('ms-MessageBar--success', 'Workflow Initiated Successfully');
+      void restart();
+    }
     async function runAction(link, id) {
       if (link.Type === 4) await deleteRow(id);
+      else if (link.Type === 7) await runWorkflow(link, id);
       else if (link.Type === 8) {
         const response = await post('download-as-csv', {
           base64SecureConfiguration: layout.Base64SecureConfiguration,

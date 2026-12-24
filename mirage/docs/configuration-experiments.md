@@ -45,7 +45,6 @@ filter links together. For an organization with a raised join limit, set both, i
 platform:
   QueryLinkEntityLimit: 50
   FetchLinkAndFilterLimit: 50
-  evidence: Invented support ticket of the join limit
 ```
 
 With the first alone, a query still fails at 28 joins and filter links together. Only the defaults, 15 and 27, are recorded. The

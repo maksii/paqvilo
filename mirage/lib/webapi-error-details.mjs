@@ -1,7 +1,7 @@
 // Stable OData reader diagnostics observed on a reference site. Generated CLR
 // stacks are absent by default: these templates describe the reader error,
 // not a simulated .NET execution stack. Trusted response-format packs are a
-// separate, explicit site option. Enable only with site evidence.
+// separate, explicit site option. Enable it only for a site that was seen to do so.
 import { isExactNumeric, decimalParts } from './exact-numeric.mjs';
 import { navigationValueMessage } from './dataverse-payload-reader.mjs';
 

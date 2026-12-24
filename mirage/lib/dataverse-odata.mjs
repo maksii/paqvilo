@@ -1117,7 +1117,7 @@ function pluginFaultDetails(
     api[1] === SERVICE_PLUGIN ? (details.service ?? fileStore ?? TABLE_SERVICE_PLUGINS[table] ?? api[1]) : api[1];
   named('ApiExceptionSourceKey', `Plugin/${plugin}`);
   named('ApiStepKey', step);
-  named('ApiDepthKey', '1');
+  named('ApiDepthKey', String(details.depth ?? 1));
   named('ApiActivityIdKey', requestId);
   named('ApiPluginSolutionNameKey', 'System');
   named('ApiStepSolutionNameKey', 'System');
@@ -1125,6 +1125,18 @@ function pluginFaultDetails(
   named('ApiExceptionMessageName', api[0]);
   named('ApiExceptionHttpStatusCode', api[0] === 'UnExpected' ? '500' : String(status));
   for (const [index, argument] of (query?.[1]?.exec(message)?.slice(1) ?? []).entries()) named(String(index), argument);
+}
+
+/** The ErrorDetails of a Retrieve that finds no row, for the plug-in that made the call at the depth before `depth`. */
+export function missingRowDetails({ message, depth, requestId }) {
+  const [code, method, out] = ['0x80040217', 'GET', {}];
+  pluginFaultDetails(
+    (name, value) => {
+      out[name] = value;
+    },
+    { api: API_ERRORS[code], code, message, status: INNER_STATUS[code], method, requestId, details: { depth } },
+  );
+  return out;
 }
 
 /** A platform error's annotations: Api* details, HelpLink, TraceText (validation only), InnerError.Message. */
@@ -1325,6 +1337,8 @@ function dataverseErrorHeaders(given, { code, status, requestId, message }) {
 }
 
 function resolveError(error) {
+  // The PluginHttpStatusCode a plug-in names decides the status and the code (plugin-fault.mjs).
+  if (error?.details?.apiAnswer) return [error.details.apiAnswer.status, error.details.apiAnswer.code];
   const inner = String(error?.details?.innerCode ?? '').toLowerCase();
   // details.httpStatus: the status a handler's code answers with when the inner code's default status differs (0x80060888 is 400 by default, 405 for a Prefer maxpagesize).
   if (Number.isInteger(error?.details?.httpStatus) && typeof error?.details?.innerCode === 'string')

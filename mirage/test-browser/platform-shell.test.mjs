@@ -438,7 +438,7 @@ test('Site/BootstrapV5Enabled pages load the BootstrapV5 bundles, whose local eq
     '<style>.modal{display:none}.dropdown-menu{display:none}.dropdown-menu.show{display:block}</style>' +
     '<div class="dropdown"><button type="button" class="dropdown-toggle" id="menu" data-bs-toggle="dropdown">Menu</button><ul class="dropdown-menu" id="menuItems"><li>Item</li></ul></div>' +
     '<button type="button" id="open" data-bs-toggle="modal" data-bs-target="#confirm">Cancel</button>' +
-    '<div class="modal fade" id="confirm" tabindex="-1"><div class="modal-dialog"><p>Discard the draft?</p><button type="button" id="dismiss" data-bs-dismiss="modal">No</button></div></div>' +
+    '<div class="modal fade" id="confirm" tabindex="-1"><div class="modal-dialog"><div class="modal-content"><p>Discard the draft?</p><button type="button" id="dismiss" data-bs-dismiss="modal">No</button></div></div></div>' +
     '<button type="button" id="collapseToggle" data-bs-toggle="collapse" data-bs-target="#details">Details</button><div id="details" hidden>More</div>';
   const { app, page, errors, requests } = await portalFixture(t, {
     settings: [['Site/BootstrapV5Enabled', 'true']],

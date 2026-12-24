@@ -151,12 +151,12 @@ a portal record field; server logic code is not one.
 
 ## Bounded local inventory
 
-Default ceilings, shared by all roots: 128 roots; 10,000 files, directories, records, content units and
+Default ceilings, shared by all roots: 128 roots; 50,000 files, directories, records, content units and
 findings; 100,000 directory entries; 2 MiB per file; 64 MiB processed in total. Reads are
 descriptor-based and confined to their roots.
 
 A site with larger sources raises the ceilings it needs, in the catalogue (`sites.<id>.analysis.limits`,
-for example `files: 50000`) or for one run (`--analysis-limit files=50000`, repeatable; it overrides the
+for example `files: 80000`) or for one run (`--analysis-limit files=80000`, repeatable; it overrides the
 catalogue). The names are `roots`, `files` (also records, content units and findings), `directories`,
 `entries`, `fileBytes`, `archiveBytes` and `totalBytes`. The maximums are 1,024 roots, 500,000 files and
 directories, 5,000,000 entries, 64 MiB per file, 128 MiB per archive and 1 GiB in total. The archive

@@ -13,8 +13,7 @@ export const INVOCATION_FAILED = 'Exception has been thrown by the target of an 
  * with it. A form has no text: it fails the whole page (failedFormPage).
  */
 const SHOWN = Object.freeze({
-  // Recorded 2026-12-23, two runs each.
-  fetchxml: () => INVOCATION_FAILED,
+  // Recorded 2026-12-23, two runs.
   list: reportedLinkBudget,
   // Recorded 2026-12-24, two runs each.
   relation: reportedLinkBudget,

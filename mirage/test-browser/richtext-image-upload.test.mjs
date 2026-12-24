@@ -204,6 +204,84 @@ for (const [form, ways] of [
       assert.equal(site.rows(FILE_TABLE)[0].msdyn_parentid ?? null, form === 'edit' ? RECORD : null);
     });
 
+const FILES = [
+  ['insert', 'attach', 'x_notes.txt', 'text/plain'],
+  ['edit', 'attach', 'x_doc.pdf', 'application/pdf'],
+  ['edit', 'attach', 'x_notes.txt', 'text/plain'],
+  ['edit', 'paste', 'x_notes.txt', 'text/plain'],
+];
+for (const [form, way, name, mime] of FILES)
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: a text or PDF file attached to, or a text file pasted into, the rich text editor: the requests, the stored link and the answer of its address
+  test(`${name} by ${way} on the ${form} form is stored in the file column and linked in the text`, async (t) => {
+    const { site, page, body, requests, give, attach, save } = await open(t, form);
+    const bytes = Buffer.from('<script>1</script>');
+    if (form === 'insert') {
+      await body.click();
+      await page.keyboard.type('Before');
+    }
+    await body.click();
+    await page.keyboard.press('End');
+    if (way === 'attach') await attach({ name, mimeType: mime, buffer: bytes });
+    else await give(way, { name, mime, bytes });
+    await body.locator('a').waitFor();
+    const [row] = site.rows(FILE_TABLE);
+    const id = row.msdyn_richtextfileid;
+    assert.deepEqual(
+      requests.map(({ method, path }) => [method, path]),
+      [
+        ['POST', '/_api/msdyn_richtextfiles'],
+        ['PUT', `/_api/msdyn_richtextfiles(${id})/msdyn_fileblob`],
+      ],
+    );
+    const [post, put] = requests;
+    assert.deepEqual(JSON.parse(post.request.postData()), {
+      msdyn_parententityname: 'x_ticket',
+      msdyn_parententity_fieldname: 'x_rich',
+      ...(form === 'edit' ? { msdyn_parentid: RECORD } : {}),
+    });
+    assert.deepEqual([post.response.status(), put.response.status()], [204, 204]);
+    assert.equal(put.request.headers()['content-type'], 'application/octet-stream');
+    assert.equal(put.request.headers()['x-ms-file-name'], name);
+    const address = `/api/data/v9.1/msdyn_richtextfiles(${id})/msdyn_fileblob/$value?size=full`;
+    const value = wrappedRichText(
+      `<p style="margin: 0;">Before<a class="rte_attachment_${name.slice(-3)}" href="${address}" data-value="${address}">${name}</a>&nbsp;</p>`,
+    );
+    assert.equal(await save(), JSON.stringify(value));
+    assert.equal(site.rows('x_ticket')[0].x_rich, value);
+    const read = await page.request.get(site.app.url + address);
+    assert.equal(read.status(), 200);
+    assert.equal(read.headers()['content-type'], 'application/octet-stream');
+    assert.equal(read.headers()['content-disposition'], `inline; filename=${name}`);
+    assert.deepEqual(await read.body(), bytes);
+  });
+
+// @test-kind security: a dropped text file, a pasted PDF and other file types were not recorded, so nothing is sent; the address of an attached file is a download and never a page of the portal's origin
+test('other ways and types of files are refused, and an attached page is only downloaded', async (t) => {
+  const { site, page, body, requests, give, attach } = await open(t, 'edit');
+  const bytes = Buffer.from('<!doctype html><script>localStorage.ran = 1</script>');
+  const alert = page.locator('[data-sim-richtext-error]');
+  for (const [way, name] of [
+    ['drop', 'x_notes.txt'],
+    ['drop', 'x_doc.pdf'],
+    ['paste', 'x_doc.pdf'],
+    ['attach', 'x_notes.txt.html'],
+    ['attach', 'x_book.docx'],
+  ]) {
+    await alert.evaluate((element) => (element.textContent = ''));
+    if (way === 'attach') await attach({ name, mimeType: 'text/plain', buffer: bytes });
+    else await give(way, { name, mime: 'text/plain', bytes });
+    await alert.filter({ hasText: 'only image files' }).waitFor();
+  }
+  assert.deepEqual([requests.length, site.rows(FILE_TABLE).length], [0, 0]);
+  await attach({ name: 'x_notes.txt', mimeType: 'text/html', buffer: bytes });
+  const address = await body.locator('a').getAttribute('href');
+  const other = await page.context().newPage();
+  const download = other.waitForEvent('download');
+  await other.goto(site.app.url + address).catch(() => {});
+  assert.equal((await download).suggestedFilename(), 'x_notes.txt');
+  assert.equal(await page.evaluate(() => localStorage.ran), undefined);
+});
+
 const DENIED = {
   code: '90040103',
   message: 'You don’t have permission to create records for msdyn_richtextfile table.',

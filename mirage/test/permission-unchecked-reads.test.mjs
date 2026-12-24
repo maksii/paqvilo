@@ -354,15 +354,19 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
   });
 }
 
-// @test-kind security+unproven: how the portal sends a lambda inside or, not or another lambda is not recorded, so its condition reads only the rows the visitor may read
-test('a lambda that is not required by itself tests only permitted rows', async (t) => {
+// @test-kind security+observation: recorded 2026-12-24, two runs: inside or and not, a row needs a child that the visitor may read, also when another condition of the or meets it; over an Account permission it is not recorded, so there the condition reads only the rows the visitor may read
+test('a lambda inside or and not needs a permitted row, and tests only permitted rows where nothing is recorded', async (t) => {
   const { odata } = await site(t);
   const filtered = async (filter) =>
     namesOf(await odata(`x_items?$select=x_name&$orderby=x_name&$filter=${encodeURIComponent(filter)}`));
   const foreign = "x_cases/any(o:o/x_name eq 'X3')";
   assert.deepEqual(await filtered(`x_name eq 'I1' and ${foreign}`), ['I1']);
-  assert.deepEqual(await filtered(`x_name eq 'I4' or ${foreign}`), ['I4']);
-  assert.deepEqual(await filtered(`not ${foreign}`), ['I1', 'I2', 'I3', 'I4']);
+  // I2 has only a foreign case and I4 has none.
+  assert.deepEqual(await filtered(`x_name eq 'I4' or ${foreign}`), ['I1']);
+  assert.deepEqual(await filtered(`not ${foreign}`), ['I3']);
+  const unrecorded = "x_accts/any(o:o/x_name eq 'X3')";
+  assert.deepEqual(await filtered(`x_name eq 'I4' or ${unrecorded}`), ['I4']);
+  assert.deepEqual(await filtered(`not ${unrecorded}`), ['I1', 'I2', 'I3', 'I4']);
 });
 
 // @test-kind security+unproven: a table joined inside an any-link was recorded with a permission only; without one the portal Web API keeps refusing it
@@ -406,7 +410,7 @@ test('an aggregate that the visitor may not read is empty in Liquid, also when i
 });
 
 for (const [pipeline, observed] of Object.entries(PIPELINES))
-  // @test-kind security+unproven: only the any link itself and a many-to-many pair were recorded without a filter, so a table joined further inside keeps its permission
+  // @test-kind security+unproven: of the links inside an any link, only an inner one directly inside it was recorded without a filter
   test(`a table joined inside an any-link tests only the rows that the visitor may read (${pipeline})`, async (t) => {
     const inside = (value) =>
       inFilter(
@@ -438,12 +442,17 @@ for (const [pipeline, observed] of Object.entries(PIPELINES))
       assert.deepEqual(await findings(code), [], code);
   });
 
-/** The state for a visitor who is not signed in: Global Read on x_item, and x_none holds rows with the names I1 and I3. */
+/**
+ * The state for a visitor who is not signed in: Global Read on x_item and x_ref. x_none holds rows with the names I1, X2 and
+ * I3; the lookup of F1 names X2, that of F3 names I1, and that of F2 is empty.
+ */
 function anonymousState(edit = () => {}) {
   const state = initial();
   for (const permission of state.permissions)
-    if (['x_item', 'x_case'].includes(permission.entity)) permission.roles = ['Member', 'Anonymous Users'];
+    if (['x_item', 'x_ref', 'x_case'].includes(permission.entity)) permission.roles = ['Member', 'Anonymous Users'];
   [state.tables.x_none[0].x_name, state.tables.x_none[2].x_name] = ['I1', 'I3'];
+  state.tables.x_ref[0].x_none = ref('52', 'x_none');
+  state.tables.x_ref[2].x_none = ref('51', 'x_none');
   edit(state);
   return state;
 }
@@ -453,7 +462,16 @@ const byName = (type, body = NAME, alias = ' alias="j"') =>
 const FILLED = '<filter><condition attribute="x_name" operator="not-null"/></filter>';
 const testedByName = (type, group = 'and', other = '') =>
   named(`<filter type="${group}">${other}${byName(type, FILLED, '')}</filter>`);
+/** The rows of x_ref with a link to the row of a lookup. */
+const refs = (body) => `<fetch><entity name="x_ref">${NAME}${ORDER}${body}</entity></fetch>`;
+const byLookup = (type, table = 'x_none', body = '') =>
+  `<link-entity name="${table}" from="${table}id" to="${table}" alias="j"${type && ` link-type="${type}"`}>${NAME}${body}</link-entity>`;
 const OPEN_WITHOUT_SIGN_IN = {
+  'lookup-outer': [refs(byLookup('outer')), 'F1/X2;F2;F3/I1;'],
+  'lookup-inner': [refs(byLookup('inner')), 'F1/X2;F3/I1;'],
+  // The portal sends an exists link as an ordinary join, which is an inner one.
+  'lookup-exists': [refs(byLookup('exists').replace(NAME, '')), 'F1;F3;'],
+  'lookup-default': [refs(byLookup('')), 'F1/X2;F3/I1;'],
   outer: [named(byName('outer')), 'I1/I1;I2;I3/I3;I4;'],
   'any-and': [testedByName('any'), 'I1;I3;'],
   'any-or': [testedByName('any', 'or', '<condition attribute="x_name" operator="eq" value="I2"/>'), 'I1;I2;I3;'],
@@ -464,14 +482,15 @@ const nested = `<link-entity name="x_case" from="x_name" to="x_name" link-type="
 const CLOSED_WITHOUT_SIGN_IN = {
   inner: [named(byName('inner')), ''],
   exists: [named(byName('exists', '')), ''],
-  lookup: [named(link('x_none', 'outer')), 'I1;I2;I3;I4;'],
+  children: [named(link('x_none', 'outer')), 'I1;I2;I3;I4;'],
+  'lookup-any': [refs(`<filter>${byLookup('any').replace(NAME, '').replace(' alias="j"', '')}</filter>`), ''],
   'any-lookup': [inFilter('x_none', 'any', FILLED), ''],
   nested: [named(nested), 'I1;I2;I3;I4;'],
 };
 
 for (const [pipeline, observed] of Object.entries(PIPELINES)) {
-  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a visitor who is not signed in, Global Read on the listed table and no permission of any web role on the joined one
-  test(`without a sign-in Liquid reads an outer join and an any-link to a table without any permission (${pipeline})`, async (t) => {
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a visitor who is not signed in, Global Read on the listed table and no permission of any web role on the joined one: an outer join and an any-link by a name, an outer and an inner join by a lookup
+  test(`without a sign-in Liquid reads a table without any permission in the recorded links (${pipeline})`, async (t) => {
     const { liquid } = await site(t, queriesOf(OPEN_WITHOUT_SIGN_IN), {
       observed,
       state: anonymousState(),
@@ -484,7 +503,7 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     }
   });
 
-  // @test-kind security+unproven: another link type, a link by a lookup or inside another link, a Contact permission on the listed table and a permission of another web role on the joined one are not recorded for this visitor
+  // @test-kind security+unproven: an inner join by a name, an any-link by a lookup, a join of the rows that name the listed one, a link inside another link, a Contact permission on the listed table and a permission of another web role on the joined one are not recorded for this visitor
   test(`without a sign-in every other Liquid join to a table without a permission shows no value (${pipeline})`, async (t) => {
     const forms = await site(t, queriesOf(CLOSED_WITHOUT_SIGN_IN), {
       observed,
@@ -515,3 +534,42 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     assert.equal((await otherRole.liquid('any-or')).rows, 'I2;');
   });
 }
+
+const joinedByName = (table, type, body) =>
+  `<link-entity name="${table}" from="x_name" to="x_name" link-type="${type}">${body}</link-entity>`;
+const pairOfCases = (body) =>
+  inFilterRaw(
+    '<link-entity name="x_item_case" from="x_itemid" to="x_itemid" link-type="any" intersect="true">' +
+      `<link-entity name="x_case" from="x_caseid" to="x_caseid" link-type="inner">${body}</link-entity></link-entity>`,
+  );
+const inFilterRaw = (body) => named(`<filter>${body}</filter>`);
+const inAnyCase = (body) => inFilter('x_case', 'any', body);
+
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  // @test-kind security+observation: recorded 2026-12-23 and 2026-12-24, two runs or more, for a signed-in contact: an inner link directly inside an any link gets no filter where the visitor reads its table by a Contact permission or holds no permission for it, behind a many-to-many pair and behind a lookup
+  test(`an inner link directly inside an any link is not checked under Contact scope or without a permission (${pipeline})`, async (t) => {
+    // X3 is another contact's row of x_case, on I1.
+    const queries = {
+      pair: pairOfCases(isNamed('X3')),
+      none: inAnyCase(joinedByName('x_none', 'inner', isNamed('X3'))),
+    };
+    const { api, liquid, findings } = await site(t, queries, { observed });
+    for (const [key, xml] of Object.entries(queries)) {
+      assert.deepEqual(namesOf(await api(xml)), ['I1'], key);
+      assert.equal((await liquid(key)).rows, 'I1;', key);
+    }
+    const reported = (await findings('PERMISSION_ANY_LINK_UNCHECKED')).map(({ table }) => table);
+    for (const table of ['x_case', 'x_none']) assert.ok(reported.includes(table), table);
+  });
+
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  // @test-kind security+unproven: an outer link inside an any link and a table under another scope were not recorded
+  test(`an outer link or an Account table inside an any link keeps its permission (${pipeline})`, async (t) => {
+    const account = inAnyCase(
+      `<link-entity name="x_acct" from="x_acctid" to="x_acct" link-type="inner">${isNamed('X3')}</link-entity>`,
+    );
+    const { api, liquid } = await site(t, { account }, { observed });
+    assert.deepEqual(namesOf(await api(account)), []);
+    assert.equal((await liquid('account')).rows, '');
+    assert.deepEqual(namesOf(await api(inAnyCase(joinedByName('x_none', 'outer', '')))), unreadable('x_none'));
+  });

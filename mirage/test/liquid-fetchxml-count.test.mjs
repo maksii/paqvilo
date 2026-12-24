@@ -191,8 +191,11 @@ test('negative and malformed Liquid counts still fail validation and the portal 
   }
   assert.match(
     await liquidBody(origin, 'negative'),
-    /Liquid error: The 'count' attribute value '-1' is not a valid integer/,
+    /^\{"totalCount":Liquid error: Exception has been thrown by the target of an invocation\.,/,
   );
+  const listed = await (await fetch(`${origin}/_sim/api/diagnostics`)).json();
+  const { message } = (listed.diagnostics ?? listed).find(({ code }) => code === 'liquid-fetchxml-error');
+  assert.match(message, /failed: The 'count' attribute value '-1' is not a valid integer/);
   assert.match(await liquidBody(origin, 'malformed'), /Liquid error: Input string was not in a correct format\./);
   const api = await fetch(`${origin}/_api/x_items?fetchXml=${encodeURIComponent(fetchXml(' count="0"'))}`);
   assert.equal(api.status, 200);

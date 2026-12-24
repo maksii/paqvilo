@@ -4,7 +4,7 @@
 // a request name of the official Microsoft.Xrm.Sdk and Microsoft.Crm.Sdk.Proxy assemblies (OrganizationRequest.RequestName),
 // and UpsertMultipleLegacy. isprivate agrees with the second filter catalogue wherever both list a message. Messages a
 // Microsoft solution installs (msdyn_, adx_, msft_, AI..., search..., Mcp..., Pva...) are environment content: they come from
-// the exported Solution or a project's evidence-backed observed.sdkMessages, never from here.
+// the exported Solution or a project's observed.sdkMessages, never from here.
 // Every row was compared with the sdkmessage table of a hosted environment (2026-12-23, two runs), and the rows of the messages
 // that the corpus names without their id (the queue, e-mail, recurrence, Replicate and other messages) were read there. Whether
 // those have a 'none' filter was not read.

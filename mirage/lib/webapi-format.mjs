@@ -297,20 +297,32 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     out[key] = id;
   };
 
-  const writeExpanded = (out, key, value, target, spec, listed) => {
-    if (Array.isArray(value))
-      out[key] = value.map((item) => formatEntity(item, target, { etag: true, expand: spec.expand, listed }));
-    else if (value == null) out[key] = null;
+  // The first related row of each expanded collection, over all rows of the answer: rows without any are skipped.
+  const leadingRows = new WeakMap();
+  const leadingRow = (spec, relationship, rows) => {
+    if (!spec.select || relationship.intersect || !rows.length) return null;
+    if (!leadingRows.has(spec.source)) leadingRows.set(spec.source, rows[0]);
+    return leadingRows.get(spec.source);
+  };
+  const writeExpanded = (out, key, value, target, spec, { listed, relationship }) => {
+    if (Array.isArray(value)) {
+      const lead = leadingRow(spec, relationship, value);
+      out[key] = value.map((item) => formatEntity(item, target, { etag: true, expand: spec.expand, listed, lead }));
+    } else if (value == null) out[key] = null;
     else out[key] = formatEntity(value, target, { etag: spec.lookupEtag, expand: spec.expand });
   };
 
   // Portal file reads include the stored name alongside a selected file id, without changing $select or its context
-  // (dec17-portal probe-fields-more-ab-1797630461873 file-select-column:select after.a/b). An empty file has no name: a
-  // list answers it null, a single row leaves it out (recorded live 2026-12-22, two equal runs). The rows of a collection
-  // expanded in a list answer it null too (seen once, 2026-12-22); in the expansion of a single row it is not recorded.
-  const writeFileName = (out, stored, key, value, listed) => {
+  // (dec17-portal probe-fields-more-ab-1797630461873 file-select-column:select after.a/b). A single row leaves out the
+  // name of an empty file (recorded live 2026-12-22, two equal runs). In a $select list `lead`, the first row, decides:
+  // with a file there every row has the name, null for an empty file, else no row has it. The first related row of the
+  // whole answer decides so for a collection in $expand (recorded 2026-12-24, two runs). Each page decides for itself, as
+  // in the Dataverse Web API; a second page of the portal was not recorded. Not recorded either, and answered with null in
+  // a list: a read without $select and the rows of a many-to-many relationship.
+  const writeFileName = (out, stored, key, value, { listed, lead }) => {
+    if (lead && lead[key] == null) return;
     const name = `${key}_name`;
-    if (value == null && listed) out[name] = null;
+    if (value == null && (listed || lead)) out[name] = null;
     if (value != null && stored?.[key] === value && typeof stored[name] === 'string') out[name] = stored[name];
   };
 
@@ -324,12 +336,12 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     return { ...saved, id: value };
   };
 
-  const formatEntityProperty = (out, key, value, mapping, stored, expanded, listed) => {
+  const formatEntityProperty = (out, key, value, mapping, stored, expanded, { listed = false, lead = null } = {}) => {
     const spec = expanded.get(key);
     const relationship = spec && (mapping.relationships?.[key] ?? navigationOf?.(mapping, key));
     if (relationship) {
       const target = mappingFor(relationship.entity);
-      writeExpanded(out, key, value, target, spec, listed);
+      writeExpanded(out, key, value, target, spec, { listed, relationship });
       return;
     }
     const lookupProperty = /^_(.+)_value$/.exec(key);
@@ -344,14 +356,15 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       return;
     }
     const columnDefinition = definition(mapping.logicalName, key);
-    const currency = formatting.rowCurrency && fieldKind(columnDefinition) === 'money' ? rowCurrency(stored) : null;
+    const currency =
+      formatting.rowCurrency && fieldKind(columnDefinition) === 'money' ? amountCurrency(mapping, key, stored) : null;
     const text = currency
       ? formattedValue(value, columnDefinition, { ...formatting, currencySymbol: currency.currencysymbol ?? '' })
       : formatted(value, columnDefinition, key);
     if (text != null) out[`${key}${FORMATTED}`] = text;
     out[key] = outputValue(value, columnDefinition, key);
     if (formatting.fileNames && fieldTypeOf(columnDefinition) === 'file')
-      writeFileName(out, stored, key, value, listed);
+      writeFileName(out, stored, key, value, { listed, lead });
   };
 
   // formatting.rowCurrency (the portal Web API): a money amount is stated in its row's transaction currency, and a row
@@ -362,6 +375,15 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const id = stored?.transactioncurrencyid == null ? null : rowKey(scalar(stored.transactioncurrencyid));
     if (id == null) return null;
     return store.tableRows('transactioncurrency').find((row) => rowKey(row.transactioncurrencyid) === id) ?? null;
+  };
+  // The `_base` companion of a money column is stated in the base currency (recorded 2026-12-24, one recording with two reads).
+  const amountCurrency = (mapping, key, stored) => {
+    const own = rowCurrency(stored);
+    const companion =
+      own &&
+      key.endsWith('_base') &&
+      fieldKind(definition(mapping.logicalName, key.slice(0, -'_base'.length))) === 'money';
+    return companion ? formatting.baseCurrency() : own;
   };
   const writeRowCurrency = (out, mapping, stored) => {
     if (!formatting.rowCurrency || stored?.transactioncurrencyid == null) return;
@@ -450,9 +472,13 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
    * expanded navigation values); the stored row supplies lookups and version.
    * Expanded collections carry row ETags. On keyed reads only the first level of single-valued expansions carries
    * the related record's ETag (recorded live 2026-12-15 and 2026-12-22). `listed` marks a row of a list, or of a
-   * collection expanded in one.
+   * collection expanded in one; `lead` is the row that decides whether the rows name their files (writeFileName).
    */
-  function formatEntity(projected, mapping, { etag = true, expand = [], keyed = false, listed = false } = {}) {
+  function formatEntity(
+    projected,
+    mapping,
+    { etag = true, expand = [], keyed = false, listed = false, lead = null } = {},
+  ) {
     if (projected == null) return projected;
     const stored = storedRow(mapping, projected[mapping.idColumn], projected.partitionid);
     const out = {};
@@ -461,12 +487,14 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       formatEntityProperty(out, mapping.idColumn, projected[mapping.idColumn], mapping, stored, new Map());
     // Only navigation properties named in $expand are expanded entities; a
     // single-valued navigation may share its name with the lookup column.
-    const expanded = new Map((expand ?? []).map((spec) => [spec.navigation, { ...spec, lookupEtag: keyed }]));
+    const expanded = new Map(
+      (expand ?? []).map((spec) => [spec.navigation, { ...spec, source: spec, lookupEtag: keyed }]),
+    );
     for (const key of Object.keys(projected)) {
       if (isPrivate(key) || key.includes('@')) continue;
       if (formatting.primaryKeyFirst && key === mapping.idColumn) continue;
       const value = projected[key];
-      formatEntityProperty(out, key, value, mapping, stored, expanded, listed);
+      formatEntityProperty(out, key, value, mapping, stored, expanded, { listed, lead });
     }
     writeRowCurrency(out, mapping, stored);
     return orderEntity(out, mapping);

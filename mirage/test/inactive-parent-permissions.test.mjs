@@ -1,4 +1,5 @@
 // @test-kind contract: how Mirage reports a permission below an inactive parent permission and what observed.tablePermissionOrphans, local copies and mirage inspect do with it; documented in mirage/docs/dataverse-parity.md#inactive-parents
+import { recordedRequest, throughForm, throughService } from '../lib/inactive-parent.mjs';
 import { permissionOrderGraphFingerprint } from '../lib/permission-query.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -509,7 +510,7 @@ for (const [name, table, tail, change, scope] of [
     /"Steps" has the parent scope below the inactive permission "Accounts" with the account scope/,
   ],
 ])
-  // @test-kind security+unproven: recorded are an inactive Account permission, an inactive Parent permission below an active Account one and, for a signed-in visitor, an inactive Global one (2026-12-24, two runs); below any other inactive permission the portal Web API and Liquid stay closed, and only observed.tablePermissionOrphans unrestricted opens them
+  // @test-kind security+unproven: recorded are an inactive Account permission, an inactive Parent permission below an active Account one and, directly below it, an inactive Global one (2026-12-24, two runs); below any other inactive permission the portal Web API and Liquid stay closed, and only observed.tablePermissionOrphans unrestricted opens them
   test(`the table stays closed below an inactive permission that is not recorded (${name})`, async (t) => {
     const directory = await writeExport(t, writable(change));
     const page = table === 'x_step' ? 'steps' : 'parts';
@@ -1319,7 +1320,7 @@ for (const second of [false, true])
       }
     });
 
-    // @test-kind security+unproven: without a sign-in only the portal Web API and Liquid are recorded below an inactive permission; the services of lists and forms and an insert form stay closed, and only observed.tablePermissionOrphans unrestricted opens them
+    // @test-kind security+unproven: without a sign-in Mirage opens only the portal Web API and Liquid below an inactive permission; the services of lists and forms and an insert form stay closed, although a hosted site opens them for one permission alone (recorded 2026-12-24, two runs), and only observed.tablePermissionOrphans unrestricted opens them
     test(`the services of lists and forms stay closed without a sign-in (${beside}, ${pipeline})`, async (t) => {
       for (const setting of [{}, UNRESTRICTED]) {
         const unrestricted = setting === UNRESTRICTED;
@@ -1608,6 +1609,55 @@ test('closed, and a chain that is not recorded, refuse every write', async (t) =
         assert.equal((await site.write(method, `${table}s${key}`, body)).status, 403, `${method} ${table}`);
     assert.equal(JSON.stringify(site.app.store.state.tables), before);
   }
+});
+
+/** The permission of x_step hangs on the inactive Account permission over a many-to-many relationship and gives `rights`. */
+function overManyToMany(rights = {}, roles) {
+  const records = permissions();
+  const only = { adx_create: false, adx_write: false, adx_delete: false, adx_append: false, adx_appendto: false };
+  Object.assign(records.steps, only, rights, { adx_parentrelationship: 'x_step_accts' });
+  if (roles) records.steps.adx_entitypermission_webrole = roles;
+  return records;
+}
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: signed-in visitor, the direct parent permission has the Account scope and is inactive, its relationship is many-to-many, the child gives only Read; every row in lists, by id, in counts and in Liquid, and a query without a link and without distinct
+test('directly below an inactive Account permission over a many-to-many relationship every row is open to reads', async (t) => {
+  const site = await start(t, await writeExport(t, overManyToMany()));
+  const { api, liquid, write, findings } = site;
+  const list = await api('x_steps?$select=x_name&$count=true');
+  assert.deepEqual(names(list), ALL);
+  assert.equal(list.body['@odata.count'], 3);
+  assert.deepEqual(names(await api(`x_steps?fetchXml=${encodeURIComponent(STEPS)}`)), ALL);
+  assert.equal((await api(`x_steps?fetchXml=${encodeURIComponent(COUNT)}`)).body.value[0].n, 3);
+  for (const tail of ['61', '62', '63']) assert.equal((await api(`x_steps(${id(tail)})?$select=x_name`)).status, 200);
+  const { rows, xml } = await liquid('steps');
+  assert.equal(rows, 'foreign;mine;none;');
+  assert.ok(xml.includes(permissionFilter), xml);
+  assert.doesNotMatch(xml, /distinct|link-entity|<condition/);
+  assert.equal((await liquid('entity')).rows, 'foreign;none');
+  assert.equal((await write('PATCH', `x_steps(${id('61')})`, { x_name: 'changed' })).status, 403);
+  const finding = findings().find(({ entity }) => entity === 'x_step');
+  assert.equal(finding.code, OPEN);
+  assert.match(finding.message, /recorded for reads through \/_api and Liquid and a visitor who is signed in/);
+  assert.doesNotMatch(finding.message, /Visitors who are NOT signed in/);
+});
+
+// @test-kind security+unproven: over a many-to-many relationship only a signed-in visitor, a child with only Read and its own rows through /_api and Liquid are recorded; everything beside that stays closed
+test('over a many-to-many relationship below an inactive permission nothing else opens', async (t) => {
+  const direct = await start(t, await writeExport(t, overManyToMany()));
+  assert.deepEqual(names(await direct.api('x_parts?$select=x_name')), REFUSED);
+  const visits = { contactId: ME };
+  const grant = direct.app.store.state.permissions.find(({ entity }) => entity === 'x_step');
+  const counts = [visits, throughService(visits), throughForm(visits), {}].map((who) =>
+    recordedRequest(grant, 'read', who),
+  );
+  assert.deepEqual(counts, [true, false, false, false]);
+  const more = await start(t, await writeExport(t, overManyToMany({ adx_write: true })));
+  assert.deepEqual(names(await more.api('x_steps?$select=x_name')), REFUSED);
+  const everyone = await writeExport(t, overManyToMany({}, [ANONYMOUS_ROLE]), RELATIONSHIPS, anonymousRole);
+  const visitor = await start(t, everyone, { anonymous: true });
+  assert.deepEqual(names(await visitor.api('x_steps?$select=x_name')), REFUSED);
+  assert.equal((await visitor.liquid('steps')).rows, '');
+  assert.match(visitor.findings()[0].message, /NOT signed in can do on the live site then is not recorded/);
 });
 
 const PART = {
@@ -2034,28 +2084,40 @@ for (const [name, second, expected] of [
     assert.equal(app.store.state.tables.x_part.length, count);
     const finding = findings().find(({ entity }) => entity === 'x_part');
     assert.equal(finding.code, OPEN);
-    assert.match(finding.message, /recorded for \/_api and Liquid and a visitor who is signed in/);
+    assert.match(finding.message, /recorded for \/_api and Liquid\./);
   });
 
-// @test-kind security+unproven: below an inactive Global permission only a visitor who is signed in is recorded; one who is not stays closed, and only observed.tablePermissionOrphans unrestricted opens them
-test('directly below an inactive Global permission a visitor without a sign-in gets nothing', async (t) => {
-  const everyone = await writeExport(t, belowGlobal(undefined, true), RELATIONSHIPS, anonymousRole);
-  const visitor = { initial: anonymousState(), anonymous: true };
-  const without = await start(t, everyone, visitor);
-  assert.deepEqual(await reached(without, 'x_part', pairId('own').slice(-2)), NOTHING);
-  assert.equal((await without.liquid('parts')).rows, '');
-  const { message } = without.findings().find(({ entity }) => entity === 'x_part');
-  assert.match(
-    message,
-    /NOT signed in can do on the live site then is not recorded, and Mirage opens nothing for them/,
-  );
-  const open = await start(t, everyone, { ...visitor, initial: anonymousState(), observed: UNRESTRICTED });
-  assert.deepEqual(await reached(open, 'x_part', pairId('own').slice(-2)), opened(PAIR_ROWS.toSorted()));
-  assert.notEqual((await open.liquid('parts')).rows, '');
-});
+for (const [name, second, expected] of [
+  ['alone', undefined, { list: PAIR_ROWS, byId: 200, patch: 204 }],
+  ['beside a second one with Read', {}, { list: [], byId: 403, patch: 204 }],
+  ['beside a second one with Read and Write', { adx_write: true }, { list: [], byId: 403, patch: 403 }],
+])
+  // @test-kind security: recorded 2026-12-24 on a Power Pages site, two runs that agree: the direct parent permission has the Global scope and is inactive, its relationship is a lookup; what a visitor who is not signed in reads, changes, deletes and creates, alone and beside a second Contact permission with the same web role
+  test(`directly below an inactive Global permission, without a sign-in (${name})`, async (t) => {
+    const directory = await writeExport(t, belowGlobal(second, true), RELATIONSHIPS, anonymousRole);
+    const { api, liquid, write, findings } = await start(t, directory, { initial: anonymousState(), anonymous: true });
+    const rows = expected.list.toSorted();
+    const listed = await api('x_parts?$select=x_name');
+    assert.equal(listed.status, 200);
+    assert.deepEqual(names(listed), rows);
+    assert.equal((await liquid('parts')).rows, rows.map((row) => `${row};`).join(''));
+    for (const row of ['foreign', 'neither']) {
+      const path = `x_parts(${pairId(row)})`;
+      assert.equal((await api(`${path}?$select=x_name`)).status, expected.byId, row);
+      assert.equal((await write('PATCH', path, { x_name: 'changed' })).status, expected.patch, row);
+      assert.equal((await write('DELETE', path)).status, 204, row);
+    }
+    assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, 204);
+    const bound = await write('POST', 'x_parts', { x_name: 'bound', 'x_step@odata.bind': `/x_steps(${id('61')})` });
+    assert.deepEqual([bound.status, bound.body.error.code], [403, '90040106']);
+    assert.match(
+      findings().find(({ entity }) => entity === 'x_part').message,
+      /Visitors who are NOT signed in can read, change and delete these rows and create new ones too/,
+    );
+  });
 
 for (const scope of ['global', 'account'])
-  // @test-kind security+unproven: below an inactive permission a many-to-many relationship has no two runs that agree; the table stays closed
+  // @test-kind security+unproven: below an inactive permission a many-to-many relationship is recorded only for the Account scope and a child with only Read; a child with every right stays closed
   test(`a many-to-many relationship below an inactive ${scope} permission stays closed`, async (t) => {
     const records = writable(({ accounts, steps }) => {
       accounts.adx_scope = SCOPE[scope];

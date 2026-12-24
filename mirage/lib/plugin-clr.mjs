@@ -14,7 +14,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { DataError } from './data-error.mjs';
 import { customMessageRows } from './custom-process-actions.mjs';
-import { pluginFailure, SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
+import { letOutFault, pluginFailure, SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
+import { pluginAssemblyName } from './plugin-trace.mjs';
+import { currentRequest } from './request-context.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { pluginInvocationDepth, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
 import {
@@ -3049,6 +3051,48 @@ function* executePooledClr(runtime, input, options, verified) {
   }
   return yield* executeClrSnapshot(runtime, input, options, session.snapshot, session);
 }
+const requestNameOf = (message) =>
+  message.method === 'Execute' ? message.arguments?.[0]?.requestName : message.method;
+
+// What a missing row's fault says of the call that a plug-in at this Depth made; null for another call than a Retrieve.
+const retrieveFacts = (message, context) =>
+  requestNameOf(message) === 'Retrieve'
+    ? {
+        depth: Number(context?.Depth ?? 1) + 1,
+        requestId: currentRequest()?.requestId ?? context?.RequestId?.value,
+      }
+    : null;
+
+// The error details, trace text and annotations a failed run answers with, as a JavaScript handler's fault carries them
+// (plugin-fault.mjs). A fault of a service call that the plug-in lets out keeps the details the call gave.
+function failureAnswer(message, innerCode, plugin, asynchronous) {
+  const authored =
+    message.pluginException === true || message.exceptionType === 'Microsoft.Xrm.Sdk.InvalidPluginExecutionException';
+  const text = message.message;
+  if (!authored && Number.isInteger(message.errorCode)) {
+    const letOut = letOutFault({ code: innerCode, message: text, errorDetails: message.exceptionDetails }, plugin);
+    if (letOut || innerCode !== '0x80040265') return letOut;
+  }
+  if (innerCode === '0x80040265') {
+    const { errorCode, operationStatus } = message;
+    return pluginFailure(
+      {
+        message: text,
+        errorCode,
+        operationStatus,
+        pluginFault: 'InvalidPluginExecutionException',
+        // The status of an asynchronous step's exception is not recorded: its job keeps the code of any other one.
+        httpStatus: asynchronous ? null : message.httpStatus,
+      },
+      plugin,
+      0,
+    ).details;
+  }
+  return innerCode === '0x80040224' && message.duringPluginExecute === true
+    ? pluginFailure({ message: text }, plugin, 0).details
+    : null;
+}
+
 /* NOSONAR */ function* executeClrSnapshot(
   runtime,
   input,
@@ -3108,21 +3152,23 @@ function* executePooledClr(runtime, input, options, verified) {
   // A step that outlives its deadline is the platform's unhandled timeout fault (400 0x80040224, the message names the type),
   // as for a custom API (plugin-fault.mjs); the code stays LocalPluginTimeout for local callers.
   const traces = [];
-  const timedOut = () => {
+  const faultedPlugin = () => {
     const owner = input.context?.OwningExtension;
-    const failure = pluginFailure(
-      { timedOut: true },
-      {
-        name: owner?.name,
-        id: owner?.id,
-        type: runtime.descriptor.typeName,
-        traces,
-        label: owner?.name ?? '',
-        stage: input.context?.Stage,
-        depth: input.context?.Depth,
-      },
-      timeout,
-    );
+    return {
+      name: owner?.name,
+      id: owner?.id,
+      type: runtime.descriptor.typeName,
+      assembly:
+        pluginAssemblyName(store, { assemblyId, assemblyName: input.expectedAssemblyName }) ??
+        path.win32.basename(runtime.descriptor.assembly ?? '', '.dll'),
+      traces,
+      label: owner?.name ?? '',
+      stage: input.context?.Stage,
+      depth: input.context?.Depth,
+    };
+  };
+  const timedOut = () => {
+    const failure = pluginFailure({ timedOut: true }, faultedPlugin(), timeout);
     failure.code = 'LocalPluginTimeout';
     return failure;
   };
@@ -3208,7 +3254,7 @@ function* executePooledClr(runtime, input, options, verified) {
             error = { code: cause.code ?? 'LocalPluginSdkError', message: cause.message };
             if (cause.code === 'LocalPluginTagDuplicate') error.clrExceptionType = 'System.ArgumentException';
             else {
-              const fault = sdkFault(cause);
+              const fault = sdkFault(cause, retrieveFacts(message, input.context));
               if (fault) error.organizationServiceFault = fault;
             }
           }
@@ -3285,29 +3331,7 @@ function* executePooledClr(runtime, input, options, verified) {
             details.innerCode = '0x80040224';
             message.message = `Unable to load plug-in type '${runtime.descriptor.typeName}' from assembly '${path.win32.basename(runtime.descriptor.assembly, '.dll')}': ${message.message}`;
           }
-          // An InvalidPluginExecutionException carries the CDS annotations a JavaScript handler's fault carries
-          // (plugin-fault.mjs pluginFailure): its SubErrorCode and OperationStatus among them.
-          if (details.innerCode === '0x80040265') {
-            const owner = input.context?.OwningExtension;
-            details.cdsAnnotations = pluginFailure(
-              {
-                message: message.message,
-                errorCode: message.errorCode,
-                operationStatus: message.operationStatus,
-                pluginFault: 'InvalidPluginExecutionException',
-              },
-              {
-                name: owner?.name,
-                id: owner?.id,
-                type: runtime.descriptor.typeName,
-                traces,
-                label: owner?.name ?? '',
-                stage: input.context?.Stage,
-                depth: input.context?.Depth,
-              },
-              timeout,
-            ).details.cdsAnnotations;
-          }
+          Object.assign(details, failureAnswer(message, details.innerCode, faultedPlugin(), input.context?.Mode === 1));
           throw new DataError(
             message.message,
             400,

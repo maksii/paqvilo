@@ -4,6 +4,7 @@ import { ownedChildOptions } from '../lense/launcher-link.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 import { nameChoices, unknownPortal } from './lib/close-matches.mjs';
 import { observeProcessReadiness } from './lib/process-readiness.mjs';
+import { liquidErrorTexts } from './lib/render-sweep-outcomes.mjs';
 import { orderedMap as mapLimit } from '../lense/async-map.mjs';
 import {
   COMPONENT_KINDS as COMPONENT_TYPES,
@@ -1247,12 +1248,7 @@ async function webapiStage(target, context) {
 function compactSweepRun(run) {
   const liquidErrorPages = (run.liquidErrorPages ?? []).map((url) => {
     const result = (run.results ?? []).find((entry) => entry.url === url);
-    const messages = [
-      ...new Set([
-        ...(result?.liquidErrors ?? []).map((diagnostic) => diagnostic.message),
-        ...(result?.inlineErrors ?? []),
-      ]),
-    ];
+    const messages = [...new Set(liquidErrorTexts(result ?? {}))];
     return { url, messages: messages.slice(0, 3) };
   });
   return {

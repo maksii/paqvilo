@@ -17,6 +17,12 @@ policy. Disable confinement to inspect the original tags under the site's own po
 catalogue site, or a Mirage project) loads local files in their place. It works with and without confinement and never
 relaxes the policy.
 
+Without `localResources`, confinement answers the known services with `standIn: telemetry` and `standIn: report-embed`
+by itself, because a page can wait for a blocked script. One `LOCAL_RESOURCE_STAND_IN` finding names those services: the
+page shows a stand-in, not the service. State `localResources` to choose yourself, or `localResources: []` to block them.
+Nothing is answered while `externalAssets: true` admits external content, and Power BI frames are not when
+`externalFrameOrigins` lists `https://app.powerbi.com`.
+
 ```yaml
 mirage:
   confinePortalPages: true
@@ -83,12 +89,21 @@ styles still control the authored layout. None of this establishes visual parity
 - **Label markup.** Mirage keeps sanitized presentation markup in authored field, section and subgrid labels (scripts,
   event handlers and inline styles removed; record values stay encoded), a local model of how Power Pages renders them.
   A site observed to encode subgrid labels sets
-  `mirage.observed: { subgridLabelMarkup: encoded, evidence: "<where you observed it>" }`.
+  `mirage.observed: { subgridLabelMarkup: encoded }`.
 - **Bootstrap stylesheet.** A `Head/Bootstrap` content snippet wins. Otherwise the layout links the site's
-  `bootstrap.min.css` web file when the home page has one, else the platform's `/css/bootstrap.min.css`. A site
-  observed to differ sets `observed.bootstrapStylesheet: platform | web-file` with evidence.
+  `bootstrap.min.css` web file when the home page has one, else the platform's own: `/css/BootstrapV5/bootstrap.min.css` on a
+  Bootstrap 5 site (`Site/BootstrapV5Enabled` is `true`), `/css/bootstrap.min.css` on a Bootstrap 3 site. A site
+  observed to differ sets `observed.bootstrapStylesheet: platform | web-file`.
+  - Mirage includes Bootstrap 5.2.2 and serves it at the Bootstrap 5 address without a capture. The Bootstrap 3 address
+    needs a capture; without one it answers an empty file and the finding `PLATFORM_BUNDLE_PLACEHOLDER`.
+  - An active `bootstrap.min.css` without content on a Bootstrap 5 site is linked all the same. Its address answers 404
+    and the page loads no Bootstrap. The finding `BOOTSTRAP_WEB_FILE_EMPTY` says so: upload the content, or deactivate the
+    web file to use the platform's stylesheet.
+  - Recorded on a Bootstrap 5 site, two runs: the web file with content, without content and made inactive. One run: the
+    snippet replaces the link in each of these states. Not recorded: a Bootstrap 3 site, a deleted web file (treated as an
+    inactive one) and the documents of modal forms and quick views.
 - **Hosting-platform paths.** The host answers some paths before the site, as hosted sites did. An observed setting
-  (with evidence from the site being modelled) selects the other answer:
+  selects the other answer:
   - `/scripts`, `/css`, `/content`, `/xrm-adx`, `/js` and `/areas` (any case) answer before any portal page: 301 to the
     folder with `/` without it; with it, the sign-in redirect for an anonymous visitor and 403 for a signed-in one.
     `/bin/` answers an empty 404. With `observed.hostDirectories: portal` the site answers these paths as any other.
@@ -198,5 +213,5 @@ accepts one to 32 --stylesheet paths.` before the runtime starts) records the na
   reasons the served HTML did not match.
 
 A source web file can differ from a managed or deployed platform resource: choose the behaviour through exported
-settings or a per-site observation with evidence, and use version and source fingerprints to tell implementation
+settings or a per-site observation, and use version and source fingerprints to tell implementation
 changes from cached state.

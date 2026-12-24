@@ -33,7 +33,7 @@ async function site(owner, list, bootstrapV5, capturedCss) {
       'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true\nadx_pagetemplateid: template',
     'Main.pagetemplate.yml': 'adx_pagetemplateid: template\nadx_webtemplateid: main',
     'Main.webtemplate.yml': 'adx_webtemplateid: main\nadx_name: Main',
-    'Main.webtemplate.source.html': `{% include 'entity_list' key: '${list}' %}`,
+    'Main.webtemplate.source.html': `<div class="container">{% include 'entity_list' key: '${list}' %}</div>`,
     // A year list in the list style (event list beside the year), and a month list without an end date column.
     'Year.list.yml': `adx_entitylistid: ${YEAR}\nadx_name: Year\nadx_entityname: account\n${calendar}\nadx_calendar_enddatefieldname: closes\nadx_calendar_initialview: 756150000\nadx_calendar_style: 756150001\nadx_calendar_initialdate: 2026-01-01T00:00:00.0000000`,
     'Month.list.yml': `adx_entitylistid: ${MONTH}\nadx_name: Month\nadx_entityname: account\n${calendar}\nadx_calendar_initialview: 756150001\nadx_calendar_initialdate: 2026-10-01T00:00:00.0000000`,

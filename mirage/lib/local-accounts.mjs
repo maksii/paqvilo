@@ -612,7 +612,7 @@ export function createLocalAccounts({
     reportHosted(
       'LOCAL_ACCOUNT_DUPLICATE_HOSTED_MESSAGES',
       url.pathname,
-      'A hosted site answers a registration with a taken user name or address with 200 and `The username "<name>" is already taken.` or `The email "<address>" is already taken.`, which tells visitors which accounts exist (hosted session F4 AUTH-04g). Mirage answers 409 "These details cannot be used for local registration." and names neither; set observed.registrationDuplicateMessages to named, with evidence, to reproduce the hosted messages.',
+      'A hosted site answers a registration with a taken user name or address with 200 and `The username "<name>" is already taken.` or `The email "<address>" is already taken.`, which tells visitors which accounts exist (hosted session F4 AUTH-04g). Mirage answers 409 "These details cannot be used for local registration." and names neither; set observed.registrationDuplicateMessages to named to reproduce the hosted messages.',
     );
     return { message: 'These details cannot be used for local registration.', status: 409 };
   };
@@ -1017,6 +1017,12 @@ export function createLocalAccounts({
     if (!challengeFor(account, 'confirm', code)) {
       const used = account && usedConfirmations.get(account.contactId);
       const refusedReuse = used && sameToken(used, digest(code));
+      if (refusedReuse)
+        reportHosted(
+          'LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE',
+          url.pathname,
+          'A hosted site lets a local account confirmation link be used again until the account changes (hosted session F4 AUTH-04g). Mirage uses it once and answers 403 to a second use; set observed.confirmationLinkReuse to reusable to reproduce the hosted behaviour.',
+        );
       return page(req, res, url, 'Confirm Email', note(MESSAGE.invalidToken), refusedReuse ? 403 : 200);
     }
     if (req.method !== 'HEAD') {
@@ -1026,11 +1032,6 @@ export function createLocalAccounts({
       if (!flags.reusableConfirmation) {
         consume(account, 'confirm');
         usedConfirmations.set(account.contactId, digest(code));
-        reportHosted(
-          'LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE',
-          url.pathname,
-          'A hosted site lets a local account confirmation link be used again until the account changes (hosted session F4 AUTH-04g). Mirage uses it once and answers 403 to a second use; set observed.confirmationLinkReuse to reusable, with evidence, to reproduce the hosted behaviour.',
-        );
       }
     }
     return redirect(res, `${profileUrl() ?? '/'}?Message=ConfirmEmailSuccess`);

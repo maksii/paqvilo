@@ -3,7 +3,9 @@
 // A business rule is a workflow row with category 2, type 1 (definition), statecode 1 (activated) and primaryentity = the
 // table. Only rules with processtriggerscope 2 (Entity: "Model-driven app forms and server") run on the server; Form and
 // All Forms scopes are client only and are left to the model-driven host (businessRulesFor). On create, update and upsert
-// the beforeWrite hook evaluates each server rule against the merged row (existing values with the payload over them):
+// the beforeWrite hook evaluates each server rule against the merged row (existing values with the payload over them). A single
+// write raises "show error message" later, after the stage 10 steps and before the stage 20 steps, for the values stage 10 left
+// (recorded 2026-12-24, two runs); a handler of a pack then runs a second time, for its error only.
 //   1. a trusted pack's businessRules['<workflowid>'](ctx) wins and returns { target?, error? };
 //   2. else the rule's XAML is parsed into the supported subset and its actions applied to the payload;
 //   3. else (XAML outside the subset) the rule reports BUSINESS_RULE_UNSUPPORTED once and does nothing.
@@ -35,12 +37,14 @@
 // per store revision.
 // ponytail: a workflow row written by a store-level path (not the records pipeline) inside an open transaction is seen by later
 // writes of that transaction only after it commits; workflow writes through the records pipeline drop the index at once.
+import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { traceDecision } from './dataverse-security.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { cdsHelpLink } from './plugin-fault.mjs';
 
 const CATEGORY_BUSINESS_RULE = 2;
 const TYPE_DEFINITION = 1;
@@ -79,9 +83,28 @@ const unsupported = (message) => {
   throw new Unsupported(message);
 };
 
-// The native fault of a server-side rule's "Show error message" is not known; the plug-in fault code 0x80040265
-// (InvalidPluginExecutionException) stands in, with the rule's message as the error message.
+// The fault of a rule's "Show error message": 400 0x80040265 with the rule's text (recorded 2026-12-24, two runs).
 const ruleError = (message) => new DataError(String(message), 400, 'BusinessRuleError', { innerCode: '0x80040265' });
+// Its annotations name the platform's own plug-in, and the trace lists each rule that ran. The recording gives the start and
+// the end of each trace line; the words between them are assumed.
+const CDS = 'Microsoft.PowerApps.CDS.';
+function ruleAnnotations(message, ran, failed) {
+  const started = (rule) => `Starting sync workflow '${rule.name}', Id: ${rule.workflowId}`;
+  const lines = ran.flatMap((rule) => [started(rule), `Sync workflow '${rule.name}' completed successfully`]);
+  const trace = [...lines, started(failed), `Sync workflow '${failed.name}' terminated with error '${message}'`].join(
+    '\r\n',
+  );
+  return {
+    [`${CDS}ErrorDetails.ApiExceptionSourceKey`]: 'Plugin/Microsoft.Crm.ObjectModel.SyncWorkflowExecutionPlugin',
+    [`${CDS}ErrorDetails.ApiExceptionMessageName`]: 'IsvAborted',
+    [`${CDS}ErrorDetails.ApiExceptionHttpStatusCode`]: '400',
+    [`${CDS}ErrorDetails.OperationStatus`]: '0',
+    [`${CDS}ErrorDetails.Plugin.PluginTrace`]: trace,
+    [`${CDS}HelpLink`]: cdsHelpLink('0x80040265'),
+    [`${CDS}TraceText`]: trace,
+    [`${CDS}InnerError.Message`]: message,
+  };
+}
 
 // ---- Parser
 
@@ -341,7 +364,8 @@ function runRule(state, c, mapping, rule, { operation, data, merged, creating })
 // Tracing: each rule run is one business-rule event on the write's span, naming the rule, how it ran, the columns it set and
 // the error it raised (a raised error fails the write); under a bulk span the rows' runs are one event and the span's
 // `businessRules` counts (dataverse-security.mjs traceDecision), never one event per row.
-function tracedRule(span, state, c, mapping, rule, facts) {
+// `changed` names the columns that the first run of a single write set: its second run, which is the traced one, sets none.
+function tracedRule(span, state, c, mapping, rule, facts, changed = null) {
   if (!span) return runRule(state, c, mapping, rule, facts);
   const before = { ...facts.data };
   const event = (attributes) =>
@@ -361,11 +385,50 @@ function tracedRule(span, state, c, mapping, rule, facts) {
     event({ mode: 'error', code: error?.code ?? null, error: error?.message ?? String(error) });
     throw error;
   }
-  const changed = Object.keys(facts.data).filter(
-    (key) => !Object.hasOwn(before, key) || before[key] !== facts.data[key],
-  );
-  event({ mode, changed });
+  event({ mode, changed: changed ?? changedColumns(before, facts.data) });
   return mode;
+}
+const changedColumns = (before, data) =>
+  Object.keys(data).filter((key) => !Object.hasOwn(before, key) || before[key] !== data[key]);
+
+const isRuleError = (error) => error?.code === 'BusinessRuleError';
+// Runs the rules of a write in order; the first error ends the write.
+function runRules(span, state, c, mapping, rules, facts, changed = new Map()) {
+  const ran = [];
+  for (const rule of rules) {
+    try {
+      tracedRule(span, state, c, mapping, rule, facts, changed.get(rule));
+      ran.push(rule);
+    } catch (error) {
+      if (isRuleError(error)) error.details.cdsAnnotations = ruleAnnotations(error.message, ran, rule);
+      throw error;
+    }
+  }
+}
+// The first of the two runs of a single write: it sets the values and leaves the errors of the rules to the second run.
+// Answers the columns that each rule set.
+function setRuleValues(state, c, mapping, rules, facts) {
+  const changed = new Map();
+  for (const rule of rules) {
+    const before = { ...facts.data };
+    try {
+      runRule(state, c, mapping, rule, facts);
+    } catch (error) {
+      if (!isRuleError(error)) throw error;
+    }
+    changed.set(rule, changedColumns(before, facts.data));
+  }
+  return changed;
+}
+// What the second run of a single write sees: the row before the first run with the changes of stage 10. A value that a rule
+// set in the first run is not in it: the rules before that one must not see it.
+function rowAfterPreValidation({ sent, start }, target, existing) {
+  const row = { ...start };
+  for (const [name, value] of Object.entries(target)) if (!isDeepStrictEqual(value, sent[name])) row[name] = value;
+  for (const name of Object.keys(sent))
+    if (!Object.hasOwn(target, name) && !name.includes('@') && !['statecode', 'statuscode'].includes(name))
+      row[name] = existing?.[name];
+  return row;
 }
 
 /**
@@ -380,7 +443,9 @@ function install(api, options = {}) {
     (ruleRows(api, state).get(String(table ?? '').toLowerCase()) ?? []).map((row) => ruleOf(row, state.parsed));
   api.businessRulesFor = rulesFor;
   api.businessRules = { diagnostics: () => [...state.reporter.diagnostics], describe: () => describe(api) };
-  api.recordHooks.add('beforeWrite', (c, mapping, { operation, data, existing }) => {
+  const serverRules = (mapping) => rulesFor(mapping.logicalName).filter((rule) => rule.scope === 'entity');
+  const currentSpan = () => (api.store.traces?.enabled ? api.store.traces.current() : null);
+  api.recordHooks.add('beforeWrite', (c, mapping, { operation, data, existing, businessRules: later }) => {
     // A workflow write drops the index; until the next commit nothing is cached, so a rolled-back rule never lingers.
     if (mapping.logicalName === 'workflow') {
       state.index = null;
@@ -388,12 +453,21 @@ function install(api, options = {}) {
       return;
     }
     if (operation === 'delete' || !data) return;
-    const rules = rulesFor(mapping.logicalName).filter((rule) => rule.scope === 'entity');
+    const rules = serverRules(mapping);
     if (!rules.length) return;
     const creating = operation === 'create' || (operation === 'upsert' && !existing);
     const merged = { ...existing, ...data };
-    const span = api.store.traces?.enabled ? api.store.traces.current() : null;
-    for (const rule of rules) tracedRule(span, state, c, mapping, rule, { operation, data, merged, creating });
+    const facts = { operation, data, merged, creating };
+    if (!later) return runRules(currentSpan(), state, c, mapping, rules, facts);
+    const start = { ...merged };
+    const changed = setRuleValues(state, c, mapping, rules, facts);
+    Object.assign(later, { rules, start, changed, sent: { ...data } });
+  });
+  api.recordHooks.add('afterPreValidation', (c, mapping, { operation, data, existing, businessRules: later }) => {
+    if (!later?.rules) return;
+    const merged = rowAfterPreValidation(later, data, existing);
+    const facts = { operation, data: { ...data }, merged, creating: operation === 'create' };
+    runRules(currentSpan(), state, c, mapping, later.rules, facts, later.changed);
   });
 }
 

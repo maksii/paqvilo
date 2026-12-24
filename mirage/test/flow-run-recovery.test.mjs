@@ -483,13 +483,14 @@ async function reminders(t, { state, at, limits } = {}) {
 test('a row trigger flow that waits and updates its own row stops at the trigger depth', async (t) => {
   const { runs, notes, elapse, touch } = await reminders(t);
   await touch();
-  await elapse(20);
+  await elapse(40);
   assert.ok(notes.some((entry) => entry.code === 'FLOW_TRIGGER_LIMIT'));
   assert.deepEqual([...new Set(runs.list().map((run) => run.status))], ['Succeeded']);
-  assert.equal(runs.list().length, 8);
+  // A hosted flow started itself 13 times in a row (recorded 2026-12-24, two runs), so the local limit is 32 and no longer 8.
+  assert.equal(runs.list().length, 32);
   // The next change of the row is a new chain.
   await touch();
-  assert.equal(runs.list().length, 9);
+  assert.equal(runs.list().length, 33);
 });
 
 test('the runs of a trigger chain count across a restart', async (t) => {

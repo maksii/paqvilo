@@ -79,7 +79,7 @@ Lense browser with the same panel, and Lense's lifecycle wrapper starts and stop
 
 - Built-in behaviour derives from exports, Solution metadata, settings and data. It never selects a rule by an
   organization, website name, custom table prefix or customer route. Behaviour an export cannot show is a per-site
-  `observed` setting with evidence.
+  `observed` setting.
 - No adjacent directory is imported automatically. Explicit `dataPacks` entries load trusted JavaScript modules relative
   to their catalogue or project file; pack ids must be unique, and a pack's `matches({ portal })` decides whether it
   applies to an imported portal. An unknown pack export is reported as `PACK_EXPORT_UNKNOWN`, not ignored. The built-in

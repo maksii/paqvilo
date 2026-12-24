@@ -12,6 +12,7 @@ import { requireRuntimeSources, selectsConfiguration } from './required-argument
 import { assertKnownOptions } from './known-options.mjs';
 import { assertPortalEntries, PREFLIGHT_OPTIONS } from './runtime-option-names.mjs';
 import { abortable, assertSignal, throwIfAborted } from './start-signal.mjs';
+import { configEvidenceFindings, configEvidenceFindingsOf } from './config-evidence.mjs';
 import { observedRedundancies } from './observed-settings.mjs';
 import { expectedKeys } from './close-matches.mjs';
 
@@ -673,6 +674,7 @@ async function composePreflight(given) {
     stateFile = null,
     pluginSandboxAssemblies = null,
     simulation,
+    configurationFindings = [],
     signal,
   } = options;
   const { readSandboxAssemblies } = await import('./plugin-uploaded.mjs');
@@ -706,7 +708,10 @@ async function composePreflight(given) {
         ...(sourceDir || solutionRoots.length ? [] : [NO_SOLUTIONS]),
         ...saved,
         ...(await secretFindings(description, savedState)),
+        ...configEvidenceFindings(options),
+        ...configEvidenceFindingsOf(options.project),
         ...observedRedundancies(observedSettings),
+        ...configurationFindings,
       ],
     });
   } finally {

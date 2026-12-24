@@ -517,7 +517,7 @@ function admitWebPages(rows, idColumn, context, legacyLucene, diagnostic) {
       severity: 'warning',
       component: 'searchindex',
       count: hidden.size,
-      message: `${hidden.size} web page(s) in a non-visible publishing state are left out of these search results. A hosted Power Pages site with Dataverse search lists them, with their title and indexed text, to every visitor, anonymous ones included; Mirage keeps them out. Set observed.searchUnpublishedPages to listed, with evidence, to reproduce the hosted results.`,
+      message: `${hidden.size} web page(s) in a non-visible publishing state are left out of these search results. A hosted Power Pages site with Dataverse search lists them, with their title and indexed text, to every visitor, anonymous ones included; Mirage keeps them out. Set observed.searchUnpublishedPages to listed to reproduce the hosted results.`,
     });
   return admitted;
 }

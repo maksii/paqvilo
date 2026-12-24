@@ -269,6 +269,11 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   tracked tree. Add reusable tools to `package.json` and the allowlist together. Never add automatic project-pack
   discovery or a business-name condition to core. Platform behaviour an export cannot reveal is a per-site `observed`
   setting with evidence.
+- A behaviour recorded on all recorded sites becomes the default of Mirage at once, without a setting. Add an `observed`
+  setting only when two recorded sites differ, and write in the guide what makes them differ, or that it is not known. If
+  the export shows the reason, read it from there instead. When no recorded site shows a value any more, remove its
+  behaviour, move the setting to `WITHOUT_EFFECT` (`mirage/lib/observed-settings.mjs`), so that an existing configuration
+  starts and is told to delete the line, and name it in the release notes. A changed default goes into `DEFAULTS` there.
 - Do not commit personal configuration, session discovery, tokens, browser cookies or live captures.
 - Original Paqvilo code is AGPL-3.0-only; third-party assets keep their own terms and notices.
 

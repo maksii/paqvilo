@@ -82,7 +82,9 @@ with the parser's message (`invalidJsonResponses`).
 
 One entry can cover a failure that many pages share, such as an error of a header template: give a `route` with `*`,
 or leave `route` out and give the `message`. An entry without `route` names Liquid errors only. A request with several
-different errors needs an entry for each of them.
+different errors needs an entry for each of them. Every
+[failed `fetchxml` query](dataverse-parity.md#when-a-liquid-query-runs) prints the same text; its `message` can name that
+text or the reason of the finding, for example `is not a valid date`.
 
 The list may be empty (`[]`): then every failure is unexpected, and a portal without failures passes. A file that holds
 only comments has no list and is refused.
@@ -130,6 +132,12 @@ separator: in de-DE `1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
     prints `Liquid error: Input string was not in a correct format.`
   - Not recorded: a column with `PrecisionSource` 1, the precision of the organization. Mirage prints it as in its own
     formatted value: with the precision of the record's currency, or of the column in the base currency.
+- A list (`DisplayValue` and `FormattedValue` of the grid data) and the formatted value of `/_api` write the same texts:
+  `(£1,234.56)` for an amount in the currency of the row and `(₴49,382.40)` for its `_base` column in the base currency.
+  `{{ row.x_money }}` and the value of `/_api` stay plain numbers. This is one recording with two reads, for a column with
+  `PrecisionSource` 2, currencies of two decimals, an English site and `negativecurrencyformatcode` 0. Not recorded: another
+  code, `PrecisionSource` 0 or 1, another site language, and the downloads: CSV
+  takes the text of the list, Excel the number.
 - `base_currency` prints the symbol and the decimals of the organization's base currency in the English format,
   `€1,234.50` or `(€1,234.50)`. It ignores its argument.
 - There is no `percent` filter: the number stays as it is. Write `{{ 0.5 | format: 'P0' }}`.
@@ -371,8 +379,8 @@ bytes) and sends nothing.
 `Cache-Control: no-cache, no-store, must-revalidate` (recorded, two runs). It is the same for a set, a row and a selected
 column, for a signed-in and an anonymous visitor, for a table that is enabled or not, and for a name that is no table.
 A [server logic](operations.md#calls-that-a-hosted-site-refuses) address answers them the same way (recorded, two runs).
-`$metadata`, `EntityDefinitions`, cloud flow, file and AI addresses under `/_api` were not recorded: they answer 406 only
-on a site with [`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md).
+`$metadata`, `EntityDefinitions`, cloud flow, file and AI addresses under `/_api` were not recorded: they answer 406 unless
+[`observed.webApiReadResponse`](../../docs/configuration.md) is `local`.
 
 A `GET` that is refused answers JSON, whatever its `Accept` header (recorded, two runs):
 
@@ -382,41 +390,39 @@ A `GET` that is refused answers JSON, whatever its `Accept` header (recorded, tw
 | No table of that name                       | 400 `9004010A`                                              |
 | Enabled, the visitor has no read permission | 403 `90040120`                                              |
 
-The recorded site has `Webapi/error/innererror` `true` and sends `innererror` with each. Set
-`observed.webApiInnerError: all-errors` for that; another recorded site sends none with these errors, which is the default.
+With `Webapi/error/innererror` `true` each of them has an `innererror`; without the setting none has one (both recorded).
 
 The diagnostics list shows `PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
 [`observed.requestValidation: diagnostic`](../../docs/configuration.md) turns the rule off.
 
 ## Site observations
 
-Set these in the site's `observed` block together with `observed.evidence` naming where you observed the behaviour
-([one text or one per setting](../../docs/configuration.md#observed-platform-behaviour)). Omitting a setting keeps the
+Set these in the site's [`observed`](../../docs/configuration.md#observed-platform-behaviour) block. Omitting a setting keeps the
 default.
 
-| Setting                         | Default      | Observed value and behaviour                                                                                                                                                                                                                                                   |
-| ------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `liquidEscapeOnce`              | `dotliquid`  | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                       |
-| `liquidStripHtmlScriptText`     | `remove`     | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                             |
-| `liquidDecimalStringMultiply`   | `dotliquid`  | `convert`: string inputs, including string site settings, are converted before multiplying by a decimal                                                                                                                                                                        |
-| `liquidTimesDispatch`           | `dotliquid`  | `observed`: captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand                                                                                                                  |
-| `liquidFilterErrors`            | `dotliquid`  | `observed`: captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type                                                                                                                                         |
-| `liquidFilterRegistration`      | `dotliquid`  | `observed`: captured filter registration: no `sort_natural`, and `slice` names its missing parameter; unknown filters still pass through                                                                                                                                       |
-| `liquidHtmlVoidSerialization`   | `dotliquid`  | `html`: parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                   |
-| `liquidHtmlSafeInput`           | `excluded`   | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                             |
-| `liquidPathAndQueryFragment`    | `uri`        | `query`: captured fragment handling by `path_and_query`                                                                                                                                                                                                                        |
-| `liquidRelativeQueryResolution` | `preserve`   | `root`: relative `add_query`/`remove_query` paths resolve from the site root and drop their fragment                                                                                                                                                                           |
-| `liquidRuntimeCompatibility`    | `dotliquid`  | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions                                            |
-| `liquidObjectCompatibility`     | `dotliquid`  | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                            |
-| `liquidServiceTags`             | `dotliquid`  | `observed`: captured errors or empty output for absent form, list, view and server-logic records and unavailable search, and the chart tag's markup (its data service: [charts](#charts)); no successful service execution                                                     |
-| `liquidMissingData`             | `diagnostic` | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                |
-| `liquidEditableMetadata`        | `minimal`    | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`) |
-| `redirect301`                   | `configured` | `temporary`: redirect records configured as 301 answer 302; canonical slash redirects and other codes are unchanged                                                                                                                                                            |
-| `webTemplateResponseNewline`    | `none`       | `crlf`: no-header web template responses (including text and JSON) end with an appended CRLF                                                                                                                                                                                   |
-| `webFileMimeCharset`            | `utf8`       | `source`: web files keep the attachment MIME type without an added UTF-8 charset                                                                                                                                                                                               |
-| `siteMarkerRedirect`            | `resolve`    | `null-reference`: marker-only redirect records answer 500 with the captured exception message (a URL or page target still wins); the body is a local diagnostic                                                                                                                |
-| `pageErrorPresentation`         | `diagnostic` | `generic-error`: see [error pages](#error-pages)                                                                                                                                                                                                                               |
-| `customErrors`                  | `enabled`    | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                           |
+| Setting                         | Default          | Values and behaviour                                                                                                                                                                                                                                                                           |
+| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `liquidEscapeOnce`              | `dotliquid`      | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                                       |
+| `liquidStripHtmlScriptText`     | `remove`         | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                                             |
+| `liquidDecimalStringMultiply`   | `convert`        | String inputs, including string site settings, are converted before multiplying by a decimal; `dotliquid` keeps the public reference                                                                                                                                                           |
+| `liquidTimesDispatch`           | `observed`       | Captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand; `dotliquid` keeps the public reference                                                                                                      |
+| `liquidFilterErrors`            | `observed`       | Captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type. The page prints the short text of the site, and the finding names the filter and the reason                                                                        |
+| `liquidFilterRegistration`      | `observed`       | Captured filter registration: no `sort_natural`, and `slice` names its missing parameter; unknown filters still pass through                                                                                                                                                                   |
+| `liquidHtmlVoidSerialization`   | `html`           | Parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                                           |
+| `liquidHtmlSafeInput`           | `excluded`       | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                                             |
+| `liquidPathAndQueryFragment`    | `query`          | Captured fragment handling by `path_and_query`; `uri` keeps the fragment as the public reference does                                                                                                                                                                                          |
+| `liquidRelativeQueryResolution` | `root`           | Relative `add_query`/`remove_query` paths resolve from the site root and drop their fragment; `preserve` keeps the path text and the fragment                                                                                                                                                  |
+| `liquidRuntimeCompatibility`    | `dotliquid`      | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions                                                            |
+| `liquidObjectCompatibility`     | `dotliquid`      | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                                            |
+| `liquidServiceTags`             | `observed`       | Captured errors or empty output for absent form, list, view and server-logic records and unavailable search, and the chart tag's markup (its data service: [charts](#charts)); no successful service execution. `COMPONENT_NOT_EXPORTED` names the list, view or advanced form that is missing |
+| `liquidMissingData`             | `diagnostic`     | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                                |
+| `liquidEditableMetadata`        | `minimal`        | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`)                 |
+| `redirect301`                   | `temporary`      | Redirect records configured as 301 answer 302; canonical slash redirects and other codes are unchanged. `configured` answers the configured code                                                                                                                                               |
+| `webTemplateResponseNewline`    | `crlf`           | No-header web template responses (including text and JSON) end with an appended CRLF; `none` leaves it out                                                                                                                                                                                     |
+| `webFileMimeCharset`            | `source`         | Web files keep the attachment MIME type without an added UTF-8 charset; `utf8` adds it                                                                                                                                                                                                         |
+| `siteMarkerRedirect`            | `null-reference` | Redirect records that name only a site marker answer 500 (a URL or page target still wins). The finding `REDIRECT_SITE_MARKER_NULL_REFERENCE` names the redirect and the page of the marker: give the record that page or a URL. `resolve` follows the marker                                  |
+| `pageErrorPresentation`         | `generic-error`  | The error page of the site, see [error pages](#error-pages); `diagnostic` prints the reason on the page                                                                                                                                                                                        |
+| `customErrors`                  | `enabled`        | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                                           |
 
 ## Configuration records
 
@@ -743,16 +749,16 @@ access permissions](https://learn.microsoft.com/en-us/power-pages/security/websi
   `searchindex` results contain no facets.
 - With no indexed table, or Dataverse search off for the organization (`isexternalsearchindexenabled` or the platform setting
   `IsExternalSearchIndexEnabled` false), search
-  returns no results and `PORTAL_SEARCH_UNAVAILABLE`; with `liquidServiceTags: observed` it renders the observed Liquid
-  error. An export that selects legacy search (`Search/EnableDataverseSearch` false) still searches local data when
+  returns no results and `PORTAL_SEARCH_UNAVAILABLE`; by default it renders the observed Liquid error
+  (`liquidServiceTags: observed`). An export that selects legacy search (`Search/EnableDataverseSearch` false) still searches local data when
   the organization's index is off, because the local scan needs no index; with live data or live pages it does not.
   When the export has no `/search/` page, the default local page keeps the selected language, query and record type
   while paging. See [local portal routes](operations.md#local-portal-routes).
 
 ## Charts
 
-`{% chart id: '<chart id>' viewid: '<view id>' %}` with `liquidServiceTags: observed` writes the platform's chart
-markup, a `div.crm-chart` naming the chart, the view, the language and the chart service. The platform chart script
+`{% chart id: '<chart id>' viewid: '<view id>' %}` writes the platform's chart
+markup (unless `liquidServiceTags` is `dotliquid`), a `div.crm-chart` naming the chart, the view, the language and the chart service. The platform chart script
 (on a page whose captured platform shell loads it) draws it from
 `GET /_services/visualizations/get-chart-builder?chartId=&viewId=`, which Mirage answers from the exported system
 chart (`Entities/<table>/Visualizations/`) and view (`mirage/lib/portal-chart-builder.mjs`), with the keys of the hosted
@@ -779,8 +785,9 @@ answer:
 
 ## Error pages
 
-`pageErrorPresentation: generic-error` replaces the simulator diagnostic for every HTTP 500 server exception of a GET
-page request with the page a hosted site returned for each one: a rewrite layout or route handler
+Every HTTP 500 server exception of a GET page request answers the page that the recorded sites returned for each one
+(`pageErrorPresentation: generic-error`, the default). The page names no reason. Read it in the findings (`/_sim/`); the
+response header `x-sim-error-code` has the code of the finding. These exceptions are: a rewrite layout or route handler
 failure, a refused page address, a site-marker redirect's null
 reference, the legacy CMS file browser and a failed page render. The page has the generic title and a dialog with the
 heading, `Error ID # [<id>]` (a fresh local UUID) and the UTC time; no exception text is shown. Before the dialog a
@@ -792,8 +799,8 @@ telemetry scripts and stylesheet are not produced. An exported `Portal Generic E
 the same dialog, after the same server log: Mirage chooses the localized snippet, honors its Text or HTML type and skips
 Liquid. The hosted site observed had no such snippet, so its place in the dialog is inferred; another hosted site showed
 the snippet with `Error ID: [<id>]`, date and portal ID lines, which the newer dialog replaces. Other methods, statuses
-and API responses retain their normal response; without the setting the simulator diagnostic names the exception. One page
-has this error page without the setting too: a page whose form reads a table over
+and API responses retain their normal response; with `pageErrorPresentation: diagnostic` the page of
+the simulator names the exception. One page has the error page of the site also then: a page whose form reads a table over
 [the limit of joins](dataverse-parity.md#joins-that-permissions-add). [Power
 Pages error log](https://learn.microsoft.com/en-us/power-pages/admin/view-portal-error-log).
 

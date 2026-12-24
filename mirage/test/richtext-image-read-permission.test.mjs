@@ -1,4 +1,4 @@
-// @test-kind security: on the portal's origin the Dataverse path answers only the image column of a rich text file, by the visitor's own Read permission on that row, and a stored page or script goes out as bytes that a browser never runs
+// @test-kind security: on the portal's origin the Dataverse path answers only the image and the file column of a rich text file (the file: recorded 2026-12-24 in two runs, 200 as application/octet-stream), by the visitor's own Read permission on that row, and a stored page or script goes out as bytes that a browser never runs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONTACT, OTHER_CONTACT, rowId, ticketSite } from './support/ticket-forms-site.mjs';
@@ -25,13 +25,13 @@ async function fixture(t, operations) {
       body,
     });
   /** Stores a file in a new row as the editor does: the row's ID. */
-  const store = async (bytes, name) => {
+  const store = async (bytes, name, column = 'msdyn_imageblob') => {
     const created = await call(member, 'POST', '/_api/msdyn_richtextfiles', '{"msdyn_name":"Image"}', {
       'content-type': 'application/json',
     });
     assert.equal(created.status, 204);
     const id = created.headers.get('entityid');
-    const uploaded = await call(member, 'PUT', `/_api/msdyn_richtextfiles(${id})/msdyn_imageblob`, bytes, {
+    const uploaded = await call(member, 'PUT', `/_api/msdyn_richtextfiles(${id})/${column}`, bytes, {
       'content-type': 'application/octet-stream',
       'x-ms-file-name': name,
     });
@@ -39,6 +39,7 @@ async function fixture(t, operations) {
   };
   return { site, member, visitor, call, store };
 }
+const file = (id) => `/api/data/v9.1/msdyn_richtextfiles(${id})/msdyn_fileblob/$value?size=full`;
 const image = (id) => `/api/data/v9.1/msdyn_richtextfiles(${id})/msdyn_imageblob/$value?size=full`;
 
 test('the image is read only with the Read permission on its table', async (t) => {
@@ -58,6 +59,21 @@ test('the image is read only with the Read permission on its table', async (t) =
   assert.equal((await call(member, 'GET', image(rowId('e', 9)))).status, 404);
 });
 
+test('an attached file is read only with the Read permission, as bytes that no browser runs', async (t) => {
+  const { member, visitor, call, store } = await fixture(t);
+  const bytes = Buffer.from('<!doctype html><script>top.ran=1</script>');
+  const { id, status } = await store(bytes, 'x_notes.txt', 'msdyn_fileblob');
+  assert.equal(status, 204);
+  const read = await call(member, 'GET', file(id));
+  assert.equal(read.status, 200);
+  assert.equal(read.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(read.headers.get('content-disposition'), 'inline; filename=x_notes.txt');
+  assert.equal(read.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await read.arrayBuffer()), bytes);
+  for (const cookie of [visitor, '']) assert.equal((await call(cookie, 'GET', file(id))).status, 403);
+  assert.equal((await call(member, 'GET', file(rowId('e', 9)))).status, 404);
+});
+
 test('a permission to create without Read stores an image that its author cannot read', async (t) => {
   const { member, call, store } = await fixture(t, ['create', 'update']);
   const { id } = await store(PIXEL, 'picture.png');
@@ -71,7 +87,7 @@ test('no other table, column, row address or method answers on the Dataverse pat
   for (const [method, path] of [
     ['GET', `/api/data/v9.1/msdyn_richtextfiles(${id})`],
     ['GET', '/api/data/v9.1/msdyn_richtextfiles'],
-    ['GET', `/api/data/v9.1/msdyn_richtextfiles(${id})/msdyn_fileblob/$value`],
+    ['DELETE', file(id)],
     ['GET', `/api/data/v9.1/msdyn_richtextfiles(${id})/msdyn_name/$value`],
     ['GET', `/api/data/v9.1/x_tickets(${rowId('d', 1)})`],
     ['GET', `/api/data/v9.1/x_tickets(${rowId('d', 1)})/x_photo/$value?size=full`],

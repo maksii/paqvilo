@@ -192,7 +192,8 @@ test('local-only visitor refuses outbound reads when mode changes during its ren
     },
   };
   const query = '<fetch><entity name="widget"><attribute name="widgetid"></attribute></entity></fetch>',
-    template = `{% fetchxml first %}${query}{% endfetchxml %}{% fetchxml second %}${query}{% endfetchxml %}`;
+    // The second read comes after the change of mode, which the first one makes.
+    template = `{% fetchxml first %}${query}{% endfetchxml %}{{ first.results.entities.size }}{% fetchxml second %}${query}{% endfetchxml %}{{ second.results.entities.size }}`;
   const { app, contacts } = await fixture(t, { liveBridge, template }),
     visitor = await createPortalSession({ origin: app.url, contactId: contacts[0].contactid });
   ownedFixture(t).add(() => visitor.close());

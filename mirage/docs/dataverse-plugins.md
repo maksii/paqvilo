@@ -169,12 +169,13 @@ pluginAssemblySources:
   compare: content
 ```
 
-`folders` and `exclude` accept the same paths as the short form. `compare: time` (the default) warns when a source is newer
-than the DLL. `compare: content` compares the hash of each source with the one in the portable PDB of the build, embedded or
-beside the DLL. It also finds a newer DLL that was built from another checkout, and a source that was removed since. A new
+`folders` and `exclude` accept the same paths as the short form. Without `compare`, Mirage compares the content of a
+project whose build has a matching portable PDB, and the timestamps of any other. `compare: time` always warns when a
+source is newer than the DLL. The comparison by content takes the hash of each source from the portable PDB of the build,
+embedded or beside the DLL. It also finds a newer DLL that was built from another checkout, and a source that was removed since. A new
 timestamp or other line endings alone do not warn. For a referenced project, put its DLL and PDB in the builds folder too.
 Mirage compares timestamps for a source the PDB does not name. Without a matching portable PDB or project it does so for
-the whole project, and reports `PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE`.
+the whole project. State `compare: content` to be warned about that (`PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE`).
 
 An affected DLL gets one `PLUGIN_ASSEMBLY_BUILD_STALE` warning. The bootstrap report and
 [preflight](capabilities-and-preflight.md) name the source and DLL; preflight's exit code changes only with `--strict`
@@ -252,7 +253,11 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
 
 - **Filtering.** Update filtering uses the columns present in the Target before each step (unchanged authored values,
   columns added by earlier steps, and the implicit primary key); it tests presence, not value changes. A Create step
-  with filtering attributes fires only when the Target carries one of them.
+  with filtering attributes fires only when the Target carries one of them. A value, `null` and an empty text count alike.
+  From stage 20 on, every Target carries the primary key, `statecode`, `statuscode`, `ownerid` and `createdon`, so a step
+  filtered on one of these runs for every Create, also for each row of `CreateMultiple` and as an asynchronous step
+  (recorded 2026-12-24, two runs). Not recorded: such a filter on a stage 10 step, which Mirage runs only when the request
+  names the column, and filters on other columns that the platform fills.
 - **Order of checks on Create.** The table-level grant gate precedes all handlers; then stages 10 and 20, declarative
   rules and their effects, the portal row-scope check (after stage 20, so local rules can establish a relationship
   first), then stage 40. A row scope that is not met there while a synchronous stage 40 step (pack handler or CLR) runs
@@ -264,14 +269,21 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   lookups the request sends: a lookup that only a server-side step sets or changes is not checked against the
   visitor's table permissions, as natively (observed for Create and Update: the portal checks the request
   before Dataverse runs the pipeline; the same lookup sent by the client is refused with 403 `90040106`).
-  This is about table permissions. Column security does check what a step adds, see the next point.
-- **Column security of a step's columns.** A secured lookup that a stage 10 or 20 step adds to the Target, or sets to null
+  This is about table permissions in a portal. The next two points are about the Dataverse Web API.
+- **Column security of a step's columns.** A secured column that a stage 10 or 20 step adds to the Target, or sets to null
   there, is checked after stage 20, as if the caller had sent it. Without the update permission a `PATCH` answers 403
-  `0x8004f507` and writes nothing. Without the create permission a `POST` answers 403 `0x8004f502` (recorded 2026-12-24, two
-  runs). To write such a column for every caller, use the system service (`CreateOrganizationService(null)`). Mirage
-  applies the same rule to other secured columns and to the rows of `CreateMultiple` and `UpdateMultiple`. Both are
-  inferred. In a portal with enhanced authorization Mirage checks only the lookups that a step adds. That is not
-  recorded. A column the caller sends is checked before the steps run, also when a step removes it.
+  `0x8004f507` and writes nothing. Without the create permission a `POST` answers 403 `0x8004f502`. In `CreateMultiple` and
+  `UpdateMultiple` one such row fails the whole request (recorded 2026-12-24, two runs). The caller of the request counts,
+  not the user that the step is registered to run as (recorded, two runs). To write such a column for every caller, use the
+  system service (`CreateOrganizationService(null)`). In a portal with enhanced authorization Mirage checks only the
+  lookups that a step adds. That is not recorded. A column the caller sends is checked before the steps run, also when a
+  step removes it.
+- **Append and AppendTo for a step's lookups.** A lookup that a stage 10 step adds to a Web API `POST` needs AppendTo on the
+  table of the looked-up row and Append on the written table, as if the caller had sent it. Without them the answer is 403
+  `0x80040220`, and the row is not written. A lookup that a stage 20 step adds needs neither, on create and on update
+  (recorded 2026-12-24, two runs). Not recorded: a stage 10 step on an update or an upsert, a step that replaces a lookup
+  the caller sent, stage 40, bulk requests, rows created inside another row, SOAP, and a step that changes the owner.
+  Mirage asks for both rights in a bulk request, after stage 10 and after stage 20, and for neither in the other cases.
 - **Transactions.** Top-level PreValidation runs outside the transaction (`IsInTransaction` false), and its SDK writes
   commit independently and survive a later rejection. Nested PreValidation and stages 20 and 40 join the caller's
   transaction. An SDK write that fails inside a synchronous plug-in invalidates the enclosing transaction; catching the
@@ -299,6 +311,26 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   exception carries neither. A step-id handler declares the fault by throwing
   `{ pluginFault: 'InvalidPluginExecutionException', message, errorCode? }`; a plug-in type handler's exception is
   always that fault. The portal Web API wraps these faults in its own envelope.
+- **Answer of a step that throws.** Recorded for a synchronous Create step over the Web API and SOAP (2026-12-24, two
+  runs):
+
+  | The step                                                              | Status and code                    | `ErrorDetails`                                               |
+  | --------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------ |
+  | lets out any other exception                                          | 400 `0x80040224`                   | none                                                         |
+  | throws `InvalidPluginExecutionException`                              | 400 `0x80040265`                   | `OperationStatus`, `SubErrorCode`, `Plugin.*`                |
+  | throws it with `PluginHttpStatusCode.Conflict`                        | 409 `0x80048d08`                   | the same                                                     |
+  | lets out the fault of a `Retrieve` that finds no row                  | 404 `0x80040217`, the fault's text | `ApiException*`, with the Depth of the `Retrieve`            |
+  | creates a row in a custom API, and a step of that row's Create throws | as the inner exception             | those of the inner exception, `Plugin.*` with the inner type |
+
+  SOAP answers 500 with the same code and details. `TraceText` names the plug-in and the step that ran, with the name of
+  the assembly, not the namespace of the type: `[<assembly>: <type>]`, then `[<step id>: <step name>]`. For a nested
+  fault it names the outer one. The lines that the plug-in traced follow; without one, nothing follows.
+
+  Update and Delete steps answer in the same way. This is not recorded. Also not recorded, and answered as an
+  `InvalidPluginExecutionException` without a status: another `PluginHttpStatusCode`, one of an asynchronous step, of a
+  custom API's own plug-in, and one that a portal request or a calling plug-in meets. A JavaScript handler has no status
+  to give, and passes a fault of its own service calls on without a trace text.
+
 - **Update rebase.** After PreOperation, Update re-reads the row and patches the latest saved values with the current
   Target and staged defaults: a field changed by a nested SDK write survives unless the Target names it.
 - **Retrieve** reads after PreValidation and PreOperation; a ColumnSet change affects the returned attributes, and
@@ -307,7 +339,8 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
 - **Read writes.** A Retrieve or RetrieveMultiple step may write through the SDK. A portal or Web API read whose steps
   run gets a read-operation boundary: the read is not transacted, its steps' SDK writes commit in their own transaction
   queued behind any open one (the step sees its own writes; others see them after commit), and they stay when the read
-  later faults. A direct synchronous read without that boundary rejects original SDK writes.
+  later faults (recorded 2026-12-24, two runs, for stage 40 of RetrieveMultiple). A direct synchronous read without that
+  boundary rejects original SDK writes.
 - Operation flags, identities, parents, rollback boundaries and event chains belong to the active operation across
   asynchronous waits; an independent request cannot inherit them.
 
@@ -322,7 +355,7 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
 | RetrievePrincipalAccess, RetrieveSharedPrincipalsAndAccess                                               | Own pipeline with outputs (`AccessRights`, `PrincipalAccesses`); `IsAutoTransact` false; a team holding only a share reports the shared rights.                                                                                                                                                                                                                                                                                                                                                                   |
 | Update that sets `statecode`                                                                             | Runs SetStateDynamicEntity inside its main operation, one level deeper (a local model).                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Upsert, UpsertMultiple, SetState steps                                                                   | Accepted. Upsert and UpsertMultiple steps run for [elastic tables only](#steps-on-upsert), SetState steps never. SDK Upsert reads the record (by id or by `KeyAttributes` of a declared alternate key) and runs Create or Update; a target with [both an `Id` and a key](dataverse-api.md#soap-organization-service) answers as over SOAP. On an elastic table it runs the steps on Upsert. UpsertMultiple runs CreateMultiple for new records, then UpdateMultiple, inside its UpsertMultiple/30 main operation. |
-| Web API PATCH without `If-Match`                                                                         | Runs inside an Upsert main operation: a RetrieveMultiple existence check (QueryExpression on the key, no columns, TopCount 2), then Create or Update. `If-Match: *` and ETag requests skip the Upsert frame; If-Match on a missing row answers 404 `0x80040217` before any pipeline.                                                                                                                                                                                                                              |
+| Web API PATCH without `If-Match`                                                                         | Runs inside an Upsert main operation: a RetrieveMultiple existence check (QueryExpression on the key, no columns, TopCount 2), then Create or Update. A Create that a step of the Update issues has the Upsert as its parent, from stages 10, 20 and 40 (recorded 2026-12-24, two runs). `If-Match: *` and ETag requests skip the Upsert frame; If-Match on a missing row answers 404 `0x80040217` before any pipeline.                                                                                           |
 | Merge                                                                                                    | SDK and Web API Merge on a mergeable table run the Merge pipeline around its Updates in one transaction: the subordinate is deactivated, then marked merged, and the target is written only when it gains values. On a table without a Merge filter SDK Merge fails with `0x80040800`.                                                                                                                                                                                                                            |
 | DeleteMultiple (elastic table)                                                                           | The bulk step once and the Delete steps of each row in every stage ([elastic tables](#bulk-messages-of-an-elastic-table)).                                                                                                                                                                                                                                                                                                                                                                                        |
 | DeleteMultiple (standard table)                                                                          | PreValidation of the bulk step and of each target's Delete, then 405 `0x8004023b`.                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -570,7 +603,10 @@ user (`# Portals-<site>`, the website record's name without a trailing ` - <subd
 with standard authorization a portal read creates none and, before any write, reports the visitor's contact. A real-time classic workflow
 that runs inside a portal call (an interpreted designer workflow triggered by the call's write) keeps
 `IsPortalsClientCall` true and `PortalsContactId` the contact on its writes at depth 2, while a plug-in's own SDK
-calls clear both; a background workflow job's operations report false and the empty GUID. The workflow's reads of
+calls clear both; a background workflow job's operations report false and the empty GUID. The Update that Dataverse runs
+inside a one-to-many Associate belongs to the portal call too and has the same caller. This is recorded for the create
+dialog of a subgrid (2026-12-24, two runs). For `$ref` requests on a collection, for a row created through the collection
+of its parent and for Disassociate the caller is not recorded: Mirage uses the same rule. The workflow's reads of
 its records do not reach the plug-in pipeline, and a trusted pack handler's writes are its own API calls, so neither
 carries the portal facts. Evidence-qualified `context.interfaceVersion: 7` supplies
 environment id, tenant id, application-user status and user-agent presence.
@@ -699,8 +735,10 @@ seconds. Message inputs keep their typed shapes; unknown SDK value types fail wi
   webhooks only)". The platform's 80/443 port restriction is not applied.
 - **Synchronous** steps wait for the endpoint inside the operation. 2xx lets it commit; anything else, or no answer,
   fails it with "Endpoint unavailable" (`0x80040265`) and rolls back. A request already sent cannot be recalled:
-  `SERVICE_ENDPOINT_SENT_BEFORE_ROLLBACK` or `SERVICE_ENDPOINT_SEND_INDETERMINATE` records it. SDK calls from plug-ins
-  post through the synchronous I/O bridge worker.
+  `SERVICE_ENDPOINT_SENT_BEFORE_ROLLBACK` or `SERVICE_ENDPOINT_SEND_INDETERMINATE` records it. While the endpoint has not
+  answered, other requests, also those of the endpoint itself, read and change the committed rows, as
+  [during CLR execution](#service-callbacks-during-clr-execution). SDK calls from plug-ins post through the synchronous I/O
+  bridge worker.
 - **Asynchronous** steps post after commit; a non-2xx answer leaves a Failed job (31). The job stays Locked while its
   POST runs without holding back later jobs; if its row is gone when the answer arrives, `PLUGIN_ASYNC_JOB_MISSING` is
   recorded. Query failed jobs by `statuscode` 31 and `owningextensionid`.
@@ -1086,8 +1124,8 @@ synchronous steps only; asynchronous steps still run. Choices apply to that oper
 own. They do not grant row access or skip a custom API main operation. The step-id limit is three, or the export's
 `OrgDbOrgSettings` `BypassBusinessLogicExecutionStepIdsLimit`.
 
-Bypass keeps an extension classified as `system` or `microsoft` with evidence:
-`observed.businessLogicOwnership[componentGuid] = { kind, evidence }` for a step, workflow or expression.
+Bypass keeps an extension classified as `system` or `microsoft`:
+`observed.businessLogicOwnership[componentGuid] = { kind }` for a step, workflow or expression.
 Customization level, namespaces and publisher names do not establish ownership; unclassified trusted adapters are
 treated as custom and report `PLUGIN_BYPASS_OWNERSHIP_UNKNOWN`; the capability registry lists source step
 classifications under `source-plugin-bypass-ownership`. The `ismanaged=true` plus `customizationlevel=0` edit
@@ -1169,7 +1207,8 @@ Handlers and CLR runs write `plugintracelog` rows according to `organization.plu
 exceptions, 2 all); the platform setting `PluginTraceLogSetting` wins over the row. As recorded natively, `messageblock` joins trace lines with CRLF and keeps the last 10240
 characters; `typename` is assembly-qualified; `configuration` and `secureconfiguration` are the step's; `requestid` is
 the context's; `performanceconstructorduration` is 0; `exceptiondetails` is empty after success and names the
-`OrganizationServiceFault` after an `InvalidPluginExecutionException`. Trace rows survive failed business transactions
+`OrganizationServiceFault` after a failed run of a synchronous step (recorded for Create). After another exception than
+`InvalidPluginExecutionException` the row of an asynchronous step has the message alone, which is not recorded. Trace rows survive failed business transactions
 and SDK savepoint rollbacks; nothing else does. If saving the trace also fails, both errors are reported in an
 `AggregateError` whose cause is the business rejection. Trace cleanup is not modelled.
 
@@ -1250,17 +1289,15 @@ parity.
 ## Configure source facts
 
 PAC can export an SDK message id without its name. Create, Update, Delete, Retrieve and RetrieveMultiple ids are
-platform constants; for other messages add `observed.sdkMessages` entries with the exact id, name and evidence. Mirage
+platform constants; for other messages add `observed.sdkMessages` entries with the exact id and name. Mirage
 does not guess a message from a step label. Map an exported type name to C# source with `observed.pluginSources`, in the
 site's `mirage.observed` (catalogue) or the portal's `observed` (project manifest):
 
 ```yaml
 observed:
-  evidence: Plugin sources and SDK message names verified for this project.
   pluginSources:
     Vendor.Plugins.CustomerRules:
       path: components/Plugins/CustomerRules.cs
-      evidence: Type declaration matches the exported PluginType name.
 ```
 
 Each `path` resolves inside the entry's trusted `root`. Without `root` it is the catalogue's `sourceRoot` (catalogue)
@@ -1318,8 +1355,9 @@ succeeds. It runs the same handler with `deferred: { delayMs, data }` and the tr
 handler reads current rows through its service. A follow-up is a local model: native Dataverse has no System Job of
 the step for it. It persists, resumes after a restart and fails on its own, like any job.
 
-On a Power Pages basic form a `reject(message)` or `InvalidPluginExecutionException` shows the plug-in message only when
-`Site/EnableCustomPluginError` is `true` ([forms and lists](forms-lists-parity.md)). The
+On a Power Pages basic form a `reject(message)` or `InvalidPluginExecutionException` shows the plug-in message to a
+signed-in contact, also when `Site/EnableCustomPluginError` is absent or `false` ([forms and
+lists](forms-lists-parity.md) has the recordings and the cases that are not recorded). The
 [demo plug-in project](../../examples/project/components/DataversePlugins/README.md) has C# sources, exported
 registrations and matching local models; compare a model with authorized live execution through
 [project tests](data-packs.md).

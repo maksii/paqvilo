@@ -260,8 +260,66 @@ test('a missing file is reported at the start, answers 404 and is no longer repo
   assert.deepEqual(await missing(), []);
 });
 
+const REPORT = '<iframe title="Dashboard" src="https://app.powerbi.com/reportEmbed?reportId=1"></iframe>';
+
+test('confinement answers the known services locally for a project that states no localResources, and says so once', async (t) => {
+  const { app, sourceDir, diagnostics } = await site(t, undefined);
+  await fs.writeFile(
+    path.join(sourceDir, 'web-templates/Main.webtemplate.source.html'),
+    PAGE.replace('</body>', REPORT + '</body>'),
+  );
+  await app.reload();
+  const read = async () => {
+    const response = await fetch(app.url + '/');
+    return { html: await response.text(), policy: response.headers.get('content-security-policy') };
+  };
+  const { html, policy } = await read();
+  assert.match(html, /<script src="\/_sim-local\/resources\/0\/script\?id=G-1">/);
+  assert.match(html, /<iframe title="Dashboard" src="\/_sim-local\/resources\/1\/iframe\?reportId=1">/);
+  // Every other external address stays, and the policy blocks it as before.
+  assert.match(html, /src="https:\/\/cdn\.contoso\.test\/lib\.js\?v=2" integrity="sha256-AAAA"/);
+  assert.doesNotMatch(policy, /https:/);
+  await read();
+  const found = (await diagnostics()).filter(({ code }) => code === 'LOCAL_RESOURCE_STAND_IN');
+  assert.deepEqual(
+    found.map(({ severity, standIn }) => [severity, standIn]),
+    [['info', 'telemetry, report-embed']],
+  );
+  for (const service of ['Application Insights', 'Google Tag Manager', 'Google Analytics', 'Clarity', 'Power BI'])
+    assert.match(found[0].message, new RegExp(service));
+  assert.match(found[0].message, /a stand-in, not the service.*localResources: \[\]/);
+  const status = await (await fetch(app.url + '/_sim/api/status')).json();
+  assert.deepEqual(status.localResources, [
+    { standIn: 'telemetry', derived: true },
+    { standIn: 'report-embed', derived: true },
+  ]);
+});
+
+test('the derived stand-ins need confinement and leave admitted external content alone', async (t) => {
+  for (const contentPolicyDefaults of [
+    { confinePortalPages: false },
+    {},
+    { confinePortalPages: true, externalAssets: true },
+  ]) {
+    const { app } = await site(t, undefined, { contentPolicyDefaults });
+    const html = await (await fetch(app.url + '/')).text();
+    assert.match(html, /src="https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=G-1"/);
+    assert.doesNotMatch(html, /_sim-local\/resources/);
+    assert.notEqual((await fetch(app.url + '/_sim-local/resources/0/script')).status, 200);
+  }
+  const { app } = await site(t, undefined, {
+    contentPolicyDefaults: { confinePortalPages: true, externalFrameOrigins: ['https://app.powerbi.com'] },
+  });
+  const status = await (await fetch(app.url + '/_sim/api/status')).json();
+  assert.deepEqual(status.localResources, [{ standIn: 'telemetry', derived: true }]);
+  // A stated list is the whole choice.
+  const stated = await site(t, [{ standIn: 'report-embed' }]);
+  const html = await (await fetch(stated.app.url + '/')).text();
+  assert.match(html, /src="https:\/\/www\.googletagmanager\.com/);
+});
+
 test('a page without mapped resources is served unchanged', async (t) => {
-  const { app } = await site(t, undefined);
+  const { app } = await site(t, []);
   const html = await (await fetch(app.url + '/')).text();
   assert.match(html, /src="https:\/\/cdn\.contoso\.test\/lib\.js\?v=2" integrity="sha256-AAAA"/);
   assert.doesNotMatch(html, /_sim-local\/resources/);

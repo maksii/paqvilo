@@ -154,7 +154,7 @@ const query = 'widgets?$select=name&$expand=';
 const withList = (name) => `${name}($select=name;$expand=listid($select=name))`;
 
 test('multiple expanded lookups each return their nested list in one request', async (t) => {
-  const send = await lookupRequests(t, catalog());
+  const send = await lookupRequests(t, catalog(), observedConfig({ dataverseExpandLimit: 'root' }));
   for (const request of [send, inBatch(send)]) {
     for (const count of [9, 13, 15]) {
       const names = terms.slice(0, count);
@@ -178,7 +178,7 @@ test('multiple expanded lookups each return their nested list in one request', a
 test('joined collection reads count nested links while a keyed read can project sixteen lookups', async (t) => {
   const state = catalog();
   const id = state.tables.widget[0].widgetid;
-  assert.throws(() => observedConfig({ dataverseExpandLimit: 'joined' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ dataverseExpandLimit: 'joined' }));
   const send = await lookupRequests(
     t,
     state,

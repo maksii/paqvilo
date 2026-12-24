@@ -31,6 +31,7 @@ import { tracedFetch } from './trace-hosts.mjs';
 import { registrationSnippetText } from './registration-snippet-text.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { grantContactRoles } from './site-tables.mjs';
+import { cutText } from './runtime-diagnostics.mjs';
 import { createFederatedSignIn } from './sign-in-federation.mjs';
 import { CLAIM_TYPES, FederationProblem } from './identity-federation.mjs';
 
@@ -179,6 +180,15 @@ const escapeHtml = (value) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
+
+// What a request gives is quoted this far in a finding and on the sign-in page, and this many of its names.
+const QUOTED_CHARS = 100;
+const QUOTED_NAMES = 10;
+const quotedNames = (names) => {
+  const quoted = names.slice(0, QUOTED_NAMES).map((name) => cutText(name, QUOTED_CHARS));
+  if (names.length > quoted.length) quoted.push(`and ${names.length - quoted.length} more`);
+  return quoted;
+};
 
 class SignInProblem extends Error {
   constructor(message, code, status = 400) {
@@ -785,7 +795,7 @@ export function createExternalSignIn({
     const resolved = resolveProvider(providerList(), provider);
     if (!resolved)
       throw new SignInProblem(
-        `The provider "${String(provider)}" is not an identity provider of this site.`,
+        `The provider "${cutText(String(provider), QUOTED_CHARS)}" is not an identity provider of this site.`,
         'EXTERNAL_LOGIN_PROVIDER_UNKNOWN',
       );
     return challenge(res, resolved, { returnUrl, loginHint, language: languageCode(null), cookies });
@@ -839,7 +849,7 @@ export function createExternalSignIn({
         res,
         url,
         new SignInProblem(
-          `The provider "${String(providerName ?? '')}" is not an identity provider of this site.`,
+          `The provider "${cutText(String(providerName ?? ''), QUOTED_CHARS)}" is not an identity provider of this site.`,
           'EXTERNAL_LOGIN_PROVIDER_UNKNOWN',
         ),
         { returnUrl, invitationCode },
@@ -862,7 +872,6 @@ export function createExternalSignIn({
     const query = Object.fromEntries(url.searchParams);
     const prompt = text(query.prompt ?? form.prompt);
     const ignored = [];
-    if (prompt && !PROMPT_VALUES.includes(prompt.toLowerCase())) ignored.push(`prompt=${prompt}`);
     const allowed = new Map(provider.dynamicParameters.map((name) => [name.toLowerCase(), name]));
     const parameters = {};
     for (const [name, value] of Object.entries(query)) {
@@ -871,11 +880,14 @@ export function createExternalSignIn({
       if (allowed.has(lowered) && value.length <= 1000) parameters[allowed.get(lowered)] = value;
       else ignored.push(name);
     }
-    if (ignored.length)
+    const quoted = quotedNames(ignored);
+    if (prompt && !PROMPT_VALUES.includes(prompt.toLowerCase()))
+      quoted.unshift(`prompt=${cutText(prompt, QUOTED_CHARS)}`);
+    if (quoted.length)
       diagnostic({
         code: 'EXTERNAL_LOGIN_PARAMETER_IGNORED',
         severity: 'info',
-        message: `ExternalLogin ignored ${ignored.join(', ')}: prompt must be one of ${PROMPT_VALUES.join(', ')}, and other parameters need AllowedDynamicAuthorizationParameters.`,
+        message: `ExternalLogin ignored ${quoted.join(', ')}: prompt must be one of ${PROMPT_VALUES.join(', ')}, and other parameters need AllowedDynamicAuthorizationParameters.`,
         path: url.pathname,
       });
     return {
@@ -1070,7 +1082,7 @@ export function createExternalSignIn({
           res,
           url,
           new SignInProblem(
-            `The identity provider returned ${message.error}${message.error_description ? ': ' + message.error_description : ''}.`,
+            `The identity provider returned ${cutText(String(message.error), QUOTED_CHARS)}${message.error_description ? ': ' + cutText(String(message.error_description), 5 * QUOTED_CHARS) : ''}.`,
             'EXTERNAL_LOGIN_PROVIDER_ERROR',
           ),
           { returnUrl },

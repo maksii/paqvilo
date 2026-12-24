@@ -66,6 +66,7 @@ const RUNTIME_OPTIONS = [
   'contentPolicyDefaults',
   'configuredSettings',
   'configurationCheck',
+  'configurationFindings',
   'personaContexts',
   'personaInstance',
   'identityProvider',

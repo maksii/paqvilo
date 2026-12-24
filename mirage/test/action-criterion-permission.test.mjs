@@ -1,6 +1,7 @@
 // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the query of a button's criterion is not limited by the visitor's table permission, on a form and in a list whose table the visitor reaches through a Contact permission
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { askCriteriaOfRefusedForm } from '../lib/native-form-actions.mjs';
 import { CONTACT, OTHER_CONTACT, basicForm, rowId, ticketSite } from './support/ticket-forms-site.mjs';
 
 const TEXT = { dataverseType: 'nvarchar', maxLength: 100 };
@@ -201,4 +202,51 @@ test('a criterion on a column that the visitor may not read answers the same whe
       answers.push([enabled(html), json.DisabledItemActionLinks.map(({ EntityId }) => EntityId)]);
   }
   assert.deepEqual(answers[0], answers[1]);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: the query of the criterion goes out for a row that the visitor may not read, without the filter of the permission, and the form is not drawn
+test('a form refused for a row out of reach still asks its criterion and shows nothing of the answer', async (t) => {
+  for (const criterion of [
+    named('Ticket%'),
+    named('Other%'),
+    '<filter type="and"><condition attribute="x_absent" operator="eq" value="1" /></filter>',
+  ]) {
+    const { app, openForm, queries } = await criterionSite(t, fetchOf(criterion));
+    const html = await openForm(FOREIGN);
+    assert.match(html, /You don't have the appropriate permissions\./, criterion);
+    assert.deepEqual(enabled(html), [], criterion);
+    assert.doesNotMatch(html, /Ticket 2|Ticket%|Other%|x_absent|delete-link|deactivate-link/);
+    // One query for both actions.
+    assert.deepEqual(
+      queries.filter((query) => query.includes('<no-attrs')),
+      [
+        `<fetch mapping="logical" version="1.0"><entity name="x_ticket"><no-attrs />${criterion}` +
+          `<filter type="and"><condition attribute="x_ticketid" operator="eq" value="${FOREIGN}" /></filter></entity></fetch>`,
+      ],
+    );
+    assert.equal(app.store.tableRows('x_ticket').length, 2);
+  }
+});
+
+// @test-kind security+unproven: the query for a refused form is recorded for a signed-in contact under a Contact permission, Delete and Deactivate; Mirage sends it in no other case
+test('a refused form asks no criterion for a case that was not recorded', async () => {
+  const askedWith = async ({ identity = { contactId: CONTACT }, held = {}, type = 'DeleteAction' }) => {
+    const asked = [];
+    await askCriteriaOfRefusedForm([{ Type: type, FilterCriteria: fetchOf(named('Ticket%')) }], {
+      entity: 'x_ticket',
+      idColumn: 'x_ticketid',
+      recordId: FOREIGN,
+      identity,
+      context: {},
+      readProvider: { fetchXml: (xml) => (asked.push(xml), { entities: [] }) },
+      grants: (operation) => [{ scope: held[operation] ?? 'contact' }],
+    });
+    return asked.length;
+  };
+  assert.equal(await askedWith({}), 1);
+  assert.equal(await askedWith({ type: 'DeactivateAction' }), 1);
+  assert.equal(await askedWith({ type: 'ActivateAction' }), 0);
+  assert.equal(await askedWith({ identity: {} }), 0);
+  assert.equal(await askedWith({ held: { read: 'account' } }), 0);
+  assert.equal(await askedWith({ held: { delete: 'global' } }), 0);
 });

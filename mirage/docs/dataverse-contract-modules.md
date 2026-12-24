@@ -150,6 +150,20 @@ the request payload applied on top. A rule can change only the payload. It canno
 increases plug-in depth. If a rule fails, the whole write is rolled back. The hook runs for every write surface: the Web
 API, SDK calls from plug-ins, flow Dataverse actions, the portal `/_api` and portal forms, and the rows messages create.
 
+**Order of an error.** The error of a rule is raised after the stage 10 steps and before the stage 20 steps of a single
+create or update. A step that throws at stage 10 therefore wins over the rule, and the rule sees the values that stage 10
+left. A value that a stage 20 step sets is not checked again. When several rules hit, the first one answers and the others do
+not run. With `Prefer: odata.include-annotations="*"` the answer names `SyncWorkflowExecutionPlugin`, the message name
+`IsvAborted` and, in the trace text, each rule that ran (recorded 2026-12-24, two runs, for the Web API). Not recorded:
+
+- rules that set a value. Mirage runs them before the stage 10 steps, as before;
+- the order in a bulk request, where Mirage raises the error before the steps, and in a portal write, where it is the same as
+  for a single write;
+- the order of several rules (Mirage uses the order of the workflow table) and the full wording of the trace lines.
+
+A handler of a pack runs a second time after stage 10 of a single write. The second run counts only for its error. In both
+runs a rule sees what the rules before it set, not what a later one sets, as in a bulk request.
+
 | Action (XAML step)                                                                                          | Server behaviour                                                                                     |
 | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `<SetAttributeValueStep Attribute Value/>`                                                                  | Sets the value in the payload; without `Value` it clears the column                                  |

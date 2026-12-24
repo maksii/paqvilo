@@ -136,6 +136,8 @@ function fixture({ cascadeDelete } = {}) {
   };
 }
 
+// The write headers reach Dataverse, for the tests about them; the portal's gateway drops them by default.
+const LOCAL_WRITE_HEADERS = { webApiWriteHeaders: 'local' };
 async function start(t, { state = fixture(), settings = SETTINGS, observed } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-write-semantics-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
@@ -172,6 +174,7 @@ const enforced = (permissions) => {
 test('Prefer return=representation is checked before the write; nothing commits when the read fails', async (t) => {
   // Create allowed, read denied: 403 90040120 and no new account.
   const createOnly = await start(t, {
+    observed: LOCAL_WRITE_HEADERS,
     state: enforced([{ id: 'create', entity: 'account', scope: 'global', roles: ['Writer'], operations: ['create'] }]),
   });
   const denied = await createOnly.json('/_api/accounts?$select=name', {
@@ -183,7 +186,7 @@ test('Prefer return=representation is checked before the write; nothing commits 
   assert.equal(denied.body.error.code, '90040120');
   assert.equal(createOnly.rows('account').length, 1, 'no committed row');
   // An unknown $select column fails before the write too.
-  const open = await start(t);
+  const open = await start(t, { observed: LOCAL_WRITE_HEADERS });
   const badSelect = await open.json('/_api/accounts?$select=nosuchcolumn', {
     method: 'POST',
     body: { name: 'New' },
@@ -193,6 +196,7 @@ test('Prefer return=representation is checked before the write; nothing commits 
   assert.equal(open.rows('account').length, 1);
   // A row outside the caller's read scope rolls the write back (403, nothing committed).
   const scoped = await start(t, {
+    observed: LOCAL_WRITE_HEADERS,
     state: enforced([
       { id: 'create', entity: 'contact', scope: 'global', roles: ['Writer'], operations: ['create'] },
       { id: 'self', entity: 'contact', scope: 'self', roles: ['Writer'], operations: ['read'] },
@@ -208,6 +212,7 @@ test('Prefer return=representation is checked before the write; nothing commits 
   assert.equal(scoped.rows('contact').length, 2, "the rolled-back contact isn't stored");
   // An unreadable $expand target fails before an update is applied.
   const update = await start(t, {
+    observed: LOCAL_WRITE_HEADERS,
     state: enforced([
       { id: 'accounts', entity: 'account', scope: 'global', roles: ['Writer'], operations: ['read', 'update'] },
     ]),
@@ -336,7 +341,7 @@ test('a portal unlink checks a polymorphic parent by table and ID', async (t) =>
 });
 
 test("one-to-many associations update the referencing row's version and modifiedon", async (t) => {
-  const { json, rows } = await start(t);
+  const { json, rows } = await start(t, { observed: LOCAL_WRITE_HEADERS });
   const before = rows('contact').find((row) => row.contactid === G(12));
   const etag = (await json(`/_api/contacts(${G(12)})?$select=fullname`)).body['@odata.etag'];
   assert.equal(etag, 'W/"7"');
@@ -487,7 +492,9 @@ test("choice writes use the exported options and a status reason of the record's
 });
 
 test('invalid exported state or status options use the state/status validation contract and preserve the row', async (t) => {
-  const { json, rows } = await start(t);
+  const { json, rows } = await start(t, {
+    observed: { webApiErrorDetails: 'diagnostic' },
+  });
   for (const body of [{ statecode: 999 }, { statuscode: 999 }, { statecode: 999, statuscode: 999 }]) {
     const before = rows('account');
     const response = await json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body });
@@ -505,7 +512,7 @@ test('invalid exported state or status options use the state/status validation c
 test('a PATCH upsert whose key is not a GUID answers 400 and stores no row; an existing non-GUID row still updates', async (t) => {
   const state = fixture();
   state.tables.tag.push({ tagid: 'i1', name: 'Ink' });
-  const { json, rows } = await start(t, { state });
+  const { json, rows } = await start(t, { state, observed: LOCAL_WRITE_HEADERS });
   const before = rows('account');
   const refused = await json('/_api/accounts(notaguid)', { method: 'PATCH', body: { name: 'Stray' } });
   assert.equal(refused.status, 400);

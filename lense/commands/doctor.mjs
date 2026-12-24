@@ -433,6 +433,15 @@ function doctorFindings(item, analysisFindings = item.analysis?.findings ?? []) 
       code: 'needs_deploy',
       message: `${rel}: ${reason}`,
     })),
+    ...(item.mirage?.findings ?? []).map(({ file, message, ...finding }) => {
+      const place = file ?? `sites.${item.site}.mirage`;
+      return {
+        ...finding,
+        label: 'MIRAGE INFO',
+        ...(file ? { file } : {}),
+        message: printable(`${place}: ${message}`),
+      };
+    }),
     ...analysisFindings,
   ]);
 }
@@ -539,7 +548,15 @@ function filteredItem(item, severity) {
     ...item,
     warnings: warnings(item.warnings),
     ...(analysis ? { analysis: { ...analysis, findings: atLeast(analysis.findings, severity) } } : {}),
-    ...(mirage ? { mirage: { ...mirage, warnings: warnings(mirage.warnings) } } : {}),
+    ...(mirage
+      ? {
+          mirage: {
+            ...mirage,
+            warnings: warnings(mirage.warnings),
+            findings: atLeast(mirage.findings, severity),
+          },
+        }
+      : {}),
   };
 }
 

@@ -116,10 +116,8 @@ test('PAC assembly attributes and GUID-only messages resolve only through export
       .steps[0].message,
     'Delete',
   );
-  assert.throws(
-    () => observedConfig({ evidence: 'Fixture', sdkMessages: { [messageId]: { name: 'Create' } } }),
-    /evidence/,
-  );
+  const plain = observedConfig({ sdkMessages: { [messageId]: { name: 'Update' } } });
+  assert.deepEqual(importSolutionPlugins(layers, plain), resolved);
 });
 
 test('solution plugin facts preserve assembly/type/step registrations and exact source dependencies', async (t) => {

@@ -386,7 +386,7 @@ function sitesFromEnv(values, declared) {
 }
 
 /** A site over `defaults` and the settings of its organization. */
-function mergedCatalogueSite(name, raw, root, configDir = '') {
+export function mergedCatalogueSite(name, raw, root, configDir = '') {
   const defaults = deepMerge(SITE_DEFAULTS, root.defaults ?? {});
   for (const [id, definition] of Object.entries(root.organizations ?? {})) {
     const { portals, stateFile, ...settings } = definition;
@@ -561,12 +561,16 @@ function fileCatalogueRoot(base, local, settings, files) {
   }
 }
 
-/** Shared parsing/validation for file loading and setup edits; never executes project modules. */
-export function catalogueRoot(base, local = {}, settings = {}) {
-  let root = deepMerge(
+/** The root of a catalogue: the defaults, the shared file and the personal file over each other. */
+export const layeredCatalogue = (base, local = {}) =>
+  deepMerge(
     deepMerge(ROOT_DEFAULTS, normalizeCatalogue(base, 'catalogue')),
     normalizeCatalogue(local, 'personal config'),
   );
+
+/** Shared parsing/validation for file loading and setup edits; never executes project modules. */
+export function catalogueRoot(base, local = {}, settings = {}) {
+  let root = layeredCatalogue(base, local);
   root = deepMerge(root, { sites: sitesFromEnv(settings, Object.keys(root.sites ?? {})) });
   validateCatalogue(root);
   for (const [name, raw] of Object.entries(root.sites ?? {})) {

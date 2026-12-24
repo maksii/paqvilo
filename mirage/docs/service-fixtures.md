@@ -90,7 +90,7 @@ No remote report request is made.
   a Publish to web URL, also without the authentication type, with a page name, a `filter`, `roles` and `tileid` or a
   path in a variable, another host, text that is no URL, no path, and `AAD` (recorded 2026-12-24, two runs; "Power BI
   Visualization" and "Power BI Embedded Service" were off on all three recorded sites). For such a site set
-  `observed: { powerBiOutput: empty, evidence: <path to capture> }` to render nothing
+  `observed: { powerBiOutput: empty }` to render nothing
   (`LIQUID_POWERBI_OBSERVED_EMPTY`). A trusted fixture that answers `html` takes precedence over the setting.
 - A tag that does not exist is an error: a page whose template holds one answers `Unknown tag '<name>'`.
 

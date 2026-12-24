@@ -21,24 +21,35 @@ const PIPELINES = {
 const text = { dataverseType: 'nvarchar' };
 const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
 const toOne = (entity) => ({ entity, from: entity, to: `${entity}id`, many: false });
+const TO_CONTACT = { entity: 'contact', from: 'x_visitor', to: 'contactid', many: false };
 const toMany = (entity, column) => ({ entity, from: `${column}id`, to: column, many: true });
 const fetchOf = (table, body = '') =>
   `<fetch><entity name="${table}"><attribute name="x_name"/>${body}</entity></fetch>`;
 const nameIs = (table, value) =>
   `<fetch><entity name="${table}"><filter><condition attribute="x_name" operator="eq" value="${value}"/></filter></entity></fetch>`;
-const joined = (table) =>
-  `<link-entity name="${table}" from="${table}id" to="${table}" alias="j"><attribute name="x_name"/></link-entity>`;
+const joined = (table, type = 'inner', body = '<attribute name="x_name"/>', alias = 'j') =>
+  `<link-entity name="${table}" from="${table}id" to="${table}" alias="${alias}" link-type="${type}">${body}</link-entity>`;
 
 /** Custom Access on x_case (its filter fits "mine"), a Parent scope on x_part below it and one on x_piece below that. */
 async function start(t, observed, edit = () => {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-custom-root-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const queries = Object.fromEntries(TABLES.map((name) => [name, fetchOf(name)]));
-  for (const name of CLOSED) queries[`joined-${name}`] = fetchOf('x_open', joined(name));
+  for (const name of CLOSED) {
+    queries[`joined-${name}`] = fetchOf('x_open', joined(name));
+    queries[`outer-${name}`] = fetchOf('x_open', joined(name, 'outer'));
+  }
+  queries['by-name'] = fetchOf(
+    'x_open',
+    joined('x_case', 'outer').replace(/from="x_caseid" to="x_case"/, 'from="x_name" to="x_name"'),
+  );
+  queries.nested = fetchOf('x_open', joined('x_part', 'outer', joined('x_case', 'outer'), 'p'));
   const branches = Object.entries(queries).map(
     ([name, xml]) =>
       `{% when "${name}" %}{% fetchxml q %}${xml}{% endfetchxml %}{% for r in q.results.entities %}{{ r.x_name }}|{{ r["j.x_name"] }};{% endfor %}`,
   );
+  for (const [name, xml] of Object.entries(queries))
+    branches.push(`{% when "xml-${name}" %}{% fetchxml q %}${xml}{% endfetchxml %}{{ q.xml }}`);
   const ids = { x_case: CASE, x_part: PART, x_piece: PIECE, x_open: OPEN };
   for (const name of TABLES) branches.push(`{% when "one-${name}" %}{{ entities['${name}']['${ids[name]}'].x_name }}`);
   const files = {
@@ -75,11 +86,13 @@ async function start(t, observed, edit = () => {}) {
     permission('x_open', { scope: 'global' }),
   ];
   edit(permissions);
+  const cases = table('x_case', [], { x_parts: toMany('x_part', 'x_case'), x_visitor: TO_CONTACT });
+  cases.fields.x_visitor = lookup('contact');
   const app = await createSimulator({
     sourceDir: directory,
     port: 0,
     watch: false,
-    ...(observed && { observed: { ...observed, evidence: 'Invented site of the Custom Access root' } }),
+    ...(observed && { observed }),
     initial: {
       version: 1,
       settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
@@ -87,7 +100,7 @@ async function start(t, observed, edit = () => {}) {
       permissions,
       mappings: {
         contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname', fields: { fullname: text } },
-        x_case: table('x_case', [], { x_parts: toMany('x_part', 'x_case') }),
+        x_case: cases,
         x_part: table('x_part', ['x_case'], { x_opens: toMany('x_open', 'x_part') }),
         x_piece: table('x_piece', ['x_part']),
         x_open: table('x_open', ['x_case', 'x_part', 'x_piece']),
@@ -117,7 +130,12 @@ async function start(t, observed, edit = () => {}) {
   const page = async (q) =>
     /<main>([^]*)<\/main>/.exec(await (await fetch(`${app.url}/?q=${q}`, { headers })).text())[1];
   const rows = () => structuredClone(TABLES.map((name) => app.store.state.tables[name]));
-  return { app, call, page, rows };
+  const told = async (code) => {
+    const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
+    const tables = diagnostics.filter((entry) => entry.code === code).map(({ table }) => table);
+    return [...new Set(tables)].toSorted();
+  };
+  return { app, call, page, rows, told };
 }
 
 /** Asserts the answers of `requests`, each [method, path, body, status and code], and that no row changed. */
@@ -174,17 +192,49 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
       assert.deepEqual([await site.page(table), await site.page(`one-${table}`)], ['', ''], table);
   });
 
-  // @test-kind security+unproven: a table joined in Liquid is recorded as open without a permission on it and without Read; beside a permission with Read that gives nothing it stays closed
-  test(`Liquid shows no row of a joined table whose only permission with Read is ignored (${pipeline})`, async (t) => {
-    const { app, page } = await start(t, observed);
-    for (const table of CLOSED) assert.equal(await page(`joined-${table}`), '', table);
-    const { diagnostics } = await (await fetch(`${app.url}/_sim/api/diagnostics`)).json();
-    const told = diagnostics.filter(({ code }) => code === 'PERMISSION_JOIN_NOT_RECORDED').map(({ table }) => table);
-    assert.deepEqual(told.toSorted(), CLOSED);
-    const orphan = await start(t, observed, (permissions) => {
-      permissions[1].parentPermissionId = 'missing';
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site with standard authorization, two runs: a signed-in contact, Global Read on the listed table, an outer and an inner join by a lookup to a table with only a Custom Access permission or only a Parent one directly below it; with a Contact permission beside the Custom Access one, only its filter stands in the link
+  test(`Liquid shows the row of a lookup whose table has only an ignored Custom Access permission (${pipeline})`, async (t) => {
+    const site = await start(t, observed);
+    for (const [table, value] of [
+      ['x_case', 'mine'],
+      ['x_part', 'part'],
+    ])
+      for (const join of ['joined', 'outer']) {
+        assert.equal(await site.page(`${join}-${table}`), `open|${value};`, `${join} ${table}`);
+        assert.doesNotMatch(await site.page(`xml-${join}-${table}`), /<filter|operator="null"/, `${join} ${table}`);
+      }
+    assert.deepEqual(await site.told('PERMISSION_JOIN_NOT_RECORDED'), []);
+    assert.deepEqual(await site.told('PERMISSION_JOIN_WITHOUT_READ'), ['x_case', 'x_part']);
+    const beside = await start(t, observed, (permissions) => {
+      permissions.push({ ...permissions[3], id: 'own', entity: 'x_case', scope: 'contact', field: 'x_visitor' });
     });
-    for (const table of ['x_part', 'x_piece']) assert.equal(await orphan.page(`joined-${table}`), '', table);
+    assert.deepEqual([await beside.page('joined-x_case'), await beside.page('outer-x_case')], ['', 'open|;']);
+    const sent = await beside.page('xml-outer-x_case');
+    assert.match(sent, /to="x_visitor"/);
+    assert.doesNotMatch(sent, /value="mine"/);
+  });
+
+  // @test-kind security+unproven: not recorded beside an ignored Custom Access permission: a second level below it, a second permission that gives nothing, one that is switched off, a parent that is missing, another scope on the listed table, a join by a name and a join inside a join
+  test(`every other Liquid join to a table with an ignored permission shows no value (${pipeline})`, async (t) => {
+    const closed = async (edit, tables) => {
+      const site = await start(t, observed, edit);
+      for (const table of tables) {
+        assert.equal(await site.page(`joined-${table}`), '', table);
+        assert.doesNotMatch(await site.page(`outer-${table}`), /mine|part|piece/, table);
+      }
+      return site;
+    };
+    const site = await closed(undefined, ['x_piece']);
+    assert.deepEqual(await site.told('PERMISSION_JOIN_NOT_RECORDED'), ['x_piece']);
+    for (const query of ['by-name', 'nested']) assert.doesNotMatch(await site.page(query), /mine|part/, query);
+    const again = (permission) => ({ ...permission, id: `${permission.id}-again` });
+    await closed((permissions) => permissions.push(...permissions.slice(0, 2).map(again)), ['x_case', 'x_part']);
+    await closed((permissions) => (permissions[0].enabled = false), ['x_case', 'x_part']);
+    await closed((permissions) => (permissions[1].parentPermissionId = 'missing'), ['x_part', 'x_piece']);
+    await closed(
+      (permissions) => Object.assign(permissions[3], { scope: 'contact', field: 'x_visitor' }),
+      ['x_case', 'x_part'],
+    );
   });
 
   // @test-kind security+observation: recorded 2026-12-23 on a Power Pages site, two runs: Liquid reads a joined table on which the visitor has no permission, or none with Read

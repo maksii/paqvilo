@@ -78,7 +78,7 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     assert.deepEqual(await reported(t, queries, { observed }), { ...expected, ordinary: ['x_none'] });
   });
 
-  test(`a view shows only permitted rows through a many-to-many join and names no table of it (${pipeline})`, async (t) => {
+  test(`a view shows the rows of others through a many-to-many join and names their table, not the intersect table (${pipeline})`, async (t) => {
     const listed = (body) => view(body, { root: 'x_item' });
     const site = await joinedViewSite(t, {
       views: {
@@ -111,8 +111,12 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
       const { rows } = await site.list(key);
       return [rows.toSorted(), (await site.findings(VIEW)).slice(seen).map(({ table }) => table)];
     };
-    for (const key of ['flagged', 'unflagged', 'outer', 'columns'])
-      assert.deepEqual(await found(key), [['I1/F1', 'I1/F3'], []], key);
+    const open = {};
+    for (const key of ['flagged', 'unflagged', 'outer', 'columns']) open[key] = await found(key);
+    const others = [['I1/F1', 'I1/F2', 'I1/F3'], ['x_ref']];
+    const permitted = [['I1/F1', 'I1/F3'], []];
+    // Recorded with intersect="true" and no column of the intersect table; any other form keeps the permission.
+    assert.deepEqual(open, { flagged: others, unflagged: permitted, outer: others, columns: permitted });
     assert.deepEqual(await found('beyond'), native ? [['I1/X1'], ['x_none']] : [[], []]);
     assert.deepEqual(
       await found('unproven'),

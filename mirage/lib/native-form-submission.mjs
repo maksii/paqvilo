@@ -318,17 +318,20 @@ const REQUEST_VALIDATION_MESSAGE =
 // state-0 runs s0g, s0h and s0r refused `<script>` on a basic form and on a multistep step and accepted, stored as posted,
 // `<img src=x onerror=…>`, `<svg onload=…>`, `<a href="javascript:…">`, `<iframe …>`, `<b onclick=…>` and `<p><strong>`.
 const SCRIPT_BLOCK = /<\s*script\b/i;
-// The safe-HTML rule (the setting false): besides script blocks, an event-handler attribute is refused (s0i, s0j refused
-// `onerror` and accepted `<p><strong>`). The script and HTML-document URLs, the entity inside a tag and the embedding
-// elements are refused by inference from Learn's "prevent any malicious code execution"; no capture tested them.
-const UNSAFE_MARKUP = [
-  SCRIPT_BLOCK,
-  /<\s*(?:iframe|object|embed|frame|frameset)\b/i,
-  /^\s*(?:javascript|vbscript)\s*:/i,
-  /^\s*data\s*:\s*text\/html/i,
-];
-// The same rule's tokens that count only inside a tag (`<[^>]*` before them): an event-handler attribute, a script or
-// HTML-document URL and an entity. None of them can hold `<` or `>`.
+// The safe-HTML rule (the setting false), recorded 2026-12-24 in two runs with 29 texts on a basic form, a multistep form
+// and the rich text input. The posted text is read as markup: these tags are saved as they are, every other tag is refused.
+// A tag, an attribute or an address that was not sent gets the refusal, too: http links, lists, images without a handler.
+const savedTags = (addresses) =>
+  new RegExp(
+    String.raw`<(?:/(?:a|b|p|strong)|p|strong|b(?:\s+title="[^"<>]*")?|a(?:\s+href="(?:${addresses})[^"<>]*")?)\s*>`,
+    'gi',
+  );
+const SAVED_TAGS = savedTags('https://');
+// In the JSON string of the rich text input the hosted site does not judge these addresses.
+const SAVED_RICH_TEXT_TAGS = savedTags('https://|javascript:|vbscript:|data:text/html,|&#106;avascript:');
+const UNSAFE_MARKUP = [/<[a-z/!?]/i, /<\s*(?:script|iframe|object|embed|frame|frameset)\b/i];
+// The same rule's tokens that count after a `<` that starts no tag, up to the next `>` (not recorded, so refused): an
+// event-handler attribute, a script or HTML-document URL and an entity. None of them can hold `<` or `>`.
 const UNSAFE_IN_TAG = [/[\s/"'`]on[a-z]+\s*=/gi, /(?:javascript|vbscript)\s*:/gi, /data\s*:\s*text\/html/gi, /&#/g];
 
 // Whether the global `pattern` (whose match holds neither `<` nor `>`) matches after a `<` with no `>` between them: the
@@ -347,29 +350,46 @@ function matchesInsideTag(text, pattern) {
   return false;
 }
 
+/** The markup in the JSON string that the rich text editor posts; null for another text. */
+function richTextMarkup(text) {
+  try {
+    const markup = JSON.parse(text);
+    return typeof markup === 'string' ? markup : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the safe-HTML rule saves a posted text; `richText` is the markup of the rich text input, else null. */
+function safeMarkup(text, richText) {
+  // A saved tag leaves its `>`, so that nothing before and after it joins to another tag.
+  const rest = richText === null ? text.replace(SAVED_TAGS, '>') : richText.replace(SAVED_RICH_TEXT_TAGS, '>');
+  return (
+    !UNSAFE_MARKUP.some((pattern) => pattern.test(rest)) &&
+    !UNSAFE_IN_TAG.some((pattern) => matchesInsideTag(rest, pattern))
+  );
+}
+
 /**
  * Request validation of a basic or multistep form post (Microsoft Learn, basic forms, "Request validation"): the default
  * rule refuses script blocks only; with Site/DisableFormDataSafeHtmlValidation false the safe-HTML rule applies.
  * DisableValidationWebTemplate true turns request validation off. The rich text editor posts its HTML as one JSON string
- * (recorded 2026-12-24, two runs); that text follows the same rule as any other field (inferred: no refused markup was
- * posted through the hosted editor). Every posted text is checked, array values included; a post whose form is not in the
- * sources is checked as a whole.
+ * that follows the same rule as any other field (recorded 2026-12-24, two runs, the default rule). Every posted text is
+ * checked, array values included; a post whose form is not in the sources is checked as a whole.
  */
-function validateNativeRequest(submission, portal) {
+function validateNativeRequest(submission, portal, descriptor) {
   const setting = (name) =>
     String(siteSetting(portal ?? {}, name) ?? '')
       .trim()
       .toLowerCase();
   if (setting('DisableValidationWebTemplate') === 'true') return;
   const safeHtml = setting('Site/DisableFormDataSafeHtmlValidation') === 'false';
-  const unsafe = (text) =>
-    safeHtml
-      ? UNSAFE_MARKUP.some((pattern) => pattern.test(text)) ||
-        UNSAFE_IN_TAG.some((pattern) => matchesInsideTag(text, pattern))
-      : SCRIPT_BLOCK.test(text);
-  for (const value of Object.values(submission.body.values ?? {})) {
+  const richText = new Set((descriptor?.fields ?? []).filter((field) => field.richText).map(({ name }) => name));
+  const unsafe = (text, name) =>
+    SCRIPT_BLOCK.test(text) || (safeHtml && !safeMarkup(text, richText.has(name) ? richTextMarkup(text) : null));
+  for (const [name, value] of Object.entries(submission.body.values ?? {})) {
     const texts = (Array.isArray(value) ? value : [value]).filter((item) => typeof item === 'string');
-    if (texts.some(unsafe))
+    if (texts.some((text) => unsafe(text, name)))
       throw new DataError(REQUEST_VALIDATION_MESSAGE, 400, 'FormRequestValidation', { requestValidation: true });
   }
 }
@@ -382,11 +402,15 @@ function postedFileColumns(descriptor, posted, files) {
   return (descriptor?.fileColumns ?? []).flatMap(({ name, control, wireName }) => {
     const file = files.find((item) => item.field === `${wireName}_input_file`);
     if (file) return [{ field: name, operation: 'upload', name: file.name, type: file.type, content: file.content }];
-    const deleted =
-      control === 'image'
-        ? /^true$/i.test(controls.get(`${wireName}hidden_image_change`) ?? '') && !controls.get(`${wireName}hidden`)
-        : /^delete$/i.test(controls.get(`${wireName}hidden_file_change`) ?? '');
-    return deleted ? [{ field: name, operation: 'delete' }] : [];
+    if (control === 'image') {
+      const cleared =
+        /^true$/i.test(controls.get(`${wireName}hidden_image_change`) ?? '') && !controls.get(`${wireName}hidden`);
+      return cleared ? [{ field: name, operation: 'delete' }] : [];
+    }
+    // The posted file id counts for a deletion alone (form-service.mjs submittedFileColumns).
+    return /^delete$/i.test(controls.get(`${wireName}hidden_file_change`) ?? '')
+      ? [{ field: name, operation: 'delete', fileId: controls.get(`${wireName}hidden_file_id`) }]
+      : [];
   });
 }
 
@@ -404,12 +428,12 @@ export async function submitNativePostback(entries, rendered, options) {
     ({ field }) => field === undefined || field === `${descriptor?.ids.names}AttachFile`,
   );
   if (attachments.length)
-    submission.body.attachments = attachments.map(({ name, type, content, noteId, regarding }) => ({
+    submission.body.attachments = attachments.map(({ name, type, content, noteId, regarding, stored }) => ({
       name,
       type,
       content,
       // A staged note row of the runtime's own upload staging (server.mjs), never a posted value.
-      ...(noteId ? { noteId, regarding } : {}),
+      ...(noteId ? { noteId, regarding, stored } : {}),
     }));
   const fileColumns = postedFileColumns(descriptor, posted, files);
   if (fileColumns.length && submission.body.action === 'submit') submission.body.fileColumns = fileColumns;
@@ -428,7 +452,7 @@ export async function submitNativePostback(entries, rendered, options) {
     (row) => row.id === submission.formId,
   );
   // Request validation reads the whole post before the form handles it, for every form kind and without a known form.
-  validateNativeRequest(submission, options.portal);
+  validateNativeRequest(submission, options.portal, descriptor);
   if (!definition)
     return {
       result: await submitPortalForm(submission.kind, submission.formId, submission.body, options),

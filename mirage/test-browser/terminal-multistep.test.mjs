@@ -9,6 +9,10 @@ import { createSimulator } from '../server.mjs';
 import { signInContext } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
+// The Web API answers 500 to a reference whose key is no GUID, before it asks for a right.
+const CURRENT = 'c0c0c0c0-0000-4000-8000-000000000001';
+const FOREIGN = 'c0c0c0c0-0000-4000-8000-000000000002';
+
 let browser;
 before(async () => {
   browser = await chromium.launch(browserLaunchOptions({ headless: true }));
@@ -47,7 +51,7 @@ test('terminal resumed multistep native postback shows saved success without los
         },
         contact: { entitySet: 'contacts', idColumn: 'contactid' },
       },
-      tables: { answer: [], contact: [{ contactid: 'current' }, { contactid: 'foreign' }] },
+      tables: { answer: [], contact: [{ contactid: CURRENT }, { contactid: FOREIGN }] },
       settings: {
         permissionMode: 'enforce',
         associationPermissions: 'enforce',
@@ -87,12 +91,12 @@ test('terminal resumed multistep native postback shows saved success without los
   ownedFixture(t).add(() => sim.close());
   const context = await browser.newContext();
   ownedFixture(t).add(() => context.close());
-  await signInContext(context, sim, 'current', { roles: ['Member'] });
+  await signInContext(context, sim, CURRENT, { roles: ['Member'] });
   const page = await context.newPage();
   await page.goto(sim.url);
   const denied = await context.request.post(sim.url + '/_api/answers', {
     headers: { __RequestVerificationToken: sim.state().csrf },
-    data: { note: 'Explicit lookup', 'creator@odata.bind': '/contacts(current)' },
+    data: { note: 'Explicit lookup', 'creator@odata.bind': `/contacts(${CURRENT})` },
   });
   assert.equal(denied.status(), 403);
   assert.equal(sim.store.state.tables.answer.length, 0);
@@ -119,7 +123,7 @@ test('terminal resumed multistep native postback shows saved success without los
   assert.equal(response.status(), 302);
   assert.equal((await landing).status(), 200);
   assert.match(response.headers().location, /stepid=two&msg=success$/);
-  assert.equal(sim.store.state.tables.answer[0].creatorid.id, 'current');
+  assert.equal(sim.store.state.tables.answer[0].creatorid.id, CURRENT);
   assert.equal(await page.locator('#MessageLabel').innerText(), 'Invented terminal success');
   assert.doesNotMatch(page.url(), /source-invalid/);
   await page.reload();
@@ -154,7 +158,7 @@ test('Create-only terminal PRG confirms the committed write without reading or e
     watch: false,
     initial: {
       mappings: { answer: { entitySet: 'answers', idColumn: 'answerid' } },
-      tables: { answer: [], contact: [{ contactid: 'current' }, { contactid: 'foreign' }] },
+      tables: { answer: [], contact: [{ contactid: CURRENT }, { contactid: FOREIGN }] },
       settings: { permissionMode: 'enforce' },
       permissions: [{ entity: 'answer', scope: 'global', roles: ['Member'], operations: ['create'] }],
       simulator: {
@@ -180,7 +184,7 @@ test('Create-only terminal PRG confirms the committed write without reading or e
   ownedFixture(t).add(() => sim.close());
   const context = await browser.newContext();
   ownedFixture(t).add(() => context.close());
-  await signInContext(context, sim, 'current', { roles: ['Member'] });
+  await signInContext(context, sim, CURRENT, { roles: ['Member'] });
   const page = await context.newPage();
   await page.goto(sim.url + '/?msg=success&stepid=one');
   assert.doesNotMatch(await page.locator('body').innerText(), /Created without read/);
@@ -202,7 +206,7 @@ test('Create-only terminal PRG confirms the committed write without reading or e
   assert.equal(sim.store.state.tables.answer.length, 1);
   const foreign = await browser.newContext();
   ownedFixture(t).add(() => foreign.close());
-  await signInContext(foreign, sim, 'foreign', { roles: ['Member'] });
+  await signInContext(foreign, sim, FOREIGN, { roles: ['Member'] });
   const other = await foreign.newPage();
   await other.goto(page.url());
   assert.doesNotMatch(await other.locator('body').innerText(), /Created without read|Private saved field/);

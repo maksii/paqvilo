@@ -723,13 +723,13 @@ test('HTTP: Liquid AJAX POST reads form parameters without mutating records', as
     body: 'filter=Helios+tablet&fixed=body',
   });
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), 'POST|Helios tablet|query');
+  assert.equal(await response.text(), 'POST|Helios tablet|query\r\n');
   response = await fetch(app.url + '/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filter: 'Medicine', fixed: 12 }),
   });
-  assert.equal(await response.text(), 'POST|Medicine|12');
+  assert.equal(await response.text(), 'POST|Medicine|12\r\n');
   assert.deepEqual(app.store.snapshot().tables, before);
   response = await fetch(app.url + '/', {
     method: 'POST',
@@ -846,16 +846,11 @@ test('HTTP: declarative plugins enforce validation and atomic secondary side eff
   };
   assert.equal((await call('/__sim/api/plugins', 'POST', plugin)).status, 201);
   assert.equal((await call('/_api/contacts', 'POST', { lastname: 'Rejected' })).status, 400);
-  let response = await call(
-    '/_api/contacts',
-    'POST',
-    { firstname: 'Ada', lastname: 'Lovelace' },
-    { Prefer: 'return=representation' },
-  );
-  assert.equal(response.status, 201);
-  const row = await response.json();
+  let response = await call('/_api/contacts', 'POST', { firstname: 'Ada', lastname: 'Lovelace' });
+  assert.equal(response.status, 204);
+  const id = response.headers.get('entityid');
+  const row = await (await call(`/_api/contacts(${id})?$select=fullname`)).json();
   assert.equal(row.fullname, 'Ada Lovelace');
-  assert.equal(response.headers.get('entityid'), row.contactid);
   response = await call('/__sim/api/records/audit');
   assert.equal((await response.json()).value[0].name, 'Ada Lovelace');
 });
@@ -902,7 +897,7 @@ test('HTTP: an empty Liquid endpoint remains a valid empty response', async (t) 
   await app.reload();
   const response = await call('/');
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), '');
+  assert.equal(await response.text(), '\r\n', 'only the line end of a page from a bare web template');
 });
 // @test-kind contract+unproven: server behavior is local; portal and service behaviour have no native capture.
 test('HTTP: the current Liquid user reflects contact edits and explicit role switches', async (t) => {

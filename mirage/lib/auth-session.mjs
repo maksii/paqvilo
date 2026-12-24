@@ -257,7 +257,7 @@ const SIGN_OUT_PATH = /^\/account\/login\/logoff\/?$/i;
  * the external sign-in routes (POST ExternalLogin, the provider's response, the
  * ExternalLoginCallback, RedeemInvitation and LogOff) before these.
  */
-export function authRoute(pathname, method, { loginPath = '/signin' } = {}) {
+export function authRoute(pathname, method, { loginPath = '/SignIn' } = {}) {
   if (SIGN_OUT_PATH.test(pathname)) return { kind: 'sign-out' };
   // The site's configured LoginPath (Authentication/ApplicationCookie/LoginPath) is a
   // sign-in path as well; paths compare case-insensitively without a trailing "/".

@@ -42,7 +42,7 @@ test('a tag ends at its first %} and an output at its first }} or %}, quoted or 
   const { sim } = await startMonitorRuntime(closers, { prefix: 'liquid-ends-', files, state: monitorState() });
   for (const [index, [source, printed]] of PAGES.entries()) {
     const response = await fetch(`${sim.url}/p${index}/`);
-    assert.deepEqual([response.status, await response.text()], [200, printed], source);
+    assert.deepEqual([response.status, await response.text()], [200, `${printed}\r\n`], source);
   }
 });
 

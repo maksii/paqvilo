@@ -29,13 +29,14 @@ import {
 import { fileProblem } from '../file-failure.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { sourceSelectionText } from '../source-reports.mjs';
+import { withoutEvidence } from '../../mirage/lib/merge-settings.mjs';
 import { catalogueStateFile, sourceBinding } from '../../mirage/lib/source-state.mjs';
 import {
   additionalPortalOptions,
   launchSettingsOf,
   sharedStartupSettings,
 } from '../../mirage/lib/shared-organization.mjs';
-import { nodeHeapOption } from '../../mirage/lib/launch-settings.mjs';
+import { nodeHeapOption, STARTUP_TIMEOUT_DEFAULT } from '../../mirage/lib/launch-settings.mjs';
 import { PRE_START_INTERRUPTED, preStartRunner } from '../pre-start.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { assertInputPaths, assertSourceSelection, assertValueChoices } from '../../mirage/cli-options.mjs';
@@ -225,7 +226,6 @@ export async function recordFolders(paths, projectFile = null) {
   ];
 }
 export const DEFAULT_PORT = 8787;
-const DEFAULT_STARTUP_TIMEOUT = 120_000;
 // Start-up progress extends the silence bound, but never past this absolute cap.
 export const STARTUP_ABSOLUTE_CAP = 600_000;
 const STOP_DEADLINE = 5000;
@@ -2904,7 +2904,7 @@ async function launchIdentity(cfg, args, projectInfo = null) {
       personaContexts: cfg.mirageConfig?.personaContexts ?? { maxInstances: 4 },
       identityProvider: cfg.mirageConfig?.identityProvider ?? {},
       platform:
-        cfg.mirageConfig?.platform ??
+        withoutEvidence(cfg.mirageConfig?.platform) ??
         projectInfo?.portals.find((item) => item.id === portalId)?.platform ??
         projectInfo?.platform ??
         null,
@@ -3070,7 +3070,7 @@ export async function start(
   const label = startLabel(cfg, args);
   args.startup?.phase('source discovery', label);
   const port = String(runtimePort(args.port, DEFAULT_PORT));
-  const timeout = args['startup-timeout'] === undefined ? DEFAULT_STARTUP_TIMEOUT : Number(args['startup-timeout']);
+  const timeout = args['startup-timeout'] === undefined ? STARTUP_TIMEOUT_DEFAULT : Number(args['startup-timeout']);
   if (!Number.isInteger(timeout) || timeout < 1000 || timeout > 600_000)
     throw new Error(
       '--startup-timeout must be an integer from 1000 to 600000 milliseconds: the longest start-up silence allowed',
@@ -4034,7 +4034,7 @@ function makeInitDocument({ cfg, configured, base, origin, observed, roots, solu
         .filter((key) => configured[key] !== undefined)
         .map((key) => [key, configured[key]]),
     ),
-    ...(configured.platform ? { platform: configured.platform } : {}),
+    ...(configured.platform ? { platform: withoutEvidence(configured.platform) } : {}),
     solutions: roots.map((root) => ({ id: projectId(path.basename(root), usedIds), path: yamlPath(base, root) })),
     solutionOrder,
     references,
@@ -4309,11 +4309,22 @@ export function portAvailable(port, host = '127.0.0.1') {
     port,
     platformStyles,
     deploymentProfiles,
-    platform: configured.platform ?? projectPortal?.platform ?? null,
+    platform: withoutEvidence(configured.platform) ?? projectPortal?.platform ?? null,
     localOverrides: configured.localOverrides,
     errors,
     warnings,
+    findings: await configurationFindings(cfg, configured, loaded),
   };
+}
+
+/** What the settings of the catalogue site and its project file say without effect. Information only: no gate reads it. */
+async function configurationFindings(cfg, configured, loaded) {
+  const { configEvidenceFindings, configEvidenceFindingsOf } = await import('../../mirage/lib/config-evidence.mjs');
+  const catalogued = configEvidenceFindings(configured);
+  // A project that takes its settings from this catalogue names the same places again.
+  const repeated = ({ file, message }) =>
+    cfg.configFile && samePath(file, cfg.configFile) && catalogued.some((entry) => entry.message === message);
+  return [...catalogued, ...configEvidenceFindingsOf(loaded).filter((entry) => !repeated(entry))];
 }
 
 function readinessRoots(loaded, configured) {

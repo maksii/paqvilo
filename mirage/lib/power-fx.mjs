@@ -94,6 +94,16 @@ export const fxError = (kind, message) => new FxError([{ Kind: kind, Message: me
 export const CAUSE = Symbol('power-fx.cause');
 // Where in the formula an error record arose: [start, end], or null for a record that the formula wrote itself.
 export const SPAN = Symbol('power-fx.span');
+/**
+ * The error that a function or an operator answers for an operand: the operand itself when it is an error, all errors of a
+ * table that holds a row in error, else null. The table itself is no error (Learn, "Errors in tables").
+ */
+export function operandError(value) {
+  if (value instanceof FxError) return value;
+  const failed = Array.isArray(value) ? value.filter((row) => row instanceof FxError) : [];
+  if (failed.length === 0) return null;
+  return failed.length === 1 ? failed[0] : new FxError(failed.flatMap((error) => error.errors));
+}
 /** Gives the records of an error value the place of the node that made them; a record keeps its first place. */
 export function located(value, span = null) {
   if (value instanceof FxError)
@@ -1669,10 +1679,10 @@ function evaluateNode(fx, node) {
   return comparison >= 0;
 }
 function binaryStep(fx, node, l) {
-  if (l instanceof FxError) return l;
+  const failed = operandError(l);
+  if (failed) return failed;
   const r = fx.ev(node.r);
-  if (r instanceof FxError) return r;
-  return combineBinary(fx, node.op, l, r);
+  return operandError(r) ?? combineBinary(fx, node.op, l, r);
 }
 function combineBinary(fx, op, l, r) {
   const differentChoices =
@@ -1847,8 +1857,8 @@ function callBuiltinFunction(fx, node, definition) {
   if (definition.lazy) return definition.fn(fx, node.args, node);
   const args = node.args.map((arg) => fx.ev(arg));
   if (!definition.errors) {
-    const failed = args.filter((arg) => arg instanceof FxError);
-    if (failed.length) return failed.length === 1 ? failed[0] : new FxError(failed.flatMap((error) => error.errors));
+    const failed = operandError(args.map((arg) => operandError(arg) ?? arg));
+    if (failed) return failed;
   }
   return definition.fn(fx, ...args);
 }

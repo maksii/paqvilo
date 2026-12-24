@@ -35,6 +35,7 @@
 **/obj/
 **/out/
 **/*.min.js
+/mirage/lib/bootstrap-5-2-2.css
 **/package-lock.json
 /paqvilo-lock.json
 /licenses/

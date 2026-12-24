@@ -60,11 +60,11 @@ import {
   withRequestRootChanges,
   workflowOperationParent,
 } from './plugin-sdk-parent.mjs';
-import { qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
+import { pluginAssemblyName, qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
 import { delegatedPluginParent, upsertSourceOperation } from './plugin-delegation.mjs';
 import { populatePluginSystemOutputs, upsertOutputs } from './plugin-response.mjs';
 import { notePluginFault, pluginFailure } from './plugin-fault.mjs';
-import { pluginStepBypassed } from './plugin-bypass.mjs';
+import { pluginStepBypassed, projectOwnership } from './plugin-bypass.mjs';
 import { pluginMessageHasPipeline, pluginStepOnUpsert } from './plugin-message-admission.mjs';
 import {
   bridgeTargetInputs,
@@ -179,12 +179,12 @@ const localHandlerFault = (cause) =>
   cause instanceof DataError && LOCAL_HANDLER_FAULTS.has(cause.code) && !Object.hasOwn(cause, 'pluginFrame');
 // The error a step's failure surfaces as. Only a JavaScript handler's own failure becomes the plug-in fault; a plug-in type
 // handler's (typed) exception is always the InvalidPluginExecutionException fault.
-function handlerFailure(cause, item, stage, depth, typed) {
+function handlerFailure(cause, item, { stage, depth, traces, assembly }, typed) {
+  const run = { stage, depth, traces, assembly };
   if (item.mode !== 'handler') return cause;
-  if (localHandlerFault(cause))
-    return Object.assign(pluginFault(cause, item, stage, depth, typed), { code: cause.code });
+  if (localHandlerFault(cause)) return Object.assign(pluginFault(cause, item, run, typed), { code: cause.code });
   if (cause instanceof DataError) return cause;
-  return pluginFault(cause, item, stage, depth, typed || cause?.pluginFault === 'InvalidPluginExecutionException');
+  return pluginFault(cause, item, run, typed || cause?.pluginFault === 'InvalidPluginExecutionException');
 }
 const stages = { 10: 'PreValidation', 20: 'PreOperation', 40: 'PostOperation' };
 
@@ -492,12 +492,13 @@ export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessL
     if (!step.entity && !step.messageFilterId && step.unfiltered !== true && NONE_FILTER_ONLY.has(message))
       step.unfiltered = true;
     const sourceFilter = maps.messageFilters.get(step.messageFilterId);
+    const ownership = projectOwnership(businessLogicOwnership, step.id);
     const messageAvailability = sourceMessage?.availability ?? observedMessage?.availability;
     const filterAvailability =
       sourceFilter?.availability ?? observedMessage?.filterAvailability?.[step.entity ?? 'none'];
     const resolved = {
       ...step,
-      ...(businessLogicOwnership[step.id] ? { bypassOwnership: businessLogicOwnership[step.id] } : {}),
+      ...(ownership ? { bypassOwnership: ownership } : {}),
       message,
       ...([0, 1, 2].includes(messageAvailability) ? { messageAvailability } : {}),
       ...([0, 1, 2].includes(filterAvailability) ? { filterAvailability } : {}),
@@ -517,7 +518,6 @@ export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessL
           ),
       ),
       messageSourceFile: sourceMessage?.sourceFile ?? null,
-      messageObservation: observedMessage?.evidence ?? null,
       typeName: type?.name ?? step.typeName,
       typeId: type?.id ?? step.typeId,
       assemblyId: assembly?.id ?? type?.assemblyId ?? null,
@@ -600,7 +600,6 @@ export async function resolvePluginSourceFiles(plugins, mappings = {}, defaultRo
     }
     typeSources.set(typeName, {
       codeSourceFile: sourceFile,
-      codeSourceEvidence: mapping.evidence,
       ...(issue ? { codeSourceDiagnostic: issue } : {}),
     });
   }
@@ -641,7 +640,7 @@ function pluginExecutionIssue(step) {
 
 function pluginPipelineIssue(step, customApi) {
   if (!step.message)
-    return 'The SDK message name is not exported. Add evidence-backed observed.sdkMessages or exported SDK message metadata; the step label is not used to guess behaviour.';
+    return 'The SDK message name is not exported. Add it to observed.sdkMessages or add exported SDK message metadata; the step label is not used to guess behaviour.';
   const actual = customApi ? step.message : requestMessage(step.message);
   if (actual !== step.message)
     return `'${step.message}' is a request, not an SDK message: online, steps register on '${actual}'. Name '${actual}' in the step or in observed.sdkMessages.`;
@@ -732,7 +731,7 @@ const handlerOf = (handlers, step) => handlers.get(step.id) ?? handlers.get(step
 // A step-id handler's exception is one only when it says so ({ pluginFault: 'InvalidPluginExecutionException' }, as for custom
 // API handlers); any other throw is an ordinary exception: 400 0x80040224 with the authored message (native faults: a plug-in's
 // ordinary exception during Update PreOperation answered 400 0x80040224 'Scenario ordinary exception').
-const pluginFault = (cause, item, stage, depth, fault = true) =>
+const pluginFault = (cause, item, run, fault = true) =>
   pluginFailure(
     {
       message: cause?.message ?? String(cause),
@@ -743,10 +742,8 @@ const pluginFault = (cause, item, stage, depth, fault = true) =>
       name: item.name,
       id: item.id,
       type: item.typeName ?? item.name ?? item.id,
-      traces: [],
       label: item.name,
-      stage,
-      depth,
+      ...run,
     },
     0,
   );
@@ -2414,7 +2411,11 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
         const hook = stepSpan(item);
         try {
           const pending = inSpan(hook, () => (awaitIo && webhooks.send ? webhooks.send(facts) : webhooks.sync(facts)));
-          if (typeof pending?.then === 'function') yield pending;
+          if (typeof pending?.then === 'function') {
+            // As before the wait for a CLR step: others read and change the committed rows meanwhile, not the pending ones.
+            store?.isolatePluginTransaction?.();
+            yield pending;
+          }
         } catch (cause) {
           hook?.fail(cause);
           note('PLUGIN_STEP_REJECTED', cause.message);
@@ -3131,7 +3132,12 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
       } catch (cause) {
         const depth = stepDepth();
         // A plug-in type handler's exception surfaces as the documented fault; the write rolls back with the throw.
-        const failure = handlerFailure(cause, item, stage, depth, typed);
+        const failure = handlerFailure(
+          cause,
+          item,
+          { stage, depth, traces, assembly: pluginAssemblyName(store, item) },
+          typed,
+        );
         if (executed) journal(failure);
         // The run's trace lines, for an asynchronous job's failure message (plugin-async.mjs jobFailure).
         if (failure && typeof failure === 'object' && !Object.hasOwn(failure, 'pluginTraces'))

@@ -3,7 +3,7 @@ import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { isAnonymous } from './permission-query.mjs';
 import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
-import { RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
+import { RICH_TEXT_FILE_COLUMN, RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { decodeXml, portalField } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
@@ -23,6 +23,12 @@ import { clientDateControlsRuntime } from './date-controls.mjs';
 import {
   buildLayout,
   actionLinks,
+  hasIgnoredWorkflowTexts,
+  hasUnnamedWorkflow,
+  drawsWorkflowLinks,
+  formDrawsWorkflowButton,
+  hasUnrecordedModernWorkflow,
+  subgridDrawsWorkflowLinks,
   listModel,
   subgridModel,
   lookupModel as nativeLookupModel,
@@ -69,6 +75,7 @@ import {
   nativeFormActions,
   nativeFormActionApplies,
   nativeFormActionShown,
+  askCriteriaOfRefusedForm,
   isServiceAction,
   pipelinePhaseOptions,
   nativeFormWorkflowId,
@@ -1461,14 +1468,15 @@ const LOOKUP_GRID_MESSAGES = `<div aria-label="There are no records to display."
 const PAGINATION = '<div class="view-pagination" data-current-page="1" data-pages="1" data-pagesize=""></div>';
 const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
 const SUCCESS_PANEL_V5 = 'message alert success alert alert-success';
+const closeButtonClass = (bs) => (bs.v5 ? 'btn-close' : 'close');
 /**
- * The Bootstrap 5 message panel's close button: a WebForms postback button that dismisses the
- * alert. It validates the default group, so ASP.NET writes its client validation call only when
+ * The message panel's close button: a WebForms postback button that dismisses the alert. Its class and its dismiss
+ * attribute are those of the Bootstrap version (recorded 2026-12-24 on the panel of a refused save). It validates the default group, so ASP.NET writes its client validation call only when
  * the form's validators are in that group; a form with a validation group gets none.
  */
 function messageCloseButton(buttonPrefix, bs, group = '') {
   const name = `${buttonPrefix}btnCloseMessage`;
-  return `<input type="submit" name="${attr(name)}" value="x"${group ? '' : ' onclick="' + attr('javascript:WebForm_DoPostBackWithOptions(new WebForm_PostBackOptions(' + json(name) + ', "", true, "", "", false, false))') + '"'} id="btnCloseMessage" class="btn-close" ${bs.dismiss}="alert" aria-label="close" style="border-style: none">`; // NOSONAR: intentional local script execution or generated handler
+  return `<input type="submit" name="${attr(name)}" value="x"${group ? '' : ' onclick="' + attr('javascript:WebForm_DoPostBackWithOptions(new WebForm_PostBackOptions(' + json(name) + ', "", true, "", "", false, false))') + '"'} id="btnCloseMessage" class="${closeButtonClass(bs)}" ${bs.dismiss}="alert" aria-label="close" style="border-style: none">`; // NOSONAR: intentional local script execution or generated handler
 }
 // The platform's duration choices, in minutes.
 const DURATION_MINUTES = [
@@ -1671,7 +1679,7 @@ function gridModals(page, settings = {}, language = {}, bs = BOOTSTRAP_MARKUP.Bo
           formLabel: (value, fallback) => formText(value, fallback, language),
         }),
       ),
-    // Bootstrap 5 subgrids render no workflow, (de)activate or disassociate dialogs.
+    // Bootstrap 5 subgrids render no (de)activate or disassociate dialogs; runWorkflowModal is their workflow dialog.
     ...(bs.v5
       ? []
       : [
@@ -1712,6 +1720,24 @@ function workflowGridModal(bs) {
     title: 'Run workflow',
     body: escape('<p>Are you sure you want to run this workflow?</p>'),
     footer: `<button class="primary btn btn-primary" type="button">Run workflow</button><button class="cancel btn btn-default" ${bs.dismiss}="modal" type="button">Cancel</button>`,
+  });
+}
+
+/**
+ * The workflow dialog of a Bootstrap 5 subgrid and basic form (recorded 2026-12-24, two runs): another one than the list's.
+ * The text that it holds before it opens is recorded for the form only.
+ */
+function runWorkflowModal(bs) {
+  const button = (label, css, dismiss = '') =>
+    `<button aria-label="${label}" class="${css}"${dismiss} tabindex="0" title="${label}" type="button">${label}</button>`;
+  return nativeModal({
+    bs,
+    className: 'modal-run-workflow',
+    title: 'Run workflow',
+    body: '<p>Are you sure you want to run this workflow?</p>',
+    footer:
+      button('Proceed', 'primary btn btn-primary') +
+      button('Cancel', 'cancel btn btn-default', ` ${bs.dismiss}="modal"`),
   });
 }
 
@@ -2070,7 +2096,12 @@ async function renderListGrid(model, context, options) {
   const v5 = bootstrapMarkup(options.portal.settings).v5;
   // A list attached to a legacy ASPX page is the static EntityListControl of the WebForms master.
   const pageControl = options.args?.pp_page_control === true || options.args?.pp_page_control === 'true';
-  const actions = listActionLinks(model, context, options, { websiteId, v5, pageControl });
+  const actions = listActionLinks(model, context, options, {
+    websiteId,
+    v5,
+    pageControl,
+    workflows: v5 && !pageControl ? 'list' : null,
+  });
   const identity = componentIdentity(context);
   const layouts = gridLayouts(model, {
     secureBase: { t: 'list', w: websiteId, list: model.list.id },
@@ -2100,28 +2131,44 @@ async function renderListGrid(model, context, options) {
   });
 }
 
+/** Names a list whose workflow actions set texts that no dialog shows (recorded 2026-12-24, two runs). */
+function reportIgnoredWorkflowTexts(model, options) {
+  if (!options.diagnostic || !hasIgnoredWorkflowTexts(model.settings)) return;
+  options.diagnostic({
+    code: 'LIST_WORKFLOW_TEXTS_IGNORED',
+    severity: 'info',
+    component: 'entitylist',
+    list: model.list.name,
+    message: `A workflow action of list '${model.list.name}' sets a dialog title or button text, and the list has no WorkflowDialog. A hosted site does not show them then: its dialog has the platform's title and buttons, and shows only the Confirmation of the action. Without a Confirmation it asks the platform's question and shows its tags: '<p>Are you sure you want to run this workflow?</p>'. Set a Confirmation for a question of your own, and a WorkflowDialog on the list to show the title and button texts too.`,
+  });
+}
+
+/** Names a list with a workflow action that draws nothing, because it has no WorkflowId (recorded 2026-12-24, two runs). */
+function reportUnnamedWorkflow(model, options) {
+  if (!options.diagnostic || !hasUnnamedWorkflow(model.settings)) return;
+  options.diagnostic({
+    code: 'LIST_WORKFLOW_ID_MISSING',
+    severity: 'warning',
+    component: 'entitylist',
+    list: model.list.name,
+    message: `A workflow action of list '${model.list.name}' names its workflow in Workflow and has no WorkflowId. A hosted site draws no link for it, and no action column when the list has no other action. Set WorkflowId to the id of the workflow.`,
+  });
+}
+
 /** The list's action links (settings actions, details and create pages, the create privilege): one rule for the classic and modern list. */
-function listActionLinks(model, context, options, { websiteId, v5, pageControl }) {
+function listActionLinks(model, context, options, { websiteId, v5, pageControl, workflows }) {
   const actions = actionLinks(model.settings, {
     portal: options.portal,
     requestUrl: context.request?.url ?? 'http://localhost/',
     website: websiteId,
     lcid: actionLanguage(context, options.portal),
+    workflows,
   });
-  if (model.detailsPage && !actions.some((action) => action.Type === 1)) {
-    const target = options.portal.pages.find((candidate) => canonicalId(candidate.id) === model.detailsPage);
-    if (target)
-      model.detailsActionLink = {
-        Type: 1,
-        Enabled: true,
-        Target: 1,
-        Label: model.detailsLabel,
-        Tooltip: model.detailsLabel,
-        URL: { PathWithQueryString: target.url, Path: target.url },
-        QueryStringIdParameterName: model.idParameter,
-        FilterCriteriaId: '00000000-0000-0000-0000-000000000000',
-      };
+  if (workflows === 'list') {
+    reportIgnoredWorkflowTexts(model, options);
+    reportUnnamedWorkflow(model, options);
   }
+  addListDetailsAction(model, options, actions);
   // The Bootstrap 5 page control has no create page link (InsertActionLink disabled).
   if (!(v5 && pageControl)) addListCreateAction(model, options, actions, v5);
   const identity = componentIdentity(context);
@@ -2138,6 +2185,22 @@ function listActionLinks(model, context, options, { websiteId, v5, pageControl }
     for (const action of actions) if (action.Type === 3) action.Enabled = false;
   }
   return actions;
+}
+
+function addListDetailsAction(model, options, actions) {
+  if (!model.detailsPage || actions.some((action) => action.Type === 1)) return;
+  const target = options.portal.pages.find((candidate) => canonicalId(candidate.id) === model.detailsPage);
+  if (target)
+    model.detailsActionLink = {
+      Type: 1,
+      Enabled: true,
+      Target: 1,
+      Label: model.detailsLabel,
+      Tooltip: model.detailsLabel,
+      URL: { PathWithQueryString: target.url, Path: target.url },
+      QueryStringIdParameterName: model.idParameter,
+      FilterCriteriaId: '00000000-0000-0000-0000-000000000000',
+    };
 }
 
 function addListCreateAction(model, options, actions, v5) {
@@ -2251,6 +2314,8 @@ function listGridMarkup({
  */
 async function renderModernList(model, context, options) {
   const unserved = modernListUnservedActions(model.list);
+  if (hasUnrecordedModernWorkflow(options.portal, model.settings)) unserved.push('WorkflowAction');
+  if (drawsWorkflowLinks(options.portal)) reportUnnamedWorkflow(model, options);
   if (unserved.length)
     options.diagnostic?.({
       code: 'MODERN_LIST_FEATURES_UNSERVED',
@@ -2274,9 +2339,12 @@ async function renderModernList(model, context, options) {
 /** The layouts of a modern list: the classic list's layouts with the actions the local modern list serves. */
 function modernListLayouts(model, context, options) {
   const websiteId = canonicalId(options.portal.website?.id);
-  const actions = listActionLinks(model, context, options, { websiteId, v5: false, pageControl: false }).filter(
-    (action) => [1, 2, 3, 4, 8].includes(action.Type),
-  );
+  const actions = listActionLinks(model, context, options, {
+    websiteId,
+    v5: false,
+    pageControl: false,
+    workflows: drawsWorkflowLinks(options.portal) ? 'modern' : null,
+  }).filter((action) => [1, 2, 3, 4, 7, 8].includes(action.Type));
   return gridLayouts(model, {
     secureBase: { t: 'list', w: websiteId, list: model.list.id },
     websiteId,
@@ -2630,7 +2698,7 @@ async function renderEntityList(name, context, options) {
     // platform's null-reference Liquid error.
     if (options.args?.key != null && options.args?.id == null && options.args?.name == null)
       throw new LiquidError('Object reference not set to an instance of an object.');
-    missingLiquidComponent('entitylist', options);
+    missingLiquidComponent('entitylist', options, name ?? options.args?.name ?? options.args?.id);
     return { context: {}, html: '' };
   }
   const model = listModel({
@@ -2813,7 +2881,10 @@ async function renderEntityView(name, context, options) {
           candidate.entity === canonicalId(args.logical_name || args.logicalname) &&
           candidate.name === args.name),
     );
-    if (!view) return missingLiquidComponent('entityview', options) ? null : { context: { entityview: null } };
+    if (!view)
+      return missingLiquidComponent('entityview', options, args.name ?? args.id)
+        ? null
+        : { context: { entityview: null } };
     const mapping = options.store.resolveMapping(view.entity);
     model = {
       kind: 'entityview',
@@ -3226,7 +3297,7 @@ function prepopulateValue(row, identity, now) {
   if (kind === 'webform' && definition)
     schema = approximateAdvancedFormSchema({ definition, portal, metadata, schema, diagnostic: options.diagnostic });
   if (!schema && !definition) {
-    missingLiquidComponent(kind, options);
+    missingLiquidComponent(kind, options, name);
     // The platform's entityform/webform tags render nothing for a name that resolves to no
     // active form record (legacy Liquid EntityForm tag), and a page whose attached form is
     // missing renders without it (legacy EntityForm control): an empty region, reported.
@@ -3629,6 +3700,16 @@ function prepopulateValue(row, identity, now) {
   // ahead of the message.
 
   if (accessDenied) {
+    if (kind === 'entityform')
+      await askCriteriaOfRefusedForm(nativeFormActions(componentMetadata), {
+        entity: schema.entity,
+        idColumn: mapping.idColumn,
+        recordId: id,
+        readProvider,
+        identity,
+        context: { website: portal.website },
+        grants: (operation) => store.rules(mapping.logicalName, operation, identity),
+      });
     // crmentityformview: the EntitySecurity/Record/ReadAccessDeniedMessage
     // snippet, by default the Access_Denied_Error resource behind a lock icon.
     const snippet = localizedSnippet(portal, 'EntitySecurity/Record/ReadAccessDeniedMessage', context?.__language?.id);
@@ -3807,7 +3888,7 @@ function prepopulateValue(row, identity, now) {
   const value = (field) =>
     mode === FORM_MODE.insert && Object.hasOwn(postback?.values ?? {}, field.name)
       ? record[field.name]
-      : resolveFormFieldValue(field, { record, mode, entityReference, reference, mapping, fields });
+      : resolveFormFieldValue(field, { record, mode, entityReference, reference, mapping, fields, kind });
   // Every stock number box of a Basic Form or multistep form step (insert, edit and read-only forms, modal and
   // page-control forms) shows and parses the page culture's format, and its validators speak the page language. A
   // field whose code component mounts (pcfFields, filled when its cell renders) posts JSON instead; an exported
@@ -4634,7 +4715,8 @@ function prepopulateValue(row, identity, now) {
       // visitor may not add.
       if (settings.CreateEnabled === true)
         settings.attachmentToken = timeline
-          ? // Signed as a grid's configuration is: it names the form, and the service reads the rules from the sources.
+          ? // Signed as a grid's configuration is. It names the form, and a basic form's holds the rules of this page: they
+            // count until the page is loaded again (recorded 2026-12-24, two runs).
             protectConfiguration({
               t: 'timeline-files',
               w: websiteId,
@@ -4645,6 +4727,17 @@ function prepopulateValue(row, identity, now) {
               entity: schema.entity,
               parent: canonicalId(id),
               lcid: formLanguage.lcid,
+              ...(kind === 'entityform' &&
+                definition && {
+                  rules: timelineCommentRules({
+                    portal,
+                    kind,
+                    definition,
+                    stepId: null,
+                    cell,
+                    lcid: formLanguage.lcid,
+                  }),
+                }),
             })
           : noteAttachmentToken(definition?.id ?? name, settings);
       for (const [flag, operation] of [
@@ -4873,6 +4966,7 @@ function prepopulateValue(row, identity, now) {
       requestUrl: context.request?.url ?? 'http://localhost/',
       website: websiteId,
       lcid: actionLanguage(context, portal),
+      workflows: subgridDrawsWorkflowLinks(portal, kind, model) ? 'subgrid' : null,
     });
     for (const action of actions)
       action.Enabled =
@@ -4980,7 +5074,7 @@ function prepopulateValue(row, identity, now) {
     // The grid class keeps the platform default and appends the configured GridCssClass as is.
     extraControls.set(
       cell.id,
-      `<h3 class="${bs.info} form-subgrid-heading">${subgridLabelMarkup(cell, label)}</h3><div class="control">${codeComponentNotice}<div id="${attr(cell.id)}" class="subgrid"><div class="entity-grid subgrid${settings.CssClass ? ' ' + attr(settings.CssClass) : ''}" data-column-width-style="${Number(settings.GridColumnWidthStyle ?? 1) === 0 ? 'Pixels' : 'Percent'}" data-defer-loading="false" data-enable-actions="true" data-get-url="/_services/entity-subgrid-data.json/${websiteId}" data-grid-class="table-striped${settings.GridCssClass ? ' ' + attr(settings.GridCssClass) : ''}" data-mobile-view-enabled="${!bs.v5}"${subgridReferenceAttributes(unbound, cell, model)} data-select-mode="None" data-selected-view="${attr(layouts[0]?.Id ?? '')}" data-update-url="/_services/entity-grid-update-entity/${websiteId}" data-user-isauthenticated="${Boolean(identity?.contactId ?? identity?.id)}"${subgridParentAccount()} data-view-layouts="${base64Json(layouts)}"><div class="view-grid"></div>${gridMessages(bs, settings, formLanguage)}${PAGINATION}${gridModals('/_portal/modal-form-template-path/' + websiteId, settings, formLanguage, bs)}${associateHtml}</div></div></div>`,
+      `<h3 class="${bs.info} form-subgrid-heading">${subgridLabelMarkup(cell, label)}</h3><div class="control">${codeComponentNotice}<div id="${attr(cell.id)}" class="subgrid"><div class="entity-grid subgrid${settings.CssClass ? ' ' + attr(settings.CssClass) : ''}" data-column-width-style="${Number(settings.GridColumnWidthStyle ?? 1) === 0 ? 'Pixels' : 'Percent'}" data-defer-loading="false" data-enable-actions="true" data-get-url="/_services/entity-subgrid-data.json/${websiteId}" data-grid-class="table-striped${settings.GridCssClass ? ' ' + attr(settings.GridCssClass) : ''}" data-mobile-view-enabled="${!bs.v5}"${subgridReferenceAttributes(unbound, cell, model)} data-select-mode="None" data-selected-view="${attr(layouts[0]?.Id ?? '')}" data-update-url="/_services/entity-grid-update-entity/${websiteId}" data-user-isauthenticated="${Boolean(identity?.contactId ?? identity?.id)}"${subgridParentAccount()} data-view-layouts="${base64Json(layouts)}"><div class="view-grid"></div>${gridMessages(bs, settings, formLanguage)}${PAGINATION}${gridModals('/_portal/modal-form-template-path/' + websiteId, settings, formLanguage, bs)}${actions.some((action) => action.Type === 7) ? runWorkflowModal(bs) : ''}${associateHtml}</div></div></div>`,
     );
   }
   const cellControl = async (cell) => {
@@ -5250,10 +5344,11 @@ function prepopulateValue(row, identity, now) {
   ) {
     // Advanced form steps name the accepted types, multiple files and file count with their own
     // columns (adx_accept, adx_allowmultiplefiles, adx_maximumnooffiles).
-    const mime = String(
-      fieldOf(componentMetadata, 'attachfileaccept') ?? fieldOf(componentMetadata, 'accept') ?? '',
-    ).trim();
     const extensions = String(fieldOf(componentMetadata, 'attachfileacceptextensions') ?? '').trim();
+    // Without accepted types the control has */* (recorded 2026-12-24, two runs); not recorded with extensions alone.
+    const mime =
+      String(fieldOf(componentMetadata, 'attachfileaccept') ?? fieldOf(componentMetadata, 'accept') ?? '').trim() ||
+      (extensions ? '' : '*/*');
     const multiple = truthy(
       fieldOf(componentMetadata, 'attachfileallowmultiple') ?? fieldOf(componentMetadata, 'allowmultiplefiles'),
     );
@@ -5276,7 +5371,9 @@ function prepopulateValue(row, identity, now) {
     // Hosted session F2: with several files allowed the hint states the remaining count as "N files, each up to"
     // ("1 files" included); with one file it always reads "1 file, up to", while MaxFile holds the remaining count (0).
     const allowance = multiple ? `${maxFiles} files, each up to` : '1 file, up to';
-    const hint = `You can upload a maximum of ${allowance} ${sizeMb}MB.${kinds ? ' Supported files include ' + kinds + '.' : ''}`;
+    // The hint names no types for */* (recorded 2026-12-24, two runs).
+    const supported = kinds && kinds !== '*' ? ` Supported files include ${kinds}.` : '';
+    const hint = `You can upload a maximum of ${allowance} ${sizeMb}MB.${supported}`;
     const sizeMessage = formLabel(fieldOf(componentMetadata, 'attachfilesizeerrormessage'), '');
     const typeMessage = formLabel(fieldOf(componentMetadata, 'attachfiletypeerrormessage'), '');
     const name = (suffix) => `${attr(ids.names)}AttachFile${suffix}`;
@@ -5540,7 +5637,8 @@ function prepopulateValue(row, identity, now) {
           });
           if (workflow) {
             recordButtons.push(workflow.button);
-            recordDialogs.push(workflow.modal);
+            // The recorded buttons share one dialog.
+            if (!recordDialogs.includes(workflow.modal)) recordDialogs.push(workflow.modal);
           }
         } else if (action.Type === 'CreateRelatedRecordAction') {
           // The platform stamps a fresh filter criteria id on the button and its dialog; the
@@ -5658,13 +5756,17 @@ function prepopulateValue(row, identity, now) {
     ...(bs.v5
       ? { messagePanel: { className: SUCCESS_PANEL_V5, closeButton: { name: `${ids.buttons}btnCloseMessage` } } }
       : {}),
+    // The panel of a refused save has the close button with both versions.
+    errorCloseButton: {
+      name: `${ids.buttons}btnCloseMessage`,
+      className: closeButtonClass(bs),
+      dismiss: bs.dismiss,
+    },
     // A Power Pages export is a WebForms portal: native forms post the page back unless the
     // project selects the JSON transport (observed.nativeFormTransport: json).
     ...(transport === 'postback' ? { transport } : {}),
     // A page rendered by a postback (hosted controls render their postback markup: multiselect-compat.js).
     ...(postback ? { postback: true } : {}),
-    // The attach-file control refuses other types than the form's in the page only when the form restricts them.
-    ...(truthy(fieldOf(componentMetadata, 'attachfilerestrictaccept')) ? { restrictsFiles: true } : {}),
     fields: fields
       .filter(
         (field) =>
@@ -5693,9 +5795,10 @@ function prepopulateValue(row, identity, now) {
     formLabel(fieldOf(componentMetadata, 'validationsummaryheadertext'), '') ||
       'The form could not be submitted for the following reasons:',
   );
-  // The client validators' header text; a server-refused post renders the summary as the platform does (hosted F2 FORM-06).
+  // The client validators' header text; the answer to a refused post has it with double quotes. The form's script makes
+  // that summary focusable and changes its roles once the page has loaded (setValidationSummaryFocus).
   const summaryHeader = `<h2 class='validation-header'><span role='presentation' class='fa fa-info-circle'></span> ${summaryHeaderText}</h2>`;
-  const postbackSummaryHeader = `<h2 class="validation-header" role="none"><span role="presentation" class="fa fa-info-circle"></span> ${summaryHeaderText}</h2>`;
+  const postbackSummaryHeader = `<h2 class="validation-header"><span role="presentation" class="fa fa-info-circle"></span> ${summaryHeaderText}</h2>`;
   const layoutConfig = {
     EntityName: schema.entity,
     // The Bootstrap 5 platform renders the empty GUID as the layout id.
@@ -5825,7 +5928,7 @@ function prepopulateValue(row, identity, now) {
       : '';
   // The entity form view; a reference entity read-only view (options.referenceForm) renders the
   // the "read-only" class and an empty layout configuration, and is returned on its own.
-  const viewHtml = `<div id="${attr(ids.view)}" class="${entityFormClass}${options.referenceForm ? (options.referenceForm.className ?? ' read-only') : ''}"${readOnly ? ' readonly="readonly"' : ''}>${hidden('EntityName', schema.entity)}${hidden('EntityID', id ? canonicalId(id) : '')}${hidden('EntityState', scalarValue(record?.statecode) ?? '')}${hidden('EntityStatus', scalarValue(record?.statuscode) ?? '')}<span id="${attr(ids.view)}_EntityLayoutConfig"${formLayoutAttribute(options.referenceForm, layoutConfig)}></span><div id="${attr(summaryId)}" class="${attr(fieldOf(componentMetadata, 'validationsummarycssclass') || 'validation-summary alert alert-error alert-danger alert-block')}" ${postback?.validationErrors ? ' tabindex="0"' : ' role="alert" style="display:none;"'}${readOnly ? ' readonly="readonly"' : ''}>${validationSummaryMarkup(postback, postbackSummaryHeader, linksEnabled)}</div>${nativeFieldRefusalSummary(ids.view, pcfRefusals)}${layoutHtml}${truncated ? '' : attachHtml + stepButtons + honeypot + '</div>'}`;
+  const viewHtml = `<div id="${attr(ids.view)}" class="${entityFormClass}${options.referenceForm ? (options.referenceForm.className ?? ' read-only') : ''}"${readOnly ? ' readonly="readonly"' : ''}>${hidden('EntityName', schema.entity)}${hidden('EntityID', id ? canonicalId(id) : '')}${hidden('EntityState', scalarValue(record?.statecode) ?? '')}${hidden('EntityStatus', scalarValue(record?.statuscode) ?? '')}<span id="${attr(ids.view)}_EntityLayoutConfig"${formLayoutAttribute(options.referenceForm, layoutConfig)}></span><div id="${attr(summaryId)}" class="${attr(fieldOf(componentMetadata, 'validationsummarycssclass') || 'validation-summary alert alert-error alert-danger alert-block')}" role="alert"${postback?.validationErrors ? '' : ' style="display:none;"'}${readOnly ? ' readonly="readonly"' : ''}>${validationSummaryMarkup(postback, postbackSummaryHeader, linksEnabled)}</div>${nativeFieldRefusalSummary(ids.view, pcfRefusals)}${layoutHtml}${truncated ? '' : attachHtml + stepButtons + honeypot + '</div>'}`;
   if (options.referenceForm) return { html: viewHtml, controls: placed };
   // ActionButtonPlacement 0 puts a basic form's action row above the form view.
   // Actions above the view leave the empty action container below it.
@@ -5848,8 +5951,8 @@ function prepopulateValue(row, identity, now) {
   if (postback?.outcome?.type === 'error')
     formHtml =
       formErrorPanel(postback.outcome, {
-        v5: bs.v5,
-        closeButton: bs.v5 ? messageCloseButton(ids.buttons, bs, group) : '',
+        // The panel of a multistep form has no close button (recorded 2026-12-24, two runs).
+        closeButton: kind === 'webform' ? '' : messageCloseButton(ids.buttons, bs, group),
       }) + formHtml;
   const progressTop = progress && progress.position !== 'bottom' ? progress.html : '';
   const progressBottom = progress?.position === 'bottom' ? progress.html : '';
@@ -5996,7 +6099,7 @@ export function validationSummaryMarkup(errors, summaryHeader, linksEnabled) {
   if (!errors?.validationErrors) return '';
   return (
     summaryHeader +
-    '<ul role="presentation">' +
+    '<ul>' +
     errors.validationErrors.map((item) => validationSummaryItem(item, linksEnabled)).join('') +
     '</ul>'
   );
@@ -6172,6 +6275,10 @@ export function timelineCommentRules({ portal, kind, definition, stepId, cell, l
   const rules = timelineFileRules(settings, (value, fallback) => formText(value, fallback, language));
   return timelineMetadata(rows) ? rules : { ...rules, restrict: false, maximumSize: 0 };
 }
+
+/** Whether a basic form still has Timeline metadata, also when it offers no Add any more. */
+export const hasTimelineMetadata = (portal, definition) =>
+  Boolean(timelineMetadata(formMetadataRows(portal, definition, null)));
 
 const TIMELINE_ADD_LABEL = 'Add a Comment';
 /** The texts and the file field of the add dialog; a timeline's come from CreateDialog (recorded 2026-12-24, two runs). */
@@ -6770,6 +6877,20 @@ function pipelinePhaseDialog({ bs, action, dialog, actionIndex, formLabel, phase
   }).replace(' role="dialog"', ` data-pp-action-index="${actionIndex}" role="dialog"`);
 }
 
+/**
+ * The workflow button of a basic edit form (recorded 2026-12-24, two runs). An action with a question has empty attributes
+ * for its title and button texts and no data-modal, and the form holds the dialog of a subgrid.
+ */
+function formWorkflowButton({ action, workflowId, websiteId, bs, formLabel }) {
+  const url = attr(`/_services/execute-workflow/${websiteId}`);
+  const question = formLabel(action.Confirmation, '');
+  const texts = question
+    ? ` data-modal-cancel-action="" data-modal-confirmation="${attr(question)}" data-modal-primary-action="" data-modal-title=""`
+    : '';
+  const button = `<button class="workflow-link ${attr(action.ButtonCssClass || 'btn btn-default')} btn" data-filtercriteriaid="${randomUUID()}"${texts} data-url="${url}" data-workflowid="${workflowId}" href="${url}" type="button">${escape(formLabel(action.ButtonLabel, 'Run workflow'))}</button>`;
+  return { button, modal: question ? runWorkflowModal(bs) : '' };
+}
+
 async function renderFormWorkflowAction({
   actionIndex,
   definition,
@@ -6821,6 +6942,8 @@ async function renderFormWorkflowAction({
   }
   const settings = settingsJson(portalField(definition.metadata, 'settings') ?? '', 'form settings') ?? {};
   const dialog = settings.WorkflowDialog ?? {};
+  if (formDrawsWorkflowButton(portal, action, settings))
+    return formWorkflowButton({ action, workflowId, websiteId: canonicalId(portal.website?.id), bs, formLabel });
   const label = formLabel(action.ButtonLabel, 'Run workflow');
   const primary = escape(formLabel(action.WorkflowDialogPrimaryButtonText, formLabel(dialog.PrimaryButtonText, 'Run')));
   const close = escape(formLabel(action.WorkflowDialogCloseButtonText, formLabel(dialog.CloseButtonText, 'Cancel')));
@@ -7054,6 +7177,7 @@ function richTextImages(configuration, { entity, recordId }) {
   const parentIdField = String(configuration?.imageEntity?.parentEntityIdField ?? 'msdyn_parentid');
   return {
     ...RICH_TEXT_IMAGE_ENTITY,
+    fileColumn: RICH_TEXT_FILE_COLUMN,
     parentIdField,
     parentEntity: entity ?? null,
     parentId: recordId ? canonicalId(recordId) : null,
@@ -7380,12 +7504,23 @@ function insertFormFieldValue(field, context) {
   if (entityReference && field.name === entityReference.field) return entityReference.value;
   if (field.prepopulate !== undefined) return field.prepopulate;
   const relation = reference && field.control === 'lookup' ? referenceFieldRelation(field, context) : null;
-  if (relation) return { id: canonicalId(reference.id), logical_name: relation.entity, name: '' };
+  if (relation) {
+    const id = opensWithoutParent(field, context) ? '' : canonicalId(reference.id);
+    return { id, logical_name: relation.entity, name: '' };
+  }
   // An explicit schema default, else the column's exported default (AppDefaultValue).
   if (!field.ignoreDefault && (field.default ?? field.defaultValue) !== undefined)
     return field.default ?? field.defaultValue;
   return record?.[field.name] ?? null;
 }
+
+/**
+ * A basic form whose address names a parent, in a subgrid's create dialog or on a page, opens its lookup without the parent
+ * and with the parent's table (recorded 2026-12-24, two runs). A required, a hidden, a read-only and a drop-down lookup and
+ * a multistep form are not recorded and hold the parent.
+ */
+const opensWithoutParent = (field, { kind }) =>
+  kind === 'entityform' && !field.required && !field.hidden && !field.readOnly && field.lookupStyle !== 'dropdown';
 
 function referenceFieldRelation(field, context) {
   const { reference, mapping, fields } = context;

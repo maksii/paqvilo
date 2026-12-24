@@ -68,13 +68,14 @@ test('FetchXML aggregated attributes are checked against the list before the oth
 });
 
 test('observed rows-only $apply answers one empty object per row for a plain groupby or aggregate', async (t) => {
-  const grouped = await (await start(t))('/_api/x_tasks?$apply=groupby((x_rank))');
+  const grouping = await start(t, { webApiApply: 'local' });
+  const grouped = await grouping('/_api/x_tasks?$apply=groupby((x_rank))');
   assert.deepEqual(
     grouped.json.value.map((row) => row.x_rank),
     [1, 2],
-    'by default a plain groupby groups',
+    'a site with the earlier default groups',
   );
-  const call = await start(t, { webApiApply: 'rows-only', evidence: 'Invented rows-only $apply site' });
+  const call = await start(t);
   for (const [route, rows] of [
     ["/_api/x_tasks?$apply=filter(startswith(x_name,'Task'))/groupby((x_rank))", 2],
     ['/_api/x_tasks?$apply=groupby((x_rank))', 3],

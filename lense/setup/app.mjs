@@ -2840,7 +2840,7 @@ function advancedBody() {
   const current = state.layers[yamlLayer] ? yamlLayer : layer,
     linked = Object.entries(state.layers).filter(([key]) => key.startsWith('project:'));
   const editorNote =
-    'Use the full document for inline mapping, observations with evidence, packs and other supported settings. Invalid changes stay here until corrected; guided forms preserve unrelated configuration. The editor shows the document verbatim, as saved: it is the only place on this page that shows secrets and connection settings entries (elsewhere they appear as names only). A secrets protectedValue is machine-bound DPAPI ciphertext, not a secret value; secret values never belong in configuration.';
+    'Use the full document for inline mapping, observed settings, packs and other supported settings. Invalid changes stay here until corrected; guided forms preserve unrelated configuration. The editor shows the document verbatim, as saved: it is the only place on this page that shows secrets and connection settings entries (elsewhere they appear as names only). A secrets protectedValue is machine-bound DPAPI ciphertext, not a secret value; secret values never belong in configuration.';
   return (
     `<form class="form-grid" data-form="yaml">${
       documents.length > 1

@@ -451,7 +451,17 @@
     "solutionRoots": {
       "description": "Unpacked Solution folders and Solution ZIPs, relative to the portal checkout root.",
       "type": ["array", "null"],
-      "items": { "type": "string" }
+      "items": {
+        "anyOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "properties": { "sourceRoot": { "type": ["string", "null"] } },
+            "additionalProperties": false,
+            "required": ["sourceRoot"]
+          }
+        ]
+      }
     },
     "solutionOrder": {
       "description": "derived (Solution dependency order, independent Solutions as listed; default) or explicit (listed order).",
@@ -678,7 +688,7 @@
       "maxItems": 200
     },
     "observed": {
-      "description": "Observed platform behaviour with its evidence, one text or one per setting (validated by observedConfig).",
+      "description": "Observed platform behaviour of the site (validated by observedConfig).",
       "type": ["object", "null"],
       "properties": {
         "formSubmissionErrorMarkup": { "enum": ["inline", "paragraph", null] },
@@ -699,7 +709,7 @@
         "webApiReadResponse": { "enum": ["local", "jsonnet-indented", null] },
         "serverLogicResponse": { "enum": ["local", "hosted", null] },
         "azureFileResponse": { "enum": ["local", "hosted", null] },
-        "webApiFileDownload": { "enum": ["portal-range", null] },
+        "webApiFileDownload": { "enum": ["local", "portal-range", null] },
         "webApiMemberReads": { "enum": ["refused", "served", null] },
         "webApiCountSegment": { "enum": ["count", "select-error", null] },
         "webApiRequestBody": { "enum": ["strict", "portal-classic", null] },
@@ -718,7 +728,7 @@
         "odataGlobalGrantParentPaths": { "enum": ["unbound", "nested-lookup-error", null] },
         "liquidFetchExecution": { "enum": ["eager", "lazy-query-drop", null] },
         "liquidFetchTop": { "enum": ["drop-valid", null] },
-        "portalFetchXmlAuthoring": { "enum": ["portal-classic", null] },
+        "portalFetchXmlAuthoring": { "enum": ["local", "portal-classic", null] },
         "portalFetchIdentityOperators": { "enum": ["application-user", null] },
         "liquidFetchRights": { "enum": ["read-only", "native-classic", null] },
         "liquidFetchErrorMessage": { "enum": ["diagnostic", "target-invocation", null] },
@@ -743,11 +753,11 @@
         "parentScopeUnboundCreate": { "enum": ["parent-required", "global-chain", null] },
         "contactScopeUnboundCreate": { "enum": ["contact-required", "admit", null] },
         "webApiManyToManyParentChain": { "enum": ["unexpected-error", null] },
-        "webApiNavigationListing": { "enum": ["by-name", null] },
+        "webApiNavigationListing": { "enum": ["local", "by-name", null] },
         "webApiPagingCursor": { "enum": ["keyset", null] },
         "webApiGlobalPaging": { "enum": ["maxpagesize", null] },
-        "webApiApply": { "enum": ["rows-only", null] },
-        "webApiFieldListCase": { "enum": ["exact", null] },
+        "webApiApply": { "enum": ["local", "rows-only", null] },
+        "webApiFieldListCase": { "enum": ["local", "exact", null] },
         "webApiFetchAllAttributes": { "enum": ["refused", null] },
         "richTextEmptyValue": { "enum": ["json-string", "absent", null] },
         "richTextReadyEvent": { "enum": ["absent", "sent", null] },
@@ -839,7 +849,7 @@
             "type": "object",
             "properties": {
               "name": { "type": ["string", "null"] },
-              "evidence": { "type": ["string", "null"] },
+              "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true },
               "availability": { "enum": [0, 1, 2, null] },
               "filterAvailability": { "type": ["object", "null"], "additionalProperties": { "enum": [0, 1, 2] } }
             },
@@ -852,7 +862,7 @@
             "type": "object",
             "properties": {
               "kind": { "enum": ["system", "microsoft", "custom", "unknown", null] },
-              "evidence": { "type": ["string", "null"] }
+              "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true }
             },
             "additionalProperties": false
           }
@@ -863,7 +873,7 @@
             "type": "object",
             "properties": {
               "path": { "type": ["string", "null"] },
-              "evidence": { "type": ["string", "null"] },
+              "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true },
               "root": { "type": ["string", "null"] }
             },
             "additionalProperties": false
@@ -1139,159 +1149,7 @@
           "type": ["string", "null"],
           "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
         },
-        "evidence": {
-          "description": "Where the behaviour was observed: one text for the whole block, or a mapping with a text for each setting of it.",
-          "anyOf": [
-            { "type": "string" },
-            {
-              "type": "object",
-              "properties": {
-                "formSubmissionErrorMarkup": { "type": ["string", "null"] },
-                "webApiInnerError": { "type": ["string", "null"] },
-                "webApiUpdatePermissionQuery": { "type": ["string", "null"] },
-                "webApiMutationPermissionText": { "type": ["string", "null"] },
-                "webApiCdsErrorMessage": { "type": ["string", "null"] },
-                "webApiCdsErrorCode": { "type": ["string", "null"] },
-                "webApiAntiForgery": { "type": ["string", "null"] },
-                "webApiReferenceErrors": { "type": ["string", "null"] },
-                "webApiInvalidDate": { "type": ["string", "null"] },
-                "webApiDateParsing": { "type": ["string", "null"] },
-                "webApiErrorDetails": { "type": ["string", "null"] },
-                "webApiCollectionUnlink": { "type": ["string", "null"] },
-                "webApiEntityDefinitions": { "type": ["string", "null"] },
-                "webApiWriteHeaders": { "type": ["string", "null"] },
-                "webApiWriteResponse": { "type": ["string", "null"] },
-                "webApiReadResponse": { "type": ["string", "null"] },
-                "serverLogicResponse": { "type": ["string", "null"] },
-                "azureFileResponse": { "type": ["string", "null"] },
-                "webApiFileDownload": { "type": ["string", "null"] },
-                "webApiMemberReads": { "type": ["string", "null"] },
-                "webApiCountSegment": { "type": ["string", "null"] },
-                "webApiRequestBody": { "type": ["string", "null"] },
-                "anonymousDataAccess": { "type": ["string", "null"] },
-                "tablePermissionOrphans": { "type": ["string", "null"] },
-                "tablePermissionParentWithoutRelationship": { "type": ["string", "null"] },
-                "tablePermissionQueryPipeline": { "type": ["string", "null"] },
-                "portalFetchLookupDisplayProjection": { "type": ["string", "null"] },
-                "portalFetchTextInequality": { "type": ["string", "null"] },
-                "webApiFetchXmlLinkTypes": { "type": ["string", "null"] },
-                "liquidFetchXmlLinkTypes": { "type": ["string", "null"] },
-                "fetchAllWithoutFilter": { "type": ["string", "null"] },
-                "fetchLinkBudgetError": { "type": ["string", "null"] },
-                "odataPermissionQueryPipeline": { "type": ["string", "null"] },
-                "odataSameTableParentAnchor": { "type": ["string", "null"] },
-                "odataGlobalGrantParentPaths": { "type": ["string", "null"] },
-                "liquidFetchExecution": { "type": ["string", "null"] },
-                "liquidFetchTop": { "type": ["string", "null"] },
-                "portalFetchXmlAuthoring": { "type": ["string", "null"] },
-                "portalFetchIdentityOperators": { "type": ["string", "null"] },
-                "liquidFetchRights": { "type": ["string", "null"] },
-                "liquidFetchErrorMessage": { "type": ["string", "null"] },
-                "sharePointIntegration": { "type": ["string", "null"] },
-                "redirect301": { "type": ["string", "null"] },
-                "webTemplateResponseNewline": { "type": ["string", "null"] },
-                "webFileMimeCharset": { "type": ["string", "null"] },
-                "siteMarkerRedirect": { "type": ["string", "null"] },
-                "nativeFormTransport": { "type": ["string", "null"] },
-                "nativeNumberCultures": { "type": ["string", "null"] },
-                "executeWorkflowAccess": { "type": ["string", "null"] },
-                "registrationDuplicateMessages": { "type": ["string", "null"] },
-                "confirmationLinkReuse": { "type": ["string", "null"] },
-                "privateSiteAdmissionLifetime": { "type": ["string", "null"] },
-                "powerPagesFlowTriggerSchema": { "type": ["string", "null"] },
-                "listODataFeeds": { "type": ["string", "null"] },
-                "modalLoadOrdering": { "type": ["string", "null"] },
-                "modalFormShell": { "type": ["string", "null"] },
-                "modalFormWebsite": { "type": ["string", "null"] },
-                "webApiFetchJoinFields": { "type": ["string", "null"] },
-                "webApiFetchNameAttributes": { "type": ["string", "null"] },
-                "parentScopeUnboundCreate": { "type": ["string", "null"] },
-                "contactScopeUnboundCreate": { "type": ["string", "null"] },
-                "webApiManyToManyParentChain": { "type": ["string", "null"] },
-                "webApiNavigationListing": { "type": ["string", "null"] },
-                "webApiPagingCursor": { "type": ["string", "null"] },
-                "webApiGlobalPaging": { "type": ["string", "null"] },
-                "webApiApply": { "type": ["string", "null"] },
-                "webApiFieldListCase": { "type": ["string", "null"] },
-                "webApiFetchAllAttributes": { "type": ["string", "null"] },
-                "richTextEmptyValue": { "type": ["string", "null"] },
-                "richTextReadyEvent": { "type": ["string", "null"] },
-                "gridDisableSorting": { "type": ["string", "null"] },
-                "hostDirectories": { "type": ["string", "null"] },
-                "legacyJqueryUiScript": { "type": ["string", "null"] },
-                "servicesAbout": { "type": ["string", "null"] },
-                "subgridLabelMarkup": { "type": ["string", "null"] },
-                "webApiErrorStacks": { "type": ["string", "null"] },
-                "dataverseErrorStacks": { "type": ["string", "null"] },
-                "dataverseBulkTargetType": { "type": ["string", "null"] },
-                "dataverseChoiceCursor": { "type": ["string", "null"] },
-                "dataverseExpandLimit": { "type": ["string", "null"] },
-                "bootstrapStylesheet": { "type": ["string", "null"] },
-                "siteVisibility": { "type": ["string", "null"] },
-                "contentDeliveryNetwork": { "type": ["string", "null"] },
-                "defaultContentSecurityPolicy": { "type": ["string", "null"] },
-                "scriptNonceScope": { "type": ["string", "null"] },
-                "webApiWildcard": { "type": ["string", "null"] },
-                "webApiLookupFields": { "type": ["string", "null"] },
-                "liquidDecimalStringMultiply": { "type": ["string", "null"] },
-                "liquidTimesDispatch": { "type": ["string", "null"] },
-                "liquidFilterErrors": { "type": ["string", "null"] },
-                "liquidServiceTags": { "type": ["string", "null"] },
-                "powerBiOutput": { "type": ["string", "null"] },
-                "siteUserGenerativeAi": { "type": ["string", "null"] },
-                "searchUnpublishedPages": { "type": ["string", "null"] },
-                "knowledgeEntitiesContentAccess": { "type": ["string", "null"] },
-                "rollupCreateState": { "type": ["string", "null"] },
-                "liquidObjectCompatibility": { "type": ["string", "null"] },
-                "liquidHtmlVoidSerialization": { "type": ["string", "null"] },
-                "liquidHtmlSafeInput": { "type": ["string", "null"] },
-                "liquidPathAndQueryFragment": { "type": ["string", "null"] },
-                "liquidRelativeQueryResolution": { "type": ["string", "null"] },
-                "liquidRuntimeCompatibility": { "type": ["string", "null"] },
-                "liquidFilterRegistration": { "type": ["string", "null"] },
-                "liquidEscapeOnce": { "type": ["string", "null"] },
-                "liquidStripHtmlScriptText": { "type": ["string", "null"] },
-                "liquidEditableMetadata": { "type": ["string", "null"] },
-                "liquidMissingData": { "type": ["string", "null"] },
-                "requestValidation": { "type": ["string", "null"] },
-                "pageErrorPresentation": { "type": ["string", "null"] },
-                "customErrors": { "type": ["string", "null"] },
-                "loginPath": { "type": ["string", "null"] },
-                "portalApplicationUser": { "type": ["string", "null"] },
-                "portalApplicationUserId": { "type": ["string", "null"] },
-                "headers": { "type": ["string", "null"] },
-                "azureAdAuthority": { "type": ["string", "null"] },
-                "codeComponents": { "type": ["string", "null"] },
-                "canvasDisplay": { "type": ["string", "null"] },
-                "sdkMessages": { "type": ["string", "null"] },
-                "businessLogicOwnership": { "type": ["string", "null"] },
-                "pluginSources": { "type": ["string", "null"] },
-                "formSubmissionErrorMessage": { "type": ["string", "null"] },
-                "fetchPreOperationSerialization": { "type": ["string", "null"] },
-                "webApiGlobalMetadataVersion": { "type": ["string", "null"] },
-                "webApiWildcardExpiresAt": { "type": ["string", "null"] },
-                "tablePermissionGrantOrder": { "type": ["string", "null"] },
-                "odataPermissionGrantOrder": { "type": ["string", "null"] },
-                "webApiTwoDigitYearMax": { "type": ["string", "null"] },
-                "webApiFetchXmlTransport": { "type": ["string", "null"] },
-                "webApiReadCache": { "type": ["string", "null"] },
-                "webApiSelfNnPermissionErrors": { "type": ["string", "null"] },
-                "serverLogicTimeout": { "type": ["string", "null"] },
-                "serverLogicParentODataError": { "type": ["string", "null"] },
-                "serverLogicCollectionActionErrors": { "type": ["string", "null"] },
-                "dataverseAttributeErrorContexts": { "type": ["string", "null"] },
-                "strictTransportSecurity": { "type": ["string", "null"] },
-                "ipRestrictions": { "type": ["string", "null"] },
-                "firewall": { "type": ["string", "null"] },
-                "corsPages": { "type": ["string", "null"] },
-                "portalQueryTimeZone": { "type": ["string", "null"] },
-                "portalId": { "type": ["string", "null"] }
-              },
-              "additionalProperties": false
-            },
-            { "type": "null" }
-          ]
-        }
+        "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true }
       },
       "additionalProperties": false
     },
@@ -1543,7 +1401,7 @@
       "additionalProperties": false
     },
     "platform": {
-      "description": "Platform settings with their evidence.",
+      "description": "Platform settings of the organization.",
       "type": ["object", "null"],
       "properties": {
         "BypassBusinessLogicExecutionStepIdsLimit": {
@@ -1678,7 +1536,7 @@
           "minimum": 1,
           "maximum": 1000000
         },
-        "evidence": { "description": "The source of these settings.", "type": ["string", "null"] }
+        "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true }
       },
       "additionalProperties": false
     },
@@ -2114,7 +1972,7 @@
               { "type": "null" }
             ]
           },
-          "evidence": { "type": ["string", "null"] },
+          "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true },
           "settings": {
             "type": ["object", "null"],
             "properties": {

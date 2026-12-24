@@ -250,7 +250,7 @@ test('a refused Web API collection read carries the permission deny event, like 
 });
 
 // @test-kind contract: a refused save is a failed activity whose result is error
-test('a refused basic-form save answers 200 with the unknown failure; its activity reads error though the root is ok', async () => {
+test("a refused basic-form save answers 200 with the rule's text; its activity reads error though the root is ok", async () => {
   const controls = nativeFormControlIds('entityform', 'neworder');
   const response = await fetch(sim.url + '/refuse/', {
     method: 'POST',
@@ -265,8 +265,9 @@ test('a refused basic-form save answers 200 with the unknown failure; its activi
   });
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.match(body, /An unknown failure has occurred\. Error ID # \[[0-9a-f-]{36}\]/);
-  assert.doesNotMatch(body, /Invented rule refused the order\./);
+  // A signed-in member on a page, Site/EnableCustomPluginError absent: the plug-in's own text (recorded 2026-12-24).
+  assert.match(body, /<p class="text-danger">.*Invented rule refused the order\.<\/p>/);
+  assert.doesNotMatch(body, /An unknown failure has occurred/);
   const { root } = await treeOf(response);
   assert.equal(root.status, 'ok');
   const failed = sim.trace.query({ hasErrors: 'true' }).items;

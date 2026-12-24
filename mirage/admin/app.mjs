@@ -3755,8 +3755,7 @@ function runtimeSignInText(signIn) {
   if (!signIn?.path) return null;
   let source = 'platform default';
   if (signIn.source === 'site-setting') source = 'exported LoginPath setting';
-  else if (signIn.source === 'observed')
-    source = signIn.evidence ? `observed; evidence ${signIn.evidence}` : 'observed';
+  else if (signIn.source === 'observed') source = 'observed';
   return `${signIn.path} (${source})`;
 }
 
@@ -3783,7 +3782,7 @@ function runtimeState() {
   const layers = Array.isArray(bootstrap.layers) ? bootstrap.layers : [];
   const timings = bootstrap.timings || {};
   const lastReload = timings.lastReload;
-  // The local sign-in page and the platform behaviour recorded for this site (with its evidence).
+  // The local sign-in page and the platform behaviour recorded for this site.
   const signIn = bootstrap.signInPath;
   const signInText = runtimeSignInText(signIn);
   const observed = bootstrap.observed && typeof bootstrap.observed === 'object' ? bootstrap.observed : null;

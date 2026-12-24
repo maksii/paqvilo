@@ -50,10 +50,10 @@ import {
   releaseClrRuntime,
   nextOperationDepth,
 } from './plugin-clr.mjs';
-import { qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
+import { pluginAssemblyName, qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
 import { buildFailureNote } from './clr-toolchain.mjs';
 import { uploadedAssemblyOfType, uploadedClrRuntime } from './plugin-uploaded.mjs';
-import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
+import { pluginStepBypassed, pluginBypassOwnership, projectOwnership } from './plugin-bypass.mjs';
 import { denied } from './dataverse-fls.mjs';
 import { changedColumns, dataverseHost } from './power-fx-dataverse.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
@@ -65,6 +65,7 @@ import {
 } from './local-organization-service.mjs';
 import { child, childText, parseSolutionXml } from './solution-xml.mjs';
 import { customApiPluginTypeId } from './custom-api-plugin-type.mjs';
+import { entityOutputs, holdsRows } from './custom-api-entity-outputs.mjs';
 import {
   customMessageRows,
   messageParametersOf as parametersOf,
@@ -666,35 +667,45 @@ function loneReference(store, c, property, value) {
   };
 }
 
-// The outputs by name; an output the handler leaves out is the native default.
-const namedOutputs = (store, c, properties, outputs) =>
-  Object.fromEntries(
-    structuralFirst(properties).map((p) => {
-      const type = typeOf(p.type);
-      const value = outputs[p.uniquename];
-      if (value === undefined) return [p.uniquename, httpOutputDefault(type)];
-      if (type === 'EntityReference' && isReference(value)) return [p.uniquename, referencedRow(store, p, value)];
-      return [p.uniquename, httpOutputValue(type, value, c.decimalScales)];
-    }),
-  );
+// Full metadata states the type of a list (recorded 2026-12-24).
+const LIST_TYPES = {
+  StringArray: '#Collection(String)',
+  EntityCollection: '#Collection(Microsoft.Dynamics.CRM.crmbaseentity)',
+};
+// One output among several. One that the handler leaves out or sets to null is the native default (recorded 2026-12-24).
+function namedOutput(store, c, property, value, sdkValue) {
+  const type = typeOf(property.type);
+  if (value == null) return httpOutputDefault(type);
+  if (type === 'EntityReference' && isReference(value)) return referencedRow(store, property, value);
+  if (sdkValue?.$type === 'Entity') return entityOutputs(store, c).nested(sdkValue, property.logicalentityname);
+  if (sdkValue?.$type === 'EntityCollection') return entityOutputs(store, c).rows(sdkValue);
+  return httpOutputValue(type, value, c.decimalScales);
+}
 
-function responseBody(store, c, row, properties, outputs = {}) {
+// `outputs` are the values by name, `sdkValues` the same ones as the SDK types that the handler set.
+function responseBody(store, c, row, properties, outputs, sdkValues) {
   const single = properties.length === 1 && SINGLE.has(typeOf(properties[0].type)) ? properties[0] : null;
   if (single) {
     const value = outputs[single.uniquename];
     if (typeOf(single.type) === 'EntityReference' && isReference(value)) return loneReference(store, c, single, value);
-    // Assumed: @odata.context and body of a lone Entity or EntityCollection response.
-    const body = { '@odata.context': contextUrl(c.origin, c.version, edmOf(single)) };
-    // A lone EntityCollection left without a value answers no body too (live cov5-operations 1797647698206
-    // r5-custom-api-csdl-accept-xml.call.lone-collection: 204).
-    if (typeOf(single.type) === 'EntityCollection') return Array.isArray(value) ? { ...body, value } : null;
-    // A lone Entity left without a value answers no body (live cov2-operations-defs temp-custom-api-lone-entity-response),
-    // and so does a lone EntityReference (recorded 2026-12-22).
-    return isObject(value) ? { ...body, ...value } : null;
+    const sdkValue = sdkValues[single.uniquename];
+    if (sdkValue?.$type === 'EntityCollection') return entityOutputs(store, c).loneList(sdkValue);
+    if (sdkValue?.$type === 'Entity') return entityOutputs(store, c).lone(sdkValue, single.logicalentityname);
+    // A lone EntityCollection left without a value answers no body (live cov5-operations 1797647698206
+    // r5-custom-api-csdl-accept-xml.call.lone-collection: 204), nor does a lone Entity (live cov2-operations-defs
+    // temp-custom-api-lone-entity-response) or a lone EntityReference (recorded 2026-12-22).
+    return null;
   }
   return {
     '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${row.uniquename}Response`),
-    ...namedOutputs(store, c, properties, outputs),
+    ...Object.fromEntries(
+      structuralFirst(properties).flatMap((p) => [
+        ...(fullMetadata(c) && LIST_TYPES[typeOf(p.type)]
+          ? [[`${p.uniquename}@odata.type`, LIST_TYPES[typeOf(p.type)]]]
+          : []),
+        [p.uniquename, namedOutput(store, c, p, outputs[p.uniquename], sdkValues[p.uniquename])],
+      ]),
+    ),
   };
 }
 
@@ -1231,7 +1242,15 @@ function finalizeCustomApiResponse({
     });
   span?.output(() => ({ inputs: ctx.inputs, outputs }));
   // Assumed: an action with no response properties returns 204.
-  const body = properties.length ? responseBody(store, c, row, properties, outputs) : null;
+  const sdkValues = messageParameters.outputParameters.values;
+  let body = null;
+  let unwritable;
+  try {
+    if (properties.length) body = responseBody(store, c, row, properties, outputs, sdkValues);
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    unwritable = error;
+  }
   const response = body ? { status: 200, body } : { status: 204 };
   Object.defineProperties(response, {
     sdkOutputs: { value: sdkOutputs },
@@ -1240,8 +1259,10 @@ function finalizeCustomApiResponse({
     nestsRow: {
       value:
         properties.length > 1 &&
-        properties.some((p) => typeOf(p.type) === 'EntityReference' && isReference(outputs[p.uniquename])),
+        properties.some((p) => isReference(outputs[p.uniquename]) || holdsRows(sdkValues[p.uniquename])),
     },
+    // Why the Web API cannot write the outputs. The operation has run by then, and the SDK answers them.
+    unwritable: { value: unwritable },
   });
   return response;
 }
@@ -1292,11 +1313,13 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   });
   // The plug-in's type (the custom API name when the pack names none) and the trace lines its handler writes; it runs as
   // the main operation (stage 30) at the main operation's depth (its fault identity, D-R3-19).
+  const assemblyId = typeAssemblyId(store, row);
   const plugin = {
     name: row.uniquename,
     id: row.customapiid,
     type: registration?.pluginType ?? original?.type?.typename ?? row.uniquename,
-    assemblyId: typeAssemblyId(store, row),
+    assemblyId,
+    assembly: pluginAssemblyName(store, { assemblyId }),
     traces: [],
     stage: 30,
     depth: pluginExecutionDepth() + 1,
@@ -1795,7 +1818,8 @@ function fxLogic(store, row) {
   return {
     ...row,
     id: row.sdkmessageprocessingstepid,
-    bypassOwnership: store.observed?.businessLogicOwnership?.[key(row.fxexpressionid)] ?? row.bypassOwnership,
+    bypassOwnership:
+      projectOwnership(store.observed?.businessLogicOwnership, key(row.fxexpressionid)) ?? row.bypassOwnership,
   };
 }
 function automatedOf(store) {
@@ -2199,6 +2223,7 @@ async function executeMessageInternal(api, request) {
   context.systemParameters = request.systemParameters;
   const result = await tracedMessage(api, span, () => op.handle(context));
   if (!result) return { statusCode: 204, body: {} };
+  if (result.unwritable) throw result.unwritable;
   const body =
     result.body !== null && typeof result.body === 'object' && !Buffer.isBuffer(result.body)
       ? Object.fromEntries(Object.entries(result.body).filter(([key]) => key !== '@odata.context'))

@@ -171,6 +171,8 @@ Then check the lists below for what your project uses.
   that text in a test that looked for the ID of a row.
   The lines of server logic and of the Liquid `log` tag, and the records of flow, connector and plug-in runs that went
   well, have a buffer of their own, as plug-in traces have: they no longer push findings out of the list.
+  A finding cuts a text after 4,000 characters, and a sign-in finding quotes a long name or value of the request only in
+  part. Both say so with `[cut, …]`.
 - `GET /_sim/api/state?summary=1` no longer carries mappings, operations and content snippets. Read `/_sim/api/mappings`,
   `/_sim/api/operations` and `/_sim/api/portal-snippets`. `status.capabilityReport` is now `capabilityReport`.
 - Through `/_sim/api/records`, declare a column in the table mapping before you write it, also for a table your Solutions
@@ -231,6 +233,10 @@ Then check the lists below for what your project uses.
   `footerSpacing: false`; it still works and also turns the finding off. Correct the styles the finding points to, or set
   `true` to get the old behaviour. A layout test or screenshot that relied on the moved footer changes. See
   [when a project needs the setting](configuration.md#footer-over-the-page-content).
+- **The sign-in address is written `/SignIn`** (before `/signin`), as every recorded site writes it: in redirects of a
+  protected page, on the sign-in and account pages and in `status.bootstrap.signInPath`. Both spellings open the page.
+  Correct tests that compare a `Location` header or a path with its letter case. Delete `observed.loginPath: /SignIn`. A site
+  that exports `Authentication/ApplicationCookie/LoginPath` keeps that value.
 - Mirage encodes text of `request`, `params` and `user` as a hosted site does. The site writes `| encode` into each line
   of a template before it runs it: into each output that starts with one of the three objects, and for the last `assign`
   of each object on the line. Remove `escape` where a page shows `&amp;lt;`. See
@@ -323,17 +329,53 @@ mismatch.`. Update tests that compare these.
   characters gets a new local address and default client ID. Update settings that name the old ones.
 - A workaround that only silences the Application Insights loader can go: `standIn: telemetry` in `localResources`
   covers it.
+- Classic and modern lists, subgrids and basic edit forms of a Bootstrap 5 site draw the link or button of a workflow
+  action with `WorkflowId`, as on a live site, and with all rights in Global
+  scope the `FilterCriteria` of a list action no longer refuses its request. **A signed-in contact with Read alone in
+  Global scope can run the workflow of a list**: check which workflows your lists offer. The page sends the
+  request without the signed configuration of the list
+  ([workflow links](../mirage/docs/forms-lists-parity.md)).
+- **Changed default:** with `confinePortalPages: true` and no `localResources`, Mirage answers the known telemetry scripts
+  and Power BI report frames with a [local stand-in](../mirage/docs/platform-resources.md#replace-external-resources).
+  Before, the policy blocked them. The finding `LOCAL_RESOURCE_STAND_IN` names the services. A test that expects a blocked
+  request sets `localResources: []`.
 - `GET /_services/portal/GetListViewConfiguration/<id>` answers as a live site: 500 with a message without read permission
   (it was 403), 404 with a message for an unknown id, and the configuration also for a list that no page includes as a
   modern list. Change a client or test that reads the old answers.
 - Delete in a modern list deletes at once, as on a live site: the list no longer asks for a confirmation. A test that waits
   for the dialog must stop waiting. A refusal shows `Record deletion failed` in a message bar, not the error view of the
   list ([modern lists](../mirage/docs/forms-lists-parity.md#modern-lists-and-the-client-api)).
+- A Bootstrap 5 site without an active web file `bootstrap.min.css` now links `/css/BootstrapV5/bootstrap.min.css`, as a
+  hosted site does, and Mirage serves Bootstrap 5.2.2 there. Such pages had no Bootstrap styles before. Update tests that
+  name `/css/bootstrap.min.css`.
+- A Bootstrap 5 site whose active `bootstrap.min.css` has no content links that file, which answers 404, so the page has
+  no Bootstrap, as on a hosted site. The finding `BOOTSTRAP_WEB_FILE_EMPTY` names it. Upload the content, or deactivate
+  the web file to use [the platform's stylesheet](../mirage/docs/platform-resources.md).
+- **The token of `POST /_services/auth/portalusertoken` has the recorded claims of the signed-in contact** (before only `sub`
+  and the times), is valid for one hour and has an empty `nonce` in its header. `GET` answers 404 without a body. Some
+  values, such as `aud` and `tid`, are invented by Mirage and stay the same for the website: do not compare them in a check.
+  See [implicit grant tokens](../mirage/docs/sim-administration.md#implicit-grant-tokens).
 
 #### Forms
 
+- **The modal route without a form answers 200 with an empty document**, signed in, and signed out without a query, and it takes
+  any text as its website segment (before 404 for both), as recorded. An unknown form, a missing segment and a refused page still answer 404
+  or 403, and the form in the dialog still checks the table permissions. `observed.modalFormShell` and
+  `observed.modalFormWebsite` are accepted and change nothing: delete them.
 - A form save does not check the view of a lookup, as on a live site, and the code `FormLookupOutsideView` is gone. Use
   table permissions or a plug-in to keep a visitor from choosing a row.
+- A basic form with a secured column in a standard site asks the permission of the site's application user, as a live
+  site does. Without it an edit form refuses a typed secured value together with all other changes, and an insert form
+  cannot save at all. The finding `FORM_SECURED_COLUMN_REFUSED` names the form and the column: add the application user
+  to a column security profile with that permission. A save refused by column security shows the Dataverse message.
+- A basic form saves constant sum numbers that do not have the group's total, when the visitor is signed in, as a live
+  site does: only the page's script checks it. `FORM_CONSTANT_SUM_NOT_CHECKED` reports it. Check the total in a plug-in
+  or a flow if the data needs it.
+- A rank order group without ties shows one message for each tied field. The default texts for a tie and for too few
+  choices are the platform's. Update tests that compare them.
+- A basic edit form stores an empty text from a code component as null, and saves an application-required column that
+  a component posts empty. `FORM_COMPONENT_VALUE_MALFORMED` explains the 500 page for text that is no value of the
+  column.
 - A lookup row the visitor may not read brings the form back with a permission message. An ID without a row, or a
   drop-down value that was not offered, answers the 500 error page. Correct tests that expect another result.
 - A form with an empty required file or image is saved, and so is one with an empty required lookup when page script
@@ -346,9 +388,18 @@ mismatch.`. Update tests that compare these.
   The page sends each file name percent-encoded, and the server decodes `x-ms-file-name` without a marker header: encode
   the name in your own script, too. A note loses the colons of its file name, as in Dataverse.
   With `exe` blocked, `x.exe.` answers 500 `AU00016` and leaves an empty note on the record. Remove such notes yourself.
-  Correct tests that expect the old codes or texts. Without a configured `BlockedAttachments`, the default list of a
-  Dataverse organization applies; set the list your organization has. See
+  When the server answers `AU00039`, the page opens the dialog "File upload limit reached" and the Upload button stays
+  disabled. Correct tests that expect the old codes or texts. Without a configured `BlockedAttachments`, the default list
+  of a Dataverse organization applies; set the list your organization has. See
   [Attachments](../mirage/docs/forms-lists-parity.md#submission).
+- The page of a form with Attach File now refuses a type outside the form's also without "Restrict files to accept". Set
+  that option when the type matters: only then does the server refuse such a file, now with `AU00029` and no text. The
+  finding `FORM_ATTACHMENT_TYPE_REFUSED` names the accepted types. The type `*/*` now accepts every file also with the
+  option on; Mirage refused them. The hint names no types for it. The type is checked before the size, and a blocked
+  extension after it.
+- A plug-in step on the note of Attach File no longer sees `documentbody`. The `Create` has no file name either. The upload
+  adds the name in an `Update` without `PreValidation`, and Submit sends an `Update` with the record alone. Check the file
+  name at `PreOperation` of the `Update`.
 - The rich text editor of a form column writes changed text as a hosted form does: in a
   `<div class="ck-content" data-wrapper="true" …>`, with a style on each paragraph and bold as `<strong>`. Text that
   nobody changed is posted as it is stored, and an emptied column stores null. Change tests that compare the whole
@@ -358,7 +409,7 @@ mismatch.`. Update tests that compare these.
   calls `richTextBody` passes the `mode` that `resolveRichTextMode` returns, now `page`.
 - The rich text editor no longer sends `rteEditorReady`, because the recorded hosted editor never did. A script that
   waited for it does not run: look for `.ck-editor__editable` instead. If your site sends the event, set
-  `observed.richTextReadyEvent: sent` with your evidence.
+  `observed.richTextReadyEvent: sent`.
 - The rich text editor has no Image button. Paste or drop an image, or use File Attachment > "Upload from this device",
   on a form that creates its row, too. The image is stored as a `<figure class="image">`. The command also shows when the
   site does not serve `msdyn_richtextfile` in the Web API; the upload then fails with a message. Change tests that click
@@ -380,6 +431,11 @@ mismatch.`. Update tests that compare these.
   joins a table without a permission can now offer the button. A grid answer also holds an entry with the id of the
   signed-in contact when the grid has a Deactivate action with a criterion: change a test that counts
   `DisabledItemActionLinks`.
+- A basic form that is refused to a signed-in contact for a row out of the reach of a Contact permission now sends the
+  query of its Delete and Deactivate criteria, as a live site does. The page does not change. A plug-in step on `RetrieveMultiple` of the table receives that query.
+- A delete from a subgrid of a form no longer asks the `FilterCriteria` of its action: the Delete right of the table
+  permission decides, and a refusal answers as that of a list. Protect the rows with table permissions. Delete on a
+  subgrid without a relationship answered 501; it deletes now.
 - The `FilterCriteria` of a Delete, Deactivate or Activate action of a basic form only hides the button, as on a live
   site. Whoever holds the table right can send the request for any row in its reach, where Deactivate and the button of
   Activate answered 403 before. Protect the
@@ -397,14 +453,37 @@ XMLHttpRequest` or without the anti-forgery token they get the 500 error page an
   the page script adds to Delete, Deactivate and Activate: a test of the served HTML reads `Enabled` in `data-form-layout`.
   Deactivate and Activate post to their `/_services/` address also with a criterion: change tests that expect otherwise.
   [Actions, lookups and modals](../mirage/docs/forms-lists-parity.md#actions-lookups-and-modals) has the details.
-- A create dialog now shows a missing right in the validation summary, without `#MessagePanel`, and a subgrid's create
-  dialog keeps the parent that the visitor chose. Check page scripts and tests that read `#MessagePanel` in the dialog.
+- A create dialog now shows a missing right in the validation summary, without `#MessagePanel`. Check page scripts and
+  tests that read `#MessagePanel` in the dialog.
+- A basic insert form with `refentity`, `refid` and `refrel` of a one-to-many relationship in its address, such as the
+  create dialog of a subgrid, opens its lookup empty and always saves the record of the address as the parent. A record
+  that the visitor chose instead is still checked, and one that they may not use refuses the save. After the Create the
+  form sends an Associate, which runs an Update of the new row at depth 2. Check plug-in steps on Associate and on Update
+  of the child table: they now also run for a row created here. Check page scripts that read the lookup of such a form.
+- A plug-in step that refuses the Update inside that Associate no longer refuses the save: the row stays and the page shows
+  the success, as on a live site. Mirage reports `FORM_ASSOCIATE_REFUSED` with the step and the relationship.
+- The create dialog of a many-to-many subgrid sends an Associate for the new row, so plug-in steps on Associate run. It no
+  longer refuses a row that only the Parent permission over that relationship allows, below a parent permission with
+  Contact scope.
   `observed.formSubmissionErrorMarkup` or `observed.formSubmissionErrorMessage` keeps the panel.
+- A basic form now shows a signed-in contact the plug-in's own text when a plug-in refuses the save, as on a live site,
+  also when `Site/EnableCustomPluginError` is absent or `false`. It showed "An unknown failure has occurred" before.
+  Update tests that expect that text, and do not rely on `false` to hide a plug-in's text. A dialog and a visitor without
+  a sign-in keep the generic text.
+  [Plug-in refusals](../mirage/docs/forms-lists-parity.md) has the recordings.
+- `#MessagePanel` of a refused save now has the same markup with Bootstrap 3 and 5, as on a live site: a close button,
+  and the text in `<p class="text-danger">` inside `#MessageLabel`. Bootstrap 3 had neither, and the message about
+  dangerous input had no paragraph. Only the button differs between the versions. Update tests that compare this markup.
+  `observed.formSubmissionErrorMarkup` keeps its own.
+- The validation summary in the answer to a refused post now has `role="alert"`, and no `tabindex` and no roles on its
+  header and list, as on a live site. The page's script still sets them on load. Update tests that read the answer itself.
 - A timeline now follows its form metadata of type Timeline and refuses files by type and size, as on a live site. Settings
   under other names than a live site reads refuse every file: correct the keys that the warning
   `FORM_TIMELINE_KEY_WITHOUT_EFFECT` names. It replaces `FORM_TIMELINE_METADATA_UNSUPPORTED`. The control has the class
   `entity-timeline` instead of `entity-notes` on Bootstrap 5, and a script that posts a file must send the
-  `attachmentSettings` of the page that shows the same record. Changed settings answer 500, also without a file, and a
+  `attachmentSettings` of a page. The rules of the form that wrote them count, also for another record or on another form of
+  the table and after the metadata changed, so a visitor can choose the most generous ones: load an open page again after a
+  change. Settings changed by hand answer 500, also without a file, and a
   visitor without Create on the comment gets 400. A live site checks no file when the settings are missing, so check files in
   a plug-in too. A timeline whose form has metadata of type Notes only has no Add button: add metadata of type Timeline.
   `PORTAL_TIMELINE_METADATA_MISSING` names such a form. The [timeline guide](../mirage/docs/forms-lists-parity.md#notes-and-the-activity-timeline) has the details.
@@ -418,6 +497,22 @@ XMLHttpRequest` or without the anti-forgery token they get the 500 error page an
 
 Test portal and Dataverse clients separately. For a write, check the stored row as well as the response.
 
+- **Some answers of the portal Web API that needed an `observed` setting are now the only ones**, because no recorded site
+  answers otherwise. The settings are accepted and change nothing. `OBSERVED_VALUE_REDUNDANT` names each: delete the line.
+
+  | Setting                        | Before, without the setting                                                                                 | Now                                                                                                            | What to change                                             |
+  | ------------------------------ | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+  | `webApiDateParsing`            | A date such as `7/8/2025` in a write answered 400.                                                          | It is read month first (July 8) and answers 204.                                                               | Send ISO dates if you mean another order.                  |
+  | `webApiCountSegment`           | `/$count` answered the number of rows.                                                                      | 400 `9004010D`, `0x80060888`, on a table with a column list.                                                   | Use `$count=true` and read `@odata.count`.                 |
+  | `webApiFetchAllAttributes`     | FetchXML `<all-attributes/>`, or a query without an attribute, answered the listed columns.                 | 403 `90040101` "Attribute All Columns in table … is not enabled for Web Api."                                  | Name each column.                                          |
+  | `webApiFetchNameAttributes`    | A FetchXML attribute such as `x_parentidname` was checked as a column, and a listed one returned its value. | 200 without that property, listed or not. With an `alias`, or in a `link-entity`, a listed name still answers. | Read the formatted value of the lookup.                    |
+  | `webApiMutationPermissionText` | "You don't have permission to update x_order entity."                                                       | "You don’t have permission to update x_order table.", and "… to create records for x_order table."             | Compare the code (`90040102` to `90040104`), not the text. |
+
+- **With the site setting `Webapi/error/innererror` `true`, each refusal of the portal Web API has an `innererror`**, as
+  recorded; before, only failures of Dataverse had one. A 500 `9004010A` and the 404 of a missing row have none. Delete
+  `observed.webApiInnerError: all-errors`. The value `dataverse-errors` keeps the former answer. Correct tests that compare a
+  whole error object.
+- `observed.webApiTwoDigitYearMax` no longer needs `webApiDateParsing`.
 - A page's `{% fetchxml %}` and the portal `/_api?fetchXml=` now ignore `top` and return every matching row, as a hosted
   site does. Replace `top` with `count` in portal FetchXML that must limit its rows, or use OData `$top` on `/_api`, and
   correct tests that expect fewer rows. `observed.liquidFetchTop` is still accepted and changes nothing, so it can be
@@ -440,6 +535,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   collections empty, as Dataverse does, and accepts `$orderby` there. Read the inner rows with a second request or a
   collection read.
 - FetchXML that is not well-formed is refused, such as a `<` in an attribute value. Write `&lt;`.
+- In portal Web API FetchXML, a signed-in contact with `Global` Read on every table of the query can join a table that is
+  not enabled for the Web API on two text columns in [more ways](../mirage/docs/dataverse-parity.md#columns-and-joins-the-web-api-does-not-enable),
+  as on a hosted site. Before, Mirage answered most of them with 403. The answer shows whether a value is stored in that
+  table, so do not rely on the enabled setting to hide its values. A link in a filter with a link type other than `any`,
+  `not any`, `all` or `not all` now answers 500 `9004010A` instead of 400.
 - A scoped portal read returns each row once. Remove code that filters repeated rows and correct tests that count them.
   The finding `PERMISSION_QUERY_DISTINCT_FORCED` replaces `PERMISSION_QUERY_ROW_MULTIPLICATION`.
 - A Liquid `fetchxml` query with a join under a Global permission can return a row once per joined row. Add
@@ -454,8 +554,14 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   does not go on to the other table.
 - A portal query can test rows that a signed-in visitor may not read, as on a hosted site. A filter link with
   `link-type="any"` applies no table permission, and `any` and `all` in the `$filter` of a portal Web API list check the
-  permission and the condition on separate rows. The findings `PERMISSION_ANY_LINK_UNCHECKED` and
+  permission and the condition on separate rows, for a table with a Contact permission also inside `or` and `not`. In the
+  `$filter` of an `$expand` they check no permission of such a table. The findings `PERMISSION_ANY_LINK_UNCHECKED` and
   `PERMISSION_LAMBDA_UNCHECKED` name the table. Do not rely on table permissions to keep such a condition secret.
+- An `any` in a portal Web API `$filter` over the rows that point at a row of the same table can leave out rows of a table with a
+  Contact permission, as on a hosted site. The finding `PERMISSION_LAMBDA_OWN_TABLE` names the table. Filter the rows that point,
+  and read the lookup from the answer.
+- An `any` or `all` directly around another one over a table with a Contact permission now answers 400 `9004010D`, as on a
+  hosted site. Filter the middle table in a request of its own.
 - A table permission of the Contact, Account or Parent scope that you switch off in `/_sim/` now stays off. Before, Mirage
   switched it on again while it saved the change. A permission that Mirage closed because its web roles were missing
   opens again when they are back, and gets all of them back. Check the permissions that you had switched off, and switch them off once more.
@@ -499,10 +605,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   A child permission without its own web role stays closed, as on a hosted site.
   This is recorded for an inactive permission with the Account scope, and for one with the Parent scope below an active Account
   permission, in a chain of at most three permissions. Below an inactive permission with the Global scope it is recorded for
-  its direct child, for signed-in visitors, through `/_api` and Liquid.
+  its direct child, through `/_api` and Liquid.
   [Every other case](../mirage/docs/dataverse-parity.md#not-recorded-below-an-inactive-permission) stays closed, among them an
   inactive Contact or Self permission; below an inactive Contact permission only an insert form creates a row. If
   your site opens such a case, set `observed.tablePermissionOrphans: unrestricted`.
+  A child permission over a many-to-many relationship opens directly below an inactive Account permission when it gives only
+  Read, for signed-in visitors, through `/_api` and Liquid.
 - A visitor who is not signed in now gets an empty list instead of 403 `90040120` when the only permissions for them have the
   Contact, Account or Self scope, or the Parent scope below one of these, as on a hosted site. Beside such a permission, one
   directly below an inactive permission no longer shows its rows to them. Nor can they change or delete rows with a right that
@@ -510,7 +618,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A permission directly below an inactive one gives its rights on every row to visitors who are not signed in too, when it has
   the web role for anonymous users, as on a hosted site. They can then change and delete every row and create new ones through
   `/_api`, also when another permission hides the rows from them; another permission closes only the rights that it gives
-  itself. This is recorded for an inactive permission with the Parent scope below an active Account permission. In every other
+  itself. This is recorded for an inactive permission with the Parent scope below an active Account permission, and for an
+  inactive one with the Global scope. In every other
   case, and in lists, forms and their services, Mirage gives these visitors nothing. The finding
   `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` names these rights. Delete the permission or remove that web role from it, if they
   should not have them.
@@ -536,26 +645,41 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   are open. Every other join keeps the permission of its table, so show a value by an outer join to a table under a
   `Contact` permission, or give the visitor the permission to read it. This covers a list, a subgrid and an `entityview`
   too: an inner join to a table that is not under `Contact` scope, a table under `Self`, `Parent` or Custom Access, and
-  a join inside a join unless it and every join around it are outer joins. Of the lookup dialogs, only that of a basic
-  form in insert mode is open: a join of the listed table, outer or inner, to a `Contact` table or to a table without
-  any permission. A row that it offers through such an inner join, or through a filter on the joined column, is refused
-  when the form is saved (not recorded on a live site).
-- For a visitor who is not signed in, Mirage asks the permission wherever an open read was recorded for a signed-in
-  too: an inner join to a table that is not under `Contact` scope, a table under `Self`, `Parent` or Custom Access, and a
-  join inside a join unless it and every join around it are outer joins. The lookup dialog opens an outer join of the
-  listed table to a `Contact` table or to a table without any permission, and an inner join only to a table without any
-  permission.
-- A Liquid `fetchxml` join shows no row of a table on which the visitor has only a permission that gives nothing: an ignored
-  Custom Access permission, a Parent permission below one, or one whose parent is missing. Mirage showed every row. What a
-  hosted site shows is not recorded, so do not rely on this. The new finding `PERMISSION_JOIN_NOT_RECORDED` names the
-  table: add a working permission, or remove the join.
-- A visitor who is not signed in sees a table without any permission in two Liquid reads, as on a hosted site: an outer join
-  of a table with a Global permission, and a `link-type="any"` link in its filter, both by columns that are no lookup.
-  A join that follows a lookup stays closed for this visitor, with the finding `PERMISSION_JOIN_NOT_RECORDED`.
+  a join inside a join unless it and every join around it are outer joins, apart from the cases below. The CSV download of
+  a subgrid opens outer joins inside a join only. Of the downloads, only those of a list open an inner join, and only its
+  CSV download a chain with one. The lookup dialog of a basic form in insert mode opens a join of the listed table, outer or
+  inner, to a `Contact` table or to a table without any permission, and an outer join also to an `Account` table. That of a
+  basic form in edit mode and of an advanced form step that inserts opens an outer join to a `Contact` table and an inner
+  join to a table without any permission. A create dialog and a step that edits keep every permission. The save of the form
+  does not check the joins of the view again.
+- A classic list and subgrid are also open for a signed-in visitor on a join of the listed table to itself under a
+  `Contact` permission, on a many-to-many join and on a link with `link-type="any"` in a filter, as on a hosted site.
+  Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED` where such a view must not show or test other rows.
+- A list, a subgrid, an `entityview` and the dataset code component of a list are also open on a join inside a join with
+  an inner join, both to `Contact` tables, and the code component on a single inner join, as on a hosted site.
+- A view with a link with `link-type="not any"` in a filter now makes the data request of a classic list or subgrid answer
+  502, as on a hosted site. Mirage listed rows. The finding `PORTAL_VIEW_LINK_REFUSED` names the view. Use another
+  condition in that view.
+- A visitor who is not signed in reads some joined tables of a view too, as on a hosted site: the lookup dialog of a basic
+  form that inserts over an outer join to a table without a permission of theirs, and a list, a subgrid, an `entityview`
+  and the code component of a list over a plain join of the listed table to a table without a permission of any web role.
+- A Liquid `fetchxml` join shows no row of a table on which the visitor has only a permission that gives nothing, for example
+  one whose parent is missing. Mirage showed every row. What a hosted site shows is not recorded, so do not rely on this. The
+  new finding `PERMISSION_JOIN_NOT_RECORDED` names the table: add a working permission, or remove the join. A join by a
+  lookup stays open beside an ignored Custom Access permission, as on a hosted site: such a permission does not protect a
+  joined table.
+- A visitor who is not signed in sees a table without any permission in a Liquid join of a table with a Global permission, as
+  on a hosted site: by a lookup of that table with an outer or an inner join, by other columns with an outer join, and
+  through a `link-type="any"` link in its filter. Other joins stay closed for this visitor, with the finding
+  `PERMISSION_JOIN_NOT_RECORDED`. Give the joined table a permission, or remove the join, where these visitors should not see
+  its values.
 - For a visitor who is not signed in, Mirage otherwise asks the permission wherever an open read was recorded for a signed-in
-  contact only: joined tables of every grid and of the lookup dialog, a Liquid join to a table without a permission, a
+  contact only: other joined tables of the grids and of the lookup dialog, a Liquid join to a table without a permission, a
   `link-type="any"` link and the name that a lookup control of a form shows. Give the anonymous web role the permission
-  where a page needs these values. A table that a `link-type="any"` link joins further keeps its permission for everyone.
+  where a page needs these values.
+- An inner link directly inside a `link-type="any"` link gets no permission filter for a signed-in contact who reads its
+  table by `Contact` permissions only or holds no permission for it, in Liquid and in the portal Web API, as on a hosted
+  site. Look for the finding `PERMISSION_ANY_LINK_UNCHECKED`, which names that table too.
 - The search of a list, a subgrid or a lookup dialog now stands in the query as an `or` filter inside an `and` filter, as
   on a hosted site. Update a plug-in step or a test that reads the filter of this query.
 - The dataset code component of a list now shows the joined values of its view also for rows that the visitor may not
@@ -576,8 +700,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   answers an error and its iCalendar address the error page with status 500. Mirage left the field empty. Look for the finding `CALENDAR_JOINED_COLUMN` and
   choose a column of the listed table. The iCalendar address without a range now has the events from ten years before to
   ten years after now, not all of them.
-- A CSV download now has the form of a hosted site: every field is quoted and followed by a comma, and an empty value is left
-  out with its place, so later values of the row move to an earlier column. The finding `CSV_DOWNLOAD_COLUMNS_MOVED` names
+- A CSV download now has the form of a hosted site: every line ends with CR/LF, the last one too, every field is quoted
+  and followed by a comma, and an empty value is left out with its place, so later values of the row move to an earlier column. The finding `CSV_DOWNLOAD_COLUMNS_MOVED` names
   the view. The file is served as `text/csv` with a plain file name, and its address without a key answers the error page
   with status 500. Correct tests that read the file by column, or use the Excel download.
 - A list or a subgrid that is asked for the page after its last one answers the rows of the last page under the requested
@@ -589,6 +713,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `eq`, or [filter another column](../mirage/docs/forms-lists-parity.md#form-selection-and-metadata).
 - `webApiFetchXmlLinkTypes` and `liquidFetchXmlLinkTypes` default to `portal-classic`. In portal FetchXML, `exists`, `in`
   and `matchfirstrowusingcrossapply` then work as inner joins that repeat rows, and `not any`, `all` and `not all` fail.
+  The finding `WEBAPI_LINK_TYPE_IGNORED` names the table of a `matchfirstrowusingcrossapply` link in the Web API.
   Add `distinct="true"` or rewrite the query. For a site that shows the documented link types, set both to `dataverse`.
 - A joined column without an alias is numbered with the joins that table permissions add, for example `x_part3.x_name`
   instead of `x_part2.x_name`, in Liquid and in the portal Web API. Give each join an `alias`.
@@ -602,6 +727,21 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   pages that relied on the extra rows, and add the table permission they need.
 - An aggregate Liquid `fetchxml` query that orders by `attribute` now fails, as on a hosted site. Order aggregate
   queries by `alias`.
+- A Liquid `fetchxml` query now runs when the page first reads `q.results`. Before, it ran at the tag. A query that is never
+  read does not run. If Dataverse refuses the query, the tag prints nothing, `q.xml` stays readable, and each use of
+  `q.results` prints "Liquid error: Exception has been thrown by the target of an invocation.", as on every recorded site. The
+  reason is in the new finding `liquid-fetchxml-error`, with the table, the template and the line
+  ([when a query runs](../mirage/docs/dataverse-parity.md#when-a-liquid-query-runs)). Correct a test that expects the reason on
+  the page, or that counts a query whose results the page does not read. A sweep baseline that names the reason still works.
+- Delete `liquidFetchExecution` and `liquidFetchErrorMessage` from `observed`. They change nothing any more, and their former
+  defaults `eager` and `diagnostic` cannot be selected. A configuration that has them still starts, and
+  `OBSERVED_VALUE_REDUNDANT` names them.
+- The `right` of a Liquid `fetchxml` tag now has an effect without a setting, as on two recorded sites
+  ([Liquid rights](../mirage/docs/dataverse-parity.md#liquid-rights)). `right:'write'` returns only the rows that the visitor may
+  write. `right:'create'` returns no row to a visitor without a permission for Create, and **every row of the table** to a
+  visitor with one. The warning `LIQUID_FETCH_CREATE_OPENS_TABLE` names such a page: remove the right there. Before, Mirage
+  ignored the right. `liquidFetchRights: read-only`, the former default, still does so; set it only for a site that ignores the
+  right.
 - When the table permissions of the visitor need more than 15 joins, the reads below now fail as on the hosted site. A
   portal Web API read by ID answers 500 `9004010A` for every row of the table, where Mirage returned the row. A Liquid
   `fetchxml` query keeps its `q.xml`, each use of `q.results` prints "Liquid error: Exception has been thrown by the
@@ -628,6 +768,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A list with an `$expand` inside another one is one query, so all its joins and the permissions of all its tables count
   against the limit of 27, those of a table that `$expand` names twice four times
   ([the numbers](../mirage/docs/dataverse-parity.md#joins-that-permissions-add)). Split such a request in two.
+- A read of one row by ID with three levels of `$expand` that begin with a one-to-many one now answers 400 `9004010D`
+  (`0x80060888`), as the hosted site does. Read the rows with a list.
 - A plug-in step on a portal list with `$expand` receives a `FetchExpression` with the joins of the `$expand`, and a step on
   a read by ID has its queries in `RelatedEntitiesQuery`. A step may not change these joins.
 - A plug-in step on an OData list also receives the query of the hosted site for a Parent permission of one step on the
@@ -637,8 +779,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   works in Mirage, because it has many permission paths or would pass the limit by an estimate. The guide lists
   [the paths that are counted](../mirage/docs/dataverse-parity.md#joins-that-permissions-add).
 - A Parent permission directly below a Contact permission shows a signed-in visitor its child rows although the Contact
-  permission grants no Read. Check each such permission: to hide the rows, turn off Read on the child permission. Below
-  another scope, in a longer chain and for a visitor who is not signed in, Mirage still needs Read on each parent permission.
+  permission grants no Read. The same holds below a Global or Account permission that has every right except Read. Check
+  each such permission: to hide the rows, turn off Read on the child permission. Below a Self permission, in a longer chain
+  and for a visitor who is not signed in, Mirage still needs Read on each parent permission.
 - When a query has its own join to the parent table, the join that a permission adds is named
   `generated_alias_<table>_1`. Update tests that compare `q.xml`.
 - A plug-in step on a portal `/_api` read receives a `FetchExpression`.
@@ -655,6 +798,16 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The filter rows of a Dataverse flow trigger compare text with letter case, and a row without a value meets neither
   `startswith(...)` nor `not startswith(...)`. Correct the case of the texts, and add `or <column> eq null` where empty
   rows must start the flow.
+- A lookup, customer or owner column among the select columns of a row trigger now counts: an update that writes it starts the flow.
+  Name it `x_parent`. With `_x_parent_value` the flow never runs, as in Power Automate, and `FLOW_TRIGGER_SUBSCRIPTION_FAILED`
+  names the right name.
+- Row triggers that start each other now stop after 32 runs in a row, not after 8. A flow that loops without an end does more work
+  before `FLOW_TRIGGER_LIMIT` stops it. End the loop with a trigger condition or filter rows.
+- The trigger body of a deleted row holds only its id, `SdkMessage` and `RunAsSystemUserId`, and empty columns are missing from that
+  of an added or modified row. Read them with `?`, as in `triggerOutputs()?['body/x_name']`, and keep what you need of a row
+  elsewhere before it is deleted.
+- A flow for deleted rows that has filter rows now runs, for every deleted row: Power Automate ignores the filter there. Until now
+  the trigger failed. The finding `FLOW_TRIGGER_FILTER_IGNORED` names the flow.
 - A flow that starts for added rows only and has select columns no longer runs: Power Automate refuses its subscription. The
   finding `FLOW_TRIGGER_SUBSCRIPTION_FAILED` names it. Remove the select columns, or include modified rows.
 - A lookup or owner given as a bare ID is refused and nothing is written. Write `<navigation>@odata.bind` and list that
@@ -701,6 +854,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   amount (`<column>_base`) has those of the base currency, as in a hosted organization. Update expected amounts of rows in
   another currency. An `exchangerate` of null for a currency is refused with 400. See
   [Currency](../mirage/docs/dataverse-contract-modules.md#currency).
+- A list writes a negative amount in parentheses, `(£1,234.56)` instead of `-£1,234.56`. A list and `/_api` write a `_base`
+  column with the symbol of the base currency instead of that of the row, as on a hosted site. Update tests that compare
+  these texts.
 - A calculated money column is no longer rounded to the precision of the column: 0.25 times 0.5 reads 0.125, as in a hosted
   organization. Read the formatted value where a page shows the amount.
 - Creating a calculated column with `Now` in a time-zone-independent or date-only column, or with the minutes from `Now` to
@@ -713,6 +869,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `Value` in a script that read `Result`.
 - Power Fx `Sort` and `SortByColumns` put blanks last in both directions and order text by culture (`a`, `A`, `ä`, `b`), as
   recorded for a hosted organization. Update expected orders. An order that Dataverse itself applies to a table does not change.
+- Power Fx `Table()` with an error in one row keeps the other rows: `IsError` of the table is false, and `ExecuteFxExpression`
+  answers 400 `0x80040224` for it. A function that reads the rows still answers the error.
 - Expect masked values in the columns that a masking rule of your Solution covers. Rows you added as data for the same
   rules can go. Move a link that `SOLUTION_MASKING_RULE_FOLDER` names to the folder of its rule: until then its column
   reads null.
@@ -733,6 +891,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Dataverse operations
 
+- Read a lookup in an `Entity` or `EntityCollection` output of a custom API as `_<column>_value`, no longer as an object with
+  `id`. The row has its id column only when the plug-in sets it: `Entity.Id` alone is not in the answer. See
+  [Custom APIs](../mirage/docs/dataverse-api.md#custom-apis).
 - An app, a view and a form must be published, as online. A new app is hidden from plain reads, and a changed app, view or
   form keeps its former values in plain reads, in `ExportSolution` and in the pages of an app. After a create or `PATCH` of
   `appmodules`, `savedqueries` or `systemforms`, send `PublishAllXml`, or `PublishXml` with the `<entity>` of the views and
@@ -911,6 +1072,12 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   binds a connection ID that has no entry; the entry of the ID comes first. To stop such a flow, set its mode to
   `placeholder` or `disabled`. See
   [when a project needs an entry](../mirage/docs/messaging-and-outbox.md#connector-send-actions).
+- When a portal request links or unlinks a row through the collection of its parent, the Update of the child row now runs
+  as the portal's application user, with `IsPortalsClientCall` true. Before, `UserId` and `InitiatingUserId` were the
+  visitor's contact. Check steps on Update that compare the user or skip portal calls.
+- **Changed default:** `pluginAssemblySources` without `compare` compares the content of a project whose build has a
+  matching portable PDB. Before, it compared timestamps. A new checkout alone no longer warns, and a DLL that was built
+  from other sources now does, which `mirage preflight --strict` counts. Rebuild it, or state `compare: time`.
 - A Power Pages flow whose Response has no body now answers the page 200 with an empty body, as online, where it answered
   `{}`. Give the Response a body, or let the page accept an empty answer before it parses JSON.
 - The flow action "List rows" now fails with 400 `0x80060888`, as online, when `$filter`, `$orderby`, `$select` or `$expand`
@@ -945,8 +1112,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   - A file that contains `function (` does not run. Use an arrow or a named function.
 
   The reason of a failure is now a [finding](../mirage/docs/operations.md#reproduce-a-hosted-server-logic-call) with the
-  name of the server logic. To keep the earlier envelope, set `observed.serverLogicResponse: local` with an `evidence`
-  text.
+  name of the server logic. To keep the earlier envelope, set `observed.serverLogicResponse: local`.
 
 - `ServerLogic/AllowedDomains` alone no longer restricts `HttpClient.GetAsync` of server logic, because it restricts
   nothing on a hosted site. If your site relies on the list, also set `ServerLogic/AllowNetworkingToAllDomains` to `false`, here and
@@ -1037,6 +1203,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   action fails, or the caller of the trigger gets 400 `InvalidTemplate`. Look for the warning `FLOW_FUNCTION_UNKNOWN`.
 - A caller whose request does not meet the trigger conditions gets 202 without a body, not `{ runId, status }`. A condition that
   gives a text counts as not met; until now it was an error.
+- `convertToUtc`, `convertFromUtc` and `convertTimeZone` refuse the time zones `CET` and `+01:00`. Name the zone, for example
+  `W. Europe Standard Time` or `Europe/Berlin`.
 - `convertToUtc` and `convertTimeZone` fail for a local time that occurs twice when the clocks go back; until now they took
   standard time. Handle the failed action, or convert a time outside that hour.
 - `greater`, `less` and their `OrEquals` forms compare two texts by language and without letter case: `less('a', 'B')` is now
@@ -1077,6 +1245,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   a branch that runs after `TimedOut` only. `limit.timeout` on a connector action is accepted and does not end the call.
 - A flow that reads Service Bus `ContentData` as plain text needs `base64ToString()`. Text that is itself valid base64
   needs `base64()` when it is sent.
+- A step that throws `InvalidPluginExecutionException` with `PluginHttpStatusCode.Conflict` answers 409 `0x80048d08`, no longer
+  400 `0x80040265`. `TraceText` of a plug-in fault names the assembly, no longer the namespace of the type, and has no trace
+  lines when the plug-in wrote none. A test that compares these texts needs the new ones. See
+  [Pipeline](../mirage/docs/dataverse-plugins.md#pipeline).
 
 #### Model-driven and canvas apps
 
@@ -1084,6 +1256,48 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   release if you are west of UTC: they show one day earlier.
 - Canvas formulas now add a number to a date as a date, refuse to add two dates, and always add a row with
   `Patch(items, Defaults(items), ...)` on a collection. Check formulas that relied on the old results.
+
+#### Answers that now follow the recorded sites
+
+Mirage now answers these cases as the recorded sites do, without a setting. The setting still exists. If you saw the earlier
+behaviour on your own site, state the earlier value under `observed`. A project that already states it
+keeps it and gets the finding `OBSERVED_VALUE_FORMER_DEFAULT` once. A project that states the new value can delete the line
+(`OBSERVED_VALUE_REDUNDANT`).
+
+| Setting                         | Default before     | Default now         | What changes and what to do                                                                                                                                                                                                                           |
+| ------------------------------- | ------------------ | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `webApiReadResponse`            | `local`            | `jsonnet-indented`  | Record answers are indented, with CRLF, and a whole money amount is `1000.0`. Parse the JSON; do not compare its text. Some wrong addresses answer another status                                                                                     |
+| `webApiWriteResponse`           | `local`            | `portal-empty-204`  | A 204 has no `Content-Type`, and entity IDs name `/api/data/v9.1/`. Read the header `entityid`                                                                                                                                                        |
+| `webApiWriteHeaders`            | `local`            | `ignored`           | A write ignores `If-Match`, `If-None-Match` and `Prefer`: a stale update is written, and a create answers 204 without the row. Read the row after the write. `WEBAPI_WRITE_HEADER_IGNORED` names the header                                           |
+| `webApiFileDownload`            | `local`            | `portal-range`      | A download has no `ETag`, and `bytes=-N` means `bytes=0-N`                                                                                                                                                                                            |
+| `webApiErrorDetails`            | `diagnostic`       | `odata-wrapper`     | A refused value answers the text of the site. The finding has the reason                                                                                                                                                                              |
+| `webApiReferenceErrors`         | `dataverse`        | `unexpected`        | A bind that cannot be read answers 500, and one to a missing row 404. The finding names the property                                                                                                                                                  |
+| `webApiInvalidDate`             | `invalid-format`   | `crm-minimum`       | The text for an invalid date is another one                                                                                                                                                                                                           |
+| `webApiNavigationListing`       | `local`            | `by-name`           | A `$ref` of a navigation needs its own name in `Webapi/<table>/fields`                                                                                                                                                                                |
+| `webApiFieldListCase`           | `local`            | `exact`             | A `$ref` must have the letter case of `Webapi/<table>/fields`                                                                                                                                                                                         |
+| `webApiApply`                   | `local`            | `rows-only`         | A portal `$apply` answers one empty object for each row. Use an aggregate FetchXML query, as `WEBAPI_APPLY_VALUES_DROPPED` says                                                                                                                       |
+| `portalFetchXmlAuthoring`       | `local`            | `portal-classic`    | `rowaggregate` and `datasource` in portal FetchXML have no effect                                                                                                                                                                                     |
+| `fetchAllWithoutFilter`         | `modeled`          | `sql-error`         | A FetchXML join of the type `all` without a filter fails. Give it a filter                                                                                                                                                                            |
+| `dataverseExpandLimit`          | `root`             | `joined`            | Every joined lookup of a wide `$expand` counts. Split a query with more than 15                                                                                                                                                                       |
+| `contactScopeUnboundCreate`     | `contact-required` | the recorded create | The recorded creates of a row without a contact are admitted (Web API, and one case of the basic form), and the visitor cannot see the row. Bind the contact; `WEBAPI_CREATED_ROW_HIDDEN` names the column. Every other such create is still refused. |
+| `powerPagesFlowTriggerSchema`   | `enforced`         | `not-enforced`      | A flow runs with input that its trigger schema does not accept. `FLOW_TRIGGER_SCHEMA_MISMATCH` names it. Check the input in the flow                                                                                                                  |
+| `pageErrorPresentation`         | `diagnostic`       | `generic-error`     | A page that fails shows the error page of the site. Read the reason in `/_sim/`; the header `x-sim-error-code` names the finding                                                                                                                      |
+| `redirect301`                   | `configured`       | `temporary`         | A redirect record with 301 answers 302                                                                                                                                                                                                                |
+| `siteMarkerRedirect`            | `resolve`          | `null-reference`    | A redirect record that names only a site marker answers 500. Give it a page or a URL                                                                                                                                                                  |
+| `webTemplateResponseNewline`    | `none`             | `crlf`              | A page from a web template without header and footer ends with CRLF. Trim the text before you compare it                                                                                                                                              |
+| `webFileMimeCharset`            | `utf8`             | `source`            | The content type of a web file has no added charset                                                                                                                                                                                                   |
+| `azureFileResponse`             | `local`            | `hosted`            | The file API answers the ID as plain text. Read it with `response.text()`                                                                                                                                                                             |
+| `liquidDecimalStringMultiply`   | `dotliquid`        | `convert`           | `times` converts a text before it multiplies it by a decimal                                                                                                                                                                                          |
+| `liquidTimesDispatch`           | `dotliquid`        | `observed`          | `times` of a whole number and a text prints an error. Convert the text first                                                                                                                                                                          |
+| `liquidFilterErrors`            | `dotliquid`        | `observed`          | A wrong filter call prints the short text of the site. The finding names the filter                                                                                                                                                                   |
+| `liquidFilterRegistration`      | `dotliquid`        | `observed`          | `sort_natural` does nothing. Use `sort`                                                                                                                                                                                                               |
+| `liquidHtmlVoidSerialization`   | `dotliquid`        | `html`              | Sanitized HTML writes elements such as `<br>` in the form of the site                                                                                                                                                                                 |
+| `liquidPathAndQueryFragment`    | `uri`              | `query`             | `path_and_query` handles a fragment as the site does                                                                                                                                                                                                  |
+| `liquidRelativeQueryResolution` | `preserve`         | `root`              | `add_query` and `remove_query` start a relative path at the root of the site and drop its fragment                                                                                                                                                    |
+| `liquidServiceTags`             | `dotliquid`        | `observed`          | A list, view or advanced form that is not in the export prints the error of the site, or nothing. `COMPONENT_NOT_EXPORTED` names it                                                                                                                   |
+
+The guide now has [a table of every observed setting](configuration.md#which-settings-does-your-project-need): whether a
+project needs it, on how many sites the behaviour was recorded, and what to check before you set it.
 
 #### Projects that ran a 1.0.0 prerelease build
 
@@ -1133,6 +1347,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [start-up limit, commands before a start and the heap](configuration.md#start-commands-and-limits); `--startup-timeout`,
   `--no-pre-start` and `--node-heap <MB>` override them.
 - A Solution ZIP or XML metadata file works as a Solution root everywhere.
+- `solutionRoots` also takes `{ sourceRoot: ../solutions/Core }`, the spelling of `pluginAssemblySources`. It means the same
+  as the plain text ([paths](configuration.md#paths)).
+- A value that applies anyway, as the default or by inheritance, is listed in one information finding for each file,
+  `SETTING_WITHOUT_EFFECT`, with its line. You can delete the listed values.
+- `PRESET_MODE_REPLACED_BY_PROFILE` reports a `presetMode: always` that a startup profile replaces. Pass
+  `--preset-mode always` to start with it.
+- The guide says for each setting [when a project needs it](configuration.md#when-a-project-needs-a-setting).
+- **Changed default:** a companion service without `port` and `readinessUrl` gets a free local port, as with `port: 0`.
+  Before, it was refused. You can delete `port: 0`.
 - Editor tasks suit Mirage-only sites, startup profiles and standalone project files, and keep their browser settings.
   `init --refresh-editor --workspace-only` works in a hand-written project, and `init --check` also names unignored
   personal files without a usable catalogue.
@@ -1221,10 +1444,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   as `filecontent: { text }` or `{ base64 }`.
 - With the SharePoint integration off, the document services answer a missing record, and a delete for a record the visitor
   cannot read, as recorded on a hosted site: the first with 500, also on the list, the second with "not enabled". This is
-  for a signed-in visitor with all rights on the table and on document locations. One with Read only on the table in
-  Contact scope, on a site without permissions on document locations or documents, is refused before the "not enabled"
-  answer, and a missing record answers New folder and Add files with 500. With all rights on the table in the same
-  state the list answers `AccessDenied: true`. Any other visitor gets the same refusals as before. Before, a visitor who does not read the whole table got the permission answer, and a list for a missing record
+  for a signed-in visitor with all rights on the table and on document locations. With all rights on the table in Contact
+  scope, on a site without permissions on document locations or documents, the list answers `AccessDenied: true` before
+  the "not enabled" answer. Any other visitor gets the same refusals as before. Before, a visitor who does not read the
+  whole table got the permission answer, and a list for a missing record
   answered 200 with `AccessDenied: true`, also under Global scope. Add files for a missing record answers
   "PrimaryIdAttribute can not be null.". Correct a test that expects the old answers. The [SharePoint
   guide](../mirage/docs/sharepoint.md#power-pages-document-control) lists the answers.
@@ -1238,9 +1461,19 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - File and image columns of a form can be chosen, replaced and deleted, and are saved with the record. Attach File handles
   refused files, several files and the `json` form transport. It refuses a file over the form's size or of another type in
   the page, names each refused file with its reason, and disables Submit while files go up.
-- A form that refuses a script block shows the message in a danger paragraph with a warning icon on Bootstrap 5, as on a live
-  site. Other markup is stored as posted: encode it where a page prints it. The
+- A form that refuses a script block shows the message in a danger paragraph with a warning icon, as on a live
+  site, and the panel of a multistep form has no close button. Other markup is stored as posted: encode it where a page
+  prints it. A list item that is italic as a whole gets the class `ck-list-marker-italic` from the rich text editor. The
   [forms guide](../mirage/docs/forms-lists-parity.md) names the calendar of a list, which shows it as markup.
+- With `Site/DisableFormDataSafeHtmlValidation` false a form saves only the markup that a live site was seen to save, and
+  refuses unknown elements and the rich text editor's own markup. `RICHTEXT_REFUSED_BY_SAFE_HTML` names the columns whose
+  editor cannot save. A script address that is only text is saved.
+- The rich text editor takes a text or PDF file through File Attachment, and a pasted text file, and links it in the text.
+- A form stores the file of a file column before the record, and the file now runs the `Update` plug-in steps on its own. The
+  `Update` of the record no longer names an unchanged single line of text. Check steps that expect that column in `Target`.
+  A deletion follows the file id that the page posts, as on the hosted site: with the id of another row's file, that file is
+  deleted when the visitor has every right on the row. The finding `FORM_FILE_OF_ANOTHER_ROW_DELETED` names such a case.
+  See [file and image columns](../mirage/docs/forms-lists-parity.md#submission).
 - Refused values show the form again with the message and the entered values. Associations of several rows are all or
   nothing, and subgrid records keep their parent.
 - A lookup value that a form cannot bind names the column, the table and the candidate relationships.
@@ -1266,9 +1499,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `analyze` reports `PP-API-005` when a Web API field list names a navigation property only in another letter case.
 - The [contact access example](../examples/implicit-grant/README.md) shows how to verify a portal ID token and check a
   contact's permission.
-- A portal `fetchXml` read answers the name of a file (`<column>_name`) when column permissions allow it, and a list read
-  with `$select` answers `null` there for a row without a file. The rows of a collection in the `$expand` of a list do the
-  same.
+- A portal `fetchXml` read answers the name of a file (`<column>_name`) when column permissions allow it. In a list read
+  with `$select`, the first row decides: with a file there, every row has the name, `null` without a file; else no row has
+  it. The first related row decides so for an `$expand`. Check the file column itself for a missing file. See
+  [file and image columns](../mirage/docs/dataverse-parity.md#portal-web-api-file-and-image-columns).
 - In the Dataverse Web API, the first row of a page decides whether an expanded row carries the name of its selected file,
   as it does for the rows of a list. If your code reads `<column>_name`, add it to `$select`. See
   [file names](../mirage/docs/dataverse-parity.md#file-names-in-the-dataverse-web-api).
@@ -1278,10 +1512,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   an unfinished upload as the value of a file column answers 400 too.
 - In the Dataverse Web API, removing an image, putting one into an empty column and committing a chunked file upload now
   run the `Update` plug-in steps. A step that fails refuses the request. An image that replaces another one runs none and
-  keeps the row version and `modifiedon`. Check steps and tests that relied on the old behaviour. See
+  keeps the row version and `modifiedon`. The portal's `PUT` and `DELETE` of an image do the same. Check steps and tests
+  that relied on the old behaviour. See
   [files and images](../mirage/docs/dataverse-api.md#files-and-images).
+- The `PUT`, `PATCH` and `DELETE` of a file column in the Dataverse Web API run the `Update` steps too. A file that replaces
+  another one runs them twice, first with null and then with the new file id. Do not take the first one for a removal.
+  The portal's `PUT` and `DELETE` of a file run them as well. No `PreValidation` step runs: check files at `PreOperation`. The finding
+  `PLUGIN_STEP_FILE_COLUMN_NOT_RUN` names a step that would never run.
 - In Dataverse Web API `fetchXml`, a file column in a `matchfirstrowusingcrossapply` link answers only the name of the
   file, as `<column>_Name`, and an alias on it answers 500 `0x80044150`. `<column>_name` of an elastic row is null.
+- When `Webapi/<table>/fields` names a file column alone, a portal `fetchXml` read with `<all-attributes/>` or without any
+  attribute answers 403 `90040101`. Name the attribute. See
+  [file and image columns](../mirage/docs/dataverse-parity.md#portal-web-api-file-and-image-columns).
 - A Liquid query can join a child table to the parent that grants it no Read, `comparePermissionModels` follows this, and
   the guide states how aggregates count under permissions.
 - The portal Web API answers 500 `9004010A` to `top` beside `count`, `page` or `returntotalrecordcount`, and now accepts
@@ -1342,11 +1584,17 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Mirage answered 403 to both. For a parent out of reach the create now answers 403 `90040103` with the name of the parent
   table.
 - The create through the collection of a parent checks the table permission on the parent only, as recorded on a hosted site
-  for a signed-in visitor and a parent under the Contact scope. In other cases it needs the rights on both tables.
+  for a signed-in visitor and a parent under the Contact scope, and for a parent under a Global permission with all
+  rights, also without a sign-in. In other cases it needs the rights on both tables. Give the web role for anonymous users
+  no Write on a table whose child rows such visitors should not create.
   The finding `WEBAPI_COLLECTION_CREATE_UNCHECKED` reports a row that the visitor's permissions on its own table do not allow.
 - The create through the collection of a parent needs Write on the parent, not Read or Append To. The removal of a child
   through its `$ref` needs Append To on the parent and Append on the child, not Write on one of them or Read on the parent
   (recorded on a hosted site for the same case).
+- A portal Web API `PUT` of a lookup's `$ref` now moves an own row also to a parent that the visitor cannot reach, as a hosted
+  site does for a Parent permission directly below a Contact one, both with all rights. Mirage answered 403. A `PATCH` with
+  `@odata.bind` still refuses it. The finding `WEBAPI_REFERENCE_TARGET_UNCHECKED` reports such a move. If the row must stay
+  with the visitor's own parents, do not give their web role Write and Append To on its table.
 - `DELETE <set>(<id>)/<navigation>/$ref?$id=…` answers 400 `9004010D` and keeps the link when `$id` is percent-encoded or
   relative, as the portal does. Write the absolute address without `encodeURIComponent`, or use the form with the key of the
   child.
@@ -1360,6 +1608,11 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `$filter=ismanaged eq false` found no form, view, web resource, process, plug-in step or variable of a source. `IsManaged`
   of a global choice of a managed source is true. The rows can be changed and deleted as before
   ([Solutions](../mirage/docs/dataverse-api.md)).
+- `Entity` and `EntityCollection` outputs of a custom API answer as online: the entity set in `@odata.context`, `#` in
+  `@odata.type`, `_<column>_value` for a lookup, annotations with `Prefer`, and free data of `new Entity()` with its types
+  (Mirage answered 400). A list set to null is `[]`. A row of another table than the declared one beside other outputs, and
+  `odata.metadata=full` for a row without its id column, are refused. See
+  [Custom APIs](../mirage/docs/dataverse-api.md#custom-apis).
 - [Create related rows](../mirage/docs/dataverse-api.md#creating-related-rows) with binds to a parent or earlier sibling.
   Multipart batches accept LF line endings, many-to-many links read and write through the intersect set and `$ref`, and a
   many-to-many `$expand` reads beside a nested lookup.
@@ -1549,6 +1802,17 @@ solution asset layers`, also after a restart. An organization that is full takes
   the caller now needs the permission on it. Before, Mirage stored it for every caller. If a write now fails with 403
   `0x8004f507` or `0x8004f502`, give the caller the permission, or write the column with the system service. See
   [plug-ins](../mirage/docs/dataverse-plugins.md).
+- **A synchronous web hook step no longer shows its unfinished write to other readers.** They see the committed rows while the
+  hook is waited for, as with a plug-in assembly. When the hook itself changes the same row, the waiting write answers 409.
+- **A business rule shows its error after the stage 10 steps.** A step that throws at stage 10 now wins over the rule, and the
+  rule checks the values that stage 10 left. A pack function for a business rule can run twice for one write, the second time
+  only for its error, so it must not keep a state between calls. See [business
+  rules](../mirage/docs/dataverse-contract-modules.md#business-rules).
+- A Create that a stage 10 step issues inside a `PATCH` without `If-Match` has the Upsert as its parent context, no longer the
+  Update.
+- **A lookup that a stage 10 step adds to a create needs Append and AppendTo.** This is about a `POST` to the Dataverse Web
+  API. Before, Mirage stored the lookup for every caller. If a create now fails with 403 `0x80040220`, give the caller's
+  role both privileges, or set the lookup in a stage 20 step.
 - An empty `children@odata.bind` list answers 400 `0x80048d19`.
 - The text of a refused write of a secured column starts with "Caller user with Id" instead of "SystemUser user with Id".
 - A `POST` that sets a secured lookup to null needs no create permission on it.
@@ -1715,6 +1979,10 @@ solution asset layers`, also after a restart. An organization that is full takes
   as the application. Give the starting user the privileges that the steps need.
 - Canceling a waiting workflow job by hand sets its `friendlymessage`, and the `workflowlog` rows of a wait now show
   running (1), waiting (5) and canceled (4).
+- The answer of a plug-in step that throws is as online: `TraceText` also for an ordinary exception, for a fault that the
+  plug-in lets out and in SOAP, SOAP with the `ErrorDetails`, several trace lines each on a line of their own, and the
+  type that threw when the step is nested in a custom API. The plug-in trace log names the `OrganizationServiceFault` for each
+  of them. See [Pipeline](../mirage/docs/dataverse-plugins.md#pipeline).
 
 #### Flows and connectors
 
@@ -1954,7 +2222,19 @@ solution asset layers`, also after a restart. An organization that is full takes
   [expected cases and a baseline of known failures](../mirage/docs/liquid-parity.md#render-sweep-cases-and-baseline), and
   `--published-only`. One baseline entry can cover several pages, and `renderSweep` from `paqvilo/mirage/acceptance` runs
   the sweep from a program.
-- `mirage.observed.evidence` accepts one text per setting, and an observed value that changes nothing is reported.
+- `mirage.observed`, `mirage.platform` and `mirage.connections` no longer need an `evidence` text. The text has no
+  effect: a file that still has it loads, and one information diagnostic, `CONFIG_EVIDENCE_UNUSED`, names the places.
+  Delete the texts, or keep them as YAML comments. The text report of `lense doctor`, the runtime's status and
+  `/_sim/api/platform-settings` no longer show the text.
+- An observed value that changes nothing is reported, and so is a value that states the default of an earlier version
+  (`OBSERVED_VALUE_FORMER_DEFAULT`), once.
+- **Changed default:** a static analysis reads up to 50,000 files and 50,000 directories, where it stopped at 10,000. The
+  limits of size stay. You can delete a higher `analysis.limits` that is no longer needed; a lower one still applies.
+- A refused list workflow names the workflow and the criterion that the row does not meet
+  (`EXECUTE_WORKFLOW_HOSTED_ACCESS`). `LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE` now appears when a used confirmation link is
+  opened again, not when it is used first.
+- A Web API create that is refused because the row has no contact says so in `TABLE_PERMISSION_DENIED`, with the column to
+  bind.
 - Text reports drop control characters, and baseline, environment variable and configuration errors say what to do.
 
 #### Speed and memory

@@ -18,6 +18,11 @@ const COMPAT_ADAPTERS = Object.freeze({
   webForms: 'webforms-compat.js',
 });
 
+/** mirage.compat when nothing states it: every bundled adapter applies, the inline marker does not. */
+export const COMPAT_DEFAULTS = Object.freeze(
+  Object.fromEntries(Object.entries(COMPAT_ADAPTERS).map(([name, file]) => [name, file !== null])),
+);
+
 export function validateLocalOverrides({ compat = {}, head = {} } = {}) {
   for (const [label, value] of [
     ['compat', compat],

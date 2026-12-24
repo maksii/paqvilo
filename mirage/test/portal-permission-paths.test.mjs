@@ -40,7 +40,7 @@ const fetchOf = (entity, body, attributes = '') =>
  */
 async function start(
   t,
-  { initial, queries = {}, pages = {}, observed, fields = {}, associationPermissions = 'enforce' },
+  { initial, queries = {}, pages = {}, observed, fields = {}, associationPermissions = 'enforce', files: more = {} },
 ) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'permission-paths-'));
   const owned = ownedFixture(t);
@@ -71,6 +71,7 @@ async function start(
         ),
       ])
       .join('\n'),
+    ...more,
   };
   for (const [file, content] of Object.entries(files)) await fs.writeFile(path.join(sourceDir, file), content);
   const app = await createSimulator({
@@ -206,6 +207,206 @@ test('an aggregate counts a row once per permission path that reaches it', async
       '<link-entity name="x_team" from="x_teamid" to="x_teamid" alias="generated_alias_x_team_0" link-type="outer" />' +
       '</link-entity></entity></fetch>',
   );
+});
+
+// @test-kind observation: recorded 2026-12-24 on two Power Pages sites with standard authorization, two runs each: one Contact-scope permission with every right and no setting; names are invented
+test('a Web API create without the contact writes a row that the visitor cannot see, and a finding names the column', async (t) => {
+  const [OTHER, SEEN] = [id(1, 2), id(3, 9)];
+  const every = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+  const site = await start(t, {
+    initial: {
+      mappings: {
+        contact,
+        x_order: table(
+          'x_order',
+          { x_visitor: lookup('contact') },
+          { relationships: { x_Visitor: { entity: 'contact', from: 'x_visitor', to: 'contactid', many: false } } },
+        ),
+      },
+      tables: {
+        contact: [{ contactid: CONTACT, fullname: 'Lead' }, { contactid: OTHER }],
+        x_order: [{ x_orderid: SEEN, x_name: 'Seen', x_visitor: CONTACT }],
+      },
+      permissions: [
+        permission('x_order', 'contact', every, { field: 'x_visitor' }),
+        permission('contact', 'self', ['read', 'append'], {}),
+      ],
+    },
+    observed: { webApiMutationPermissionText: 'table' },
+  });
+  const rows = () => site.app.store.state.tables.x_order;
+  const post = (body) => site.write('POST', 'x_orders', { x_name: 'New', ...body });
+  for (let run = 0; run < 2; run += 1) assert.equal(await post(), 204);
+  const [, hidden] = rows();
+  assert.equal(hidden.x_visitor ?? null, null);
+  assert.deepEqual(await site.read(`x_orders(${hidden.x_orderid})?$select=x_name`), [
+    403,
+    '90040120',
+    "You don't have permission to read the x_order table.",
+  ]);
+  assert.deepEqual(await site.write('DELETE', `x_orders(${hidden.x_orderid})`), [
+    403,
+    '90040104',
+    'You don’t have permission to delete x_order table.',
+  ]);
+  assert.equal(await post({ 'x_Visitor@odata.bind': `/contacts(${CONTACT})` }), 204);
+  assert.deepEqual(await post({ 'x_Visitor@odata.bind': `/contacts(${OTHER})` }), [
+    403,
+    '90040106',
+    'You don’t have permission to associate or disassociate table contact to x_order',
+  ]);
+  assert.equal(rows().length, 4);
+  const { diagnostics } = await (await fetch(`${site.app.url}/_sim/api/diagnostics`)).json();
+  const findings = diagnostics.filter((finding) => finding.code === 'WEBAPI_CREATED_ROW_HIDDEN');
+  assert.deepEqual(
+    findings.map((finding) => [finding.severity, finding.table, finding.column]),
+    [['warning', 'x_order', 'x_visitor']],
+  );
+  assert.match(findings[0].message, /Bind x_visitor to the contact of the visitor/);
+});
+
+// @test-kind observation: recorded 2026-12-24 on one Power Pages site with standard authorization, two runs: a visitor who is not signed in, one permission with every right in Contact or in Account scope, given to the web role of such visitors; names are invented
+for (const scope of ['contact', 'account'])
+  test(`a visitor who is not signed in creates a row without the ${scope} and never sees one`, async (t) => {
+    const EMPTY = id(3, 9);
+    const every = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+    const owner = { contact, account: { entitySet: 'accounts', idColumn: 'accountid', fields: { name: text } } };
+    const site = await start(t, {
+      initial: {
+        mappings: {
+          ...owner,
+          x_order: table(
+            'x_order',
+            { x_owner: lookup(scope) },
+            { relationships: { x_Owner: { entity: scope, from: 'x_owner', to: `${scope}id`, many: false } } },
+          ),
+        },
+        tables: {
+          contact: [{ contactid: CONTACT, fullname: 'Lead' }],
+          account: [{ accountid: CONTACT, name: 'Contoso' }],
+          x_order: [
+            { x_orderid: O1, x_name: 'Bound', x_owner: CONTACT },
+            { x_orderid: EMPTY, x_name: 'Empty' },
+          ],
+        },
+        permissions: [
+          permission('x_order', scope, every, { field: 'x_owner' }),
+          permission('contact', 'self', every, {}),
+        ].map((grant) => ({ ...grant, roles: ['Anonymous Users'] })),
+      },
+      files: {
+        'webrole.yml': `- adx_webroleid: ${id(8)}\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true`,
+      },
+      observed: { webApiMutationPermissionText: 'table' },
+    });
+    const ask = async (method, route, body) => {
+      const response = await fetch(`${site.app.url}/_api/${route}`, {
+        method,
+        headers: { 'content-type': 'application/json', __RequestVerificationToken: site.app.csrf },
+        body: body && JSON.stringify(body),
+      });
+      const answer = await response.text();
+      const json = answer ? JSON.parse(answer) : null;
+      return [response.status, json?.error?.code ?? json?.value ?? null];
+    };
+    const rows = () => site.app.store.state.tables.x_order;
+    assert.deepEqual(await ask('POST', 'x_orders', { x_name: 'New' }), [204, null]);
+    assert.equal(rows().length, 3);
+    assert.equal(rows()[2].x_owner ?? null, null);
+    const bound = { x_name: 'New', 'x_Owner@odata.bind': `/${scope}s(${CONTACT})` };
+    assert.deepEqual(await ask('POST', 'x_orders', bound), [403, '90040106']);
+    assert.deepEqual(await ask('GET', 'x_orders?$select=x_name'), [200, []]);
+    const xml = encodeURIComponent('<fetch><entity name="x_order"><attribute name="x_name"/></entity></fetch>');
+    assert.deepEqual(await ask('GET', `x_orders?fetchXml=${xml}`), [200, []]);
+    for (const { x_orderid: key } of rows()) {
+      assert.deepEqual(await ask('GET', `x_orders(${key})?$select=x_name`), [403, '90040120']);
+      assert.deepEqual(await ask('PATCH', `x_orders(${key})`, { x_name: 'Changed' }), [403, '90040102']);
+      assert.deepEqual(await ask('DELETE', `x_orders(${key})`), [403, '90040104']);
+    }
+    assert.deepEqual(
+      rows().map((row) => row.x_name),
+      ['Bound', 'Empty', 'New'],
+    );
+    // Self scope: the visitor has no contact, so no contact is open.
+    assert.deepEqual(await ask('GET', 'contacts?$select=fullname'), [200, []]);
+    assert.deepEqual(await ask('PATCH', `contacts(${CONTACT})`, { fullname: 'Changed' }), [403, '90040102']);
+    assert.deepEqual(await ask('DELETE', `contacts(${CONTACT})`), [403, '90040104']);
+    const { diagnostics } = await (await fetch(`${site.app.url}/_sim/api/diagnostics`)).json();
+    const [hidden, ...more] = diagnostics.filter((finding) => finding.code === 'WEBAPI_CREATED_ROW_HIDDEN');
+    assert.deepEqual([hidden.table, hidden.column, more.length], ['x_order', 'x_owner', 0]);
+    assert.match(hidden.message, new RegExp(`Only a signed-in visitor can bind x_owner to their ${scope}`));
+  });
+
+// @test-kind observation: recorded on a Power Pages site with standard authorization, two runs: a signed-in visitor, one Contact permission with these rights, and Self with Read, Append and Append To on contact; names are invented
+for (const [rights, bound] of [
+  [['create'], 403],
+  [['create', 'read'], 403],
+  [['create', 'read', 'update'], 403],
+  [['create', 'read', 'update', 'append', 'appendTo'], 204],
+])
+  test(`a create without the contact needs Create only, and its bind more: ${rights.join(', ')}`, async (t) => {
+    const site = await start(t, {
+      initial: {
+        mappings: {
+          contact,
+          x_order: table(
+            'x_order',
+            { x_visitor: lookup('contact') },
+            { relationships: { x_Visitor: { entity: 'contact', from: 'x_visitor', to: 'contactid', many: false } } },
+          ),
+        },
+        tables: { contact: [{ contactid: CONTACT, fullname: 'Lead' }], x_order: [] },
+        permissions: [
+          permission('x_order', 'contact', rights, { field: 'x_visitor' }),
+          permission('contact', 'self', ['read', 'append', 'appendTo'], {}),
+        ],
+      },
+      observed: { webApiMutationPermissionText: 'table' },
+    });
+    const rows = () => site.app.store.state.tables.x_order;
+    if (!rights.includes('read')) assert.equal((await site.read('x_orders?$select=x_name'))[1], '90040120');
+    assert.equal(await site.write('POST', 'x_orders', { x_name: 'New' }), 204);
+    assert.equal(rows()[0].x_visitor ?? null, null);
+    const own = { x_name: 'Own', 'x_Visitor@odata.bind': `/contacts(${CONTACT})` };
+    const answer = await site.write('POST', 'x_orders', own);
+    assert.deepEqual(
+      answer,
+      bound === 204
+        ? 204
+        : [403, '90040106', 'You don’t have permission to associate or disassociate table contact to x_order'],
+    );
+    assert.equal(rows().length, bound === 204 ? 2 : 1);
+    if (bound === 204) assert.equal((await site.write('DELETE', `x_orders(${rows()[1].x_orderid})`))[1], '90040104');
+    const { diagnostics } = await (await fetch(`${site.app.url}/_sim/api/diagnostics`)).json();
+    const hidden = diagnostics.filter((finding) => finding.code === 'WEBAPI_CREATED_ROW_HIDDEN');
+    assert.equal(hidden.length, rights.includes('read') ? 1 : 0);
+    if (hidden.length)
+      assert.equal(hidden[0].message.includes('the permission also needs Append and Append To'), bound !== 204);
+  });
+
+// @test-kind contract: a create without the contact in a state that is not recorded is refused, and the finding says why and what to do
+test('a refused create without the contact names the unrecorded rights, the contact column and the setting', async (t) => {
+  const site = await start(t, {
+    initial: orderLines(['create', 'read', 'delete']),
+    observed: { webApiMutationPermissionText: 'table' },
+  });
+  const denials = async () => {
+    const { diagnostics } = await (await fetch(`${site.app.url}/_sim/api/diagnostics`)).json();
+    return diagnostics.filter((finding) => finding.code === 'TABLE_PERMISSION_DENIED').map(({ message }) => message);
+  };
+  assert.deepEqual(await site.write('POST', 'x_orders', { x_name: 'New' }), notCreatable);
+  const [message] = await denials();
+  assert.match(message, /contact column x_visitor empty/);
+  assert.match(message, /may accept it: Mirage refuses because this case is not recorded/);
+  assert.match(message, /the permission on-x_order gives exactly Read, Create, Delete\)/);
+  assert.match(message, /Bind x_visitor to the contact of the visitor/);
+  assert.match(message, /set observed\.contactScopeUnboundCreate to admit/);
+  // A row that names the contact has another reason.
+  assert.notEqual(
+    await site.write('POST', 'x_orders', { x_name: 'New', 'x_Visitor@odata.bind': `/contacts(${CONTACT})` }),
+    204,
+  );
+  assert.ok((await denials()).slice(1).every((text) => !text.includes('not recorded')));
 });
 
 const lineToOrder = { entity: 'x_order', from: 'x_order', to: 'x_orderid', many: false };
@@ -527,35 +728,94 @@ test('a longer chain and a many-to-many step need Read on every parent permissio
     }
 });
 
-// @test-kind security+unproven: only a Contact permission was recorded without Read above a Parent scope; the other scopes, and a visitor who is not signed in, need Read there
-test('a parent permission of another scope needs Read before its child rows are shown', async (t) => {
-  const ACCOUNT = id(3, 1);
-  const toPerson = { entity: 'contact', from: 'x_person', to: 'contactid', many: false };
+/** B on x_line below a permission of another scope: O1 is the visitor's order and that of the visitor's account. */
+const ACCOUNT = id(3, 1);
+const toPerson = { entity: 'contact', from: 'x_person', to: 'contactid', many: false };
+const WITHOUT_READ = ['update', 'create', 'delete', 'append', 'appendTo'];
+const higher = {
+  Global: (rights) => permission('x_order', 'global', rights),
+  Account: (rights) => permission('x_order', 'account', rights, { field: 'x_account' }),
+  Self: (rights) => permission('contact', 'self', rights),
+};
+function linesBelow(root, { relationship = lineToOrder, lineRights = ['read'] } = {}) {
+  const initial = orderLines([], { lineRights });
+  initial.mappings.account = { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name', fields: {} };
+  initial.tables.account = [{ accountid: ACCOUNT, name: 'Contoso' }];
+  initial.tables.contact[0].parentcustomerid = { id: ACCOUNT, logicalName: 'account' };
+  initial.mappings.x_order.fields.x_account = lookup('account');
+  initial.tables.x_order[0].x_account = ACCOUNT;
+  initial.mappings.x_line.fields.x_person = lookup('contact');
+  initial.tables.x_line[0].x_person = CONTACT;
+  // A line without an order.
+  initial.tables.x_line.push({ x_lineid: id(6, 3), x_name: 'L3' });
+  const [, line] = initial.permissions;
+  initial.permissions = [root, { ...line, parentPermissionId: root.id, relationship }];
+  return initial;
+}
+
+// @test-kind security+observation: recorded 2026-12-24, two runs: a Global or Account permission with every right except Read lets a signed-in visitor read the rows one lookup below it, in its scope; the parent table stays closed
+for (const [pipeline, settings] of Object.entries({ default: {}, 'native-classic': CLASSIC }))
+  test(`a Global and an Account parent permission without Read show the rows in their scope (${pipeline})`, async (t) => {
+    for (const [scope, rows] of Object.entries({ Global: ['L1', 'L2'], Account: ['L1'] }))
+      for (const rights of [['read', ...WITHOUT_READ], WITHOUT_READ]) {
+        const label = `${scope}, rights: ${rights}`;
+        const site = await start(t, {
+          initial: linesBelow(higher[scope](rights)),
+          queries: lineQueries,
+          observed: { ...RECORDED_SITE, ...settings },
+        });
+        assert.deepEqual(await site.read('x_lines?$select=x_name&$orderby=x_name&$count=true'), rows, label);
+        assert.equal(await site.count('x_lines?$select=x_name&$orderby=x_name&$count=true'), rows.length, label);
+        for (const [key, name] of [
+          [L1, 'L1'],
+          [L2, 'L2'],
+        ])
+          assert.deepEqual(
+            await site.read(`x_lines(${key})?$select=x_name`),
+            rows.includes(name) ? name : unreadable('x_line'),
+            label,
+          );
+        assert.deepEqual(await site.fetchApi('lines'), rows, label);
+        assert.deepEqual(await site.liquid('lines'), rows, label);
+        const orders = scope === 'Global' ? ['O1', 'O2'] : ['O1'];
+        assert.deepEqual(
+          await site.read('x_orders?$select=x_name'),
+          rights.includes('read') ? orders : unreadable('x_order'),
+          label,
+        );
+      }
+  });
+
+// @test-kind observation: recorded 2026-12-24, two runs: a Global parent permission without any web role closes the child table, although the child permission has the visitor's role
+test('a Global parent permission without a web role closes the child table', async (t) => {
+  // The import switches a permission without a web role off.
+  const root = permission('x_order', 'global', ['read', ...WITHOUT_READ], { enabled: false });
+  const site = await start(t, {
+    initial: linesBelow(root),
+    queries: lineQueries,
+    pages: { total: `{% fetchxml q %}${lineQueries.lines.xml}{% endfetchxml %}{{ q.results.total_record_count }}` },
+    observed: RECORDED_SITE,
+  });
+  assert.deepEqual(await site.read('x_orders?$select=x_name'), unreadable('x_order'));
+  assert.deepEqual(await site.read('x_lines?$select=x_name'), unreadable('x_line'));
+  for (const key of [L1, L2]) assert.deepEqual(await site.read(`x_lines(${key})?$select=x_name`), unreadable('x_line'));
+  assert.deepEqual(await site.liquid('lines'), []);
+  assert.equal(await site.page('total'), '0');
+});
+
+// @test-kind security+unproven: a Self permission, a Global or Account one with fewer rights, and a visitor who is not signed in were not recorded without Read above a Parent scope, so they need Read there
+test('a parent permission that is not recorded without Read needs it before its child rows are shown', async (t) => {
   const above = {
-    Global: { parent: (rights) => permission('x_order', 'global', rights), rows: ['L1', 'L2'] },
-    Account: { parent: (rights) => permission('x_order', 'account', rights, { field: 'x_account' }), rows: ['L1'] },
-    Self: { parent: (rights) => permission('contact', 'self', rights), relationship: toPerson, rows: ['L1'] },
-    'Global, not signed in': {
-      parent: (rights) => permission('x_order', 'global', rights),
-      rows: ['L1', 'L2'],
-      headers: {},
-    },
+    Global: { rows: ['L1', 'L2'], without: [[], ['update']] },
+    Account: { rows: ['L1'], without: [[], ['update']] },
+    Self: { relationship: toPerson, rows: ['L1'], without: [WITHOUT_READ, []] },
+    'Global, not signed in': { scope: 'Global', rows: ['L1', 'L2'], headers: {}, without: [WITHOUT_READ, []] },
   };
-  for (const [scope, { parent, relationship = lineToOrder, rows, headers }] of Object.entries(above))
+  for (const [name, { scope = name, relationship, rows, headers, without }] of Object.entries(above))
     for (const settings of [{}, CLASSIC])
-      for (const rights of [['read'], ['update', 'create', 'delete', 'append', 'appendTo'], []]) {
-        const label = `${scope}, ${settings === CLASSIC ? 'native-classic' : 'default'}, rights: ${rights}`;
-        const initial = orderLines([]);
-        initial.mappings.account = { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name', fields: {} };
-        initial.tables.account = [{ accountid: ACCOUNT, name: 'Contoso' }];
-        initial.tables.contact[0].parentcustomerid = { id: ACCOUNT, logicalName: 'account' };
-        initial.mappings.x_order.fields.x_account = lookup('account');
-        initial.tables.x_order[0].x_account = ACCOUNT;
-        initial.mappings.x_line.fields.x_person = lookup('contact');
-        initial.tables.x_line[0].x_person = CONTACT;
-        const [, line] = initial.permissions;
-        const root = parent(rights);
-        initial.permissions = [root, { ...line, parentPermissionId: root.id, relationship }];
+      for (const rights of [['read'], ...without]) {
+        const label = `${name}, ${settings === CLASSIC ? 'native-classic' : 'default'}, rights: ${rights}`;
+        const initial = linesBelow(higher[scope](rights), { relationship });
         if (headers) for (const rule of initial.permissions) rule.roles = [];
         const { app, session } = await start(t, { initial, observed: { ...RECORDED_SITE, ...settings } });
         const names = async (route) => {
@@ -569,6 +829,34 @@ test('a parent permission of another scope needs Read before its child rows are 
         assert.deepEqual(await names('x_lines?$select=x_name'), list, label);
         assert.deepEqual(await names(`x_lines?fetchXml=${encodeURIComponent(lineQueries.lines.xml)}`), expected, label);
       }
+});
+
+// @test-kind security: only reads were recorded below a Global or Account permission without Read, so a write of a child row still needs it there, also through the collection of the parent row
+test('a write below a Global or Account parent permission still needs Read on it', async (t) => {
+  const all = ['read', ...WITHOUT_READ];
+  for (const scope of ['Global', 'Account'])
+    for (const rights of [all, WITHOUT_READ]) {
+      const initial = linesBelow(higher[scope](rights), { lineRights: all });
+      initial.mappings.x_order.relationships.x_lines = {
+        entity: 'x_line',
+        from: 'x_orderid',
+        to: 'x_order',
+        many: true,
+      };
+      const site = await start(t, { initial });
+      const label = `${scope}, rights: ${rights}`;
+      const before = site.app.store.tableRows('x_line').length;
+      for (const [method, route, body] of [
+        ['PATCH', `x_lines(${L1})`, { x_name: 'Changed' }],
+        ['POST', `x_orders(${O1})/x_lines`, { x_name: 'New' }],
+        ['DELETE', `x_lines(${L1})`],
+      ]) {
+        const answer = await site.write(method, route, body);
+        if (rights.includes('read')) assert.ok(answer < 300, `${method}, ${label}: ${answer}`);
+        else assert.equal(answer[0], 403, `${method}, ${label}`);
+      }
+      if (!rights.includes('read')) assert.equal(site.app.store.tableRows('x_line').length, before, label);
+    }
 });
 
 // @test-kind contract: the OData compiler and the calibration of its paths select a parent permission as the row checks do

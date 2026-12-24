@@ -367,8 +367,8 @@ test('standalone validation responses agree with the documented payload and quer
   }
 });
 
-// @test-kind contract: Paqvilo's project platform settings need evidence, known keys and in-range values; no native behaviour is claimed.
-test('project platform settings need evidence, known keys and in-range values', async (t) => {
+// @test-kind contract: Paqvilo's project platform settings need known keys and in-range values; no native behaviour is claimed.
+test('project platform settings need known keys and in-range values', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-platform-config-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'project.json'),
@@ -382,11 +382,12 @@ test('project platform settings need evidence, known keys and in-range values', 
   };
   await fs.writeFile(file, JSON.stringify(config));
   const project = await loadProjectConfig(file);
-  assert.deepEqual(projectSummary(project).platform, config.platform);
-  assert.deepEqual(project.platform, config.platform);
+  assert.deepEqual(projectSummary(project).platform, { QueryLinkEntityLimit: 1 });
+  assert.deepEqual(project.platform, { QueryLinkEntityLimit: 1 });
+  await fs.writeFile(file, JSON.stringify({ ...config, platform: { QueryLinkEntityLimit: 50 } }));
+  assert.deepEqual((await loadProjectConfig(file)).platform, { QueryLinkEntityLimit: 50 });
   for (const [platform, message] of [
     [{ QueryLinkEntityLimit: 0, evidence: 'Invalid' }, /QueryLinkEntityLimit/],
-    [{ QueryLinkEntityLimit: 50 }, /evidence/],
     [{ unknown: 1, evidence: 'Invalid' }, /unknown/],
   ]) {
     await fs.writeFile(file, JSON.stringify({ ...config, platform }));
@@ -402,7 +403,6 @@ for (const kind of ['dataverse-api', 'model-driven'])
       dataverse: { enabled: true, tls: false, tds: { enabled: false } },
       platform: { QueryLinkEntityLimit: 1, evidence: 'Invented organization limit' },
     });
-    const config = { platform: { QueryLinkEntityLimit: 1, evidence: 'Invented organization limit' } };
     const org = await client(sim);
     const xml =
       '<fetch><entity name="x_item"><attribute name="x_itemid"/><link-entity name="x_item" alias="a" from="x_itemid" to="x_itemid"/><link-entity name="x_item" alias="b" from="x_itemid" to="x_itemid"/></entity></fetch>';
@@ -415,10 +415,9 @@ for (const kind of ['dataverse-api', 'model-driven'])
           ...(values ? { body: JSON.stringify(values) } : {}),
         }),
       );
-    assert.equal(
-      (await admin()).find((item) => item.key === 'QueryLinkEntityLimit').configuredEvidence,
-      config.platform.evidence,
-    );
+    const configured = (await admin()).find((item) => item.key === 'QueryLinkEntityLimit');
+    assert.deepEqual([configured.value, configured.source], [1, 'catalogue']);
+    assert.doesNotMatch(JSON.stringify(configured), /Invented organization limit/);
     await admin('PATCH', '', { QueryLinkEntityLimit: 50 });
     assert.equal((await org('GET', '/x_items?fetchXml=' + encodeURIComponent(xml))).status, 200);
     await admin('DELETE', '/QueryLinkEntityLimit');

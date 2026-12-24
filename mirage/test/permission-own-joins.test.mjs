@@ -296,4 +296,5 @@ test('a query over a limit by itself leaves a finding with the reason', async (t
   const [finding] = await findings('PortalQueryAdmissionFailure');
   assert.equal(finding.path, '/own/');
   assert.match(finding.message, /^The joins and filter links of the query itself pass a limit.*maximum limit\.$/);
+  assert.deepEqual(await findings('liquid-fetchxml-error'), [], 'one finding for one failure');
 });

@@ -24,9 +24,11 @@ const PLAIN_ZONES = new Map(Object.entries(WINDOWS_TIME_ZONES).map(([name, zone]
 const zoneOf = (name) => (typeof name === 'string' ? (PLAIN_ZONES.get(plainName(name)) ?? name) : '');
 // The messages name a zone as Windows does, also when the flow names the IANA zone.
 const windowsName = (zone) => Object.entries(WINDOWS_TIME_ZONES).find(([, known]) => known === zone)?.[0] ?? zone;
+// Names that the local Intl database takes and hosted flows refuse (recorded 2026-12-24): CET and an offset.
+const REFUSED_ZONE = /^(?:cet$|[-+])/i;
 function offsetOf(name, caller) {
   const zone = zoneOf(name);
-  if (!isTimeZoneName(zone)) throw timeZoneFailure(caller, name);
+  if (REFUSED_ZONE.test(zone) || !isTimeZoneName(zone)) throw timeZoneFailure(caller, name);
   return zoneOffsetFunction(zone);
 }
 const shifted = (date, minutes, unspecified) =>
@@ -50,7 +52,7 @@ function sourceTime(timestamp, zone, caller) {
     fail('A timestamp that names its own zone can be converted only from the source time zone UTC.');
   return date;
 }
-const isUtcName = (zone) => /^(?:utc|coordinated universal time|etc\/utc)$/i.test(zone);
+const isUtcName = (zone) => /^(?:utc|etc\/utc)$/i.test(zone);
 
 // ---- Time spans
 const SPAN = /^(?:(\d+)\.)?(\d+(?::\d{1,2}){1,3})(?:\.(\d{1,7}))?$/;

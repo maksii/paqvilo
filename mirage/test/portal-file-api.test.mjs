@@ -58,9 +58,18 @@ const PERMISSIONS = [
   notePermission(['read', 'update', 'create', 'append', 'delete']),
 ];
 
+// The routes with JSON answers, as Learn describes them; the recorded answers, the default, have their own test below.
+const JSON_ANSWERS = { azureFileResponse: 'local' };
 async function fileApiFixture(
   t,
-  { settings = SETTINGS, permissions = PERMISSIONS, route = true, clock, stateDir = null, observed } = {},
+  {
+    settings = SETTINGS,
+    permissions = PERMISSIONS,
+    route = true,
+    clock,
+    stateDir = null,
+    observed = JSON_ANSWERS,
+  } = {},
 ) {
   // With stateDir the cloud provider is local disk under <stateDir>/cloud; without it, in memory.
   const cloud = stateDir ? { kind: 'local-disk', root: 'cloud' } : { kind: 'local-disk' };
@@ -231,7 +240,7 @@ const note = (sim, id) => sim.store.tableRows('annotation').find((row) => row.an
 test('the observed Azure file response carries a bare upload id and a binary download', async (t) => {
   const sim = await fileApiFixture(t, {
     settings: { ...SETTINGS, 'Site/FileManagement/DownloadViaSASUri': 'false' },
-    observed: { azureFileResponse: 'hosted', evidence: 'Repeated single-block uploads and note readbacks' },
+    observed: {},
   });
   const owner = browser(sim, OWNER);
   const response = await owner.initialize({

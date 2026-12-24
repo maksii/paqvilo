@@ -126,8 +126,8 @@ test('native authored join overflow rejects API before root grants while denied 
   assert.deepEqual(stages, []);
 });
 
-test('native lane observations require a named source witness', () => {
-  assert.throws(() => observedConfig({ tablePermissionQueryPipeline: 'native-classic' }), /evidence/);
+test('native lane observations require a known lane', () => {
+  assert.doesNotThrow(() => observedConfig({ tablePermissionQueryPipeline: 'native-classic' }));
   assert.equal(observedConfig(observed).tablePermissionQueryPipeline, 'native-classic');
 });
 
@@ -148,7 +148,7 @@ test('evidenced table-specific serialization changes backend input after PreVali
   assert.equal(result.xml, queries[0].xml);
   assert.equal(result.executedXml, queries[1].xml);
   assert.deepEqual(result.entities, [{ widgetid: 'one' }]);
-  assert.throws(() => observedConfig({ fetchPreOperationSerialization: { widget: 'compact' } }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ fetchPreOperationSerialization: { widget: 'compact' } }));
   assert.throws(
     () => observedConfig({ ...observed, fetchPreOperationSerialization: { widget: 'invented' } }),
     /must map/,

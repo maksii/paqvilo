@@ -85,19 +85,36 @@ test('a formula that does not check is a fault of its own', async () => {
     ['Nothing + 1', "Error 0-7: Name isn't valid. 'Nothing' isn't recognized."],
   ])
     assert.deepEqual(await faultOf(expression), unchecked(errors), expression);
-  // The recording quotes these texts in part: the place of the missing column and the end of the other one are not known.
-  for (const [expression, part] of [
-    [
-      'Error({Message: "no kind"})',
-      "Missing column. Your formula is missing a column 'Kind' with a type of 'ErrorKind'.",
-    ],
-    ['1 +', 'Errors: Error 3-3: Expected an operand.'],
-  ]) {
-    const [status, code, message] = await faultOf(expression);
-    assert.deepEqual([status, code, message.includes(part)], [400, '0x80040224', true], `${expression}: ${message}`);
-  }
+  assert.deepEqual(
+    await faultOf('1 +'),
+    unchecked(
+      `Error 3-3: Expected an operand. The formula or expression expects a valid operand. For example, you can add the operand '2' to the expression ' 1 +_' so that the result is '3'. Or, you can add the operand "there" to the expression '"Hi "& _ ' so that the result is 'Hi there'.\r\n` +
+        'Error 3-3: Invalid argument type. Expecting one of the following: Number, Decimal, Text, Boolean, Date, Time, DateTimeNoTimeZone, DateTime, UntypedObject.',
+    ),
+  );
+  assert.deepEqual(await faultOf('Table({v: 1}, Error("two"))'), [
+    400,
+    '0x80040224',
+    "Type 'Microsoft.PowerFx.Types.ErrorValue' cannot be serialized. Consider marking it with the " +
+      'DataContractAttribute attribute, and marking all of its members you want serialized with the ' +
+      'DataMemberAttribute attribute.  If the type is a collection, consider marking it with the ' +
+      'CollectionDataContractAttribute.  See the Microsoft .NET Framework documentation for other ' +
+      'supported types.',
+  ]);
+  // The place of the missing column is not in the recording.
+  const [status, code, message] = await faultOf('Error({Message: "no kind"})');
+  assert.deepEqual([status, code], [400, '0x80040224']);
+  assert.match(message, /Missing column\. Your formula is missing a column 'Kind' with a type of 'ErrorKind'\.$/);
 });
 
+// The two errors of the table in `reader`, each with its place.
+const readerErrors = (reader) =>
+  ['two', 'three']
+    .map((text) => {
+      const start = reader.indexOf(`Error("${text}")`);
+      return `Error ${start}-${start + `Error("${text}")`.length}: ${text};`;
+    })
+    .join('');
 const NUMBERS = 'Table({v: 2}, {v: Blank()}, {v: 1}, {v: Blank()}, {v: -1})';
 const TEXTS =
   'Table({v: "b"}, {v: Blank()}, {v: "B"}, {v: "a"}, {v: ""}, {v: "A"}, {v: "_"}, {v: "10"}, {v: "9"}, {v: "ä"}, {v: "z"})';
@@ -117,4 +134,13 @@ test('Sort puts a blank last in both directions and text in the order of its cul
     [`Concat(SortByColumns(Table({v: 2}, {v: Blank()}, {v: 1}), "v", SortOrder.Ascending), ${number}, ",")`, '1,2,_'],
   ])
     assert.equal(await valueOf(expression), order, expression);
+});
+
+// @test-kind compatibility: Microsoft Learn, Power Fx "Error handling", "Errors in tables": an error on one record does not invalidate the table
+test('an error in one row of Table is not an error of the table, and what reads the rows reports it', async () => {
+  const table = 'Table({v: 1}, Error("two"), Error("three"))';
+  assert.equal(await valueOf(`IsError(${table})`), false);
+  // Mirage's own rule for the readers: the first row could be read online, which is not recorded.
+  for (const reader of [`Sum(${table}, v)`, `First(${table})`, `1 in ${table}`, `Error(${table})`])
+    assert.deepEqual(await faultOf(reader), failed(readerErrors(reader)), reader);
 });

@@ -216,6 +216,20 @@ test('a template that logs much leaves the findings in the list', async (t) => {
   assert.equal((await findings('liquid-log')).length, 300);
 });
 
+// @test-kind contract: mirage/docs/sim-administration.md: a finding quotes only so much of what a request holds
+test('a finding quotes a long request in short, in the list and in the log', async (t) => {
+  const { admin, get } = await site(t);
+  await get(`/x_${'n'.repeat(9000)}`, 404);
+  const long = (await admin('/diagnostics')).diagnostics.filter(({ path }) => path?.includes('nnnnnnnnnn'));
+  assert.ok(long.length > 0);
+  for (const { path, message } of long) {
+    assert.match(path, /^.{4000}… \[cut, \d+ characters\]$/s);
+    assert.ok(message.length < 4100);
+  }
+  const { items } = await admin('/logs?type=diagnostic&limit=1000');
+  assert.ok(items.every(({ diagnostic }) => diagnostic.message.length < 4100));
+});
+
 test('a page and a grid in use leave the other findings in the list, and every request in the log', async (t) => {
   const { admin, get, findings } = await site(t);
   for (let n = 0; n < 3; n++) await get('/p/');

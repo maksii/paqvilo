@@ -7,8 +7,8 @@ import { DataStore } from '../lib/data.mjs';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const FALLBACK = 'An error occurred while processing your request. Please try again.';
 
-// @test-kind observation: native basic-form plug-in refusal display, 7 captures on 2026-11-15 (InvalidPluginExecutionException shown as the generic Error ID text unless Site/EnableCustomPluginError is true)
-test('a plug-in refusal shows the unknown failure with its request id, or its message when Site/EnableCustomPluginError is true', async () => {
+// @test-kind observation: hosted basic-form plug-in refusal display, recorded 2026-12-24 (two passes on each of two sites, signed-in contact): the plug-in's message without Site/EnableCustomPluginError and, on one site, with false and true. The generic Error ID text of 2026-11-15 (setting absent, 7 captures) no longer reproduces; it stays where no page of a signed-in contact is known, which is not recorded
+test('a plug-in refusal shows its message on a page of a signed-in contact or with Site/EnableCustomPluginError true, else the unknown failure', async () => {
   const store = new DataStore({
     state: {
       mappings: { widget: { idColumn: 'widgetid', entitySet: 'widgets' } },
@@ -30,6 +30,9 @@ test('a plug-in refusal shows the unknown failure with its request id, or its me
     const outcome = formWriteError(error);
     assert.match(outcome.requestId, GUID);
     assert.equal(outcome.message, `An unknown failure has occurred. Error ID # [${outcome.requestId}]`);
+    const onPage = Object.assign(Object.create(error), { signedInPageForm: true });
+    for (const settings of [{}, { 'Site/EnableCustomPluginError': 'false' }])
+      assert.equal(formWriteError(onPage, undefined, 'entityform', { settings }).message, 'Choose another name.');
     assert.match(
       formWriteError(error, { formSubmissionErrorMessage: 'Configured site failure.' }).message,
       /^An unknown failure has occurred\. Error ID # \[[0-9a-f-]{36}\]$/,

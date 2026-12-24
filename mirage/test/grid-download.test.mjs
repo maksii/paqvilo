@@ -198,7 +198,7 @@ async function downloadFixture(t, { rows, maximumResults, anonymousReadable, typ
       .subarray(3)
       .toString('utf8')
       .split('\r\n')
-      .slice(1);
+      .slice(1, -1);
   };
   return {
     app,
@@ -220,12 +220,13 @@ function typedColumns(columns) {
   );
 }
 
-// The lines of a CSV download response, without its byte order mark.
+// The lines of a CSV download response, without its byte order mark. Every line ends with CR/LF, the last one too.
 async function csvLines(response) {
   return Buffer.from(await response.arrayBuffer())
     .subarray(3)
     .toString('utf8')
-    .split('\r\n');
+    .split('\r\n')
+    .slice(0, -1);
 }
 
 test("a list download ignores the request's paging and returns up to 5000 records by default", async (t) => {
@@ -358,6 +359,7 @@ test('a CSV download keeps its exact bytes whatever the column metadata types ar
       `"Typed child 3","1","'@x",`,
       `"Pending child","12345678901234567.891","7","1.50","99.50","2026-01-02T15:04:05Z","Yes","2","0042","'=SUM(1,2)",`,
       '"Accepted child","1",',
+      '',
     ].join('\r\n'),
   );
 });

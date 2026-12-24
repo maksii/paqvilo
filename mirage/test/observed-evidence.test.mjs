@@ -1,12 +1,12 @@
-// @test-kind contract: observed evidence is one text or one per setting, and values that change nothing are reported once
+// @test-kind contract: an evidence text beside observed settings has no effect, and values that change nothing are reported once
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { createSimulator } from '../server.mjs';
-import { observedConfig } from '../lib/project-config.mjs';
-import { evidenceFor, observedRedundancies } from '../lib/observed-settings.mjs';
+import { OBSERVED_CHOICES, observedConfig } from '../lib/project-config.mjs';
+import { observedRedundancies } from '../lib/observed-settings.mjs';
 import { applyObserved, signInPath } from '../lib/redirects.mjs';
 import { observedText } from '../admin/observed-text.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
@@ -15,54 +15,49 @@ import { ownedClose } from '../testing/owned-fixture.mjs';
 import { createFixture, tempDirSync, withoutToolkitEnvironment } from '../../test/fixture.mjs';
 
 const REDUNDANT = 'OBSERVED_VALUE_REDUNDANT';
+const UNUSED = 'CONFIG_EVIDENCE_UNUSED';
 const MAP = {
-  loginPath: '/SignIn',
-  webApiInnerError: 'all-errors',
+  loginPath: '/login',
+  webApiInnerError: 'dataverse-errors',
   evidence: { loginPath: ' seen on the test site ', webApiInnerError: 'failed write on the test site' },
 };
 const settingsOf = (observed) => observedRedundancies(observed).map((entry) => entry.setting);
 
-test('evidence is one text for every setting, or one text for each', () => {
+test('one text, a text for each setting and no text give the same settings', () => {
+  const settings = { loginPath: '/login', webApiInnerError: 'dataverse-errors' };
   const mapped = observedConfig(MAP);
-  assert.deepEqual(mapped.evidence, {
-    loginPath: 'seen on the test site',
-    webApiInnerError: 'failed write on the test site',
-  });
-  assert.equal(evidenceFor(mapped, 'loginPath'), 'seen on the test site');
-  assert.equal(evidenceFor(mapped, 'canvasDisplay'), null);
+  assert.deepEqual(mapped, settings);
   // Normalising again changes nothing, as mirage init writes the accepted block back.
   assert.deepEqual(observedConfig(mapped), mapped);
-  const single = observedConfig({ loginPath: '/SignIn', webApiInnerError: 'all-errors', evidence: ' one capture ' });
-  assert.equal(single.evidence, 'one capture');
-  assert.equal(evidenceFor(single, 'webApiInnerError'), 'one capture');
+  assert.deepEqual(observedConfig({ ...settings, evidence: ' one capture ' }), settings);
+  assert.deepEqual(observedConfig(settings), settings);
 });
 
-test('a mapping names every setting of the block and no other', () => {
-  const block = { loginPath: '/SignIn', webApiInnerError: 'all-errors' };
-  const refused = (evidence, pattern, extra = {}) =>
-    assert.throws(() => observedConfig({ ...block, ...extra, evidence }), pattern);
-  refused({ loginPath: 'seen' }, /observed\.evidence must name the observation behind webApiInnerError$/);
-  refused({ loginPath: 'seen', webApiInnerError: ' ' }, /behind webApiInnerError$/);
-  refused({ loginPath: 'seen', webApiInnerError: 7 }, /behind webApiInnerError$/);
-  refused({}, /behind loginPath, webApiInnerError$/);
-  refused(['seen'], /behind loginPath, webApiInnerError$/);
-  const full = { loginPath: 'seen', webApiInnerError: 'seen' };
-  refused({ ...full, loginPth: 'seen' }, /observed\.evidence\.loginPth names no setting of observed/);
-  refused({ ...full, webApiAntiForgery: 'seen' }, /evidence\.webApiAntiForgery names no setting/);
-  refused({ ...full, evidence: 'seen' }, /evidence\.evidence names no setting/);
-  // A setting a site switches off keeps the entry a merged default mapping brings.
-  const unset = observedConfig({
-    ...block,
-    webApiAntiForgery: null,
-    evidence: { ...full, webApiAntiForgery: 'seen' },
-  });
-  assert.deepEqual(Object.keys(unset.evidence).sort(), ['loginPath', 'webApiInnerError']);
+test('no form of the text refuses a block, and the settings beside it stay validated', () => {
+  const block = { loginPath: '/login', webApiInnerError: 'dataverse-errors' };
+  for (const evidence of [
+    { loginPath: 'seen' },
+    { loginPath: 'seen', webApiInnerError: ' ' },
+    { loginPath: 'seen', webApiInnerError: 7 },
+    { loginPth: 'seen', webApiAntiForgery: 'seen', evidence: 'seen' },
+    {},
+    ['seen'],
+    ' ',
+    null,
+  ]) {
+    assert.deepEqual(observedConfig({ ...block, evidence }), block, JSON.stringify(evidence));
+    assert.throws(() => observedConfig({ ...block, loginPth: '/', evidence }), /Unknown observed key 'loginPth'/);
+    assert.throws(() => observedConfig({ ...block, webApiInnerError: 'some', evidence }), /webApiInnerError must be/);
+  }
+  // A setting a site switches off is absent, whatever a merged default mapping brings.
+  const evidence = { loginPath: 'seen', webApiAntiForgery: 'seen' };
+  assert.deepEqual(observedConfig({ ...block, webApiAntiForgery: null, evidence }), block);
 });
 
 test('default values and values without an effect are reported, observations are not', () => {
   const defaults = [
-    ['loginPath', '/signin'],
-    ['webApiInnerError', 'dataverse-errors'],
+    ['loginPath', '/SignIn'],
+    ['webApiInnerError', 'all-errors'],
     // Defaults that are not the first listed choice.
     ['webApiAntiForgery', 'decryption-401'],
     ['nativeFormTransport', 'postback'],
@@ -82,18 +77,37 @@ test('default values and values without an effect are reported, observations are
     assert.deepEqual([finding?.code, finding?.severity, finding?.setting, rest.length], [REDUNDANT, 'info', key, 0]);
     assert.match(finding.message, /is the default/);
   }
-  const [noEffect] = observedRedundancies(
-    observedConfig({ portalFetchTextInequality: 'include-explicit-null', evidence: 'seen' }),
-  );
-  assert.match(noEffect.message, /^observed\.portalFetchTextInequality .* changes nothing/);
+  // Mirage reads none of these: each value an existing configuration may hold is accepted and reported, also the value
+  // that asks for a behaviour no recorded site has.
+  const withoutEffect = [
+    'liquidFetchErrorMessage',
+    'liquidFetchExecution',
+    'modalFormShell',
+    'modalFormWebsite',
+    'portalFetchTextInequality',
+    'webApiCountSegment',
+    'webApiDateParsing',
+    'webApiFetchAllAttributes',
+    'webApiFetchNameAttributes',
+    'webApiMutationPermissionText',
+  ];
+  for (const key of withoutEffect)
+    for (const value of OBSERVED_CHOICES[key]) {
+      const [finding, ...rest] = observedRedundancies(observedConfig({ [key]: value, evidence: 'seen' }));
+      assert.deepEqual([finding?.code, finding?.severity, finding?.setting, rest.length], [REDUNDANT, 'info', key, 0]);
+      assert.match(
+        finding.message,
+        new RegExp(`^observed\\.${key} "${value}" changes nothing: on every site .* Delete this setting\\.$`),
+      );
+    }
   assert.deepEqual(
     settingsOf(
       observedConfig({
         // The documented path differs by case from the default, so it is an observation.
-        loginPath: '/SignIn',
+        loginPath: '/signin',
         webApiAntiForgery: 'cookie-mismatch-403',
         nativeFormTransport: 'json',
-        webApiApply: 'rows-only',
+        webApiGlobalPaging: 'maxpagesize',
         // corsPages requires a public site, so here the value is needed.
         siteVisibility: 'public',
         corsPages: ['/shared/'],
@@ -111,15 +125,27 @@ test('default values and values without an effect are reported, observations are
   assert.deepEqual(network('disabled'), ['siteVisibility', 'contentDeliveryNetwork']);
 });
 
-test('the sign-in path carries the evidence of loginPath, and findings are added once', () => {
+test('a value that states the default of an earlier version is kept, and one finding names the recorded answer', () => {
+  const observed = observedConfig({ webApiReadResponse: 'local' });
+  assert.equal(observed.webApiReadResponse, 'local');
+  const [finding, ...rest] = observedRedundancies(observed);
+  assert.deepEqual(
+    [finding.code, finding.severity, finding.setting, rest.length],
+    ['OBSERVED_VALUE_FORMER_DEFAULT', 'info', 'webApiReadResponse', 0],
+  );
+  assert.match(finding.message, /earlier versions\. The recorded sites answer "jsonnet-indented"/);
+});
+
+test('the sign-in path and its finding name no text, and findings are added once', () => {
   const portal = { settings: {}, diagnostics: [] };
   const applied = applyObserved(portal, observedConfig({ ...MAP, portalFetchTextInequality: null }));
-  assert.deepEqual(signInPath(applied), { path: '/SignIn', source: 'observed', evidence: 'seen on the test site' });
+  assert.deepEqual(signInPath(applied), { path: '/login', source: 'observed' });
   const [login, ...others] = applied.diagnostics;
-  assert.equal(login.evidence, 'seen on the test site');
-  assert.match(login.message, /\(evidence: seen on the test site\)/);
+  assert.equal(login.code, 'LOGIN_PATH_OBSERVED');
+  assert.match(login.message, /the observed sign-in path \/login is used\.$/);
+  assert.doesNotMatch(JSON.stringify(login), /evidence|seen on the test site/);
   assert.deepEqual(others, []);
-  const redundant = applyObserved(portal, observedConfig({ webApiInnerError: 'dataverse-errors', evidence: 'seen' }));
+  const redundant = applyObserved(portal, observedConfig({ webApiInnerError: 'all-errors', evidence: 'seen' }));
   assert.deepEqual(
     redundant.diagnostics.map((entry) => entry.code),
     [REDUNDANT],
@@ -127,18 +153,16 @@ test('the sign-in path carries the evidence of loginPath, and findings are added
   assert.deepEqual(portal.diagnostics, []);
 });
 
-test('the Runtime state view, list and doctor show each setting with its own evidence', () => {
+test('the Runtime state view, list and doctor show each setting without a text', () => {
   const observed = observedConfig({
-    loginPath: '/SignIn',
+    loginPath: '/login',
     headers: { page: { 'x-frame-options': 'SAMEORIGIN' } },
     evidence: { loginPath: 'sign-in capture', headers: 'page capture' },
   });
   const text = observedText(observed);
-  assert.match(text, /loginPath \/SignIn \(evidence: sign-in capture\)/);
-  assert.match(text, /headers \(page x-frame-options=SAMEORIGIN\) \(evidence: page capture\)/);
-  assert.doesNotMatch(text, /\[object Object\]/);
-  const single = observedConfig({ loginPath: '/SignIn', webApiInnerError: 'all-errors', evidence: 'one capture' });
-  const line = 'loginPath /SignIn, webApiInnerError all-errors (evidence: one capture)';
+  assert.equal(text, 'loginPath /login, headers (page x-frame-options=SAMEORIGIN)');
+  const single = observedConfig({ loginPath: '/login', webApiInnerError: 'dataverse-errors', evidence: 'one capture' });
+  const line = 'loginPath /login, webApiInnerError dataverse-errors';
   assert.equal(observedText(single), line);
 });
 
@@ -180,17 +204,22 @@ async function preflight(config, work, ...flags) {
   return { code, ...text };
 }
 
-test('preflight loads a mapping, names a missing setting and reports a default once', async (t) => {
+test('preflight loads a mapping, reports the texts once and reports a default once', async (t) => {
   withoutToolkitEnvironment(t);
   const mapped = catalogue(t, MAP);
   const loaded = await preflight(mapped.config, mapped.work, '--json');
   assert.equal(loaded.code, 0, loaded.err);
+  const { diagnostics } = JSON.parse(loaded.out);
   assert.deepEqual(
-    JSON.parse(loaded.out).diagnostics.filter((entry) => entry.code === REDUNDANT),
+    diagnostics.filter((entry) => entry.code === REDUNDANT),
     [],
   );
+  assert.deepEqual(
+    diagnostics.filter((entry) => entry.code === UNUSED).map(({ severity, places }) => [severity, places]),
+    [['info', ['observed']]],
+  );
 
-  const redundant = catalogue(t, { webApiInnerError: 'dataverse-errors', evidence: 'seen' });
+  const redundant = catalogue(t, { webApiInnerError: 'all-errors', evidence: 'seen' });
   const report = JSON.parse((await preflight(redundant.config, redundant.work, '--json')).out);
   const findings = report.diagnostics.filter((entry) => entry.code === REDUNDANT);
   assert.deepEqual(
@@ -199,25 +228,27 @@ test('preflight loads a mapping, names a missing setting and reports a default o
   );
   const printed = await preflight(redundant.config, redundant.work);
   assert.equal(printed.code, 0, printed.err);
-  assert.equal(printed.out.split('observed.webApiInnerError "dataverse-errors" is the default').length, 2);
+  assert.equal(printed.out.split('observed.webApiInnerError "all-errors" is the default').length, 2);
 
-  const missing = catalogue(t, { ...MAP, evidence: { loginPath: 'seen' } });
-  const refused = await preflight(missing.config, missing.work);
-  assert.equal(refused.code, 2);
-  assert.match(refused.err + refused.out, /observed\.evidence must name the observation behind webApiInnerError/);
+  assert.equal(printed.out.split('The evidence text has no effect in observed.').length, 2);
+
+  const without = catalogue(t, { loginPath: '/SignIn' });
+  const clean = await preflight(without.config, without.work, '--json');
+  assert.equal(clean.code, 0, clean.err);
+  assert.doesNotMatch(clean.out, /evidence text/);
 });
 
-test('a mapping of a site merges with a mapping in defaults.mirage.observed', async (t) => {
+test('the settings of a site merge with those of defaults.mirage.observed, whatever their texts', async (t) => {
   withoutToolkitEnvironment(t);
   const { config } = catalogue(
     t,
-    { loginPath: '/SignIn', evidence: { loginPath: 'site capture' } },
-    { webApiInnerError: 'all-errors', evidence: { webApiInnerError: 'shared capture' } },
+    { loginPath: '/login', evidence: { loginPath: 'site capture' } },
+    { webApiInnerError: 'dataverse-errors', evidence: { webApiInnerError: 'shared capture' } },
   );
   const { mirageConfig } = await loadConfig({ config, site: 'contoso', env: 'dev' }, {});
-  assert.deepEqual(observedConfig(mirageConfig.observed).evidence, {
-    loginPath: 'site capture',
-    webApiInnerError: 'shared capture',
+  assert.deepEqual(observedConfig(mirageConfig.observed), {
+    loginPath: '/login',
+    webApiInnerError: 'dataverse-errors',
   });
 });
 
@@ -231,8 +262,8 @@ test('a runtime lists one information diagnostic for a default value, also after
       sourceDir: portal.dir,
       watch: false,
       observed: {
-        loginPath: '/SignIn',
-        webApiInnerError: 'dataverse-errors',
+        loginPath: '/login',
+        webApiInnerError: 'all-errors',
         evidence: { loginPath: 'sign-in capture', webApiInnerError: 'failed write' },
       },
     }),

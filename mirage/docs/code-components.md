@@ -230,7 +230,8 @@ Options, `null` for choices and `undefined` for dates, and a status (`statecode`
 zone is read as the browser's local wall clock, a date with one as an instant. `formatted` is the plain number text
 (currency the number itself), the option labels (choices each followed by `;`) or `dd/MM/yyyy[ HH:mm:ss]` in the
 browser's time zone, and `null` without a value. `attributes` carry the column's logical name, options, maximum length
-and `RequiredLevel` 0; `security` reports the column security the form applies.
+and `RequiredLevel` 0; `security` reports the column security the form applies. What a hosted component is told about a
+secured column is not recorded.
 
 Both save transports (the postback and the JSON form transport) hand the hidden input to one decoder, which posts what
 the native control would post:
@@ -244,6 +245,13 @@ the native control would post:
 - A date-only value saves the UTC calendar date of the posted instant. The host posts the output's ISO instant, so east
   of UTC an output of local midnight saves the previous day, as on Power Pages.
 - A posted value for a component field the form does not render is refused (403 `FormFieldNotBound`).
+- A save refused for a text that is too long shows the form again, and each hidden input holds the text that was posted.
+  A whole number outside its column's range is refused with the range message.
+- On a basic edit form an empty text that a component posts is saved as null. For a signed-in contact, a component may
+  post an application-required column empty, and it is saved. A requirement that the form itself sets is still asked
+  for; that case is not recorded.
+- Text that is no value of the column, such as `abc` for a whole number, answers HTTP 500 with the error page and saves
+  nothing. The finding `FORM_COMPONENT_VALUE_MALFORMED` names the form and the column.
 
 ### Timing and script changes
 
@@ -437,7 +445,11 @@ API reads such a segment as a table logical name only (an entity set name or an 
 `9004010A`, and without the header a logical name answers 400 `9004010A`). The page fetches its anti-forgery token
 once and sends it with reads too; a read sends `accept: */*` and `content-type: application/json`.
 `retrieveMultipleRecords` ignores `maxPageSize` (no `Prefer` header, every row of the query) and a FetchXML `top`, and
-resolves `{ entities, nextLink: undefined }`. `retrieveRecord` resolves `{ data, entityType, values }` with the row under
+resolves `{ entities, nextLink: undefined }`: a control cannot page this way on a Power Pages site. A call with a page
+size is listed in `hostCalls` and warned about once in the console. A live site also answers a query that was asked a
+few minutes ago from a cache, whatever page size is asked, so a control can get fewer rows online than here when
+something else read the same query with `odata.maxpagesize` just before; Mirage does this only with
+`observed.webApiReadCache`. `retrieveRecord` resolves `{ data, entityType, values }` with the row under
 `data` (`values` undefined); without options it sends nothing and returns `undefined`, and `deleteRecord` resolves with
 a null id. Every rejected call rejects with `undefined`, as on Power Pages, so a control cannot read the reason: Mirage
 keeps it (operation, table, message, error code and HTTP status) in `__paqviloPcf.inspect(instanceId)[0].webApiErrors`

@@ -17,15 +17,15 @@ export function clrSdkEntryContext(input) {
   };
 }
 
-/** Bare HTTP PATCH delegates through an outer Upsert main operation. A PreOperation or PostOperation step (stage 20 or
- * 40) of its Update has that framework frame as its SDK parent, rather than the currently executing Update step
- * (native nestedImages). The hidden system step identity is unavailable from ordinary exports. */
+/** Bare HTTP PATCH delegates through an outer Upsert main operation. A synchronous step of its Update has that framework
+ * frame as its SDK parent, rather than the currently executing Update step (native nestedImages for stages 20 and 40;
+ * recorded 2026-12-24, two runs, for a Create from stages 10, 20 and 40). The hidden system step identity is unavailable from ordinary exports. */
 export function selectSdkEntryParent(entry, frameworkSource) {
   const snapshot = cloneStateData(entry);
   if (
     frameworkSource?.operation !== 'upsert' ||
     snapshot?.values?.Mode === 1 ||
-    ![20, 40].includes(snapshot?.values?.Stage)
+    ![10, 20, 40].includes(snapshot?.values?.Stage)
   )
     return snapshot;
   const shared = cloneStateData(

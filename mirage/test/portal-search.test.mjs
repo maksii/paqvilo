@@ -21,7 +21,13 @@ const view = (table, id, name, columns, filter = '') =>
 
 async function searchSite(
   t,
-  { settings = [['Search/EnableAdditionalEntities', 'true']], markers = true, moreItems = 0, notes = [] } = {},
+  {
+    settings = [['Search/EnableAdditionalEntities', 'true']],
+    markers = true,
+    moreItems = 0,
+    notes = [],
+    observed = null,
+  } = {},
 ) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-search-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -119,6 +125,7 @@ async function searchSite(
     solutionRoots: [path.join(dir, 'solution')],
     port: 0,
     watch: false,
+    observed,
     initial,
   });
   ownedFixture(t).add(() => sim.close());
@@ -142,11 +149,24 @@ async function searchSite(
       })),
     };
   };
-  return { sim, page, id };
+  /** What the page prints for the tag, the script of the runtime aside. */
+  const text = async (query) => {
+    const response = await fetch(`${sim.url}/?${new URLSearchParams(query)}`);
+    assert.equal(response.status, 200);
+    return /<main id="?probe"?>([\s\S]*?)<\/main>/.exec(await response.text())?.[1];
+  };
+  return { sim, page, text, id };
 }
 
-async function searchSiteWithDisabledIndex(t, siteSettings) {
-  const fixture = await searchSite(t, { settings: [['Search/EnableAdditionalEntities', 'true'], ...siteSettings] });
+// The recorded page prints this for a search that cannot run; `liquidServiceTags: dotliquid` keeps the empty result.
+const UNAVAILABLE = 'Liquid error: There were no exact matches. Make sure search is enabled for this environment.';
+const EMPTY_RESULT = { liquidServiceTags: 'dotliquid' };
+
+async function searchSiteWithDisabledIndex(t, siteSettings, observed) {
+  const fixture = await searchSite(t, {
+    settings: [['Search/EnableAdditionalEntities', 'true'], ...siteSettings],
+    observed,
+  });
   await fixture.sim.store.transact(() => {
     const organization = organizationRecord(fixture.sim.store);
     assert.ok(organization, 'the fixture has a configured organization row');
@@ -199,7 +219,9 @@ test('searchindex returns permission-filtered results from the Portal Search vie
 });
 
 test('additional tables need Search/EnableAdditionalEntities and Search/Enabled false returns nothing', async (t) => {
-  const plain = await searchSite(t, { settings: [] });
+  const standard = await searchSite(t, { settings: [] });
+  assert.equal(await standard.text({ q: 'lantern' }), UNAVAILABLE);
+  const plain = await searchSite(t, { settings: [], observed: EMPTY_RESULT });
   assert.equal((await plain.page({ q: 'lantern' })).total, 0);
   assert.match(JSON.stringify(plain.sim.state().diagnostics ?? []), /PORTAL_SEARCH_UNAVAILABLE/);
   const disabled = await searchSite(t, {
@@ -242,7 +264,11 @@ test('the organization index and site-wide switch still gate portal search', asy
     ],
   ]) {
     await t.test(mode, async (check) => {
-      const { sim, page } = await searchSiteWithDisabledIndex(check, siteSettings);
+      if (diagnostic === 'PORTAL_SEARCH_UNAVAILABLE') {
+        const standard = await searchSiteWithDisabledIndex(check, siteSettings);
+        assert.equal(await standard.text({ q: 'lantern' }), UNAVAILABLE);
+      }
+      const { sim, page } = await searchSiteWithDisabledIndex(check, siteSettings, EMPTY_RESULT);
       assert.equal((await page({ q: 'lantern' })).total, 0);
       assert.doesNotMatch(await defaultSearchHtml(sim), /Invented lantern/);
       assert.ok(sim.state().diagnostics.some((entry) => entry.code === diagnostic));

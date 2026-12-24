@@ -355,3 +355,26 @@ test('a many-to-many $expand inside another $expand is reported as not counted',
   assert.equal(finding.table, 'x_team');
   assert.match(finding.uncounted[0].reason, /with a many-to-many \$expand/);
 });
+
+// @test-kind observation: recorded live 2026-12-24, two runs: beside paths on x_child and x_line, a list with three levels of $expand counts x_child once at each place
+test('a list with three levels of $expand counts a table once for each place that another navigation reaches', async (t) => {
+  const three = list(inside('x_parent_x_child', inside('x_child_x_line', inside('x_child'))));
+  // 3 joins and n filters at both places of x_child: 3 + 2n here, where x_line has a Global permission.
+  const { api } = await openNestedSite(t, 12);
+  assert.equal((await api(three)).status, 200);
+  const past = await openNestedSite(t, 13);
+  assert.deepEqual(await past.api(three), refused);
+});
+
+// @test-kind observation: recorded live 2026-12-24, two runs: a read by ID refuses three levels of $expand that begin with a one-to-many, also with two paths
+test('a read by ID refuses three levels of $expand that begin with a one-to-many', async (t) => {
+  const { api } = await openNestedSite(t, 2);
+  const three = one(inside('x_parent_x_child', inside('x_child_x_line', inside('x_child'))));
+  assert.deepEqual(await api(three), {
+    status: 400,
+    body: { error: { ...refused.body.error, cdscode: '0x80060888' } },
+  });
+  assert.equal((await api(list(inside('x_parent_x_child', inside('x_child_x_line', inside('x_child')))))).status, 200);
+  // Three levels of lookups answer.
+  assert.equal((await api(one(inside('x_up', inside('x_up', inside('x_down')))))).status, 200);
+});

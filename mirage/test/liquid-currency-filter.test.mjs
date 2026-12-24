@@ -96,7 +96,8 @@ async function page(t, source, { solutionRoots, contacts = [], extra = null } = 
   if (extra) await sim.store.transact(() => extra(sim.store, base));
   const response = await fetch(`${sim.url}/`);
   assert.equal(response.status, 200);
-  return response.text();
+  // Without the line end that the site adds to a page of a bare web template.
+  return (await response.text()).replace(/\r\n$/, '');
 }
 
 const missing =

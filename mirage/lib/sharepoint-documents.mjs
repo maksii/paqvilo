@@ -1066,25 +1066,23 @@ function assertUploadable(files, limits, blocked) {
       (grant) => parents.has(grant) && recordedScope(grant),
     );
   };
-  // Two more visitors recorded with the integration off, on a site without any permission on document locations or
-  // documents: a signed-in contact with one permission on the table, in Contact scope, with Read only ('read') or with
-  // every right ('all'). The missing right on document locations decides first, so "not enabled" never comes. No other
-  // visitor is recorded: null.
+  // Another visitor recorded with the integration off, on a site without any permission on document locations or
+  // documents: a signed-in contact with one permission on the table, in Contact scope, with every right. The missing right
+  // on document locations decides first, so "not enabled" never comes. A visitor with Read only is not recorded.
   const offWithoutDocuments = (logicalName, identity) => {
-    if (integrationOn() || !identity.contactId || tableReadable(logicalName, identity)) return null;
+    if (integrationOn() || !identity.contactId || tableReadable(logicalName, identity)) return false;
     let logical;
     try {
       logical = store.resolveMapping(lower(logicalName)).logicalName;
     } catch {
-      return null;
+      return false;
     }
     const documents = new Set([LOCATION, 'sharepointdocument', '*']);
     const permissions = store.portalPermissions ?? store.state.permissions;
-    if (permissions.some((item) => item.enabled !== false && documents.has(lower(item.entity)))) return null;
+    if (permissions.some((item) => item.enabled !== false && documents.has(lower(item.entity)))) return false;
     const [read, ...others] = EVERY_RIGHT.map((right) => store.rules(logical, right, identity));
-    if (read.length !== 1 || read[0].scope !== 'contact') return null;
-    if (others.every((grants) => !grants.length)) return 'read';
-    return others.every((grants) => grants.length === 1 && grants[0] === read[0]) ? 'all' : null;
+    if (read.length !== 1 || read[0].scope !== 'contact') return false;
+    return others.every((grants) => grants.length === 1 && grants[0] === read[0]);
   };
   const span = (target, facts) => {
     const current = store.traces?.enabled ? store.traces.current() : null;
@@ -1190,14 +1188,13 @@ function assertUploadable(files, limits, blocked) {
     return addFiles(res, files, fields, { target, path, ensure, limits });
   }
 
-  // A write for a missing record: the recorded answers for the recorded visitors. Any other gets the permission answer, which
+  // A write for a missing record: the recorded answers for the recorded visitor. Any other gets the permission answer, which
   // does not tell whether a record exists, or the 500 when it reads the whole table and so knows that already.
   function missingRecord(res, action, { fields, logicalName, identity, denied }) {
     const recorded = offAsRecorded(logicalName, identity);
     const emptyName = action === 'addfolder' && !String(fields.name ?? '');
-    const readOnly = action !== 'deleteitem' && !emptyName && offWithoutDocuments(logicalName, identity) === 'read';
-    if (!recorded && !readOnly && !tableReadable(logicalName, identity)) return denied();
-    if ((recorded || readOnly) && action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
+    if (!recorded && !tableReadable(logicalName, identity)) return denied();
+    if (recorded && action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
     if (recorded && emptyName) return errorPage(res, 'NotFound');
     return message(res, 500, NO_ELEMENTS, 'NotFound');
   }

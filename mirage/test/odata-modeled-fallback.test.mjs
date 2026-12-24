@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
+import { compileODataPermissionQuery } from '../lib/odata-permission-query.mjs';
+import { compilePermissionFetchXml } from '../lib/permission-query.mjs';
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const ME = id(30);
@@ -256,4 +258,72 @@ test('a refusal of the pipeline itself names its setting', () => {
     code: 'PermissionGrantOrderUnqualified',
     message: /observed\.odataPermissionGrantOrder/,
   });
+});
+
+const SELF = { contactId: id(1), roles: ['Member'] };
+const selves = [grant('first', 'x_area', 'self'), grant('second', 'x_area', 'self')];
+const sent = (compile, table, permissions) =>
+  compile(`<fetch><entity name="${table}"><attribute name="x_name"/></entity></fetch>`, {
+    permissions,
+    identity: SELF,
+    mappings: Object.fromEntries(TABLES.map((name) => [name, { idColumn: `${name}id` }])),
+  }).xml.replaceAll(/>\s+</g, '><');
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: with two Self permissions on contact a list and a fetchXml query compare the key once for each permission and join nothing; below a Self permission a list compares the lookup, a fetchXml query joins the table of that permission
+test('the queries of a signed-in visitor under Self permissions', () => {
+  const list = (column) => `<condition attribute="${column}" operator="eq" value="{${id(1)}}" />`;
+  const lists = sent(compileODataPermissionQuery, 'x_area', selves);
+  assert.ok(lists.includes(`<filter type="or">${list('x_areaid').repeat(2)}</filter></entity>`), lists);
+  const key = `<condition attribute="x_areaid" operator="eq" value="${id(1)}" />`;
+  const query = sent(compilePermissionFetchXml, 'x_area', selves);
+  assert.ok(query.includes(`<filter type="or" hint="union">${key.repeat(2)}</filter></filter></entity>`), query);
+
+  const child = [selves[0], below('x_site', 'x_area', 'first')];
+  const filled = '<condition attribute="x_area" operator="not-null" />';
+  const children = sent(compileODataPermissionQuery, 'x_site', child);
+  assert.ok(children.includes(`<filter type="and">${filled}${list('x_area')}</filter></filter></entity>`), children);
+  const joined = sent(compilePermissionFetchXml, 'x_site', child);
+  const alias = 'generated_alias_x_area_0';
+  assert.ok(
+    joined.endsWith(
+      `<condition entityname="${alias}" ${key.slice('<condition '.length)}</filter></filter>` +
+        `<link-entity name="x_area" from="x_areaid" to="x_area" alias="${alias}" link-type="outer" /></entity></fetch>`,
+    ),
+    joined,
+  );
+});
+
+// @test-kind security+unproven: the query of several Self permissions shows the row of the visitor only, as the modeled pipeline does; beside another scope, and for a visitor who is not signed in, no query is recorded and the modeled pipeline still answers
+test('a list under several Self permissions keeps its rows and its refusals', () => {
+  const finding = ['ODATA_PERMISSION_QUERY_MODELED'];
+  for (const [permissions, visitor, names, codes] of [
+    [selves, SELF, ['A1'], []],
+    [selves, { ...SELF, contactId: id(31) }, [], []],
+    [selves, { roles: ['Member'] }, [], finding],
+    [[selves[0], own('x_area')], { ...SELF, contactId: ME }, ['A1'], finding],
+  ])
+    for (const pipeline of ['native-classic', 'modeled']) {
+      const store = storeOf(permissions, { odataPermissionQueryPipeline: pipeline });
+      const answer = list(store, 'x_area', { $count: 'true' }, visitor);
+      assert.deepEqual([answer.names, answer.count], [names, names.length], pipeline);
+      assert.deepEqual(
+        answer.findings.map(({ code }) => code),
+        pipeline === 'native-classic' ? codes : [],
+      );
+    }
+  assert.throws(() => list(storeOf(selves), 'x_area', {}, { ...SELF, roles: ['Other'] }), { code: 'PermissionDenied' });
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a list under a Self permission shows the visitor's own row only, also when a Global and an Account permission stand beside the parent permission of the listed table, or an inactive Global and an inactive Contact one beside two Self permissions on it
+test('a list under a Self permission is not widened by other permissions on the contact table', () => {
+  const account = grant('account', 'x_area', 'account', { field: 'x_account' });
+  const off = (permission) => ({ ...permission, enabled: false });
+  for (const [table, permissions] of [
+    ['x_site', [selves[0], all('x_area'), account, below('x_site', 'x_area', 'first')]],
+    ['x_area', [...selves, off(all('x_area')), off(own('x_area'))]],
+  ])
+    for (const pipeline of ['native-classic', 'modeled']) {
+      const answer = list(storeOf(permissions, { odataPermissionQueryPipeline: pipeline }), table, {}, SELF);
+      assert.deepEqual([answer.names, answer.findings], [['A1'], []], `${table} ${pipeline}`);
+    }
 });

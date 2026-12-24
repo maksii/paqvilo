@@ -272,7 +272,7 @@ const cloudFlow = `cloud-flow:${GUID}`;
 /** Values of every row of MIRAGE_SETTINGS that its parser accepts. */
 export const SETTING_SAMPLES = {
   project: ['./site.project.yml'],
-  solutionRoots: [['core'], []],
+  solutionRoots: [['core'], [{ sourceRoot: '../solutions/core' }], []],
   solutionOrder: ['derived', 'explicit'],
   dataPacks: [['./pack.mjs', { id: 'sample', module: './pack.mjs' }]],
   connectorScripts: [[{ connector: 'x_api', sha256: HASH }]],

@@ -2,7 +2,7 @@ import { portalField } from './importer.mjs';
 import { settingsJson } from './native-services.mjs';
 import { DataError, parseFetchXml } from './data.mjs';
 import { planFetch } from './fetchxml-engine.mjs';
-import { serializePermissionFetchXml } from './permission-query.mjs';
+import { isAnonymous, serializePermissionFetchXml } from './permission-query.mjs';
 import { contextualViewFetchXml, readLookupView } from './platform.mjs';
 import { escapeXmlAttribute } from './paging-validation.mjs';
 
@@ -228,6 +228,31 @@ export async function nativeFormActionShown(action, scope) {
     if (error?.status !== 400 && error?.code !== 'UnknownEntity') throw error;
     return without(`its query fails (${error.message})`);
   }
+}
+
+const REFUSED_FORM_ACTIONS = Object.freeze({ DeleteAction: 'delete', DeactivateAction: 'update' });
+
+/**
+ * A form that is refused for one row still asks the criteria of its buttons for that row, as for a row in reach, and
+ * drops the answers. Recorded 2026-12-24, two runs: a signed-in contact with Read, Write and Delete under a Contact
+ * permission, Delete and Deactivate. Nothing is asked in any other case. `grants(operation)` are the visitor's permissions
+ * for that right on the table.
+ */
+export async function askCriteriaOfRefusedForm(actions, { grants, ...scope }) {
+  const holds = (operation) => {
+    const held = grants(operation);
+    return held.length > 0 && held.every((grant) => grant.scope === 'contact');
+  };
+  if (isAnonymous(scope.identity) || !holds('read')) return;
+  const asked = new Map();
+  for (const action of actions)
+    if (
+      action.FilterCriteria &&
+      Object.hasOwn(REFUSED_FORM_ACTIONS, action.Type) &&
+      holds(REFUSED_FORM_ACTIONS[action.Type])
+    )
+      // The form is not drawn: neither the answer nor a failure of the query reaches the page.
+      await nativeFormActionShown(action, { ...scope, asked }).catch(() => {});
 }
 
 /**

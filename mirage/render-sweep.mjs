@@ -59,6 +59,7 @@ import { retainedResponseBody } from './lib/render-sweep-body.mjs';
 import {
   baselineLines,
   compareBaseline,
+  liquidErrorTexts,
   loadSweepCases,
   loadSweepExpectations,
   resultOutcomes,
@@ -806,8 +807,7 @@ function appendRunSummary(lines, run) {
   );
   for (const url of run.liquidErrorPages.slice(0, 40)) {
     const result = run.results.find((entry) => entry.url === url);
-    const messages = [...result.liquidErrors.map((diagnostic) => diagnostic.message), ...result.inlineErrors];
-    lines.push(`  ${url}: ${[...new Set(messages)].slice(0, 3).join(' | ')}`);
+    lines.push(`  ${url}: ${[...new Set(liquidErrorTexts(result))].slice(0, 3).join(' | ')}`);
   }
   if (run.skippedUnpublished) lines.push(`Unpublished pages skipped: ${run.skippedUnpublished.length}`);
   if (run.unmetExpectations) {

@@ -95,10 +95,7 @@ test('contexts reject unknown fields, entity syntax, non-GUID IDs, bounds, proto
     assert.throws(() => observedConfig(configuration));
     assert.equal(invoked, false);
   }
-  assert.throws(
-    () => observedConfig({ dataverseAttributeErrorContexts: { sample: { organizationIndex: 1 } } }),
-    /evidence/,
-  );
+  assert.doesNotThrow(() => observedConfig({ dataverseAttributeErrorContexts: { sample: { organizationIndex: 1 } } }));
   assert.equal(
     observedConfig(observed({ sample: { organizationIndex: 2147483647 } })).dataverseAttributeErrorContexts.sample
       .organizationIndex,

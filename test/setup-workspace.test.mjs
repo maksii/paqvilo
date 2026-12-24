@@ -171,8 +171,8 @@ test('schema failures, dangerous keys and concurrent edits leave original docume
     [[set(['browser', 'headless'], 'wrong')], /browser\.headless must be true or false/],
     [[set(['__proto__', 'polluted'], true)], /Invalid configuration field path/],
     [
-      [set(['sites', 'portal', 'mirage', 'observed'], { loginPath: '/SignIn' })],
-      /observed\.evidence must name the observation/,
+      [set(['sites', 'portal', 'mirage', 'observed'], { loginPath: 'SignIn' })],
+      /observed\.loginPath must be a site-relative path/,
     ],
     [[{ op: 'set', path: ['sites', 'portal', 'routes'], yaml: '[' }], /Flow sequence must end/],
   ]) {

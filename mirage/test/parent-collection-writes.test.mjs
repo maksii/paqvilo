@@ -9,7 +9,7 @@ import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.m
 
 const id = (tail) => `30000000-0000-4000-8000-0000000000${tail}`;
 const ME = id('0c');
-const [OWN, FOREIGN] = [id('61'), id('62')];
+const [OWN, FOREIGN, SECOND] = [id('61'), id('62'), id('63')];
 const ACCOUNT = id('0a');
 const text = { dataverseType: 'nvarchar' };
 const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
@@ -23,7 +23,7 @@ const below = (parentPermissionId, entity, from, to) => ({
   relationship: { entity, from, to },
 });
 
-/** A visitor who owns one of two folders; a permission on their notes has the Parent scope below that of the folder. */
+/** A visitor who owns two of three folders; a permission on their notes has the Parent scope below that of the folder. */
 async function start(
   t,
   { folder = RIGHTS, note = RIGHTS, people = [], folderScope = CONTACT, more = [], observed } = {},
@@ -98,6 +98,7 @@ async function start(
         x_folder: [
           { x_folderid: OWN, x_name: 'secret own', x_owner: ref(ME, 'contact'), x_account: ref(ACCOUNT, 'account') },
           { x_folderid: FOREIGN, x_name: 'secret foreign', x_owner: ref(id('0d'), 'contact') },
+          { x_folderid: SECOND, x_name: 'secret second', x_owner: ref(ME, 'contact') },
         ],
         x_note: [
           { x_noteid: id('71'), x_name: 'own', x_folder: ref(OWN, 'x_folder') },
@@ -302,7 +303,7 @@ const UNRECORDED = {
   'Contact, enhanced authorization': [FOLDERS, {}],
 };
 for (const [scope, [{ set, key, navigation, child, rights }, site, headers]] of Object.entries(UNRECORDED))
-  // @test-kind security+unproven: only a Contact scope of the parent and a signed-in visitor under standard authorization are recorded; elsewhere a write through a collection asks for the rights on both rows
+  // @test-kind security+unproven: recorded are a Contact scope of the parent for a signed-in visitor, and a Global one with all rights (here Delete is missing), under standard authorization; elsewhere a write through a collection asks for the rights on both rows
   test(`a write through a collection needs the rights on both rows where it is not recorded (${scope})`, async (t) => {
     const [parentRights, childRights] = rights;
     for (const [grants, created, unlinked] of [
@@ -349,5 +350,170 @@ test('a Global permission beside the Contact one opens no create without the rig
     assert.deepEqual(notes(), BEFORE);
     assert.deepEqual(await create(OWN), [204]);
     assert.deepEqual(notes(), { ...BEFORE, new: OWN });
+  }
+});
+
+const ALL = [...RIGHTS, 'delete'];
+const GLOBAL = { folderScope: { scope: 'global' }, folder: ALL };
+const PERMISSIONS_BELOW = {
+  none: { note: [] },
+  'a Parent permission without Create': { note: ALL.filter((right) => right !== 'create') },
+  'a Parent permission with every right': { note: ALL },
+};
+/** The three requests of a visitor, with the notes that they leave; `headers` holds an empty cookie without a sign-in. */
+async function throughCollection(t, options, headers) {
+  const { app, send, notes, findings } = await start(t, options);
+  if (options.enhanced) app.store.enhancedAuthorization = () => true;
+  const answer = async (method, route, body) => {
+    const response = await send(method, route, body, headers);
+    const { error } = JSON.parse((await response.text()) || '{}');
+    return `${response.status} ${error?.code ?? ''}`.trim();
+  };
+  const collection = `x_folders(${FOREIGN})/x_notes`;
+  return {
+    created: await answer('POST', collection, { x_name: 'new' }),
+    bound: await answer('POST', 'x_notes', { x_name: 'bound', 'x_folder@odata.bind': `/x_folders(${OWN})` }),
+    unlinked: await answer('DELETE', `${collection}(${id('72')})/$ref`),
+    notes: notes(),
+    found: (await findings('WEBAPI_COLLECTION_CREATE_UNCHECKED')).length,
+  };
+}
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a signed-in contact and a visitor who is not signed in, a Global permission with all rights on the parent table, and on the child table no permission or a Parent one without Create; a Parent one with Create too was not recorded and cannot give less
+test('the collection of a parent under a Global permission with all rights creates a child without Create on it', async (t) => {
+  const created = { ...BEFORE, new: FOREIGN };
+  const expected = {
+    none: { bound: '403 90040103', unlinked: '403 90040106', notes: created, found: 1 },
+    'a Parent permission without Create': {
+      bound: '403 90040103',
+      unlinked: '204',
+      notes: { ...created, foreign: null },
+      found: 1,
+    },
+    'a Parent permission with every right': {
+      bound: '204',
+      unlinked: '204',
+      notes: { ...created, foreign: null, bound: OWN },
+      found: 0,
+    },
+  };
+  for (const observed of PIPELINES)
+    for (const [name, options] of Object.entries(PERMISSIONS_BELOW))
+      for (const headers of [{ cookie: '' }, {}])
+        assert.deepEqual(
+          await throughCollection(t, { ...GLOBAL, ...options, observed }, headers),
+          { created: '204', ...expected[name] },
+          name,
+        );
+});
+
+// @test-kind security+unproven: not recorded for a visitor who is not signed in: a right that is missing on the parent, another scope of the parent, a Parent permission on the child with fewer rights than all but Create, another permission on the child and enhanced authorization
+test('without a sign-in the collection of any other parent creates no child without the rights on it', async (t) => {
+  const below = PERMISSIONS_BELOW['a Parent permission without Create'];
+  const cases = [
+    ...ALL.flatMap((right) =>
+      [PERMISSIONS_BELOW.none, below].map((note) => ({ ...note, folder: ALL.filter((name) => name !== right) })),
+    ),
+    ...[CONTACT, { scope: 'account', field: 'x_account' }].flatMap((folderScope) =>
+      [PERMISSIONS_BELOW.none, below].map((note) => ({ ...note, folderScope })),
+    ),
+    ...below.note.map((right) => ({ note: below.note.filter((name) => name !== right) })),
+    { ...below, more: [['x_note', ['read'], { scope: 'global' }]] },
+    { note: [], more: [['x_note', ['read'], { scope: 'global' }]] },
+    { ...below, enhanced: true },
+  ];
+  for (const options of cases) {
+    const { created, notes, found } = await throughCollection(t, { ...GLOBAL, ...options }, { cookie: '' });
+    const label = JSON.stringify(options);
+    assert.match(created, /^403 /, label);
+    assert.deepEqual([Object.hasOwn(notes, 'new'), found], [false, 0], label);
+  }
+});
+
+// @test-kind security: a create through a collection never links another parent than the addressed one for a visitor who is not signed in
+test('without a sign-in a POST to a collection names no other parent', async (t) => {
+  const { send, notes } = await start(t, { ...GLOBAL, note: [] });
+  const post = (route, body) => send('POST', route, body, { cookie: '' });
+  const other = { x_name: 'new', 'x_folder@odata.bind': `/x_folders(${FOREIGN})` };
+  const answer = await post(`x_folders(${OWN})/x_notes`, other);
+  assert.equal(answer.status, 403, await answer.text());
+  assert.equal((await post(`x_folders(${id('99')})/x_notes`, { x_name: 'new' })).status, 404);
+  assert.deepEqual(notes(), BEFORE);
+});
+
+const EVERY = { folder: ALL, note: ALL };
+const REFERENCE = `x_notes(${id('71')})/x_folder/$ref`;
+const UNCHECKED = 'WEBAPI_REFERENCE_TARGET_UNCHECKED';
+
+// @test-kind observation: recorded 2026-12-24, two runs: a signed-in visitor moves a row between two parents, by a bind and by a PUT of the lookup's $ref, with all rights on a Contact permission and on a Parent one directly below it; the bind is checked against the new parent and the PUT is not (mirage/docs/dataverse-parity.md)
+test('a PUT of the $ref of a lookup moves an own row to any parent, and a bind only to one in reach', async (t) => {
+  for (const observed of PIPELINES) {
+    const { write, notes, findings, url } = await start(t, { ...EVERY, observed });
+    const bind = (folder) => write('PATCH', `x_notes(${id('71')})`, { 'x_folder@odata.bind': `/x_folders(${folder})` });
+    const put = (folder) => write('PUT', REFERENCE, { '@odata.id': `${url}/_api/x_folders(${folder})` });
+    assert.deepEqual(await bind(FOREIGN), noLink('x_folder', 'x_note'));
+    assert.deepEqual(notes(), BEFORE);
+    assert.deepEqual(await bind(SECOND), [204]);
+    assert.deepEqual(notes(), { ...BEFORE, own: SECOND });
+    assert.deepEqual(await put(OWN), [204]);
+    assert.deepEqual(notes(), BEFORE);
+    assert.deepEqual(await findings(UNCHECKED), []);
+    assert.deepEqual(await put(FOREIGN), [204]);
+    assert.deepEqual(notes(), { ...BEFORE, own: FOREIGN });
+    const reported = await findings(UNCHECKED);
+    assert.deepEqual(
+      reported.map(({ severity, table, readTable, path: address }) => [severity, table, readTable, address]),
+      [['warning', 'x_note', 'x_folder', '/_api/x_notes(<id>)/x_folder/$ref']],
+    );
+    assert.doesNotMatch(reported[0].message, /secret|30000000-/);
+  }
+});
+
+// @test-kind security: a PUT of the $ref of a lookup keeps a row out of reach, refuses a parent that does not exist and tells nothing of the parent that it names
+test('a PUT of the $ref of a lookup keeps the other checks', async (t) => {
+  for (const observed of PIPELINES) {
+    const { write, send, notes, findings, url } = await start(t, { ...EVERY, observed });
+    const reference = (folder) => ({ '@odata.id': `${url}/_api/x_folders(${folder})` });
+    for (const [note, folder, expected] of [
+      [id('72'), OWN, [403, '90040102']],
+      [id('72'), FOREIGN, [403, '90040102']],
+      [id('71'), id('6f'), [404, '9004010D']],
+    ])
+      assert.deepEqual(
+        (await write('PUT', `x_notes(${note})/x_folder/$ref`, reference(folder))).slice(0, 2),
+        expected,
+        `${note} ${folder}`,
+      );
+    assert.deepEqual([notes(), await findings(UNCHECKED)], [BEFORE, []]);
+    const body = reference(FOREIGN);
+    const response = await send('PUT', `${REFERENCE}?$expand=x_folder`, body, { prefer: 'return=representation' });
+    const answer = JSON.stringify([...response.headers]) + (await response.text());
+    assert.equal(response.status, 204, answer);
+    assert.equal(answer.endsWith(']'), true, 'no body');
+    assert.doesNotMatch(answer, /secret|0000000d|preference-applied/i);
+  }
+});
+
+// @test-kind security+unproven: not recorded: a right that is missing on one of the two permissions, another scope of the parent, a visitor who is not signed in, enhanced authorization and a POST of the same $ref; the named row is checked there
+test('a reference to a parent out of reach stays refused where it is not recorded', async (t) => {
+  const missing = Object.keys(EVERY).flatMap((name) =>
+    ALL.map((right) => ({ [name]: ALL.filter((other) => other !== right) })),
+  );
+  const account = { folderScope: { scope: 'account', field: 'x_account' } };
+  const people = { folderScope: below('people', 'contact', 'x_owner', 'contactid'), people: ALL };
+  for (const { method = 'PUT', headers, enhanced, ...options } of [
+    ...missing,
+    account,
+    people,
+    { method: 'POST' },
+    { headers: { cookie: '' } },
+    { enhanced: true },
+  ]) {
+    const { app, send, notes, findings, url } = await start(t, { ...EVERY, ...options });
+    if (enhanced) app.store.enhancedAuthorization = () => true;
+    const answer = await send(method, REFERENCE, { '@odata.id': `${url}/_api/x_folders(${FOREIGN})` }, headers);
+    const label = JSON.stringify({ method, headers, enhanced, ...options });
+    assert.equal(answer.status, 403, `${label} ${await answer.text()}`);
+    assert.deepEqual([notes(), await findings(UNCHECKED)], [BEFORE, []], label);
   }
 });

@@ -45,6 +45,7 @@ import { releaseBody } from './storage-provider.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
 import { BLOB_LINK_HEADER_REFUSED, blobLinkHeader, contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const MB = 1024 * 1024;
 // Learn: "Chunk size is greater than 100 mb" (FU00013),
@@ -592,7 +593,7 @@ async function initializeUpload(route, req, res, deps) {
   // Admission uses the configured extensions and MIME allowlist in both modes. The recorded portal
   // stored and served the accepted file as a binary attachment independently of that admission check.
   const admittedType = admitType(name, deps.portal);
-  const hosted = deps.portal?.observed?.azureFileResponse === 'hosted';
+  const hosted = observedValue(deps.portal?.observed, 'azureFileResponse') === 'hosted';
   const type = hosted ? NOTE_TYPE : admittedType;
   assertMaxSize(size, deps.portal);
   const { mapping, id: recordId } = await regardingRecord(route, deps);
@@ -678,7 +679,7 @@ function sentFile(req, url, deps) {
   if (size === 0) throw fu('FU00001');
   const admitted = admitBlockType(name, deps.portal);
   assertMaxSize(size, deps.portal);
-  const type = deps.portal?.observed?.azureFileResponse === 'hosted' ? NOTE_TYPE : admitted;
+  const type = observedValue(deps.portal?.observed, 'azureFileResponse') === 'hosted' ? NOTE_TYPE : admitted;
   return { name, size, type };
 }
 

@@ -606,22 +606,18 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
 - Query options `$select`, `$filter`, `$orderby`, `$top`, `$expand`, `$count`, annotations and `$apply` (run by the
   local query engine). Paging with `odata.maxpagesize` and `$skiptoken`. Navigation properties and `$ref`.
   Direct HTTP choice ordering uses numeric option values. For sites where a captured continuation compares
-  choice labels, set `observed.dataverseChoiceCursor` to `label` with evidence. This can skip or repeat rows
+  choice labels, set `observed.dataverseChoiceCursor` to `label`. This can skip or repeat rows
   when label order differs from numeric order. The default `value` compares numeric values throughout.
-- By default a collection query can expand up to 15 root lookups. Nine lookups each expanding one parent
-  use nine root links in this compatibility mode (`root`). You can request all nine projections in a single
-  GET or batch part. A sixteenth root lookup returns 400 `0x80040203`. The separate ten-collection limit still
-  applies.
+- A collection query can expand up to 15 root lookups. A sixteenth returns 400 `0x80040203`. The separate ten-collection
+  limit still applies.
 - A collection query can expand a many-to-many navigation at its root, also beside a lookup that expands another
   lookup. It answers 400 `0x80060888` when the many-to-many navigation has a nested `$expand`, sits below another
   expansion, or stands beside a collection that has a nested `$expand`. The message names the nested navigation. A
   read of one row by its key accepts these queries.
-- Check the target organization before relying on wide queries. A developer organization tested with v9.2
-  counted **all joined lookup links** on collection reads. Seven lookups with a nested parent each plus
+- A collection query counts **all joined lookup links**, as the recorded v9.2 organization does. Seven lookups with a nested parent each plus
   one more root lookup succeeded. Eight with a parent each returned 400 `0x8004430d`, even in a batch.
-  A keyed row read accepted sixteen. To reproduce that behavior, set `observed.dataverseExpandLimit`
-  to `joined` and supply `observed.evidence` describing the capture in the site's Mirage configuration
-  or standalone project.
+  A keyed row read accepted sixteen. Split a wider query. `observed.dataverseExpandLimit: root`, the
+  default of earlier versions, counts only the lookups at the root.
 - `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (a many-to-many navigation in a
   predefined query answers 501).
 - Collation: grouping and distinct compare under the organization collation (`settings.collation`, default `CI_AI`, as
@@ -686,7 +682,7 @@ When such a 404 names a platform message that Mirage does not run on the Web API
   By default (`required`), a row with data but no type, an unresolved type or an unexpected action parameter
   returns 400 `0x80048d19` before any target is written. An empty object in `UpdateMultiple` returns 400 `0x80040216`.
   For legacy local clients that omit the type, set [`observed.dataverseBulkTargetType`](../../docs/configuration.md)
-  to `inferred` with evidence. This setting leaves SDK calls and elastic tables unchanged.
+  to `inferred`. This setting leaves SDK calls and elastic tables unchanged.
 - When `UpdateMultiple` or `UpsertMultiple` repeats an existing row on a standard table, the columns of its entries are
   merged and the first value of a column stays. `statecode` and `statuscode` follow
   [their own steps](dataverse-plugins.md#bulk-messages). Repeating a new primary ID in `UpsertMultiple` fails the request
@@ -842,26 +838,51 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   type or none. The row takes a new version even when it had no image. Check in your code that there are bytes before you
   send them. One byte that is no image answers 400 `0x80072553`, `{"value":""}` answers 400 `0x80040216`, and both keep
   the image (recorded 2026-12-24, two runs).
-- These Web API requests run the `Update` plug-in steps, at `PreOperation` and `PostOperation` alike (recorded 2026-12-24,
-  two runs, on an image column that keeps the full image and on a file column). A step that fails leaves the file and the
-  row as they were.
+- These Web API requests run the `Update` plug-in steps at depth 1, at `PreOperation` and `PostOperation` alike (recorded
+  2026-12-24, two runs, on an image column, whether it keeps the full image or a thumbnail only, and on a file column):
 
-  | Request                                     | `Target`, besides the modification columns        | Step filtered on the column |
-  | ------------------------------------------- | ------------------------------------------------- | --------------------------- |
-  | `DELETE` of an image                        | `<column>` null, `<column>id` null                | runs                        |
-  | `DELETE` of an empty image column           | `<column>` null                                   | runs                        |
-  | `PUT` of an image column without a byte     | `<column>` an empty `byte[]`, `<column>id` null   | runs                        |
-  | `PUT` of an image into an **empty** column  | only `<column>id`                                 | **does not run**            |
-  | `PUT` of an image over **another image**    | no message; the row version and `modifiedon` stay | does not run                |
-  | `CommitFileBlocksUpload` of a file column   | `<column>` the file id                            | runs                        |
-  | `InitializeFileBlocksUpload`, `UploadBlock` | no message                                        | does not run                |
+  | Request                                          | `Target`, besides the modification columns             | Step filtered on the column |
+  | ------------------------------------------------ | ------------------------------------------------------ | --------------------------- |
+  | `DELETE` of an image                             | `<column>` null, `<column>id` null                     | runs                        |
+  | `DELETE` of an empty image column                | `<column>` null                                        | runs                        |
+  | `PUT` of an image column without a byte          | `<column>` an empty `byte[]`, `<column>id` null        | runs                        |
+  | `PUT` of an image into an **empty** column       | only `<column>id`                                      | **does not run**            |
+  | `PUT` of an image over **another image**         | no message; the row version and `modifiedon` stay      | does not run                |
+  | `PUT` or `PATCH` of a file into an empty column  | `<column>` the file id                                 | runs                        |
+  | `PUT` or `PATCH` of a file over **another file** | **two** updates: `<column>` null, then the new file id | runs **twice**              |
+  | `DELETE` of a file                               | `<column>` null                                        | runs                        |
+  | `DELETE` of an empty file column                 | no message; the row version and `modifiedon` stay      | does not run                |
+  | `CommitFileBlocksUpload` of a file column        | `<column>` the file id                                 | runs                        |
+  | `InitializeFileBlocksUpload`, `UploadBlock`      | no message                                             | does not run                |
 
-  An image that replaces another one therefore keeps the `ETag` of the row and shows no change in change tracking. Do not
-  wait for a step there: clear the column first, or write the row too. Not recorded: cloud flows, workflows and auditing.
-  Mirage starts them with the same messages, so none of them for a replaced image. A `PATCH` with the bytes is treated as
-  the `PUT`. These requests still run no steps in Mirage, and take a new row version, because no recording exists: an image
-  column that keeps a thumbnail only, a chunked upload of an image, the `PUT` or `PATCH` and the `DELETE` of a file column,
-  `DeleteFile`, elastic tables, the portal and the file calls of a plug-in handler.
+  `<column>_name` is never in the `Target`, and a step filtered on another column does not run. The parent context of the
+  updates of a `PUT` or `PATCH` of a file is `CommitFileBlocksUpload`, and that of a `DELETE` is `DeleteFile`. A new image
+  has `CommitFileBlocksUpload` too, and the `DELETE` of an image is an `Update` of its own (recorded for the portal).
+
+  An image that replaces another one keeps the `ETag` of the row and shows no change in change tracking. Do not wait for a
+  step there: clear the column first, or write the row too. A step on a file column can see null first when a file is
+  replaced: do not take that for a removal.
+
+  **A step at `PreValidation` cannot refuse a file.** It never runs for a `PUT` or `DELETE` of a file column, so register it at
+  `PreOperation`. The finding `PLUGIN_STEP_FILE_COLUMN_NOT_RUN` names such a step once. A step at `PreOperation` or
+  `PostOperation` that refuses answers 400 `0x80040265` with its text, and the old file and the row stay. When a file is
+  replaced, the first update is refused, so the step does not see the new file (recorded 2026-12-24, two runs).
+
+  The portal's `PUT` and `DELETE` of a file run the steps too. A step at `PreOperation` that refuses answers 400 `9004010D`
+  with `cdscode` `0x80040265` and without its text, and the old file and the row stay; the finding `PLUGIN_STEP_REJECTED`
+  has the text. The messages, their parent and the `Target` values are those of the Dataverse request (recorded 2026-12-24,
+  two runs).
+
+  The portal's `PUT` and `DELETE` of an image run the steps of the table above, too. This was recorded on a column that keeps
+  the thumbnail only (2026-12-24, two runs). Mirage does the same for a column that keeps the full image.
+
+  Not recorded, and local choices: `PreValidation` steps of an image column and of `CommitFileBlocksUpload` run; asynchronous
+  steps, cloud flows, workflows and auditing get the same messages; a refusing step on an image column, and one that refuses
+  only the second update of a replaced file, leave the file and the row as they were; a `PATCH` of an image is treated as the
+  `PUT`; an empty `PUT` of a thumbnail-only column and a column that is not the primary image follow the table; a
+  `CommitFileBlocksUpload` over another file sends one update. These requests run no steps in Mirage and take a new row
+  version, because no recording exists: a chunked upload of an image, a file sent in ranges, `DeleteFile`, elastic tables, the
+  portal's `PATCH` of a file or an image, and the file calls of a plug-in handler.
 
 - A note whose `filename` has a blocked extension answers 400 `0x80043e09`, also as `.exe`, `x.exe.`, `x.exe..` or with
   a blank at the end. The note `x.exe::$DATA` is accepted and **stored as `x.exe$DATA`** (recorded 2026-12-24, two runs).
@@ -1136,6 +1157,25 @@ operation has run by then.
 
 The response has no `id`, `logical_name` or `name`. Read the key column, for example `body.x_rowid`; a flow reads
 `outputs('<action>')?['body/x_rowid']`. SOAP and the SDK answer an `EntityReference` under the output's name.
+
+An `Entity` or `EntityCollection` output answers rows as a read writes them (recorded 2026-12-24, two runs):
+
+| Outputs                              | Answer                                                                                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Only an entity                       | 200, `{"@odata.context":"…/$metadata#x_rows/$entity", …}` with the columns that the plug-in set; `@odata.type` with the table when the output declares none or another one |
+| Only a collection                    | 200, `{"@odata.context":"…/$metadata#x_rows","value":[…]}`, each row with its `@odata.type`                                                                                |
+| An entity `Item` and a string `Text` | 200, `{"@odata.context":"…#Microsoft.Dynamics.CRM.x_NameResponse","Text":"…","Item":{…}}`                                                                                  |
+| `new Entity()` without a table       | The set `expando` in the context, and the type of each decimal, date, id and list in front of it. A null is left out                                                       |
+| Only one of them, without a value    | 204 without a body; beside other outputs an entity is `null`, and a collection or string array `[]`                                                                        |
+
+- A lookup is `_x_parentid_value`, not an object. A date keeps its milliseconds. A column that the table does not have is
+  left out.
+- `Entity.Id` alone is not in the answer. Set the id column too (`row["x_rowid"] = row.Id`) when a caller needs it.
+- Beside other outputs, an entity of another table than the declared one answers 400 `0x80060888` "… is not compatible with
+  the element type …". Mirage keeps what the operation did; what Dataverse does with it is not recorded.
+- With `odata.metadata=full`, a lone entity or a row of a lone collection needs its id column, else the answer is 400
+  `0x80060888`. A row beside other outputs answers 500 `0x0`.
+- Server logic (`InvokeCustomApi`), a flow action and the handler of a pack give the same rows. That is not recorded.
 
 A background operation (`Prefer: respond-async`) keeps every output under its name, in the order of the outputs, a lone
 one too. The status monitor and the column `outputparameters` hold the same value (recorded 2026-12-23, two runs):

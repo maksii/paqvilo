@@ -51,6 +51,13 @@ export const isNested = (nodes) => nodes.some((node) => node.inner.length);
 /** Whether the queries of a nested $expand are recorded: none was with a many-to-many relationship. */
 export const isRecordedNesting = (nodes) =>
   isNested(nodes) && flat(nodes).every((node) => node.kind !== 'many-to-many');
+/**
+ * Whether an $expand has three levels and begins with a one-to-many one. A read by ID refuses that, whatever the paths of the
+ * tables are (recorded 2026-12-24, two runs).
+ */
+export const refusedByKey = (nodes) =>
+  isRecordedNesting(nodes) &&
+  nodes.some((node) => node.kind === 'one-to-many' && node.inner.some((inner) => inner.inner.length));
 /** The tables that an $expand inside another one reads. */
 export const nestedTables = (nodes) => new Set(flat(nodes.flatMap((node) => node.inner)).map((node) => node.entity));
 
@@ -58,17 +65,22 @@ const lookups = (nodes) => nodes.filter((node) => node.kind === 'lookup');
 /** The $expand of one row without what is not asked for: a one-to-many $expand inside another one. */
 const askedByKey = (nodes) => nodes.map((node) => ({ ...node, inner: askedByKey(lookups(node.inner)) }));
 
+/** Whether one of two places lies in the other one and was reached by another navigation. */
+const inOneBranch = (node, other) =>
+  node.spec.navigation !== other.spec.navigation &&
+  (flat(node.inner).includes(other) || flat(other.inner).includes(node));
+
 /**
- * `nodes` with `copies`: the filters of a table stand in each place as often as $expand names the table. The rows of a
+ * `nodes` with `copies`: the filters of a table stand in each place as often as $expand names the table, except that two
+ * places of which one lies in the other, reached by two navigations, count once each. The rows of a
  * one-to-many $expand that no other is nested with have a query of their own, which does not count here. The listed table does
  * not count either. Two lookups to one table without nesting were not recorded.
  */
 function withCopies(nodes) {
   const counted = isNested(nodes) ? flat(nodes) : lookups(nodes);
-  const copies = new Map();
-  for (const { entity } of counted) copies.set(entity, (copies.get(entity) ?? 0) + 1);
-  const mark = (items) =>
-    items.map((node) => ({ ...node, copies: copies.get(node.entity) ?? 1, inner: mark(node.inner) }));
+  const copies = (node) =>
+    counted.filter((other) => other.entity === node.entity && !inOneBranch(node, other)).length || 1;
+  const mark = (items) => items.map((node) => ({ ...node, copies: copies(node), inner: mark(node.inner) }));
   return mark(nodes);
 }
 

@@ -414,7 +414,7 @@ async function capturePage(label, target, options) {
   observation.formShapeSha256 = sha(JSON.stringify(observation.formShape));
   const bodyText = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
   observation.blockedPage =
-    /(?:access denied|permission denied|you (?:do not|don.t) have permission|portal rendering needs attention|sign in to (?:continue|your account))/i.test(
+    /(?:access denied|permission denied|you (?:do not|don.t) have permission|portal rendering needs attention|we're sorry, but something went wrong|sign in to (?:continue|your account))/i.test(
       bodyText,
     );
   observation.emptyPage =

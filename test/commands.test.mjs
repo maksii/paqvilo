@@ -335,10 +335,7 @@ test(
       // The Mirage reads the catalogue this command resolved (--config), so the site's
       // observed behaviour reaches the runtime.
       const state = await (await fetch(new URL('/_sim/api/state?summary=1', session.url))).json();
-      assert.deepEqual(state.status.bootstrap.observed, {
-        loginPath: '/SignIn',
-        evidence: 'notes/observed-signin.json',
-      });
+      assert.deepEqual(state.status.bootstrap.observed, { loginPath: '/SignIn' });
       assert.deepEqual(
         [state.status.bootstrap.signInPath.path, state.status.bootstrap.signInPath.source],
         ['/SignIn', 'observed'],

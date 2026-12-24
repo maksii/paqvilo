@@ -9,15 +9,11 @@ function observedValue(value) {
     : entries.map(([key, item]) => `${key} ${observedValue(item)}`).join('; ');
 }
 
-/** "loginPath /SignIn, headers (page …) (evidence: …)"; with evidence per setting, each carries its own. */
+/** "loginPath /SignIn, headers (page …)". */
 export function observedText(observed) {
-  const { evidence, ...values } = observed;
-  const shared = typeof evidence === 'string';
-  const text = Object.entries(values)
-    .map(([key, value]) => {
-      const setting = value && typeof value === 'object' ? `${key} (${observedValue(value)})` : `${key} ${value}`;
-      return !shared && evidence?.[key] ? `${setting} (evidence: ${evidence[key]})` : setting;
-    })
+  return Object.entries(observed)
+    .map(([key, value]) =>
+      value && typeof value === 'object' ? `${key} (${observedValue(value)})` : `${key} ${value}`,
+    )
     .join(', ');
-  return shared ? `${text} (evidence: ${evidence})` : text;
 }

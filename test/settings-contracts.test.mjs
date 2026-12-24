@@ -430,7 +430,7 @@ test('mirage status and stop read a catalogue whose site sets contract settings 
   assert.equal(refused.code, 1);
   assert.equal(
     JSON.parse(refused.stdout).error.message,
-    "paqvilo.config.yml: Unknown sites.invented.mirage.connections.x_conn key 'password'; expected connector, provider, principal, evidence, settings",
+    "paqvilo.config.yml: Unknown sites.invented.mirage.connections.x_conn key 'password'; expected connector, provider, principal, settings",
   );
   assert.deepEqual(runtimes(refused.modules), []);
 });

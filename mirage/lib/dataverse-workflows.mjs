@@ -57,7 +57,7 @@ import v8 from 'node:v8';
 import { createHash } from 'node:crypto';
 import { runTrackedFlow, inspectFlowTrigger } from './flow-runtime.mjs';
 import { answersWithResponse } from './exported-operations.mjs';
-import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
+import { pluginStepBypassed, pluginBypassOwnership, projectOwnership } from './plugin-bypass.mjs';
 import { invitationProcessHandlers, withInvitationProcesses } from './power-pages-invitation-processes.mjs';
 
 // A stored date, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
@@ -1979,7 +1979,7 @@ function workflowLogic(store, definition) {
     ...fact,
     ...definition,
     bypassOwnership:
-      store.observed?.businessLogicOwnership?.[bare(definition.workflowid)] ??
+      projectOwnership(store.observed?.businessLogicOwnership, bare(definition.workflowid)) ??
       definition.bypassOwnership ??
       fact?.bypassOwnership,
     id: definition.sdkmessageprocessingstepid,

@@ -74,7 +74,6 @@ providers:
 companionServices:
   - name: functions
     command: [node, node_modules/paqvilo/bin/paqvilo.mjs, mirage, functions-host, --app, functions/bin/Release/net10.0]
-    port: 0
     admin: false
     captureStderr: true
     logFile: true
@@ -88,9 +87,9 @@ companionServices:
 - `MIRAGE_DATAVERSE_ORIGIN` holds the address of the local organization. With `managedIdentity`, `DefaultAzureCredential`
   gets tokens for it.
 - `outbound: loopback-only` refuses calls to other hosts.
-- With `port: 0` every start uses another port. The line `Functions host ready at http://127.0.0.1:PORT` in the log file
-  names it; `mirage start` and `mirage status` print the path of the file. Set `port` to a free fixed number when a test
-  or a tool calls the functions directly.
+- Every start uses another port. The line `Functions host ready at http://127.0.0.1:PORT` in the log file
+  names it; `mirage start` and `mirage status` print the path of the file. When a test or a tool calls the functions
+  directly, add `--port, '41234'` to `command` and state `readinessUrl: http://127.0.0.1:41234/`.
 - `environmentVariables` sets a variable that plug-ins and flows read. A selected Solution must contain the definition of
   `sample_OrdersUrl`, otherwise the start stops and names it. Leave the line out when nothing reads the address.
 - `stdin: pipe` lets the host stop its worker in order when the runtime is killed. Both end with the runtime either way.

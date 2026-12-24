@@ -9,6 +9,7 @@ import { assertSelectExpandText } from './dataverse-route-options.mjs';
 // provider holds the bytes; without one they stay in state JSON as base64 `data`.
 import { randomBytes, createHmac, timingSafeEqual, randomInt } from 'node:crypto';
 import { systemClock, systemIds } from './runtime-clock.mjs';
+import { underPlatformMessage } from './plugin-operation-context.mjs';
 import { DataError } from './data-error.mjs';
 import {
   canonicalKey,
@@ -999,26 +1000,79 @@ export function install(api) {
   const failedWrite = (logical, id, key) => storage()?.failed?.(logical, id, key) ?? storageWriteFailed();
   // Rollback safety: bytes reach the provider before the row transaction; a write hands the keys it released to the routing
   // module after it settles, which deletes those no committed row references. Bytes a failed write stored are swept as orphans.
-  const writeFiles = async (fn) => {
+  // A caller inside a transaction (`joins`) is already in the queue of changes: its files join that transaction.
+  const writeFiles = async (fn, { joins = false } = {}) => {
     const released = [];
+    const work = () => fn(released);
     try {
-      return await write(() => fn(released));
+      return await (joins ? store.joinTransaction(() => store.transact(work)) : write(work));
     } finally {
-      if (released.length) storage()?.released(released);
+      const settle = () => released.length && storage()?.released(released);
+      if (joins) store.onCommit(settle);
+      else settle();
     }
   };
   // The Update message of a file or image route: `row` holds the columns it stores, `target` what the steps see of them.
-  const updateFile = (c, mapping, id, fileChange) =>
-    api.records.updateInternal(c, mapping.logicalName, id, {}, { authorized: true, writeOptions: { fileChange } });
-  // The requests whose messages were recorded (2026-12-24, two runs): the Web API's PUT and DELETE of an image column that
-  // keeps the full image. A PATCH with the bytes is taken for the PUT, not recorded. Not recorded either, and without a message: a thumbnail-only column, a chunked image, an elastic row,
-  // the PUT and DELETE of a file column, the portal, the flow connector and the file calls of a handler.
-  const imageMessages = (c, mapping, { kind, def }) =>
-    kind === 'image' &&
-    def?.canStoreFullImage === true &&
-    Boolean(c.dataverseHttpReader) &&
-    !c.portal &&
-    !isElastic(mapping);
+  const updateFile = (c, mapping, id, fileChange, options = {}) =>
+    api.records.updateInternal(
+      c,
+      mapping.logicalName,
+      id,
+      {},
+      { authorized: true, writeOptions: { fileChange, ...(c.portal ? { portalRequest: true } : {}), ...options } },
+    );
+  // The requests whose messages were recorded (2026-12-24, two runs): the Web API's PUT and DELETE of an image column,
+  // whether or not it keeps the full image, and the PUT, PATCH and DELETE of a file column, each as one request. Taken
+  // from these and not recorded: a PATCH with the bytes of an image, a column that is not the primary image, and an empty
+  // PUT of a column that keeps the thumbnail only. Not recorded either, and without a message: a chunked image, a file
+  // sent in ranges, DeleteFile, an elastic row, the flow connector, the file calls of a handler, and the portal but for
+  // its PUT and DELETE (sendsFileUpdates, webapi-handler.mjs), recorded for a file and for an image column that keeps the
+  // thumbnail only, and taken from these for one that keeps the full image.
+  const sendsUpdates = (c, mapping) =>
+    ((Boolean(c.dataverseHttpReader) && !c.portal) || Boolean(c.sendsFileUpdates)) && !isElastic(mapping);
+  // These Updates of a file column have no PreValidation, so a step registered there cannot refuse the file (recorded
+  // 2026-12-24, two runs). It is named once.
+  const unreachedSteps = new Set();
+  const reportUnreachedSteps = (mapping, column) => {
+    const { steps, diagnostic } = store.pluginPipeline ?? {};
+    const listed = typeof steps === 'function' ? steps() : [];
+    for (const { id: stepId, enabled, stage, message, entity, filteringAttributes = [] } of listed) {
+      if (!enabled || stage !== 10 || unreachedSteps.has(stepId)) continue;
+      if (String(message).toLowerCase() !== 'update' || entity !== mapping.logicalName) continue;
+      if (!filteringAttributes.includes(column)) continue;
+      unreachedSteps.add(stepId);
+      diagnostic?.({
+        code: 'PLUGIN_STEP_FILE_COLUMN_NOT_RUN',
+        severity: 'warning',
+        stepId,
+        entity,
+        column,
+        message: `The PreValidation step on Update of ${entity} is filtered on the file column ${column}. A request to that column runs no PreValidation step, so this step cannot refuse a file. Register it at PreOperation.`,
+      });
+    }
+  };
+  const updateFileColumn = (c, mapping, id, { column, change }) => {
+    reportUnreachedSteps(mapping, column);
+    return updateFile(c, mapping, id, change, { skipPreValidation: true });
+  };
+  const noFile = (column) => ({ row: { [column]: null, [`${column}_name`]: null }, target: { [column]: null } });
+  const newFile = (column, fileId, name) => ({
+    row: { [column]: fileId, [`${column}_name`]: name },
+    target: { [column]: fileId },
+  });
+  // A file over another one sends two Updates in one transaction: the column without a file, then with the new one. The
+  // first one was refused in the recording; that a refusal of the second one restores the file too is assumed.
+  const uploadFile = (c, mapping, { id, column, entry, fileId }) =>
+    writeFiles(
+      () =>
+        underPlatformMessage(store, 'CommitFileBlocksUpload', async () => {
+          if (recordOf(store, mapping, id)[column] != null)
+            await updateFileColumn(c, mapping, id, { column, change: noFile(column) });
+          filesOf(store)[fileId] = entry;
+          await updateFileColumn(c, mapping, id, { column, change: newFile(column, fileId, entry.name) });
+        }),
+      c,
+    );
   // Puts a file on its row. `messages` marks a request whose Update was recorded: an image on an empty column shows only
   // <column>id in the Target, and one over another image sends no message and leaves the row version and modifiedon.
   // Every other route takes a new row version and modifiedon.
@@ -1027,14 +1081,22 @@ export function install(api) {
       const row = recordOf(store, mapping, id);
       if (messages && (kind === 'file' || row[column] == null)) {
         filesOf(store)[fileId] = entry;
-        return updateFile(c, mapping, id, {
-          row: { [column]: fileId, ...(kind === 'file' ? { [`${column}_name`]: entry.name } : {}) },
-          target: { [kind === 'file' ? column : `${column}id`]: fileId },
-        });
+        const change =
+          kind === 'file'
+            ? newFile(column, fileId, entry.name)
+            : { row: { [column]: fileId }, target: { [`${column}id`]: fileId } };
+        return updateFile(c, mapping, id, change);
       }
       place(store, mapping, row, { column, kind, entry, fileId }, released);
       if (!messages) api.records.touchInternal(c, mapping.logicalName, row);
-    });
+    }, c);
+  // A new image has the parent message of a file (recorded for the portal's PUT on 2026-12-24, two runs).
+  const sendContent = (c, mapping, content) =>
+    content.kind === 'file'
+      ? uploadFile(c, mapping, content)
+      : underPlatformMessage(store, 'CommitFileBlocksUpload', () =>
+          placeOn(c, mapping, { ...content, messages: true }),
+        );
   // Removing an image shows `value` in the Target, and <column>id when there was one.
   const imageRemoval = (mapping, id, column, value) => ({
     row: { [column]: null },
@@ -1180,7 +1242,7 @@ export function install(api) {
     // The records layer writes the null: a PUT without a body clears the property there.
     if (direct && (c.method === 'PUT' || c.method === 'PATCH') && emptyImageWrite(c, found.kind)) {
       if (c.fileChange) return undefined;
-      const fileChange = imageMessages(c, mapping, found)
+      const fileChange = sendsUpdates(c, mapping)
         ? imageRemoval(mapping, id, found.column, NO_BYTES)
         : { row: {}, target: {} };
       return api.records.handle({ ...c, method: 'PUT', fileChange });
@@ -1256,6 +1318,11 @@ export function install(api) {
       },
     };
   }
+  /** Whether the image column of the row already holds these bytes. */
+  async function holdsImage(mapping, id, column, bytes) {
+    const held = filesRead(store)[recordOf(store, mapping, id)[column]];
+    return Boolean(held) && bytes.equals(Buffer.from(await readStoredBytes(api, held)));
+  }
   async function upload(c, { mapping, id, column, kind, def }) {
     authorize(c, mapping, 'update', recordOf(store, mapping, id));
     authorizeColumn(c, mapping, column, 'update', id);
@@ -1275,13 +1342,9 @@ export function install(api) {
     if (empty) throw invalid('Validate the request.', '0x80060888');
     const bytes = Buffer.from(c.bodyBuffer ?? []),
       fileId = fileUuid();
-    if (kind === 'image' && c.dataverseHttpReader && !c.portal) {
-      const row = recordOf(store, mapping, id);
-      const held = filesRead(store)[row[column]];
-      if (held && bytes.equals(Buffer.from(await readStoredBytes(api, held)))) {
-        await write(() => restampImage(recordOf(store, mapping, id), column));
-        return { status: 204 };
-      }
+    if (kind === 'image' && c.dataverseHttpReader && !c.portal && (await holdsImage(mapping, id, column, bytes))) {
+      await write(() => restampImage(recordOf(store, mapping, id), column));
+      return { status: 204 };
     }
     const unhold = hold(fileKey(fileId));
     try {
@@ -1301,8 +1364,8 @@ export function install(api) {
         fileId,
         bytes,
       );
-      const messages = imageMessages(c, mapping, { kind, def });
-      await placeOn(c, mapping, { id, column, kind, entry, fileId, messages });
+      if (sendsUpdates(c, mapping)) await sendContent(c, mapping, { id, column, kind, entry, fileId });
+      else await placeOn(c, mapping, { id, column, kind, entry, fileId });
     } finally {
       unhold();
     }
@@ -1496,20 +1559,26 @@ export function install(api) {
     };
   }
 
-  async function clear(c, { mapping, id, column, kind, def }) {
+  async function clear(c, { mapping, id, column, kind }) {
     authorize(c, mapping, 'update', recordOf(store, mapping, id));
     authorizeColumn(c, mapping, column, 'update', id);
-    await writeFiles((released) => {
-      if (imageMessages(c, mapping, { kind, def }))
+    await removeContent(c, mapping, { id, column, kind });
+    return { status: 204 };
+  }
+  const removeContent = (c, mapping, { id, column, kind }) =>
+    writeFiles((released) => {
+      if (kind === 'image' && sendsUpdates(c, mapping))
         return updateFile(c, mapping, id, imageRemoval(mapping, id, column, null));
+      if (kind === 'file' && sendsUpdates(c, mapping) && recordOf(store, mapping, id)[column] != null)
+        return underPlatformMessage(store, 'DeleteFile', () =>
+          updateFileColumn(c, mapping, id, { column, change: noFile(column) }),
+        );
       const row = recordOf(store, mapping, id);
       // Native advances the row for every image DELETE, an empty column's too, and leaves it alone for an empty file column.
       const touches = kind === 'image' || row[column] != null;
       release(store, mapping, row, { column, kind }, released);
       if (touches) api.records.touchInternal(c, mapping.logicalName, row);
-    });
-    return { status: 204 };
-  }
+    }, c);
 
   /**
    * The file and image column entry for callers outside the Web API (the flow Dataverse connector's
@@ -1608,7 +1677,8 @@ export function install(api) {
    * 'download' | 'upload' | 'delete', entity, id, column, fileName, bytes, contentType }. A download answers { fileName,
    * contentType, content } (base64), or null for an empty column. The size, type, name and column security checks are the
    * Web API's. The call cannot wait for a storage provider: an upload keeps its bytes in state and the storage routing
-   * moves them once the transaction has committed; a download reads a provider through its readSync.
+   * moves them once the transaction has committed; a download reads a provider through its readSync. A caller with
+   * sendsFileUpdates (the save of a portal form) gets the messages of the Web API requests and waits for the promise.
    */
   function fileContentSyncInternal(c, { operation, entity, id, column, fileName = null, bytes, contentType = null }) {
     const mapping = store.resolveMapping(entity);
@@ -1619,6 +1689,17 @@ export function install(api) {
     if (operation === 'download') return heldContent(heldFile(store, mapping, row, column));
     const entry = operation === 'upload' ? uploadedEntry(mapping, id, found, { fileName, bytes, contentType }) : null;
     if (!entry && row[column] == null) return null;
+    if (c.sendsFileUpdates && !isElastic(mapping)) {
+      // The undo of the caller's transaction must also cover the stored bytes.
+      store.promoteRowTransaction();
+      const joined = { ...c, joins: true };
+      if (!entry) return removeContent(joined, mapping, { id, column, kind: found.kind });
+      const sent = fileUuid();
+      store.onCommit(() => {
+        if (routed(fileKey(sent))) storage().moveInline?.(sent);
+      });
+      return sendContent(joined, mapping, { id, column, kind: found.kind, entry, fileId: sent });
+    }
     store.promoteRowTransaction();
     const current = recordOf(store, mapping, id),
       fileId = fileUuid(),

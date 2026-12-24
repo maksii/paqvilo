@@ -842,8 +842,9 @@ test('inherited DataTable layout treats missing components as nil and preserves 
   );
 });
 
-test('query filters preserve relative navigation paths and fragment spelling', async (t) => {
-  const renderer = createPortalRenderer(await importPortal(await fixture(t, standard)));
+test('query filters preserve relative navigation paths and fragment spelling when a project keeps them', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  const renderer = createPortalRenderer({ ...portal, observed: { liquidRelativeQueryResolution: 'preserve' } });
   assert.equal(
     await renderer.renderString(
       '{{ "itemselection/#step" | add_query: "id", "record" | add_query: "orderId", 1 }}',

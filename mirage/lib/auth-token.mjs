@@ -4,6 +4,7 @@ import { parseCookies } from './auth-session.mjs';
 import { normalizeThumbprint } from './implicit-grant-settings.mjs';
 import { CONTEXT_LANGUAGE_COOKIE } from './portal-languages.mjs';
 import { respondedJson } from './private-site-challenge.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 /*
  * OAuth 2.0 implicit grant endpoints of the portal:
@@ -321,17 +322,25 @@ function handlePublicKey(req, res, context, clock, locale) {
   return true;
 }
 
-// The ID token claims of the signed-in contact, read from the contact row, else the session identity.
+// The profile claims of the signed-in contact, read from the contact row, else the session identity.
+function profileClaims({ contact, identity }) {
+  const field = (name) => contact?.[name] ?? identity?.[name] ?? '';
+  return {
+    phone_number: String(field('mobilephone') || field('telephone1')),
+    given_name: String(field('firstname')),
+    family_name: String(field('lastname')),
+    email: String(field('emailaddress1')),
+  };
+}
+
+// The ID token claims of the signed-in contact.
 function idTokenClaims({ contactId, contact, identity, clientId, now, lifetime, origin, scope }) {
   const field = (name) => contact?.[name] ?? identity?.[name] ?? '';
   const username = String(field('adx_identity_username') || field('emailaddress1') || field('fullname') || contactId);
   return {
     sub: contactId,
     preferred_username: username,
-    phone_number: String(field('mobilephone') || field('telephone1')),
-    given_name: String(field('firstname')),
-    family_name: String(field('lastname')),
-    email: String(field('emailaddress1')),
+    ...profileClaims({ contact, identity }),
     aud: clientId ?? '',
     appid: clientId ?? '',
     scp: scope,
@@ -361,50 +370,88 @@ function idTokenClaims({ contactId, contact, identity, clientId, now, lifetime, 
   };
 }
 
+// Recorded: exp is one hour after nbf. The token service at /_services/auth/token has a default of 15 minutes.
+const PORTAL_USER_TOKEN_LIFETIME = 3600;
+// Namespace of the invented identifiers below; no hosted site has them.
+const LOCAL_IDENTIFIERS = '6f0c1a52-3d0e-4b57-9c1e-2a7d5be0f3c4';
+
 /**
- * POST /_services/auth/portalusertoken: the site agent script's portal user token, 200 application/jwt for anonymous
- * and signed-in visitors alike (hosted session F3, summary-F3.md API-05b; the hosted token body was not recorded). Mirage
- * signs it with the implicit grant key; its claims (issuer, times and the signed-in contact as sub) are Mirage's own.
+ * The claims of a signed-in contact's portal user token, in the recorded order (paqvilo-developer list-aj-webapi W10, two
+ * runs on one site). The export holds no preferred_username, userid, application or scope of the hosted site, so they are
+ * invented, stable per website; so is the tenant unless the project's Dataverse settings name one.
+ */
+function portalUserClaims({ contactId, contact, identity, portal, tenantId }) {
+  const site = String(portal?.website?.id ?? '').toLowerCase();
+  const local = (name) => uuidV5(LOCAL_IDENTIFIERS, `${name}:${site}`);
+  const profile = profileClaims({ contact, identity });
+  const application = local('appid');
+  return {
+    sub: contactId,
+    preferred_username: local(`preferred_username:${contactId}`),
+    ...profile,
+    oid: contactId,
+    name: `${profile.given_name} ${profile.family_name}`.trim(),
+    userid: 'local-portal-user',
+    aud: application,
+    appid: application,
+    tid: tenantId ?? local('tid'),
+    scp: local('scp'),
+  };
+}
+
+/**
+ * POST /_services/auth/portalusertoken: the portal user token, 200 application/jwt for anonymous and signed-in visitors
+ * alike (hosted session F3, summary-F3.md API-05b), without an anti-forgery token (list-aj-webapi W10, signed in). Mirage
+ * signs it with the implicit grant key. The claims of an anonymous visitor are not recorded: issuer and times only.
  * It always answers: the token, or the signing key error that requestSigningKey wrote.
  */
 function portalUserToken(res, context, clock) {
-  const { portal, identity, origin } = context;
+  const { identity, origin } = context;
   const key = requestSigningKey(res, context, clock);
   if (!key) return;
   const now = Math.floor(clock() / 1000);
   const contactId = identity?.contactId ?? identity?.id ?? null;
   const claims = {
-    ...(contactId ? { sub: contactId } : {}),
+    ...(contactId ? portalUserClaims({ ...context, contactId }) : {}),
     iat: now,
     nbf: now,
-    exp: now + tokenLifetime(portal),
+    exp: now + PORTAL_USER_TOKEN_LIFETIME,
     iss: new URL(origin).host,
   };
-  res.writeHead(200, { 'content-type': 'application/jwt; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(signIdToken(claims, key.privateKey));
+  res.writeHead(200, {
+    'content-type': 'application/jwt; charset=utf-8',
+    'cache-control': 'private, no-cache, no-store, must-revalidate',
+  });
+  res.end(signIdToken(claims, key.privateKey, ''));
+}
+
+// Recorded for GET at both token addresses: 404 without a body.
+function refuseTokenRead(res) {
+  res.writeHead(404, { ...NO_CACHE, 'content-length': '0' });
+  res.end();
 }
 
 /**
  * Handle /_services/auth/token, /_services/auth/publickey and /_services/auth/portalusertoken. `contact` is the
  * signed-in contact row (or null), `origin` the site origin used as the issuer, `signingKeys` the
- * resolved implicitGrant.signingKeys (paths only). `keyScope` owns the generated key and `onKeyError` is a diagnostic sink.
+ * resolved implicitGrant.signingKeys (paths only), `tenantId` the tenant of the project's local Dataverse. `keyScope` owns the generated key and `onKeyError` is a diagnostic sink.
  */
 export async function handleImplicitGrant(req, res, url, context) {
   const { portal, identity, contact, origin, portalId, clock = () => Date.now() } = context;
   const route = /^\/_services\/auth\/(token|publickey|portalusertoken)\/?$/i.exec(url.pathname)?.[1]?.toLowerCase();
   if (!route) return false;
   if (route === 'portalusertoken') {
-    if (req.method !== 'POST') return false;
-    portalUserToken(res, context, clock);
+    if (['GET', 'HEAD'].includes(req.method)) refuseTokenRead(res);
+    else if (req.method === 'POST') portalUserToken(res, context, clock);
+    else return false;
     return true;
   }
   if (!enabled(portal)) return false;
   const locale = tokenErrorLocale(req, portal);
   if (route === 'publickey') return handlePublicKey(req, res, context, clock, locale);
   if (req.method !== 'POST') {
-    // Hosted session F4 (paqvilo-developer hosted-f4 implicit runs a and b): GET answers 404 without a body.
-    res.writeHead(404, { ...NO_CACHE, 'content-length': '0' });
-    res.end();
+    // Hosted session F4 (paqvilo-developer hosted-f4 implicit runs a and b).
+    refuseTokenRead(res);
     return true;
   }
   const contactId = identity?.contactId ?? identity?.id ?? null;

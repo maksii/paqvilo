@@ -111,7 +111,8 @@ async function openSite(t, state, pipeline, files = {}, options = {}) {
   const page = async (route) => {
     const response = await fetch(app.url + route, { headers: { cookie } });
     assert.equal(response.status, 200);
-    return response.text();
+    // Without the line end that the site adds to a page of a bare web template.
+    return (await response.text()).replace(/\r\n$/, '');
   };
   /** The answer to the data request of the entity list on a page. */
   const list = async (route) => {

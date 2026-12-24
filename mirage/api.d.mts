@@ -202,6 +202,8 @@ export interface SimulatorOptions extends ConfigurationSelection {
   configuredSettings?: string[] | null;
   /** Tells the administration whether the configuration changed since the start. */
   configurationCheck?: (() => unknown) | null;
+  /** Findings about your configuration files, listed among the diagnostics. */
+  configurationFindings?: JsonObject[];
   personaContexts?: JsonObject;
   personaInstance?: JsonObject | null;
   identityProvider?: JsonObject;

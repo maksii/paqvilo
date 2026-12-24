@@ -115,7 +115,8 @@ for (const enhanced of [true, false])
       const webApi = async () => {
         const { status, text } = await site.api(`/_api/x_tickets?fetchXml=${encodeURIComponent(FETCH)}`);
         assert.equal(status, 200, text);
-        return decoded(text);
+        // One line, whatever the layout of the answer.
+        return decoded(JSON.stringify(JSON.parse(text)));
       };
       for (const read of [liquid, webApi]) assert.match(await read(), /x_name last=\W+Ticket 1/);
       for (const order of [OWN, LINKED]) {

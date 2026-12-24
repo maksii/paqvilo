@@ -147,7 +147,10 @@ test('a key is refused in a second order, a link, an aggregate and every option 
   for (const route of own) refused(await unlisted(route), 'x_itemid', 'x_item');
   for (const route of parents) refused(await unlisted(route), 'x_groupid', 'x_group');
   const listed = await start(t, { items: 'x_itemid,x_name', groups: 'x_groupid,x_name' });
+  // A list takes no order for a single-valued expansion: 400 0x80060888 (recorded in the joins session, two callers).
+  const ordered = parents.pop();
   for (const route of [...own, ...parents]) assert.equal((await listed(route)).status, 200, route);
+  assert.equal((await listed(ordered)).status, 400, ordered);
 });
 
 test('a request that does not name the key needs no listing of it, a link by the key included', async (t) => {

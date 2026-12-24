@@ -457,8 +457,8 @@ test('a computed text null does not count as an explicit stored value for portal
   await expectDraftIds(site, 'text', []);
 });
 
-test('the observed text inequality value still requires evidence and selects the same comparison', async (t) => {
-  assert.throws(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }), /evidence/);
+test('the observed text inequality value selects the same comparison', async (t) => {
+  assert.doesNotThrow(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }));
   const site = await draftSite(t, { ...nativeClassic, ...nullableText });
   await verifyBoundaries(site, [nullTextId, distinctId, missingId]);
 });

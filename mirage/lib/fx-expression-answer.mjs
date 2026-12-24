@@ -4,13 +4,28 @@
 import { DataError } from './data-error.mjs';
 import { ErrorKind, SPAN } from './power-fx.mjs';
 
+// The full texts, spaces included.
+const OPERAND_EXPECTED =
+  'Expected an operand. The formula or expression expects a valid operand. For example, you can add ' +
+  "the operand '2' to the expression ' 1 +_' so that the result is '3'. Or, you can add the operand " +
+  `"there" to the expression '"Hi "& _ ' so that the result is 'Hi there'.`;
+const PLUS_OPERAND =
+  'Invalid argument type. Expecting one of the following: Number, Decimal, Text, Boolean, Date, Time, ' +
+  'DateTimeNoTimeZone, DateTime, UntypedObject.';
+const NOT_SERIALIZED =
+  "Type 'Microsoft.PowerFx.Types.ErrorValue' cannot be serialized. Consider marking it with the " +
+  'DataContractAttribute attribute, and marking all of its members you want serialized with the ' +
+  'DataMemberAttribute attribute.  If the type is a collection, consider marking it with the ' +
+  'CollectionDataContractAttribute.  See the Microsoft .NET Framework documentation for other ' +
+  'supported types.';
+
 const refused = (message, innerCode, status = 400) => new DataError(message, status, 'InvalidRequest', { innerCode });
 const place = (span) => (span ? ` ${span[0]}-${span[1]}` : '');
 
-/** The fault of a formula that does not check: one line for each finding ({ message, span }). */
+/** The fault of a formula that does not check: one line (CR LF) for each finding ({ message, span }). */
 function uncheckedFormula(findings) {
   const lines = findings.map(({ message, span }) => `Error${place(span)}: ${message}`);
-  return refused(`Errors: ${lines.join('\n')}`, '0x80040224');
+  return refused(`Errors: ${lines.join('\r\n')}`, '0x80040224');
 }
 
 /** The parts of a result in the body: a scalar as Value, the properties of a record, nothing for a blank. */
@@ -29,23 +44,27 @@ function messageOf({ Kind, Message }) {
 }
 
 const UNCHECKED = {
-  // Recorded for a missing operand, whose text goes on after this sentence; other syntax errors keep Mirage's own text.
-  PowerFxSyntaxError: ({ position, reason }) => ({
-    message: reason === 'Unexpected end of formula' ? 'Expected an operand.' : `${reason}.`,
-    span: [position, position],
-  }),
-  PowerFxNameUnknown: ({ span }, message) => ({ message, span }),
-  PowerFxFunctionUnsupported: (details, message) => ({ message }),
+  // Recorded for `1 +`. The second finding names the types that `+` takes, so another formula that ends early does not get it
+  // (not recorded); other syntax errors keep Mirage's own text.
+  PowerFxSyntaxError({ position, reason }, message, expression) {
+    const span = [position, position];
+    if (reason !== 'Unexpected end of formula') return [{ message: `${reason}.`, span }];
+    const findings = [{ message: OPERAND_EXPECTED, span }];
+    if (expression.trimEnd().endsWith('+')) findings.push({ message: PLUS_OPERAND, span });
+    return findings;
+  },
+  PowerFxNameUnknown: ({ span }, message) => [{ message, span }],
+  PowerFxFunctionUnsupported: (details, message) => [{ message }],
 };
 
 /** The fault for an error of the evaluator; an error of another kind (a refused data source, no engine) is given back. */
-function expressionFault(error) {
+function expressionFault(error, expression) {
   const details = error?.details ?? {};
   if (Object.hasOwn(UNCHECKED, error?.code ?? ''))
-    return uncheckedFormula([UNCHECKED[error.code](details, error.message)]);
+    return uncheckedFormula(UNCHECKED[error.code](details, error.message, expression));
   if (error?.code !== 'PowerFxError' || !Array.isArray(details.errors)) return error;
-  // An error inside the table that is the result (recorded; the text goes on after this sentence), or inside a record (not recorded).
-  if (details.nested) return refused("Type 'Microsoft.PowerFx.Types.ErrorValue' cannot be serialized.", '0x80040224');
+  // An error inside the table that is the result (recorded), or inside a record (not recorded).
+  if (details.nested) return refused(NOT_SERIALIZED, '0x80040224');
   const errors = details.errors.map((record) => `Error${place(record[SPAN])}: ${messageOf(record)};`).join('');
   return refused(`Expression o/p param \`$\` failed with error ${errors}`, '0x80040265');
 }
@@ -64,7 +83,7 @@ export function fxExpressionResult(powerFx, { expression, inputparameters, user 
       principal: user?.systemuserid ?? null,
     }));
   } catch (error) {
-    throw expressionFault(error);
+    throw expressionFault(error, expression);
   }
   return {
     '@odata.type': '#Microsoft.Dynamics.CRM.expando',
