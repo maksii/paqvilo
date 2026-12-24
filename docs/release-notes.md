@@ -1146,6 +1146,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   body and the headers that a hosted site sends then; Mirage answered it. The finding `WEBAPI_ADDRESS_TOO_LONG` names
   the length and the part: select fewer columns or send several requests. Live mode still sends such a request to the
   connected site.
+- `{% powerbi %}` prints nothing, as the recorded hosted site does for every form of it; Mirage drew an iframe or a
+  placeholder. Where your site shows a report, set `observed.powerBiOutput` to `placeholder`, with its evidence, to get
+  the local drawing back. A service fixture still takes precedence.
 - On a JSON.NET portal a `DELETE` of a row with a query parameter that the Web API does not read answers 400
   `9004010B`, as a read does, and deletes nothing. Remove the parameter.
 - The portal Web API answers 500 `9004010A` to a `fetchXml` query with more than 15 joins, or more than 27 joins and filter

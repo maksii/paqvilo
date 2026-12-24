@@ -68,6 +68,7 @@ test('Power BI containers expose isolated report events, filters, reload and pri
     report.on('loaded', () => events.push('loaded'));
     report.on('rendered', () => events.push('rendered'));
     </script>`,
+    { observed: { powerBiOutput: 'placeholder', evidence: 'Invented site that shows its reports' } },
   );
   await page.goto(app.url);
   assert.equal(await page.locator('.powerbi.portal-pbi-embedded.paqvilo-powerbi-placeholder').count(), 2);
