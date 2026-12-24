@@ -400,6 +400,9 @@ takes its marks from the locale data (uncaptured).
   filter. Two actions with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on
   another table are not asked, and a query that fails hides nothing: the button is shown for every row, with the finding
   `FORM_ACTION_FILTER_UNRESOLVED`. A hidden button is in the page with the class `hidden` and `style="display: none;"`.
+  The page script does that: the served HTML holds the button without them, and `data-form-layout` holds
+  `DeleteActionLink` or `DeactivateActionLink` with `"Enabled": false` and the `FilterCriteria` in clear text (recorded
+  2026-12-24, two runs). So every visitor of the form can read the criterion: put no secret in it.
   Activate and the table-specific actions below use the same rule; it is not recorded for them.
 - **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete or
   Deactivate request for any row in its reach, whether the button is shown or hidden. The request names no form, asks no

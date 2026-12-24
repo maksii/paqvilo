@@ -341,7 +341,8 @@ Then check the lists below for what your project uses.
   clients and tests that take the status 200 for a success; the trace still names the missing permission.
 - The button of a basic form action, also Activate, is hidden only by a full `<fetch>` on the form table that finds no
   row, also an aggregate one. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
-  criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, and
+  criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, which
+  the page script adds to Delete and Deactivate: a test of the served HTML reads `Enabled` in `data-form-layout`.
   Deactivate posts to `/_services/action-deactivate/` also with a criterion: change tests that expect otherwise.
   [Actions, lookups and modals](../mirage/docs/forms-lists-parity.md#actions-lookups-and-modals) has the details.
 - A create dialog now shows a missing right in the validation summary, without `#MessagePanel`, and a subgrid's create

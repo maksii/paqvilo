@@ -42,12 +42,13 @@ async function start(t, criterion) {
   };
   const rows = () => app.store.tableRows('x_order').map((row) => [row.statecode, row.statuscode]);
   const button = (kind) => new RegExp(`<button class="${kind}-link [^>]*>`).exec(html)?.[0];
-  return { html, queries, post, rows, button };
+  const layout = JSON.parse(
+    /data-form-layout="([^"]*)"/.exec(html)[1].replaceAll(/&(quot|lt|gt|amp);/g, (_, name) => CHARACTERS[name]),
+  );
+  const links = [layout.DeleteActionLink, layout.DeactivateActionLink];
+  return { html, queries, post, rows, button, links };
 }
-const isHidden = (button) => {
-  assert.ok(button, 'the button is in the page, shown or hidden');
-  return / hidden"/.test(button) && button.endsWith(' style="display: none;">');
-};
+const CHARACTERS = { quot: '"', lt: '<', gt: '>', amp: '&' };
 
 const GROUPED = '<attribute name="x_name" alias="g" groupby="true" />';
 for (const [title, criterion, hidden, queries] of [
@@ -87,20 +88,32 @@ for (const [title, criterion, hidden, queries] of [
 ])
   test(`${title}: Delete and Deactivate are ${hidden ? 'hidden' : 'shown'}`, async (t) => {
     const site = await start(t, criterion);
-    assert.deepEqual([isHidden(site.button('delete')), isHidden(site.button('deactivate'))], [hidden, hidden]);
+    // The page script hides the button of a link that is not enabled (test-browser/form-action-criteria.test.mjs).
+    assert.deepEqual(
+      site.links.map((link) => link.Enabled),
+      [!hidden, !hidden],
+    );
     // One query for both actions, and no error text in the page.
     assert.deepEqual(site.queries, queries);
     assert.doesNotMatch(site.html, /The action's filter criteria/);
   });
 
-test('a hidden button is in the page with its service URL', async (t) => {
-  const { button } = await start(t, fetchOf(named('Other%')));
-  for (const [kind, service] of Object.entries(SERVICES))
-    assert.ok(
-      button(kind).startsWith(
-        `<button class="${kind}-link btn btn-default btn hidden" data-url="/_services/${service}/${SITE}"`,
-      ),
-    );
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the served page holds the buttons without `hidden`, also those that the page script hides, and the settings of the form hold the criterion in clear text and an id for it
+test('the served page holds the button without the class hidden, and its criterion in the settings of the form', async (t) => {
+  for (const criterion of [fetchOf(named('Other%')), fetchOf(named('Row%'))]) {
+    const { button, links } = await start(t, criterion);
+    for (const [kind, service] of Object.entries(SERVICES)) {
+      const tag = button(kind);
+      assert.ok(
+        tag.startsWith(`<button class="${kind}-link btn btn-default btn" data-url="/_services/${service}/${SITE}"`),
+      );
+      assert.doesNotMatch(tag, /hidden|display/);
+    }
+    for (const link of links) {
+      assert.equal(link.FilterCriteria, criterion);
+      assert.match(link.FilterCriteriaId, /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/);
+    }
+  }
 });
 
 for (const [title, criterion] of [

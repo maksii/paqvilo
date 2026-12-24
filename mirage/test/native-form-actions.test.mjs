@@ -25,8 +25,9 @@ const fields = {
     ],
   },
 };
-// A button that its criterion hides is in the page all the same: hidden (recorded 2026-12-24, two runs).
-const HIDDEN_DEACTIVATE = /<button class="deactivate-link btn btn-default btn hidden" [^>]*style="display: none;">/;
+// A button that its criterion hides is in the page all the same (recorded 2026-12-24, two runs). The settings of the
+// form tell the page script to hide Deactivate (two runs); the served HTML of Activate is not recorded.
+const HIDDEN_DEACTIVATE = /&quot;DeactivateActionLink&quot;:{&quot;Type&quot;:17,&quot;Enabled&quot;:false,/;
 const HIDDEN_ACTIVATE = /<button class="activate-link btn btn-default btn hidden" [^>]*style="display: none;">/;
 
 async function fixture(state = { statecode: 0, statuscode: 10 }) {

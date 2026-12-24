@@ -5304,6 +5304,8 @@ function prepopulateValue(row, identity, now) {
   let actionsHtml = '';
   // The configured Create related record action as the layout configuration describes it.
   let createRelatedLink = null;
+  // The Delete and Deactivate actions there: the page script hides the button of one that is not enabled.
+  const serviceActionLinks = {};
   let defaultButton = '';
   const renderedActions = [];
   // The step's position in the form configuration: a next step after this one, a previous step before it ($pages reads
@@ -5351,7 +5353,12 @@ function prepopulateValue(row, identity, now) {
       const stateButton = async (action, type, index, bound = false) => {
         const service = type === 'delete' ? 'entity-grid-delete' : `action-${type}`;
         const button = { action, type, css: linkCss(action), formLabel, url: `/_services/${service}/${websiteId}` };
-        if (!action.FilterCriteria && !bound) return renderStateActionButton(button);
+        const linked = (shown) => {
+          serviceActionLinks[`${action.Type}Link`] = serviceActionLink(action, shown);
+          return renderStateActionButton(button);
+        };
+        if (!action.FilterCriteria && !bound)
+          return isServiceAction(action) ? linked(true) : renderStateActionButton(button);
         const report = (message) =>
           options.diagnostic?.({
             code: 'FORM_ACTION_FILTER_UNRESOLVED',
@@ -5377,7 +5384,7 @@ function prepopulateValue(row, identity, now) {
             asked: askedCriteria,
             report,
           });
-          return renderStateActionButton({ ...button, hidden: !shown });
+          return isServiceAction(action) ? linked(shown) : renderStateActionButton({ ...button, hidden: !shown });
         } catch (error) {
           report(error.message);
           return '';
@@ -5656,6 +5663,7 @@ function prepopulateValue(row, identity, now) {
       ShowModal: 0,
       FilterCriteriaId: '00000000-0000-0000-0000-000000000000',
     },
+    ...serviceActionLinks,
     // The multistep control reports false whatever the step's setting.
     EnableEntityPermissions: kind !== 'webform' && fieldOf(componentMetadata, 'entitypermissionsenabled') !== false,
     LanguageCode: 0,
@@ -6615,8 +6623,17 @@ function constantSumMarkup(last, names, group) {
   return `<input name="${attr(names)}ConstantSumTotalValue${group}" type="text" value="0" id="ConstantSumTotalValue${group}" class="total" readonly="readonly" style="width:30px;"><span id="ConstantSumTotalValidator${group}" class="validator-text" style="visibility:hidden;">*</span>`;
 }
 
-// A button that its criterion hides is in the page with the class and the style of the hosted one (recorded 2026-12-24,
-// two runs, after the page loaded).
+// The served page holds each Delete and Deactivate button without `hidden`, and the answer of its criterion in the layout
+// configuration of the form (recorded 2026-12-24, two runs). platform-app-compat.js hides the button.
+const serviceActionLink = (action, shown) => ({
+  Type: action.Type === 'DeleteAction' ? 4 : 17,
+  Enabled: shown,
+  ...(action.FilterCriteria ? { FilterCriteria: action.FilterCriteria } : {}),
+  FilterCriteriaId: action.FilterCriteria ? randomUUID() : EMPTY_GUID,
+});
+
+// The other actions are not recorded: a button that its criterion hides is served with the class and the style that the
+// page script gives a Delete or Deactivate button.
 function renderStateActionButton({ action, type, css, url, formLabel, index, hidden = false }) {
   let bound = index === undefined ? '' : ` data-pp-form-action="${type}" data-pp-action-index="${index}"`;
   if (hidden) bound += ' style="display: none;"';

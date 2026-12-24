@@ -414,18 +414,30 @@
     for (const element of all('.ad')) new adx.Ad(element).init();
     for (const element of all('.adplacement')) new adx.AdPlacement(element).init();
   });
+  const formLayout = (control) => {
+    try {
+      return JSON.parse(control.querySelector('[data-form-layout]')?.getAttribute('data-form-layout') || '{}'); // NOSONAR: reads attributes of observed DOM, dataset would differ
+    } catch {
+      return {}; // the form keeps its default actions
+    }
+  };
+  const hideAction = (button) => {
+    if (!button) return;
+    // String append like jQuery addClass: the classList API would drop the repeated "btn".
+    if (!button.classList.contains('hidden')) button.className = `${button.className} hidden`;
+    button.style.display = 'none';
+  };
   // entityform.js: the record's state hides the state action it rules out (the server
-  // renders both buttons; the inapplicable one gains "hidden" and display: none).
+  // renders both buttons; the inapplicable one gains "hidden" and display: none). So does a criterion without a row.
   ready(() => {
     for (const row of all('.form-custom-actions')) {
+      const layout = formLayout(row.closest('[id^="EntityFormControl"]') || document);
+      if (layout.DeleteActionLink?.Enabled === false) hideAction(row.querySelector('button.delete-link'));
+      if (layout.DeactivateActionLink?.Enabled === false) hideAction(row.querySelector('button.deactivate-link'));
       const control = row.closest('[id^="EntityFormControl"]') || document;
       const state = control.querySelector('input[id$="_EntityFormView_EntityState"]')?.value;
       if (state == null || state === '') continue;
-      const button = row.querySelector(Number(state) === 1 ? 'button.deactivate-link' : 'button.activate-link');
-      if (!button) continue;
-      // String append like jQuery addClass: the classList API would drop the repeated "btn".
-      if (!button.classList.contains('hidden')) button.className = `${button.className} hidden`;
-      button.style.display = 'none';
+      hideAction(row.querySelector(Number(state) === 1 ? 'button.deactivate-link' : 'button.activate-link'));
     }
   });
   // Create related record action with a modal target form (entityform.js): the button opens the
@@ -442,12 +454,7 @@
       );
       const frame = modal?.querySelector('iframe[data-page]');
       const control = button.closest('[id^="EntityFormControl"]') || document;
-      let layout = {};
-      try {
-        layout = JSON.parse(control.querySelector('[data-form-layout]')?.getAttribute('data-form-layout') || '{}'); // NOSONAR: reads attributes of observed DOM, dataset would differ
-      } catch {
-        /* the form keeps its default action */
-      }
+      const layout = formLayout(control);
       const formId = layout.CreateRelatedRecordActionLink?.EntityForm?.Id;
       if (!frame || !formId) return;
       const pagePath = frame.getAttribute('data-page'); // NOSONAR: actual attributes exclude inherited dataset values
