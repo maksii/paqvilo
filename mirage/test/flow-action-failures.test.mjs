@@ -140,7 +140,7 @@ test('a retried 503 that never recovers fails the action with every attempt jour
   );
 });
 
-// @test-kind unproven: recorded for a child flow without a Response (2026-12-24, two runs): the code of the failed action is the name of its status; the rule is applied to a Response of 500
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: a child flow that answered 500 fails its action with the code InternalServerError, read with result(); the answer of the parent flow is that of Mirage
 test('a child flow Response of 500 fails the parent Workflow action', async () => {
   const definition = withHandlers({
     type: 'Workflow',

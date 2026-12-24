@@ -1,4 +1,4 @@
-// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: the error of an Http action that got no answer, and that it has no outputs
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: the error of an Http action that got no answer, that its code is the code of the error, and that it has no outputs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -69,7 +69,7 @@ test('an Http action without an answer has the error of the service and no outpu
     ],
   ]) {
     const { X, entry } = await call(uri, options);
-    assert.deepEqual(X, { status: 'Failed', error: { code, message } }, uri);
+    assert.deepEqual(X, { status: 'Failed', code, error: { code, message } }, uri);
     assert.deepEqual([entry.code, entry.error, 'outputs' in entry], [code, { code, message }, false], uri);
   }
 });

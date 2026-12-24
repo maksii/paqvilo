@@ -313,7 +313,7 @@ test('result() refuses an unknown or unfinished scope', () => {
   assert.equal(inner.Self.error.code, 'InvalidTemplate');
 });
 
-// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#loop, answered one entry for each action directly in the loop, whose outputs hold the result of that action in the one turn it took. The other members of an entry and the order of several turns were recorded on hosted flows, 2026-12-23, two runs (flow-result-loops.test.mjs); the nested loop follows that shape.
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#loop, answered one entry for each action directly in the loop, whose outputs hold the result of that action in the one turn it took. The other members of an entry and the order of several turns were recorded on hosted flows, 2026-12-23, two runs, and the status over all turns, 2026-12-24, two runs (flow-result-loops.test.mjs and flow-result-branches.test.mjs); the nested loop follows that shape.
 test('result() of a Foreach lists the turns of each action directly in it', () => {
   const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
   const loops = (runtimeConfiguration) =>
@@ -346,7 +346,7 @@ test('result() of a Foreach lists the turns of each action directly in it', () =
       all.map(({ name, code, status, repetitionCount }) => [name, code, status, repetitionCount]),
       [
         ['Divide', 'NotSpecified', 'Failed', 3],
-        ['Next', 'NotSpecified', 'Succeeded', 3],
+        ['Next', 'ActionSkipped', 'Skipped', 3],
         ['Inner', 'NotSpecified', 'Succeeded', 3],
         ['Names', 'NotSpecified', 'Succeeded', 3],
       ],

@@ -573,11 +573,13 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
   `licenseContextConfigName`, `environmentWorkflowId`, `environmentFlowSuspensionReason`, `sharingType`, `state`,
   `createdTime`, `lastModifiedTime`, `createdBy`, `triggerType`, `createdByUserId`) cannot be derived from the sources
   and are not set.
-- **`result(scope)`** answers the actions directly inside a completed `Scope`, in definition order, each with `name`,
-  `outputs`, `startTime`, `endTime`, `clientTrackingId`, `code`, `status` and, when it failed or was skipped, `error`.
-  `clientTrackingId` is the run's id (`workflow().run.name`). Hosted flows answer so (recorded 2026-12-22 and 2026-12-23):
-  - A succeeded action has the code `OK`; a succeeded `Until` has neither a code nor `outputs`. A child flow that answered 201
-    or 202 has `Created` or `Accepted` (recorded 2026-12-24).
+- **`result(scope)`** answers the actions directly inside a completed `Scope`, `If`, `Switch` or loop, in definition order, each
+  with `name`, `outputs`, `startTime`, `endTime`, `clientTrackingId`, `code`, `status` and, when it failed or was skipped,
+  `error`. `clientTrackingId` is the run's id (`workflow().run.name`). Hosted flows answer so (recorded 2026-12-22 to 2026-12-24):
+  - `result('<If>')` lists the actions of both branches, and `result('<Switch>')` those of all cases and then the default.
+  - A succeeded action has the code `OK`, and a child flow that answered 201 or 202 `Created` or `Accepted`. A succeeded
+    `Scope`, `If`, `Switch`, `Foreach` or `Until` has neither a code nor `outputs`, also when an action that runs after a failure
+    handled one inside it. An `Until` has its `iterationCount`, also when an action inside it failed.
   - An action whose expression failed has the code `BadRequest`, a `Select` or `Filter array` with a failing item
     `InvalidTemplate`. Its error is described under [failed actions](#failed-actions-and-expressions).
   - An `Http` action or a child flow that answered an error status has the reason phrase as its code (`NotFound`,
@@ -585,11 +587,11 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
     child flow. A connector action follows the child flow here (not recorded).
   - A `ParseJson` that does not match its schema has the code `ValidationFailed` and `{ "errors": [...] }` as its `outputs`.
     Mirage lists the first mismatch, and only the text of a wrong type is the one of the service.
-  - A `Scope` with a failed action has the code and the error code `ActionFailed`. A condition or a loop with one follows it here
-    (not recorded).
+  - A `Scope`, `If`, `Switch` or loop with a failed action has the code and the error code `ActionFailed` and no `outputs`.
+    `actions('<name>')?['error']` is the same.
   - A skipped action has the code `ActionSkipped`, no `outputs` and an `error`: `ActionConditionFailed` when its own `runAfter`
-    does not fit (several statuses are joined with `, `), and `ActionDependencyFailed` for the first action inside a skipped
-    scope. An action of a branch that a condition did not take has no `error` here (not recorded).
+    does not fit (several statuses are joined with `, `), `ActionBranchingConditionNotSatisfied` for the first action of a
+    branch or case that was not taken, and `ActionDependencyFailed` for the first action inside a skipped group.
 
   `inputs`, `trackingId`, `billableCount`, `failureCause` and `error.messageTemplate` of a hosted entry are not set, and a
   `secureData` outputs action has no `outputs`. A tracked run keeps the times on its volatile tape, so a resume reports the
@@ -598,8 +600,9 @@ body; Mirage takes any other value that is not `true` in the same way. Neither s
 - **`result(loop)`** (recorded 2026-12-23).
   - A `Foreach` answers one entry for each action directly in it: `name`, `outputs`, `startTime`, `endTime`,
     `clientTrackingId`, `code`, `status` and `repetitionCount`. `outputs` lists the results of that action, one per turn in the
-    order of the items. The code is `NotSpecified` and the status `Failed` when one turn failed, or `ActionSkipped` with an `error`
-    when every turn was skipped.
+    order of the items. The status covers all turns (recorded 2026-12-24): `Failed` when one turn failed, else `Skipped` when a
+    failure before the action skipped one turn, else `Succeeded` when one turn ran. The code is `NotSpecified`, for `Skipped`
+    `ActionSkipped` with an `error`. An action further down the chain after the failed one counts the same way here (not recorded).
   - An `Until` answers the results of its last turn, each with `repetitionCount` and without `clientTrackingId`.
     `actions('<until>')?['iterationCount']` is the number of turns.
   - A `Foreach` without items succeeds and answers its actions as skipped entries without `outputs`. A skipped loop answers them

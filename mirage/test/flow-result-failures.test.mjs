@@ -125,6 +125,7 @@ test('a Scope with a failed action is ActionFailed, and an Until over its time l
   const limit = { count: 50, timeout: 'PT0S' };
   assert.deepEqual(await single({ type: 'Until', expression: '@equals(1,2)', limit, actions: { Turn: compose() } }), {
     status: 'Succeeded',
+    iterationCount: 1,
   });
 });
 

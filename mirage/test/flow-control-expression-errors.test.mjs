@@ -1,4 +1,4 @@
-// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: conditions and loops of an invented flow whose own expression fails or gives a value of the wrong type
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: conditions and loops of an invented flow whose own expression fails or gives a value of the wrong type; the recording names the code of the action beside the code of its error
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executeFlowDefinition, inspectFlowDefinition } from '../lib/flow-runtime.mjs';
@@ -47,7 +47,11 @@ test('an expression of a condition, a Switch or a loop that fails names its acti
     [loop("@int('x')"), NOT_INTEGER],
   ]) {
     const { X, Yes, No } = run(action);
-    assert.deepEqual(X, { status: 'Failed', error: { code: 'InvalidTemplate', message: inX(reason) } });
+    assert.deepEqual(X, {
+      status: 'Failed',
+      code: 'BadRequest',
+      error: { code: 'InvalidTemplate', message: inX(reason) },
+    });
     assert.deepEqual([Yes.status, No?.status ?? 'Skipped'], ['Skipped', 'Skipped']);
   }
 });
@@ -58,6 +62,7 @@ test('a condition, a Switch or a loop with a value of another type names the exp
       `The execution of template action 'X' failed: The result of the evaluation of 'scope' action expression '${expression}' is not valid. It is of type '${type}' but is expected to be a value of type 'String, Integer'.`,
     wrongLoop = (expression, type) =>
       `The execution of template action 'X' failed: the result of the evaluation of 'foreach' expression '${expression}' is of type '${type}'. The result must be a valid array.`,
+    code = 'ExpressionEvaluationFailed',
     text = "@string('abc')",
     nothing = "@json('null')",
     object = `@json('{"a":1}')`;
@@ -70,7 +75,7 @@ test('a condition, a Switch or a loop with a value of another type names the exp
     [loop(object), wrongLoop(object, 'Object')],
   ]) {
     const { X, Yes, No } = run(action);
-    assert.deepEqual(X, { status: 'Failed', error: { code: 'ExpressionEvaluationFailed', message } });
+    assert.deepEqual(X, { status: 'Failed', code, error: { code, message } });
     assert.deepEqual([Yes.status, No?.status ?? 'Skipped'], ['Skipped', 'Skipped']);
   }
 });
@@ -80,10 +85,15 @@ test('the condition of an Until fails after a turn', () => {
   const until = (expression) =>
     run({ type: 'Until', expression, limit: { count: 2, timeout: 'PT1H' }, actions: { Turn: compose } });
   const failed = until("@equals(int('x'),1)");
-  assert.deepEqual(failed.X, { status: 'Failed', error: { code: 'InvalidTemplate', message: inX(NOT_INTEGER, 1) } });
+  assert.deepEqual(failed.X, {
+    status: 'Failed',
+    code: 'BadRequest',
+    error: { code: 'InvalidTemplate', message: inX(NOT_INTEGER, 1) },
+  });
   assert.equal(failed.Turn.status, 'Succeeded');
   assert.deepEqual(until("@string('abc')").X, {
     status: 'Failed',
+    code: 'ActionUntilConditionFailed',
     error: {
       code: 'ActionUntilConditionFailed',
       message:
@@ -104,7 +114,11 @@ test('a function that the language does not have fails the condition or the loop
     [{ ...turns, expression: `@equals(${unknown},1)` }, 1],
   ]) {
     const { X, Yes } = run(action);
-    assert.deepEqual(X, { status: 'Failed', error: { code: 'InvalidTemplate', message: inX(NOT_DEFINED, line) } });
+    assert.deepEqual(X, {
+      status: 'Failed',
+      code: 'BadRequest',
+      error: { code: 'InvalidTemplate', message: inX(NOT_DEFINED, line) },
+    });
     assert.equal(Yes.status, line ? 'Succeeded' : 'Skipped');
   }
 });

@@ -80,6 +80,11 @@ export const skippedByCondition = (action, dependency, accepted, status) => ({
   code: 'ActionConditionFailed',
   message: `The execution of template action '${action}' is skipped: the 'runAfter' condition for action '${dependency}' is not satisfied. Expected status values '${accepted.join(', ')}' and actual value '${status}'.`,
 });
+/** The error of an action in a branch of a condition or a Switch that was not taken. */
+export const skippedByBranch = (action) => ({
+  code: 'ActionBranchingConditionNotSatisfied',
+  message: `The execution of template action '${action}' skipped: the branching condition for this action is not satisfied.`,
+});
 /** The error of an action inside `parent`, a scope, condition or loop that was skipped or whose own expression failed. */
 export const skippedByParent = (action, parent, status, code) => ({
   code: 'ActionDependencyFailed',

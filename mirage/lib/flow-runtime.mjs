@@ -40,6 +40,7 @@ import {
   integerFailure,
   parameterFailure,
   selectionFailure,
+  skippedByBranch,
   skippedByCondition,
   skippedByParent,
   skippedWithoutItems,
@@ -1993,7 +1994,7 @@ function evaluateWorkflow(state) {
   };
 }
 // The run's flow for workflow() and result(): context.flow { processId, name } of a tracked run (runTrackedFlow), the local
-// environment id (store.state.dataverse.environmentId, else 'local'), every Scope/Foreach/Until by name, and the action
+// environment id (store.state.dataverse.environmentId, else 'local'), every group of actions by name, and the action
 // timings and loop turns only when the definition calls result(). name is the process id: a
 // Solution export carries no flow resource id. runId is the tracked run's id, else the correlation id, so every action of
 // one run reads the same value and two runs read different ones.
@@ -2002,7 +2003,7 @@ function flowIdentity(definition, context, store, correlationId) {
   const walk = (map) => {
     for (const [name, action] of Object.entries(map ?? {})) {
       if (!action || typeof action !== 'object') continue;
-      if (['Scope', 'Foreach', 'Until'].includes(action.type)) scopes.set(name, action);
+      if (GROUP_ACTIONS.has(action.type)) scopes.set(name, action);
       walk(action.actions);
       walk(action.else?.actions);
       walk(action.default?.actions);
@@ -2023,9 +2024,13 @@ function flowIdentity(definition, context, store, correlationId) {
     turns: reportsResults ? new WeakMap() : null,
   };
 }
-// What a run and a Scope with a failed action say (recorded 2026-12-23, two runs).
-const FAILED_INSIDE = 'An action failed. No dependent actions succeeded.';
-const failedInside = () => ({ code: 'ActionFailed', error: { code: 'ActionFailed', message: FAILED_INSIDE } });
+// What a run and a group of actions with a failed action say (recorded 2026-12-23 and 2026-12-24, two runs).
+const FAILED_INSIDE = Object.freeze({
+  code: 'ActionFailed',
+  message: 'An action failed. No dependent actions succeeded.',
+});
+// The actions that hold other actions. Such an action has no outputs, and no code when it succeeded.
+const GROUP_ACTIONS = new Set(['Scope', 'If', 'Switch', 'Foreach', 'Until']);
 // How the own expression of an If, Switch or Foreach fails its action, before an action inside it starts.
 const CONTROL_EXPRESSION_CODES = new Set(['InvalidTemplate', 'ExpressionEvaluationFailed']);
 // The run's failed action as its failure reports it: the action's path, and its iteration path inside a loop.
@@ -2037,12 +2042,14 @@ const failedActionOf = ({ key, at, action, status, error }) => ({
   code: error?.code ?? null,
   message: error?.message ?? null,
 });
-// The error of an action that its runAfter skips: the first dependency whose status the action does not accept.
+// The first dependency whose status the action does not accept, with the statuses it accepts.
+const unmetDependency = (action, results) =>
+  Object.entries(action.runAfter ?? {}).find(
+    ([key, statuses]) => hasResult(results, key) && !statuses.includes(results[key].status),
+  ) ?? [];
+// The error of an action that its runAfter skips.
 function runAfterError(name, action, results) {
-  const [dependency, accepted] =
-    Object.entries(action.runAfter ?? {}).find(
-      ([key, statuses]) => hasResult(results, key) && !statuses.includes(results[key].status),
-    ) ?? [];
+  const [dependency, accepted] = unmetDependency(action, results);
   return dependency ? skippedByCondition(name, dependency, accepted, results[dependency].status) : null;
 }
 const TEMPLATE_CODES = new Set(['LocalFlowExpression', 'InvalidTemplate']);
@@ -2057,12 +2064,11 @@ const succeededCode = (action, { outputs }) =>
   action.type === 'Workflow' && Number.isInteger(outputs?.statusCode)
     ? answerCodeName(action, outputs.statusCode)
     : 'OK';
-// { outputs?, code?, error? } of one action result as result() reports it (recorded 2026-12-22 and 2026-12-23, two runs).
+// { outputs?, code?, error? } of one action result as result() reports it (recorded 2026-12-22 to 2026-12-24, two runs).
 function reported(action, entry) {
   if (entry.status === 'Skipped') return { code: 'ActionSkipped', error: entry.error };
-  // A succeeded Until has neither a code nor outputs.
   if (entry.status === 'Succeeded')
-    return action.type === 'Until' ? {} : { outputs: entry.outputs, code: succeededCode(action, entry) };
+    return GROUP_ACTIONS.has(action.type) ? {} : { outputs: entry.outputs, code: succeededCode(action, entry) };
   const status = entry.outputs?.statusCode;
   if (Number.isInteger(status) && status >= 400)
     return { outputs: entry.outputs, code: answerCodeName(action, status) };
@@ -2072,20 +2078,29 @@ function reported(action, entry) {
       code: templateCode(action, 'InvalidTemplate'),
       error: { code: 'InvalidTemplate', message: error.message },
     };
-  if (error) return { outputs: entry.outputs, code: error.code ?? entry.status, error };
-  // Recorded for a Scope with a failed action; a condition and a loop follow it.
-  if (['Scope', 'If', 'Switch', 'Foreach', 'Until'].includes(action.type)) return failedInside();
+  if (error)
+    return {
+      ...(GROUP_ACTIONS.has(action.type) ? {} : { outputs: entry.outputs }),
+      code: error.code ?? entry.status,
+      error,
+    };
   return { outputs: entry.outputs, code: entry.status };
 }
-// The result that actions() answers, with the code that result() reports (recorded 2026-12-24, two runs). A succeeded condition,
-// switch, loop or scope has none. No expression reads a cancelled action: only the end of the run cancels one.
-const GROUPS_WITHOUT_CODE = new Set(['Scope', 'If', 'Switch', 'Foreach', 'Until']);
+// The result that actions() answers, with the code that result() reports (recorded 2026-12-24, two runs). No expression reads a
+// cancelled action: only the end of the run cancels one.
 function withCode(action, result) {
-  if (result.status === 'Cancelled') return result;
-  if (result.status === 'Succeeded' && GROUPS_WITHOUT_CODE.has(action.type)) return result;
-  return { ...result, code: reported(action, result).code };
+  const { code } = result.status === 'Cancelled' ? {} : reported(action, result);
+  return code === undefined ? result : { ...result, code };
 }
-// result(scope): the results of the actions directly inside a completed Scope of the run, in definition order, each
+// The actions directly inside a group: of a condition those of both branches, of a Switch those of all cases and the default.
+const directActions = (group) =>
+  [
+    group.actions,
+    group.else?.actions,
+    ...Object.values(group.cases ?? {}).map((branch) => branch?.actions),
+    group.default?.actions,
+  ].flatMap((actions) => Object.entries(actions ?? {}));
+// result(scope): the results of the actions directly inside a completed group of the run, in definition order, each
 // { name, outputs?, startTime, endTime, clientTrackingId, code, status, error? }. clientTrackingId is the run's id
 // (workflow().run.name). reported() gives the code, the error and the outputs. Inputs are not kept locally, and a secureData
 // action reports no outputs.
@@ -2098,13 +2113,18 @@ function evaluateScopeResult(name, state) {
   if (!scope) fail('result() requires the name of a scope action of this flow.', 400, 'LocalFlowExpression');
   if (!hasResult(state.results, name) || ['Running', 'Waiting'].includes(state.results[name].status))
     fail('result() requires a completed scope.', 400, 'LocalFlowExpression');
-  const actions = Object.entries(scope.actions ?? {}),
+  const actions = directActions(scope),
     turns = flow.turns.get(state.results[name]) ?? [];
   if (scope.type === 'Foreach' && turns.length)
     return actions.map(([child, action]) =>
       turnsResult(
         child,
-        turns.filter((results) => own(results, child)).map((results) => actionResult(child, action, results, flow)),
+        turns
+          .filter((results) => own(results, child))
+          .map((results) => ({
+            ...actionResult(child, action, results, flow),
+            afterFailure: skippedByFailure(child, scope.actions, results),
+          })),
         flow,
       ),
     );
@@ -2116,11 +2136,20 @@ function evaluateScopeResult(name, state) {
       return turns.length ? { ...entry, repetitionCount: turns.length } : { ...entry, clientTrackingId };
     });
 }
-// The results of one action in the turns of a Foreach.
-function turnsResult(name, outputs, flow) {
-  const statuses = outputs.map(({ status }) => status),
-    skipped = statuses.every((status) => status === 'Skipped'),
+// Whether a failure skipped the action in this turn: of the action that it runs after, or (not recorded) of one before that.
+function skippedByFailure(name, map, results) {
+  let current = name;
+  while (current && results[current]?.status === 'Skipped') [current] = unmetDependency(map[current] ?? {}, results);
+  return current !== name && ['Failed', 'TimedOut'].includes(results[current]?.status);
+}
+// The results of one action in the turns of a Foreach. A failed turn decides the status, then a turn that a failure skipped, at
+// any position; a turn that was skipped for another reason counts only when every turn was skipped (recorded 2026-12-24).
+function turnsResult(name, turns, flow) {
+  const outputs = turns.map(({ afterFailure, ...entry }) => entry),
+    statuses = outputs.map(({ status }) => status),
     failed = statuses.some((status) => ['Failed', 'TimedOut'].includes(status)),
+    skippedTurn = statuses.every((status) => status === 'Skipped') ? 0 : turns.findIndex((turn) => turn.afterFailure),
+    skipped = !failed && skippedTurn >= 0,
     times = (key) => outputs.map((entry) => entry[key]).toSorted((a, b) => Number(a > b) - Number(a < b));
   return {
     name,
@@ -2129,7 +2158,7 @@ function turnsResult(name, outputs, flow) {
     endTime: times('endTime').at(-1) ?? null,
     clientTrackingId: flow.runId,
     ...(skipped
-      ? { code: 'ActionSkipped', status: 'Skipped', error: clone(outputs[0]?.error ?? null) }
+      ? { code: 'ActionSkipped', status: 'Skipped', error: clone(outputs[skippedTurn]?.error ?? null) }
       : { code: 'NotSpecified', status: failed ? 'Failed' : 'Succeeded' }),
     repetitionCount: outputs.length,
   };
@@ -2148,6 +2177,7 @@ function actionResult(name, action, results, flow) {
     clientTrackingId: flow.runId,
     ...(code === undefined ? {} : { code }),
     status: entry.status,
+    ...(entry.iterationCount === undefined ? {} : { iterationCount: entry.iterationCount }),
     ...(error ? { error: clone(error) } : {}),
   };
 }
@@ -2317,10 +2347,31 @@ function connectorFailure(action, outputs, failure) {
   if (outputs?.statusCode >= 400 && !outputs.error) return { code: answerCodeName(action, outputs.statusCode) };
   return isNoAnswerInTime(failure) ? { code: failure.code, error: failure } : null;
 }
+// { error? } of a failed action that is no refused connector call. A call that ran names its local error as the cause.
+function actionError(called, error, failure) {
+  if (failure && !called) return { error: failure };
+  if (error?.code === 'ActionFailed') return { error: { code: error.code, message: error.message } };
+  if (!called || !error) return {};
+  const cause = { code: error.code ?? 'LocalFlowError' };
+  return { error: { code: 'ActionFailed', message: error.message, cause } };
+}
+// The result of an action that ended, as actions() answers it: { status, code?, outputs?, error?, iterationCount? }. An Until has
+// the number of its turns also when an action inside it failed (recorded 2026-12-24, two runs), and none when its own condition
+// failed.
+function endedResult(action, { status, outputs, error, failure, called, turns, unanswered }) {
+  const answered = outputs !== undefined && !unanswered,
+    counted = action.type === 'Until' && !error && turns.length > 0;
+  return withCode(action, {
+    status,
+    ...(answered ? { outputs } : {}),
+    ...(counted ? { iterationCount: turns.length } : {}),
+    ...(connectorFailure(action, outputs, failure) ?? actionError(called && !unanswered, error, failure)),
+  });
+}
 // How the run history names the end of a run that a failed action failed (recorded 2026-12-23, two runs). The caller and the
 // diagnostics receive the local error, which names the action.
 const recordedFailure = ({ code = 'LocalFlowFailed', message, action }) =>
-  code === 'LocalFlowFailed' && action ? { code: 'ActionFailed', message: FAILED_INSIDE } : { code, message };
+  code === 'LocalFlowFailed' && action ? { ...FAILED_INSIDE } : { code, message };
 function flowFailure(failed, text = 'Local triggered flow actions failed') {
   return named(
     new DataError(
@@ -2766,8 +2817,8 @@ export function executeFlowDefinition({
     if (frame.results !== state.results) state.results[name] = result;
     meter.set('results', name, result);
   };
-  // because(name): the error of an action without a runAfter of its own that explains it; none for a branch not taken.
-  const skip = (map, prefix, frame, because = () => null) => {
+  // because(name): the error of an action without a runAfter of its own that explains it.
+  const skip = (map, prefix, frame, because = skippedByBranch) => {
     for (const [name, action] of Object.entries(map ?? {})) {
       skipOne(name, action, prefix + name, frame, runAfterError(name, action, frame.results) ?? because(name));
       skipInside(action, prefix + name, frame, (inner) => skippedByParent(inner, name, 'Skipped', 'ActionSkipped'));
@@ -2816,19 +2867,6 @@ export function executeFlowDefinition({
     code: 'ActionFailed',
     message: 'The action answered status ' + statusCode + '.',
   });
-  const actionError = (called, error, failure) => {
-    if (failure && !called) return { error: failure };
-    if (error?.code === 'ActionFailed') return { error: { code: error.code, message: error.message } };
-    if (called && error)
-      return {
-        error: {
-          code: 'ActionFailed',
-          message: error.message,
-          cause: { code: error.code ?? 'LocalFlowError' },
-        },
-      };
-    return {};
-  };
   const actionSpanStatus = (status) => {
     if (['Failed', 'TimedOut'].includes(status)) return 'error';
     if (status === 'Cancelled') return 'cancelled';
@@ -2878,16 +2916,7 @@ export function executeFlowDefinition({
     turns,
     unanswered,
   }) => {
-    // Recorded for a Scope (2026-12-24, two runs): it has a code and an error, and no outputs.
-    const failedScope = action.type === 'Scope' && status === 'Failed' && !error && !failure;
-    const answer = outputs === undefined || unanswered || failedScope ? { status } : { status, outputs },
-      result = withCode(action, {
-        ...answer,
-        // Recorded for a succeeded loop only.
-        ...(action.type === 'Until' && status === 'Succeeded' && turns.length ? { iterationCount: turns.length } : {}),
-        ...(connectorFailure(action, outputs, failure) ?? actionError(called && !unanswered, error, failure)),
-        ...(failedScope ? failedInside() : {}),
-      });
+    const result = endedResult(action, { status, outputs, error, failure, called, turns, unanswered });
     if (turns.length) state.flow.turns?.set(result, turns);
     record(frame, name, result, ctl.local, at, started);
     trace(key, action, status, error, span);
@@ -2972,7 +3001,7 @@ export function executeFlowDefinition({
         ...(capture() ? { input: inputsOf } : {}),
       }) ?? null;
     if (span) actionSpans.set(at, span);
-    let outputs = {},
+    let outputs = GROUP_ACTIONS.has(action.type) ? undefined : {},
       status = 'Succeeded',
       error,
       failure = null,
@@ -3274,6 +3303,8 @@ export function executeFlowDefinition({
         : cause.actionOutputs;
       unanswered = called && (action.type === 'Http' || isNoAnswerInTime(failure));
     }
+    // Recorded for each group with a failed action (2026-12-24, two runs): a code and an error, and no outputs.
+    if (GROUP_ACTIONS.has(action.type) && status === 'Failed') failure ??= { ...FAILED_INSIDE };
     finishStep({
       name,
       key,
@@ -3484,7 +3515,8 @@ export function executeFlowDefinition({
       return { status: 'Succeeded', actions: clone(state.results), unanswered: true };
     // That run ends with the hosted run error of its failed Response (hosted session F8, flow-run rows of the delay and
     // envelope groups); every other run without a Response keeps LocalFlowFailed.
-    if (responseClosedFailed) throw named(new DataError(FAILED_INSIDE, 400, 'ActionFailed'), failedAction());
+    if (responseClosedFailed)
+      throw named(new DataError(FAILED_INSIDE.message, 400, FAILED_INSIDE.code), failedAction());
     fail('Local flow completed without a Response.', 400, 'LocalFlowFailed');
   };
   return drive(

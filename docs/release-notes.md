@@ -895,6 +895,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `result('Scope')` has the codes of Power Automate: `NotFound` instead of `ActionFailed` for a call that answered 404, and no
   `error` for it; read the status from `outputs`. Skipped actions have an `error` and no `outputs`, so filter on `status`, not on
   the presence of `error`.
+- `result()` also reads a condition and a `Switch`, with the actions of the branches that were not taken: they are `Skipped` with
+  the error `ActionBranchingConditionNotSatisfied`. A `Scope`, condition, `Switch` or loop has no `outputs` in `result()`, and no
+  `code` when it succeeded. In `result()` of an Apply to each, an action that a failure skipped in one turn is `Skipped`, also when it
+  succeeded in the others. Check filters on `code` and `status`.
 - An `Http` action that gets no answer has no `outputs`, and `actions('...')?['error']?['code']` is the code itself instead of
   `ActionFailed`. A call that takes too long is `Failed`, not `TimedOut`: change a branch that runs after `TimedOut` only.
 - The actions of an Apply to each without items are now `Skipped`; `outputs()` and `actions()` of them no longer fail.

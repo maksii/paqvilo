@@ -224,7 +224,7 @@ test('argument type errors answer 400 LocalFlowExpression, and unimplemented or 
   );
 });
 
-// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay cases flow-definition/upstream-property-case#alone:property and #alone:getProperty, ran a flow whose Compose calls a function that the language does not have and failed only that action, with the code and message asserted here. The other places of the name in an action's inputs follow that rule, and the warning is Mirage's own.
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay cases flow-definition/upstream-property-case#alone:property and #alone:getProperty, ran a flow whose Compose calls a function that the language does not have and failed only that action, with the error code and message asserted here. The code BadRequest of an action whose expression failed was recorded 2026-12-23, two runs. The other places of the name in an action's inputs follow that rule, and the warning is Mirage's own.
 test('a function that the language does not have fails only its action and is named in a warning', () => {
   const definition = {
     triggers: { manual: { type: 'Request', kind: 'Button' } },
@@ -255,6 +255,7 @@ test('a function that the language does not have fails only its action and is na
   ]) {
     assert.deepEqual(actions[action], {
       status: 'Failed',
+      code: 'BadRequest',
       error: {
         code: 'InvalidTemplate',
         message: `Unable to process template language expressions in action '${action}' inputs at line '0' and column '0': 'The template function '${name}' is not defined or not valid.'.`,
