@@ -281,7 +281,7 @@ for (const standalone of [false, true]) {
       {
         name: 'solution.xml',
         data: Buffer.from(
-          '<ImportExportXml><SolutionManifest><UniqueName>ContosoParts</UniqueName><Version>1.0.0.0</Version><Managed>1</Managed><Publisher><UniqueName>contoso</UniqueName><CustomizationPrefix>fx</CustomizationPrefix></Publisher></SolutionManifest></ImportExportXml>',
+          '<ImportExportXml><SolutionManifest><UniqueName>ContosoParts</UniqueName><Version>1.0.0.0</Version><Managed>1</Managed><Publisher><UniqueName>contoso</UniqueName><CustomizationPrefix>fx</CustomizationPrefix></Publisher><RootComponents><RootComponent type="1" schemaName="fx_part" behavior="0" /></RootComponents></SolutionManifest></ImportExportXml>',
         ),
       },
       {
