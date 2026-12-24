@@ -4320,7 +4320,7 @@ async function startSimulator(options) {
           identity: currentIdentity(),
           config: config(),
           readProvider,
-          diagnostic: recordDiagnostic,
+          diagnostic: (entry) => recordPageFinding(entry, trace.getStore()?.path),
         }),
       previewFetchXml: mutableRenderInput((xml, _user, _request, fetchOptions) => {
         if (config().mode === 'live')
@@ -8702,7 +8702,7 @@ async function startSimulator(options) {
         readProvider: { fetchXml: localPortalFetch },
         metadata: modelMetadata(),
         config: config(),
-        diagnostic: recordDiagnostic,
+        diagnostic: (entry) => recordPageFinding(entry, stream ? PORTAL_SEARCH_SUMMARY_STREAM : PORTAL_SEARCH_SUMMARY),
         canReadPage(citation, { found = false } = {}) {
           const route = languageRoute(portal, citation, 'GET');
           const target = route?.kind === 'rewrite' ? route.pathname : citation.pathname;
@@ -9646,7 +9646,7 @@ async function startSimulator(options) {
         lcid,
         entityMetadata: (table) =>
           organization?.metadata?.retrieveEntityResponse(table, 'Attributes Relationships')?.EntityMetadata ?? null,
-        diagnostic: recordDiagnostic,
+        diagnostic: (entry) => recordPageFinding(entry, url.pathname),
       });
       return json(res, answer.status, answer.body);
     }
@@ -10002,7 +10002,8 @@ async function startSimulator(options) {
         storage: () => organizationHost.providers.storage.forRoute('portalCloudAttachments'),
         change,
         json,
-        recordDiagnostic,
+        // An unusable setting is met by every transfer that reads it: listed once for each message.
+        recordDiagnostic: (entry) => recordFinding(entry, { repeats: entry.code === 'FILE_API_SETTING_INVALID' }),
       }))
     )
       return;
@@ -10839,7 +10840,7 @@ async function startSimulator(options) {
         cache,
         origin: live.origin,
       });
-      if (stylesheet.diagnostic) recordDiagnostic(stylesheet.diagnostic);
+      if (stylesheet.diagnostic) recordPageFinding(stylesheet.diagnostic, asset.url);
       if (stylesheet.body)
         return sendFile(stylesheet.body, stylesheet.contentType, {
           'x-sim-resource-provider': 'observed-stylesheet',
@@ -10852,7 +10853,7 @@ async function startSimulator(options) {
         config().shellProfile?.richTextConfigurations,
         { cache, origin: live.origin },
       );
-      if (observed.diagnostic) recordDiagnostic({ ...observed.diagnostic, path: asset.url });
+      if (observed.diagnostic) recordPageFinding(observed.diagnostic, asset.url);
       if (observed.body)
         return sendFile(observed.body, 'application/json', {
           'content-type': 'application/json',

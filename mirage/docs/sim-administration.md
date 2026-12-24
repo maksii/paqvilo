@@ -1219,7 +1219,9 @@ The Power Pages host also serves the reads that join other facts to an activity.
     of the latest occurrence. The `path` of these findings has `<id>` for each key in a Web API or OData address, so the
     reads of all rows by ID are one entry. The request of `traceId` holds the address as it was asked.
   - The findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
-    `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same.
+    `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same. So are those of the search
+    summary, the chart builder, knowledge content access levels, an observed stylesheet or rich-text configuration that
+    its source left behind, and `FILE_API_SETTING_INVALID`.
   - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.
     They are listed once too, with the time of the latest occurrence and without `lastTime`.
   - A failed read of a native service (the data of a list, subgrid, lookup dialog or calendar, a download, a timeline) is a

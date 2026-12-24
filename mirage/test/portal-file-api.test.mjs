@@ -817,6 +817,18 @@ test('DownloadSASUriExpiryTimeSpan sets the read URL lifetime', async (t) => {
   }
 });
 
+// @test-kind contract: a setting that is no time span is one finding, however many downloads read it
+test('an unusable file setting is listed once, however often it is read', async (t) => {
+  const sim = await fileApiFixture(t, {
+    settings: { ...SETTINGS, 'Site/FileManagement/DownloadSASUriExpiryTimeSpan': 'soon' },
+  });
+  const owner = browser(sim, OWNER);
+  const token = await uploaded(owner);
+  for (let download = 0; download < 3; download++) await readUrlOf(owner, token);
+  const listed = sim.state().diagnostics.filter(({ code }) => code === 'FILE_API_SETTING_INVALID');
+  assert.equal(listed.length, 1);
+});
+
 // @test-kind compatibility: with Site/FileManagement/DownloadViaSASUri false the portal answers the file and DownloadChunkSizeInKB decides the read size (https://learn.microsoft.com/power-pages/configure/webapi-azure-blob)
 test('with DownloadViaSASUri false the portal streams the file in DownloadChunkSizeInKB reads', async (t) => {
   const sim = await fileApiFixture(t, {

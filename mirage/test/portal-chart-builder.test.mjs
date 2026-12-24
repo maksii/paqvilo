@@ -300,6 +300,7 @@ test('a chart over a view with linked tables warns that it can count rows outsid
     body.Data.reduce((sum, row) => sum + row.Attributes.find((item) => item.Key === 'aggregate_column').Value.Value, 0);
   const run = async (view) => {
     const { builder, findings } = await chartSite(t, { permissions: READ, columns, view });
+    await builder();
     const answer = await builder();
     assert.equal(answer.status, 200);
     return { answer, sum: total(answer), findings: await findings() };

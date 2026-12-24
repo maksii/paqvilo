@@ -483,9 +483,13 @@ test('an article with an unreadable citation page is no source', async (t) => {
 // @test-kind security: a web page in a non-visible publishing state is no summary source for a visitor who cannot preview it by default, and Mirage warns what a hosted site with Dataverse search lists (F3 PAGE-04f)
 test('a draft page is no summary source by default and the exclusion is reported', async (t) => {
   const { sim, request, calls } = await site(t);
-  await request({ body: new URLSearchParams({ userQuery: 'unreleased' }) });
+  for (let ask = 0; ask < 2; ask++) await request({ body: new URLSearchParams({ userQuery: 'unreleased' }) });
   assert.deepEqual(calls, []);
-  const warning = sim.state().diagnostics.find((item) => item.code === 'PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED');
+  // Every question meets the draft page: the finding is listed once.
+  const [warning, ...others] = sim
+    .state()
+    .diagnostics.filter((item) => item.code === 'PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED');
+  assert.deepEqual(others, []);
   assert.equal(warning?.severity, 'warning');
   assert.match(warning.message, /observed\.searchUnpublishedPages/);
 });
