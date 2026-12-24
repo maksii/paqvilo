@@ -30,8 +30,16 @@ const assemblyXml = ({ types = TYPES, isolation = 2, version = '1.0.0.0' } = {})
     .join('')}</PluginTypes></PluginAssembly>`;
 const IMAGE =
   '<SdkMessageProcessingStepImages><SdkMessageProcessingStepImage><Name>Before</Name><EntityAlias>before</EntityAlias><ImageType>0</ImageType><MessagePropertyName>Target</MessagePropertyName><Attributes>xx_name</Attributes></SdkMessageProcessingStepImage></SdkMessageProcessingStepImages>';
-const stepXml = ({ step = STEP, type = STAMP, message = 'Create', entity = 'xx_box', stage = 20, more = '' } = {}) =>
-  `<SdkMessageProcessingStep Name="${message} of a box" SdkMessageProcessingStepId="{${step}}"><SdkMessageName>${message}</SdkMessageName><PluginTypeId>${type}</PluginTypeId>${entity ? `<PrimaryEntity>${entity}</PrimaryEntity>` : ''}<Stage>${stage}</Stage><Rank>1</Rank><Mode>0</Mode><SupportedDeployment>0</SupportedDeployment><Configuration>words</Configuration>${more}</SdkMessageProcessingStep>`;
+const stepXml = ({
+  step = STEP,
+  type = STAMP,
+  message = 'Create',
+  entity = 'xx_box',
+  stage = 20,
+  rank = 1,
+  more = '',
+} = {}) =>
+  `<SdkMessageProcessingStep Name="${message} of a box" SdkMessageProcessingStepId="{${step}}"><SdkMessageName>${message}</SdkMessageName><PluginTypeId>${type}</PluginTypeId>${entity ? `<PrimaryEntity>${entity}</PrimaryEntity>` : ''}<Stage>${stage}</Stage><Rank>${rank}</Rank><Mode>0</Mode><SupportedDeployment>0</SupportedDeployment><Configuration>words</Configuration>${more}</SdkMessageProcessingStep>`;
 
 /** A Solution archive with the assembly bytes `dll` and the registrations. */
 function archive({
@@ -97,8 +105,8 @@ test('an import registers the rows that a source with the same files registers',
   const imported = await target(t);
   await importing(imported, zip);
   const source = await organization(t, [zip]);
-  // An import marks its rows as managed or not. No component of a source has the column, a web resource neither: Web API
-  // answers null for it, so it is checked for the import alone.
+  // An import marks its rows as managed or not. The plug-in rows of a source have no such mark, as its web resources have
+  // none: Web API answers null for it, so it is checked for the import alone.
   const rows = registered(imported);
   const unmarked = Object.entries(rows).map(([logical, list]) => [
     logical,
@@ -262,5 +270,42 @@ test('PublishWorkflows decides the state of every step of an import', async (t) 
       await importing(org, zip, 204, { PublishWorkflows });
       assert.deepEqual(await state(), expected, 'a present step');
     }
+  }
+});
+
+test('a step that a source holds too keeps the state of an import over a reload and a restart, until its source changes it', async (t) => {
+  const dll = imageOf(['Stamp']);
+  const file = (state, rank) =>
+    archive({ dll, steps: [stepXml({ rank, more: state === null ? '' : `<StateCode>${state}</StateCode>` })] });
+  for (const [first, PublishWorkflows, imported] of [
+    [null, false, 1],
+    [1, true, 0],
+  ]) {
+    const source = file(first);
+    let org = await organization(t, [source]);
+    const check = async (when, statecode, rank = 1) => {
+      const [row] = org.sim.store.tableRows('sdkmessageprocessingstep');
+      const { items } = await (await fetch(`${org.sim.url}/_sim/api/operations`)).json();
+      const { enabled } = items.find((item) => item.id === STEP);
+      assert.deepEqual([row.statecode, row.rank, enabled], [statecode, rank, statecode === 0], when);
+    };
+    const reload = async (zip) => {
+      await fs.writeFile(path.join(org.dir, 'source-0.zip'), zip);
+      await org.sim.reload();
+    };
+    await check('before the import', first ?? 0);
+    await org.call('POST', 'EntityDefinitions', TABLE);
+    await importing(org, source, 204, { PublishWorkflows });
+    await check('after the import', imported);
+    await reload(source);
+    await check('after a reload', imported);
+    await org.sim.close();
+    org = await organization(t, [source], { dir: org.dir });
+    await check('after a restart', imported);
+    await reload(file(first, 5));
+    await check('the source has another rank', imported, 5);
+    await reload(file(imported, 5));
+    await reload(file(first, 5));
+    await check('the source has another state', first ?? 0, 5);
   }
 });
