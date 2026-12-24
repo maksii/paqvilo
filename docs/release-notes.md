@@ -1250,6 +1250,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   `RetrieveAllEntities` and `RetrieveAttribute`.
 - The definition of a table shows the `Description` that its Solution or a translation file gives, and so does the
   definition of a file or image column of a Solution.
+- A lookup that was changed twice through the metadata API goes for good when its column or relationship is deleted.
+  Before, a reload brought the column back, and the relationship could not be made again. Delete a column that came back.
+- Deleting a customer column, or a lookup to more than one table, deletes all its relationships. Before, only the first
+  one went and the column stayed.
 - A preset that maps a table which the Solutions only name in a relationship keeps its own entity set, name column and
   columns, also when a Solution no longer names the table. Before, a guessed entity set replaced the declared one. A
   saved preset that already holds the guess keeps it: save the preset again with the right entity set.

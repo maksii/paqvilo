@@ -366,6 +366,79 @@ for (const [standalone, steps] of [
     ]);
   });
 
+  test(`${host}: a lookup changed twice goes with its relationships and can be made again`, async (t) => {
+    const site = await project(t);
+    const sim = await site.start(standalone);
+    await createTables(sim);
+    await organization(sim, 'POST', 'EntityDefinitions', {
+      '@odata.type': `${TYPE}EntityMetadata`,
+      SchemaName: 'new_Log',
+      DisplayName: label('Log'),
+      DisplayCollectionName: label('Logs'),
+      OwnershipType: 'UserOwned',
+      TableType: 'Elastic',
+      IsActivity: false,
+      HasActivities: false,
+      HasNotes: false,
+      Attributes: [textColumn('new_Name', { IsPrimaryName: true })],
+    });
+    const lookup = {
+      '@odata.type': `${TYPE}LookupAttributeMetadata`,
+      SchemaName: 'new_Ref',
+      LogicalName: 'new_ref',
+      DisplayName: label('Reference'),
+    };
+    const relationship = (target) => ({
+      '@odata.type': `${TYPE}OneToManyRelationshipMetadata`,
+      SchemaName: `new_made_${target}`,
+      ReferencedEntity: target,
+      ReferencingEntity: 'new_made',
+    });
+    const toMany = (action, targets) => () =>
+      organization(sim, 'POST', action, {
+        OneToManyRelationships: targets.map((target) => relationship(target)),
+        Lookup: lookup,
+      });
+    const toOne = (target) => () =>
+      organization(sim, 'POST', 'RelationshipDefinitions', { ...relationship(target), Lookup: lookup });
+    const column = `${definition('new_made')}/Attributes(LogicalName='new_ref')`;
+    const relationshipOf = (target) => `RelationshipDefinitions(SchemaName='new_made_${target}')`;
+    const statuses = (routes) =>
+      Promise.all(routes.map(async (route) => (await callOrganization(sim, 'GET', route)).status));
+    for (const [targets, create] of [
+      [['new_item'], toOne('new_item')],
+      [['new_log'], toOne('new_log')],
+      [['account', 'contact'], toMany('CreateCustomerRelationships', ['account', 'contact'])],
+      [['new_item', 'account'], toMany('CreatePolymorphicLookupAttribute', ['new_item', 'account'])],
+    ]) {
+      const routes = [column, column.replace('new_ref', 'new_refpid'), ...targets.map(relationshipOf)];
+      const change = async () => {
+        await create();
+        for (const text of ['Once', 'Twice'])
+          await organization(sim, 'PUT', column, { ...lookup, DisplayName: label(text) });
+      };
+      await change();
+      await organization(sim, 'DELETE', relationshipOf(targets[0]));
+      await sim.reload();
+      if (targets.length > 1) {
+        assert.deepEqual((await organization(sim, 'GET', column)).Targets, targets.slice(1));
+        await organization(sim, 'DELETE', column);
+      }
+      assert.deepEqual(
+        await statuses(routes),
+        routes.map(() => 404),
+        targets.join(),
+      );
+      await change();
+      await organization(sim, 'DELETE', column);
+      assert.deepEqual(
+        await statuses(routes),
+        routes.map(() => 404),
+        targets.join(),
+      );
+    }
+  });
+
   test(`${host}: a state saved by an earlier version keeps the facts its mappings still have`, async (t) => {
     const site = await project(t);
     let sim = await site.start(standalone);

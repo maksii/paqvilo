@@ -22,7 +22,7 @@ import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { SCHEMA_NAME, attributeExists, schemaNameError } from './dataverse-metadata-tables.mjs';
+import { SCHEMA_NAME, attributeExists, dropColumn, schemaNameError } from './dataverse-metadata-tables.mjs';
 import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 
@@ -747,8 +747,8 @@ export function createOneToMany(api, body, { extend = false, created = false } =
   if (plan.hierarchical) takeOverHierarchy(api, plan.referencingLogical);
   writeOneToMany(api, plan, extend ? null : lookupField(body.Lookup, [plan.referencedLogical], 'lookup'));
   if (extend) {
-    const field = mappings(api)[plan.referencingLogical].fields[lookupName];
-    if (!field.targets.includes(plan.referencedLogical)) field.targets.push(plan.referencedLogical);
+    const { targets } = mappings(api)[plan.referencingLogical].fields[lookupName];
+    setTargets(api, plan.referencingLogical, lookupName, [...new Set([...targets, plan.referencedLogical])]);
   }
   return plan.schemaName;
 }
@@ -944,14 +944,28 @@ export function dropRelationship(api, schema) {
     const table = mappings(api)[hit.logical];
     const field = hit.rel.from;
     const remaining = Object.values(table.relationships ?? {}).filter((rel) => !rel.many && rel.from === field);
+    const elastic = (rel) => isElastic(mappings(api)[rel.entity]);
+    const partition = partitionColumnOf(field);
+    if (elastic(hit.rel) && !remaining.some(elastic) && table.fields?.[partition])
+      dropColumn(api, hit.logical, partition);
     if (remaining.length) {
-      if (table.fields?.[field]) table.fields[field].targets = remaining.map((rel) => rel.entity);
+      setTargets(
+        api,
+        hit.logical,
+        field,
+        remaining.map((rel) => rel.entity),
+      );
       continue;
     }
-    delete table.fields?.[field];
-    logMetadataChange(api, 'delete', 'attribute', hit.logical, field);
-    for (const row of api.store.state.tables?.[hit.logical] ?? []) delete row[field];
+    if (table.fields) dropColumn(api, hit.logical, field);
   }
+}
+
+// The tables a lookup refers to, on the served definition and on the stored one of an imported column.
+function setTargets(api, logical, name, targets) {
+  const { state } = api.store;
+  for (const fields of [state.mappings[logical].fields, state.dataverse?.customColumns?.[logical]])
+    if (fields?.[name]) fields[name].targets = [...targets];
 }
 
 // The calculated and rollup columns whose formula names a component (live cov-writes-defs cleanup.relationship: one rollup

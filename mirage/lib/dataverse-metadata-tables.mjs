@@ -280,9 +280,10 @@ function checkMaxLength(name, dataverseType, value) {
 }
 
 // The one-to-many relationship whose lookup column this is, or null: a lookup column is owned by its relationship.
-function lookupOwnerOf(mapping, name) {
-  const owner = Object.values(mapping.relationships ?? {}).find((rel) => !rel.many && rel.from === name);
-  return owner?.schemaName ?? null;
+function lookupOwnersOf(mapping, name) {
+  return Object.values(mapping.relationships ?? {})
+    .filter((rel) => !rel.many && rel.from === name && rel.schemaName)
+    .map((rel) => rel.schemaName);
 }
 
 // IsSecured (a bool, or { Value } as the Web API serializes it): column security, enforced by dataverse-fls.mjs.
@@ -459,13 +460,15 @@ function customColumnOf(api, logical, mapping, name) {
 }
 
 // The definition of a lookup that a created relationship made: it lives with the relationship, not among the custom columns.
-// Its facts stay on the field itself until a first PUT writes them as column facts.
-function createdLookupOf(mapping, name) {
+// Its facts stay on the field itself until a first PUT writes them as column facts. An imported one is a custom column too.
+function createdLookupOf(api, logical, mapping, name) {
+  if (Object.hasOwn(api.store.state.dataverse?.customColumns?.[logical] ?? {}, name)) return null;
   const field = mapping.fields?.[name];
   const created = Object.values(mapping.relationships ?? {}).some(
     (rel) => !rel.many && rel.from === name && rel.isManaged === false && rel.isCustomizable === true,
   );
-  if (!created || !field || field.columnMetadata) return null;
+  if (!created || !field) return null;
+  if (field.columnMetadata) return structuredClone(field);
   const { label, labels, descriptionLabels, requiredLevel, schemaName } = field;
   return {
     ...structuredClone(field),
@@ -941,7 +944,7 @@ function updateColumn(c, key, attributeId, body) {
   assertCustomizable(c.api, 'attribute', logical, name, `${logical}.${name}`);
   assertTypedColumnProperties(body, typeOf(body));
   // A PUT of a created lookup's whole definition is taken and can secure it (Dataverse Web API, recorded 2026-12-24, once).
-  const field = createdLookupOf(mapping, name) ?? customColumnOf(c.api, logical, mapping, name);
+  const field = createdLookupOf(c.api, logical, mapping, name) ?? customColumnOf(c.api, logical, mapping, name);
   const facts = field.columnMetadata;
   // Live cov3-operations-defs 1797639826792 r3-def-put-numeric-column-limits.schema-name.
 
@@ -1194,11 +1197,11 @@ function deleteColumn(c, key, attributeId) {
   const name = columnNamed(c.api, logical, mapping, attributeId);
   assertNotManaged(c.api, 'attribute', logical, name, `${logical}.${name}`);
   // A lookup goes with its relationship (live cov2-operations-defs 1797636574826 def-delete-column-refusals.lookup: 204,
-  // and the relationship is gone for cleanup.relationship.ac).
-  const owner = lookupOwnerOf(mapping, name);
-  if (owner) {
-    return deleteRelationship(c.api, `SchemaName='${owner}'`);
-  }
+  // and the relationship is gone for cleanup.relationship.ac), a customer column with both (recorded 2026-12-23, once).
+  // Assumed: a lookup to other tables goes with all of them too.
+  const owners = lookupOwnersOf(mapping, name);
+  for (const owner of owners) deleteRelationship(c.api, `SchemaName='${owner}'`);
+  if (owners.length) return { status: 204 };
   const facts = customColumnOf(c.api, logical, mapping, name).columnMetadata;
   if (facts.isPrimaryName) throw fail('The primary name column cannot be deleted.');
   // The keys that use the column depend on it (live cov2-operations-defs def-delete-column-refusals.key-column).
