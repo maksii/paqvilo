@@ -1712,6 +1712,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   change anything. Changes are reported with the paths you configured.
 - Lense notices within a second that a source folder was replaced, or that a linked one leads to another folder. Before,
   it kept showing the earlier folder until a restart.
+- A saved source file whose notice the system lost is now also found when a busy system refuses for a moment to read it or
+  its folder. Before, Lense and Mirage could keep showing the earlier file until its next save.
 - A configured source file can be a link that you point at another file: Lense, and Mirage on macOS and Linux, notice it
   within a second and follow that file. Before, they kept the earlier file until a restart.
 - Lense and Mirage keep running when a source folder is replaced by a file, when a link leads to itself, and when a

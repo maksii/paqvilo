@@ -89,22 +89,45 @@ function windowsWatcher(t, portal) {
   return { watcher, handle: (folder = portal) => handles.findLast((item) => item.folder === folder) };
 }
 
-test('the Windows watcher compares the sources after an event without a name and after an error', async (t) => {
+const COMPARES = 'the Windows watcher compares the sources after an event without a name and after an error';
+/** What the watcher announces for `a.yml` after an event without a name, and for `b.yml` after an error. */
+const afterLosses = async (t, begin = () => {}) => {
   const { root, write } = await workspace(t, { 'portal/a.yml': 'one', 'portal/b.yml': 'one' });
   const portal = path.join(root, 'portal');
   const { watcher, handle } = windowsWatcher(t, portal);
   await once(watcher, 'ready');
+  begin(portal);
+  // A busy system can refuse a look at the sources. Then another comparison follows, and until it has read them, a saved
+  // file is a new one.
+  const compared = once(watcher, 'compared');
   await watcher.check();
+  await compared;
   const next = async (notice) => {
     const announced = once(watcher, 'all');
     notice(handle());
-    return (await announced).slice(0, 2);
+    const [event, file] = await announced;
+    return `${event} ${path.relative(portal, file)}`;
   };
   await write('portal/a.yml', 'changed');
-  assert.deepEqual(await next(({ listener }) => listener('change', null)), ['change', path.join(portal, 'a.yml')]);
+  const unnamed = await next(({ listener }) => listener('change', null));
   await write('portal/b.yml', 'changed');
   const failure = Object.assign(new Error('Invented failure.'), { code: 'EPERM' });
-  assert.deepEqual(await next((watch) => watch.emit('error', failure)), ['change', path.join(portal, 'b.yml')]);
+  return [unnamed, await next((watch) => watch.emit('error', failure))];
+};
+test(COMPARES, async (t) => {
+  assert.deepEqual(await afterLosses(t), ['change a.yml', 'change b.yml']);
+});
+test(`${COMPARES}, also when the first comparison could not read them`, async (t) => {
+  let refused = 0;
+  const announced = await afterLosses(t, (portal) => {
+    const { readdir } = fs;
+    t.mock.method(fs, 'readdir', async (folder, ...rest) => {
+      if (folder === portal && !refused++) throw Object.assign(new Error('Invented refusal.'), { code: 'ENFILE' });
+      return readdir(folder, ...rest);
+    });
+  });
+  assert.deepEqual(announced, ['change a.yml', 'change b.yml']);
+  assert.ok(refused > 1, 'the first look was refused');
 });
 
 for (const kind of ['file', 'folder']) {

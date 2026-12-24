@@ -280,6 +280,67 @@ test('a file that cannot be looked at is not announced as removed', async (t) =>
   assert.deepEqual(taken(), ['unlink sub/a.yml']);
 });
 
+/** Refuses the looks of a comparison at `name` as long as `refusal.on`, and counts them. */
+function refusing(t, dir, method, name) {
+  const refusal = { on: false, count: 0 };
+  const look = fs.promises[method];
+  t.mock.method(fs.promises, method, async (file, ...rest) => {
+    if (!refusal.on || file !== path.join(dir, name)) return look(file, ...rest);
+    refusal.count++;
+    throw Object.assign(new Error('Invented refusal.'), { code: 'ENFILE' });
+  });
+  return refusal;
+}
+const REFUSED = { 'its folder': ['readdir', 'sub'], 'the file': ['stat', 'sub/a.yml'], 'the root': ['stat', '.'] };
+for (const [what, [method, name]] of Object.entries(REFUSED)) {
+  test(`a change is announced by a comparison that cannot read ${what}`, async (t) => {
+    const dir = folder(t, { 'sub/a.yml': 'one', 'z.yml': 'one' });
+    const { inner, watcher, taken } = watching(t, dir);
+    inner.emit('ready');
+    await watcher.check();
+    taken();
+    const refusal = refusing(t, dir, method, name);
+    refusal.on = true;
+    fs.writeFileSync(path.join(dir, 'sub/a.yml'), 'changed');
+    await watcher.check();
+    assert.deepEqual([refusal.count, taken()], [1, ['change sub/a.yml']]);
+    refusal.on = false;
+    await watcher.check();
+    assert.deepEqual(taken(), []);
+  });
+
+  test(`what a comparison cannot read is compared once more without being asked: ${what}`, async (t) => {
+    const dir = folder(t, { 'sub/a.yml': 'one', 'z.yml': 'one' });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { inner, watcher, taken } = watching(t, dir, { checkDelay: 300, since: 0 });
+    const refusal = refusing(t, dir, method, name);
+    let compared = 0;
+    watcher.on('compared', () => compared++);
+    refusal.on = true;
+    inner.emit('ready');
+    await watcher.check();
+    assert.deepEqual([refusal.count, compared], [1, 0]);
+    refusal.on = false;
+    // `compared` comes just before a comparison ends, and check() answers with the one that runs.
+    const next = async () => {
+      const done = once(watcher, 'compared');
+      t.mock.timers.tick(300);
+      await done;
+      await watcher.check();
+    };
+    await next();
+    assert.ok(taken().includes('add sub/a.yml'), 'the file that was not read before');
+    // What stays unreadable is not asked for again and again.
+    refusal.on = true;
+    refusal.count = 0;
+    await watcher.check();
+    await next();
+    const compare = t.mock.method(watcher, 'check');
+    t.mock.timers.tick(300);
+    assert.deepEqual([refusal.count, compared, compare.mock.callCount(), taken()], [2, 2, 0, []]);
+  });
+}
+
 for (const code of ['EPERM', 'EACCES', 'ELOOP', 'ENOTDIR', 'ENAMETOOLONG'])
   test(`a notice of a file whose look fails with ${code} does not end the process`, async (t) => {
     const dir = folder(t, { 'a.yml': 'one' });

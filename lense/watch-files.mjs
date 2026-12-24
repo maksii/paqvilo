@@ -10,7 +10,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar from 'chokidar';
 import { isFolder } from './local-file.mjs';
-import { isGone, isOrAbove, watchLinkedFolders } from './watch-links.mjs';
+import { isAbsent, isGone, isOrAbove, watchLinkedFolders } from './watch-links.mjs';
 import { polls, watchOptions } from './watch-options.mjs';
 
 // A write this long after the stream was replaced is reported again, also on a busy machine.
@@ -69,27 +69,36 @@ async function readEntry(file, entry, item, walk) {
   if (targets && item.level < depth) folders.push({ folder: file, level: item.level + 1, targets, linked });
 }
 
+/** Notes that `at` could not be read, unless there is nothing. A busy system refuses a look now and then. */
+const noteUnread = (walk, at) => (error) => {
+  if (!isAbsent(error)) walk.unread.add(at);
+  return null;
+};
+
 async function readFolder(item, walk) {
-  // What is gone or cannot be read is not part of the result; check() looks at each such file again.
-  const entries = await fs.promises.readdir(item.folder, { withFileTypes: true }).catch(() => []);
+  const entries =
+    (await fs.promises.readdir(item.folder, { withFileTypes: true }).catch(noteUnread(walk, item.folder))) ?? [];
   for (let index = 0; index < entries.length && !walk.stopped(); index += FILES_AT_ONCE)
     await Promise.all(
       entries
         .slice(index, index + FILES_AT_ONCE)
-        .map((entry) => readEntry(path.join(item.folder, entry.name), entry, item, walk).catch(() => {})),
+        .map((entry) => [entry, path.join(item.folder, entry.name)])
+        .map(([entry, file]) => readEntry(file, entry, item, walk).catch(noteUnread(walk, file))),
     );
 }
 
 /** The files below `roots` that `ignored` leaves in (`found`: Map of path to Stats), those that a link made after `since`
- * leads to (`relinked`), and the links below the roots. */
+ * leads to (`relinked`), the links below the roots, and what could not be read (`unread`: files, or folders with all that
+ * is in them). */
 async function watchedFiles(roots, { ignored = () => false, depth = Infinity, stopped, since }) {
-  const walk = { found: new Map(), relinked: new Set(), links: [], folders: [], ignored, depth, stopped };
+  const walk = { found: new Map(), relinked: new Set(), unread: new Set(), links: [], folders: [] };
+  Object.assign(walk, { ignored, depth, stopped });
   walk.find = (file, stat, linked) => {
     walk.found.set(file, stat);
     if (linked > since + 1) walk.relinked.add(file);
   };
   for (const root of new Set(roots.map((item) => path.resolve(item)))) {
-    const stat = await fs.promises.stat(root).catch(() => null);
+    const stat = await fs.promises.stat(root).catch(noteUnread(walk, root));
     if (!stat || ignored(root, stat)) continue;
     const linked = await linkedAt(root).catch(() => 0);
     if (stat.isDirectory()) {
@@ -104,6 +113,15 @@ async function watchedFiles(roots, { ignored = () => false, depth = Infinity, st
     await Promise.all(next.map((item) => readFolder(item, walk)));
   }
   return walk;
+}
+
+/** Whether `file` or a folder above it is in `unread`. */
+function isUnread(unread, file) {
+  if (!unread.size) return false;
+  for (let at = file; ; at = path.dirname(at)) {
+    if (unread.has(at)) return true;
+    if (at === path.dirname(at)) return false;
+  }
 }
 
 /** Tells every other watcher that a watch opened or closed, which can lose an event where they share one stream. */
@@ -163,6 +181,8 @@ export function watchFiles(
     replaced = false,
     // Nor does the age of a file say anything that a new link leads to, or that took the place of another one.
     relinked = new Set(),
+    // What the last comparison could not read.
+    unread = new Set(),
     burst = { events: 0, last: 0 };
   // The comparison after `ready` covers what happens before it.
   const later = () => {
@@ -225,7 +245,12 @@ export function watchFiles(
       if (wasRead(file, stamp, stat)) known.set(file, stampOf(stat));
       else if (stamp !== stampOf(stat)) settled = compare(file, true) && settled;
     }
-    for (const file of known.keys()) if (!found.has(file)) compare(file, false);
+    // A file that was not read is still one of the sources. It is looked at by itself.
+    for (const file of known.keys())
+      if (!found.has(file)) settled = compare(file, isUnread(walk.unread, file)) && settled;
+    // Another comparison reads what this one could not. What it cannot read either, nobody can for now.
+    if ([...walk.unread].some((at) => !unread.has(at))) settled = false;
+    ({ unread } = walk);
     state.checked = true;
     if (!settled) later();
     else if (losses === lossesBefore) {
