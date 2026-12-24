@@ -500,6 +500,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - `BulkDelete` accepts only daily patterns. Replace others with `FREQ=DAILY` and an `INTERVAL`; code that expected 501
   must expect 400. Jobs saved with another pattern continue, and a monthly one that reached a short month keeps the
   shorter day.
+- A recurring bulk delete keeps its job: the job waits for its next date (1/10), and each run is a completed job of its
+  own with its counts. Do not look for a new waiting job after a run. With a `COUNT` the job stays In Progress (2/20)
+  until its last run.
 - A bulk delete job with a recurrence pattern cannot be deleted, also when it has completed or was canceled. Cancel it
   (`statecode` 3), send a PATCH with `recurrencestarttime` alone and then delete it. A waiting job without a recurrence
   can be deleted at once.

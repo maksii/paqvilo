@@ -206,10 +206,10 @@ test('a recurring BulkDelete occurrence is a new root, not another segment of th
     ),
   );
   request.end();
-  await world.run(); // the first occurrence; it queues the next one (postponed a day: it does not run here)
+  await world.run(); // the first occurrence; the job then waits a day for the next one, which does not run here
   const rows = world.store.state.tables.asyncoperation;
   assert.equal(rows.length, 2);
-  const next = rows.find((row) => row.statecode === 0);
+  const next = rows.find((row) => row.statecode === 1);
   assert.equal(traces.recall(`job:${next.asyncoperationid}`), null, 'the next occurrence is not staged by the first');
   assert.equal(jobOf(traces, request.traceId).attributes.recurring, true);
 });

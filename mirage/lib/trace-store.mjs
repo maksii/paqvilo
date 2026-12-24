@@ -1397,6 +1397,10 @@ export function createTraceStore({
       remembered.set(key, value);
       return { ...value };
     },
+    /** Drops the span remembered for key: later work under it starts a trace of its own. */
+    forget(key) {
+      remembered.delete(key);
+    },
     /**
      * Adds one link { traceId, spanId, relation } (relation 'triggered' by default) to the retained span spanId, running
      * or ended: how a job runner, which holds only the recalled { traceId, spanId }, marks its staging span (D-R3-6). An

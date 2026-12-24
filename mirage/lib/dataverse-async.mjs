@@ -375,7 +375,7 @@ function scheduleColumns(data, existing) {
   const pattern = data.recurrencepattern || null;
   if (pattern !== null && !existing.recurrencepattern) throw notRecurring();
   if (!existing.submission) return NO_COLUMNS;
-  if (isCompleted(existing)) return clearedPattern(data, existing);
+  if (isCompleted(existing) || heldUntil(existing)) return clearedPattern(data, existing);
   if (![STATE.Ready, STATE.Suspended].includes(Number(existing.statecode))) return NO_COLUMNS;
   if (data.postponeuntil === null) delete data.postponeuntil;
   if (pattern === null) delete data.recurrencepattern;
@@ -389,7 +389,7 @@ function scheduleColumns(data, existing) {
 }
 
 // A start time alone clears the pattern of a completed or canceled job too, which can then be deleted (recorded 2026-12-23,
-// four jobs). Another write of its schedule is not recorded.
+// four jobs), and of a job that its COUNT holds, which stays as it is (two jobs). Another write of its schedule is not recorded.
 function clearedPattern(data, existing) {
   if (!existing.recurrencepattern || data.recurrencestarttime == null || data.recurrencepattern) return NO_COLUMNS;
   data.recurrencepattern = null;
@@ -423,6 +423,12 @@ function checkJobUpdate(data, existing, running) {
     return;
   }
   const key = `${from}>${to}`;
+  if (key === '2>3' && Number(existing.statuscode) === CANCELING)
+    throw invalid(
+      `The state transition requested is not valid for the current state. Current state: ${from}, current status: ${CANCELING}, target state: ${to}.`,
+      'InvalidRequest',
+      { innerCode: '0x80044165' },
+    );
   const status = TRANSITIONS[key];
   if (status === undefined) throw invalid(`A system job cannot move from state ${from} to state ${to}.`);
   if ('statuscode' in data && Number(data.statuscode) !== status)
@@ -547,6 +553,9 @@ const awaitsStart = (row) =>
   row.statuscode === STATUS.Waiting &&
   Boolean(row.submission && row.postponeuntil) &&
   row.startedon == null;
+// The time of the next run of a job that its COUNT holds In Progress (waitForNextRun), or null.
+const heldUntil = (row) =>
+  row?.submission && Number(row.statecode) === STATE.Locked ? (JSON.parse(row.submission).heldUntil ?? null) : null;
 // ponytail: a plain POST with no retry; a failed callback is logged and the operation keeps its result.
 const postCallback = (traces, url, body) =>
   tracedFetch(traces, {
@@ -725,6 +734,8 @@ function checkBackgroundSystemWrite(operation, data, existing) {
 // One asyncoperation row after a restart. Returns true when the row is Ready again and its job must be started.
 function recoverAsyncOperation(row, stamp) {
   if (row.statecode !== STATE.Ready && row.statecode !== STATE.Locked) return false;
+  // A job that its COUNT holds has no run to finish; start() waits for its next day.
+  if (heldUntil(row)) return true;
   // A durable committed-event job keeps its kind and event in data; its own runner recovers it (committed-work.mjs).
   if (row.data != null) return false;
   if (!row.submission && !row.savedwork) {
@@ -836,11 +847,11 @@ export async function install(
   const liveRuns = new Map();
 
   // One bulk delete job and its operation row, Ready or waiting for a later StartDateTime (`waits`). The submission (QuerySet and submitter ids, no tokens) is kept on the
-  // job row, so the job runs again after a restart. The submitting span stages the job; a recurring job's next occurrence
-  // (enqueued by the occurrence before it, staged: false) is a new root, so a recurrence never keeps joining the first trace.
+  // job row, so the job runs again after a restart. The submitting span stages the job; a recurring job's next run
+  // (waitForNextRun) is a new root, so a recurrence never keeps joining the first trace.
   async function enqueue(
     submission,
-    { name, postponeuntil = null, waits = false, recurrencepattern = null, recurrencestarttime = null, staged = true },
+    { name, postponeuntil = null, waits = false, recurrencepattern = null, recurrencestarttime = null },
   ) {
     const jobId = uuid();
     const [job, operation] = bulkDeleteRows(jobId, submission, {
@@ -854,7 +865,7 @@ export async function install(
       store.state.tables.asyncoperation.push(job);
       store.state.tables.bulkdeleteoperation.push(operation);
     });
-    if (staged) stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
+    stageJob(store, `job:${jobId}`, { kind: 'bulk-delete', asyncOperationId: jobId });
     planStart(jobId, waitFor(api.clock(), postponeuntil));
     return jobId;
   }
@@ -1166,12 +1177,13 @@ export async function install(
   async function start(jobId) {
     const row = rowOf(store, 'asyncoperation', jobId);
     const waited = awaitsStart(row);
-    if (row?.statecode !== STATE.Ready && !waited) return;
-    const wait = waitFor(api.clock(), row.postponeuntil);
+    const held = row?.statuscode === STATUS.InProgress && row.recurrencepattern ? heldUntil(row) : null;
+    if (row?.statecode !== STATE.Ready && !waited && !held) return;
+    const wait = waitFor(api.clock(), held ?? row.postponeuntil);
     if (wait > 0) return planStart(jobId, wait);
     if (waited)
       await setRow('asyncoperation', jobId, { statecode: STATE.Ready, statuscode: STATUS.WaitingForResources });
-    const submission = JSON.parse(row.submission);
+    const { heldUntil: _held, ...submission } = JSON.parse(row.submission);
     const tables = [...new Set(submission.querySet.map((item) => String(item.EntityName ?? '').toLowerCase()))];
     return runJob(
       store,
@@ -1272,6 +1284,7 @@ export async function install(
         statecode: STATE.Locked,
         statuscode: STATUS.InProgress,
         startedon: stamp(),
+        submission: JSON.stringify(submission),
       });
       const job = {
         origin: submission.origin,
@@ -1352,27 +1365,56 @@ export async function install(
     const done = rowOf(store, 'asyncoperation', jobId);
     // The job span ends with the row's outcome: Canceled is cancelled, Suspended (paused) ok with its status.
     finishBulkDeleteSpan(span, done);
-    // A recurring job queues its next occurrence once this one has completed (a cancelled or paused one does not recur).
-    if (owned && done?.statecode === STATE.Completed && done.statuscode !== STATUS.Canceled && done.recurrencepattern) {
-      // A job saved by an earlier release keeps its pattern, also one in lower case or with another frequency than daily.
-      const rule = parseRecurrence(done.recurrencepattern.toUpperCase());
-      const { runs = 1 } = JSON.parse(done.submission);
-      const own = Date.parse(done.recurrencestarttime ?? stamp());
-      // ponytail: COUNT is read as RFC 2445 defines it (the first run counts); a hosted job's last run is not recorded.
-      const last = rule.count !== null && runs >= rule.count;
-      const at = last ? null : nextOccurrence(own, Math.max(own, api.clock()), rule);
-      if (at)
-        await enqueue(
-          { ...submission, runs: runs + 1 },
-          {
-            name: done.name,
-            postponeuntil: at,
-            recurrencepattern: done.recurrencepattern,
-            recurrencestarttime: at,
-            staged: false,
-          },
-        );
-    }
+    if (owned && isCompleted(done) && done.statuscode !== STATUS.Canceled && done.recurrencepattern)
+      await waitForNextRun(jobId, submission);
+  }
+
+  // The job of a pattern goes on after a run, and the run is left behind as a completed job of its own (recorded 2026-12-23,
+  // two runs). Without a COUNT the job waits for its next date, counted from the start of the pattern. With a COUNT it stays
+  // In Progress without a new date, whatever is written to postponeuntil; the next run then comes on its natural day, which
+  // is not recorded. The last run of a COUNT completes the job itself.
+  async function waitForNextRun(jobId, submission) {
+    const job = rowOf(store, 'asyncoperation', jobId);
+    // A job saved by an earlier release keeps its pattern, also one in lower case or with another frequency than daily.
+    const rule = parseRecurrence(job.recurrencepattern.toUpperCase());
+    const { runs = 1 } = submission;
+    if (rule.count !== null && runs >= rule.count) return;
+    const start = Date.parse(job.recurrencestarttime ?? stamp());
+    const next = nextOccurrence(start, Math.max(start, api.clock()), rule);
+    if (!next) return;
+    await write(() => {
+      leaveRun(jobId);
+      const row = rowOf(store, 'asyncoperation', jobId);
+      const counted = rule.count !== null;
+      Object.assign(row, {
+        ...(counted
+          ? { statecode: STATE.Locked, statuscode: STATUS.InProgress }
+          : { statecode: STATE.Suspended, statuscode: STATUS.Waiting, startedon: null, postponeuntil: next }),
+        completedon: null,
+        message: null,
+        errorcode: null,
+        submission: JSON.stringify({ ...submission, runs: runs + 1, ...(counted ? { heldUntil: next } : {}) }),
+      });
+      const operation = jobOperation(store, jobId);
+      if (operation) Object.assign(operation, { successcount: 0, failurecount: 0, nextrun: row.postponeuntil });
+      mirrorState(row);
+    });
+    store.traces?.forget?.(`job:${jobId}`); // the next run does not belong to the request that made the job
+    planStart(jobId, waitFor(api.clock(), next));
+  }
+
+  // The finished run of a recurring job as rows of its own: the job, its operation with the counts, and its failures.
+  function leaveRun(jobId) {
+    const { asyncoperation, bulkdeleteoperation, bulkdeletefailure } = store.state.tables;
+    const own = { asyncoperationid: uuid() };
+    const single = { recurrencepattern: null, recurrencestarttime: null };
+    asyncoperation.push({ ...rowOf(store, 'asyncoperation', jobId), ...own, ...single });
+    const operation = jobOperation(store, jobId);
+    if (!operation) return;
+    const moved = { ...own, bulkdeleteoperationid: uuid() };
+    bulkdeleteoperation.push({ ...operation, ...moved, isrecurring: false });
+    for (const failure of bulkdeletefailure ?? [])
+      if (sameGuid(failure.asyncoperationid, jobId)) Object.assign(failure, moved);
   }
 
   // The times of a BulkDelete request's job. RecurrenceStartTime is the start of the pattern: a StartDateTime still to
@@ -1728,7 +1770,8 @@ export async function install(
     if (operation === 'create') throw invalid('System jobs are created by their actions, not through the Web API.'); // Native message and status not known.
     if (operation !== 'update') return;
     const before = Number(existing?.statecode);
-    checkJobUpdate(data, existing, active.has(existing.asyncoperationid));
+    // A job that its COUNT holds In Progress is canceled as a running one, and stays at Canceling (recorded 2026-12-23, twice).
+    checkJobUpdate(data, existing, active.has(existing.asyncoperationid) || heldUntil(existing) !== null);
     // Resume: a system job starts again on the next tick, if the write survives (a rollback leaves it Suspended and its start
     // does nothing); a bulk delete is planned once the write committed (afterWrite).
     if (before === STATE.Suspended && Number(data.statecode) === STATE.Ready) {

@@ -1102,9 +1102,22 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   400 `0x8004d2a0` ("Bulk Delete and Duplicate Detection recurrence must be specified as daily."). Another rule part
   such as `UNTIL` or `BYMONTHDAY`, a part name in lower case, `BYDAY`, a missing or unknown `FREQ` and an `INTERVAL`
   outside 1 to 2147483647 answer 400 `0x80040246` with the recorded text. Runs that were missed are skipped: a daily
-  job from 20 December that runs on 22 December runs next on 23 December. `COUNT` ends the recurrence after that many
-  runs, as RFC 2445 defines it; the last run online is not recorded. `BulkDetectDuplicates` ignores its
+  job from 20 December that runs on 22 December runs next on 23 December. `BulkDetectDuplicates` ignores its
   `RecurrencePattern` and runs once.
+- Each run of a recurring bulk delete is a system job of its own, which ends Completed (3/30) with the counts and the
+  failures of that run. The job that `BulkDelete` answered goes on (recorded 2026-12-23, two runs):
+
+  | Pattern                    | The job after a run                                                                       |
+  | -------------------------- | ----------------------------------------------------------------------------------------- |
+  | Without `COUNT`            | Waiting (1/10); `postponeuntil` is the next date from the start of the pattern            |
+  | `COUNT`, more runs to come | In Progress (2/20) without a new date; a new `postponeuntil` is stored and starts nothing |
+  | `COUNT`, the last run      | Completed (3/30); the pattern and `postponeuntil` stay                                    |
+
+  A cancel of a job that its `COUNT` holds In Progress is 204 and leaves it Canceling (2/22). A second cancel answers 400
+  `0x80044165` and a delete 400 `0x8004416a`, also after its pattern was cleared. Whether its next run comes on the
+  natural day was not recorded, because the recording did not last a day; here it does, and the job is Completed after
+  as many runs as `COUNT` says. It does not run again once it is canceled or its pattern is cleared.
+
 - A waiting bulk delete that recurs takes a PATCH of its schedule (recorded). `postponeuntil` is stored as sent and the
   job runs at that time. `recurrencepattern` with `recurrencestarttime` stores both and moves `postponeuntil` to the
   start; `recurrencestarttime` alone moves the job and clears the pattern, so it runs once more. `null` for
