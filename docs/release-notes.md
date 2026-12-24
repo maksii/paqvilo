@@ -973,6 +973,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   example `filename*=UTF-8''...`.
 - The local Blob, Queue and Table endpoints answer only programs and web pages of this machine. Use `localhost`,
   `127.0.0.1` or `[::1]` as the host name: another name, or a page of another site, gets 403 `AuthorizationFailure`.
+- `mirage functions-host` answers 403 to a web page of another site and to a host name other than `localhost`,
+  `127.0.0.1` or `[::1]`, also for HTTP functions. List the origin of such a page in `Host.CORS` of
+  `local.settings.json`, and let a tunnel send `localhost` as the host name.
 
 ### What changed
 

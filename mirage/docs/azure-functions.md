@@ -135,9 +135,12 @@ own setting. Point that setting at the runtime with `env: { ServiceBus: '${servi
 `maxConcurrentCalls`, `maxMessageBatchSize` and `maxAutoLockRenewalDuration`. As in Core Tools, authorization levels are
 listed but function keys are not checked.
 
-The port listens on `127.0.0.1` only. HTTP functions answer requests with any host name and from any page, because the host
-checks neither the `Host` nor the `Origin` header for them. Only the `/admin` paths are limited to local tools. CORS headers
-come from `Host.CORS` in `local.settings.json`.
+The port listens on `127.0.0.1` only. HTTP functions answer programs and web pages of this machine, such as the local
+portal. Unlike Core Tools, the host answers 403 to a web page of another site, and to a host name other than `localhost`,
+`127.0.0.1` or `[::1]`. To let a page of another site call a function, list its origin in `Host.CORS` of
+`local.settings.json`; `*` admits every site. A tunnel must send `localhost` as the host name. CORS headers come from the
+same setting, so a portal page that reads the answer of a function needs its origin there too. The `/admin` paths are
+limited to local tools.
 
 An interval never runs a timer function twice at once. When a run takes longer than the interval, the next run starts as soon
 as it ends, as in Azure.

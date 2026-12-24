@@ -3,6 +3,7 @@
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { routeTemplate } from './functions-routes.mjs';
+import { foreignCaller } from './loopback-url.mjs';
 
 const DEFAULT_PREFIX = 'api';
 const SAME_SITE = [null, 'lax', 'strict', 'none'];
@@ -243,13 +244,21 @@ export async function runHttpFunction({ route, values, request, response, url, c
   }
 }
 
-/** Cross-origin answers from local.settings.json (Host.CORS), as Core Tools gives them. True when the request is done. */
-export function applyCors({ origins, credentials }, request, response) {
-  const { origin } = request.headers;
-  const allowed = origins
+const listedOrigins = ({ origins }) =>
+  origins
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
+/** Why a request reaches no function: foreignCaller, with the pages of the origins that the project lists in Host.CORS. */
+export function refusedCaller(cors, request) {
+  const listed = listedOrigins(cors);
+  return foreignCaller(request, (origin) => listed.includes('*') || listed.includes(origin));
+}
+
+/** Cross-origin answers from local.settings.json (Host.CORS), as Core Tools gives them. True when the request is done. */
+export function applyCors({ origins, credentials }, request, response) {
+  const { origin } = request.headers;
+  const allowed = listedOrigins({ origins });
   if (!origin || !allowed.length || !(allowed.includes('*') || allowed.includes(origin))) return false;
   response.setHeader('access-control-allow-origin', allowed.includes('*') && !credentials ? '*' : origin);
   response.setHeader('vary', 'Origin');

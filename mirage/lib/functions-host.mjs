@@ -18,7 +18,7 @@ import {
   messageBody,
 } from './functions-amqp.mjs';
 import { createLocalDispatcher, entityPath } from './functions-dispatcher.mjs';
-import { applyCors, httpRoute, runHttpFunction, traceContext } from './functions-http.mjs';
+import { applyCors, httpRoute, refusedCaller, runHttpFunction, traceContext } from './functions-http.mjs';
 import { findRoute } from './functions-routes.mjs';
 import { decodeMessage, encodeMessage, typedData } from './functions-protobuf.mjs';
 import { GRPC, grpcError } from './functions-rpc.mjs';
@@ -216,6 +216,10 @@ async function listening(uri, stopped) {
   }
 }
 
+const REFUSED = {
+  host: 'The local Functions host answers only under localhost, 127.0.0.1 or [::1].',
+  page: 'The local Functions host does not answer web pages of other sites. Host.CORS in local.settings.json names exceptions.',
+};
 /** Administration paths answer local tools only: not a page of another origin, nor a name that resolves to loopback. */
 function administrator({ headers }) {
   if (!loopbackName(headers.host)) return false;
@@ -619,6 +623,8 @@ export async function startFunctionsHost({
   }
 
   async function answer(request, response) {
+    const refused = refusedCaller(app.cors, request);
+    if (refused) return sendJson(response, 403, { error: REFUSED[refused] });
     const url = URL.parse(`http://${request.headers.host ?? '127.0.0.1'}${request.url}`);
     if (!url) return sendJson(response, 400, { error: 'The request address is not valid.' });
     if (applyCors(app.cors, request, response)) return;

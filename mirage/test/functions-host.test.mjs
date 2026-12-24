@@ -327,6 +327,57 @@ test('administration refuses other origins and host names', async (t) => {
   assert.equal(response.statusCode, 403);
 });
 
+const FOREIGN_CALLERS = [
+  { origin: 'https://other.example.test' },
+  { origin: 'https://other.example.test', 'sec-fetch-site': 'cross-site', 'content-type': 'text/plain' },
+  { origin: 'null' },
+  { 'sec-fetch-site': 'cross-site' },
+  { 'sec-fetch-site': 'cross-site', referer: 'https://other.example.test/' },
+  { host: 'other.example.test' },
+  { host: 'other.example.test', origin: 'https://contoso.example.test' },
+];
+/** The status of a POST with exactly these headers; fetch would not send them all. */
+async function posted(host, headers) {
+  const request = http.request(host.origin + '/api/orders/7', { method: 'POST', headers });
+  request.end('{}');
+  const [response] = await once(request, 'response');
+  response.resume();
+  return response.statusCode;
+}
+const executed = (lines) => lines.filter((line) => line === 'info Executing Orders').length;
+
+// @test-kind security: a web page of another site, or one that reaches the host under its own name, starts no function.
+test('HTTP functions refuse pages of other sites and other host names', async (t) => {
+  const { call, host, lines } = await start(t);
+  for (const headers of FOREIGN_CALLERS) assert.equal(await posted(host, headers), 403, JSON.stringify(headers));
+  assert.equal(executed(lines), 0, 'nothing ran');
+  const preflight = { origin: 'https://other.example.test', 'access-control-request-method': 'POST' };
+  const asked = await call('OPTIONS', '/api/orders/7', undefined, preflight);
+  assert.deepEqual([asked.status, asked.headers.get('access-control-allow-origin')], [403, null]);
+  assert.match(asked.json().error, /Host\.CORS/);
+});
+
+test('programs, pages of this machine and the origins of Host.CORS call HTTP functions', async (t) => {
+  const { host, lines } = await start(t);
+  const callers = [
+    {},
+    { host: `localhost:${new URL(host.origin).port}` },
+    { origin: 'http://127.0.0.1:4300', 'sec-fetch-site': 'same-site' },
+    { origin: 'http://localhost:4300', 'sec-fetch-site': 'cross-site' },
+    { 'sec-fetch-site': 'cross-site', referer: 'http://localhost:4300/' },
+    { 'sec-fetch-site': 'none' },
+    { origin: 'https://contoso.example.test', 'sec-fetch-site': 'cross-site' },
+    { 'sec-fetch-site': 'cross-site', referer: 'https://contoso.example.test/' },
+  ];
+  for (const headers of callers) assert.notEqual(await posted(host, headers), 403, JSON.stringify(headers));
+  assert.equal(executed(lines), callers.length);
+  const open = await start(t, { files: { 'local.settings.json': '{ "Host": { "CORS": "*" } }' }, env: { Topic: 't' } });
+  const [unlisted, named] = [FOREIGN_CALLERS[1], FOREIGN_CALLERS[5]];
+  assert.notEqual(await posted(open.host, unlisted), 403, 'the project admits every origin');
+  assert.notEqual(await posted(open.host, FOREIGN_CALLERS[3]), 403);
+  assert.equal(await posted(open.host, named), 403, 'but no other host name');
+});
+
 test('CORS follows local.settings.json', async (t) => {
   const { call } = await start(t);
   const preflight = { origin: 'https://contoso.example.test', 'access-control-request-method': 'POST' };
