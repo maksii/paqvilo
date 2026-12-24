@@ -1901,7 +1901,7 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
       layer.kind === 'attribute' &&
       takes('attribute', layer.logical, layer.name) === 'source' &&
       !takes('entity', layer.logical);
-  const own = members.filter(isMember);
+  const own = members.filter((member) => isMember(member));
   if (managed) applyManagedLayers(api, state, archive, ownId, layers);
   return own;
 }

@@ -43,7 +43,7 @@ function deltaOf(source, row, idColumn) {
 const columnsOf = (delta) => [...Object.keys(delta?.values ?? {}), ...(delta?.unset ?? [])];
 /** The delta with what `source` says of its columns now; `content` is the file of a web resource, which its row leaves out. */
 function withSource({ values, unset }, source, content) {
-  const columns = new Set(columnsOf({ values, unset }).flatMap(togetherWith));
+  const columns = new Set(columnsOf({ values, unset }).flatMap((column) => togetherWith(column)));
   if (!columns.size) return { values, unset };
   const said = { ...source, content: source?.content ?? content };
   return { values, unset, from: notedRow(Object.fromEntries([...columns].map((name) => [name, said[name]]))) };

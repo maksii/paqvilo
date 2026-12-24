@@ -153,7 +153,7 @@ const statesNothing = (node) =>
 function leaveOut(chain) {
   const removed = [];
   const restore = () => {
-    for (const { map, pair, index } of removed.reverse()) map.items.splice(index, 0, pair);
+    for (const { map, pair, index } of removed.toReversed()) map.items.splice(index, 0, pair);
   };
   for (let at = chain.length - 1; at >= 0; at -= 1) {
     const { map, pair, entry } = chain[at];
