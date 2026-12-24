@@ -90,6 +90,7 @@ import { forgetSourceSecurity, isSourceSecurity, listSourceSecurity } from './so
 import { FORM_TYPE, RECORD_COMPONENT_TYPE, componentDefinitionRows } from './solution-component-types.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
 import { readSolutionSource } from './solution-source-archive.mjs';
+import { isDeletedProcess } from './kept-source-columns.mjs';
 import { zipOf } from './zip-writer.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
@@ -613,6 +614,17 @@ function currentChoices(root, state, deleted) {
   return declared.children;
 }
 
+// Drops the processes that a person deleted, with their JSON or XAML files.
+function dropDeletedProcesses(root, files, state) {
+  const list = child(root, 'Workflows');
+  if (!list) return;
+  const isDeleted = (node) => isDeletedProcess(state, node.attrs.WorkflowId);
+  for (const node of list.children.filter(isDeleted))
+    for (const member of ['JsonFileName', 'XamlFileName'])
+      files.delete(lower(childText(node, member)).replace(/^\/+/, ''));
+  list.children = list.children.filter((node) => !isDeleted(node));
+}
+
 // What a Solution source brings to an export: root (its customizations.xml node, with the option lists edited since), files (web
 // resources, plug-in assemblies and other content), tables (logical name -> Entity node), relationships (names) and roots (the
 // RootComponent entries). A table the solution was given from another source comes with its relationships. null without one.
@@ -648,6 +660,7 @@ async function readExportSource(api, row) {
       others.push(await readSolutionSource(layer));
     root = bringTables(root, files, others, schema, missing);
   }
+  dropDeletedProcesses(root, files, state);
   const tables = entityNodes(root);
   if (!own.length && !tables.size) return null;
   const listed = state.dataverse?.sourceSolutions?.[`tables/${lower(row.solutionid)}`] ?? [];
@@ -669,7 +682,8 @@ async function readExportSource(api, row) {
       .filter(
         (item) =>
           (item.type !== 1 || !listed.includes(lower(item.schemaName)) || members.has(lower(item.schemaName))) &&
-          (item.type !== 9 || !deleted.has(lower(item.schemaName))),
+          (item.type !== 9 || !deleted.has(lower(item.schemaName))) &&
+          (item.type !== 29 || !isDeletedProcess(state, item.id)),
       ),
   };
 }

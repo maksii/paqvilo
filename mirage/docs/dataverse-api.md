@@ -1032,8 +1032,13 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
 - You can change a row that comes from a source: a web resource, form, view, app, site map, process, plug-in assembly,
   type, step, step image or connection reference. Your value stays at a start, column by column, until the source changes
   that column. Then the source wins, and your other changes stay. A column that you did not change always follows the
-  source, also while Mirage runs. The content of a web resource follows its file. A change of an app, view or form that waits for a publish counts from its publish on. A deleted web resource, form, view or
-  app stays deleted.
+  source, also while Mirage runs. The content of a web resource follows its file. A change of an app, view or form
+  that waits for a publish counts from its publish on. A deleted web resource, form, view, app or process stays deleted,
+  also when the source changes it later. A [reset](bootstrap-and-sources.md) brings it back.
+- A deleted process does not run: a cloud flow leaves the list of flows, and its trigger, schedule and HTTP address no
+  longer start it. `ExportSolution` leaves the process, its file and its root component out. `ImportSolution` with
+  the process brings it back. A process whose row is missing for another reason, such as a preset or an imported state,
+  comes from its source at the next start.
 - Some columns go together: the state with its status, the message with its filter, the handler with its plug-in type, and
   the content of an assembly with its version, culture and key. A changed step or classic workflow runs with its changed
   values. A cloud flow follows a changed state, but its steps always run from the JSON file of the source, also when you

@@ -45,3 +45,11 @@ export function withKeptChanges(row, stored) {
   }
   return { ...kept, ...mark };
 }
+
+const bareId = (id) => String(id ?? '').replace(/[{}\s]/g, '').toLowerCase(); // prettier-ignore
+/** The key of a process beside the changes of the other components of a source; null there says that a person deleted it. */
+export const processKey = (id) => `workflow/${bareId(id)}`;
+/** Whether a person deleted the process `id` of a source. A row that an import or a request brought back counts again. */
+export const isDeletedProcess = (state, id) =>
+  state.dataverse?.sourceSolutionComponents?.overlays?.[processKey(id)] === null &&
+  !(state.tables?.workflow ?? []).some((row) => bareId(row.workflowid) === bareId(id));

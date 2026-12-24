@@ -7,7 +7,7 @@ import { ensureSolutionComponentMapping, withSolutionAppMembers } from './datave
 import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
 import { sourceContents } from './dataverse-web-resource-content.mjs';
-import { notedRow, togetherWith } from './kept-source-columns.mjs';
+import { notedRow, processKey, togetherWith } from './kept-source-columns.mjs';
 
 const lower = (value) =>
   String(value ?? '')
@@ -92,10 +92,19 @@ export function createSourceSolutionComponentStorage({ store, components, entity
         )
       : new Map();
   };
+  // A process has another writer (selectedOf); only its deletion is noted here, beside the one of a form or a view.
+  const isDeletedNow = ({ entity, operation, row }) =>
+    entity === WORKFLOW &&
+    operation === 'delete' &&
+    Boolean(store.state.dataverse?.sourceSeeded?.workflow?.includes(lower(row.workflowid)));
   const observe = (event) => {
     const settings = settingsOf(store.state),
       idColumn = idOf(event.entity),
       key = keyOf(event.entity, event.row[idColumn]);
+    if (event.entity === WORKFLOW) {
+      settings.overlays[processKey(event.row.workflowid)] = null;
+      return;
+    }
     const before = settings.baseline[key];
     if (!before) return;
     if (store.state.dataverse?.solutionPayloads?.[lower(event.row[idColumn])]?.layers.some((layer) => layer.active))
@@ -114,6 +123,7 @@ export function createSourceSolutionComponentStorage({ store, components, entity
   };
   const unsubscribe = store.addMutationObserver(observe, {
     matches: (event) =>
+      isDeletedNow(event) ||
       Boolean(
         store.state.dataverse?.sourceSolutionComponents?.baseline?.[keyOf(event.entity, event.row[idOf(event.entity)])],
       ),

@@ -23,7 +23,7 @@ import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
 import { descendants, describedIn, parseSolutionXml } from './solution-xml.mjs';
-import { withKeptChanges } from './kept-source-columns.mjs';
+import { isDeletedProcess, processKey, withKeptChanges } from './kept-source-columns.mjs';
 import { workflowActivities, unsupportedActivity } from './classic-workflow-activities.mjs';
 import {
   FAILED_STEP_CODE,
@@ -380,8 +380,8 @@ function removeWorkflowRows(store, table, { ids, gone, pending, replaced }, coun
   }
 }
 
-function countMissingWorkflows(gone, present, counts) {
-  for (const id of gone) if (!present.has(id)) counts.removed += 1;
+function countMissingWorkflows(gone, present, counts, isDeleted) {
+  for (const id of gone) if (!present.has(id) && !isDeleted(id)) counts.removed += 1;
 }
 
 // An activation row copies the definition's trigger and execution columns, and points back at it.
@@ -400,7 +400,8 @@ function activationRowOf(definition, id, activationId) {
 // source and the changes of a person (rowsOfFacts) make of them. An unchanged row is not written, so a restart without
 // source changes leaves the table as it is.
 // A definition an earlier seed wrote (state.dataverse.sourceSeeded.workflow) that is gone from the sources is removed with its
-// activation rows, as a Solution upgrade removes absent components. Returns { added, changed, removed }.
+// activation rows, as a Solution upgrade removes absent components. One that a person deleted stays deleted until a reset.
+// Returns { added, changed, removed }.
 function seedWorkflows(store, facts, restore) {
   const organizationId = organizationIdOf(store);
   const counts = { added: 0, changed: 0, removed: 0 };
@@ -416,6 +417,8 @@ function seedWorkflows(store, facts, restore) {
     seeded = {};
     dataverse.sourceSeeded = seeded;
   }
+  const isDeleted = (id) => !restore && isDeletedProcess(store.state, id);
+  facts = facts.filter((fact) => !isDeleted(fact.id));
   const ids = new Set(facts.map((fact) => fact.id));
   const gone = new Set((seeded.workflow ?? []).filter((id) => !ids.has(id)));
   const present = new Set(
@@ -425,7 +428,7 @@ function seedWorkflows(store, facts, restore) {
     replaced = new Set();
   removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts);
   // A gone definition whose row the Solution data import already dropped still counts once (its activation was removed above).
-  countMissingWorkflows(gone, present, counts);
+  countMissingWorkflows(gone, present, counts, isDeleted);
   for (const row of pending.rows) {
     replaced.add(lookupId(row.parentworkflowid) || bare(row.workflowid));
     store.insertRow('workflow', table, structuredClone(row));
@@ -435,6 +438,9 @@ function seedWorkflows(store, facts, restore) {
     else if (replaced.has(id)) counts.changed += 1;
   }
   seeded.workflow = [...ids];
+  // A process that is back, by an import, a request or a reset, is not deleted any more.
+  const changes = dataverse.sourceSolutionComponents?.overlays ?? {};
+  for (const id of ids) if (Object.hasOwn(changes, processKey(id))) delete changes[processKey(id)];
   dataverse.processActionMessages = Object.fromEntries(
     facts.filter((fact) => fact.messageName).map((fact) => [fact.id, fact.messageName]),
   );
@@ -571,22 +577,25 @@ function syncActivation(api, operation, id) {
 }
 
 /**
- * The exported cloud flow map with each flow's `active` taken from its workflow row (statecode 1). Returns the map itself
- * when no row carries a cloud flow, so the portal reads what it read before. Memoized on the store revision.
+ * The exported cloud flow map with each flow's `active` taken from its workflow row (statecode 1), without the flows that a
+ * person deleted. Returns the map itself when there is no workflow row and none was deleted, so the portal reads what it
+ * read before. Memoized on the store revision.
  */
 const overlays = new WeakMap();
 export function workflowsWithActivation(workflows, store) {
-  const rows = store?.state?.tables?.workflow ?? [];
-  if (!rows.length) return workflows;
+  if (!store?.state) return workflows;
   const revision = store.dataRevision?.();
   const cached = overlays.get(workflows);
   if (cached && revision !== undefined && cached.revision === revision && cached.store === store) return cached.value;
+  const rows = store.state.tables?.workflow ?? [],
+    present = [...workflows].filter(([id]) => !isDeletedProcess(store.state, id));
+  if (!rows.length && present.length === workflows.size) return workflows;
   const active = new Map();
   for (const row of rows)
     if (Number(row.type) === TYPE.definition && Number(row.category) === CATEGORY_MODERN_FLOW)
       active.set(bare(row.workflowid), Number(row.statecode) === STATE_ACTIVATED);
   const value = new Map(
-    [...workflows].map(([id, workflow]) => [id, active.has(id) ? { ...workflow, active: active.get(id) } : workflow]),
+    present.map(([id, workflow]) => [id, active.has(id) ? { ...workflow, active: active.get(id) } : workflow]),
   );
   overlays.set(workflows, { revision, store, value });
   return value;

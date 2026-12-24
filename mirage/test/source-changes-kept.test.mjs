@@ -2,11 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../server.mjs';
 import { zipOf } from '../lib/zip-writer.mjs';
-import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { sourceDirectory, sourceOrganization } from './support/source-organization.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const idOf = (n) => `77777777-7777-4777-8777-e0000000000${n}`;
@@ -35,50 +33,11 @@ const OWN = {
   process: ['workflows', PROCESS, { name: 'Own check', description: 'Own words', statecode: 0, statuscode: 1 }],
 };
 
-async function directory(t, files) {
-  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-source-changes-'));
-  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
-  for (const [name, text] of Object.entries(files)) {
-    const file = path.join(root, 'solution', name);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, text);
-  }
-  return root;
-}
+const directory = (t, files) => sourceDirectory(t, { solution: files });
 
 /** Mirage on the source `solution` in `root`; `edit` changes a file of it, `rows` reads the columns of OWN. */
 async function start(t, root, { solution = path.join(root, 'solution'), watch = false } = {}) {
-  const sim = await createSimulator({
-    runtime: { kind: 'dataverse-api' },
-    solutionRoots: [solution],
-    stateFile: path.join(root, 'state', 'state.json'),
-    projectRoot: root,
-    watch,
-    dataverse: { enabled: true, tls: false, tds: { enabled: false } },
-  });
-  ownedFixture(t).add(() => sim.close());
-  const json = { 'content-type': 'application/json' };
-  const status = await (await fetch(`${sim.url}/_sim/api/status`)).json();
-  const registered = await fetch(`${sim.url}/_sim/api/dataverse/applications`, {
-    method: 'POST',
-    headers: { ...json, 'x-sim-csrf': status.csrf },
-    body: JSON.stringify({ displayName: 'Invented client', roles: ['System Administrator'] }),
-  });
-  const { appId, secret } = await registered.json();
-  const { origin, tenantId } = status.dataverse;
-  const form = { grant_type: 'client_credentials', client_id: appId, client_secret: secret };
-  const answer = await fetch(`${origin}/${tenantId}/oauth2/v2.0/token`, {
-    method: 'POST',
-    body: new URLSearchParams({ ...form, scope: `${origin}/.default` }),
-  });
-  const authorization = `Bearer ${(await answer.json()).access_token}`;
-  const call = async (method, query, body, expected = 200) => {
-    const headers = body ? { ...json, authorization } : { authorization };
-    const response = await fetch(`${origin}/api/data/v9.2/${query}`, { method, headers, body: JSON.stringify(body) });
-    const text = await response.text();
-    assert.equal(response.status, expected, `${method} ${query}: ${text}`);
-    return text ? JSON.parse(text) : null;
-  };
+  const { sim, call } = await sourceOrganization(t, root, { solutionRoots: [solution], watch });
   const read = async (set, key, columns) => {
     const row = await call('GET', `${set}(${key})?$select=${columns.join(',')}`);
     return Object.fromEntries(columns.map((column) => [column, row[column]]));
