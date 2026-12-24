@@ -3654,6 +3654,10 @@ async function startSimulator(options) {
     if (!run) throw error('Classic workflow execution is unavailable.', 501, 'WorkflowUnsupported');
     return run({ ...input, principal: portalWorkflowPrincipal });
   };
+  const canRunFormWorkflow = (workflowId, entity) =>
+    config().mode !== 'live' &&
+    !store.recordPipeline?.virtualProviders?.status(entity)?.virtual &&
+    organization.api.hasPortalFormWorkflow?.(workflowId, entity) === true;
   const runFormWorkflow = ({ verify, ...input }) => {
     const run = organization.api.executePortalFormWorkflow;
     const assertLocal = () => {
@@ -4388,6 +4392,7 @@ async function startSimulator(options) {
             readProvider,
             // The searchindex tag reads storage-backed note bodies as that visitor (lib/portal-search.mjs).
             attachmentReader: (identity) => portalAttachmentReader(identity, organizationHost.attachmentBody),
+            canRunFormWorkflow,
             args: typeof args === 'string' ? { name: args } : (args ?? {}),
             serviceFixtures: organizationHost.providers.serviceFixtures,
             metadata: modelMetadata(),
@@ -10311,6 +10316,7 @@ async function startSimulator(options) {
           portal,
           store,
           readProvider,
+          canRunFormWorkflow,
           args: { id: definition.id },
           metadata: modelMetadata(),
           globalChoices: localPortalGlobalChoices(),

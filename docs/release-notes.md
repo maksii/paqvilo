@@ -346,9 +346,6 @@ XMLHttpRequest` or without the anti-forgery token they get the 500 error page an
   `InnerError`, and a visitor who is not signed in gets **200** with that text and the 403 in `X-Responded-JSON`. Correct
   clients and tests that take this 200 for a success; the trace still names the missing permission. The page shows a
   refusal to a contact and sends a visitor to the sign-in.
-- A workflow action of a basic form no longer draws a **Run workflow** button, because a live site draws none. The finding
-  `FORM_WORKFLOW_NOT_DRAWN` names such forms. A page script can post the workflow to `/_services/execute-workflow`
-  ([list actions](../mirage/docs/forms-lists-parity.md#actions-lookups-and-modals)).
 - The button of a basic form action, also Activate, is hidden only by a full `<fetch>` on the form table that finds no
   row, also an aggregate one. A bare `<filter>`, invalid XML, another table and a failing query show it. Write the
   criterion as a full fetch if it must hide the button. A hidden button is in the page with the class `hidden`, which

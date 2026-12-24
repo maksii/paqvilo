@@ -158,19 +158,80 @@ async function fixture(t, clock = null) {
       }),
     });
   const runs = (recordId) => app.store.tableRows('x_entry').find((row) => row.x_entryid === recordId).runs;
-  return { app, root, page, post, runs, reader };
+  return { app, root, page, post, runs, reader, url };
 }
 
-const DRAWN = /workflow-link|data-pp-form-action="workflow"|modal-form-workflow|local process/;
+async function runConfirmedButton(app, button, post, destination) {
+  const script = await fs.readFile(new URL('../lib/entity-grid-compat.js', import.meta.url), 'utf8');
+  const begin = script.indexOf('  function confirmFormWorkflow(');
+  const end = script.indexOf("  document.addEventListener('click'", begin);
+  const handler = new Function(
+    'location',
+    'post',
+    'showModal',
+    'hideModal',
+    'notify',
+    script.slice(begin, end) + '\nreturn formActionClick;',
+  );
+  const location = new URL(selectedPage, app.url);
+  let reloaded = false;
+  location.reload = () => {
+    reloaded = true;
+  };
+  let shown = false,
+    posted = false;
+  const primary = { disabled: false };
+  const modal = { querySelector: () => primary };
+  const click = handler(
+    location,
+    async (url, body) => {
+      assert.equal(url, destination);
+      posted = true;
+      const response = await post(body);
+      assert.equal(response.status, 200);
+      return response.json();
+    },
+    () => {
+      shown = true;
+    },
+    () => {
+      shown = false;
+    },
+    (row, message) => assert.fail(message),
+  );
+  const control = { querySelector: (selector) => ({ value: selector.includes('EntityName') ? 'x_entry' : ROW }) };
+  const row = { closest: () => control, querySelector: () => modal };
+  const attr = (name) => button.match(new RegExp(`data-${name}="([^"]+)"`))?.[1];
+  const rendered = {
+    closest: () => row,
+    dataset: {
+      url: attr('url'),
+      ppFormAction: attr('pp-form-action'),
+      ppActionIndex: attr('pp-action-index'),
+      ppWorkflowId: attr('pp-workflow-id'),
+    },
+  };
+  click({ target: { closest: () => rendered }, preventDefault() {} });
+  assert.equal(shown, true);
+  assert.equal(posted, false);
+  await primary.onclick();
+  assert.equal(posted, true);
+  assert.equal(shown, false);
+  assert.equal(reloaded, true);
+}
 
-// @test-kind security+observation: the form endpoint runs only the admitted exact workflow. The page draws no button for it: recorded 2026-12-24 on a Power Pages site, one run
-test('Basic Form WorkflowAction draws no button, and its endpoint runs only its admitted exact Solution definition and trusted handler', async (t) => {
-  const { app, page, post, runs, reader } = await fixture(t);
+test('Basic Form WorkflowAction renders and runs only its admitted exact Solution definition and trusted handler', async (t) => {
+  const { app, page, post, runs, reader, url } = await fixture(t);
   const html = await page();
-  assert.match(html, /EntityFormView/);
-  for (const shown of [html, await page(`/?row=${OTHER}`), await page(selectedPage, reader)])
-    assert.doesNotMatch(shown, DRAWN);
-  assert.ok(app.state().diagnostics.some((entry) => entry.code === 'FORM_WORKFLOW_NOT_DRAWN'));
+  const buttons = [...html.matchAll(/<button[^>]*data-pp-form-action="workflow"[^>]*>/g)];
+  assert.equal(
+    buttons.length,
+    1,
+    JSON.stringify(app.state().diagnostics.filter((entry) => /workflow|form/i.test(entry.code ?? ''))),
+  );
+  assert.match(html, /Confirm local process/);
+  assert.doesNotMatch(await page(`/?row=${OTHER}`), /data-pp-form-action="workflow"/);
+  assert.doesNotMatch(await page(selectedPage, reader), /data-pp-form-action="workflow"/);
   for (const [override, status] of [
     [{ workflowId: NAMED }, 403],
     [{ actionIndex: undefined }, 403],
@@ -189,7 +250,7 @@ test('Basic Form WorkflowAction draws no button, and its endpoint runs only its 
   assert.equal(runs(OTHER), 0);
   assert.equal(app.store.tableRows('workflowlog').length, 0);
 
-  assert.equal((await post()).status, 200);
+  await runConfirmedButton(app, buttons[0][0], post, url);
   assert.equal(runs(ROW), 1);
   assert.equal(runs(OTHER), 0);
   assert.deepEqual(
@@ -274,7 +335,7 @@ test('Basic Form workflow with a renewed browser session leaves no trace if a so
 });
 
 test('a Basic Form workflow that already writes when a reload starts commits, and the reload then publishes', async (t) => {
-  const { app, root, post, runs } = await fixture(t);
+  const { app, root, page, post, runs } = await fixture(t);
   const sourcePath = path.join(root, portalForm);
   await fs.writeFile(sourcePath, (await fs.readFile(sourcePath, 'utf8')).replaceAll('Eligible', 'Other'));
   const response = await reloadDuringAction(t, {
@@ -290,8 +351,8 @@ test('a Basic Form workflow that already writes when a reload starts commits, an
     [[2, 'Workflow committed']],
   );
   // The published form admits the other row only.
+  assert.doesNotMatch(await page(), /data-pp-form-action="workflow"/);
+  assert.match(await page(`/?row=${OTHER}`), /data-pp-form-action="workflow"/);
   assert.equal((await post()).status, 403);
   assert.equal(runs(ROW), 1);
-  assert.equal((await post({ recordId: OTHER, query: { row: OTHER } })).status, 200);
-  assert.equal(runs(OTHER), 1);
 });

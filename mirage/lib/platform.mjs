@@ -64,9 +64,11 @@ import { parseDateValue, choiceFieldOptions } from './dataverse-values.mjs';
 import { maxBytes } from './dataverse-files.mjs';
 import {
   nativeFormActions,
+  nativeFormActionApplies,
   nativeFormActionShown,
   isServiceAction,
   pipelinePhaseOptions,
+  nativeFormWorkflowId,
   NATIVE_FORM_WORKFLOW,
   NATIVE_STATE_ACTIONS,
   nativeStateActionKey,
@@ -5464,16 +5466,24 @@ function prepopulateValue(row, identity, now) {
             );
           }
         } else if (action.Type === NATIVE_FORM_WORKFLOW) {
-          // A live site draws no button and no dialog for it (recorded 2026-12-24, one run), as in lists and subgrids.
-          options.diagnostic?.({
-            code: 'FORM_WORKFLOW_NOT_DRAWN',
-            severity: 'warning',
-            component: 'entityform',
-            form: definition?.name ?? name,
-            action: action.Type,
-            message:
-              'A live site draws no button for a workflow action of a basic form, and neither does Mirage. A page script can post the workflow to /_services/execute-workflow.',
+          if (!canUpdate) continue;
+          const workflow = await renderFormWorkflowAction({
+            actionIndex,
+            definition,
+            schema,
+            id,
+            mapping,
+            readProvider,
+            identity,
+            portal,
+            options,
+            bs,
+            formLabel,
           });
+          if (workflow) {
+            recordButtons.push(workflow.button);
+            recordDialogs.push(workflow.modal);
+          }
         } else if (action.Type === 'CreateRelatedRecordAction') {
           // The platform stamps a fresh filter criteria id on the button and its dialog; the
           // dialog is the generic confirmation, posted to the button's (empty) URL.
@@ -6702,6 +6712,74 @@ function pipelinePhaseDialog({ bs, action, dialog, actionIndex, formLabel, phase
     body: `<div class="form-group"><label class="required" for="${field}-phase">${phaseLabel}</label><select id="${field}-phase" aria-required="true" class="form-control required pipelinephase-input">${options}</select></div><div class="form-group"><label class="required" for="${field}-description">${description}</label><textarea id="${field}-description" aria-required="true" class="form-control required resolution-description-input" cols="20" rows="6" maxlength="100000"></textarea></div>`,
     footer: `<button class="primary btn btn-primary" type="button">${primary}</button><button class="cancel btn btn-default" ${bs.dismiss}="modal" type="button">${close}</button>`,
   }).replace(' role="dialog"', ` data-pp-action-index="${actionIndex}" role="dialog"`);
+}
+
+async function renderFormWorkflowAction({
+  actionIndex,
+  definition,
+  schema,
+  id,
+  mapping,
+  readProvider,
+  identity,
+  portal,
+  options,
+  bs,
+  formLabel,
+}) {
+  const action = nativeFormActions(definition?.metadata)[actionIndex];
+  const workflowId = nativeFormWorkflowId(action);
+  const unavailable = (message) =>
+    options.diagnostic?.({
+      code: 'FORM_WORKFLOW_UNRESOLVED',
+      severity: 'warning',
+      component: 'entityform',
+      form: definition?.name,
+      action: NATIVE_FORM_WORKFLOW,
+      message,
+    });
+  if (
+    !workflowId ||
+    schema.approximated ||
+    mapping.logicalName !== canonicalId(definition?.entityName) ||
+    !options.canRunFormWorkflow?.(workflowId, mapping.logicalName)
+  ) {
+    unavailable(
+      'The form workflow requires an exported, published, on-demand real-time workflow and a trusted local handler.',
+    );
+    return null;
+  }
+  try {
+    const applies = await nativeFormActionApplies(action, {
+      entity: mapping.logicalName,
+      idColumn: mapping.idColumn,
+      recordId: id,
+      readProvider,
+      identity,
+      context: { website: portal.website },
+    });
+    if (!applies) return null;
+  } catch (error) {
+    unavailable(error.message);
+    return null;
+  }
+  const settings = settingsJson(portalField(definition.metadata, 'settings') ?? '', 'form settings') ?? {};
+  const dialog = settings.WorkflowDialog ?? {};
+  const label = formLabel(action.ButtonLabel, 'Run workflow');
+  const primary = escape(formLabel(action.WorkflowDialogPrimaryButtonText, formLabel(dialog.PrimaryButtonText, 'Run')));
+  const close = escape(formLabel(action.WorkflowDialogCloseButtonText, formLabel(dialog.CloseButtonText, 'Cancel')));
+  const url = `/__sim/forms/entityform/${encodeURIComponent(definition.id)}/submit`;
+  const button = `<button class="form-workflow-link ${escape(action.ButtonCssClass || 'btn btn-default')}" data-url="${escape(url)}" type="button" title="${escape(formLabel(action.ButtonTooltip, label))}" data-pp-form-action="workflow" data-pp-action-index="${actionIndex}" data-pp-workflow-id="${workflowId}">${escape(label)}</button>`;
+  const modal = nativeModal({
+    bs,
+    className: `modal-form-workflow${dialog.CssClass ? ' ' + escape(dialog.CssClass) : ''}`,
+    size: MODAL_SIZES[Number(dialog.Size)] ?? '',
+    title: escape(formLabel(action.WorkflowDialogTitle, formLabel(dialog.Title, label))),
+    dismissText: formLabel(dialog.DismissButtonSrText, 'Close'),
+    body: escape(formLabel(action.Confirmation, 'Are you sure you want to run this workflow?')),
+    footer: `<button class="primary btn btn-primary" type="button">${primary}</button><button class="cancel btn btn-default" ${bs.dismiss}="modal" type="button">${close}</button>`,
+  }).replace(' role="dialog"', ` data-pp-action-index="${actionIndex}" role="dialog"`);
+  return { button, modal };
 }
 
 function numberBoxPrecision(field) {

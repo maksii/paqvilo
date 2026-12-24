@@ -357,7 +357,7 @@ test('table actions re-resolve the exported action, its table and the update pri
 async function clickDialogAction({ options, html, action, form, entity, recordId, modalClass, inputs }) {
   const button = new RegExp(`<button[^>]*data-pp-form-action="${action}"[^>]*>`).exec(html)[0];
   const script = await readFile(new URL('../lib/entity-grid-compat.js', import.meta.url), 'utf8');
-  const begin = script.indexOf('  function confirmResolveCase(');
+  const begin = script.indexOf('  function confirmFormWorkflow(');
   const end = script.indexOf("  document.addEventListener('click'", begin);
   const posts = [];
   const state = { shown: false };
