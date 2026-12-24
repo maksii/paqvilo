@@ -1200,9 +1200,13 @@ The Power Pages host also serves the reads that join other facts to an activity.
   `/_sim/events?channels=logs` stream carries the same lines; its `connected` frame names the latest retained sequence.
 - Every diagnostic has a `severity`: `info` (progress, a skipped or completed run, plug-in output), `warning` or `error`;
   its log line has the same `level`. Lines a CLR plug-in writes through `ITracingService` (`PLUGIN_CLR_TRACE`) or
-  `ILogger` (`PLUGIN_CLR_TELEMETRY`) are `info` and are kept in a bounded buffer of their own, so a plug-in that traces
-  much never pushes a finding out of the list. The Power Pages host keeps the last 300 findings and the last 300 output
-  lines, the standalone host 500 of each; the answer lists both in the order they were last recorded.
+  `ILogger` (`PLUGIN_CLR_TELEMETRY`) are `info`.
+- Output is kept in a bounded buffer of its own, so much of it never pushes a finding out of the list: those plug-in
+  lines, the lines of server logic (`SERVER_LOGIC_LOG`) and of the Liquid `log` tag (`liquid-log`), and the records of
+  runs that went as they should (`FLOW_ACTION`, `CONNECTOR_INVOKE`, `FLOW_TRIGGER_COMPLETED`,
+  `FLOW_TRIGGER_SKIPPED`, `PLUGIN_ASYNC_COMPLETED`, `RULE_FOLLOW_UP_COMPLETED`, `RULE_FOLLOW_UP_SKIPPED` with severity
+  `info`). The Power Pages host keeps the last 300 findings and the last 300 output entries, the standalone host 500 of
+  each; the answer lists both in the order they were last recorded.
 - A finding about the project that a request repeats is one entry for each cause, so a page or a grid in use never pushes
   the other findings out. `count` says how often it occurred, `time` when it did first and `lastTime` when it did last. The
   other fields, `traceId` and `spanId` included, are those of the latest occurrence. `status.diagnostics` (`total`,

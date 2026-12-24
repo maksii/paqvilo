@@ -169,6 +169,8 @@ Then check the lists below for what your project uses.
   has a line for each. See [the findings that are listed once](../mirage/docs/sim-administration.md#activity-and-trace-routes).
   A finding about the query of a Web API read by ID has `<id>` for the key in `path`, so all rows share one entry. Match
   that text in a test that looked for the ID of a row.
+  The lines of server logic and of the Liquid `log` tag, and the records of flow, connector and plug-in runs that went
+  well, have a buffer of their own, as plug-in traces have: they no longer push findings out of the list.
 - `GET /_sim/api/state?summary=1` no longer carries mappings, operations and content snippets. Read `/_sim/api/mappings`,
   `/_sim/api/operations` and `/_sim/api/portal-snippets`. `status.capabilityReport` is now `capabilityReport`.
 - Through `/_sim/api/records`, declare a column in the table mapping before you write it, also for a table your Solutions

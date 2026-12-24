@@ -70,6 +70,27 @@ test('a finding about a query has no key of a row in its address, and the reads 
   );
 });
 
+test('output of server logic, the Liquid log tag and runs that went well pushes no finding out', () => {
+  const log = createDiagnosticLog({ limit: 3 });
+  log.record({ code: 'PERMISSION_LINK_BUDGET_EXCEEDED', table: 'x_ref', path: '/a/' });
+  log.record({ code: 'FLOW_ACTION', error: { code: 'ActionFailed' } });
+  for (let n = 0; n < 9; n++) {
+    log.record({ code: 'SERVER_LOGIC_LOG', severity: 'error', message: `line ${n}` });
+    log.record({ code: 'liquid-log', message: 'the same line' }, { repeats: true });
+    log.record({ code: 'FLOW_ACTION' });
+    log.record({ code: 'CONNECTOR_INVOKE' });
+    log.record({ code: 'FLOW_TRIGGER_COMPLETED' });
+  }
+  // Both findings stay; of the output, the last three entries do.
+  assert.deepEqual(
+    log.list().map(({ code }) => code),
+    ['PERMISSION_LINK_BUDGET_EXCEEDED', 'FLOW_ACTION', 'FLOW_ACTION', 'CONNECTOR_INVOKE', 'FLOW_TRIGGER_COMPLETED'],
+  );
+  log.record({ code: 'liquid-log', message: 'again' }, { repeats: true });
+  log.record({ code: 'liquid-log', message: 'again' }, { repeats: true });
+  assert.equal(log.list().at(-1).count, 2);
+});
+
 test('a finding of a page repeats only when all its fields are the same, and other findings keep an entry each', () => {
   const log = createDiagnosticLog({ limit: 20 });
   const texts = (code) => log.list().filter((entry) => entry.code === code);
@@ -120,6 +141,8 @@ async function site(t) {
       .join('\n'),
   };
   const pages = { p: link('x_note'), q: link('x_note'), both: link('x_note') + link('x_task') };
+  // A page whose template writes more lines than the list keeps findings.
+  pages.noisy = '';
   for (const [key, joins] of Object.entries(pages)) {
     files[`${key}.webpage.yml`] =
       `adx_webpageid: ${key}\nadx_name: ${key}\nadx_partialurl: ${key}\nadx_parentpageid: home\nadx_pagetemplateid: ${key}`;
@@ -127,7 +150,9 @@ async function site(t) {
       `adx_pagetemplateid: ${key}\nadx_webtemplateid: ${key}\nadx_usewebsiteheaderandfooter: false`;
     files[`${key}.webtemplate.yml`] = `adx_webtemplateid: ${key}\nadx_name: ${key}`;
     files[`${key}.webtemplate.source.html`] =
-      `{% fetchxml q %}${query(joins)}{% endfetchxml %}{{ q.results.entities.size }}`;
+      key === 'noisy'
+        ? '{% for n in (1..320) %}{% log message: n %}{% endfor %}done'
+        : `{% fetchxml q %}${query(joins)}{% endfetchxml %}{{ q.results.entities.size }}`;
   }
   for (const [file, content] of Object.entries(files)) await fs.writeFile(path.join(directory, file), content);
   const text = { dataverseType: 'nvarchar' };
@@ -181,6 +206,15 @@ async function site(t) {
       (await admin(`/diagnostics${filter}`)).diagnostics.filter((entry) => entry.code === code),
   };
 }
+
+// @test-kind contract: mirage/docs/sim-administration.md: the lines that a template writes are output, which pushes no finding out
+test('a template that logs much leaves the findings in the list', async (t) => {
+  const { get, findings } = await site(t);
+  await get('/p/');
+  await get('/noisy/');
+  assert.equal((await findings(JOIN)).length, 1);
+  assert.equal((await findings('liquid-log')).length, 300);
+});
 
 test('a page and a grid in use leave the other findings in the list, and every request in the log', async (t) => {
   const { admin, get, findings } = await site(t);

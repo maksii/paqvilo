@@ -6,6 +6,19 @@ const SEVERITIES = new Set(['info', 'warning', 'error']);
 
 // What a plug-in writes (ITracingService, ILogger): output of a run, not a finding about the project.
 const PLUGIN_OUTPUT = new Set(['PLUGIN_CLR_TRACE', 'PLUGIN_CLR_TELEMETRY']);
+// The other lines that code of the project writes: server logic (Server.Logger) and the Liquid log tag.
+const WRITTEN_LINES = new Set([...PLUGIN_OUTPUT, 'SERVER_LOGIC_LOG', 'liquid-log']);
+// Records of runs. One that went as it should is output; a warning or an error among them is a finding.
+const RUN_OUTPUT = new Set([
+  'CONNECTOR_INVOKE',
+  'FLOW_ACTION',
+  'FLOW_TRIGGER_COMPLETED',
+  'FLOW_TRIGGER_SKIPPED',
+  'PLUGIN_ASYNC_COMPLETED',
+  'RULE_FOLLOW_UP_COMPLETED',
+  'RULE_FOLLOW_UP_SKIPPED',
+]);
+const isOutput = ({ code, severity }) => WRITTEN_LINES.has(code) || (severity === 'info' && RUN_OUTPUT.has(code));
 // Findings that report normal progress when their source names no severity.
 const PROGRESS = new Set([
   'CODE_SITE_PROJECT_SOURCE',
@@ -95,9 +108,10 @@ const causeEntry = (occurrence, times, first) =>
     : occurrence;
 
 /**
- * The bounded runtime diagnostics of one host. Plug-in trace and telemetry lines have a buffer of their own, so a chatty
- * plug-in never pushes a finding out. A finding that every request can repeat is one entry per cause, for the same reason.
- * `list()` answers all in the order they were last recorded.
+ * The bounded runtime diagnostics of one host. Output (the lines of plug-ins, server logic and the Liquid log tag, and the
+ * records of runs that went as they should) has a buffer of its own, so much of it never pushes a finding out. A finding
+ * that every request can repeat is one entry per cause, for the same reason. `list()` answers all in the order they were
+ * last recorded.
  */
 export function createDiagnosticLog({ limit }) {
   // `earlier` holds the entry of a cause as it was after an earlier activity, so that activity still names its finding.
@@ -109,12 +123,14 @@ export function createDiagnosticLog({ limit }) {
     if (buffer.length > limit) buffer.shift();
     return item.entry;
   };
+  const bufferOf = (entry) => (isOutput(entry) ? buffers.output : buffers.findings);
   function recordCause(occurrence) {
-    const index = buffers.findings.findIndex((item) => item.occurrence && sameCause(item.occurrence, occurrence));
-    const previous = index < 0 ? null : buffers.findings.splice(index, 1)[0];
+    const buffer = bufferOf(occurrence);
+    const index = buffer.findIndex((item) => item.occurrence && sameCause(item.occurrence, occurrence));
+    const previous = index < 0 ? null : buffer.splice(index, 1)[0];
     if (previous && previous.occurrence.traceId !== occurrence.traceId) keep(buffers.earlier, previous);
     const times = (previous?.times ?? 0) + 1;
-    return keep(buffers.findings, {
+    return keep(buffer, {
       sequence: ++sequence,
       cause: previous?.cause ?? sequence,
       occurrence,
@@ -128,8 +144,7 @@ export function createDiagnosticLog({ limit }) {
       const recorded = withSeverity(entry);
       if (QUERY_FINDINGS.has(recorded.code)) return recordCause(withoutRowKeys(recorded));
       if (repeats) return recordCause(recorded);
-      const buffer = PLUGIN_OUTPUT.has(recorded.code) ? buffers.output : buffers.findings;
-      return keep(buffer, { sequence: ++sequence, entry: recorded });
+      return keep(bufferOf(recorded), { sequence: ++sequence, entry: recorded });
     },
     /** With `earlier`, also the entry of each cause as earlier activities left it: what a reader of one activity needs. */
     list: ({ earlier = false } = {}) =>
@@ -141,7 +156,11 @@ export function createDiagnosticLog({ limit }) {
     /** Drops the given entries (known by identity), as a reload replaces the findings of the previous one. */
     remove(entries) {
       const dropped = new Set(entries);
-      const causes = new Set(buffers.findings.filter((item) => dropped.has(item.entry)).map((item) => item.cause));
+      const causes = new Set(
+        kept()
+          .filter((item) => dropped.has(item.entry))
+          .map((item) => item.cause),
+      );
       buffers.earlier = buffers.earlier.filter((item) => !causes.has(item.cause));
       for (const name of ['findings', 'output'])
         buffers[name] = buffers[name].filter((item) => !dropped.has(item.entry));
