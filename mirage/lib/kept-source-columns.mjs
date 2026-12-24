@@ -31,6 +31,10 @@ export const notedRow = (row) =>
       .map(([column, value]) => [column, noted(value)]),
   );
 
+/** Whether a stored row differs from what its source said last. */
+export const isChangedSinceSource = (row) =>
+  Object.entries(row[FROM_SOURCE] ?? {}).some(([column, said]) => noted(row[column]) !== said);
+
 /** The `row` that the source defines, with the columns that a person changed in the `stored` row of an earlier start. */
 export function withKeptChanges(row, stored) {
   const now = notedRow(row);

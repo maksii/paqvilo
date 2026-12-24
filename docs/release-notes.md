@@ -1288,6 +1288,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   they are [published](../mirage/docs/dataverse-api.md#metadata-writes).
 - `solutioncomponentdefinitions` lists the component types. Numbers above 10000 differ between organizations, so read them
   from there.
+- `ExportSolution` writes a web resource, a process, a site map, a connection reference and a plug-in registration that came from an import or a
+  Solution source as they are now, content and names included. Before, a change made without `MSCRM.SolutionUniqueName` was
+  left out, and the ZIP had the old script. Export again what you exported after such a change.
 - `ExportSolution` marks the platform's own columns of a standard table, such as the name of `account`, with
   `<IsCustomField>0</IsCustomField>`. Before, `ImportSolution` refused the file with 400 `0x80044366`.
 - An unmanaged `ImportSolution` also overwrites the names, collection name and description of a table that is already

@@ -877,8 +877,8 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
 - `ExportSolution` (`prvExportCustomization`) returns the zip as `ExportSolutionFile`, including metadata written with
   `MSCRM.SolutionUniqueName`. A solution listed from a source exports what the source holds (tables with their forms and
   views, choices, relationships, workflows, plug-ins, web resources, apps and its other components) with the changes
-  made through the API since; one that several sources hold exports the files of all. A YAML file that is no component
-  is exported as it is. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
+  made through the API since, also without that header. An imported solution does the same. One that several sources hold
+  exports the files of all. A YAML file that is no component is exported as it is. An installed managed solution cannot be exported: 400 `0x80048036`, or a failed job for
   `ExportSolutionAsync`. A base solution with child patches cannot be exported until they are removed or rolled up.
   A patch is exported by its own unique name. The ZIP holds only what was added to the patch, and its `solution.xml` names
   the parent in `<ParentUniqueName>`. `ImportSolution` does not read that element: it lists the patch as a solution

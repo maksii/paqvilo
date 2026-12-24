@@ -948,8 +948,8 @@ test('a description of a Solution source is read, and the one that a person gave
   await describe(unchanged, 'Own words');
   const changed = await reopened(unchanged);
   assert.deepEqual(await descriptionsOf(changed), eachDescribed('Own words'));
-  // The form, the view and the app are exported as they are now without a request that names the Solution.
-  assert.equal(countOf(await changed.exported(), /Own words/g), 3);
+  // Each of them is exported as it is now without a request that names the Solution.
+  assert.equal(countOf(await changed.exported(), /Own words/g), DESCRIBED.size);
   await describe(changed, null);
   const emptied = await reopened(await reopened(changed));
   assert.deepEqual(await descriptionsOf(emptied), eachDescribed(null));

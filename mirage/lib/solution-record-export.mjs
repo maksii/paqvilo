@@ -4,8 +4,10 @@
 // one stands is recorded (2026-12-24, two runs; forms, flows, plug-in assemblies and steps from exports). What stands inside
 // is recorded for those from exports and documented for a custom API (Learn "Create a custom API with solution files"); for
 // the others it is what Mirage reads (solution-inventory.mjs, solution-schema.mjs, dataverse-solution-components.mjs).
+import { isDeepStrictEqual } from 'node:util';
 import { child, parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { RECORD_COMPONENT_TYPE } from './solution-component-types.mjs';
+import { isChangedSinceSource } from './kept-source-columns.mjs';
 import { reflectAppMembers, siteMapElement } from './dataverse-solution-components.mjs';
 import {
   childNamed,
@@ -25,6 +27,7 @@ const LANGUAGE = '1033';
 const SECURITY = new Set(['role', 'fieldsecurityprofile', 'maskingrule', 'attributemaskingrule']);
 const TABLES = Object.keys(RECORD_COMPONENT_TYPE).filter((table) => !SECURITY.has(table));
 const FLOW_CATEGORIES = new Set([5, 6]);
+const STAMPS = /^(?:__sim|versionnumber$|(?:created|modified)(?:on|by|onbehalfby)$)/;
 const idColumnOf = (table) => (table === 'systemform' ? 'formid' : `${table}id`);
 
 const braced = (id) => `{${guid(id)}}`;
@@ -470,9 +473,47 @@ function dropDeletedVariables({ state, solution, files, rowById }) {
   }
 }
 
+// The other rows of an import or a source keep the text of their file. Forms, views and apps are written over it as they are
+// now (reflectSolutionPayloadRows). These are written here, once a request changed them.
+const CHANGED = {
+  webresource: 'WebResources',
+  workflow: 'Workflows',
+  sitemap: 'AppModuleSiteMaps',
+  connectionreference: 'connectionreferences',
+  pluginassembly: 'SolutionPluginAssemblies',
+  sdkmessageprocessingstep: 'SdkMessageProcessingSteps',
+};
+function isChangedImport(solution, layer, row) {
+  if (guid(layer.solutionId) !== guid(solution.solutionid) || row.content != null) return true;
+  return Object.keys({ ...layer.row, ...row }).some(
+    (name) => !STAMPS.test(name) && !isDeepStrictEqual(row[name] ?? null, layer.row[name] ?? null),
+  );
+}
+function isChangedRow({ state, solution }, table, row) {
+  const id = guid(row[idColumnOf(table)]);
+  const layer = state.dataverse?.solutionPayloads?.[id]?.layers.at(-1);
+  if (layer) return isChangedImport(solution, layer, row);
+  const overlay = state.dataverse?.sourceSolutionComponents?.overlays?.[`${table}/${id}`];
+  if (overlay) return Object.keys(overlay.values).length + overlay.unset.length > 0;
+  return isChangedSinceSource(row);
+}
+function changedRows(context) {
+  return Object.entries(CHANGED).flatMap(([table, list]) => {
+    const kind = IN_DOCUMENT[table];
+    const present = new Set((childNamed(context.root, list)?.children ?? []).map((node) => guid(read(node, kind.id))));
+    if (!present.size) return [];
+    const keyOf = (row) => guid(kind.key?.(row) ?? row[idColumnOf(table)]);
+    return context
+      .rowsOf(table)
+      .filter((row) => present.has(keyOf(row)) && isChangedRow(context, table, row))
+      .map((row) => ({ table, row }));
+  });
+}
+
 // The rows that joined the solution, by table: each has a solutioncomponent row, and a note that a request added it. A table
 // with all its parts brings its views, which are no members: `whole` says that the row is there for its table.
-function joinedRows({ root, state, solution, wholeTables, rowsOf, rowById }) {
+function joinedRows(context) {
+  const { root, state, solution, wholeTables, rowsOf, rowById } = context;
   const notes = state.dataverse?.solutionComponents ?? {};
   const noted = new Set(
     Object.values(notes)
@@ -494,7 +535,8 @@ function joinedRows({ root, state, solution, wholeTables, rowsOf, rowById }) {
   const views = rowsOf('savedquery')
     .filter((row) => wholeTables.has(lower(row.returnedtypecode)) && managedValue(row.ismanaged) !== true)
     .map((row) => ({ table: 'savedquery', row, whole: !noted.has(`savedquery|${guid(row.savedqueryid)}`) }));
-  return [...members, ...views];
+  const joined = new Set(members.map(({ row }) => row));
+  return [...members, ...views, ...changedRows(context).filter(({ row }) => !joined.has(row))];
 }
 
 /** Whether an app can be in an export: one that a request created is, once it is published (recorded 2026-12-24, two runs). */
