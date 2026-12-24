@@ -697,6 +697,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   reads null.
 - FetchXML, dataset and column checks on a Power Pages runtime find unknown columns of Solution tables whose portal Web
   API is off. Correct the names they report.
+- The [Azure file Web API](../mirage/docs/storage-providers.md#azure-file-web-api) answers as recorded on a site with its
+  storage configured:
+  - Send `chunkSize` with every `UploadBlock`. Without it the answer is the platform's 500 page.
+  - An upload token is the ID of its note. For a signed-in visitor with the
+    [recorded permissions](../mirage/docs/storage-providers.md#azure-file-web-api) it takes a new file after the upload
+    has finished, and the ID of a plain note works too. Every chunk needs Write and Append on the note and Append to on
+    its record.
+  - Give the notes in your test data the note text `*WEB*` when a page downloads or deletes them through this API, also
+    notes in a kept state that an earlier version uploaded. Without it the answer is `FU00010`, and the finding
+    `FILE_API_NOTE_MARK_MISSING` names the note.
+  - Read `ErrorCode` and `Message` of a refused chunk, download or delete. An unknown note answers `FU0002`, a note that
+    belongs to no record `FU0003`, a file type that is not accepted `FU00021`, and a note without its file 404 `FU00012`.
 
 #### Dataverse operations
 

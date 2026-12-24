@@ -132,7 +132,7 @@ async function portalFiles(t, { type = 'text/plain', sas = 'false', wrap = (disk
   const deps = {
     store: {
       clock: { now: () => 0 },
-      get: async () => ({ annotationid: NOTE, filename: 'large.txt.azure.txt' }),
+      get: async () => ({ annotationid: NOTE, filename: 'large.txt.azure.txt', notetext: '*WEB*' }),
     },
     portal: {
       settings: {

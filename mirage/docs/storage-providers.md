@@ -254,30 +254,52 @@ Requests and permissions:
 
 - `InitializeUpload` needs `x-ms-file-name` (`FU00008`) and `x-ms-file-size` (`FU00014`, 0 is `FU00001`), a record of
   the named table by logical name (`FU00002`), and the table permissions of the walk-through: Read and Append to on the
-  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt` (`text/plain` by default)
-  linked to the record, whose body is the placeholder `{ Name, Type, Size, Url }` with the provider key as `Url`.
-- `UploadBlock` takes the token, `fileSize` (`FU00014`) and the chunk in the body (`FU00001` when empty). `chunkSize`
-  is at most 100 MB (`FU00013`); without it the request carries the whole file, at most 128 MB (`FU00017`). A chunk
-  starts at a multiple of `chunkSize`, holds exactly `min(chunkSize, fileSize - offset)` bytes and keeps the first
-  chunk's `chunkSize`; chunks may arrive in any order, a repeated chunk replaces its staged block, and the file is
-  committed when every chunk is staged. Until then a download answers `FU00012`. Each chunk updates the note (Write).
-- The token is bound to the visitor session and identity that started the upload and to its `x-ms-file-name` and
-  `fileSize`; anything else, a finished upload or an expired one answers `FU00010` ("Requested file isn't available for
-  uploadblock"). Unfinished uploads are process-local: at most 50, each ending one hour after its last chunk (the staged
-  chunks are discarded; the note stays and downloads answer `FU00012`). A restart ends them.
-- Download needs Read on the note, delete needs Read and Delete. Both accept only an `annotation` whose file name ends
-  in `.azure.txt` and whose placeholder `Url` is stored under that note's own id (`FU00010` otherwise). Delete removes
+  record, Create, Append and Write on the note (`FU00003`). It creates the note `<file name>.azure.txt`
+  (`application/octet-stream`) linked to the record, with an empty body and the note text `*WEB*`.
+- The token is the ID of the note. There is no upload session, as recorded: `UploadBlock` also takes the ID of a finished
+  upload or of a plain note, and another file name or size than `InitializeUpload` had. The note then becomes `<x-ms-file-name>.azure.txt`, and its body becomes the placeholder
+  `{ Name, Type, Size, Url }` with the provider key as `Url`. Its note text and record stay. The earlier file is deleted.
+- This was recorded for a signed-in contact with Read, Write and Append to on the table in Global scope and with Read,
+  Write, Create, Append, Append to and Delete on its notes in Parent scope, each set in one table permission. Any other
+  visitor can only send the file that its own `InitializeUpload` named; every other token, name or size answers
+  `FU00010`, whether the note exists or not.
+- Every chunk needs Read, Append and Write on the note and Read and Append to on its record (`FU00003`), whatever the
+  token was used for before.
+- `UploadBlock` takes `x-ms-file-name` (`FU00008`), `fileSize` (`FU00014`), `chunkSize` and the chunk in the body
+  (`FU00001` when empty). A file type that the site does not accept answers `FU00021` and leaves the note. Without
+  `chunkSize` the answer is the platform's HTML 500 page, also for an unknown token. `chunkSize` is at most 100 MB
+  (`FU00013`).
+- A chunk starts at a multiple of `chunkSize`, holds exactly `min(chunkSize, fileSize - offset)` bytes and keeps the first
+  chunk's `chunkSize`. Chunks may arrive in any order, a repeated chunk replaces its staged block, and the file is
+  committed when every chunk is staged. Until then a new file answers `FU00012` to a download. Each chunk of a new file
+  updates the note (Write). A note that already has content changes only with the last chunk, so an upload left halfway
+  keeps the earlier file.
+- From its first chunk to its last, an upload is bound to the visitor session and identity, the `x-ms-file-name` and the
+  `fileSize`; anything else answers `FU00010` ("Requested file is not available for uploadblock"). A new upload is bound to
+  the visitor from `InitializeUpload` on. This binding is Mirage-own. Unfinished uploads are process-local: at most 50,
+  each ending one hour after its last chunk (the staged chunks are discarded; the note stays and takes the file again from
+  its first chunk). A restart ends them.
+- Download needs Read on the note, delete needs Read and Delete. Both accept only a note whose name ends in `.azure.txt`,
+  whose note text starts with `*WEB*` and whose placeholder `Url` is stored under that note's own ID (`FU00010`
+  otherwise). A plain note that `UploadBlock` turned into a file note is therefore refused until its note text has the
+  mark, and so is a note in a kept state that an earlier version of Mirage uploaded. The finding
+  `FILE_API_NOTE_MARK_MISSING` names such a note. Before the first chunk a download answers 404 `FU00012`, and delete removes the note. Delete removes
   the note first, then the object; a failed object delete reports `FILE_API_BLOB_DELETE_FAILED`.
+- An unknown, malformed or missing note ID and another table in the route answer 404 `FU0002`. A note that belongs to no
+  record answers 403 `FU0003` to the visitor described above, and to any other visitor as every note that the visitor
+  cannot read (`FU00003` on download and delete).
 - Writes carry the page's `__RequestVerificationToken`: a missing or refused token answers 401 `90040107`, as the portal
   Web API answers ([token failures](dataverse-parity.md#token-failures)).
 - An account or container name that Azure would refuse, or no provider on `portalCloudAttachments`, is `FU00007`; an
   unauthorized provider is `FU00018`.
 
-Errors are `{ "error": { "code": "FU000xx", "message": "..." } }` with the documented status and message. Refusals that
-Learn does not document use the same envelope and name their code in `X-Sim-Error-Code`: `FileBlockOffsetInvalid`,
+`FU0002`, `FU0003`, `FU0009`, `FU00010`, `FU00012` and `FU00021` are `{ "ErrorCode": "...", "Message": "..." }`, as
+recorded. The other errors are `{ "error": { "code": "FU000xx", "message": "..." } }` with the documented status and
+message. Refusals that Learn does not document use the second envelope and name their code in `X-Sim-Error-Code`: `FileBlockOffsetInvalid`,
 `FileBlockSizeInvalid`, `FileBlockSizeInconsistent`, `FileBlockLengthInvalid`, `FileBlockCountExceeded` (50,000 chunks),
-`FileNameInvalid` and 409 `FileUploadLimit`. `FU00011`, `FU00019`, `FU00020` and `FU00021` describe Azure and tenant
-conditions that have no local equivalent and are never answered.
+`FileNameInvalid` and 409 `FileUploadLimit`. `FU00011`, `FU00019` and `FU00020` describe Azure and tenant
+conditions that have no local equivalent and are never answered. `FU00017` (a large file without chunks) is not answered
+either, because a request without `chunkSize` gets the 500 page.
 
 Learn documents the routes, settings, error table, permissions, `.azure.txt` name and the note updates per chunk.
 For a site with matching evidence, set `observed.azureFileResponse` to `hosted` and supply `observed.evidence`.
@@ -286,7 +308,7 @@ Two single-block text file recordings with SAS disabled returned a bare 36-chara
 used `application/octet-stream`. Read the ID with `response.text()`. The default `local` mode keeps the JSON
 string and extension-based download type. Both modes enforce the configured file and MIME allowlists and use
 local provider keys. Hosted mode applies the captured binary type to every admitted extension on the site.
-Other file types, SAS, deletion and out-of-order chunks remain unverified on the hosted service.
+Other file types, SAS and uploads in several chunks remain unverified on the hosted service.
 
 ## Configuration keys
 
