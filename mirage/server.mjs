@@ -166,7 +166,7 @@ import {
 import { formContentStyles } from './lib/form-head.mjs';
 import { isReadLimit, unreportedFinding } from './lib/permission-limit.mjs';
 import { emptyUnmappedLiquidFetchXml, observedLiquidEntityRead } from './lib/liquid-missing-data.mjs';
-import { pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
+import { apiPathRefusal, pagePathRefusal, pageQueryRefusal } from './lib/page-request-validation.mjs';
 import { observedPageErrorResponse, platformErrorDocument } from './lib/page-error-presentation.mjs';
 import { importedPermissions, initialState } from './lib/bootstrap.mjs';
 import { refreshReferencedTables } from './lib/referenced-tables.mjs';
@@ -3102,13 +3102,27 @@ async function startSimulator(options) {
     recordDiagnostic({ code: refusal.code, path: url.pathname, message: refusal.message });
     const routed = trace.getStore();
     if (routed) routed.httpError = { code: refusal.code, message: refusal.message };
+    const body = platformErrorDocument();
     res.writeHead(refusal.status, {
       ...PAGE_HEADERS,
       ...siteHeaders(portal, { confinement: confinementPolicy(), freshNonce: true }),
       'content-type': 'text/html; charset=utf-8',
+      // HEAD names the length of the page it does not send.
+      'content-length': Buffer.byteLength(body),
       'x-sim-route': 'request-validation',
     });
-    res.end(req.method === 'HEAD' ? undefined : platformErrorDocument());
+    res.end(req.method === 'HEAD' ? undefined : body);
+  };
+  /**
+   * Answers a portal Web API request whose path a hosted site refuses, before any handler reads it: the platform's error
+   * page, also on a site with an observed page error presentation. A live site answers it itself.
+   */
+  const refuseApiPath = (req, res, url) => {
+    if (!url.pathname.startsWith('/_api/') || config().mode === 'live') return false;
+    const observed = config().observed ?? portal.observed;
+    const refusal = apiPathRefusal(req.method, url, observed, () => headerTokenRefusal(req) === null);
+    if (refusal) refusePageAddress(req, res, url, refusal);
+    return Boolean(refusal);
   };
   const recordFinding = (d, options) => {
     if (d.preset && d.code?.startsWith('PACK_CONFIGURATION_PRESET_LINK')) {
@@ -8662,6 +8676,7 @@ async function startSimulator(options) {
       appsToken,
     });
     if (hasPendingManagementSource()) await change(async () => {});
+    if (refuseApiPath(req, res, url)) return;
     // Power Pages document control (sharepoint-documents.mjs createPortalDocumentService): the /_services/sharepoint-* services
     // and the local download route under /_apps/ (before the model-driven handler, which refuses other /_apps paths).
     if (organization?.api?.sharepoint) {
@@ -9788,13 +9803,6 @@ async function startSimulator(options) {
       });
       return answer(204);
     }
-    // The path rule of a page holds for a Web API read too, before its table is looked up (recorded live 2026-12-22, two equal
-    // runs, GET): the platform's own error page. A live site answers it itself.
-    const apiPathRefusal =
-      req.method === 'GET' && url.pathname.startsWith('/_api/') && config().mode !== 'live'
-        ? pagePathRefusal(url, config().observed ?? portal.observed)
-        : null;
-    if (apiPathRefusal) return refusePageAddress(req, res, url, apiPathRefusal);
     // The Azure Blob Storage file Web API (lib/portal-file-api.mjs); a live runtime forwards it with the rest of /_api.
     if (
       url.pathname.startsWith('/_api/file/') &&

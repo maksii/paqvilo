@@ -264,11 +264,24 @@ answers the status of `GET` without a body, for a missing page too.
 
 A private site sends a visitor without its cookie to the sign-in first, but answers a refused path with 500.
 
-The path rule holds for a read through the Web API too (recorded 2026-12-22, two runs, `GET`): `/_api/x_items/a%26b` and
-`/_api/x_items(x_code='a%26b')` answer the same 500 page, not JSON. Read a row with such a key by its ID or with `$filter`.
-The query and the body of a Web API request are not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. A
-write to such a path was not recorded; Mirage handles it like any other write. The local routes under `/_sim/` do not apply
-the rule.
+The path rule holds for the portal Web API too. It answers the same 500 page, not JSON, and changes nothing. `HEAD`
+sends the headers of the page, with its length, and no body.
+
+- A read (recorded 2026-12-22, two runs): `/_api/x_items/a%26b` and `/_api/x_items(x_code='a%26b')`. Read a row with such a
+  key by its ID or with `$filter`.
+- Every method with an HTML entity after the table name (recorded, two runs): `&lt;`, `&gt;` and `&amp;`, as
+  written or percent-encoded, on a table, a row or a column. The writes were signed in and had a valid token.
+
+Not recorded, so handled as before: a write without a token, an entity in the query string, and an entity before the table
+name in a `HEAD` or a write. A write with `<`, `>` or `&` that is not part of an entity was not recorded either; Mirage applies the same
+rule to it. The query and the body are not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. The local
+routes under `/_sim/` do not apply the rule.
+
+The page has the recorded title, heading, error ID and time. The hosted script block is not replayed, so the page is
+shorter than the hosted one.
+
+A `HEAD` of a row that asks for JSON answers 406 with no body and no content type (recorded, two runs). Mirage answers so on
+a site with [`observed.webApiReadResponse: jsonnet-indented`](../../docs/configuration.md); without it, 200.
 
 The diagnostics list shows `PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST_VALIDATION` without the text.
 [`observed.requestValidation: diagnostic`](../../docs/configuration.md) turns the rule off.

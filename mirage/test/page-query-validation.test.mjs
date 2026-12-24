@@ -230,15 +230,16 @@ test('a refused character in the path of a Web API read answers the error page o
   assert.equal((await read('nosuchwidgets')).headers.get('content-type').startsWith('application/json'), true);
 });
 
-// @test-kind unproven: a write to such a path has no recording and is handled as before
-test('the path rule does not reach a Web API write', async (t) => {
+// @test-kind unproven: a write without a token, or with the character before the table name, has no recording
+test('the path rule does not reach a Web API write that was not recorded', async (t) => {
   const app = await start(t);
-  const response = await fetch(app.url + '/_api/a%26b', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
-    body: '{}',
-  });
-  assert.equal(response.headers.get('content-type').startsWith('application/json'), true);
+  const write = (route, headers = {}) =>
+    fetch(app.url + route, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
+  for (const response of [
+    await write('/_api/%26b', { __RequestVerificationToken: app.csrf }),
+    await write('/_api/a%26b'),
+  ])
+    assert.equal(response.headers.get('content-type').startsWith('application/json'), true);
 });
 
 test('query validation leaves page POST rendering and native form submission unchecked', async (t) => {

@@ -29,6 +29,23 @@ export const pagePathRefusal = (url, observed) =>
     ? refusal('PAGE_PATH_REQUEST_VALIDATION', 'Path')
     : null;
 
+const API_WRITES = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+// The part after /_api/ begins with a name, so a refused character comes after the table name.
+const NAMED_API_PATH = /^\/_api\/[^/<>&]/;
+
+/**
+ * The path rule for a portal Web API request. GET takes the rule of a page. HEAD and the writes are refused as recorded,
+ * with the character after the table name: the same page, and nothing changes. `tokenAccepted` keeps the token refusal of a
+ * write without its token.
+ */
+export function apiPathRefusal(method, url, observed, tokenAccepted) {
+  const refused = pagePathRefusal(url, observed);
+  if (!refused || method === 'GET') return refused;
+  if (!NAMED_API_PATH.test(decodedPath(url.pathname))) return null;
+  if (method === 'HEAD') return refused;
+  return API_WRITES.has(method) && tokenAccepted() ? refused : null;
+}
+
 /**
  * The values of a query as ASP.NET decodes them: it reads %u003c as a less-than sign too (recorded for a value; a name is
  * not checked).
