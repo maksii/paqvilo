@@ -3125,6 +3125,23 @@ export function createRecordHandlers({
     const projected = markCollectionShape(c, select, apply);
     return { apply, model, keys, projected };
   }
+  /**
+   * The checks of the $filter, $orderby, $select, $expand and $top of a direct collection read, for a caller that reads the rows
+   * itself (connector-runtime.mjs). They read names and types only: the caller authorizes the read.
+   */
+  function checkCollectionOptionsInternal(logical, options) {
+    const url = new URL('http://localhost/');
+    for (const [name, value] of Object.entries(options)) url.searchParams.set(name, String(value));
+    const c = {
+      url,
+      user: systemUser(),
+      dataverseHttpReader: {},
+      route: { kind: 'collection' },
+      prefer: {},
+      headers: {},
+    };
+    readCollectionOptions(c, store.resolveMapping(logical));
+  }
   const assertSortable = (mapping, path) => {
     if (path.length === 1 && fieldKind(readDefinition(mapping, path[0])) === 'multichoice')
       throw invalid('GroupBy or OrderBy Query is not supported for MultiSelectPickList Attribute Type.', '0x80050224');
@@ -9718,6 +9735,7 @@ export function createRecordHandlers({
     projectInternal,
     projectFetchedInternal,
     secureInternal,
+    checkCollectionOptionsInternal,
     // The columns a table declares as the Web API reads them (Solution schema plus system lookups): SDK reads from plug-ins
     // check their queried columns against these (local-organization-service.mjs).
     readFields: (logical) => readFieldsOf(logical),

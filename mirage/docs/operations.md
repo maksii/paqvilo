@@ -875,6 +875,8 @@ and file actions, and bound and unbound actions: a bound action needs read acces
   An action on a missing row fails with `NotFound`; its outputs are status 404 and the error code `0x80040217`.
 - `GetItem` (`$select` of direct columns and `_<lookup>_value` properties, `partitionId`) and `ListRecords` (`$select`, `$filter`, `$orderby`, `$top`,
   `$expand`, `fetchXml`, `$skiptoken`) return the Web API read projection (computed columns, column security).
+  A name that the table does not have, in any of these options, fails `ListRecords` with 400 `0x80060888`, as the Web API does
+  (recorded for `$filter`, 2026-12-24, two runs).
   `ListRecords` answers at most 5,000 rows per page with `@odata.nextLink`
   ([skip token](https://learn.microsoft.com/power-automate/dataverse/list-rows#skip-token)); the token format and link
   host differ from the platform's. `fetchXml` runs through the SDK FetchXML read and cannot combine with the OData

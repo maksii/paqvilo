@@ -810,6 +810,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 - A Power Pages flow whose Response has no body now answers the page 200 with an empty body, as online, where it answered
   `{}`. Give the Response a body, or let the page accept an empty answer before it parses JSON.
+- The flow action "List rows" now fails with 400 `0x80060888`, as online, when `$filter`, `$orderby`, `$select` or `$expand`
+  names a column or navigation that the table does not have. Before, a filter on it gave no rows. Correct the name, or add
+  the Solution that brings the column.
 - `ImportSolution` now registers the plug-in assemblies, types, steps and images of the zip. Before, they were only kept for
   the export. As in Dataverse, `PublishWorkflows` true
   [enables every step of the zip](../mirage/docs/dataverse-plugins.md#plug-in-steps-of-an-import) and false

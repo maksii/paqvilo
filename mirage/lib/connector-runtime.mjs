@@ -518,6 +518,12 @@ function listDataverseRecords(store, service, entity, p, shape) {
     const fetched = service.fetch(xml);
     return answer(shape.fetched(fetched), fetched.more_records === true);
   }
+  // The connector sends the options to the Web API, which refuses an unknown name (recorded for $filter 2026-12-24, two runs).
+  const options = ['$filter', '$orderby', '$top', '$select', '$expand'].filter((key) => (p[key] ?? '') !== '');
+  store.recordPipeline?.checkCollectionOptionsInternal?.(
+    entity,
+    Object.fromEntries(options.map((key) => [key, p[key]])),
+  );
   const q = {};
   for (const key of ['$filter', '$orderby', '$top', ...(p.$expand ? [] : ['$select'])])
     if (p[key] !== undefined) q[key] = p[key];
