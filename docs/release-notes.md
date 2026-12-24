@@ -440,9 +440,13 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   A child permission without its own web role stays closed, as on a hosted site. So do
   [the cases that are not recorded](../mirage/docs/dataverse-parity.md#inactive-parents).
 - A visitor who is not signed in now gets an empty list instead of 403 `90040120` when the only permissions for them have the
-  Contact or Account scope, or the Parent scope below one of these, as on a hosted site. Beside such a permission, one directly
-  below an inactive permission no longer shows its rows to them. The finding `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` now
-  says when an open table is open without signing in. Check for these findings first: everyone can read such a table.
+  Contact, Account or Self scope, or the Parent scope below one of these, as on a hosted site. Beside such a permission, one
+  directly below an inactive permission no longer shows its rows to them.
+- **Check permissions for anonymous users below an inactive parent permission.** On a hosted site such a permission gives its
+  rights on every row to everyone: visitors who are not signed in can change and delete every row and create new ones, also
+  when another permission hides the rows from them. Mirage does the same. Run `mirage inspect`: the finding
+  `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` now names what these visitors can do. Switch the permission off, or remove the web
+  role for anonymous users from it.
 - A Create permission of the Parent scope now admits a new row without a parent when the top permission of its chain has the
   Global, Account or Contact scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table or the form if
   every row needs one. To keep the refusal in Mirage, set `observed.parentScopeUnboundCreate: parent-required`. A create or

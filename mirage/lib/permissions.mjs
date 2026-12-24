@@ -514,10 +514,8 @@ export function buildPermissionModel(
       inactive: above?.inactive ?? parent,
       ownRoleIds,
       relationship,
-      anonymousRole:
-        observed?.anonymousDataAccess === 'blocked'
-          ? null
-          : identityModel.webRoles.find((role) => role.anonymous && ownRoleIds.includes(role.id))?.name,
+      anonymousRole: identityModel.webRoles.find((role) => role.anonymous && ownRoleIds.includes(role.id))?.name,
+      anonymousReads: observed?.anonymousDataAccess !== 'blocked',
       enhancedAuthorization,
       setting: observed?.tablePermissionOrphans,
       switchedOff: switchedOff.has(rule),
@@ -836,8 +834,9 @@ export function buildPermissionModel(
   }
   for (const rule of permissions) compile(rule);
   // Only now is it known which of the other permissions are open.
+  const anonymousRoleIds = new Set(identityModel.webRoles.filter((role) => role.anonymous).map((role) => role.id));
   for (const [rule, { effect, finding }] of belowInactive)
-    if (finding && effect === 'all') finding.message += besideOthers(rule, permissions);
+    if (finding && effect === 'all') finding.message += besideOthers(rule, permissions, anonymousRoleIds);
   const tree = permissions.map((rule) => ({
     id: rule.id,
     parentId: rule.scope === 'parent' ? rule.parentPermissionId : null,

@@ -81,19 +81,20 @@ const changeVerbs = (rule, other) =>
   [
     ['update', 'change'],
     ['delete', 'delete'],
-  ]
-    .flatMap(([operation, verb]) => (gives(rule, operation) && !(other && gives(other, operation)) ? [verb] : []))
-    .join(' and ');
+  ].flatMap(([operation, verb]) => (gives(rule, operation) && !(other && gives(other, operation)) ? [verb] : []));
+const listed = (words) => [words.slice(0, -1).join(', '), words.at(-1)].filter(Boolean).join(' and ');
 /** What the same rows are also open to. The portal checks a write and a delete as it checks a read. */
 function changes({ rule }) {
-  const verbs = changeVerbs(rule);
+  const verbs = listed(changeVerbs(rule));
   return verbs && ` They can also ${verbs} these rows.`;
 }
 /**
  * What the finding of `rule`, directly below an inactive permission, adds about the other open permissions with Read on the
  * same table: each closes only the rights that it gives itself. One that shows every row itself hides nothing.
+ * `anonymousRoleIds`: the web roles for visitors who are not signed in; when both permissions have one, it holds for them too.
  */
-export function besideOthers(rule, permissions) {
+export function besideOthers(rule, permissions, anonymousRoleIds) {
+  const anonymous = (permission) => (permission.roleIds ?? []).some((roleId) => anonymousRoleIds.has(roleId));
   return permissions
     .filter(
       (other) =>
@@ -105,9 +106,10 @@ export function besideOthers(rule, permissions) {
         !other.observedOrphanParent,
     )
     .map((other) => {
-      const verbs = changeVerbs(rule, other);
+      const verbs = listed(changeVerbs(rule, other));
       const open = verbs && `, but can still ${verbs} every row, also the hidden ones`;
-      return ` A visitor who also holds ${quoted(other)} sees only the rows of that permission${open}.`;
+      const without = verbs && anonymous(rule) && anonymous(other) ? ' So can visitors who are NOT signed in.' : '';
+      return ` A visitor who also holds ${quoted(other)} sees only the rows of that permission${open}.${without}`;
     })
     .join('');
 }
@@ -130,11 +132,20 @@ function liveSite(facts, effect, gap) {
   return `The live site then shows ${rows} ${holders}.${changes(facts)}`;
 }
 
-/** A web role for visitors who are not signed in opens the same rows to them (reads directly below: 2026-12-24, two runs). */
-const withoutSignIn = ({ rule, anonymousRole }, effect) =>
-  anonymousRole && (effect === 'all' || effect === 'filled')
-    ? ` Visitors who are NOT signed in read these rows too, because ${quoted(rule)} has the web role "${anonymousRole}".`
-    : '';
+/**
+ * A web role for visitors who are not signed in gives them each right of the permission too (directly below the inactive one:
+ * 2026-12-24, two runs). `anonymousReads`: the tenant lets them read data; they can write either way.
+ */
+function withoutSignIn({ rule, anonymousRole, anonymousReads }, effect) {
+  if (!anonymousRole || (effect !== 'all' && effect !== 'filled')) return '';
+  const verbs = [...(anonymousReads ? ['read'] : []), ...changeVerbs(rule)];
+  const rows = verbs.length ? `${listed(verbs)} these rows` : '';
+  const can = [rows, gives(rule, 'create') ? 'create new ones' : ''].filter(Boolean).join(' and ');
+  return (
+    can &&
+    `${effect === 'all' ? ' Visitors' : ' By the recorded rule visitors'} who are NOT signed in can ${can} too, because ${quoted(rule)} has the web role "${anonymousRole}". Remove this role if they should not.`
+  );
+}
 
 /** Why Mirage keeps the permission closed although the live site opens it, or null. */
 function closedBecause({ rule, parent, above, setting, switchedOff, closed }) {
@@ -159,9 +170,9 @@ function mirageAnswer(facts, effect, open) {
  * What the inactive permission `inactive` does to the permission `rule` below it: `{ open, effect, depth, inactive, message }`.
  * The other facts: `parent` (the direct parent permission), `above` (what this function gave for that parent, or null when it
  * is the inactive one), `ownRoleIds` (the active web roles that the export gives the permission itself), `relationship` (its
- * relationship metadata), `anonymousRole` (the name of its web role for visitors who are not signed in, when these can read
- * data), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans), `switchedOff` (the local copy was switched off
- * in the administration) and `closed` (Mirage has closed the permission for another reason).
+ * relationship metadata), `anonymousRole` (the name of its web role for visitors who are not signed in), `anonymousReads`
+ * (whether these can read data at all), `enhancedAuthorization`, `setting` (observed.tablePermissionOrphans), `switchedOff`
+ * (the local copy was switched off in the administration) and `closed` (Mirage has closed the permission for another reason).
  */
 export function accessBelowInactive(facts) {
   const { rule, inactive, above } = facts;

@@ -900,8 +900,7 @@ only the rights that it gives itself (recorded 2026-12-24, two runs, with a seco
 | Read              | Those of the second permission | **All rows**                   | **All rows**                  |
 | Read and Write    | Those of the second permission | Those of the second permission | **All rows**                  |
 
-**Warning:** a second permission with Read hides rows, but it does not protect them against `PATCH` and `DELETE` through
-`/_api`. A read of a hidden row answers 403 `90040120`, while a `PATCH` or `DELETE` of the same row answers 204. To protect the
+**Warning:** a second permission with Read hides rows, but it does not protect them against changes and deletion. To protect the
 rows, switch the permission below the inactive one off, or take its Write and Delete rights away. The finding below names each
 such second permission of the export.
 
@@ -909,8 +908,10 @@ One level further down, the permission has a condition of its own, the filled lo
 Mirage applies the same rule to Append and Append To, which is not recorded. A second permission with Create is not recorded
 either; each of the two then admits new rows.
 
-**Warning:** when the permission below the inactive one has the web role for anonymous users, visitors who are not signed in
-read the same rows: directly below it all rows of the table. The finding below says so
+**Warning:** when the permission directly below the inactive one has the web role for anonymous users, it gives its rights to
+everyone. Visitors who are not signed in can then read, **change and delete every row** of the table and create new ones, as
+far as the permission has these rights. A second permission with Read hides the rows from them, but does not protect the rows.
+Switch the permission off, or remove that web role from it. The finding below names these rights
 ([visitors who are not signed in](#visitors-who-are-not-signed-in)).
 
 A permission directly below the inactive one adds nothing to the
@@ -956,25 +957,42 @@ switch off in `/_sim/` stays off.
 
 #### Visitors who are not signed in
 
-For table permissions, a visitor who is not signed in is a visitor with the empty id. A Contact or Account permission with the
-web role for anonymous users, or a Parent permission below one, still counts for a read, and its condition matches nothing
-(recorded 2026-12-24, two runs):
+For table permissions, a visitor who is not signed in is a visitor with the empty id. A Contact, Account or Self permission
+with the web role for anonymous users, or a Parent permission below one, still counts for a read, and its condition matches
+nothing (recorded 2026-12-24, two runs):
 
 | Permissions with the role                                           | List, `fetchXml` and Liquid           | Read by id      |
 | ------------------------------------------------------------------- | ------------------------------------- | --------------- |
 | None                                                                | 403 `90040120`, and no rows in Liquid | 403 `90040120`  |
-| Contact, Account, or Parent below one of them                       | 200 without rows                      | 403 `90040120`  |
+| Contact, Account, Self, or Parent below one of them                 | 200 without rows                      | 403 `90040120`  |
 | Only one directly below an [inactive permission](#inactive-parents) | **All rows**                          | 200 for any row |
 | That one and a Contact permission                                   | 200 without rows                      | 403 `90040120`  |
 
 The query compares with `00000000-0000-0000-0000-000000000000`, in an OData list with the same id in braces. A row with an empty
-lookup does not match. These cases are not recorded:
+lookup does not match. Below a Self permission, an OData list compares the lookup itself and joins no contact. Mirage sends
+that form for signed-in visitors too, which is not recorded.
+
+**Warning:** a permission directly below an inactive one gives such a visitor each of its rights on **every row** of the table:
+they can change and delete all rows and create new ones. That stays so when a Contact permission with only Read hides the
+rows from them: a table that looks empty to them is not protected (recorded 2026-12-24, two runs, for the portal Web API). In
+Mirage the same rights apply to the Delete and Deactivate services and to a create form.
+
+Check each permission that has the web role for anonymous users and a parent permission:
+
+- Look for `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` in `mirage inspect`. The text names what these visitors can do.
+- Switch the permission off together with its parent permission, or remove the web role for anonymous users from it.
+- Give Create, Write and Delete to that web role only where everyone may change the table.
+- Do not rely on an empty list, or on `observed.tablePermissionOrphans: closed`: that setting closes the table in Mirage only.
+
+These cases are not recorded:
 
 - A row that really holds the empty id: Mirage keeps it closed.
-- Changes by such a visitor: Contact, Account, Self and Parent permissions of an active chain give none in Mirage. A
-  permission below an inactive one gives its rights as it does to other visitors.
-- Joins and `$expand`: Mirage shows no row of a table that only such permissions cover.
-- A chain that ends in the Self scope: Mirage answers 403, as a site does for a Self permission on contacts.
+- A permission two or more levels below an inactive one: Mirage applies the rule for visitors who are signed in.
+- Changes through a Contact, Account, Self or Parent permission of an active chain: Mirage refuses them.
+- Changes beside a second permission that gives Write or Delete too: in Mirage the permission below the inactive one still
+  opens every row to a visitor who is not signed in.
+- Joins and `$expand`: Mirage shows no row of a table that only Contact, Account or Self permissions, or Parent ones below
+  them, cover.
 
 #### Parent-scope create
 

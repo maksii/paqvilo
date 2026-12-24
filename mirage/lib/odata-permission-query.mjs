@@ -538,6 +538,14 @@ export function authoredScalarODataFetch(table, params, { resolveAttribute, isTe
           grant.id,
           chain.length,
         );
+      // The key of a Self row is the lookup itself, so its table is not joined (recorded 2026-12-24, two runs, for one lookup
+      // and a visitor who is not signed in; the form of the query does not depend on the id).
+      const [own] = chain;
+      if (chain.length === 1 && current.scope === 'self' && terminal.attrs.attribute === own.to) {
+        const direct = condition(own.from, 'eq', terminal.attrs.value);
+        terminalConditions.splice(-1, 1, { ...direct.attrs });
+        return filter([condition(own.from, 'not-null'), direct]);
+      }
       const wrap = (relations, expression, type) => {
         let result = expression;
         for (const r of [...relations].reverse()) {

@@ -1629,7 +1629,6 @@ test("Web API responses carry the site's HTTP/* headers and no X-Content-Type-Op
 });
 
 test('Self, Contact and Account grants give anonymous visitors no row', async (t) => {
-  const denied = "You don't have permission to read the contact table.";
   for (const scope of ['self', 'contact', 'account']) {
     const { json } = await start(t, {
       state: anonymousState([
@@ -1637,15 +1636,10 @@ test('Self, Contact and Account grants give anonymous visitors no row', async (t
       ]),
     });
     const read = await json('/_api/contacts?$select=fullname');
-    // The site compares with the empty id under Contact and Account: a list without rows (recorded 2026-12-24, two runs).
-    if (scope !== 'self') {
-      assert.deepEqual([read.status, read.body.value], [200, []], scope);
-      continue;
-    }
-    assert.equal(read.status, 403, scope);
-    assert.deepEqual(read.body.error, { code: '90040120', message: denied }, scope);
+    // The site compares with the empty id: a list without rows (recorded 2026-12-24, two runs).
+    assert.deepEqual([read.status, read.body.value], [200, []], scope);
   }
-  // A parent chain counts when it ends in a global grant, not when it ends in Self.
+  // A parent chain that ends in a global grant shows its rows, one that ends in Self shows none.
   const chain = (rootScope) =>
     anonymousState([
       { id: 'root', entity: 'account', scope: rootScope, roles: ['Anonymous Users'], operations: ['read'] },
@@ -1663,7 +1657,7 @@ test('Self, Contact and Account grants give anonymous visitors no row', async (t
   assert.equal(viaGlobal.status, 200);
   assert.deepEqual(viaGlobal.body.value.map((row) => row.fullname).sort(), ['Ada Lovelace', 'Bob Stone']);
   const viaSelf = await (await start(t, { state: chain('self') })).json('/_api/contacts?$select=fullname');
-  assert.equal(viaSelf.status, 403);
+  assert.deepEqual([viaSelf.status, viaSelf.body.value], [200, []]);
   // A signed-in contact keeps its Self grant.
   const signedIn = anonymousState([
     { id: 'own', entity: 'contact', scope: 'self', roles: ['Authenticated Users'], operations: ['read'] },

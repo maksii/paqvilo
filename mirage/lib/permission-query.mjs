@@ -38,12 +38,12 @@ const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
 export const isAnonymous = (identity) => !identity.admin && !identity.id && !identity.contactId;
 /**
  * The id that a Contact, Account or Self permission compares its column with, or null. For a visitor who is not signed in the
- * portal sends the empty id, so the condition stands and matches nothing (recorded 2026-12-24, two runs, for Contact and
- * Account). A signed-in visitor without an account and the Self scope are not recorded.
+ * portal sends the empty id, so the condition stands and matches nothing (recorded 2026-12-24, two runs, for each of the
+ * three scopes). A signed-in visitor without an account is not recorded.
  */
 export function visitorId(identity, scope) {
   const own = scope === 'account' ? identity.accountId : (identity.contactId ?? identity.id);
-  return own || (scope !== 'self' && isAnonymous(identity) ? EMPTY_ID : null);
+  return own || (isAnonymous(identity) ? EMPTY_ID : null);
 }
 /** The lookup column that each right of this permission only asks to be filled, further below an inactive permission. */
 export const filledLookup = (grant) => grant.observedOrphanAncestor?.field;

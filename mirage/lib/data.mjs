@@ -5620,16 +5620,16 @@ export class DataStore {
   }
   /**
    * Whether a table permission counts for a visitor without a contact. For a read, the
-   * Contact and Account scopes and parent chains rooted in them count: the portal compares
-   * with the empty id (visitorId), so a list answers 200 without rows and a read by id 403
-   * 90040120 (recorded 2026-12-24, two runs). Natively, a Self grant on the Anonymous Users
-   * role still answers 403 to an anonymous contacts read. Writes are not recorded: none of
-   * these scopes gives one.
+   * Contact, Account and Self scopes and parent chains rooted in them count: the portal
+   * compares with the empty id (visitorId), so a list answers 200 without rows and a read by
+   * id 403 90040120 (recorded 2026-12-24, two runs). Writes through these scopes are not
+   * recorded: none of them gives one. A permission directly below an inactive one gives each
+   * of its rights (recorded 2026-12-24, two runs).
    */
   grantsWithoutContact(rule, operation, seen = new Set()) {
     const scope = rule.scope ?? 'global';
     if (scope === 'global' || scope === 'custom') return true;
-    if (scope === 'contact' || scope === 'account') return operation === 'read' || operation === PARENT_OF_READ;
+    if (['contact', 'account', 'self'].includes(scope)) return operation === 'read' || operation === PARENT_OF_READ;
     if (rule.observedOrphanParent?.field) return true;
     if (scope !== 'parent' || seen.has(rule.id)) return false;
     seen.add(rule.id);

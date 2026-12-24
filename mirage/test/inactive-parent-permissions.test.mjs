@@ -17,7 +17,7 @@ import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.m
 const id = (tail) => `20000000-0000-4000-8000-0000000000${tail}`;
 const ME = id('0c');
 const ROLE = id('70');
-const SCOPE = { global: 756150000, contact: 756150001, account: 756150002, parent: 756150003 };
+const SCOPE = { global: 756150000, contact: 756150001, account: 756150002, parent: 756150003, self: 756150004 };
 const OPEN = 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED';
 const CLOSED = 'PERMISSION_PARENT_MISSING';
 const text = { dataverseType: 'nvarchar' };
@@ -989,6 +989,10 @@ function anonymousRecords(change, open, second) {
     ]),
   );
 }
+const PIPELINES = {
+  default: undefined,
+  'native-classic': { tablePermissionQueryPipeline: 'native-classic', odataPermissionQueryPipeline: 'native-classic' },
+};
 function anonymousState() {
   const initial = state();
   const row = (x_partid, x_name, [step, person]) => ({
@@ -1058,12 +1062,8 @@ test('the OData list query of a visitor who is not signed in', () => {
 
 // @test-kind security+unproven: no recording has a row that holds the empty id; it stays closed to a visitor who is not signed in on every lane and pipeline, also joined and expanded
 test('a row that holds the empty id is closed to a visitor who is not signed in', async (t) => {
-  const pipelines = {
-    tablePermissionQueryPipeline: 'native-classic',
-    odataPermissionQueryPipeline: 'native-classic',
-  };
   const joined = `<fetch><entity name="x_item">${NAME}<link-entity name="x_part" from="x_item" to="x_itemid" alias="j">${NAME}</link-entity></entity></fetch>`;
-  for (const observed of [undefined, pipelines]) {
+  for (const observed of Object.values(PIPELINES)) {
     const records = anonymousRecords(middleInactive, [...CHAIN, 'own', 'items'], true);
     records.refs = permission('47', 'Refs', 'x_ref', 'global', { adx_entitypermission_webrole: [ANONYMOUS_ROLE] });
     const initial = anonymousState();
@@ -1088,7 +1088,200 @@ test('a row that holds the empty id is closed to a visitor who is not signed in'
   }
 });
 
-// @test-kind unproven: the writes of a visitor who is not signed in are not recorded; a Contact, Account or Parent permission of an active chain gives none
+const NOT_SIGNED_IN = { roles: ['Anonymous Users'], roleIds: [ANONYMOUS_ROLE], roleSource: 'memberships' };
+const enabled = (...tables) =>
+  tables
+    .map(
+      (table) =>
+        `- adx_name: Webapi/${table}/enabled\n  adx_value: "true"\n- adx_name: Webapi/${table}/fields\n  adx_value: "${table}id"\n`,
+    )
+    .join('');
+const equalTo = (attribute, value, alias) =>
+  `<condition ${alias ? `entityname="${alias}" ` : ''}attribute="${attribute}" operator="eq" value="${value}" />`;
+const self = permission('49', 'Self', 'contact', 'self');
+for (const [name, permitted, { table, tails, list, filter, link = '' }] of [
+  [
+    'Account',
+    { own: permission('49', 'Own', 'x_acct', 'account', { adx_accountrelationship: 'x_account_acct' }) },
+    {
+      table: 'x_acct',
+      tails: ['51', '52', '54'],
+      list: equalTo('x_account', `{${NOBODY}}`),
+      filter: equalTo('x_account', NOBODY),
+    },
+  ],
+  [
+    'Self',
+    { own: self },
+    {
+      table: 'contact',
+      tails: ['0c', '0d'],
+      list: equalTo('contactid', `{${NOBODY}}`),
+      filter: equalTo('contactid', NOBODY),
+    },
+  ],
+  [
+    'Parent under Self',
+    {
+      own: self,
+      cases: permission('50', 'Cases', 'x_case', 'parent', {
+        adx_parententitypermission: id('49'),
+        adx_parentrelationship: 'x_person_case',
+      }),
+    },
+    {
+      table: 'x_case',
+      tails: ['91', '92', '93'],
+      list: `<condition attribute="x_person" operator="not-null" />${equalTo('x_person', `{${NOBODY}}`)}`,
+      filter: equalTo('contactid', NOBODY, 'generated_alias_contact_0'),
+      link: '<link-entity name="contact" from="contactid" to="x_person" alias="generated_alias_contact_0" link-type="outer" />',
+    },
+  ],
+])
+  for (const [pipeline, observed] of Object.entries(PIPELINES))
+    // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: the only permission of a visitor who is not signed in has the Account or Self scope, or the Parent scope below Self; the answers and the queries
+    test(`one scoped permission shows no row without a sign-in (${name}, ${pipeline})`, async (t) => {
+      const records = Object.fromEntries(
+        Object.entries(permitted).map(([key, record]) => [
+          key,
+          { ...record, adx_entitypermission_webrole: [ANONYMOUS_ROLE] },
+        ]),
+      );
+      const initial = state();
+      initial.tables.contact.push({ contactid: id('0d'), fullname: 'Grace', statecode: 0 });
+      initial.tables.x_acct.push({ x_acctid: id('54'), x_name: 'A4', x_account: null });
+      initial.tables.x_case = [
+        { x_caseid: id('91'), x_name: 'C1', x_person: ref('0c', 'contact') },
+        { x_caseid: id('92'), x_name: 'C2', x_person: ref('0d', 'contact') },
+        { x_caseid: id('93'), x_name: 'C3', x_person: null },
+      ];
+      const settings = { 'portal/sitesetting.yml': enabled('contact', 'x_acct', 'x_case') };
+      const directory = await writeExport(t, records, RELATIONSHIPS, { ...anonymousRole, ...settings });
+      const { app, api } = await start(t, directory, { initial, observed, anonymous: true });
+      const key = `${table}id`;
+      const xml = `<fetch><entity name="${table}"><attribute name="${key}"/></entity></fetch>`;
+      const answer = await api(`${table}s?$select=${key}&$count=true`);
+      assert.deepEqual([answer.status, answer.body.value, answer.body['@odata.count']], [200, [], 0]);
+      assert.deepEqual(names(await api(`${table}s?fetchXml=${encodeURIComponent(xml)}`)), []);
+      for (const tail of tails) assert.deepEqual(names(await api(`${table}s(${id(tail)})?$select=${key}`)), REFUSED);
+
+      const { store } = app;
+      const options = {
+        permissions: store.state.permissions,
+        identity: NOT_SIGNED_IN,
+        mappings: store.state.mappings,
+        rules: store.rules.bind(store),
+      };
+      const sent = (compile) => compile(xml, options).xml.replace(/>\s+</g, '><');
+      assert.ok(sent(compileODataPermissionQuery).includes(`<filter type="and">${list}</filter>`));
+      const query = sent(compilePermissionFetchXml);
+      assert.match(query, /^<fetch [^>]*distinct="true"/);
+      assert.ok(query.endsWith(`<filter type="and">${oneOf(filter)}</filter>${link}</entity></fetch>`), query);
+    });
+
+for (const second of [false, true])
+  for (const [pipeline, observed] of Object.entries(PIPELINES)) {
+    const beside = second ? 'beside a second one with Read' : 'alone';
+    const open = async (t, { extra = {}, prepare = () => {} } = {}) => {
+      const records = anonymousRecords(middleInactive, [...CHAIN, 'own'], second);
+      const initial = anonymousState();
+      prepare(initial);
+      const directory = await writeExport(t, records, RELATIONSHIPS, { ...anonymousRole, ...extra });
+      const site = await start(t, directory, { initial, observed, anonymous: true });
+      const rows = () => site.app.store.state.tables.x_part;
+      return { ...site, rows, stored: (row) => rows().find((entry) => entry.x_partid === pairId(row)) };
+    };
+
+    // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: directly below an inactive permission, a permission with every right for visitors who are not signed in lets them change and delete each row and create one, also beside a second Contact permission with Read, which hides the rows; without the token nothing changes; the query of the Write and the Delete right has the empty filter
+    test(`a visitor who is not signed in writes every open row (${beside}, ${pipeline})`, async (t) => {
+      const { app, api, write, rows, stored } = await open(t);
+      assert.deepEqual(names(await api('x_parts?$select=x_name')), second ? [] : PAIR_ROWS.toSorted());
+      const refused = await fetch(`${app.url}/_api/x_parts(${pairId('own')})`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ x_name: 'changed' }),
+      });
+      const { error } = await refused.json();
+      assert.deepEqual([refused.status, error.code], [401, '90040107']);
+      assert.equal(
+        error.message,
+        'Request validation failed : The required anti-forgery form field "__RequestVerificationToken" is not present.',
+      );
+      assert.equal(stored('own').x_name, 'own');
+      for (const row of PAIR_ROWS) {
+        assert.equal((await write('PATCH', `x_parts(${pairId(row)})`, { x_name: `new ${row}` })).status, 204, row);
+        assert.equal(stored(row).x_name, `new ${row}`);
+        assert.equal((await write('DELETE', `x_parts(${pairId(row)})`)).status, 204, row);
+        assert.equal(stored(row), undefined);
+      }
+      assert.equal((await write('POST', 'x_parts', { x_name: 'created' })).status, 204);
+      assert.deepEqual(
+        rows().map((row) => row.x_name),
+        ['created'],
+      );
+      const { store } = app;
+      for (const operation of ['update', 'delete']) {
+        const { xml } = compilePermissionFetchXml(rowsOf('x_part'), {
+          permissions: store.state.permissions,
+          identity: NOT_SIGNED_IN,
+          mappings: store.state.mappings,
+          rules: store.rules.bind(store),
+          operation,
+        });
+        const query = xml.replace(/>\s+</g, '><');
+        assert.ok(query.includes(permissionFilter), query);
+        assert.doesNotMatch(query, /distinct|<condition|<link-entity/);
+      }
+    });
+
+    // @test-kind unproven: these writes were recorded with the portal Web API; the services behind lists and forms ask the same permission check
+    test(`the services of lists and forms do the same without a sign-in (${beside}, ${pipeline})`, async (t) => {
+      const form = yaml({ adx_entityformid: 'new', adx_name: 'New', adx_entityname: 'x_part', adx_mode: 100000000 });
+      const { app, rows, stored } = await open(t, {
+        extra: { 'portal/basic-forms/new/New.basicform.yml': form },
+        prepare: (initial) => {
+          Object.assign(initial.mappings.x_part.fields, {
+            statecode: { dataverseType: 'state' },
+            statuscode: { dataverseType: 'status' },
+          });
+          for (const row of initial.tables.x_part) Object.assign(row, { statecode: 0, statuscode: 1 });
+          initial.simulator.componentSchemas = {
+            new: { entity: 'x_part', fields: [{ name: 'x_name' }] },
+          };
+        },
+      });
+      const post = async (route, token, body) => {
+        const response = await fetch(app.url + route, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-requested-with': 'XMLHttpRequest',
+            __RequestVerificationToken: token,
+          },
+          body: JSON.stringify(body),
+        });
+        return [response.status, await response.text()];
+      };
+      for (const row of PAIR_ROWS) {
+        const reference = { LogicalName: 'x_part', Id: pairId(row) };
+        const service = (action, body) => post(`/_services/${action}/${id('01')}`, app.portalToken, body);
+        assert.deepEqual(await service('action-deactivate', { entityReference: reference }), [204, ''], row);
+        assert.equal(stored(row).statecode, 1);
+        assert.deepEqual(await service('entity-grid-delete', reference), [204, ''], row);
+        assert.equal(stored(row), undefined);
+      }
+      const [status, text] = await post('/__sim/forms/entityform/new/submit', app.csrf, {
+        values: { x_name: 'by form' },
+      });
+      assert.ok(status < 300, `${status} ${text}`);
+      assert.deepEqual(
+        rows().map((row) => row.x_name),
+        ['by form'],
+      );
+    });
+  }
+
+// @test-kind unproven: only the writes directly below an inactive permission are recorded for a visitor who is not signed in; a Contact, Account or Parent permission of an active chain gives none
 test('a scoped permission gives a visitor who is not signed in no write', async (t) => {
   const records = anonymousRecords(allActive, [...CHAIN, 'own'], true);
   Object.assign(records.own, { adx_create: true, adx_write: true, adx_delete: true });
@@ -1102,23 +1295,39 @@ test('a scoped permission gives a visitor who is not signed in no write', async 
   assert.equal(JSON.stringify(app.store.state.tables.x_part), before);
 });
 
-// @test-kind contract: the finding says plainly that an open table is open without signing in, only when the permission has the web role for that
-test('the finding warns that visitors who are not signed in read the open rows', async (t) => {
-  for (const [open, change] of [
-    [CHAIN, middleInactive],
-    [CHAIN, undefined],
-    [[], middleInactive],
+// @test-kind contract: the finding says plainly what visitors who are not signed in can do with an open table, by the rights of the permission, and only when it has the web role for them
+test('the finding names each right that visitors who are not signed in have', async (t) => {
+  const message = async ({ change = middleInactive, open = CHAIN, second = false, rights = {}, observed } = {}) => {
+    const records = anonymousRecords(change, open, second);
+    Object.assign(records.parts, rights);
+    const { findings } = await start(t, await writeExport(t, records, RELATIONSHIPS, anonymousRole), { observed });
+    return findings().find(({ entity }) => entity === 'x_part').message;
+  };
+  const can = (what) =>
+    ` Visitors who are NOT signed in can ${what} too, because "Parts" has the web role "Anonymous Users". Remove this role if they should not. Mirage does the same.`;
+  const everything = can('read, change and delete these rows and create new ones');
+  const blocked = { anonymousDataAccess: 'blocked' };
+  const readOnly = { adx_create: false, adx_write: false, adx_delete: false };
+  for (const [options, expected] of [
+    [{}, everything],
+    [{ change: undefined }, everything],
+    [{ rights: { adx_delete: false } }, can('read and change these rows and create new ones')],
+    [{ rights: { adx_write: false, adx_create: false } }, can('read and delete these rows')],
+    [{ rights: readOnly }, can('read these rows')],
+    // The tenant control stops reads, not writes.
+    [{ observed: blocked }, can('change and delete these rows and create new ones')],
   ]) {
-    const directory = await writeExport(t, anonymousRecords(change, open, false), RELATIONSHIPS, anonymousRole);
-    const { findings } = await start(t, directory);
-    const { message } = findings().find(({ entity }) => entity === 'x_part');
-    const warning =
-      ' Visitors who are NOT signed in read these rows too, because "Parts" has the web role "Anonymous Users". Mirage does the same.';
-    assert.equal(message.includes(warning), open.length > 0, message);
+    const text = await message(options);
+    assert.ok(text.includes(expected), text);
   }
-  const directory = await writeExport(t, anonymousRecords(middleInactive, CHAIN, false), RELATIONSHIPS, anonymousRole);
-  const { findings } = await start(t, directory, { observed: { anonymousDataAccess: 'blocked' } });
-  assert.doesNotMatch(findings().find(({ entity }) => entity === 'x_part').message, /NOT signed in/);
+  assert.doesNotMatch(await message({ open: [] }), /NOT signed in/);
+  assert.doesNotMatch(await message({ rights: readOnly, observed: blocked }), /NOT signed in/);
+
+  const hidden =
+    ' A visitor who also holds "Own parts" sees only the rows of that permission, but can still change and delete every row, also the hidden ones.';
+  const both = await message({ open: [...CHAIN, 'own'], second: true });
+  assert.ok(both.endsWith(`${hidden} So can visitors who are NOT signed in.`), both);
+  assert.ok((await message({ second: true })).endsWith(hidden));
 });
 
 // @test-kind unproven: no recording has Append or Append To on both permissions; the rule recorded for Read, Write and Delete is applied
