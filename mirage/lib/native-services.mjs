@@ -2124,7 +2124,7 @@ export async function executeGridQuery(model, request, context) {
   const viewLength = root.children.length;
   const parentOptions = applyRelationship(fetch, model, context.secure?.parent, context);
   applyLookupRelatedRecordFilter(fetch, model, request, store);
-  const gridNodes = root.children.slice(viewLength);
+  const gridNodes = new Set(root.children.slice(viewLength));
   applyUserFilters(fetch, model, request, identity, context.portal.website?.id);
   if (context.workflowRecordId)
     root.children.push(
@@ -2175,7 +2175,7 @@ export async function executeGridQuery(model, request, context) {
   const lcid = context.secure?.choiceLabelLcid;
   const languageOption = lcid == null ? {} : { language: { lcid } };
   const kind = gridReadKind(model, request, context);
-  const addedLinks = linksBelow(fetch).flatMap((link, index) => (gridNodes.includes(link) ? [index] : []));
+  const addedLinks = linksBelow(fetch).flatMap((link, index) => (gridNodes.has(link) ? [index] : []));
   const options = { ...languageOption, ...parentOptions, ...viewOptionsOf(kind, view, addedLinks, context) };
   const read = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
   const answer = readGridPage(fetch, read, kind);

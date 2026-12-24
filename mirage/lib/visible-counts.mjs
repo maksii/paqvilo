@@ -27,7 +27,7 @@ export function createVisibleCounter(store) {
     const authorization = store.portalAuthorization;
     const parts = [store.dataRevision(), store.state, permissionsNow(), store.observed, authorization, ...sources];
     // By identity: the counts must not keep a replaced state in memory until somebody counts again.
-    const now = parts.map(identityOf);
+    const now = parts.map((part) => identityOf(part));
     if (!sameParts(basis, now) || visitors.size >= MAX_VISITORS) visitors.clear();
     basis = now;
     const visitor = JSON.stringify([identity, authorization?.mappingFailed(identity) ?? false]);

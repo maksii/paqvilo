@@ -70,7 +70,7 @@ import {
   primaryNameSide,
   stageImageSet,
 } from './plugin-images.mjs';
-import { captureSdkResponse, captureSdkResponseAsync } from './plugin-response.mjs';
+import { captureSdkResponse, captureSdkResponseAsync, upsertOutputs } from './plugin-response.mjs';
 import { convertSdkQuery } from './plugin-query-conversion.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 import { runtimeConstructorSettings } from './plugin-constructor-configuration.mjs';
@@ -89,7 +89,6 @@ import {
 import { formatPipelineTargets, pipelineFormattedValues } from './plugin-formatted-values.mjs';
 import { assertUserEnabled, privilegeDeniedError } from './dataverse-security.mjs';
 import { bridgeTargetInputs, bulkTargetsCollection, writesTargets } from './plugin-single-multiple.mjs';
-import { upsertOutputs } from './plugin-response.mjs';
 const sha = (value) => createHash('sha256').update(value).digest('hex'),
   uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const fail = (message, code = 'LocalPluginClrConfiguration', status = 409) => {
