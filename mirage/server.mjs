@@ -8768,7 +8768,9 @@ async function startSimulator(options) {
   // A hosted site refuses a /_api address over its length limit before the application reads it (api-address-length.mjs).
   // A request for the connected site is left to that site (live.request reports it). The local Liquid dataset binding
   // is Mirage's own: a hosted site gets no such request, so its address has no limit.
+  // The length comes first: reading the configuration copies the simulator state, and nearly every address is short.
   const refuseLongAddress = (req, res, url) => {
+    if (!longApiAddress(req.url)) return false;
     if (config().mode === 'live' || portalEndpoint(req.method, url.pathname)?.mode === 'live') return false;
     if (req.headers['x-paqvilo-local-binding'] === 'dataset') return false;
     const finding = reportLongAddress(req.url);
