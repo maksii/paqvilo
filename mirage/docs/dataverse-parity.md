@@ -1183,7 +1183,8 @@ and column.
   rows of `$expand=children` in a collection read stay masked; in the read of one row they are clear. Beside `fetchXml` the
   option answers 400 `0x80060888`. SOAP and plug-ins accept it as a request parameter, also for FetchXML.
 
-The paging cookie of a query ordered by a masked column is not recorded. Mirage leaves the values out and pages by number.
+The paging cookie of a query ordered by a masked column is not recorded. Mirage leaves the values out and pages by number, also
+when only a `RetrieveMultiple` plug-in step adds the order, and for the queries of a portal.
 
 Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.

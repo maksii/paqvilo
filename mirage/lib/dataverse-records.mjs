@@ -2200,6 +2200,16 @@ export function createRecordHandlers({
   };
   // Column security for the same reads: the store evaluates every table's rows with the columns the caller cannot read nulled
   // (api.fieldSecurity.rowMask), so no filter, order, aggregate, join, lambda or $expand option observes a hidden value.
+  // concealedColumn names the columns the caller gets masked: a query that orders by one, also when only a RetrieveMultiple step
+  // puts the order there, has no paging cookie, which would hold the stored values.
+  const columnSecurityOf = (c) => {
+    const fs = fieldSecurity();
+    const view = { unmask: c.unmasked === true, single: false };
+    return {
+      backendRowsMask: (name) => fs.rowMask(c.user, name),
+      concealedColumn: (logical, column) => Boolean(fs.resultMask?.(c.user, logical, column, view)),
+    };
+  };
   const rowsOptionsOf = (c, readId = null) => {
     const fs = fieldSecurity?.();
     return {
@@ -2209,7 +2219,7 @@ export function createRecordHandlers({
       bypassStepIds: c.bypassStepIds,
       ...(c.sdkQuery ? { sdkQuery: c.sdkQuery } : {}),
       sdkResponseToken: c.sdkResponseToken,
-      ...(fs?.rowMask ? { backendRowsMask: (name) => fs.rowMask(c.user, name) } : {}),
+      ...(fs?.rowMask ? columnSecurityOf(c) : {}),
     };
   };
   // Web API reads add their request inputs to the Retrieve/RetrieveMultiple Target-less parameters (native recorder
@@ -4728,17 +4738,6 @@ export function createRecordHandlers({
     }
   }
   const asPaths = (names) => names.map((name) => [name]);
-  // Whether a FetchXML query orders by a column the caller reads masked. Its pages go by their number then: a cookie would
-  // hold the stored values of the page, and one the caller wrote with a guess would tell on which side of it a value lies.
-  const ordersByMasked = (c, xml) =>
-    fetchFrames(xml).frames.some(({ entity, orders }) =>
-      orders.some((name) =>
-        security()?.resultMask?.(c.user, store.resolveMapping(entity).logicalName, name, {
-          unmask: c.unmasked === true,
-          single: false,
-        }),
-      ),
-    );
   // The aggregates of the root's own columns a direct read refuses for their type, whoever asks (recorded 2026-12-23, two
   // runs): the largest or smallest text of a hidden column, which the check of the document leaves to column security
   // (nativeFetchSchemaOf), and any count of a money column.
@@ -4803,18 +4802,16 @@ export function createRecordHandlers({
   /**
    * SDK reads (local organization service): the Web API column-security rules for a FetchXML text or OData params read
    * outside the handlers. Throws for a masked operand (400 0x80041155) or a hidden aggregate (403); returns the store
-   * options that null the columns the caller cannot read ({ backendRowsMask } or {}). sdk: a read of a plug-in or a flow,
+   * options of the caller's column security (columnSecurityOf, or {}). sdk: a read of a plug-in or a flow,
    * which answers as the Web API is recorded to; every other caller refuses each masked operand.
    */
   function secureInternal(c, logical, { fetchXml = null, params = null, unmask = false, sdk = false } = {}) {
     const fs = security();
     if (!fs) return {};
     const context = { ...internalContext(c), unmasked: unmask === true, sdkRead: sdk };
-    let paging = {};
     if (fetchXml != null) {
       assertFetchOperands(context, fetchXml);
       if (sdk) assertSecuredExtremes(fetchXml);
-      if (sdk && ordersByMasked(context, fetchXml)) paging = { pagesByNumber: true };
     } else {
       const p = new URLSearchParams(
         params instanceof URLSearchParams
@@ -4832,9 +4829,7 @@ export function createRecordHandlers({
       );
       if (p.has('$apply')) assertApply(context, mapping, p);
     }
-    return context.user && fs.rowMask
-      ? { ...paging, backendRowsMask: (name) => fs.rowMask(context.user, name) }
-      : paging;
+    return context.user && fs.rowMask ? columnSecurityOf(context) : {};
   }
   // Formatted FetchXML row: hidden secured columns are nulled on the root and on each link-entity under its alias prefix.
   // An attribute given its own alias keeps that key, which the prefix does not reach, so it is nulled by key.
@@ -5754,8 +5749,7 @@ export function createRecordHandlers({
     const authored = xml;
     if (besideFetch) xml = withFetchOptions(c, mapping, xml);
     if (webApi) xml = withODataOptions(c, xml);
-    const pagesByNumber = answersRecorded(c) && ordersByMasked(c, xml);
-    const fetched = store.fetchXml(xml, c.identity, { ...fetchXmlOptions(c, mapping, webApi), pagesByNumber });
+    const fetched = store.fetchXml(xml, c.identity, fetchXmlOptions(c, mapping, webApi));
     const format = (page) =>
       projectPage(() => formatFetchPage(c, mapping, page, { xml, authored, order, paged, besideFetch, webApi }));
     return typeof fetched?.then === 'function' ? fetched.then(format) : format(fetched);

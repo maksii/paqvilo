@@ -1037,6 +1037,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   instead. `UnMaskedData=true` beside `fetchXml` answers 400 `0x80060888`, and the rows of `$expand=children` stay masked in a
   collection read with `UnMaskedData=true`.
 - A `RetrieveMultiple` plug-in step on a table no longer gives plug-ins and flows the stored values of its masked columns.
+- When a `RetrieveMultiple` plug-in step orders a query by a column that the caller reads masked, the paging cookie no longer
+  shows the stored values. This applies to the Web API, SOAP, plug-ins, Liquid `fetchxml` and `/_api`. On a portal it also
+  applies to a hidden column and to `@odata.nextLink`. Such a FetchXML answer has no usable paging cookie: ask for the next
+  page by its number.
 - SOAP and plug-in queries answer groups and aggregates over a hidden whole number or text as the Web API does, instead of 403
   `0x8004f508`.
 - `ExecuteCosmosSqlQuery` refuses every query of an elastic table that has a secured column, also for a System

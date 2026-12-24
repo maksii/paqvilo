@@ -2564,19 +2564,22 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     end,
     more = false,
     pagingCookie = null;
+  // No cookie names the values of an order on a column the caller may not see, and one the caller wrote is no guess of them.
+  const concealed = !plan.aggregate && ordersByConcealed(orderSpecs);
+  const askedCookie = concealed ? null : plan.pagingCookie;
   if (plan.top != null) end = Math.min(plan.top, entities.length);
   else {
     start = (plan.page - 1) * plan.pageSize;
     // Over the Web API the conversion has already refused a cookie the query reads (fetchxml-native.mjs); one it ignores
     // pages by offset.
     let cookie = null;
-    if (plan.pagingCookie && plan.dataverseWebApi) {
+    if (askedCookie && plan.dataverseWebApi) {
       try {
-        cookie = parsePagingCookie(plan.pagingCookie);
+        cookie = parsePagingCookie(askedCookie);
       } catch {
         cookie = null;
       }
-    } else if (plan.pagingCookie) cookie = parsePagingCookie(plan.pagingCookie);
+    } else if (askedCookie) cookie = parsePagingCookie(askedCookie);
     if (cookie && cookieSupported && cookie.page === plan.page - 1 && keys.length) {
       const seek = seekIndex(cookie, keys);
       if (seek != null) start = seek;
@@ -2593,7 +2596,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   }
   if (plan.dataverseWebApi && plan.aggregate) assertDatePartExtremes(pageEntities);
   if (plan.top == null && cookieSupported && pageEntities.length)
-    pagingCookie = buildCookie(plan.page, keys.slice(start, end));
+    pagingCookie = concealed ? null : buildCookie(plan.page, keys.slice(start, end));
   else if (plan.dataverseWebApi && plan.aggregate && plan.top == null && orderSpecs.length)
     pagingCookie = aggregatePagingCookie(plan.page, orderSpecs, columns);
   else if (
@@ -2636,6 +2639,13 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   Object.defineProperty(result, 'diagnostics', { value: plan.diagnostics ?? [], enumerable: false });
   Object.defineProperty(result, 'stats', { value: stats, enumerable: false });
   return result;
+
+  function ordersByConcealed(specs) {
+    return specs.some(({ order, alias }) => {
+      const table = mappingOf.get(aliasNode(alias));
+      return Boolean(table && ctx.concealedColumn?.(table.logicalName, order.attrs.attribute));
+    });
+  }
 
   // A date column grouped by a date part reads as that part for every aggregate of the same column, so a min or a max with a
   // value cannot be written as a date (live q17 p.aggregate.46, .57; open5 part.*: not for a null one).

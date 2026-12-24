@@ -684,6 +684,21 @@ export function createPortalAuthorization({
       if (!(enhanced(identity) || portalRequest)) return false;
       return Boolean(fieldSecurity()?.maskedFor?.(reader(identity), logical, column));
     },
+    /**
+     * null, or (table, column) => whether maskRow keeps the stored value of the column from that reader. A visitor's own column
+     * security empties a hidden column before the read (rowMasker), so only its masked columns count there.
+     */
+    concealedColumn(identity, { portalRequest = false } = {}) {
+      const fls = fieldSecurity();
+      if (!fls?.resultMask || !(enhanced(identity) || portalRequest)) return null;
+      let user, emptied;
+      return (logical, column) => {
+        user ??= reader(identity);
+        emptied ??= enhanced(identity) && mappedUser(identity) != null;
+        if (fls.resultMask(user, logical, column, { unmask: false, single: true })) return true;
+        return !emptied && (fls.hiddenFrom(user, logical, column) || !fls.canRead(user, logical, column));
+      };
+    },
     /** Whether a portal reader may restore or stream the bytes of a raw attachment column. */
     canReadRawColumn(identity, logical, column, recordId) {
       const fls = fieldSecurity();

@@ -7728,8 +7728,9 @@ export class DataStore {
               moreRecords: skip + values.length < (options.portalRequest && paging.relatedTop ? count : totalLimit),
               totalCount: count,
               // The page's first and last order-column values (cursorText), which the paging cookie carries so the
-              // next page resumes after the last row's values (keysetPage), not after a row that may be gone.
-              ...(rows.length && order.length
+              // next page resumes after the last row's values (keysetPage), not after a row that may be gone. A visitor who
+              // may not see one of them gets none: the page then resumes after that row.
+              ...(rows.length && order.length && !this.ordersByConcealed(ctx, m, order, options)
                 ? {
                     order: order.map(({ path }) => {
                       const first = sortOptions.valueOf(rows[0], path);
@@ -10900,7 +10901,7 @@ export class DataStore {
         ? this.portalApplicationUserContext(identity)
         : null;
     const buildPlan = () => planFetch(parseFetchXml(xml), planOptions);
-    let validated = options.fetchCache
+    const validated = options.fetchCache
       ? options.fetchCache.plan(JSON.stringify([xml, planOptions]), buildPlan)
       : buildPlan();
     // A visitor who may not read the table gets an empty result without that check (recorded 2026-12-23, two runs).
@@ -10919,8 +10920,6 @@ export class DataStore {
       this.tableReadGuards?.get(rootMapping.logicalName)?.({ fetchRoot: validated.root });
     const elastic = isElastic(rootMapping);
     const count = Number(validated.fetch.attrs.count);
-    // The rows are ordered by a value the caller may not see: no cookie names it, and one the caller wrote is no guess of it.
-    if (options.pagesByNumber === true) validated = { ...validated, pagingCookie: null };
     const plan = elastic
       ? {
           ...validated,
@@ -11046,6 +11045,7 @@ export class DataStore {
           }
         : undefined,
       sortable: (logical, attribute) => this.sortableColumn(logical, attribute),
+      concealedColumn: this.concealedColumnOf(identity, options),
       allowAggregateNameOrder: options.allowAggregateNameOrder,
       lookupName: ctx.lookupName,
       identity: applicationUser ? { ...identity, portalApplicationUser: applicationUser } : identity,
@@ -11056,10 +11056,34 @@ export class DataStore {
         ? (rows, column, value) => options.fetchCache.equalRows(rows, column, value)
         : undefined,
     });
-    if (options.pagesByNumber === true) answer.paging_cookie = null;
     // Column security of an SDK caller's rows, before a RetrieveMultiple step or the SDK types read them.
     options.projectAnswer?.(answer);
     return answer;
+  }
+  /** Whether an OData read of a visitor orders by a column whose stored value the visitor may not see. */
+  ordersByConcealed(ctx, mapping, order, options) {
+    const concealed = this.concealedColumnOf(ctx.identity, { portalRequest: options.portalRequest });
+    return (
+      Boolean(concealed) &&
+      order.some(({ path }) =>
+        concealed(
+          this.pathMapping(ctx, mapping, path.slice(0, -1)).logicalName,
+          path.at(-1).replace(/^_(.+)_value$/, '$1'),
+        ),
+      )
+    );
+  }
+  /**
+   * (table, column) => whether the caller of a FetchXML read may not see the stored values of a column: the test of a Dataverse
+   * Web API or SDK read (options.concealedColumn), of a visitor, or of both.
+   */
+  concealedColumnOf(identity, options) {
+    const visitor = this.portalAuthorization?.concealedColumn?.(identity, {
+      portalRequest: options.portalRequest === true,
+    });
+    const caller = options.concealedColumn;
+    if (!visitor || !caller) return visitor ?? caller;
+    return (logical, column) => caller(logical, column) || visitor(logical, column);
   }
   /**
    * The error of a RetrieveMultiple whose plug-in rebound its query to another table. Hosted session F1 (DATA-01e, two runs,

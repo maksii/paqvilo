@@ -292,6 +292,51 @@ test('a page ordered by a masked column has no stored value in its cookie and ta
   assert.equal((await read(guess(500))).names, 'P3 P7');
 });
 
+// @test-kind security: no recording of these paging cookies; an order that only a step puts on a masked column shows its stored values there
+test('a RetrieveMultiple step that orders by a masked column puts no stored value in a paging cookie', async (t) => {
+  const { store } = organization;
+  const { pluginPipeline, pluginPipelineActive } = store;
+  t.after(() => Object.assign(store, { pluginPipeline, pluginPipelineActive }));
+  // A bound of an ordered column with a value, however often its quotes are escaped.
+  const SHOWN = /<x_(?:whole|text)_\w [^>]*(?:last|first)=(?:[\\"&]|quot;|amp;)+[\w-]/;
+  let order;
+  let place = '</entity>';
+  store.pluginPipelineActive = ({ operation }) => operation === 'retrievemultiple';
+  store.pluginPipeline = ({ operation, stage, query }) => {
+    if (operation === 'retrievemultiple' && stage === 20)
+      query.query = query.query.replace(/<order [^>]*>/, '').replace(place, `${order}${place}`);
+  };
+  const asked = fetchXml(
+    'count="1" page="1"',
+    '<attribute name="x_name"/><order attribute="x_name"/><link-entity name="x_box" from="x_boxid" to="x_box"></link-entity>',
+  );
+  const decoded = (text) => decodeURIComponent(decodeURIComponent(text));
+  const paths = {
+    'Web API': async () => {
+      const answer = await organization.call('reader', 'GET', `x_parts?fetchXml=${q(asked)}`);
+      return decoded(JSON.stringify(answer));
+    },
+    SOAP: async () => decoded((await organization.soap('reader', soapBody(asked))).text),
+    'plug-in': async () => JSON.stringify(inPlugin(asked)),
+  };
+  // A row without a value comes first, so each order is descending.
+  for (const [path, read] of Object.entries(paths))
+    await t.test(path, async () => {
+      for (const name of ['x_whole_m', 'x_text_m', 'x_whole_r', 'x_whole_h']) {
+        for (place of ['</entity>', '</link-entity>']) {
+          order = `<order attribute="${name}" descending="true"/>`;
+          const answer = await read();
+          assert.match(answer, /P\d/, `${order}${place}`);
+          assert.doesNotMatch(answer, SHOWN, `${order}${place}`);
+        }
+      }
+      // The cookie of an order on a column without security keeps its values.
+      place = '</entity>';
+      order = '<order attribute="x_name" descending="true"/>';
+      assert.match(await read(), /<x_name last=\\*(?:"|&quot;|&amp;quot;)P7/);
+    });
+});
+
 // @test-kind contract: the finding names the column a masked reader tests through a relationship, once per read
 test('a condition that tests a masked column through a relationship is reported', async () => {
   const found = [];
