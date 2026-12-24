@@ -6,8 +6,9 @@ import path from 'node:path';
 import { collectAnalysisInputs } from '../../lense/analysis/inventory.mjs';
 import { encodeInserts } from './liquid-request-text.mjs';
 import { lineCounter } from './portal-fetch-top.mjs';
+import { liquidCodeEnd } from './text-scanning.mjs';
 
-const QUOTED = String.raw`'[^']*'|"[^"]*"`;
+const QUOTED = `'[^']*'|"[^"]*"`;
 const PATH = new RegExp(String.raw`^[a-z_][\w-]*(?:\.[\w-]+|\[(?:${QUOTED})\])*$`, 'i');
 const REQUEST_TEXT = new RegExp(String.raw`^(?:(?:request\.)?params(?:\.[\w-]+|\[(?:${QUOTED})\])|request\.url)$`);
 const USER_TEXT = /^user\.(?:adx_|mspp_)?(?:fullname|firstname|middlename|lastname|nickname|jobtitle|description)$/;
@@ -27,6 +28,23 @@ const ADVICE = {
   include: 'a hosted site quotes this text of the visitor as HTML when no such template exists. Never include by it.',
   culture: 'a hosted site quotes this text of the visitor as HTML when it is no culture. Use a fixed culture.',
 };
+
+/** The outputs and tags of a template, each as { 0: code, index }. A mark that nothing ends is text. */
+function* codeOf(text) {
+  const mark = /\{[{%]/g;
+  let tagsEnd = true;
+  for (let start = mark.exec(text); start; start = mark.exec(text)) {
+    const isTag = start[0] === '{%';
+    if (isTag && !tagsEnd) continue;
+    const end = liquidCodeEnd(text, mark.lastIndex, isTag);
+    // Without another end the rest of the text is not read again for each mark.
+    if (end >= 0) {
+      yield { 0: text.slice(start.index, end), index: start.index };
+      mark.lastIndex = end;
+    } else if (isTag) tagsEnd = false;
+    else return;
+  }
+}
 
 /** One output or tag: { at, end, form, reads, writes, value, passes }; `reads` is what `form` hands to the page. */
 function statement({ 0: code, index: at }) {
@@ -58,7 +76,7 @@ function resolved({ reads, at }, writers) {
 /** The visitor's texts that a template prints as HTML: { offset, form }, in order; `form` is a key of ADVICE. */
 function* unencodedVisitorTexts(source) {
   const text = source.replaceAll(NOT_RUN, (block) => block.replaceAll(/[^\r\n]/g, ' '));
-  const statements = [...text.matchAll(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g)].map(statement);
+  const statements = Array.from(codeOf(text), statement);
   const inserts = encodeInserts(source);
   const encoded = (part) => part !== undefined && inserts.some(({ at }) => at >= part.at && at < part.end);
   const writers = Map.groupBy(statements, ({ writes }) => writes);

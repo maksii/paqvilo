@@ -17,6 +17,7 @@ const FOUND = [
   ['{% assign a = params.q %}{% assign b = params.w %}{{ a }}{{ b }}', 'output'],
   ["{% assign r = params %}{{ r.q }}{{ r['q'] }}", 'output'],
   ['{% assign r = request.params %}{{ r.q }}', 'output'],
+  ['{% x {{- params.q }}', 'output'],
   ['{% include params.q %}', 'include'],
   ['{%- assign part = params.q -%}{% include part %}', 'include'],
   ["{{ 5 | format: 'N2', params.q }}", 'culture'],
@@ -35,6 +36,8 @@ const NOT_FOUND = [
   '{{- params.q | integer }}',
   '{%- assign a = params.q | url_escape -%}{{ a }}',
   '{{- request.path }}{{- user.id }}{{- user.roles | size }}{{- params.q.size }}',
+  // Nothing ends the output, however often it begins.
+  '{% x {{- params.q '.repeat(50_000),
   // Not certainly the text of the visitor.
   "{%- assign a = params.q -%}{%- assign a = 'x' -%}{{ a }}",
   '{%- assign a = params.q -%}{% capture a %}x{% endcapture %}{{ a }}',
