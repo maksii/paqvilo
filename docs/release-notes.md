@@ -347,7 +347,7 @@ Then check the lists below for what your project uses.
   requests also work on tables that no form or list offers: check who holds Delete and Write, Anonymous Users included.
 - Delete, Deactivate and Activate requests of `/_services/` answer as a live site. Without `X-Requested-With:
 XMLHttpRequest` or without the anti-forgery token they get the 500 error page and do nothing: a script with `fetch` must
-  send both headers. Without the right a signed-in contact gets 403 with the text of the portal in `Message` and without
+  send both headers. A signed-in contact whose token the site did not issue gets the same page, where the answer was 403. Without the right a signed-in contact gets 403 with the text of the portal in `Message` and without
   `InnerError`, and a visitor who is not signed in gets **200** with that text and the 403 in `X-Responded-JSON`. Correct
   clients and tests that take this 200 for a success; the trace still names the missing permission. The page shows a
   refusal to a contact and sends a visitor to the sign-in.

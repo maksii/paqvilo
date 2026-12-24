@@ -9680,6 +9680,7 @@ async function startSimulator(options) {
         // The browser's visitor id, resolved for this request (lib/visitor-session.mjs); null without a visitor cookie.
         visitor: trace.getStore()?.visitor ?? null,
         csrf: headerToken(req),
+        tokenRefusal: () => headerTokenRefusal(req),
         issueCsrf: () => requestTokens.issue(req, res),
         expectedBodyCsrf: (supplied) => requestTokens.expected(req, supplied),
         pairedTokenCookie: pairedPortalRequest(req),

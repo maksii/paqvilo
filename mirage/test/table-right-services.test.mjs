@@ -151,11 +151,60 @@ test('a row outside the Contact scope is refused with the texts of a missing rig
   }
 });
 
-// @test-kind security: a token that does not match was not recorded: it is refused, and nothing changes
-test('a request with a wrong token is refused', async (t) => {
-  const { send, contact, rows } = await site(t, 'Editor', ALL);
-  for (const service of Object.keys(TEXT)) {
-    assert.equal((await send(service, { ...contact, __RequestVerificationToken: 'f'.repeat(64) })).status, 403);
-    assert.deepEqual(rows(), ACTIVE);
+const otherCharacter = (token) => token.slice(0, -1) + (token.endsWith('0') ? '1' : '0');
+/** The headers of a browser of the signed-in contact: its cookies and the token that belongs to them. */
+async function browserSession(app, contact) {
+  const issued = await fetch(`${app.url}/_layout/tokenhtml`, {
+    headers: { 'sec-fetch-site': 'same-origin', cookie: contact.cookie },
+  });
+  return {
+    ...contact,
+    'sec-fetch-site': 'same-origin',
+    cookie: `${contact.cookie}; ${issued.headers.getSetCookie()[0].split(';')[0]}`,
+    __RequestVerificationToken: /value="([0-9a-f]{64})"/.exec(await issued.text())[1],
+  };
+}
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a permitted Delete, Deactivate or Activate of a signed-in contact with a token that the site did not issue (an invented text, a real token with one character changed, an empty header, no header) answers 500 with the error page and changes nothing; with the right token it answers 204
+test('a signed-in contact with a wrong anti-forgery token gets the error page and changes nothing', async (t) => {
+  const { app, send, contact, rows } = await site(t, 'Editor', ALL);
+  const browser = await browserSession(app, contact);
+  const changed = (session, token) => ({ ...session, __RequestVerificationToken: token });
+  for (const [service, after] of [
+    ['action-deactivate', INACTIVE],
+    ['action-activate', ACTIVE],
+    ['entity-grid-delete', []],
+  ]) {
+    const before = rows();
+    for (const [name, headers] of [
+      ['an invented text', changed(contact, 'this-is-not-a-token')],
+      ['another text of the length of a token', changed(contact, 'f'.repeat(64))],
+      ['one character changed', changed(contact, otherCharacter(app.portalToken))],
+      [
+        "one character of a browser's token changed",
+        changed(browser, otherCharacter(browser.__RequestVerificationToken)),
+      ],
+      ['an empty header', changed(contact, '')],
+      ['no header', changed(contact, undefined)],
+    ]) {
+      assertErrorPage(await send(service, headers));
+      assert.deepEqual(rows(), before, `${service}: ${name}`);
+    }
+    assertDone(await send(service, contact));
+    assert.deepEqual(rows(), after, service);
   }
+});
+
+// @test-kind security+unproven: not recorded, so refused with 403 as before: a wrong token of a visitor who is not signed in, and a token that the site issued to another browser
+test('a wrong token of a visitor and a token of another browser are refused', async (t) => {
+  const { app, send, contact, rows } = await site(t, 'Editor', ALL);
+  const [first, second] = [await browserSession(app, contact), await browserSession(app, contact)];
+  for (const service of Object.keys(TEXT))
+    for (const headers of [
+      { ...AJAX, __RequestVerificationToken: 'f'.repeat(64) },
+      { ...second, __RequestVerificationToken: first.__RequestVerificationToken },
+    ]) {
+      assert.equal((await send(service, headers)).status, 403, service);
+      assert.deepEqual(rows(), ACTIVE);
+    }
 });

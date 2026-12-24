@@ -2959,13 +2959,17 @@ const NOT_A_SCRIPT_REQUEST = 'PortalScriptRequestRequired';
 /**
  * Delete, Deactivate and Activate ask for the exact X-Requested-With of a script and for the anti-forgery token before
  * everything else: without one of them the site answers its error page and does nothing, whatever the rights are
- * (recorded 2026-12-24, two runs). A token that does not match was not recorded and gets the 403 of verifyToken.
+ * (recorded 2026-12-24, two runs). For a signed-in contact a token that the site did not issue is answered in the same
+ * way (recorded 2026-12-24, two runs). Not recorded, and left to the 403 of verifyToken: such a token of a visitor who is
+ * not signed in, and a token that the site issued to another browser or sign-in.
  */
-function requireScriptRequest(req) {
+function requireScriptRequest(req, { identity, tokenRefusal }) {
   if (req.headers['x-requested-with'] !== 'XMLHttpRequest')
     fail('The service needs the header X-Requested-With: XMLHttpRequest.', 500, NOT_A_SCRIPT_REQUEST);
   if (!req.headers.__requestverificationtoken)
     fail('The service needs the header __RequestVerificationToken.', 500, NOT_A_SCRIPT_REQUEST);
+  if ((identity?.contactId || identity?.id) && tokenRefusal?.() === 'undecryptable')
+    fail('The anti-forgery token is invalid.', 500, NOT_A_SCRIPT_REQUEST);
 }
 
 /**
@@ -4560,7 +4564,7 @@ export function antiForgeryCookie(csrf) {
       res.end();
       return true;
     }
-    if (SCRIPT_SERVICES.has(normalized)) requireScriptRequest(req);
+    if (SCRIPT_SERVICES.has(normalized)) requireScriptRequest(req, context);
     verifyToken(req, context.csrf);
     if (GRID_INSIGHT_SERVICES.has(normalized)) {
       // A list's chart data and AI summary stream answer 400 for a list without a chart or an AI summary (hosted F3

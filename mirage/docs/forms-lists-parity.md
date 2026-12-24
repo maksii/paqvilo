@@ -430,8 +430,11 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
 - After a refused click on a form or a list the page is not loaded again: the dialog closes, an alert in `.notifications`
   shows the message, and the buttons and the row stay. The page of a visitor who is not signed in leaves for the sign-in
   address without a message (both recorded 2026-12-24, two runs). A modern list shows its error view; not recorded.
-- Not recorded, and answered by Mirage in its own way: a token that does not match (403), the `/_services/` addresses of
-  the table-specific actions without these headers, and a Delete that a subgrid refuses by its own configuration.
+- For a signed-in contact a token that the site did not issue gets the same 500 as a missing one, and nothing is done:
+  an invented text, a real token with one character changed, or an empty header (recorded 2026-12-24, two runs).
+- Not recorded, and answered by Mirage in its own way: such a token of a visitor who is not signed in and a token that
+  was issued to another browser or sign-in (both 403), the `/_services/` addresses of the table-specific actions without
+  these headers, and a Delete that a subgrid refuses by its own configuration.
 - The request of the table-specific actions under a criterion is not recorded. Mirage
   checks it again in the write: a record that does not match, also a bare `<filter>`, answers 403
   `FormActionNotEnabled`, and an aggregate or grouped criterion, one on another table and one that is not valid FetchXML
