@@ -1093,7 +1093,7 @@ describe('a job that its COUNT holds', () => {
   test('is not paused once it is canceled or its pattern is cleared', async () => {
     const canceled = await held();
     await patch(canceled.t, canceled.id, { statecode: 3, statuscode: 32 });
-    assert.deepEqual(codeOf(await failure(patch(canceled.t, canceled.id, PAUSE))).slice(0, 2), [400, '0x80044165']);
+    assert.deepEqual(codeOf(await failure(patch(canceled.t, canceled.id, PAUSE))).slice(0, 2), [400, '0x80044167']);
     const cleared = await held();
     const start = { recurrencestarttime: new Date(START).toISOString() };
     assert.deepEqual(codeOf(await failure(patch(cleared.t, cleared.id, { ...PAUSE, ...start }))).slice(0, 2), [
@@ -1244,6 +1244,67 @@ test('a run is a job of its own, and only without a COUNT does the job wait for 
     '0x80044165',
     'The state transition requested is not valid for the current state. Current state: 2, current status: 22, target state: 3.',
   ]);
+});
+
+// @test-kind observation: a recurring bulk delete at 2/22 refused these requests, the pause and the DELETE seen on two jobs and the second cancel on one; a cancel at 2/20 gave 2/22 and one of a waiting job 3/32; recorded 2026-12-24
+test('a job that is being canceled refuses a pause, a cancel and a delete, and a waiting job is canceled at once', async () => {
+  const t = await setup();
+  const patch = (id, body) => t.send('PATCH', PATCH_JOB(id), { body });
+  const state = (id) => [job(t, id).statecode, job(t, id).statuscode];
+  const cancel = { statecode: 3, statuscode: 32 };
+  const waiting = await waitingDaily(t);
+  assert.deepEqual(state(waiting), [1, 10]);
+  assert.equal((await patch(waiting, cancel)).status, 204);
+  assert.deepEqual(state(waiting), [3, 32]);
+
+  const id = await recurring(t, 'FREQ=DAILY;COUNT=2');
+  await t.flush();
+  assert.deepEqual(state(id), [2, 20]);
+  assert.equal((await patch(id, cancel)).status, 204);
+  assert.deepEqual(state(id), [2, 22]);
+  const refused = (to) =>
+    `The state transition requested is not valid for the current state. Current state: 2, current status: 22, target state: ${to}.`;
+  for (const [request, code, message] of [
+    [() => patch(id, { statecode: 1, statuscode: 10 }), '0x80044167', refused(1)],
+    [() => patch(id, cancel), '0x80044165', refused(3)],
+    [
+      () => t.send('DELETE', PATCH_JOB(id)),
+      '0x8004416a',
+      'Cannot delete async operation unless it is in Completed state.',
+    ],
+  ]) {
+    assert.deepEqual(codeOf(await failure(request())), [400, code, message]);
+    assert.deepEqual(state(id), [2, 22]);
+  }
+});
+
+// The recording holds a job without a live run; one whose run is still ending is at 2/22 too.
+test('a pause does not undo the cancel of a job whose run is still ending', async () => {
+  const t = await setup();
+  await t.widget('Old', 2);
+  const held = holdDelete(t, 1);
+  const { JobId } = (await t.submit({ QuerySet: [retire(2)] })).body;
+  const running = t.flush();
+  await held.reached;
+  const patch = (body) => t.send('PATCH', PATCH_JOB(JobId), { body });
+  await patch({ statecode: 3, statuscode: 32 });
+  assert.equal(codeOf(await failure(patch({ statecode: 1, statuscode: 10 })))[1], '0x80044167');
+  held.release();
+  await running;
+  assert.deepEqual([job(t, JobId).statecode, job(t, JobId).statuscode], [3, 32]);
+});
+
+// @test-kind compatibility: Microsoft Learn, Web service error codes (AsyncOperationInvalidStateChangeToReady, ToSuspended, ToComplete and AsyncOperationInvalidStateChange): the code names the refused target state
+test('another refused state change of a job answers the code of its target state', async () => {
+  const t = await setup();
+  const id = await recurring(t, '');
+  const refused = async (statecode) => codeOf(await failure(t.send('PATCH', PATCH_JOB(id), { body: { statecode } })));
+  assert.equal((await refused(1))[1], '0x80044167');
+  assert.equal((await refused(2))[1], '0x80044162');
+  await t.flush();
+  assert.deepEqual([job(t, id).statecode, job(t, id).statuscode], [3, 30]);
+  assert.equal((await refused(0))[1], '0x80044166');
+  assert.equal((await refused(1))[1], '0x80044167');
 });
 
 test('the run of a recurring job keeps its counts and failures, and the job starts again at zero', async () => {

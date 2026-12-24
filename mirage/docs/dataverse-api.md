@@ -1153,14 +1153,19 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   | `COUNT`, more runs to come | In Progress (2/20) without a new date; a new `postponeuntil` is stored and starts nothing |
   | `COUNT`, the last run      | Completed (3/30); the pattern and `postponeuntil` stay                                    |
 
-  A cancel of a job that its `COUNT` holds In Progress is 204 and leaves it Canceling (2/22). A second cancel answers 400
-  `0x80044165` and a delete 400 `0x8004416a`, also after its pattern was cleared. Whether its next run comes on the
-  natural day was not recorded, because the recording did not last a day; here it does, and the job is Completed after
-  as many runs as `COUNT` says. It does not run again once it is canceled or its pattern is cleared.
+  A cancel of a job that its `COUNT` holds In Progress is 204 and leaves it Canceling (2/22); a waiting job (1/10) is
+  Canceled (3/32) at once. A job at 2/22 refuses a pause with 400 `0x80044167`, a second cancel with 400 `0x80044165`
+  and a delete, also after its pattern was cleared, with 400 `0x8004416a` (recorded 2026-12-24, seen on one or two
+  jobs). Other refused state changes are not recorded; they answer the code that Learn gives for the target state:
+  `0x80044166` for Ready, `0x80044167` for Suspended, `0x80044165` for Completed and `0x80044162` for Locked. Whether
+  the next run of a job with a `COUNT` comes on the natural day was not recorded, because the recording did not last a
+  day; here it does, and the job is Completed after as many runs as `COUNT` says. It does not run again once it is
+  canceled or its pattern is cleared.
 
-  The pause of a job that its `COUNT` holds is not recorded yet. Here it waits at once (1/10) with its next date in
-  `postponeuntil`. A resume (0/0) starts it on that date, or at once when the date has passed; missed days are skipped. A
-  canceled one answers 400 `0x80044165`, and one without its pattern 400 `0x80044168`.
+  The pause and the resume of a job that its `COUNT` holds are not recorded, because no further jobs ran in the
+  recorded environment. Here it waits at once (1/10) with its next date in `postponeuntil`. A resume (0/0) starts it
+  on that date, or at once when the date has passed; missed days are skipped. The pause of one without its pattern
+  answers 400 `0x80044168`.
 
 - A waiting bulk delete that recurs takes a PATCH of its schedule (recorded). `postponeuntil` is stored as sent and the
   job runs at that time. `recurrencepattern` with `recurrencestarttime` stores both and moves `postponeuntil` to the

@@ -409,21 +409,24 @@ function checkJobColumns(data, existing) {
   if (data.recurrencepattern) data.submission = JSON.stringify({ ...storedObject(existing.submission), runs: 1 });
 }
 
-const cancelingRefusal = (to) =>
+// A refused state change of a job: the code names the target state (Learn "Web service error codes",
+// AsyncOperationInvalidStateChange...). The text and the codes of the targets Suspended and Completed are recorded for a job
+// at Canceling (2026-12-24, seen on two jobs and on one); the other refusals are not recorded.
+const REFUSED_TARGETS = {
+  [STATE.Ready]: '0x80044166',
+  [STATE.Suspended]: '0x80044167',
+  [STATE.Completed]: '0x80044165',
+};
+const refusedTransition = (existing, to) =>
   invalid(
-    `The state transition requested is not valid for the current state. Current state: ${STATE.Locked}, current status: ${CANCELING}, target state: ${to}.`,
+    `The state transition requested is not valid for the current state. Current state: ${existing.statecode}, current status: ${existing.statuscode}, target state: ${to}.`,
     'InvalidRequest',
-    { innerCode: '0x80044165' },
+    { innerCode: REFUSED_TARGETS[to] ?? '0x80044162' },
   );
-// A job that is being canceled cannot be canceled again.
-function assertNotCanceling(existing, from, to) {
-  if (from === STATE.Locked && to === STATE.Completed && Number(existing.statuscode) === CANCELING)
-    throw cancelingRefusal(to);
-}
 
 // A job that its COUNT holds has no run that could finish a pause: it waits (1/10) at once, with the time of its next run in
 // postponeuntil, as a job without a COUNT does. A resume then starts it at that time, or at once when it has passed. A job
-// that would not run again (canceled, or its pattern cleared) is not paused. None of this is recorded.
+// that would not run again, because its pattern was cleared, is not paused. None of this is recorded.
 const pausedHeldJob = (existing, postponeuntil) => {
   const submission = storedObject(existing.submission);
   delete submission.heldUntil;
@@ -435,7 +438,6 @@ const pausedHeldJob = (existing, postponeuntil) => {
   };
 };
 function pauseHeldJob(data, existing, held) {
-  if (Number(existing.statuscode) === CANCELING) throw cancelingRefusal(STATE.Suspended);
   if (!existing.recurrencepattern || data.recurrencepattern === null) throw notRecurring();
   Object.assign(data, pausedHeldJob(existing, data.postponeuntil ?? held));
 }
@@ -454,9 +456,9 @@ function checkJobUpdate(data, existing, running) {
     return;
   }
   const key = `${from}>${to}`;
-  assertNotCanceling(existing, from, to);
-  const status = TRANSITIONS[key];
-  if (status === undefined) throw invalid(`A system job cannot move from state ${from} to state ${to}.`);
+  // A job that is being canceled takes no other state.
+  const status = Number(existing.statuscode) === CANCELING ? undefined : TRANSITIONS[key];
+  if (status === undefined) throw refusedTransition(existing, to);
   if ('statuscode' in data && Number(data.statuscode) !== status)
     throw invalid(`A system job moving to state ${to} takes status ${status}.`);
   if (running && TRANSITIONAL[key] !== undefined) {
