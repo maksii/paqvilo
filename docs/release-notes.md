@@ -552,6 +552,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A recurring bulk delete keeps its job: the job waits for its next date (1/10), and each run is a completed job of its
   own with its counts. Do not look for a new waiting job after a run. With a `COUNT` the job stays In Progress (2/20)
   until its last run; a pause makes it wait (1/10) until you resume it.
+- Resuming a waiting bulk delete starts it at once, also before its date. To keep the date, send no resume. A bulk delete
+  that was paused while it waits does not start on its date until you resume it.
+- Reads of `asyncoperations` no longer return `submission`, a column of Mirage's own.
 - A refused state change of a system job answers the code of its target state, such as `0x80044167` for a pause. A job
   that is being canceled (2/22) can no longer be paused.
 - A bulk delete job of an imported state whose stored request cannot be read fails, and Mirage starts without it.

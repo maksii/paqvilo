@@ -1171,10 +1171,17 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   day; here it does, and the job is Completed after as many runs as `COUNT` says. It does not run again once it is
   canceled or its pattern is cleared.
 
-  The pause and the resume of a job that its `COUNT` holds are not recorded, because no further jobs ran in the
-  recorded environment. Here it waits at once (1/10) with its next date in `postponeuntil`. A resume (0/0) starts it
-  on that date, or at once when the date has passed; missed days are skipped. The pause of one without its pattern
-  answers 400 `0x80044168`.
+  A pause (1/10) of a waiting recurring job is 204; the state, the dates and the pattern stay. A resume (0/0) starts
+  the job at once, although its date is still to come; after the run it waits for the next date of its pattern, not
+  for a date that was set by hand, or stays In Progress with a `COUNT` (recorded 2026-12-24, two jobs that had not run
+  before; after the run one job each). Paused again while it waits, it does not change (one job).
+
+  Not recorded, because no further jobs ran in the recorded environment: whether a paused job starts on its date, and
+  a pause of a job at 2/20 or at 0/0. Here a paused job does not start until it is resumed, and a pause at 0/0 answers
+  400 `0x80044167`. A job that its `COUNT` holds waits at once when it is paused (1/10), with its next date in
+  `postponeuntil`; without its pattern the pause answers 400 `0x80044168`. A resume that also sends a new
+  `postponeuntil` waits for that time. A bulk delete that does not recur follows the same rules; the recording covers
+  daily ones only, and no other system job recurs here.
 
 - A waiting bulk delete that recurs takes a PATCH of its schedule (recorded). `postponeuntil` is stored as sent and the
   job runs at that time. `recurrencepattern` with `recurrencestarttime` stores both and moves `postponeuntil` to the

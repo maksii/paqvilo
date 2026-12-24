@@ -29,6 +29,7 @@ import { readStateFile } from '../lib/state-storage.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { workOf } from '../lib/work-counter.mjs';
 import { install as installDataMessages } from '../lib/dataverse-data-messages.mjs';
+import { accessApplication, startOrderAccess } from './support/order-access.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -1022,6 +1023,119 @@ test('a job that its COUNT holds keeps its state after a restart and runs on its
   assert.deepEqual([job(restarted, id).statuscode, runsOf(restarted, id).length], [30, 1]);
 });
 
+describe('a waiting recurring job', () => {
+  const PAUSE = { statecode: 1, statuscode: 10 };
+  const RESUME = { statecode: 0, statuscode: 0 };
+  const patch = async (t, id, body) =>
+    assert.equal((await t.send('PATCH', PATCH_JOB(id), { body })).status, 204, JSON.stringify(body));
+  // What a client sees of the job, the state of its operation row and the number of its finished runs.
+  const seen = (t, id) => {
+    const row = job(t, id);
+    const { statecode, statuscode } = operation(t, id);
+    const times = [row.postponeuntil, row.recurrencestarttime].map((time) => (Date.parse(time) - START) / DAY);
+    return [
+      row.statecode,
+      row.statuscode,
+      ...times,
+      row.recurrencepattern,
+      statecode,
+      statuscode,
+      runsOf(t, id).length,
+    ];
+  };
+  const DAILY = 'FREQ=DAILY;INTERVAL=1';
+  // A job that is due now; its next run is moved one day ahead before it has run.
+  const moved = async (pattern = DAILY) => {
+    const t = await setup();
+    const id = await recurring(t, pattern, { StartDateTime: new Date(START + 60e3).toISOString() });
+    job(t, id).recurrencestarttime = new Date(START).toISOString();
+    await patch(t, id, { postponeuntil: new Date(START + 1.5 * DAY).toISOString() });
+    return { t, id };
+  };
+
+  // @test-kind observation: pause and resume of waiting daily bulk deletes that had not run, recorded 2026-12-24: the pause and the resume on two jobs, the state after the run on one job with and one without a COUNT, the second pause on the one without
+  test('shows no change when it is paused, and starts at once when it is resumed', async () => {
+    for (const [pattern, after] of [
+      [DAILY, [1, 10, 1, 0, DAILY, 1, 10, 1]],
+      [`${DAILY};COUNT=3`, [2, 20, 1.5, 0, `${DAILY};COUNT=3`, 2, 20, 1]],
+    ]) {
+      const { t, id } = await moved(pattern);
+      const waiting = [1, 10, 1.5, 0, pattern, 1, 10, 0];
+      assert.deepEqual(seen(t, id), waiting);
+      await patch(t, id, PAUSE);
+      assert.deepEqual(seen(t, id), waiting);
+      t.time.now += 10 * 60e3;
+      await t.flush();
+      assert.deepEqual(seen(t, id), waiting);
+      await patch(t, id, RESUME);
+      assert.deepEqual(seen(t, id), [0, 0, 1.5, 0, pattern, 0, 0, 0]);
+      await t.flush();
+      assert.deepEqual(seen(t, id), after);
+      if (pattern !== DAILY) continue;
+      await patch(t, id, PAUSE);
+      await t.flush();
+      assert.deepEqual(seen(t, id), after);
+    }
+  });
+
+  test('does not start on its date while it is paused, also after a restart or a move', async () => {
+    const { t, id } = await moved();
+    await patch(t, id, PAUSE);
+    await patch(t, id, { postponeuntil: new Date(START + DAY).toISOString() });
+    t.time.now += 3 * DAY;
+    await t.flush();
+    assert.equal(runsOf(t, id).length, 0);
+    const restarted = await setup({ state: t.store.state });
+    restarted.time.now = t.time.now;
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [1, 10, 1, 0, DAILY, 1, 10, 0]);
+    await patch(restarted, id, RESUME);
+    await restarted.flush();
+    assert.deepEqual(seen(restarted, id), [1, 10, 4, 0, DAILY, 1, 10, 1], 'one run for all missed days');
+    restarted.time.now += DAY;
+    await restarted.flush();
+    assert.equal(runsOf(restarted, id).length, 2, 'it runs on its dates again');
+  });
+
+  test('that was resumed starts at once after a restart', async () => {
+    const { t, id } = await moved();
+    await patch(t, id, RESUME);
+    const restarted = await setup({ state: t.store.state });
+    await restarted.flush();
+    assert.equal(runsOf(restarted, id).length, 1);
+  });
+});
+
+// @test-kind contract: the stored request of a bulk delete is Paqvilo's own column, also in a state of an earlier version
+test('a bulk delete job shows its stored request to no client, and a pause changes only the stamps of a write', async (t) => {
+  const admin = accessApplication(1, 'admin', ['System Administrator']);
+  const earlier = await startOrderAccess([admin], {}, { manual: true });
+  const QuerySet = [{ EntityName: 'x_order', ColumnSet: { AllColumns: false, Columns: ['x_name'] } }];
+  const StartDateTime = new Date(Date.now() + DAY).toISOString();
+  const { body } = await earlier.call('admin', 'POST', 'BulkDelete', {
+    ...{ QuerySet, JobName: 'Old orders', RecurrencePattern: 'FREQ=DAILY', StartDateTime },
+    ...{ SendEmailNotification: false, ToRecipients: [], CCRecipients: [] },
+  });
+  const saved = structuredClone(earlier.store.snapshot());
+  await earlier.close();
+  saved.mappings.asyncoperation.fields.submission = { dataverseType: 'nvarchar' };
+  const org = await startOrderAccess([admin], {}, { manual: true, saved });
+  t.after(() => org.close());
+  const path = `asyncoperations(${body.JobId})`;
+  const read = async () => {
+    const { body: columns } = await org.call('admin', 'GET', path);
+    for (const name of ['@odata.etag', 'versionnumber', 'modifiedon', '_modifiedby_value']) delete columns[name];
+    return columns;
+  };
+  const shown = await read();
+  assert.deepEqual([shown.statecode, shown.recurrencepattern], [1, 'FREQ=DAILY']);
+  assert.equal('submission' in shown, false);
+  assert.equal((await org.call('admin', 'GET', `${path}?$select=submission`)).status, 400);
+  assert.equal((await org.call('admin', 'PATCH', path, { statecode: 1, statuscode: 10 })).status, 200);
+  assert.deepEqual(await read(), shown);
+  assert.equal((await org.call('admin', 'PATCH', path, { submission: '{}' })).status, 400);
+});
+
 describe('a job that its COUNT holds', () => {
   const PAUSE = { statecode: 1, statuscode: 10 };
   const RESUME = { statecode: 0, statuscode: 0 };
@@ -1037,7 +1151,7 @@ describe('a job that its COUNT holds', () => {
     return { t, id };
   };
 
-  test('waits at once when it is paused, and a resume plans its next run again', async () => {
+  test('waits at once when it is paused, and a resume starts its next run', async () => {
     const { t, id } = await held();
     await patch(t, id, PAUSE);
     assert.deepEqual(state(t, id), [1, 10]);
@@ -1045,10 +1159,7 @@ describe('a job that its COUNT holds', () => {
     assert.equal(Date.parse(job(t, id).postponeuntil), START + DAY);
     await patch(t, id, RESUME);
     await t.flush();
-    assert.deepEqual(seen(t, id), [0, 0, 1], 'not before its day');
-    t.time.now += DAY;
-    await t.flush();
-    assert.deepEqual(seen(t, id), [2, 20, 2]);
+    assert.deepEqual(seen(t, id), [2, 20, 2], 'as the resume of a waiting job');
     t.time.now += DAY;
     await t.flush();
     assert.deepEqual(seen(t, id), [3, 30, 2], 'the third run is the last one');
@@ -1075,11 +1186,12 @@ describe('a job that its COUNT holds', () => {
     assert.deepEqual(seen(restarted, id), [3, 30, 2]);
   });
 
-  test('is canceled while it is paused, and its next run can be moved', async () => {
+  test('is canceled while it is paused, and a resume that names a time waits for it', async () => {
     const { t, id } = await held();
     await patch(t, id, PAUSE);
-    await patch(t, id, { postponeuntil: new Date(START + 3600e3).toISOString() });
-    await patch(t, id, RESUME);
+    await patch(t, id, { ...RESUME, postponeuntil: new Date(START + 3600e3).toISOString() });
+    await t.flush();
+    assert.deepEqual(seen(t, id), [0, 0, 1]);
     t.time.now += 3600e3;
     await t.flush();
     assert.deepEqual(seen(t, id), [2, 20, 2]);
@@ -1123,7 +1235,6 @@ describe('a job that its COUNT holds', () => {
     assert.deepEqual(state(restarted, id), [1, 10]);
     assert.equal(operation(restarted, id).statuscode, 10);
     await patch(restarted, id, RESUME);
-    restarted.time.now += DAY;
     await restarted.flush();
     assert.deepEqual(state(restarted, id), [2, 20]);
     assert.equal(JSON.parse(job(restarted, id).submission).runs, 3);

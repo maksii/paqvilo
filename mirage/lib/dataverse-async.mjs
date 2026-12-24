@@ -97,6 +97,8 @@ const STATE_COLUMNS = new Set([
   'backgroundoperationstatecode',
   'backgroundoperationstatuscode',
 ]);
+// A column of Mirage's own: no read returns it and no client writes it. A stored mapping that shows it is corrected.
+const OWN_COLUMN = { dataverseType: 'nvarchar', validForCreate: false, validForRead: false, validForUpdate: false };
 // A cancel of a background operation: Ready or Locked moves to Locked/Canceling, and its run then finishes it as Canceled.
 const CANCEL_PATCH = { backgroundoperationstatecode: STATE.Locked, backgroundoperationstatuscode: CANCELING };
 const TERMINAL_CANCEL = 'Canceling background operation is not allowed after it is in terminal state.';
@@ -212,9 +214,9 @@ export function seedMappings(store) {
         postponeuntil: { dataverseType: 'datetime' },
         recurrencepattern: { dataverseType: 'nvarchar' },
         recurrencestarttime: { dataverseType: 'datetime' },
-        submission: { dataverseType: 'nvarchar' },
-        // Mirage's own, for a restart (api.systemJob `saved`): no read returns it.
-        savedwork: { dataverseType: 'nvarchar', validForCreate: false, validForRead: false, validForUpdate: false },
+        // Mirage's own, for a restart: the request of a bulk delete, and the work of a system job (api.systemJob `saved`).
+        submission: OWN_COLUMN,
+        savedwork: OWN_COLUMN,
         data: { dataverseType: 'nvarchar' },
         regardingobjectid: { dataverseType: 'lookup' },
         ...user,
@@ -289,8 +291,8 @@ export function seedMappings(store) {
     });
     mapping.fields ??= {};
     for (const [name, type] of Object.entries(def.fields)) {
-      if (STATE_COLUMNS.has(name) && mapping.fields[name]?.dataverseType !== type.dataverseType)
-        mapping.fields[name] = type;
+      const corrected = STATE_COLUMNS.has(name) && mapping.fields[name]?.dataverseType !== type.dataverseType;
+      if (corrected || type === OWN_COLUMN) mapping.fields[name] = { ...type };
       else mapping.fields[name] ??= type;
     }
     store.state.tables[logical] ??= [];
@@ -425,10 +427,10 @@ const refusedTransition = (existing, to) =>
   );
 
 // A job that its COUNT holds has no run that could finish a pause: it waits (1/10) at once, with the time of its next run in
-// postponeuntil, as a job without a COUNT does. A resume then starts it at that time, or at once when it has passed. A job
-// that would not run again, because its pattern was cleared, is not paused. None of this is recorded.
+// postponeuntil, as a job without a COUNT does. A job that would not run again, because its pattern was cleared, is not
+// paused. None of this is recorded.
 const pausedHeldJob = (existing, postponeuntil) => {
-  const submission = storedObject(existing.submission);
+  const submission = { ...storedObject(existing.submission), order: PAUSED };
   delete submission.heldUntil;
   return {
     statecode: STATE.Suspended,
@@ -440,6 +442,18 @@ const pausedHeldJob = (existing, postponeuntil) => {
 function pauseHeldJob(data, existing, held) {
   if (!existing.recurrencepattern || data.recurrencepattern === null) throw notRecurring();
   Object.assign(data, pausedHeldJob(existing, data.postponeuntil ?? held));
+}
+
+// A pause or resume of a waiting bulk delete, kept in the job's submission (recorded 2026-12-24, two jobs that had not run):
+// the pause changes nothing that a client can see, and the resume starts the job at once although its date is still to come.
+// That a paused job does not start on its date is not recorded. A resume that names a new time waits for it (not recorded).
+function keepOrder(data, existing) {
+  if (!existing.submission || !('statecode' in data) || Number(existing.statecode) !== STATE.Suspended) return;
+  const submission = storedObject(data.submission ?? existing.submission);
+  delete submission.order;
+  if (data.statecode === STATE.Suspended) submission.order = PAUSED;
+  if (data.statecode === STATE.Ready && data.postponeuntil == null) submission.order = RESUMED;
+  data.submission = JSON.stringify(submission);
 }
 
 // Checks an update against the transition table and fills the status the transition writes. `running` is whether the job
@@ -574,13 +588,20 @@ function startTimeOf(body, now) {
   const second = Math.floor(at / 1000) * 1000;
   return { postponeuntil: new Date(second).toISOString(), waits: second > now };
 }
-// A bulk delete job that has never run and waits (Suspended, Waiting) for the StartDateTime of its request. A paused job
-// has run (startedon), so it stays Suspended until it is resumed.
+// The last pause or resume of a waiting bulk delete job (keepOrder), as its submission keeps it.
+const PAUSED = 'pause';
+const RESUMED = 'resume';
+const orderOf = (row) => storedObject(row.submission).order;
+// The time a bulk delete job waits for; a resumed one waits for none.
+const dueTime = (row) => (orderOf(row) === RESUMED ? null : row.postponeuntil);
+// A bulk delete job that waits (Suspended, Waiting) for its time: the StartDateTime of its request or its next date. One that
+// was paused while it waited or during a run (startedon) stays Suspended until it is resumed.
 const awaitsStart = (row) =>
   row?.statecode === STATE.Suspended &&
   row.statuscode === STATUS.Waiting &&
   Boolean(row.submission && row.postponeuntil) &&
-  row.startedon == null;
+  row.startedon == null &&
+  orderOf(row) !== PAUSED;
 // The object a job row keeps as JSON text; an imported state can hold text that is not one, which reads as an empty object.
 function storedObject(text) {
   try {
@@ -1235,10 +1256,11 @@ export async function install(
     const waited = awaitsStart(row);
     const held = row?.statuscode === STATUS.InProgress && row.recurrencepattern ? heldUntil(row) : null;
     if (row?.statecode !== STATE.Ready && !waited && !held) return;
-    const wait = waitFor(api.clock(), held ?? row.postponeuntil);
+    const wait = waitFor(api.clock(), held ?? dueTime(row));
     if (wait > 0) return planStart(jobId, wait);
     const submission = storedObject(row.submission);
     delete submission.heldUntil;
+    delete submission.order;
     if (!Array.isArray(submission.querySet)) return failUnreadable(jobId);
     if (waited)
       await setRow('asyncoperation', jobId, { statecode: STATE.Ready, statuscode: STATUS.WaitingForResources });
@@ -1833,6 +1855,7 @@ export async function install(
     // A job that its COUNT holds In Progress is canceled as a running one, and stays at Canceling (recorded 2026-12-23, twice).
     checkJobUpdate(data, existing, running || held !== null);
     if (held !== null && data.statuscode === PAUSING) pauseHeldJob(data, existing, held);
+    keepOrder(data, existing);
     // Resume: a system job starts again on the next tick, if the write survives (a rollback leaves it Suspended and its start
     // does nothing); a bulk delete is planned once the write committed (afterWrite).
     if (before === STATE.Suspended && Number(data.statecode) === STATE.Ready) {
@@ -1889,7 +1912,7 @@ export async function install(
     if (row?.submission) mirrorState(row);
     // A resumed job, or one whose time was moved, starts at the time its row has now.
     if (row?.submission && operation === 'update' && (row.statecode === STATE.Ready || awaitsStart(row)))
-      afterCommit(store, () => planStart(row.asyncoperationid, waitFor(api.clock(), row.postponeuntil)));
+      afterCommit(store, () => planStart(row.asyncoperationid, waitFor(api.clock(), dueTime(row))));
     settleAfterCommit(store);
     afterCommit(store, () => forgetIfDone(id));
   });
