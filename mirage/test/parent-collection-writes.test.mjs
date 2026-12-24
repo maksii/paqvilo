@@ -196,7 +196,7 @@ test('a POST to a collection needs every right of the parent', async (t) => {
   }
 });
 
-// @test-kind observation: recorded 2026-12-24, one run: with all rights on the parent, the table permissions of the child decide a create in its own set and an unlink, and not a create through the collection of the parent (mirage/docs/dataverse-parity.md)
+// @test-kind observation: recorded 2026-12-24, two runs: with all rights on the parent, the table permissions of the child decide a create in its own set and an unlink, and not a create through the collection of the parent (mirage/docs/dataverse-parity.md)
 test('a POST to a collection does not ask for a permission on the child table, and a finding says so', async (t) => {
   for (const observed of PIPELINES)
     for (const [note, unlinked, plain, found] of [

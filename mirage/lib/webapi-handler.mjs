@@ -3815,9 +3815,9 @@ function prepareRow(t, policy, mapping, body, operation, id) {
 // <set>(<id>)/<one-to-many navigation> with the child's columns answered 204, as Dataverse creates the related row, without
 // the OData-EntityId and entityid headers of a create).
 // It asks for Write on the addressed row first; without it the answer names that row's table (recorded 2026-12-24, two runs
-// of a Parent scope below a Contact scope). The table permissions of the new row's own table are not asked (recorded
-// 2026-12-24, one run), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. A many-to-many collection was not
-// recorded and asks for them.
+// of a Parent scope below a Contact scope). The table permissions of the new row's own table are not asked (the same
+// recording), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. A many-to-many collection was not recorded and
+// asks for them.
 async function createInNavigation(t) {
   const { mapping, store, target } = t;
   const navigation = target.segment;

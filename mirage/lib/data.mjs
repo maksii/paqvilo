@@ -10278,7 +10278,7 @@ export class DataStore {
   }
   /**
    * Whether a write creates a row through the one-to-many collection of its parent. The portal checks the parent row then
-   * and not the table permissions of the new row's table (recorded 2026-12-24, one run). Enhanced authorization was not
+   * and not the table permissions of the new row's table (recorded 2026-12-24, two runs). Enhanced authorization was not
    * recorded and checks both.
    */
   createsThroughParent(options) {
