@@ -421,13 +421,14 @@ export const managedPropertyName = (column) =>
 
 /**
  * What a new solution component gets in the columns its create omits: published, not hidden, customizable and deletable
- * (Web API reads of the unmanaged rows of 20 live tables, 2026-12-05). Empty for a table without these columns.
+ * (Web API reads of the unmanaged rows of 20 live tables, 2026-12-05). A new app is unpublished until it is published
+ * (recorded 2026-12-24, two runs). Empty for a table without these columns.
  */
 export function componentDefaults(logical, input = {}) {
   const defaults = {};
   for (const { name, type } of Object.values(standardTableDef(logical)?.attributes ?? {}))
     if (input[name] == null && (type === 'managedproperty' || name === 'componentstate'))
-      defaults[name] = type === 'managedproperty' ? name !== 'ishidden' : 0;
+      defaults[name] = type === 'managedproperty' ? name !== 'ishidden' : Number(logical === 'appmodule');
   return defaults;
 }
 

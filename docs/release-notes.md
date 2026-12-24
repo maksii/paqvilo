@@ -1130,6 +1130,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   custom APIs, connection references and masking rules have no line. A view brings its table. An app is exported only when
   it is published: call `PublishXml` or `PublishAllXml` before the export. An import still reads the lines that an earlier
   export wrote.
+- A new app (`appmodules`) is hidden from a plain read until `PublishXml` or `PublishAllXml` publishes it, as online. Read it
+  before that with `RetrieveUnpublished` or `RetrieveUnpublishedMultiple`. `PublishXml` refuses a new app without a site map.
 - `solutioncomponentdefinitions` lists the component types. Numbers above 10000 differ between organizations, so read them
   from there.
 - `ExportSolution` marks the platform's own columns of a standard table, such as the name of `account`, with

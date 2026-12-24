@@ -16,6 +16,7 @@ import {
   organization,
   text,
   withSolution,
+  withSiteMap,
 } from './support/solution-organization.mjs';
 import { CLR_SKIP } from './fixtures/clr-sdk.mjs';
 import { clrSolution } from './support/clr-solution.mjs';
@@ -161,10 +162,13 @@ const typesOf = async (org) =>
   );
 const tableId = async (org, table = 'xx_box') =>
   (await org.call('GET', `EntityDefinitions(LogicalName='${table}')?$select=MetadataId`, undefined, 200)).MetadataId;
-const publishApp = (org, app = ID.app) =>
-  org.call('POST', 'PublishXml', {
+// An app is published only with a site map (0x80050114 without one, recorded 2026-12-24, two runs).
+const publishApp = async (org, app = ID.app) => {
+  await withSiteMap(org, app);
+  await org.call('POST', 'PublishXml', {
     ParameterXml: `<importexportxml><appmodules><appmodule>${app}</appmodule></appmodules></importexportxml>`,
   });
+};
 
 /** The root components of an export: the type with the id, the name or both, as they are written. */
 const rootsOf = (xml) =>

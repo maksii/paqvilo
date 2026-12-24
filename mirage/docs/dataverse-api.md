@@ -775,7 +775,11 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   by `ImportSolution` accepts only its options and writes its formatted value from them or from its global option set.
 - A table created here or imported has `statecode` and `statuscode` (Active and Inactive, or the imported lists); an
   elastic table has neither.
-- `PublishXml` and `PublishAllXml` are accepted (writes already apply) and run the plug-in steps registered on the
+- A new app is hidden from a plain read until `PublishXml` or `PublishAllXml` publishes it. `RetrieveUnpublished` and
+  `RetrieveUnpublishedMultiple` show it before that, with `componentstate` 1. A GET by id answers 404 `0x80040217`.
+  `PublishXml` refuses a new app without a site map with 400 `0x80050114`: give it one with `AddAppComponents`.
+  A change of a published app shows at once, also without publishing it again; the answer of Dataverse is not recorded.
+- `PublishXml` and `PublishAllXml` are accepted (other writes already apply) and run the plug-in steps registered on the
   `Publish` and `PublishAll` messages; `PublishAllXmlAsync` is a type 204 system job.
 
 ### Files and images
@@ -937,8 +941,7 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
   plug-in assembly by its id and full name, and roles (20), column security profiles (70), forms, flows and steps by `id`.
   A view, an environment variable definition or value, a custom API and its parts, a connection reference, a masking rule
   and its link have no line there. An import still reads such lines.
-- An app has its line and its `<AppModule>` only when it is published, with `PublishXml` or `PublishAllXml`. Dataverse also
-  hides an app that is not published from a plain GET; Mirage shows it at once.
+- An app has its line and its `<AppModule>` only when it is published, with `PublishXml` or `PublishAllXml`.
 - A description, label or other text that you empty is written empty, so an import does not bring the former text back.
   A text that was never set adds no element. Where an app, form, view or workflow has its description in an export is
   not recorded: Mirage writes `<Descriptions>`.

@@ -2954,13 +2954,18 @@ export function createPrincipals(store, settings = {}) {
     /**
      * null when no row filter is needed (Global direct depth or organization-owned table). A privilege Mirage seeds for its own
      * tables beside the organization's imported list (localonly) is no privilege of the organization: no read lists, counts or
-     * pages by it (live cov4-odata-query large.*: privileges as the organization holds them).
+     * pages by it (live cov4-odata-query large.*: privileges as the organization holds them). An app is read only when it is
+     * published (recorded 2026-12-24, two runs), unless `unpublished` asks for all (RetrieveUnpublished).
      */
     readFilter(options = {}) {
       const filter = this.tableReadFilter(options);
-      if (!idx().localPrivileges.size || store.resolveMapping(options.entity)?.logicalName !== 'privilege')
-        return filter;
-      return (row) => !row.localonly && (!filter || filter(row));
+      const logical = store.resolveMapping(options.entity)?.logicalName;
+      const isUnpublished = (row) => row.componentstate === 1;
+      let isHidden = null;
+      if (logical === 'privilege' && idx().localPrivileges.size) isHidden = (row) => row.localonly;
+      else if (logical === 'appmodule' && !options.unpublished && store.state.tables.appmodule?.some(isUnpublished))
+        isHidden = isUnpublished;
+      return isHidden ? (row) => !isHidden(row) && (!filter || filter(row)) : filter;
     },
 
     /**

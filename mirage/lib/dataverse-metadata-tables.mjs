@@ -1490,16 +1490,25 @@ function publishApps(api, xml) {
   const named =
     xml === null ? null : new Set(descendants(parseSolutionXml(xml), 'appmodule').map((node) => idText(node.text)));
   const apps = (api.store.state.tables.appmodule ?? []).filter((row) =>
-    named ? named.has(idText(row.appmoduleid)) : !row.publishedon,
+    named ? named.has(idText(row.appmoduleid)) : !row.publishedon || row.componentstate === 1,
   );
   if (!apps.length) return;
+  if (named) apps.forEach((app) => assertPublishable(api.store.state.tables, app));
   const at = new Date(api.clock?.() ?? Date.now()).toISOString();
   api.store.transact(() => {
     for (const row of api.store.state.tables.appmodule)
-      if (apps.some((app) => app.appmoduleid === row.appmoduleid)) row.publishedon = at;
+      if (apps.some((app) => app.appmoduleid === row.appmoduleid))
+        Object.assign(row, { publishedon: at, componentstate: 0 });
   });
 }
 const idText = (value) => lower(value).replace(/[{}\s]/g, '');
+// PublishXml of a new app that has no site map among its components (type 62) is refused (recorded 2026-12-24, two runs).
+function assertPublishable({ appmodulecomponent = [] }, app) {
+  const unique = idText(app.appmoduleidunique ?? app.appmoduleid);
+  const isSiteMap = (row) => Number(row.componenttype) === 62 && idText(row.appmoduleidunique) === unique;
+  if (app.componentstate === 1 && !appmodulecomponent.some(isSiteMap))
+    throw fail('We can’t publish the app because it has validation errors.', 400, 'InvalidRequest', '0x80050114');
+}
 function publish(c) {
   if (c.method !== 'POST') throw fail(`${c.method} is not supported for ${c.route.name}.`, 405, 'MethodNotAllowed');
   if (c.route.name === 'PublishXml' && typeof c.body?.ParameterXml !== 'string')

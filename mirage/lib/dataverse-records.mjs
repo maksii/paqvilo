@@ -2180,8 +2180,15 @@ export function createRecordHandlers({
         });
     }
   };
+  // A write answers with its own row, also one that a plain read does not show yet.
+  const showsUnpublished = (c) => c.unpublished === true || c.method !== 'GET';
   const filterOf = (c, mapping) =>
-    principals.readFilter({ user: c.user, entity: mapping.logicalName, mapping }) ?? null;
+    principals.readFilter({
+      user: c.user,
+      entity: mapping.logicalName,
+      mapping,
+      unpublished: showsUnpublished(c),
+    }) ?? null;
   // Row filter for every table a query reads: root, $expand, navigation $filter/$orderby and link-entity. Those tables are
   // read-authorized up front (assertQueryMembers, fetchXmlPage), so an empty table still answers 403; this trims rows.
   // The row a request reads by its id (`readId`) passes the filter of a single read.
@@ -2190,7 +2197,11 @@ export function createRecordHandlers({
       const filters = new Map();
       return (name, row) => {
         if (!filters.has(name))
-          filters.set(name, principals.readFilter({ user: c.user, entity: name, single }) ?? (() => true));
+          filters.set(
+            name,
+            principals.readFilter({ user: c.user, entity: name, single, unpublished: showsUnpublished(c) }) ??
+              (() => true),
+          );
         return filters.get(name)(row);
       };
     };

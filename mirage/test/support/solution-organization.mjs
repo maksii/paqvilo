@@ -109,3 +109,11 @@ export async function withSolution(t, zips, options) {
   });
   return org;
 }
+
+/** Gives the app a site map of its own, which PublishXml asks for. */
+export async function withSiteMap({ call }, app) {
+  const sitemapid = randomUUID();
+  await call('POST', 'sitemaps', { sitemapid, sitemapname: 'Map', sitemapnameunique: `xx_${sitemapid.slice(0, 8)}` });
+  const Components = [{ '@odata.type': 'Microsoft.Dynamics.CRM.sitemap', sitemapid }];
+  await call('POST', 'AddAppComponents', { AppId: app, Components });
+}
