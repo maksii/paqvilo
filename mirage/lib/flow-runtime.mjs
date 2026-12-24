@@ -2286,6 +2286,13 @@ const missingRowAnswer = ({ code, message, details }) =>
   code === 'NotFound' && details?.innerCode === '0x80040217'
     ? { statusCode: 404, body: { error: { code: details.innerCode, message } } }
     : {};
+// An unbound action that Dataverse refuses with status 400 has its reason in the body of its answer and no error of its own
+// (recorded 2026-12-24, two runs).
+function refusedByDataverse(action, outputs) {
+  if (outputs?.statusCode !== 400 || outputs.error) return false;
+  const call = connectorCall(action);
+  return call?.connectorId === DATAVERSE_CONNECTOR && call.operationId === 'PerformUnboundAction';
+}
 // How the run history names the end of a run that a failed action failed (recorded 2026-12-23, two runs). The caller and the
 // diagnostics receive the local error, which names the action.
 const recordedFailure = ({ code = 'LocalFlowFailed', message, action }) =>
@@ -2843,7 +2850,7 @@ export function executeFlowDefinition({
         ...answer,
         // Recorded for a succeeded loop only.
         ...(action.type === 'Until' && status === 'Succeeded' && turns.length ? { iterationCount: turns.length } : {}),
-        ...actionError(called && !unanswered, error, failure),
+        ...(refusedByDataverse(action, outputs) ? {} : actionError(called && !unanswered, error, failure)),
       };
     if (turns.length) state.flow.turns?.set(result, turns);
     record(frame, name, result, ctl.local, at, started);

@@ -570,20 +570,27 @@ function runDataverseFileAction(store, operationId, context, entity, p, notWired
   );
 }
 
+// A refusal that the message marks as recorded for the connector is an answer of the action, not a failed call.
+function connectorAnswer(error) {
+  const { connectorAnswer: answered, innerCode } = error?.details ?? {};
+  if (!answered) throw error;
+  return { statusCode: error.status, body: { error: { code: innerCode, message: error.message } } };
+}
+
 function runDataverseBoundAction(store, operationId, context, entity, p, values, notWired) {
   const entry = store.recordPipeline?.executeMessageInternal;
   if (typeof entry !== 'function') notWired('A Dataverse bound or unbound action');
   if (typeof p.actionName !== 'string' || !p.actionName)
     throw new DataError('The action name is missing.', 400, 'LocalFlowExpression');
-  return inRun(store, () =>
+  const call = () =>
     entry({
       principal: context.principal,
       // The designer exports the namespace-qualified name; messages are registered by their bare names.
       name: p.actionName.replace(/^Microsoft\.Dynamics\.CRM\./i, ''),
       target: operationId === 'PerformBoundAction' ? { entity, id: p.recordId } : null,
       parameters: values,
-    }),
-  );
+    });
+  return inRun(store, call).catch(connectorAnswer);
 }
 
 function executeDataverseChangeset(store, service, p, context, run) {

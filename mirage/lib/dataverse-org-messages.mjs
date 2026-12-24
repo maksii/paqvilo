@@ -18,6 +18,7 @@ import { webServerPage } from './dataverse-request-path.mjs';
 import { parseEntityReference } from './data.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
+import { payloadFault } from './dataverse-payload-reader.mjs';
 
 const TIMELINE_ROLLUP = new Set(['account', 'contact', 'opportunity', 'lead']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
@@ -46,6 +47,20 @@ const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const notFound = (logical, id) =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode: '0x80040217' });
+// A refusal that the Dataverse connector of a flow gets as an answer (connector-runtime.mjs).
+const connectorRefusal = (message, innerCode = '0x80040216') =>
+  new DataError(message, 400, 'InvalidRequest', { innerCode, connectorAnswer: true });
+// One text for a secret that is disabled, missing or not readable for the caller, and for a variable without a value.
+const unreadableSecret = () => connectorRefusal('Error occurred while reading secret. See server logs for details.');
+const secretVariableName = (name) => {
+  if (name === '') throw connectorRefusal('Expected non-empty string.', '0x80040203');
+  if (name === null)
+    throw payloadFault(
+      "Microsoft.OData.ODataException: A null value was found for the property named 'EnvironmentVariableName', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.",
+      { position: 'operation', reason: 'null-value', connectorAnswer: true },
+    );
+  return requiredText(name, 'EnvironmentVariableName');
+};
 const requiredText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw invalid(`${name} is required.`);
   return value;
@@ -677,18 +692,23 @@ function operations(api) {
       // is, also from a plug-in (recorded 2026-12-23, two runs). Key Vault is never called: the value row holds the Key Vault reference
       // and api.secrets (secret-resolver.mjs, from the project `secrets` config) resolves it for the caller. Without a
       // `secrets` config the secret is refused with the not-simulated code the other messages use.
+      // The answers to a flow are recorded (2026-12-24, two runs): an expired secret is read, and every refusal has status 400.
+      // The resolver's diagnostic names the reason that the answer leaves out.
       handle: async (c) => {
         if (!c.connectorCall)
           throw new DataError('Access Denied.', 403, 'PrivilegeDenied', { innerCode: '0x80040256' });
-        const name = requiredText(argsOf(c).EnvironmentVariableName, 'EnvironmentVariableName');
+        const name = secretVariableName(argsOf(c).EnvironmentVariableName);
         need(c, ENV_DEFINITION, 'Read');
         const definition = definitionNamed(store, name);
         if (!definition)
-          throw new DataError(`${ENV_DEFINITION} With SchemaName = ${name} Does Not Exist`, 404, 'NotFound', {
-            innerCode: '0x80040217',
-          });
+          throw connectorRefusal(`No environment variable definition was found with schema name '${name}'`);
         authorizeRead(c, ENV_DEFINITION, definition);
         const reference = singleValue(c, definition);
+        if (Number(definition.type) !== 100000005)
+          throw connectorRefusal(`Unsupported secret type '${definition.type}' found.`);
+        if (Number(definition.secretstore ?? KEY_VAULT) !== KEY_VAULT)
+          throw invalid(`${name} is not a Key Vault Secret environment variable.`); // code and wording are guesses
+        if (!reference) throw unreadableSecret();
         const secrets = api.secrets ?? null;
         if (!secrets)
           throw new DataError(
@@ -697,20 +717,13 @@ function operations(api) {
             'NotImplemented',
             { innerCode: '0x80040216' },
           );
-        if (Number(definition.type) !== 100000005 || Number(definition.secretstore ?? KEY_VAULT) !== KEY_VAULT)
-          throw invalid(`${name} is not a Key Vault Secret environment variable.`); // code and wording are guesses
         const answer = await secrets.resolve(reference, {
           principalId: (c.caller ?? c.user)?.systemuserid,
           purpose: 'RetrieveEnvironmentVariableSecretValue',
+          expired: true,
         });
-        if (answer.status === 'resolved')
-          return respond(c, 'RetrieveEnvironmentVariableSecretValue', { EnvironmentVariableSecretValue: answer.value });
-        // The native status and code per refusal are guesses: denied 403, missing/unbound 404, expired/disabled 400.
-        if (answer.status === 'denied')
-          throw new DataError(answer.reason, 403, 'PrivilegeDenied', { innerCode: '0x80040220' });
-        if (answer.status === 'missing' || answer.status === 'unbound')
-          throw new DataError(answer.reason, 404, 'NotFound', { innerCode: '0x80040217' });
-        throw invalid(answer.reason);
+        if (answer.status !== 'resolved') throw unreadableSecret();
+        return respond(c, 'RetrieveEnvironmentVariableSecretValue', { EnvironmentVariableSecretValue: answer.value });
       },
       csdl: csdlOf('action', 'RetrieveEnvironmentVariableSecretValue', {
         params: [['EnvironmentVariableName', 'Edm.String']],

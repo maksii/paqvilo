@@ -114,6 +114,7 @@ test('without a secrets configuration the secret value stays not simulated (501)
   await assert.rejects(secretValue(t), (e) => e.status === 501 && e.details?.innerCode === '0x80040216');
 });
 
+// The status and code of each refusal, and the expired secret that is read, are recorded (flow-secret-value.test.mjs).
 test('the secret value resolves for an allowed caller and each refusal has its status', async () => {
   const t = await setup();
   t.api.secrets = t.secrets({ allow: [t.admin.systemuserid] });
@@ -122,23 +123,28 @@ test('the secret value resolves for an allowed caller and each refusal has its s
   assert.equal(answer.body.EnvironmentVariableSecretValue, VALUE);
   assert.match(answer.body['@odata.context'], /RetrieveEnvironmentVariableSecretValueResponse$/);
 
+  const EXPIRED = { expiresOn: '2026-01-01T00:00:00Z' };
+  const refused = (e) =>
+    e.status === 400 &&
+    e.details?.innerCode === '0x80040216' &&
+    !JSON.stringify([e.message, e.details]).includes(VALUE);
   const cases = [
-    [t.secrets({}), 403],
-    [t.secrets({ allow: [t.admin.systemuserid] }, { env: {} }), 404],
-    [t.secrets({ allow: [t.admin.systemuserid], expiresOn: '2026-01-01T00:00:00Z' }), 400],
-    [createSecretResolver({ secrets: {} }), 404],
+    ['denied', t.secrets({})],
+    ['expired and denied', t.secrets(EXPIRED)],
+    ['disabled', t.secrets({ allow: [t.admin.systemuserid], disabled: true })],
+    ['missing', t.secrets({ allow: [t.admin.systemuserid] }, { env: {} })],
+    ['expired and missing', t.secrets({ allow: [t.admin.systemuserid], ...EXPIRED }, { env: {} })],
+    ['unbound', createSecretResolver({ secrets: {} })],
   ];
-  for (const [resolver, status] of cases) {
+  for (const [title, resolver] of cases) {
     t.api.secrets = resolver;
-    await assert.rejects(
-      secretValue(t),
-      (e) => e.status === status && !String(e.message).includes(VALUE),
-      `status ${status}`,
-    );
+    await assert.rejects(secretValue(t), refused, title);
   }
+  t.api.secrets = t.secrets({ allow: [t.admin.systemuserid], ...EXPIRED });
+  assert.equal((await secretValue(t)).body.EnvironmentVariableSecretValue, VALUE);
   t.api.secrets = t.secrets({ allow: [t.admin.systemuserid] });
-  await assert.rejects(secretValue(t, 'fx_Plain'), (e) => e.status === 400);
-  await assert.rejects(secretValue(t, 'fx_Missing'), (e) => e.status === 404);
+  await assert.rejects(secretValue(t, 'fx_Plain'), refused);
+  await assert.rejects(secretValue(t, 'fx_Missing'), refused);
 });
 
 test('RetrieveEnvironmentVariables and OData environmentvariablevalues reads return the reference, never the value', async () => {

@@ -277,10 +277,18 @@ secrets:
 - `RetrieveEnvironmentVariableSecretValue` works only in a flow, as an action of the Dataverse connector. A direct call to
   the Web API or from a plug-in is refused for every caller and variable: 403 `0x80040256` `Access Denied.` (recorded
   2026-12-23). Read the secret in a flow, or from the project's own configuration.
-- In a flow the action resolves the reference for the flow's user when a `secrets` map exists: 200 resolved, 403 principal
-  not in `allow`, 404 unbound or missing, 400 expired, disabled or not a Key Vault Secret; 501 without a `secrets` map. These
-  refusal statuses are local choices, not captured native responses.
-  `NotifyEnvironmentVariableSecretChange` only validates its arguments.
+- In a flow the action resolves the reference for the flow's user when a `secrets` map exists. Its answers are recorded
+  (2026-12-24, two runs):
+  - 200 with the value, also for an expired secret. The upper and lower case of the name does not matter.
+  - 400 `0x80040216` `Error occurred while reading secret. See server logs for details.` for a secret that is disabled or
+    missing, for a vault that Dataverse may not read, and for a variable without a value. In Mirage this also covers a user
+    who is not in `allow` and a reference without an entry in `secrets`; the resolver diagnostic names the reason.
+  - 400 `0x80040216` for an unknown name and for a variable of another type; 400 `0x80040203` for an empty name; 400
+    `0x80048d19` for a `null` name.
+  - The refused action is `Failed` and has no `error`: read `body('<action>')?['error']`, not `actions('<action>')?['error']`.
+  - Not recorded: a flow whose user has no rights in Dataverse (403 here) or no role on the vault. Without a `secrets` map
+    Mirage answers 501.
+- `NotifyEnvironmentVariableSecretChange` only validates its arguments.
 - `RetrieveEnvironmentVariables`, OData reads of `environmentvariablevalues` and `/_sim/api/environment` return the
   reference only. The environment table omits `value` and `effectiveValue` for secret definitions, reports `defaultValue` as
   `null` and adds `reference` and `secretStatus` (`bound`, `status`, `version`, `expiresOn`; `not-configured` without a resolver).

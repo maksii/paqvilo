@@ -102,6 +102,9 @@ test('unbound, disabled, missing and expired answer their status with a reason a
     assert.equal(typeof answer.reason, 'string');
     assert.equal('value' in answer, false);
   }
+  const { secrets: expired } = resolver(entry({ expiresOn: '2026-10-21T00:00:00Z' }));
+  assert.equal((await expired.resolve(URI, { principalId: ALLOWED, expired: true })).value, VALUE);
+  assert.equal((await expired.resolve(URI, { principalId: OTHER, expired: true })).status, 'denied');
   const later = resolver(entry({ expiresOn: '2026-10-23T00:00:00Z' }));
   assert.equal((await later.secrets.resolve(URI, { principalId: ALLOWED })).expiresOn, '2026-10-23T00:00:00.000Z');
 });

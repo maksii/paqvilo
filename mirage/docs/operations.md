@@ -595,6 +595,8 @@ column '0': '<reason>'.` An `Until` names line `1` and, on the service, a column
   `BadRequest` and the message of the service. The status is then `Failed`, not `TimedOut`. The service refuses loopback URLs;
   Mirage calls them. A loopback service that is down, and a URL that Mirage does not call, have a local code
   (`ProviderUnavailable`).
+- **An unbound Dataverse action that is refused with status 400** (`PerformUnboundAction`) has no `error`. The reason is in
+  `body('<action>')?['error']` (recorded 2026-12-24 for `RetrieveEnvironmentVariableSecretValue`).
 - **Another failed call** of a connector, `Http` or child flow has the `error` `ActionFailed` and keeps the answer, or the local
   error, in its `outputs`. What a hosted connector action without an answer has there is not recorded. The `error` is the same after a
   wait or a restart of the runtime. An action mocked as `Failed` takes it from the mock's `outputs`: from `error`

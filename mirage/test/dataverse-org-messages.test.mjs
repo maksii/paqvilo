@@ -296,7 +296,12 @@ test('UpsertEnvironmentVariable is refused to a user without the write privilege
 
 test('RetrieveEnvironmentVariableSecretValue refuses an unknown name and answers a known Key Vault variable as not simulated', async () => {
   const t = await setup();
-  await upsert(t, { SchemaName: 'new_Vault', Type: 100000000, SecretStore: 0 });
+  await upsert(t, {
+    SchemaName: 'new_Vault',
+    Type: 100000005,
+    SecretStore: 0,
+    Value: 'https://fx-vault.vault.azure.net/secrets/key',
+  });
   await assert.rejects(
     action(t.api, 'RetrieveEnvironmentVariableSecretValue', {
       user: t.admin,
@@ -311,7 +316,8 @@ test('RetrieveEnvironmentVariableSecretValue refuses an unknown name and answers
       connectorCall: true,
       body: { EnvironmentVariableName: UNKNOWN },
     }),
-    notFound,
+    // Recorded for a flow (flow-secret-value.test.mjs).
+    (e) => e.status === 400 && e.details?.innerCode === '0x80040216',
   );
 });
 

@@ -887,6 +887,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the two. Refused calls have the codes of Power Automate, and a malformed token gets a text instead of JSON.
 - `RetrieveEnvironmentVariableSecretValue` called directly, or from a plug-in, answers 403 `Access Denied.` as Dataverse does.
   Only a flow gets the secret. Move the call to a flow, or give local code the secret from its own configuration.
+- In a flow, `RetrieveEnvironmentVariableSecretValue` now reads an expired secret, and a refusal has status 400
+  instead of 403 or 404. The failed action has no `error`: read the reason from `body('<action>')?['error']`.
 - A flow that reads Service Bus `ContentData` as plain text needs `base64ToString()`. Text that is itself valid base64
   needs `base64()` when it is sent.
 
