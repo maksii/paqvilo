@@ -1975,7 +1975,7 @@ function concurrencyBehaviorOption(options) {
   if (scope === 'global') return true;
   if (!row) return false;
   if (scope === 'custom') return memo.customFilter(rule, mapping)(row);
-  const unbound = unboundParentCreate(store, operation, row, rule);
+  const unbound = unboundParentCreate(store, operation, row, rule, identity);
   if (unbound != null) return unbound;
   // Below an inactive permission. A row further down the chain asks its parent row for the filled lookup.
   if (belowInactiveParent(rule)) return nextChain.size === 1 || field(row, rule.observedOrphanParent.field) != null;
@@ -2023,31 +2023,40 @@ function permissionIdentityRelationshipAllows(store, rule, row, identity, memo) 
   return memo.related(row, relationship, mapping.logicalName, rule.entity).some((target) => people.has(target));
 }
 
-// A Create whose row names no parent through a Parent-scope grant's lookup. The portal admits it under an Account, a Contact or
-// a Self permission and below an inactive one (recorded 2026-12-24, two runs) and under a Global one (an earlier capture); the
-// scope then limits later reads and writes (dataverse-parity.md "Parent-scope create"). Another root still needs the parent.
-// observed.parentScopeUnboundCreate: parent-required refuses it, global-chain admits it only under a Global root.
+/**
+ * How many levels below the top permission of its chain a Create without a parent is recorded for a signed-in visitor
+ * (2026-12-24, two runs each). 'inactive' is a permission that is switched off.
+ */
+const UNBOUND_CREATE_LEVELS = { global: 1, contact: 1, account: 2, self: 2, inactive: 2 };
+// A Create whose row names no parent through a Parent-scope grant's lookup. The portal admits it in the recorded cases, and
+// the scope then limits later reads and writes (dataverse-parity.md "Parent-scope create"). Any other chain, and a visitor
+// who is not signed in, still need the parent, except directly below an inactive permission.
+// observed.parentScopeUnboundCreate: parent-required refuses it, global-chain admits it under a Global root at any level, for
+// every visitor, and under no other active root.
 // Null: this rule decides nothing about the row.
-function unboundParentCreate(store, operation, row, rule) {
+function unboundParentCreate(store, operation, row, rule, identity) {
   const { from, intersect } = rule.relationship ?? {};
   if (rule.scope !== 'parent' || !from || intersect || !creatingRow(store, operation, row)) return null;
   if (field(row, from) != null) return null;
   const mode = store.observed?.parentScopeUnboundCreate;
   if (mode === 'parent-required') return false;
-  if (belowInactiveParent(rule) || rule.observedOrphanAncestor) return true;
+  if (belowInactiveParent(rule)) return true;
+  const { scope, levels } = permissionChainTop(store, rule);
+  if (scope === 'inactive') {
+    if (!rule.observedOrphanAncestor) return null;
+  } else if (mode === 'global-chain') return scope === 'global' || null;
   // Recorded under standard authorization only.
-  if (mode !== 'global-chain' && store.enhancedAuthorization()) return null;
-  const root = permissionChainRoot(store, rule),
-    scope = root && (root.scope ?? 'global');
-  return scope === 'global' || (['account', 'contact', 'self'].includes(scope) && mode !== 'global-chain') || null;
+  else if (store.enhancedAuthorization()) return null;
+  return (!isAnonymous(identity) && levels <= (UNBOUND_CREATE_LEVELS[scope] ?? 0)) || null;
 }
-/** The first permission above a Parent scope that has another scope; null when a permission between them is not active. */
-function permissionChainRoot(store, rule) {
+/** The scope of the first permission above a Parent scope that has another one, and how many levels it is above `rule`. */
+function permissionChainTop(store, rule) {
   const seen = new Set();
   let current = rule;
   while (current && (current.scope ?? 'global') === 'parent') {
-    if (seen.has(current.id)) return null;
+    if (seen.has(current.id)) return {};
     seen.add(current.id);
+    if (belowInactiveParent(current)) return { scope: 'inactive', levels: seen.size };
     const parentId = current.parentPermissionId ?? current.parentId;
     current =
       parentId == null
@@ -2056,7 +2065,7 @@ function permissionChainRoot(store, rule) {
             (p) => p.enabled !== false && equal(p.id, parentId),
           );
   }
-  return current ?? null;
+  return current ? { scope: current.scope ?? 'global', levels: seen.size } : {};
 }
 
 function permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation }) {

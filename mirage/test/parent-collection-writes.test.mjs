@@ -318,8 +318,10 @@ for (const [scope, [{ set, key, navigation, child, rights }, site, headers]] of 
       const { app, send, findings } = await start(t, { ...site, ...grants });
       const enhanced = scope.endsWith('enhanced authorization');
       if (enhanced) app.store.enhancedAuthorization = () => true;
-      // Under enhanced authorization a Parent scope admits no row while its lookup is empty, before or after the write.
-      const [create, unlink] = enhanced ? [403, 403] : [created, unlinked];
+      // The new row is created before it gets its parent. Under enhanced authorization, and for a visitor who is not signed
+      // in, a Parent scope admits no row while its lookup is empty; the first also refuses the unlink that empties it.
+      const create = enhanced || headers ? 403 : created;
+      const unlink = enhanced ? 403 : unlinked;
       const label = JSON.stringify(grants);
       const [childTable, column] = set === 'contacts' ? ['x_folder', 'x_owner'] : ['x_note', 'x_folder'];
       const rows = () =>

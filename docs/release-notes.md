@@ -482,8 +482,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   case, and in lists, forms and their services, Mirage gives these visitors nothing. The finding
   `PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED` names these rights. Delete the permission or remove that web role from it, if they
   should not have them.
-- A Create permission of the Parent scope now admits a new row without a parent when the top permission of its chain has the
-  Global, Account, Contact or Self scope, as a hosted site does. Mirage refused it. Require the parent lookup in the table
+- A Create permission of the Parent scope now admits a new row without a parent for a signed-in visitor, as a hosted site
+  does: one level below a permission with the Global, Account, Contact or Self scope, and two levels below one with the
+  Account or Self scope. Mirage refused it, and still does in a longer chain. Require the parent lookup in the table
   or the form if every row needs one. To keep the refusal in Mirage, set
   `observed.parentScopeUnboundCreate: parent-required`. A create or update that names a parent row out of reach now answers
   403 `90040106`.

@@ -91,6 +91,72 @@ test('by default a Parent-scope create grant admits a new row that names no pare
   }
 });
 
+/** `levels` permissions of the Parent scope below a root of `scope`; the last one is on note, whose rows name no parent. */
+const chain = (scope, levels) => {
+  const below = (parent) => ({
+    scope: 'parent',
+    parentPermissionId: `${parent}-leaf`,
+    relationship: { entity: parent, from: `${parent}ref`, to: `${parent}id` },
+  });
+  const tables = ['folder', ...Array.from({ length: levels - 1 }, (_, index) => `shelf${index + 1}`), 'note'];
+  const grant = (entity) => ({
+    id: `${entity}-leaf`,
+    entity,
+    roles: ['Member', 'Visitors'],
+    operations: ['read', 'create', 'append', 'appendTo'],
+  });
+  const permissions = tables.map((entity, index) => ({
+    ...grant(entity),
+    ...(index ? below(tables[index - 1]) : { scope }),
+  }));
+  // What the import writes below a permission that is switched off (inactive-parent.mjs).
+  if (scope === 'inactive')
+    permissions.splice(
+      0,
+      permissions.length,
+      { ...grant('folder'), scope: 'contact', field: 'owner', enabled: false },
+      { ...permissions[1], observedOrphanParent: { field: 'folderref' } },
+      ...permissions.slice(2).map((rule) => ({ ...rule, observedOrphanAncestor: { field: rule.relationship.from } })),
+    );
+  return {
+    settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
+    mappings: Object.fromEntries(tables.map((name) => [name, { idColumn: `${name}id`, entitySet: `${name}s` }])),
+    tables: Object.fromEntries(tables.map((name) => [name, []])),
+    permissions,
+  };
+};
+/** The rows of note after a create without a parent. */
+const created = async (scope, levels, identity, observed = null) => {
+  const store = new DataStore({ state: chain(scope, levels) });
+  store.setObserved(observed);
+  await store.init();
+  await store.create('note', { title: 'unbound' }, identity).catch((error) => {
+    assert.equal(error.code, 'PermissionDenied', `${scope}, ${levels}: ${error.message}`);
+  });
+  return store.snapshot().tables.note.length;
+};
+const visitor = { roles: ['Visitors'] };
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree for each entry, signed-in visitor: how many levels below the top permission a POST without a parent lookup answered 204; directly below an inactive permission for a visitor who is not signed in too
+test('a create that names no parent is admitted as many levels below the top permission as recorded', async () => {
+  for (const [scope, recorded] of Object.entries({ global: 1, contact: 1, account: 2, self: 2, inactive: 2 }))
+    for (let levels = 1; levels <= recorded; levels++)
+      assert.equal(await created(scope, levels, member), 1, `${scope}, ${levels} levels`);
+  assert.equal(await created('inactive', 1, visitor), 1);
+});
+
+// @test-kind security+unproven: a longer chain was not recorded, nor was a visitor who is not signed in below an active permission or two levels below an inactive one; the new row must name a parent there
+test('a create that names no parent is refused in a longer chain and without a sign-in', async () => {
+  for (const [scope, levels] of Object.entries({ global: 2, contact: 2, account: 3, self: 3, inactive: 3 }))
+    assert.equal(await created(scope, levels, member), 0, `${scope}, ${levels} levels`);
+  for (const scope of ['global', 'contact', 'account', 'self'])
+    assert.equal(await created(scope, 1, visitor), 0, `${scope}, not signed in`);
+  assert.equal(await created('inactive', 2, visitor), 0);
+  // The setting keeps what it did: a Global root at any level, for every visitor.
+  assert.equal(await created('global', 3, member, chainAdmits), 1);
+  assert.equal(await created('global', 1, visitor, chainAdmits), 1);
+});
+
 // @test-kind observation: one hosted capture, signed-in contact: a portal Web API POST of a child row carrying only a text column and a staging key, with no parent lookup bound, answered 204 where the only active create grants were Parent-scope children of a Global root permission; reproduced only with observed.parentScopeUnboundCreate global-chain
 test('observed global-chain lets a Parent-scope create grant admit a new row that names no parent', async () => {
   const store = await storeOf();

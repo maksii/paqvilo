@@ -729,6 +729,14 @@ const associating = (change = () => {}) =>
     records.refs = permission('47', 'Refs', 'x_ref', 'global', only('write', 'appendto'));
     change(records);
   });
+/** Two levels below the top, a create without a parent was recorded under the Account permission and not under a Contact one. */
+const allActiveByAccount = ({ accounts }) =>
+  Object.assign(accounts, {
+    statecode: 0,
+    adx_scope: SCOPE.account,
+    adx_accountrelationship: 'x_account_acct',
+    adx_contactrelationship: undefined,
+  });
 const ASSOCIATED = {
   active: {
     ...ACTIVE,
@@ -751,7 +759,7 @@ const ASSOCIATED = {
 };
 for (const [name, level, change, expected] of [
   ['every level is active, the steps', 'step', allActive, ASSOCIATED.active],
-  ['every level is active, the parts', 'leaf', allActive, ASSOCIATED.active],
+  ['every level is active, the parts', 'leaf', allActiveByAccount, ASSOCIATED.active],
   ['the parent of the steps is inactive, the steps', 'step', undefined, ASSOCIATED.below],
   ['the parent of the steps is inactive, the parts', 'leaf', undefined, ASSOCIATED.furtherBelow],
 ])
