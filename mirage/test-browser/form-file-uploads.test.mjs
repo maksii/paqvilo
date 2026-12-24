@@ -1,4 +1,4 @@
-// @test-kind unproven: the file controls of a form save, keep and delete files as their rendered markup and hidden fields describe; the hosted scripts' steps after a refused or failed upload were not captured
+// @test-kind unproven: the file controls of a form save, keep and delete files as their rendered markup and hidden fields describe; what a hosted page does was captured only for the tests with a tag of their own
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -121,6 +121,8 @@ const attachSite = (t, extra, { mode = 'insert', transport = 'postback' } = {}) 
 const settled = async (page) => {
   await page.evaluate(() => globalThis.__ppAttachUploads);
 };
+const sizeRefusal = (names, limit) =>
+  `${names} could not be uploaded as it's over the allowed size limit. Reduce each file to up to ${limit} and try again.`;
 const control = (page) =>
   page.evaluate(() => ({
     ids: JSON.parse(document.getElementById('AttachFile_HiddenField_AnnotationIds').value || '[]').length,
@@ -129,6 +131,7 @@ const control = (page) =>
     chosen: document.getElementById('AttachFile').files.length,
   }));
 
+// @test-kind unproven+observation: recorded 2026-12-24 on a Power Pages site, two runs: a file over the form's size or of another type leaves the list with its dialog, the form's own message replaces the text and the accepted file goes on; the free place, the later selection and the count are a local model
 test('a refused file of a selection leaves the accepted ones and gives its place back', async (t) => {
   const site = await attachSite(
     t,
@@ -142,7 +145,7 @@ test('a refused file of a selection leaves the accepted ones and gives its place
   await settled(page);
   assert.deepEqual(await control(page), { ids: 1, listed: ['a.txt'], full: false, chosen: 0 });
   assert.equal(await page.locator('#ModalToShowErrorForFileSize').isVisible(), true);
-  assert.match(await page.locator('#file-size').textContent(), /big\.txt exceeds the maximum file size\./);
+  assert.equal(await page.locator('#file-size').textContent(), sizeRefusal('big.txt', '1.0 KB'));
   assert.equal(await page.locator('#file-type').textContent(), 'Text files only');
   await page.evaluate(() => {
     globalThis.closeModalForFileSize();
@@ -159,14 +162,10 @@ test('a refused file of a selection leaves the accepted ones and gives its place
   assert.deepEqual(errors, []);
 });
 
-test('a failed upload is removed again, and the same file can be chosen once more', async (t) => {
+test('a file whose upload does not start leaves the list, and the same file can be chosen once more', async (t) => {
   const site = await attachSite(t, 'adx_maximumnooffiles: 1\nadx_attachfilerequired: true');
   const { page, errors } = await visitor(t, site);
-  const removed = [];
-  page.on('request', (request) => {
-    if (request.method() === 'DELETE') removed.push(new URL(request.url()).searchParams.get('noteId'));
-  });
-  await page.route(/UploadFileBlock/, (route) => route.fulfill({ status: 500, body: '' }), { times: 1 });
+  await page.route(/InitializeFileUpload/, (route) => route.fulfill({ status: 500, body: '' }), { times: 1 });
   await page.goto(site.app.url + '/');
   await page.fill('#x_name', 'Attached');
   const input = page.locator('#AttachFile');
@@ -174,8 +173,6 @@ test('a failed upload is removed again, and the same file can be chosen once mor
   await settled(page);
   assert.deepEqual(await control(page), { ids: 0, listed: [], full: false, chosen: 0 });
   assert.equal(await page.locator('.errordiv.generic').isVisible(), true);
-  assert.equal(removed.length, 1);
-  assert.match(removed[0], /^[0-9a-f-]{36}$/);
   // Required still refuses the post without a stored file.
   await page.locator('#InsertButton').click();
   assert.match(await page.locator('.validation-summary').innerText(), /File is a required field\./);
@@ -190,7 +187,8 @@ test('a failed upload is removed again, and the same file can be chosen once mor
   assert.deepEqual(errors, []);
 });
 
-test('Submit waits for every selection and keeps the order the files were chosen in', async (t) => {
+// @test-kind unproven+observation: recorded 2026-12-24 on a Power Pages site, two runs: Submit is disabled from the first answer of InitializeFileUpload until every opened file is complete; the order of the notes is a local model
+test('Submit is disabled until every opened file is complete, and the notes keep the order of the choice', async (t) => {
   const site = await attachSite(t, 'adx_maximumnooffiles: 3');
   const { page, errors } = await visitor(t, site);
   const later = Promise.withResolvers();
@@ -200,16 +198,21 @@ test('Submit waits for every selection and keeps the order the files were chosen
   });
   await page.goto(site.app.url + '/');
   await page.fill('#x_name', 'Attached');
-  const input = page.locator('#AttachFile');
+  const input = page.locator('#AttachFile'),
+    button = page.locator('#InsertButton');
+  assert.equal(await button.isDisabled(), false);
+  const opened = page.waitForRequest(/UploadFileBlock/);
   await input.setInputFiles(text('first.txt'));
+  await opened;
+  assert.equal(await button.isDisabled(), true);
   const second = page.waitForResponse(/UploadFileBlock/);
   await input.setInputFiles(text('second.txt'));
   await second;
-  const navigation = page.waitForNavigation();
-  await page.locator('#InsertButton').click();
-  assert.equal(site.ticket('Attached'), undefined);
+  assert.equal(await button.isDisabled(), true, 'the first file is not complete');
   later.resolve();
-  await navigation;
+  await settled(page);
+  assert.equal(await button.isDisabled(), false);
+  await save(page, '#InsertButton');
   assert.deepEqual(
     site.rows('annotation').map((note) => note.filename),
     ['first.txt', 'second.txt'],
@@ -217,36 +220,221 @@ test('Submit waits for every selection and keeps the order the files were chosen
   assert.deepEqual(errors, []);
 });
 
-test('a file that fails while Submit waits for it is not left out of the saved record silently', async (t) => {
+/** Presses Submit while the server has not opened `a.txt` yet; `open` answers that request. */
+async function submitWhileOpening(t, open) {
   const site = await attachSite(t, 'adx_maximumnooffiles: 1');
   const { page, errors } = await visitor(t, site);
   const later = Promise.withResolvers();
   await page.route(
-    /UploadFileBlock/,
+    /InitializeFileUpload/,
     async (route) => {
       await later.promise;
-      await route.fulfill({ status: 500, body: '' });
+      await open(route, page);
     },
     { times: 1 },
   );
   await page.goto(site.app.url + '/');
   await page.fill('#x_name', 'Attached');
-  const input = page.locator('#AttachFile'),
-    button = page.locator('#InsertButton');
-  await input.setInputFiles(text('a.txt'));
+  const button = page.locator('#InsertButton');
+  await page.locator('#AttachFile').setInputFiles(text('a.txt'));
   await button.click();
   assert.equal(await button.isDisabled(), true);
-  later.resolve();
+  assert.equal(site.ticket('Attached'), undefined);
+  return { site, page, errors, button, answer: later.resolve };
+}
+const savedNames = (site) => site.rows('annotation').map((note) => note.filename);
+
+test('a Submit pressed before the server has opened the file waits for the file', async (t) => {
+  const { site, page, errors, answer } = await submitWhileOpening(t, (route) => route.continue());
+  const navigation = page.waitForNavigation();
+  answer();
+  await navigation;
+  assert.deepEqual(savedNames(site), ['a.txt']);
+  assert.deepEqual(errors, []);
+});
+
+test('a file that fails while Submit waits for it is not left out of the saved record silently', async (t) => {
+  const { site, page, errors, button, answer } = await submitWhileOpening(t, (route) =>
+    route.fulfill({ status: 500, body: '' }),
+  );
+  answer();
   await page.locator('.errordiv.generic').waitFor();
   await page.waitForFunction(() => !document.getElementById('InsertButton').disabled);
   assert.equal(await button.inputValue(), 'Submit');
   assert.equal(site.ticket('Attached'), undefined);
   assert.equal(await page.inputValue('#x_name'), 'Attached');
-  await input.setInputFiles(text('a.txt'));
+  await page.locator('#AttachFile').setInputFiles(text('a.txt'));
   await save(page, '#InsertButton');
+  assert.deepEqual(savedNames(site), ['a.txt']);
+  assert.deepEqual(errors, []);
+});
+
+test('a block that fails while Submit waits for it leaves Submit disabled', async (t) => {
+  const { site, page, errors, button, answer } = await submitWhileOpening(t, async (route, opened) => {
+    await opened.route(/UploadFileBlock/, (block) => block.fulfill({ status: 500, body: '' }));
+    await route.continue();
+  });
+  answer();
+  await page.locator('.errordiv.generic').waitFor();
+  await settled(page);
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(site.ticket('Attached'), undefined);
+  assert.deepEqual(errors, []);
+});
+
+const png = (name, size = 300) => ({
+  name,
+  mimeType: 'image/png',
+  buffer: Buffer.concat([PNG, Buffer.alloc(5000)], size),
+});
+const GOOD = png('good.png');
+const ANY = 'adx_attachfileaccept: "*/*"\nadx_attachfilemaxsize: 2';
+const PNG_ONLY =
+  'adx_attachfileaccept: image/png\nadx_attachfileacceptextensions: .png\nadx_attachfilerestrictaccept: true';
+const SIZE = 'You’re over the file size limit';
+const TYPE = 'Unsupported file formats';
+const OPENED = ['POST good.png 200', 'PUT good.png 204'];
+/** Sends the page's request `method` for second.png with another value of one header. */
+const spoil = (method, name, value) => (page) =>
+  page.route(/_api\/file\//, (route) => {
+    const headers = route.request().headers();
+    const spoiled = route.request().method() === method && headers['x-ms-file-name'] === 'second.png';
+    return route.continue(spoiled ? { headers: { ...headers, [name]: value } } : {});
+  });
+// Each case: the form, the chosen files, and what the page sent for them, showed and saved.
+const CASES = {
+  'two files that are fine': {
+    form: ANY,
+    files: [GOOD, png('second.png')],
+    sent: [...OPENED, 'POST second.png 200', 'PUT second.png 204'],
+    notes: ['good.png', 'second.png'],
+  },
+  'a file over the size': {
+    form: ANY,
+    files: [GOOD, png('large.png', 5000)],
+    dialogs: { [SIZE]: sizeRefusal('large.png', '2.0 KB') },
+  },
+  'a file over the size that is chosen first': {
+    form: ANY,
+    files: [png('large.png', 5000), GOOD],
+    dialogs: { [SIZE]: sizeRefusal('large.png', '2.0 KB') },
+  },
+  'only a file over the size': {
+    form: ANY,
+    files: [png('large.png', 5000)],
+    dialogs: { [SIZE]: sizeRefusal('large.png', '2.0 KB') },
+    sent: [],
+    notes: [],
+  },
+  'a file of another type': {
+    form: PNG_ONLY,
+    files: [GOOD, text('words.txt')],
+    dialogs: { [TYPE]: 'words.txt are not supported. You can upload png, .png files.' },
+  },
+  'a file of another type and one over the size, with the messages of the form': {
+    form: `${PNG_ONLY}\nadx_attachfilemaxsize: 2\nadx_attachfiletypeerrormessage: Contoso takes pictures\nadx_attachfilesizeerrormessage: Contoso takes small files`,
+    files: [GOOD, text('words.txt'), png('large.png', 5000)],
+    dialogs: { [SIZE]: 'Contoso takes small files', [TYPE]: 'Contoso takes pictures' },
+  },
+  'an empty file': {
+    form: ANY,
+    files: [GOOD, png('empty.png', 0)],
+    line: 'empty.png could not be uploaded because it has null size.',
+    refused: 'POST empty.png 400 {"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}',
+  },
+  'a file with a blocked extension': {
+    form: ANY,
+    files: [GOOD, text('words.bat')],
+    dialogs: { [TYPE]: 'words.bat are not supported. You can upload * files.' },
+    refused: 'POST words.bat 400 {"ErrorCode":"AU00029","ErrorMessage":null}',
+  },
+  'a file whose size the server refuses': {
+    form: ANY,
+    files: [GOOD, png('second.png')],
+    before: spoil('POST', 'x-ms-file-size', '5000'),
+    dialogs: { [SIZE]: sizeRefusal('second.png', '2.0 KB') },
+    refused: 'POST second.png 400 {"ErrorCode":"AU00038","ErrorMessage":null}',
+  },
+};
+/** Chooses the files of a case on the edit form of a ticket and answers what the page shows and has sent. */
+async function chooseFiles(t, { form, files, before }) {
+  const site = await attachSite(t, `adx_maximumnooffiles: 5\n${form}`, { mode: 'edit' });
+  const { page, errors } = await visitor(t, site);
+  const sent = [];
+  const described = async (response) => {
+    const request = response.request();
+    const entry = `${request.method()} ${request.headers()['x-ms-file-name']} ${response.status()}`;
+    return response.status() === 400 ? `${entry} ${await response.text()}` : entry;
+  };
+  page.on('response', (response) => {
+    if (response.url().includes('/_api/file/')) sent.push(described(response));
+  });
+  await before?.(page);
+  await page.goto(`${site.app.url}/?id=${rowId('d', 1)}`);
+  await page.locator('#AttachFile').setInputFiles(files);
+  await settled(page);
+  const shown = await page.evaluate(() => {
+    const visible = (node) => node.getClientRects().length > 0;
+    const title = (modal) => modal.querySelector('.modal-title').firstChild.textContent;
+    return {
+      dialogs: Object.fromEntries(
+        // The fixture loads no Bootstrap style sheet, which hides a closed dialog; an open one has its own style.
+        [...document.querySelectorAll('.modal.errors')]
+          .filter((modal) => modal.style.display === 'block')
+          .map((modal) => [title(modal), modal.querySelector('.modal-body').textContent]),
+      ),
+      lines: [...document.querySelectorAll('.errordiv')]
+        .filter(visible)
+        .map((node) => node.querySelector('span[class]').textContent),
+    };
+  });
+  return { site, page, errors, shown, sent: await Promise.all(sent) };
+}
+const button = (page) => page.locator('#UpdateButton');
+
+for (const [name, { dialogs = {}, line, refused, sent = OPENED, notes = ['good.png'], ...chosen }] of Object.entries(
+  CASES,
+))
+  // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the requests, texts, Submit and notes of a selection on an edit form that allows several files; the blocked extension is one of the organization's default list, and the size that the server refuses is the page's own request with one changed header
+  test(`Attach File on an edit form: ${name}`, async (t) => {
+    const { site, page, errors, shown, sent: requests } = await chooseFiles(t, chosen);
+    assert.deepEqual(shown, { dialogs, lines: line ? [line] : [] });
+    assert.deepEqual(requests.sort(), [...sent, ...(refused ? [refused] : [])].sort());
+    assert.deepEqual((await control(page)).listed, notes);
+    assert.equal(await button(page).isDisabled(), false);
+    await page.evaluate(() => {
+      globalThis.closeModalForFileSize();
+      globalThis.closeModalForFileType();
+    });
+    await save(page, '#UpdateButton');
+    assert.match(await page.locator('#MessagePanel').innerText(), /Saved/);
+    assert.deepEqual(savedNames(site), notes);
+    assert.deepEqual(errors, []);
+  });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, the block of the page's own request sent with an invented continuation token: no DELETE follows, Submit stays disabled, Upload does not, and the staged note stays empty
+test('Attach File on an edit form: a refused block leaves Submit disabled and an empty note', async (t) => {
+  const { site, page, errors, shown, sent } = await chooseFiles(t, {
+    form: ANY,
+    files: [GOOD, png('second.png')],
+    before: spoil('PUT', 'x-ms-file-continuation-token', 'invented'),
+  });
+  assert.deepEqual(shown, {
+    dialogs: {},
+    lines: ['second.png could not be uploaded because it doesn’t match the file storage configuration.'],
+  });
   assert.deepEqual(
-    site.rows('annotation').map((note) => note.filename),
-    ['a.txt'],
+    sent.sort(),
+    [...OPENED, 'POST second.png 200', 'PUT second.png 400 {"ErrorCode":"AU00036","ErrorMessage":null}'].sort(),
+  );
+  assert.deepEqual(await control(page), { ids: 1, listed: ['good.png'], full: false, chosen: 0 });
+  assert.equal(await button(page).isDisabled(), true);
+  assert.deepEqual(
+    site.rows('annotation').map((note) => [note.filename ?? null, note.notetext]),
+    [
+      ['good.png', '*WEB*'],
+      [null, '*WEB*'],
+    ],
   );
   assert.deepEqual(errors, []);
 });

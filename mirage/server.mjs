@@ -2552,6 +2552,30 @@ async function startSimulator(options) {
     for await (const chunk of body) chunks.push(Buffer.from(chunk));
     return Buffer.concat(chunks).toString('base64');
   };
+  // The extensions the organization blocks for a file of a portal visitor. An unconfigured BlockedAttachments uses the
+  // Dataverse organization default list (DATAVERSE_BLOCKED_ATTACHMENTS); the organization row, a catalogue default or an
+  // instance override (even empty) replaces it.
+  const blockedExtensions = () => {
+    const entry = platformSettingEntries(store.state).find((item) => item.key === 'BlockedAttachments');
+    return String(entry.origin === 'Default / not configured' ? DATAVERSE_BLOCKED_ATTACHMENTS : (entry.value ?? ''))
+      .split(/[;,\s]+/)
+      .map((item) => item.toLowerCase().replace(/^\./, ''))
+      .filter(Boolean);
+  };
+  /**
+   * The body of the refusal of a declared attach-file upload, null for a file the form and the organization take. Recorded
+   * 2026-12-24, two runs: an empty file, a blocked extension and a file over the form's size. Assumed: their order, and the
+   * answer for a type outside the form's, which the hosted page refuses itself.
+   */
+  const attachmentRefusal = ({ name, type, size }, scope) => {
+    if (!size) return { ErrorCode: 'AU00010', ErrorMessage: 'File is missing in the request.' };
+    if (config().mode !== 'live' && blockedExtensions().includes(path.extname(name).slice(1).toLowerCase()))
+      return { ErrorCode: 'AU00029', ErrorMessage: null };
+    const problem = scope && formAttachmentFileProblem(scope.component, { name, type, size });
+    if (!problem) return null;
+    if (problem.code === 'FormAttachmentTooLarge') return { ErrorCode: 'AU00038', ErrorMessage: null };
+    return { ErrorCode: problem.code, ErrorMessage: problem.message };
+  };
   const uploadOwner = () => {
     const visitor = trace.getStore()?.visitor;
     return visitor ? `${visitor}|${currentIdentity().contactId ?? currentIdentity().id ?? 'anonymous'}` : null;
@@ -8767,17 +8791,7 @@ async function startSimulator(options) {
         access: portalDocumentAccess,
         // An unexpected failure's detail stays local; the visitor gets a generic message.
         diagnostic: recordDiagnostic,
-        // An unconfigured BlockedAttachments uses the Dataverse organization default list
-        // (DATAVERSE_BLOCKED_ATTACHMENTS); the organization row, a catalogue default or an instance override (even empty) replaces it.
-        blockedExtensions: () => {
-          const entry = platformSettingEntries(store.state).find((item) => item.key === 'BlockedAttachments');
-          return String(
-            entry.origin === 'Default / not configured' ? DATAVERSE_BLOCKED_ATTACHMENTS : (entry.value ?? ''),
-          )
-            .split(/[;,\s]+/)
-            .map((item) => item.toLowerCase().replace(/^\./, ''))
-            .filter(Boolean);
-        },
+        blockedExtensions,
       });
       if (
         await portalDocuments.handle(req, res, url, {
@@ -9716,17 +9730,10 @@ async function startSimulator(options) {
                 formId: url.searchParams.get('formId'),
               })
             : null;
-        // The form's size and type limits are checked on the declared file before anything is staged or written, so no
-        // file outside them is ever stored (fail closed: hosted refuses such files in the browser; its server answer was
-        // not captured). The answer takes the hosted AU shape with the form service's own code and message (inferred).
-        const problem = scope
-          ? formAttachmentFileProblem(scope.component, {
-              name,
-              type: String(req.headers['x-ms-file-type'] ?? req.headers['content-type'] ?? ''),
-              size,
-            })
-          : null;
-        if (problem) return answer(400, { ErrorCode: problem.code, ErrorMessage: problem.message }, { varies: false });
+        // The declared file is checked before anything is staged or written, so no refused file is ever stored.
+        const type = String(req.headers['x-ms-file-type'] ?? req.headers['content-type'] ?? '');
+        const refusal = attachmentRefusal({ name, type, size }, scope);
+        if (refusal) return answer(400, refusal, { varies: false });
         // Only a record the visitor can read binds the upload; any other upload stays staged until the form saves it.
         const regarding =
           scope &&
@@ -9800,13 +9807,13 @@ async function startSimulator(options) {
       }
       if (req.method !== 'PUT') throw error('File block upload requires PUT.', 405);
       const entry = stagedUploads.get(String(url.searchParams.get('noteId') ?? '').toLowerCase());
-      if (
-        !entry ||
-        entry.failed ||
-        entry.owner !== uploadOwner() ||
-        req.headers['x-ms-file-continuation-token'] !== entry.token
-      )
-        throw error('Unknown file upload.', 404);
+      if (!entry || entry.failed || entry.owner !== uploadOwner()) throw error('Unknown file upload.', 404);
+      // Recorded 2026-12-24, two runs: another continuation token on the visitor's own upload. The block is not stored and
+      // the staged note stays empty. The upload of someone else looks like an unknown one, above.
+      if (req.headers['x-ms-file-continuation-token'] !== entry.token) {
+        await rawBody(req);
+        return answer(400, { ErrorCode: 'AU00036', ErrorMessage: null }, { varies: false });
+      }
       if (Number(url.searchParams.get('offset')) !== entry.received)
         throw error('The file block offset does not continue the upload.', 400);
       const block = await rawBody(req);

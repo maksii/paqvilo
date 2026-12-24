@@ -506,18 +506,24 @@ test('a JSON form submission cannot write its file into an existing note by nami
   assert.equal(notes().filter((row) => row.filename === 'forged.txt' && row.annotationid === TEXT_NOTE).length, 0);
 });
 
-// @test-kind security: the form's Attach File Maximum Size and, with Restrict Files To Accept, its accepted types are enforced on the declared file at InitializeFileUpload, before any note is created or any byte is staged, so no file outside them is stored; hosted refuses such files in the browser and its server answer was not captured, so the 400 takes the hosted AU shape with the form service's own code and message (inferred)
-test('InitializeFileUpload refuses a file over the form size or outside its accepted types and stores nothing', async (t) => {
-  const sized = await fixture(t);
-  const big = await sized.initialize('big.html', 2 * 1024 * 1024);
-  assert.equal(big.status, 400);
-  assert.deepEqual(await big.json(), {
-    ErrorCode: 'FormAttachmentTooLarge',
-    ErrorMessage: 'big.html exceeds the maximum file size.',
-  });
-  assert.equal(sized.notes().length, 0);
-  assert.equal((await sized.initialize('small.txt', 3)).status, 200, 'a file within the limit is staged');
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: an upload whose declared size is over the form's Attach File Maximum Size, whose file is empty, or whose extension the organization blocks is refused at InitializeFileUpload with these bodies, before any note is created or any byte is staged
+test('InitializeFileUpload refuses a file over the form size, an empty one and a blocked extension and stores nothing', async (t) => {
+  const { initialize, notes } = await fixture(t);
+  for (const [name, size, body] of [
+    ['big.html', 2 * 1024 * 1024, '{"ErrorCode":"AU00038","ErrorMessage":null}'],
+    ['empty.png', 0, '{"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}'],
+    ['words.bat', 300, '{"ErrorCode":"AU00029","ErrorMessage":null}'],
+  ]) {
+    const refused = await initialize(name, size);
+    assert.equal(refused.status, 400, name);
+    assert.equal(await refused.text(), body, name);
+    assert.equal(notes().length, 0, name);
+  }
+  assert.equal((await initialize('small.txt', 3)).status, 200, 'a file within the limit is staged');
+});
 
+// @test-kind security: with Restrict Files To Accept, the form's accepted types are enforced on the declared file at InitializeFileUpload, before any note is created or any byte is staged; hosted refuses such files in the browser and its server answer was not captured, so the 400 takes the hosted AU shape with the form service's own code and message (inferred)
+test('InitializeFileUpload refuses a file outside the accepted types of the form and stores nothing', async (t) => {
   const typed = await fixture(t, {
     formExtra:
       '\nadx_attachfileaccept: image/*\nadx_attachfileacceptextensions: .png\nadx_attachfilerestrictaccept: true',
@@ -526,4 +532,23 @@ test('InitializeFileUpload refuses a file over the form size or outside its acce
   assert.equal(page.status, 400);
   assert.equal((await page.json()).ErrorCode, 'FormAttachmentType');
   assert.equal(typed.notes().length, 0);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: a block of the visitor's own upload with an invented continuation token is refused with this body, and the staged note stays without a file
+test('a block with another continuation token is refused and leaves the staged note empty', async (t) => {
+  const { app, initialize, block, notes } = await fixture(t);
+  const staged = await (await initialize('second.png', 3)).json();
+  const refused = await block({ ...staged, FileContinuationToken: 'invented' });
+  assert.equal(refused.status, 400);
+  assert.equal(await refused.text(), '{"ErrorCode":"AU00036","ErrorMessage":null}');
+  const [note, ...others] = notes();
+  assert.equal(others.length, 0);
+  assert.equal(note.annotationid, staged.AnnotationId);
+  assert.equal(note.notetext, '*WEB*');
+  assert.deepEqual([note.filename ?? null, note.documentbody ?? null, note.filesize ?? 0], [null, null, 0]);
+
+  // The refusal ends nothing: the upload goes on with its own token.
+  assert.equal((await block(staged)).status, 204);
+  assert.equal(notes()[0].filename, 'second.png');
+  assert.equal(app.store.tableRows('annotation').length, 1);
 });

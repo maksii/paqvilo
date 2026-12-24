@@ -300,6 +300,13 @@ Then check the lists below for what your project uses.
   drop-down value that was not offered, answers the 500 error page. Correct tests that expect another result.
 - A form with an empty required file is saved, and so is one with an empty required lookup when page script removed the
   client check. Check both on the server, for example in a plug-in.
+- Attach File refuses files as a hosted site does. A block that the server refuses leaves Submit disabled until the page
+  is loaded again, and an empty note on the record; Mirage deleted the note and gave Submit back. Uploads of an empty file
+  answer 400 `AU00010`, of a file over the form's size `AU00038` (before `FormAttachmentTooLarge`), and of an extension
+  that the organization blocks `AU00029`. Another continuation token on an own upload answers 400 `AU00036`, before 404.
+  Correct tests that expect the old codes or texts. Without a configured `BlockedAttachments`, the default list of a
+  Dataverse organization applies; set the list your organization has. See
+  [Attachments](../mirage/docs/forms-lists-parity.md#submission).
 - Basic and multistep forms accept a posted date only as a time with seven decimals, such as
   `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset, in every kind of date column, and save the date or time
   that a hosted form saves. Change tests that post another form, and update tests that compare the old date format
@@ -939,7 +946,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 - Check lookup views, many-to-many subgrids and responsive forms against your export.
 - File and image columns of a form can be chosen, replaced and deleted, and are saved with the record. Attach File handles
-  refused files, several files and the `json` form transport.
+  refused files, several files and the `json` form transport. It refuses a file over the form's size or of another type in
+  the page, names each refused file with its reason, and disables Submit while files go up.
 - Refused values show the form again with the message and the entered values. Associations of several rows are all or
   nothing, and subgrid records keep their parent.
 - A lookup value that a form cannot bind names the column, the table and the candidate relationships.

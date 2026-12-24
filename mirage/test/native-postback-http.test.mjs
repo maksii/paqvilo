@@ -904,7 +904,12 @@ test('the attach-file API stages a file under an annotation id only with the tok
         `/_api/file/UploadFileBlock/note?chunkSize=3&fileSize=3&formId=f&formType=basic&noteId=${AnnotationId}&offset=${offset}`,
       { method: 'PUT', headers: { ...headers, 'x-ms-file-continuation-token': token }, body: 'abc' },
     );
-  assert.equal((await block(0, 'forged')).status, 404);
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: an invented continuation token on the visitor's own upload is refused with 400 AU00036
+  await t.test('a forged continuation token on an own upload answers 400 AU00036', async () => {
+    const forged = await block(0, 'forged');
+    assert.equal(forged.status, 400);
+    assert.equal(await forged.text(), '{"ErrorCode":"AU00036","ErrorMessage":null}');
+  });
   assert.equal((await block(1)).status, 400);
   assert.equal((await block(0)).status, 204);
 });
@@ -1136,12 +1141,22 @@ test('staged files stay private to the browser visitor and persona that initiali
   const second = { ...first };
   const staged = await initializeFile(app, first).then((response) => response.json());
   await initializeFile(app, second).then((response) => response.arrayBuffer());
-  const block = (headers) =>
-    fetch(app.url + `/_api/file/UploadFileBlock/note?noteId=${staged.AnnotationId}&offset=0`, {
+  const block = (headers, { id = staged.AnnotationId, token = staged.FileContinuationToken } = {}) =>
+    fetch(app.url + `/_api/file/UploadFileBlock/note?noteId=${id}&offset=0`, {
       method: 'PUT',
-      headers: { ...headers, 'x-ms-file-continuation-token': staged.FileContinuationToken },
+      headers: { ...headers, 'x-ms-file-continuation-token': token },
       body: 'abc',
     });
+  // Someone else's upload cannot be told from an unknown one, whatever token is sent.
+  const answers = await Promise.all(
+    [{}, { token: 'forged' }, { id: '00000000-0000-4000-8000-000000000000' }].map(async (upload) => {
+      const response = await block(second, upload);
+      return [response.status, (await response.json()).error];
+    }),
+  );
+  assert.equal(answers[0][0], 404);
+  assert.deepEqual(answers[1], answers[0]);
+  assert.deepEqual(answers[2], answers[0]);
   assert.equal(
     (await block(second)).status,
     404,

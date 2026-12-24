@@ -5594,6 +5594,8 @@ function prepopulateValue(row, identity, now) {
     ...(transport === 'postback' ? { transport } : {}),
     // A page rendered by a postback (hosted controls render their postback markup: multiselect-compat.js).
     ...(postback ? { postback: true } : {}),
+    // The attach-file control refuses other types than the form's in the page only when the form restricts them.
+    ...(truthy(fieldOf(componentMetadata, 'attachfilerestrictaccept')) ? { restrictsFiles: true } : {}),
     fields: fields
       .filter(
         (field) =>

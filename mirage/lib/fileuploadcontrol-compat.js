@@ -7,6 +7,9 @@
  * annotation id and a continuation token, then PUT /_api/file/UploadFileBlock/note sends the
  * bytes. The postback carries the ids in AttachFile_HiddenField_AnnotationIds (a JSON array) and
  * an empty file input; the form service saves the staged files as annotations.
+ * What a refused file does was recorded on 2026-12-24, two runs: a file over the form's size or outside its accepted types
+ * sends no request; every refused file leaves the list with a message that names it, and the others go on. A file whose
+ * block is refused keeps its staged note and leaves Submit disabled.
  * One block per file stays within the local 8 MiB request and file bounds.
  */
 (() => {
@@ -68,6 +71,27 @@
     PRINTABLE_ASCII.test(name)
       ? { 'x-ms-file-name': name }
       : { 'x-ms-file-name': encodeURIComponent(name), 'x-ms-file-name-encoding': 'uri-component' };
+  // The form that holds the control, and its settings for page scripts.
+  const formOf = () =>
+    byId('AttachFile')?.closest?.('div:has(> script[data-paqvilo-mirage-form-config])') ?? document.body;
+  const formConfig = () =>
+    JSON.parse(formOf()?.querySelector?.('script[data-paqvilo-mirage-form-config]')?.textContent || '{}');
+  // Submit is disabled while a file that the server has opened is not complete. A file that fails after that never
+  // completes, so Submit stays disabled until the page is loaded again.
+  let unfinished = 0;
+  const held = new Set();
+  const holdSubmit = () => {
+    if (!unfinished) {
+      for (const button of held) button.disabled = false;
+      held.clear();
+      return;
+    }
+    for (const button of formOf()?.querySelectorAll?.('#InsertButton, #UpdateButton, #NextButton') ?? []) {
+      if (button.disabled) continue;
+      button.disabled = true;
+      held.add(button);
+    }
+  };
   let opening = Promise.resolve();
   const upload = async (file) => {
     const verification = await token();
@@ -91,23 +115,16 @@
     opening = opening.then(begin, begin);
     const started = await opening;
     const { AnnotationId, FileContinuationToken } = JSON.parse(started.responseText);
-    try {
-      await send(
-        'PUT',
-        `/_api/file/UploadFileBlock/note?${new URLSearchParams({ chunkSize: String(file.size), fileSize: String(file.size), ...common, noteId: AnnotationId, offset: '0' })}`,
-        { ...headers, 'x-ms-file-continuation-token': FileContinuationToken },
-        file,
-      );
-    } catch (error) {
-      // The note of a file whose bytes did not arrive is not left behind; the upload's own failure is what is reported.
-      await send(
-        'DELETE',
-        `/_api/file/delete/note?${new URLSearchParams({ noteId: AnnotationId })}`,
-        { __RequestVerificationToken: verification, 'X-Requested-With': 'XMLHttpRequest' },
-        null,
-      ).catch(() => {});
-      throw error;
-    }
+    unfinished += 1;
+    holdSubmit();
+    await send(
+      'PUT',
+      `/_api/file/UploadFileBlock/note?${new URLSearchParams({ chunkSize: String(file.size), fileSize: String(file.size), ...common, noteId: AnnotationId, offset: '0' })}`,
+      { ...headers, 'x-ms-file-continuation-token': FileContinuationToken },
+      file,
+    );
+    unfinished -= 1;
+    holdSubmit();
     return AnnotationId;
   };
   // Pending uploads; a postback started meanwhile waits for them (window.__ppAttachUploads).
@@ -125,6 +142,7 @@
         if (failedSelections === failedBefore) return wrapped.apply(this, args);
         // A file that failed meanwhile is not left out silently: the visitor reads the message and submits again.
         globalThis.__ppRestoreButtons?.();
+        holdSubmit();
       });
     };
     wrapped.__ppAttachWait = true;
@@ -150,44 +168,84 @@
     info.append(item);
     return item;
   };
-  // The dialogs of a file over the form's size or outside its accepted types; any other failure shows the control's own
-  // error line. The form's error message of the setting comes first.
-  const REFUSALS = {
-    FormAttachmentTooLarge: ['ModalToShowErrorForFileSize', 'file-size', 'data-file-size-error-message'],
-    FormAttachmentType: ['ModalToShowErrorForFileType', 'file-type', 'data-file-type-error-message'],
+  const limitOf = () => Number(value('_HiddenField_MaxFileSizeInKB'));
+  // The accepted types as the hint of the control names them.
+  const acceptedKinds = () =>
+    [
+      value('_HiddenField_SupportedMimeType')
+        .replace(/\/\*$/, '')
+        .replace(/^[^/]+\//, ''),
+      value('_HiddenField_SupportedFileType'),
+    ]
+      .filter(Boolean)
+      .join(', ') || '*';
+  // A size and a type refusal open a dialog, where the form's own message replaces the text; both can be open. How the
+  // text names two files of one selection was not recorded.
+  const DIALOGS = {
+    size: {
+      modal: 'ModalToShowErrorForFileSize',
+      body: 'file-size',
+      own: 'data-file-size-error-message',
+      text: (names) =>
+        `${names} could not be uploaded as it's over the allowed size limit. Reduce each file to up to ${sizeText(limitOf())} and try again.`,
+    },
+    type: {
+      modal: 'ModalToShowErrorForFileType',
+      body: 'file-type',
+      own: 'data-file-type-error-message',
+      text: (names) => `${names} are not supported. You can upload ${acceptedKinds()} files.`,
+    },
   };
+  // FormAttachmentType is the local answer for a type outside the form's; the hosted one was not recorded.
+  const REFUSALS = { AU00010: 'empty', AU00029: 'type', AU00038: 'size', FormAttachmentType: 'type' };
   const refusalOf = (failure) => {
-    if (failure?.code) return failure;
+    if (typeof failure === 'string') return failure;
     try {
-      const answer = JSON.parse(failure.responseText);
-      return { code: answer.ErrorCode, message: answer.ErrorMessage };
+      return REFUSALS[JSON.parse(failure.responseText).ErrorCode];
     } catch {
-      return {};
+      return undefined;
     }
   };
+  // The red line. The second text was recorded for a refused block (AU00036); other failures show it too, not recorded.
+  const lineOf = ({ name, refusal }) =>
+    refusal === 'empty'
+      ? `${name} could not be uploaded because it has null size.`
+      : `${name} could not be uploaded because it doesn’t match the file storage configuration.`;
   const showFailures = (failures) => {
-    const refusals = failures.map(refusalOf);
-    for (const [code, [modalId, bodyId, attribute]] of Object.entries(REFUSALS)) {
-      const messages = refusals.filter((refusal) => refusal.code === code).map((refusal) => refusal.message);
-      if (!messages.length) continue;
-      const body = byId(bodyId);
-      if (body) body.textContent = byId('AttachFile')?.getAttribute?.(attribute)?.trim() || messages.join(' ');
-      const modal = byId(modalId);
+    for (const [refusal, dialog] of Object.entries(DIALOGS)) {
+      const names = failures.filter((failure) => failure.refusal === refusal).map(({ name }) => name);
+      if (!names.length) continue;
+      const body = byId(dialog.body);
+      if (body)
+        body.textContent = byId('AttachFile')?.getAttribute?.(dialog.own)?.trim() || dialog.text(names.join(', '));
+      const modal = byId(dialog.modal);
       if (modal) modal.style.display = 'block';
     }
-    if (refusals.every((refusal) => Object.hasOwn(REFUSALS, refusal.code))) return;
-    const error = document.querySelector('.errordiv.generic');
+    const lines = failures.filter(({ refusal }) => !DIALOGS[refusal]).map(lineOf);
+    const error = lines.length ? document.querySelector('.errordiv.generic') : null;
     if (!error) return;
     const text = error.querySelector?.('.retrySpanforgeneric');
-    if (text) text.textContent = 'One or More files could not be uploaded. Retry uploading the files.';
+    if (text) text.textContent = lines.join(' ');
     error.style.display = '';
   };
-  // The rendered limit is in bytes, whatever its name says; 0 is no limit. The accepted types are checked by the server,
-  // which knows whether the form restricts them.
+  // Whether the form accepts the file's type or extension, as the server reads the same settings.
+  const accepts = ({ name, type }) => {
+    const entries = value('_HiddenField_SupportedType')
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    const matches = (entry) => {
+      if (entry.startsWith('.')) return name.toLowerCase().endsWith(entry);
+      return entry.endsWith('/*') ? type.toLowerCase().startsWith(entry.slice(0, -1)) : type.toLowerCase() === entry;
+    };
+    return !entries.length || entries.some(matches);
+  };
+  // The rendered limit is in bytes, whatever its name says; 0 is no limit. A file that breaks both limits was not
+  // recorded; it shows the size.
   const checkedUpload = async (file) => {
-    const limit = Number(value('_HiddenField_MaxFileSizeInKB'));
-    if (limit > 0 && file.size > limit)
-      throw Object.assign(new Error(`${file.name} exceeds the maximum file size.`), { code: 'FormAttachmentTooLarge' });
+    const limit = limitOf();
+    if (limit > 0 && file.size > limit) throw 'size'; // NOSONAR: the refusal, read by refusalOf
+    if (formConfig().restrictsFiles && !accepts(file)) throw 'type'; // NOSONAR: the refusal, read by refusalOf
     return upload(file);
   };
   // Each file of a selection succeeds or fails for itself: a stored one is in the postback, a failed one leaves the list
@@ -199,7 +257,7 @@
         uploaded.push(result.value);
         continue;
       }
-      failures.push(result.reason);
+      failures.push({ name: files[index].name, refusal: refusalOf(result.reason) });
       chosen.splice(chosen.indexOf(files[index]), 1);
       items[index].remove?.();
     }

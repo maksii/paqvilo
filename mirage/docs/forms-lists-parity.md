@@ -120,12 +120,28 @@ takes its marks from the locale data (uncaptured).
     no staged note. The hosted observations do not separate Create from Append.
   - An upload without a resolvable form or regarding record, such as on an insert form, stays staged in memory until
     the form saves it as a new note.
-  - A file of a selection that is refused or fails to upload is reported in a message; the other files stay, its place is
-    free again and the same file can be chosen once more. Its staged note is deleted when the visitor has annotation
-    Delete; otherwise the note stays and keeps its slot. More files than the remaining count upload none. Submit waits for
-    every running upload and is given back when one of them fails, so that no file is missing from a saved record
-    unnoticed. `observed.nativeFormTransport: json` saves the same uploaded files. The hosted script's own steps after a
-    failed upload are not captured.
+  - Files go up when they are chosen; Submit posts only the ids of their notes. A refused file leaves the list with a
+    message that names it, its place is free again, and the other files go on. These cases were recorded 2026-12-24, two
+    runs, on an edit form with several files:
+
+    | Refused file                      | Request and answer                                                                                    | Message                                                                                          |
+    | --------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+    | Over the form's size              | none; a request sent anyway: 400 `AU00038`, message null                                              | size dialog, or the form's own message in it                                                     |
+    | Type outside the form's           | none (with Restrict Files To Accept)                                                                  | type dialog, or the form's own message in it; both dialogs can be open                           |
+    | Extension the organization blocks | `InitializeFileUpload` 400 `AU00029`, message null                                                    | type dialog                                                                                      |
+    | Empty                             | `InitializeFileUpload` 400 `{"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}` | red line "<file> could not be uploaded because it has null size."                                |
+    | Block with another upload token   | `UploadFileBlock` 400 `AU00036`, message null                                                         | red line "<file> could not be uploaded because it doesn’t match the file storage configuration." |
+
+  - Submit is disabled from the first opened file until every opened file is complete. **A refused block leaves Submit
+    disabled until the page is loaded again**, and its staged note stays on the record without a file and keeps a slot: the
+    page sends no `DELETE`. Remove such notes yourself. A file that is refused before it is opened does neither.
+  - Without a configured `BlockedAttachments` the upload blocks the default extensions of a Dataverse organization, such as
+    `.bat`, `.js` and `.svg`.
+  - More files than the remaining count upload none. `observed.nativeFormTransport: json` saves the same uploaded files.
+  - Not recorded, and local choices: other failures of an upload show the text of the refused block; two refused files of
+    one kind share one dialog text; a file over the size and of another type shows the size dialog; a type outside the
+    form's in a request sent anyway answers `FormAttachmentType`; a Submit pressed before the first file is opened waits,
+    and is given back when that file is refused. An upload of another visitor answers 404 like an unknown one.
 - **Required columns.** The page's own validators check every required column, and a form that fails them sends no post.
   When page script hides a column and removes its entries from `Page_Validators`, the server decides, by column kind, as
   captured on a hosted site (basic form and multistep form):
