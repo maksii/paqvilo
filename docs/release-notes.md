@@ -991,13 +991,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the Solution with [`MSCRM.SolutionUniqueName`](../mirage/docs/dataverse-api.md#security-messages-and-field-security).
   Roles and profiles from YAML files are written to `customizations.xml`, and an emptied label of a rule is written empty.
 - `isinherited` and the descriptions of [Solution roles and profiles](../mirage/docs/dataverse-api.md#users-roles-and-privileges)
-  are imported and exported. Before, a role with `isinherited="0"` also gave its members access to their own rows. Correct a
-  test that relied on this access.
+  are read from a Solution source, and the descriptions are exported. Before, a role with `isinherited="0"` also gave its
+  members access to their own rows. Correct a test that relied on this access. As in Dataverse, an export does not hold
+  `isinherited`: set it again after an import. The finding `SOLUTION_ROLE_INHERITANCE_NOT_EXPORTED` names each such role.
+- An exported role has the layout of a Dataverse export: `<IsCustomizable>`, `<IsAutoAssigned>`, `<Description>` and the
+  privileges sorted by name.
+- `ImportSolution` of an unmanaged role puts back the privileges, name and description of its ZIP, also over a role that you
+  changed, with any `OverwriteUnmanagedCustomizations`. Before, a changed role stayed as it was. `isinherited`, and a
+  description that the ZIP does not hold, still stay.
 - A Solution role or profile that you deleted comes back with its privileges or permissions, at the next start and with the
   next import. Before, it came back without them. If a state file still has such an empty role, delete the role and start again.
 - Changed names, descriptions and display names of Solution roles, profiles and masking rules stay at the next start. Before,
-  the start put the ones of the source back. A role that you only renamed now counts as changed, so later imports leave it as
-  it is.
+  the start put the ones of the source back.
 - Roles and profiles of a Solution source or of `ImportSolution` are listed in `solutioncomponents`, and
   `RemoveSolutionComponent` takes them out. A tool that counts the components of a Solution finds more rows than before.
 - An emptied description, label or other text of a component that joined a Solution is exported empty. Before, the

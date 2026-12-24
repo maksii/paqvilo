@@ -122,13 +122,13 @@ async function organization(t, sources) {
       };
     },
     diagnostics: async () => (await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json()).diagnostics,
-    importZip: (zip) =>
+    importZip: (zip, OverwriteUnmanagedCustomizations = false) =>
       call(
         'POST',
         'ImportSolution',
         {
           CustomizationFile: zip.toString('base64'),
-          OverwriteUnmanagedCustomizations: false,
+          OverwriteUnmanagedCustomizations,
           PublishWorkflows: false,
           ImportJobId: randomUUID(),
         },
@@ -595,7 +595,7 @@ test('a deleted role or profile comes back with everything it gives, at a start 
   assert.deepEqual(securityOf((await target.exported('Tools')).files), before);
 });
 
-// @test-kind contract: Learn "Security Role (Role) table reference": isinherited is 0 (team privileges only) or 1, the default; an export and its import give the same role
+// @test-kind contract: Learn "Security Role (Role) table reference": isinherited is 0 (team privileges only) or 1, the default; a source that states it is read, and an export does not hold it (recorded 2026-12-24, two runs)
 test('isinherited and the descriptions of roles and profiles are read, exported and imported', async (t) => {
   const source = await organization(t, { Contoso: { ...FOLDER, ...PROPERTIES } });
   const imported = await stateOf(source);
@@ -609,7 +609,7 @@ test('isinherited and the descriptions of roles and profiles are read, exported 
   await source.call('PATCH', `roles(${ROLE})`, { isinherited: 1, description: 'New & old' }, 204);
   await source.call('PATCH', `fieldsecurityprofiles(${PROFILE})`, { description: null }, 204);
   const { zip, files } = await source.exported('Contoso');
-  assert.match(files['customizations.xml'], /<Role [^>]*isinherited="1"/);
+  assert.doesNotMatch(files['customizations.xml'], /isinherited/i);
   const target = await organization(t, { Fabrikam: FOLDER });
   await target.importZip(zip);
   const copy = await stateOf(target);
@@ -634,7 +634,7 @@ test('isinherited and the descriptions of roles and profiles are read, exported 
   );
   assert.doesNotMatch((await plain.exported('Contoso')).files['customizations.xml'], /isinherited|description/i);
   await plain.call('PATCH', `roles(${ROLE})`, { isinherited: 0 }, 204);
-  assert.match((await plain.exported('Contoso')).files['customizations.xml'], /<Role [^>]*isinherited="0"/);
+  assert.doesNotMatch((await plain.exported('Contoso')).files['customizations.xml'], /isinherited/i);
 });
 
 // @test-kind contract: the guide's rule of a changed component of a Solution (Solution roles and profiles): it stays as it is at the next start
@@ -820,4 +820,121 @@ test('a role and profile of a Solution folder are components of each Solution th
   await fs.rm(path.join(solutionRoots[1], 'Other/FieldSecurityProfiles.xml'));
   await restart();
   assert.deepEqual([await members('Contoso'), await members('Tools')], [[`70 ${PROFILE}`], [`20 ${ROLE}`]]);
+});
+
+/** What an export writes of the role `id`: each element with its attributes, text and children. */
+const roleTree = (files, id) => {
+  const tree = ({ name, attrs, text, children }) => [name, attrs, text.trim(), children.map(tree)];
+  const roles = descendants(parseSolutionXml(files['customizations.xml']), 'Role');
+  return tree(roles.find(({ attrs }) => attrs.id === `{${id}}`));
+};
+const privilegeOf = async ({ call }, name, Depth) => {
+  const [row] = (await call('GET', `privileges?$select=privilegeid&$filter=name eq '${name}'`)).value;
+  const [unit] = (await call('GET', 'businessunits?$select=businessunitid')).value;
+  return { PrivilegeId: row.privilegeid, Depth, BusinessUnitId: unit.businessunitid };
+};
+const onRole = ({ call }, name, body) => call('POST', `roles(${ROLE})/Microsoft.Dynamics.CRM.${name}`, body, 204);
+
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): a role in customizations.xml has IsCustomizable, IsAutoAssigned, a Description only where it has one, and its privileges by name; isinherited is in no part of the ZIP, for 0 and for 1
+test('an export writes a role in the recorded layout and reports the inheritance it cannot hold', async (t) => {
+  const org = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
+  const { call, exported } = org;
+  const inherited = async () =>
+    (await org.diagnostics()).filter(({ code }) => code === 'SOLUTION_ROLE_INHERITANCE_NOT_EXPORTED');
+  const layout = (description, grants) => [
+    'Role',
+    { id: `{${ROLE}}`, name: 'x Clerk' },
+    '',
+    [
+      ['IsCustomizable', {}, '1', []],
+      ['IsAutoAssigned', {}, '0', []],
+      ...(description ? [['Description', {}, description, []]] : []),
+      ['RolePrivileges', {}, '', grants.map(([name, level]) => ['RolePrivilege', { name, level }, '', []])],
+    ],
+  ];
+  const all = [
+    ['prvDeletexx_box', 'Global'],
+    ['prvReadxx_box', 'Global'],
+    ['prvReadxx_unknown', 'Global'],
+    ['prvWritexx_box', 'Global'],
+  ];
+  assert.deepEqual(roleTree((await exported('Contoso')).files, ROLE), layout(null, all));
+  assert.deepEqual(await inherited(), []);
+
+  await call('PATCH', `roles(${ROLE})`, { description: 'Clerks', isinherited: 0 }, 204);
+  await onRole(org, 'AddPrivilegesRole', { Privileges: [await privilegeOf(org, 'prvReadxx_box', 'Basic')] });
+  const { files } = await exported('Contoso');
+  assert.deepEqual(
+    roleTree(files, ROLE),
+    layout(
+      'Clerks',
+      all.map(([name, level]) => [name, name === 'prvReadxx_box' ? 'Basic' : level]),
+    ),
+  );
+  assert.deepEqual(
+    (await inherited()).map(({ role, severity }) => [role, severity]),
+    [['x Clerk', 'warning']],
+  );
+  await call('PATCH', `roles(${ROLE})`, { description: null }, 204);
+  assert.equal(
+    descendants(parseSolutionXml((await exported('Contoso')).files['customizations.xml']), 'Description').length,
+    0,
+  );
+});
+
+// @test-kind observation: recorded on a hosted environment (2026-12-24, two runs, an unmanaged solution): the ZIP replaces the privileges and the description it holds, whatever a person changed, and leaves isinherited and a description it does not hold; both values of OverwriteUnmanagedCustomizations do the same
+for (const overwrite of [false, true])
+  test(`an import puts a changed role back to its ZIP, with OverwriteUnmanagedCustomizations ${overwrite}`, async (t) => {
+    const org = await organization(t, { Contoso: FOLDER });
+    const { call, importZip } = org;
+    const withText = {
+      ...SECURITY,
+      'Roles/x Clerk.xml': PROPERTIES['Roles/x Clerk.xml'].replace(' isinherited="0"', ''),
+    };
+    const role = async () => {
+      const state = await stateOf(org);
+      return [...state.role, ...state.grants];
+    };
+    await importZip(toolsZip(withText), overwrite);
+    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 1, ...GRANTS]);
+
+    await call('PATCH', `roles(${ROLE})`, { description: 'Changed', isinherited: 0 }, 204);
+    const { PrivilegeId: privilegeid } = await privilegeOf(org, 'prvDeletexx_box', 'Global');
+    await onRole(org, 'RemovePrivilegeRole', { Privilege: { privilegeid } });
+    const Privileges = [
+      await privilegeOf(org, 'prvReadxx_box', 'Basic'),
+      await privilegeOf(org, 'prvCreatexx_box', 'Local'),
+    ];
+    await onRole(org, 'AddPrivilegesRole', { Privileges });
+    await importZip(toolsZip(withText), overwrite);
+    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 0, ...GRANTS]);
+
+    // A ZIP without a description leaves the one that is there.
+    await call('PATCH', `roles(${ROLE})`, { description: 'Added' }, 204);
+    await importZip(toolsZip(SECURITY), overwrite);
+    assert.deepEqual(await role(), ['x Clerk', 'Added', 0, ...GRANTS]);
+
+    // A deleted role is made again with its id, and without the inheritance it had.
+    await call('DELETE', `roles(${ROLE})`, undefined, 204);
+    await importZip(toolsZip(withText), overwrite);
+    assert.deepEqual(await role(), ['x Clerk', 'Clerks', 1, ...GRANTS]);
+  });
+
+// @test-kind contract: the guide's rule of a changed role (Solution roles and profiles): a start keeps what a person changed, an import replaces what its ZIP names. The name was not tried on a hosted environment
+test('a start keeps a changed role of a source folder, and an import takes back what its ZIP names', async (t) => {
+  const org = await organization(t, { Contoso: { ...FOLDER, ...SECURITY } });
+  const { call, importZip, restart } = org;
+  await call('PATCH', `roles(${ROLE})`, { name: 'x Officer', description: 'Added', isinherited: 0 }, 204);
+  await restart();
+  assert.deepEqual((await stateOf(org)).role, ['x Officer', 'Added', 0]);
+  await importZip(toolsZip(SECURITY));
+  assert.deepEqual((await stateOf(org)).role, ['x Clerk', 'Added', 0]);
+  // The values that the import left are still a change of a person at the next start.
+  await restart();
+  assert.deepEqual((await stateOf(org)).role, ['x Clerk', 'Added', 0]);
+  // A ZIP that states isinherited, as an earlier Mirage export does, sets it.
+  await importZip(
+    toolsZip({ ...SECURITY, 'Roles/x Clerk.xml': PROPERTIES['Roles/x Clerk.xml'].replace('"0"', '"1"') }),
+  );
+  assert.deepEqual((await stateOf(org)).role, ['x Clerk', 'Clerks', 1]);
 });

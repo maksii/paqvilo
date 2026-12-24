@@ -697,7 +697,13 @@ export function mergeSolutionCustomizationEntries(
   entries,
   generatedXml,
   state,
-  { sourceRoot = null, sourceFiles = [], solutionId = null, writeRecords = (_root, files) => files } = {},
+  {
+    sourceRoot = null,
+    sourceFiles = [],
+    solutionId = null,
+    diagnostic = null,
+    writeRecords = (_root, files) => files,
+  } = {},
 ) {
   let root = { name: 'ImportExportXml', attrs: {}, children: [], text: '' };
   const retained = new Map();
@@ -742,7 +748,7 @@ export function mergeSolutionCustomizationEntries(
   if (sourceRoot) root = mergeSolutionXml(sourceRoot, root);
   // First the payloads: the content of an imported app is the element of its file, and the row's own columns go on top of it.
   root = reflectSolutionPayloadRows(root, state);
-  writePresentSecurity(root, state, solutionId);
+  writePresentSecurity(root, state, solutionId, diagnostic);
   const files = writeRecords(root, [
     ...sourceFiles.filter(({ name }) => !retained.has(lower(name))),
     ...retained.values(),

@@ -1,5 +1,5 @@
 // The roles and column security profiles of a Solution source as members of its solution, as ImportSolution lists the ones of an
-// archive. Masking rules get no row: their component type is not recorded.
+// archive. Masking rules get no row yet.
 import { addSolutionComponents } from './dataverse-metadata-relationships.mjs';
 import { securityComponents } from './dataverse-security.mjs';
 

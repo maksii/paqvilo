@@ -795,8 +795,8 @@ function roleIdByName(store, organizationId, role) {
   return rowsOf(store, 'role').find((row) => key(row.name) === key(role))?.roleid ?? roleIdOf(organizationId, role);
 }
 
-/** The isinherited of a role that states none (Learn entities/role): direct user access level and team privileges. */
-export const INHERITED_DEFAULT = 1;
+// The isinherited of a role that states none (Learn entities/role): direct user access level and team privileges.
+const INHERITED_DEFAULT = 1;
 // Privilege depth names of a Solution role file -> privilegedepthmask (Basic 1, Local 2, Deep 4, Global 8).
 const depthMaskOf = (depth) =>
   DEPTH[Object.keys(DEPTH).find((name) => key(name) === key(depth))] ??
@@ -915,6 +915,7 @@ const rowSecurity = (table, columns) => ({
 const grantingSecurity = (table, columns, { apply, remove, signature }) => {
   const own = rowSecurity(table, columns);
   return {
+    columns,
     signature: (store, id) => JSON.stringify([signature(store, id), ...JSON.parse(own.signature(store, id))]),
     apply(store, id, body) {
       const { row, grants } = Array.isArray(body) ? { grants: body } : body;
@@ -959,11 +960,28 @@ function isUnchanged(applied, present) {
   return grants === applied && unwritten.every((member) => member === null);
 }
 
+// Applies a definition to a present component and keeps the columns it does not state. The mark keeps what it said of these
+// columns before, so a value that a person gave them still counts as a change at the next start. Answers the new mark.
+function applyStated(store, kind, id, { applied, body, unstated }) {
+  const security = SECURITY_LAYERS[kind];
+  const row = rowOfId(store, SECURITY_TABLE[kind] ?? kind, id);
+  const kept = Object.fromEntries(unstated.filter((name) => row[name] !== undefined).map((name) => [name, row[name]]));
+  const earlier = applied?.startsWith('[') ? JSON.parse(applied) : [];
+  const mark = JSON.parse(security.apply(store, id, body));
+  Object.assign(row, kept);
+  for (const name of unstated) {
+    const at = security.columns.indexOf(name) + 1; // the grants come first
+    if (at < earlier.length) mark[at] = earlier[at];
+  }
+  return JSON.stringify(mark);
+}
+
 // A managed definition is a layer on the component's stack; it is applied unless the component was changed after its last
 // import (an unmanaged layer on top, activeOnTop), which stays. A component whose row is gone comes back whole: a role without
 // its privileges, or a column without its mask, is not what the Solution defines. An unmanaged definition is applied the same
-// way but adds no layer.
-function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body }) {
+// way but adds no layer. `unstated` (the columns that the definition does not name) marks one that wins over a change: what it
+// names is applied, and the rest stays.
+function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body, unstated = null }) {
   const security = SECURITY_LAYERS[kind];
   let dataverse = store.state.dataverse;
   if (dataverse == null) {
@@ -983,11 +1001,10 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     activeOnTop: false,
     seq: 0,
   });
-  const customized =
-    record.applied != null &&
-    Boolean(rowOfId(store, SECURITY_TABLE[kind] ?? kind, id)) &&
-    !isUnchanged(record.applied, security.signature(store, id));
-  if (!customized) record.applied = security.apply(store, id, body);
+  const present = Boolean(rowOfId(store, SECURITY_TABLE[kind] ?? kind, id));
+  const customized = record.applied != null && present && !isUnchanged(record.applied, security.signature(store, id));
+  if (present && unstated) record.applied = applyStated(store, kind, id, { applied: record.applied, body, unstated });
+  else if (!customized) record.applied = security.apply(store, id, body);
   record.activeOnTop = customized;
   const entry = { solutionid, version: null, body, seq: 0 };
   const at = record.stack.findIndex((item) => sameId(item.solutionid, solutionid));
@@ -1011,8 +1028,11 @@ export const hasSolutionSecurity = (source) =>
  * A managed definition is a layer on the role's stack (state.dataverse.managedLayers, kind securityrole): a new definition
  * replaces the privilege set (the platform's replace behavior for custom security roles) unless the
  * role was changed after the last import (AddPrivilegesRole, ReplacePrivilegesRole, an update: an unmanaged layer on top), which
- * stays. An unmanaged definition is applied when the role is new, deleted or unchanged since its last import. Returns the
- * diagnostics.
+ * stays. An unmanaged definition of a Solution source is applied when the role is new, deleted or unchanged since its last
+ * import. ImportSolution (`solutionId`) of an unmanaged role replaces its name, privileges and a stated description or
+ * isinherited, whatever changed since, and keeps the ones it does not state (recorded 2026-12-24, two runs, with
+ * OverwriteUnmanagedCustomizations false and true; the name was not tried). Profiles and masking rules were not recorded: they
+ * follow the rule of a source. Returns the diagnostics.
  */
 export function importSolutionSecurity(
   store,
@@ -1081,12 +1101,13 @@ export function securityComponents(organizationId, { securityRoles = [], fieldSe
   ];
 }
 // Which solution owns a role or profile is no change of a person: it follows the import also when the rest stays.
-function importGranting(store, org, kind, id, definition, solutionId, { row, grants }) {
+function importGranting(store, org, kind, id, definition, solutionId, { row, grants, unstated }) {
   const table = SECURITY_TABLE[kind] ?? kind;
   const owner = { ismanaged: definition.managed === true, ...(solutionId ? { solutionid: solutionId } : {}) };
   pushSecurityLayer(store, org, kind, id, definition.name, definition.managed === true, {
     solutionid: solutionId ?? definition.solution ?? null,
     body: { row: { name: definition.name, description: definition.description ?? null, ...row, ...owner }, grants },
+    unstated,
   });
   Object.assign(rowOfId(store, table, id), owner);
 }
@@ -1107,7 +1128,11 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
     }
     grants.push({ privilegeid: found.privilegeid, mask });
   }
+  const stated = { description: role.description, isinherited: role.isInherited };
   importGranting(store, org, 'securityrole', importedRoleId(org, role), role, solutionId, {
+    ...(solutionId && role.managed !== true
+      ? { unstated: Object.keys(stated).filter((name) => stated[name] == null) }
+      : {}),
     row: {
       isinherited: role.isInherited ?? INHERITED_DEFAULT,
       businessunitid: lookupRow(store, 'businessunit', root),

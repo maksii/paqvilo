@@ -5,7 +5,7 @@
 import { parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { readYaml, yamlNode } from './solution-yaml.mjs';
 import { classifyInventoryPath, maskingRuleOf, SECURITY_YAML_ROOTS } from './solution-inventory.mjs';
-import { DEPTH, INHERITED_DEFAULT } from './dataverse-security.mjs';
+import { DEPTH } from './dataverse-security.mjs';
 
 const LANGUAGE = '1033';
 export const lower = (value) => String(value ?? '').toLowerCase();
@@ -54,7 +54,7 @@ function grantsOfRole(state, roleid, privileges) {
 }
 
 // The properties of a role or profile, where they differ from what the file says or leaves to the default. No recorded export
-// has a description: it is written where the file has it, or else as an attribute, as the name is.
+// has a profile with a description: it is written where the file has it, or else as an attribute, as the name is.
 function writeProperties(node, properties) {
   for (const [name, text, absent] of properties) {
     if ((read(node, name) ?? absent) === text) continue;
@@ -63,12 +63,33 @@ function writeProperties(node, properties) {
   }
 }
 
-function writeRole(node, state, role, privileges) {
-  writeProperties(node, [
-    ['name', role.name],
-    ['description', role.description ?? '', ''],
-    ['isinherited', String(role.isinherited ?? INHERITED_DEFAULT), String(INHERITED_DEFAULT)],
-  ]);
+// The members of a role in the order of the recorded export (2026-12-24, two runs). It holds no isinherited, neither 0 nor 1,
+// and a role without a description has no <Description>.
+const ROLE_MEMBERS = new Set(['iscustomizable', 'isautoassigned', 'description', 'isinherited', 'roleprivileges']);
+function writeRoleMembers(node, role, list) {
+  const member = (name, value) => childNamed(node, name) ?? element(name, {}, value);
+  const members = [
+    member('IsCustomizable', customizable(role)),
+    member('IsAutoAssigned', Number([true, 1].includes(role.isautoassigned))),
+    ...(role.description ? [element('Description', {}, role.description)] : []),
+    list,
+  ];
+  for (const name of ['description', 'isinherited']) delete node.attrs[attributeNamed(node, name)];
+  node.children = [...members, ...node.children.filter((item) => !ROLE_MEMBERS.has(lower(item.name)))];
+}
+function reportInheritance(role, diagnostic) {
+  if (Number(role.isinherited ?? 1) !== 0) return;
+  diagnostic?.({
+    code: 'SOLUTION_ROLE_INHERITANCE_NOT_EXPORTED',
+    severity: 'warning',
+    role: role.name,
+    message: `Role ${role.name} gives team privileges only (isinherited 0). An exported Solution does not hold this value: where the role is new, the import gives it isinherited 1, and its members also reach their own rows. Set isinherited to 0 there after the import.`,
+  });
+}
+
+function writeRole(node, state, role, privileges, diagnostic) {
+  writeProperties(node, [['name', role.name]]);
+  reportInheritance(role, diagnostic);
   const grants = grantsOfRole(state, role.roleid, privileges);
   const list = listOf(node, 'RolePrivileges');
   list.children = list.children.filter((item) => {
@@ -81,6 +102,9 @@ function writeRole(node, state, role, privileges) {
     return grants.delete(name);
   });
   for (const { name, level } of grants.values()) list.children.push(element('RolePrivilege', { name, level }));
+  const nameOf = (item) => lower(read(item, 'name'));
+  list.children.sort((a, b) => Number(nameOf(a) > nameOf(b)) - Number(nameOf(a) < nameOf(b)));
+  writeRoleMembers(node, role, list);
 }
 
 const PERMISSIONS = [
@@ -183,8 +207,11 @@ export function isDeletedSecurity(state, type, id, solutionId = null) {
   return !rowById(state, component.table, id) || isRemovedMember(state, solutionId, component, id);
 }
 
-/** Writes the present state of the roles and profiles below `root` and adds the ones of `solutionId` that it does not have. */
-export function writePresentSecurity(root, state, solutionId = null) {
+/**
+ * Writes the present state of the roles and profiles below `root` and adds the ones of `solutionId` that it does not have.
+ * `diagnostic` receives a finding for each role with a value that an export does not hold.
+ */
+export function writePresentSecurity(root, state, solutionId = null, diagnostic = null) {
   const privilegeRows = rows(state, 'privilege');
   const privileges = {
     names: new Set(privilegeRows.map((row) => lower(row.name))),
@@ -204,14 +231,14 @@ export function writePresentSecurity(root, state, solutionId = null) {
       // Two imports of one role under two names leave two elements.
       if (written.has(guid(id)) || isDeletedSecurity(state, component.type, id, solutionId)) return false;
       written.add(guid(id));
-      component.write(node, state, rowById(state, component.table, id), privileges);
+      component.write(node, state, rowById(state, component.table, id), privileges, diagnostic);
       return true;
     });
     for (const row of added) {
       const id = guid(row[`${component.table}id`]);
       if (written.has(id)) continue;
       const node = element(component.node, { [component.id]: `{${id}}`, name: row.name });
-      component.write(node, state, row, privileges);
+      component.write(node, state, row, privileges, diagnostic);
       list.children.push(node);
     }
   }

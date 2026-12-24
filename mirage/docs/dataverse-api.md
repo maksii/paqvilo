@@ -250,12 +250,28 @@ Solution role by its name. Profiles are assigned through `systemuserprofiles` an
 and `fieldsecurityprofiles/*.yml` (`canread`, `cancreate`, `canupdate`, `canreadunmasked`). A later Solution layer
 replaces a role's privileges and a profile's permissions. The `description` of both and the `isinherited` of a role are read
 too, as an attribute or an element; a role that states no `isinherited` gets the default, 1. A privilege the organization does not have is not granted and
-is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDiagnostics`. `ImportSolution` imports
-roles and profiles the same way. Roles and profiles share one layer table: a managed import pushes a layer, the next
-managed import replaces it unless the role or profile was changed after its last import (`AddPrivilegesRole`,
-`ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits, another name, description or `isinherited`), which stays on
-top as a whole, also at the next start. A role or profile that you delete comes back with its privileges or permissions at the
-next start, when a Solution source has it, and with the next import. Uninstalling a managed solution
+is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDiagnostics`.
+
+A role or profile that you changed (`AddPrivilegesRole`, `ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits,
+another name, description or `isinherited`) is treated differently by a start and by an import:
+
+- **At a start or a reload of a Solution source** it stays as a whole. This is a rule of Mirage: Dataverse has no sources.
+- **`ImportSolution` of an unmanaged role** takes back what its ZIP names: the privileges with their depths, the name and
+  a description. `isinherited`, and a description that the ZIP does not hold, stay as you changed them.
+  `OverwriteUnmanagedCustomizations` makes no difference. This is recorded, except for the name, which was not tried.
+- **`ImportSolution` of a profile, a masking rule or anything managed** leaves the changed one as it is. How Dataverse
+  does this is not recorded.
+
+A role or profile that you delete comes back with its privileges or permissions at the next start, when a Solution source
+has it, and with the next import. A role from a ZIP then has `isinherited` 1.
+
+Dataverse also gives each new role nine Global privileges (create, read and write `SharePointData`, read
+`SharePointDocument`, and read on plug-in assemblies, plug-in types, SDK messages, steps and step images). Each import puts
+the four for SharePoint into every role of the ZIP. Mirage does neither: it has no `SharePointData` privileges. Grant the
+others yourself where a test needs them.
+
+Roles and profiles share one layer table: a managed import pushes a layer, and the next managed import replaces it.
+Uninstalling a managed solution
 restores the layer below; uninstalling the last solution that carries a role or profile removes it with its privileges
 or field permissions and its user and team associations. Masking rules and their links share this layer table
 ([masking rules of a Solution](#security-messages-and-field-security)).
@@ -263,16 +279,22 @@ or field permissions and its user and team associations. Masking rules and their
 The roles and profiles of a Solution are in its `solutioncomponents`, from a source at each start and from
 `ImportSolution`. `RemoveSolutionComponent` takes one out of the Solution and its export, also after a restart; the role
 or profile itself stays. One that the source no longer has leaves the Solution at the next start. Masking rules get no
-row, because their component type is not recorded.
+row yet.
 
-`ExportSolution` writes the present names, descriptions, `isinherited`, privileges and permissions and leaves out deleted
-roles and profiles. All of them are in `customizations.xml`, also the ones that the source has in files of their own
-(`Roles/*.xml`, `roles/*.yml`, `fieldsecurityprofiles/*.yml`). Where Dataverse writes a description is not recorded: Mirage
-writes it where the source has it, or else as the attribute `description`. A create or
+`ExportSolution` writes the present names, descriptions, privileges and permissions and leaves out deleted roles and
+profiles. A role has the recorded layout, with its privileges sorted by name and a `<Description>` only where it has one. All of them are in `customizations.xml`, also the ones that the source has in files of their own
+(`Roles/*.xml`, `roles/*.yml`, `fieldsecurityprofiles/*.yml`). Where Dataverse writes the description of a profile is not
+recorded: Mirage writes it where the source has it, or else as the attribute `description`. A create or
 update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds the role or profile to it, as do
 `AddPrivilegesRole`, `RemovePrivilegeRole` and `ReplacePrivilegesRole` with that header, and `AddSolutionComponent` with
 type 20 (role) or 70 (profile). A privilege with a record filter is not written: how Dataverse exports it is not
 recorded, and without its filter it would give more access.
+
+> **An export never holds `isinherited`.** This is recorded for a hosted environment. A new role from the ZIP has the
+> default 1, so a role with team privileges only (0) then also gives its members access to their own rows. Set
+> `isinherited` to 0 again after the import. Mirage reports such a role with the finding
+> `SOLUTION_ROLE_INHERITANCE_NOT_EXPORTED`. A source that states `isinherited`, as an earlier Mirage export can, is
+> still read.
 
 **Caller resolution.** A delegated token (`idtyp` `user` or an `scp` claim: authorization code, device code, password,
 on-behalf-of and refresh grants) resolves the user whose `azureactivedirectoryobjectid` is the token's `oid`, never the

@@ -1032,6 +1032,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     sourceRoot: source?.root,
     sourceFiles: source?.files,
     solutionId: row.solutionid,
+    diagnostic: api.diagnostic,
     writeRecords: (root, present) =>
       writeJoinedRecords(root, present, {
         state,
