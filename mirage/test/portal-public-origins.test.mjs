@@ -651,7 +651,7 @@ test('the preflight of a running site names its public origins', async (t) => {
 test('a preflight names the public origins', () => {
   const [finding] = publicOriginFindings([SITE]);
   assert.deepEqual([finding.code, finding.severity], ['PORTAL_PUBLIC_ORIGINS', 'info']);
-  assert.ok(finding.message.includes(SITE));
+  assert.match(finding.message, new RegExp(`also answers under ${RegExp.escape(SITE)}\\. `));
   assert.deepEqual(publicOriginFindings([]), []);
 });
 
@@ -981,9 +981,11 @@ test('a start that fails writes no file and leaves the state as it is', async (t
     const entries = await fs.readdir(directory, { recursive: true, withFileTypes: true });
     const files = entries.map((entry) => [path.join(entry.parentPath, entry.name), entry.isFile()]).sort();
     return Promise.all(
-      files.map(async ([file, isFile]) =>
-        isFile ? [file, (await fs.stat(file)).mtimeMs, await fs.readFile(file, 'utf8')] : [file],
-      ),
+      files.map(async ([file, isFile]) => {
+        if (!isFile) return [file];
+        await using handle = await fs.open(file);
+        return [file, (await handle.stat()).mtimeMs, await handle.readFile('utf8')];
+      }),
     );
   };
   const saved = path.join(root, 'saved');

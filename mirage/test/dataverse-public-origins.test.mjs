@@ -287,7 +287,7 @@ test('two listed names share a token only when they are the web and .api address
   });
   const endpoint = (type) => new RegExp(`key>${type}</[^>]+><[^>]+>([^<]+)<`).exec(soap.text)?.[1];
   assert.equal(endpoint('WebApplication'), `${web}/`, soap.text);
-  assert.ok(endpoint('OrganizationService').startsWith(service));
+  assert.equal(new URL(endpoint('OrganizationService')).origin, service);
 });
 
 test('an .api address that is not listed is not named: it would lead a client to the hosted service', async (t) => {

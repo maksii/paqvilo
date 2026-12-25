@@ -133,7 +133,8 @@ test('a generated signing key belongs to one Mirage runtime and survives source 
     ownedFixture(t).add(() => app.close());
     return app;
   };
-  const [first, other] = await Promise.all([start(), start()]);
+  const first = await start();
+  const other = await start();
   const publicKey = (app) => fetch(app.url + '/_services/auth/publickey').then((response) => response.text());
   const [firstKey, otherKey] = await Promise.all([publicKey(first), publicKey(other)]);
   assert.notEqual(firstKey, otherKey);

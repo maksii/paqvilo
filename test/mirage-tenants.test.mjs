@@ -75,7 +75,7 @@ test('a tenant gives its sites one directory, one authority and the addresses of
   );
   assert.deepEqual(roles.sales.mirage.dataverse.users[0].roles, ['Basic User']);
   assert.deepEqual(roles.service.mirage.dataverse.users[0].roles, ['System Administrator']);
-  assert.ok(roles.sales.mirage.dataverse.trustedAuthority.issuers.includes(SERVICE));
+  assert.ok(roles.sales.mirage.dataverse.trustedAuthority.issuers.some((issuer) => issuer === SERVICE));
   // Without the setting a site is as it was.
   const { tenants, ...plain } = catalogue();
   assert.ok(tenants);
@@ -127,7 +127,8 @@ test('a tenant that cannot work is refused with what to change', async (t) => {
   }
 });
 
-const packOf = (name) => {
+/** Writes a data pack of one organization, `<name>.mjs`; its values are in a JSON file beside it. */
+async function writePack(directory, name) {
   const id = `${createHash('sha256').update(name).digest('hex').slice(0, 8)}-0000-4000-8000-000000000001`;
   const preset = {
     name,
@@ -143,8 +144,14 @@ const packOf = (name) => {
     tables: { x_item: [{ x_itemid: id, x_name: name }] },
   };
   const pack = { id: name, name, description: 'Invented rows of one organization', personas: [], plugins: [] };
-  return `export default { ...${JSON.stringify(pack)}, matches: () => true, generators: {}, presets: () => (${JSON.stringify({ [name]: preset })}) };\n`;
-};
+  await fs.writeFile(path.join(directory, `${name}.json`), JSON.stringify({ pack, presets: { [name]: preset } }));
+  await fs.writeFile(
+    path.join(directory, `${name}.mjs`),
+    `import values from './${name}.json' with { type: 'json' };
+export default { ...values.pack, matches: () => true, generators: {}, presets: () => values.presets };
+`,
+  );
+}
 
 /** Signs the person in once and answers token(origin), from the refresh token of that one sign-in. */
 async function signIn(authority, first) {
@@ -177,7 +184,7 @@ test(
     const work = await workspace(t);
     const value = catalogue(await freePorts(2));
     for (const name of ['sales', 'service']) {
-      await fs.writeFile(path.join(work.cwd, `${name}.mjs`), packOf(name));
+      await writePack(work.cwd, name);
       Object.assign(value.sites[name].mirage, { dataPacks: [`./${name}.mjs`], preset: name, presetMode: 'bootstrap' });
     }
     const config = await written(work, value);

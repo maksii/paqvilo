@@ -818,14 +818,13 @@ test(
   async (t) => {
     const fixture = await uploadedPlugin(t);
     const target = await service(t);
-    const options = path.join(path.dirname(fixture.sourceDir), 'runtime-options.json');
-    await fs.writeFile(options, JSON.stringify(fixture));
     for (const signal of ['SIGHUP', 'SIGKILL']) {
       const script = fileURLToPath(new URL('./fixtures/clr-runtime-process.mjs', import.meta.url));
-      const child = spawn(process.execPath, [script, options, target.origin + 'token'], {
-        stdio: ['ignore', 'pipe', 'inherit'],
+      const child = spawn(process.execPath, [script, target.origin + 'token'], {
+        stdio: ['pipe', 'pipe', 'inherit'],
       });
       ownedFixture(t).add(() => child.kill('SIGKILL'));
+      child.stdin.end(JSON.stringify(fixture));
       const closed = once(child, 'exit');
       const [note] = await once(child.stdout, 'data');
       const host = Number(/^Form received (\d+)/.exec(String(note))?.[1]);

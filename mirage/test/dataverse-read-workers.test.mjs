@@ -161,8 +161,8 @@ test('the answers follow a reset, a preset and a reload of the sources', async (
   await writeSolution(path.join(directory, 'solution'));
   await fs.mkdir(path.join(directory, 'site'));
   await fs.writeFile(path.join(directory, 'site', 'website.yml'), 'adx_websiteid: site\nadx_name: Contoso reads\n');
-  const row = (n) => ({ x_siteid: rowId(0, n), x_name: `Preset ${n}`, x_kind: 1, statecode: 0, statuscode: 1 });
-  const few = JSON.stringify({ few: { name: 'Few', description: 'Two', tables: { x_site: [row(1), row(2)] } } });
+  const row = (n) => `{ x_siteid: '${rowId(0, n)}', x_name: 'Preset ${n}', x_kind: 1, statecode: 0, statuscode: 1 }`;
+  const few = `{ few: { name: 'Few', description: 'Two', tables: { x_site: [${row(1)}, ${row(2)}] } } }`;
   const simulator = await createSimulator({
     sourceDir: path.join(directory, 'site'),
     solutionRoots: [path.join(directory, 'solution')],

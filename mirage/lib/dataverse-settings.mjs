@@ -428,9 +428,10 @@ export function originList(value, label, options) {
 
 /** Microsoft Graph's own address: as a public origin it serves the user lookups (dataverse.graphUsers) and nothing else. */
 export const GRAPH_ORIGIN = 'https://graph.microsoft.com';
+const isGraphOrigin = (origin) => origin === GRAPH_ORIGIN;
 
 function graphName(input, publicOrigins, label) {
-  if (!publicOrigins.includes(GRAPH_ORIGIN)) return;
+  if (!publicOrigins.some(isGraphOrigin)) return;
   if (input.graphUsers !== true)
     throw new Error(`${label}.publicOrigins lists ${GRAPH_ORIGIN}, which needs ${label}.graphUsers: true`);
   if (input.trustedAuthority)
@@ -453,7 +454,7 @@ function publicNames(input, label) {
 
 function organizationList(value, label) {
   const organizations = originList(required(value, label), label);
-  if (organizations.includes(GRAPH_ORIGIN)) throw new Error(`${label}: ${GRAPH_ORIGIN} is not an organization`);
+  if (organizations.some(isGraphOrigin)) throw new Error(`${label}: ${GRAPH_ORIGIN} is not an organization`);
   return organizations;
 }
 
