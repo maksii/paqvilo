@@ -395,7 +395,8 @@ test('the v1 token endpoint takes resource= and answers v1 fields', () => {
   assert.equal(claimsOf(res.body.access_token).aud, ORIGIN);
 });
 
-test('refresh tokens rotate: the presented token is spent on first use', () => {
+// @test-kind compatibility: Learn "Refresh tokens in the Microsoft identity platform" (https://learn.microsoft.com/entra/identity-platform/refresh-tokens): a use returns a new refresh token and does not revoke the old one, which keeps its own expiry.
+test('a used refresh token is not revoked: it serves again until its own expiry, and only its own application', () => {
   const { auth, state } = fixture();
   const seed = auth.issueRefreshToken({
     appId: APP_ID,
@@ -415,11 +416,66 @@ test('refresh tokens rotate: the presented token is spent on first use', () => {
   assert.notEqual(first.body.refresh_token, seed);
   assert.equal(claimsOf(first.body.access_token).idtyp, 'user');
   assert.equal(claimsOf(first.body.access_token).upn, 'test.user@example.test');
-  const replay = call(auth, refreshForm(seed));
-  assert.equal(replay.status, 400);
-  assert.equal(replay.body.error, 'invalid_grant');
-  assert.deepEqual(replay.body.error_codes, [9002313]);
+  const again = call(auth, refreshForm(seed));
+  assert.equal(again.status, 200);
+  assert.notEqual(again.body.refresh_token, first.body.refresh_token);
   assert.equal(call(auth, refreshForm(first.body.refresh_token)).status, 200);
+
+  const refused = (form, code) => assert.deepEqual(call(auth, form).body.error_codes, [code]);
+  refused({ grant_type: 'refresh_token', client_id: PUBLIC_APP_ID, refresh_token: seed }, 9002313);
+  refused(refreshForm('not-an-issued-token'), 9002313);
+  // 90 days for a web, desktop or mobile application; a single-page one has 24 hours (dataverse-browser-origin.test.mjs).
+  state.now += 90 * 24 * 60 * 60 * 1000 - 1;
+  assert.equal(call(auth, refreshForm(seed)).status, 200);
+  state.now += 1;
+  refused(refreshForm(seed), 700082);
+});
+
+// @test-kind contract: the simulator keeps the 20 newest refresh tokens of a sign-in, the token in use among them.
+test('many refreshes of one sign-in never end the token of another, nor the one in use', () => {
+  const { auth, state } = fixture();
+  const signIn = () =>
+    auth.issueRefreshToken({
+      appId: APP_ID,
+      userOid: USER_OID,
+      resource: ORIGIN,
+      scope: `${ORIGIN}/.default`,
+      now: state.now,
+    });
+  const use = (token) =>
+    call(auth, { grant_type: 'refresh_token', client_id: APP_ID, client_secret: SECRET, refresh_token: token });
+  const [idle, busy] = [signIn(), signIn()];
+  const issued = Array.from({ length: 1100 }, () => use(busy).body.refresh_token);
+  assert.equal(use(idle).status, 200);
+  assert.equal(use(busy).status, 200);
+  assert.equal(use(issued.at(-1)).status, 200);
+  assert.equal(use(issued[0]).status, 400);
+});
+
+// @test-kind security: a refresh token that stays valid after its use still ends with the account.
+test('a used refresh token of a removed or disabled user is refused', () => {
+  const { auth, state } = fixture();
+  const row = { ...TEST_USER };
+  const rows = [row];
+  const original = users.byObjectId;
+  users.byObjectId = (oid) => rows.find((item) => item.azureactivedirectoryobjectid === oid) ?? null;
+  try {
+    const seed = auth.issueRefreshToken({
+      appId: PUBLIC_APP_ID,
+      userOid: USER_OID,
+      resource: ORIGIN,
+      scope: SCOPE,
+      now: state.now,
+    });
+    const form = { grant_type: 'refresh_token', client_id: PUBLIC_APP_ID, refresh_token: seed };
+    assert.equal(call(auth, form).status, 200);
+    row.isdisabled = true;
+    assert.deepEqual(call(auth, form).body.error_codes, [9002313]);
+    rows.length = 0;
+    assert.deepEqual(call(auth, form).body.error_codes, [9002313]);
+  } finally {
+    users.byObjectId = original;
+  }
 });
 
 test('client_assertion with a registered certificate issues a token with appidacr 2', () => {

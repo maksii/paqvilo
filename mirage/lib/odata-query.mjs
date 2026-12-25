@@ -8,6 +8,12 @@ import { conditionTree, readNativeFilter } from './dataverse-filter-reader.mjs';
 import { looseDateTime, parameterDateTime, parseGuidText } from './dataverse-filter-values.mjs';
 import { isExactNumeric, parseNumericLiteral, roundNumeric, sumNumeric, averageNumeric } from './exact-numeric.mjs';
 import { distinctValues, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
+import {
+  filterWithJoinedHierarchy,
+  hierarchyInTestError,
+  joinedHierarchyFunction,
+  joinNarrowsExpression,
+} from './hierarchy-query.mjs';
 import { CRM_FUNCTIONS, choicesEqual, compileOperator, stringFunctionMatcher } from './dataverse-conditions.mjs';
 import {
   compareForFilter,
@@ -593,6 +599,20 @@ export function outerLambdas(node) {
   );
 }
 
+// A direct Dataverse read runs a filter with one hierarchy function as a join (hierarchy-query.mjs), unless an $expand of a
+// lookup joins another table (ctx.joinsTables).
+function joinedHierarchyFilter(ast, mapping, ctx) {
+  const joined = ctx.nativeQuery && !ctx.joinsTables ? joinedHierarchyFunction(ast) : null;
+  if (!joined) return ast;
+  if (joinNarrowsExpression(ast, joined))
+    ctx.reportHierarchyJoin?.({
+      table: mapping.logicalName,
+      column: joined.params.PropertyName?.value ?? mapping.idColumn,
+      operator: joined.operator ?? joined.name,
+    });
+  return filterWithJoinedHierarchy(ast, joined);
+}
+
 /**
  * Compile an AST into a predicate over store rows.
  * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
@@ -1007,6 +1027,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
       }
       case 'lambda': {
         boundPath(node.path);
+        if (ctx.nativeQuery && node.body && joinedHierarchyFunction(node.body, node.variable))
+          throw hierarchyInTestError(node.kind);
         const body = node.body ? truth(node.body) : null;
         // Read over every related row, also those that the visitor may not read (lambda-permissions.mjs).
         const navigateLast = lambdaNavigation(node);
@@ -1066,7 +1088,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
         unsupported(`Unsupported OData expression ${node.type}`);
     }
   };
-  const predicate = truth(ast);
+  const predicate = truth(joinedHierarchyFilter(ast, mapping, ctx));
   const readable = ctx.readableLambdas ?? [];
   return (row) =>
     predicate(row, mapping, new Map()) === true &&

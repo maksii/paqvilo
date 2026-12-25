@@ -13,7 +13,7 @@ import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
 import YAML from 'yaml';
 import { readLocalFileSync, readPackageManifest } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
-import { discoverSolutionTrees, hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
+import { hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
 import { solutionRootKind, SOLUTION_ROOT_KINDS } from '../mirage/solution-root-path.mjs';
 import {
   cataloguePortalSites,
@@ -481,8 +481,10 @@ function chosenStateFolders(project, projectStateFile) {
 /** The personal file beside a project file and its state must stay out of Git. */
 function checkProjectIgnored(name, project, projectStateFile, add) {
   // The state file and what a runtime keeps beside it: a rule such as *.json covers only part of them.
+  const kept = ['state.json', 'mirage-vault.key', 'blobs/index.json'];
+  if (project.runtime.kind === 'power-pages') kept.push('implicit-grant/site.pem');
   for (const folder of chosenStateFolders(project, projectStateFile))
-    if (trackable(['state.json', 'mirage-vault.key', 'blobs/index.json'].map((file) => path.join(folder, file))))
+    if (trackable(kept.map((file) => path.join(folder, file))))
       add(
         name,
         'PROJECT_STATE_FOLDER_NOT_IGNORED',
@@ -551,17 +553,14 @@ async function checkUnlinkedProjects(target, checked, add) {
 }
 
 async function checkSolutionRoots(name, roots, add) {
+  // The rule of setup: a root with no unpacked tree may hold loose metadata files. A partial scan is inconclusive (null).
   for (const root of roots)
-    if (
-      solutionRootKind(root) === 'file'
-        ? !(await hasSolutionMetadata(root))
-        : !(await discoverSolutionTrees(root)).length
-    )
+    if ((await hasSolutionMetadata(root)) === false)
       add(
         name,
         'SOLUTION_LAYOUT_MISSING',
         root,
-        'Select a Solution ZIP, or an unpacked Solution root containing Other/Solution.xml, directly or one directory below.',
+        'Select a Solution ZIP, an unpacked Solution root (Other/Solution.xml, directly or one directory below) or a folder of Solution metadata files.',
       );
 }
 

@@ -27,6 +27,7 @@ export { sourceProfileName } from './source-profiles.mjs';
 import {
   validateCatalogue,
   normalizeCatalogue,
+  tenantSite,
   httpUrl,
   validateCdpUrl,
   startPath,
@@ -385,7 +386,7 @@ function sitesFromEnv(values, declared) {
   return sites;
 }
 
-/** A site over `defaults` and the settings of its organization. */
+/** A site over `defaults` and the settings of its organization or tenant. */
 export function mergedCatalogueSite(name, raw, root, configDir = '') {
   const defaults = deepMerge(SITE_DEFAULTS, root.defaults ?? {});
   for (const [id, definition] of Object.entries(root.organizations ?? {})) {
@@ -394,7 +395,9 @@ export function mergedCatalogueSite(name, raw, root, configDir = '') {
     defaults.organization = { id, portals, ...(stateFile ? { stateFile: path.resolve(configDir, stateFile) } : {}) };
     defaults.mirage = deepMerge(defaults.mirage ?? {}, settings);
   }
-  return deepMerge(defaults, raw);
+  return tenantSite(name, deepMerge(defaults, raw), root, (member) =>
+    deepMerge(root.defaults?.mirage ?? {}, root.sites[member]?.mirage ?? {}),
+  );
 }
 
 function resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir) {

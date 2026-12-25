@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { assertPortalSource } from './lib/source-dialect.mjs';
 import { SolutionFileCache, shareSolutionParses } from './lib/solution-cache.mjs';
+import { assertSigningKeyFiles } from './lib/auth-token.mjs';
 import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
 import { additionalPortalOptions, portalEntryOptions } from './lib/shared-organization.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
@@ -433,6 +434,16 @@ function verifyChildBinding(args, cfg, roots) {
     throw new Error('The selected sources changed while Mirage was starting. Check the catalogue and start again.');
 }
 
+/** The key files of the sites that a catalogue start runs, as a project file is checked when it loads. */
+async function assertSiteSigningKeys(cfg, siteMirage, members, { sourceDir, solutionRoots }) {
+  const sources = [sourceDir, ...members.map((member) => member.sourceDir), ...solutionRoots];
+  for (const { site, implicitGrant } of [
+    { site: cfg?.siteName, implicitGrant: siteMirage?.implicitGrant },
+    ...members.map(({ setup, implicitGrant }) => ({ site: setup.site, implicitGrant })),
+  ])
+    await assertSigningKeyFiles(implicitGrant, sources, `sites.${site}.mirage.implicitGrant`);
+}
+
 /**
  * The runtime options, solution roots, startup-preset catalogue and selected catalogue site (one that the command line
  * leaves out included) that preflight checks, resolved as serve resolves them.
@@ -481,6 +492,8 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
       dataModel: args['data-model'] ?? siteMirage?.dataModel ?? undefined,
     };
     presetCatalogue = siteMirage;
+    const members = await additionalPortalOptions(cfg, args, cwd);
+    await assertSiteSigningKeys(cfg, siteMirage, members, options);
   }
   return { options, presetCatalogue, site };
 }
@@ -514,6 +527,12 @@ const LISTED_CODES = new Set([
   'CONFIG_EVIDENCE_UNUSED',
   'PRESET_MODE_REPLACED_BY_PROFILE',
   'SETTING_WITHOUT_EFFECT',
+  'DATAVERSE_PUBLIC_ORIGINS',
+  'DATAVERSE_PUBLIC_AUTHORITY',
+  'DATAVERSE_PUBLIC_GRAPH',
+  'DATAVERSE_TRUSTED_AUTHORITY',
+  'DATAVERSE_AUTHORITY_FOR',
+  'DATAVERSE_READ_WORKERS',
 ]);
 
 /** What the text of a preflight report names: unsatisfied requirements and findings no requirement line explains. */
@@ -1083,7 +1102,10 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       const project = args.project
         ? await loadProjectConfig(args.project, { allowMissingSolutions: command === 'preflight' })
         : null;
-      const siteSettings = effectiveSelection(await catalogueSiteMirage(args, cwd, project), args);
+      const siteSettings = effectiveSelection(
+        (await catalogueSiteMirage(args, cwd, project)) ?? (await folderStandaloneSite(args, cwd, project)),
+        args,
+      );
       const profileMirage = siteSettings?.mirageConfig;
       const runtime = runtimeSettings(
         args.runtime ? { kind: args.runtime } : (project?.runtime ?? profileMirage?.runtime),
@@ -1705,6 +1727,8 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               ? startupPresetChoice(args, { project, catalogue: siteMirage })
               : commandLinePreset(args);
           const members = command === 'serve' ? await additionalPortalOptions(selectedConfig, args, cwd) : [];
+          if (command === 'serve' && !project?.implicitGrant)
+            await assertSiteSigningKeys(selectedConfig, siteMirage, members, { sourceDir, solutionRoots });
           const configurationCheck = await configurationCheckFor(command, args, cwd, args.site);
           const simulator = await createSimulator({
             additionalPortals: members.map(portalEntryOptions),
@@ -1938,6 +1962,19 @@ async function resolveGenerationSource(options, cwd, siteMirage) {
       lcid: siteMirage.dataverse?.localeId,
     };
   return options.source || siteMirage ? catalogueDataSource(options, cwd) : {};
+}
+
+/**
+ * The default site of the catalogue in this folder when it has no portal: a command without a selection means it, as the
+ * same command with --config does. Undefined for a portal site, which is resolved with its environment.
+ */
+async function folderStandaloneSite(args, cwd, project) {
+  const config = path.resolve(cwd, 'paqvilo.config.yml');
+  const named =
+    project || ['site', 'config', 'source-profile', 'source', 'repo', 'runtime'].some((option) => args[option]);
+  if (named || !(await fs.stat(config).catch(() => null))?.isFile()) return undefined;
+  const site = await catalogueSiteMirage({ ...args, config }, cwd, project);
+  return site?.mirageConfig?.runtime?.kind && site.mirageConfig.runtime.kind !== 'power-pages' ? site : undefined;
 }
 
 /**

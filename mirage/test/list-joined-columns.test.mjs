@@ -222,7 +222,7 @@ test('a CSV download whose values move reports it once', async (t) => {
   assert.doesNotMatch(JSON.stringify(finding), /invented/);
 });
 
-// @test-kind security+unproven: a join of the listed table to a table under a Contact permission is not recorded for the CSV download of a subgrid, so it keeps that permission
+// @test-kind security+unproven: an outer join of the listed table to a table under a Contact permission is not recorded for the CSV download of a subgrid, so it keeps that permission
 test('a CSV download of a subgrid keeps the permission of a joined table of the listed table', async (t) => {
   const site = await joinedViewSite(t, { subgrids: { Owned: { view: cases, relationship: 'x_item_refs' } } });
   const text = await site.download('Owned', { subgrid: true });
@@ -354,13 +354,15 @@ const csvRows = (text) =>
  * Reads the view `listed` through every grid and asserts its rows. `outerOnly` is what the dialogs that associate rows, the
  * downloads and the code component answer, which leave findings for the tables in `open` only. `lists` is what the list, the
  * subgrid and the entityview answer, `lookup` the lookup dialog, `events` the calendar feed and the iCalendar address.
- * `ofList` is what the two downloads of a list answer where that was recorded apart from the other grids. With
+ * `ofList` is what the two downloads of a list answer where that was recorded apart from the other grids, `ofSubgridFile`
+ * the Excel download of a subgrid. With
  * `componentRecorded` the code component is recorded for the view and its own test reads it.
  */
 async function everyGrid(t, listed, expected) {
   const {
     outerOnly,
     ofList = outerOnly,
+    ofSubgridFile = outerOnly,
     lists,
     lookup,
     events,
@@ -388,8 +390,11 @@ async function everyGrid(t, listed, expected) {
       'CSV download of a list': csvRows(await site.download('joined')),
       ...(component && { 'code component of a list': shownRows(await component.component('joined')) }),
     };
-    for (const [grid, rows] of Object.entries(answers))
-      assert.deepEqual(rows, grid.endsWith('download of a list') ? ofList : outerOnly, grid);
+    for (const [grid, rows] of Object.entries(answers)) {
+      let expectedRows = grid.endsWith('download of a list') ? ofList : outerOnly;
+      if (grid === 'Excel download of a subgrid') expectedRows = ofSubgridFile;
+      assert.deepEqual(rows, expectedRows, grid);
+    }
     const told = [];
     for (const each of [site, component].filter(Boolean))
       told.push(...(await each.findings('PERMISSION_VIEW_JOIN_UNCHECKED')));
@@ -422,6 +427,8 @@ const FORMS = [
     {
       outerOnly: ['F1/X1'],
       ofList: ['F1/X1', 'F2/X3'],
+      // Recorded 2026-12-24, two runs.
+      ofSubgridFile: ['F1/X1', 'F2/X3'],
       open: ['x_case'],
       lists: ['F1/X1', 'F2/X3'],
       lookup: ['F1/X1', 'F2/X3'],
@@ -438,7 +445,8 @@ const FORMS = [
   [
     'an outer join inside an inner one',
     () => chain('inner', 'outer'),
-    // The inner join of the listed table is open in the downloads of a list; the join below it stays checked.
+    // The inner join of the listed table is open in the downloads of a list; the join below it stays checked. A download
+    // of a subgrid was recorded for an inner join without a join below it.
     {
       outerOnly: ['F1/X1'],
       ofList: ['F1/X1', 'F2/X3'],
@@ -859,7 +867,7 @@ test('the CSV download of a list shows the values of a chain with an inner join'
   }
 });
 
-// @test-kind security+unproven: not recorded, so the joined table keeps its permission: the Excel download over an inner join to a table without a permission or a chain with an inner join, the downloads of a subgrid, a chain of another depth or with a first join that no Global permission reads, and a visitor who is not signed in
+// @test-kind security+unproven: not recorded, so the joined table keeps its permission: the Excel download of a list over an inner join to a table without a permission or a chain with an inner join, a CSV download of a list over a chain of another depth or under an Account permission, and a visitor who is not signed in
 test('a download keeps the permission of a joined table where its case was not recorded', async (t) => {
   for (const [name, listed, excel, options] of [
     ['Excel, an inner join, no permission', oneStep('x_none', 'inner'), true, {}],
@@ -875,12 +883,136 @@ test('a download keeps the permission of a joined table where its case was not r
   }
 });
 
-// @test-kind security+unproven: the new openings of a list's downloads are not recorded for a subgrid, which keeps the permission
+// @test-kind security+unproven: a join of the listed table to a table without any permission is not recorded for a download of a subgrid, which keeps the permission
 test('the downloads of a subgrid keep the permission where only a list was recorded', async (t) => {
-  for (const listed of [oneStep('x_case', 'inner'), oneStep('x_none', 'outer'), oneStep('x_none', 'inner')]) {
+  for (const listed of [oneStep('x_none', 'outer'), oneStep('x_none', 'inner')]) {
     const { site, text } = await subgridFile(t, listed);
     assert.doesNotMatch(text, /[CN]3/);
     assert.doesNotMatch((await excelTexts(site, 'Linked', { subgrid: true })).join(' '), /[CN]3/);
+  }
+});
+
+/** The joined values of each row of a subgrid's data request, in the form of csvRows. */
+const gridValues = ({ body }) =>
+  body.Records.map((record) =>
+    ['x_name', 'a.x_name', 'c.x_name']
+      .map((name) => record.Attributes.find((entry) => entry.Name === name)?.DisplayValue)
+      .filter(Boolean)
+      .join('/'),
+  );
+
+/** A site with the subgrid Linked over the view `listed`, and what its data request and its two downloads show. */
+async function linkedSubgrid(t, listed, options = {}) {
+  const site = await joinedViewSite(t, {
+    subgrids: { Linked: { view: listed, relationship: 'x_item_linked' } },
+    edit: threeStepRows(options),
+    anonymous: options.anonymous,
+  });
+  return {
+    grid: async () => gridValues(await site.subgrid('Linked')),
+    csv: async () => csvRows(await site.download('Linked', { subgrid: true })),
+    excel: async () => sheetRows(await site.excel('Linked', { subgrid: true })),
+  };
+}
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, signed-in contact: the CSV and Excel downloads of a subgrid show the foreign values of an inner join to a table under Contact scope
+test('the downloads of a subgrid show the foreign values of an inner join to a Contact table', async (t) => {
+  const { site, text } = await subgridFile(t, oneStep('x_case', 'inner'));
+  assert.deepEqual(csvRows(text), ['F1/C1', 'F2/C3']);
+  assert.deepEqual(sheetRows(await site.excel('Linked', { subgrid: true })), ['F1/C1', 'F2/C3']);
+  const findings = await site.findings('PERMISSION_VIEW_JOIN_UNCHECKED');
+  assert.deepEqual([...new Set(findings.map(({ table }) => table))], ['x_case']);
+});
+
+// @test-kind security+unproven: an inner join of the listed table with a join below it or a filter of its own was not recorded for a download of a subgrid, so it keeps the Contact permission of the joined table
+test('the downloads of a subgrid keep the permission of an inner join that is not plain', async (t) => {
+  const filtered = view(join('x_case', 'inner', `<attribute name="x_name"/>${isNamed('C3')}`));
+  for (const [name, listed, rows] of [
+    ['a join below it', chain('inner', 'outer'), ['F1/C1']],
+    ['a filter in it', filtered, []],
+  ]) {
+    const { site, text } = await subgridFile(t, listed);
+    assert.deepEqual(csvRows(text), rows, name);
+    assert.deepEqual(sheetRows(await site.excel('Linked', { subgrid: true })), rows, name);
+  }
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, signed-in contact: a subgrid and its CSV and Excel downloads show the foreign values of two joins with an inner one among them, the first to a table under a Global permission, the second to one under Contact scope
+test('a subgrid and its downloads show a chain with an inner join behind a Global table', async (t) => {
+  const rows = ['F1/A1/C1', 'F2/A3/C3'];
+  for (const [first, second] of CHAINS) {
+    const { grid, csv, excel } = await linkedSubgrid(t, twoSteps(first, second));
+    for (const [name, shown] of Object.entries({ grid, csv, excel })) {
+      // An outer join of the listed table also lists F3, which leads nowhere, in none of the recorded chains.
+      assert.deepEqual((await shown()).slice(0, 2), rows, `${first}/${second} ${name}`);
+    }
+  }
+});
+
+// @test-kind security+unproven: recorded behind a Global table are two joins and no third one, without a filter, for a signed-in contact; downloads of a subgrid were not recorded with the first joined table under Contact scope
+test('a subgrid keeps the permission of a chain beside the recorded one', async (t) => {
+  const filtered = view(
+    join(
+      'x_acct',
+      'inner',
+      `<attribute name="x_name"/>${join('x_case', 'inner', '<attribute name="x_name"/>' + isNamed('C3'), 'c')}`,
+      'a',
+    ),
+    { columns: ['x_name', 'a.x_name', 'c.x_name'] },
+  );
+  for (const [name, listed] of [
+    ['a third join', threeSteps('inner', 'inner', 'outer')],
+    ['a filter in a join', filtered],
+  ]) {
+    const { grid, csv, excel } = await linkedSubgrid(t, listed);
+    for (const shown of [grid, csv, excel]) assert.doesNotMatch((await shown()).join(), /C3/, name);
+  }
+  const anonymous = await linkedSubgrid(t, twoSteps('inner', 'inner'), { anonymous: true });
+  for (const shown of [anonymous.grid, anonymous.csv, anonymous.excel])
+    assert.doesNotMatch((await shown()).join(), /C\d/, 'a visitor who is not signed in');
+  // Both joined tables under Contact scope: the subgrid shows the foreign rows, its downloads are not recorded.
+  const contact = await joinedViewSite(t, {
+    subgrids: { Linked: { view: twoSteps('inner', 'inner'), relationship: 'x_item_linked' } },
+    edit: (state) => {
+      threeStepRows()(state);
+      state.permissions = state.permissions.map((entry) =>
+        entry.id === 'acct' ? contactGrant('acct', 'x_acct') : entry,
+      );
+      // A3 is the visitor's, so the row behind it is there to show: it leads to the foreign C3.
+      state.tables.x_acct[2].x_visitor = { id: VISITOR, logical_name: 'contact' };
+    },
+  });
+  assert.match(gridValues(await contact.subgrid('Linked')).join(), /C3/);
+  assert.doesNotMatch(await contact.download('Linked', { subgrid: true }), /C3/);
+  assert.doesNotMatch(sheetRows(await contact.excel('Linked', { subgrid: true })).join(), /C3/);
+});
+
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: for a visitor who is not signed in, the CSV and Excel downloads of a list show the joined values of an outer join to a table without any permission
+test('a visitor who is not signed in downloads the joined values of an outer join to a table without permission', async (t) => {
+  const listed = view(join('x_none'));
+  const site = await joinedViewSite(t, { views: { joined: listed }, edit: anonymousForms, anonymous: true });
+  const rows = ['F1/X1', 'F2/X3', 'F3'];
+  assert.deepEqual(csvRows(await site.download('joined')), rows);
+  assert.deepEqual(sheetRows(await site.excel('joined')), rows);
+  const [told] = await site.findings('PERMISSION_VIEW_JOIN_UNCHECKED');
+  assert.match(told.message, /also one who is not signed in/);
+});
+
+// @test-kind security+unproven: of the downloads of a visitor who is not signed in, only an outer join of a list to a table without any permission was recorded
+test('a visitor who is not signed in downloads no other joined values', async (t) => {
+  const views = {
+    inner: view(join('x_none', 'inner')),
+    held: view(join('x_case')),
+    filtered: view(join('x_none', 'outer', `<attribute name="x_name"/>${isNamed('X3')}`)),
+    compared: view(
+      `${join('x_none')}<filter><condition entityname="j" attribute="x_name" operator="eq" value="X3"/></filter>`,
+    ),
+  };
+  const subgrids = { Linked: { view: view(join('x_none')), relationship: 'x_item_linked' } };
+  const site = await joinedViewSite(t, { views, subgrids, edit: anonymousForms, anonymous: true });
+  for (const [key, options] of [...Object.keys(views).map((key) => [key]), ['Linked', { subgrid: true }]]) {
+    assert.doesNotMatch(await site.download(key, options), /X\d/, `CSV ${key}`);
+    assert.doesNotMatch(sheetRows(await site.excel(key, options)).join(), /X\d/, `Excel ${key}`);
   }
 });
 

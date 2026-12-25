@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
@@ -10,6 +9,7 @@ import { createMirageContext } from '../api.mjs';
 import { loadProjectConfig } from '../lib/project-config.mjs';
 import { ownedFixture, ownedClose, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 async function portal(t) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-content-policy-'));
@@ -55,7 +55,7 @@ test(
       'runtime state (project default differs)',
     );
     assert.equal(
-      JSON.parse(readFileSync(stateFile)).simulator.contentPolicySource,
+      (await readStateFile(stateFile)).simulator.contentPolicySource,
       'project defaults',
       'reporting does not rewrite persisted provenance',
     );
@@ -66,7 +66,7 @@ test(
     });
     assert.equal(changed.status, 200, await changed.text());
     await app.store.compact();
-    assert.equal(JSON.parse(readFileSync(stateFile)).simulator.contentPolicySource, 'project defaults');
+    assert.equal((await readStateFile(stateFile)).simulator.contentPolicySource, 'project defaults');
     await app.close();
     app = ownedClose(
       t,

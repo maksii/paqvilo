@@ -1,5 +1,32 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+
+// Windows names one file in any letter case: a drive path takes the case the disk has, a missing one stays as written.
+function onDisk(_key, value) {
+  if (process.platform !== 'win32' || typeof value !== 'string' || !/^[a-z]:[\\/]/i.test(value)) return value;
+  try {
+    const real = fs.realpathSync.native(value);
+    return real.toLowerCase() === value.toLowerCase() ? real : value;
+  } catch {
+    return value;
+  }
+}
+
+const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 24);
+
+// Saved rows stay in a folder named by the binding. Earlier versions hashed the paths as they were written, so a
+// folder they made under that name is still the one of this spelling.
+function savedBinding(cfg, binding) {
+  const written = hash(JSON.stringify(binding));
+  const onDiskKey = hash(JSON.stringify(binding, onDisk));
+  if (written === onDiskKey || !cfg.stateDir) return onDiskKey;
+  const root = path.join(cfg.stateDir, 'simulator');
+  const saved = [root, path.join(root, 'organizations')].some((folder) =>
+    fs.existsSync(path.join(folder, cfg.siteName, 'sources', written)),
+  );
+  return saved ? written : onDiskKey;
+}
 
 // Ownership and discovery stay in the catalogue's simulator directory. A source switch must not
 // carry persisted rows or a live connection to another environment or checkout. A commit or edit
@@ -27,7 +54,7 @@ export function sourceBinding(cfg, roots = cfg.mirageConfig?.solutionRoots ?? []
       : [...roots].sort((left, right) => left.localeCompare(right, 'en')),
     cfg.mirageConfig?.pluginAssemblyBuilds,
   ];
-  return createHash('sha256').update(JSON.stringify(binding)).digest('hex').slice(0, 24);
+  return savedBinding(cfg, binding);
 }
 
 // Some helper runtimes deliberately consume a subset of catalogue settings. Forward

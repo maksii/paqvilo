@@ -40,6 +40,7 @@ const FIELDS = {
   inheritedRoles: flag,
   switchedOff: flag,
   userConfigured: flag,
+  withoutWebRole: flag,
   field: text,
   relationshipName: text,
   websiteId: text,
@@ -53,6 +54,7 @@ const FIELDS = {
   observedOrphanParent: object,
   observedOrphanAncestor: object,
   observedUnlinkedParent: object,
+  inactiveSourceParent: object,
 };
 const refusal = (message, parameter) => Object.assign(new DataError(message), { parameter });
 

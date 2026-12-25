@@ -610,12 +610,14 @@ test('a parent permission without Read still hides the rows outside its scope', 
     }
 });
 
-// @test-kind security: privilege check: only reads were recorded, so a write, a delete or an association of a child row still needs Read on the parent permission, and a refused request changes nothing
-test('writes through a Parent scope still need Read on the parent permission', async (t) => {
+// @test-kind security+observation: online-behaviour-parity list-bi-noread (2026-12-25, two runs) and list-x-rights 4 (2026-12-24): a write, a delete and an association of the visitor's child row do without Read on a parent permission with every other right. Not recorded with fewer rights: refused, and nothing changes
+test('writes through a Parent scope need Read or every other right on the parent permission', async (t) => {
   const all = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
   for (const [rights, allowed] of [
     [[], false],
-    [all.filter((right) => right !== 'read'), false],
+    [['update'], false],
+    [all.filter((right) => right !== 'read' && right !== 'delete'), false],
+    [all.filter((right) => right !== 'read'), true],
     [all, true],
   ]) {
     const site = await start(t, { initial: orderLines(rights, { lineRights: all }) });
@@ -699,8 +701,52 @@ const noteQueries = {
   },
 };
 
-// @test-kind security+unproven: only one step by a lookup was recorded without Read on the parent permission; a longer chain and a many-to-many step need Read at each step
-test('a longer chain and a many-to-many step need Read on every parent permission', async (t) => {
+// @test-kind security+observation: online-behaviour-parity list-x-rights 5 (2026-12-24) and list-bi-noread (2026-12-25), two runs: in a chain of three from a Contact permission, Read may be missing on the root, on the middle or on both, for reads and writes; the root's scope still decides
+test('a chain of lookups needs Read or every other right on each parent permission', async (t) => {
+  const all = ['read', ...WITHOUT_READ];
+  for (const [orderRights, lineRights, allowed] of [
+    [all, all, true],
+    [WITHOUT_READ, all, true],
+    [all, WITHOUT_READ, true],
+    [WITHOUT_READ, WITHOUT_READ, true],
+    [['update'], all, false],
+    [all, ['update'], false],
+  ]) {
+    const label = `rights on the order: ${orderRights}, on the line: ${lineRights}`;
+    const initial = notesBelowLines(orderRights, lineRights, toLine);
+    initial.permissions.at(-1).operations = all;
+    initial.mappings.x_note.relationships.x_Line = toLine;
+    const site = await start(t, { initial, queries: noteQueries });
+    const seen = allowed ? ['N1'] : [];
+    assert.deepEqual(await site.read('x_notes?$select=x_name'), seen, label);
+    assert.deepEqual(await site.fetchApi('notes'), seen, label);
+    assert.deepEqual(await site.liquid('notes'), seen, label);
+    for (const [set, rights] of [
+      ['x_order', orderRights],
+      ['x_line', lineRights],
+    ])
+      if (!rights.includes('read'))
+        assert.deepEqual(await site.read(`${set}s?$select=x_name`), unreadable(set), `${label}: ${set} stays closed`);
+    const rows = () => site.app.store.tableRows('x_note').map((row) => row.x_name);
+    const [own, foreign] = [1, 2].map((n) => `x_notes(${id(7, n)})`);
+    for (const [method, value] of [['PATCH', { x_name: 'Changed' }], ['DELETE']])
+      assert.equal((await site.write(method, foreign, value))[0], 403, `${label}: ${method} of another visitor's`);
+    const create = { x_name: 'New', 'x_Line@odata.bind': `/x_lines(${L1})` };
+    for (const [method, route, value, after] of [
+      ['PATCH', own, { x_name: 'Changed' }, ['Changed', 'N2']],
+      ['POST', 'x_notes', create, ['Changed', 'N2', 'New']],
+      ['DELETE', own, undefined, ['N2', 'New']],
+    ]) {
+      const answer = await site.write(method, route, value);
+      if (allowed) assert.equal(answer, 204, `${label}: ${method} ${JSON.stringify(answer)}`);
+      else assert.equal(answer[0], 403, `${label}: ${method}`);
+      assert.deepEqual(rows(), allowed ? after : ['N1', 'N2'], `${label}: ${method}`);
+    }
+  }
+});
+
+// @test-kind security+unproven: with fewer rights than every one but Read, a longer chain needs Read at each step, and a many-to-many step always
+test('a chain with fewer rights and a many-to-many step need Read on every parent permission', async (t) => {
   const contactLine = (rights) => permission('x_line', 'contact', rights, { field: 'x_visitor' });
   for (const [kind, relationship, line, shown] of [
     ['a chain of lookups', toLine, null, false],
@@ -752,6 +798,88 @@ function linesBelow(root, { relationship = lineToOrder, lineRights = ['read'] } 
   initial.permissions = [root, { ...line, parentPermissionId: root.id, relationship }];
   return initial;
 }
+
+// @test-kind security+unproven: without Read on a parent permission only a chain of three permissions by lookups from a Contact one is recorded, so every other chain stays closed for reads, joins and writes
+test('a chain of another shape needs Read on every parent permission', async (t) => {
+  const all = ['read', ...WITHOUT_READ];
+  const reversed = { entity: 'x_line_order', from: 'x_lineid', to: 'x_orderid' };
+  const orderEdges = { entity: 'x_order', from: 'x_lineid', to: 'x_orderid', many: true, intersect: reversed };
+  const below = (root, relationship) => (initial, rights) => {
+    const from = linesBelow(root(rights.order), { relationship, lineRights: rights.line });
+    initial.permissions.splice(0, 2, ...from.permissions);
+    Object.assign(initial.mappings, { account: from.mappings.account, x_order: from.mappings.x_order });
+    initial.mappings.x_line.fields = from.mappings.x_line.fields;
+    for (const name of ['account', 'contact', 'x_order', 'x_line']) initial.tables[name] = from.tables[name];
+  };
+  const throughOrders = (initial) => {
+    initial.mappings.x_line_order = {
+      entitySet: 'x_line_orderset',
+      idColumn: 'x_line_orderid',
+      intersect: true,
+      fields: {},
+    };
+    initial.tables.x_line_order = [{ x_line_orderid: id(9, 1), x_lineid: L1, x_orderid: O1 }];
+    initial.permissions[1].relationship = orderEdges;
+  };
+  // A line below a line of the visitor.
+  const withinLines = (initial, { order }) => {
+    initial.mappings.x_line.fields = {
+      ...initial.mappings.x_line.fields,
+      x_above: lookup('x_line'),
+      x_visitor: lookup('contact'),
+    };
+    const top = { x_lineid: id(6, 3), x_name: 'L3', x_visitor: CONTACT };
+    initial.tables.x_line[0].x_above = top.x_lineid;
+    initial.tables.x_line.push(top);
+    initial.permissions[0] = permission('x_line', 'contact', order, { id: 'line-top', field: 'x_visitor' });
+    Object.assign(initial.permissions[1], {
+      parentPermissionId: 'line-top',
+      relationship: { entity: 'x_line', from: 'x_above', to: 'x_lineid', many: false },
+    });
+  };
+  // A table between the line and the order.
+  const fourth = (initial, { part }) => {
+    const toPart = { entity: 'x_part', from: 'x_part', to: 'x_partid', many: false };
+    initial.mappings.x_part = table(
+      'x_part',
+      { x_order: lookup('x_order') },
+      { relationships: { x_Order: lineToOrder } },
+    );
+    initial.tables.x_part = [O1, O2].map((x_order, index) => ({ x_partid: id(5, index + 1), x_name: 'P', x_order }));
+    initial.mappings.x_line.fields.x_part = lookup('x_part');
+    initial.tables.x_line.forEach((row, index) => (row.x_part = id(5, index + 1)));
+    Object.assign(initial.permissions[1], { parentPermissionId: 'on-x_part', relationship: toPart });
+    initial.permissions.push(
+      permission('x_part', 'parent', part, { parentPermissionId: 'on-x_order', relationship: lineToOrder }),
+    );
+  };
+  for (const [kind, change, places, { relationship = toLine, own = ['N1'] } = {}] of [
+    ['from a Global permission', below(higher.Global), ['order', 'line'], { own: ['N1', 'N2'] }],
+    ['from an Account permission', below(higher.Account), ['order', 'line']],
+    ['from a Self permission', below(higher.Self, toPerson), ['order', 'line']],
+    ['with a many-to-many first step', () => {}, ['order', 'line'], { relationship: throughEdges }],
+    ['with a many-to-many second step', throughOrders, ['order', 'line']],
+    ['with a second step within one table', withinLines, ['order', 'line']],
+    ['of four permissions', fourth, ['order', 'part', 'line']],
+  ])
+    for (const missing of [[], ...places.map((place) => [place]), places]) {
+      const label = `a chain ${kind}, no Read on: ${missing}`;
+      const rights = Object.fromEntries(places.map((place) => [place, missing.includes(place) ? WITHOUT_READ : all]));
+      const initial = notesBelowLines(rights.order, rights.line, relationship);
+      initial.permissions.at(-1).operations = all;
+      initial.mappings.x_note.relationships.x_Line = toLine;
+      change(initial, rights);
+      const site = await start(t, { initial, queries: noteQueries });
+      const seen = missing.length ? [] : own;
+      assert.deepEqual(await site.read('x_notes?$select=x_name'), seen, label);
+      assert.deepEqual(await site.fetchApi('notes'), seen, label);
+      assert.deepEqual(await site.liquid('notes'), seen, label);
+      if (missing.length) assert.deepEqual(await site.liquid('joined'), [], label);
+      const answer = await site.write('PATCH', `x_notes(${id(7, 1)})`, { x_name: 'Changed' });
+      if (missing.length) assert.equal(answer[0], 403, label);
+      else assert.equal(answer, 204, `${label}: ${JSON.stringify(answer)}`);
+    }
+});
 
 // @test-kind security+observation: recorded 2026-12-24, two runs: a Global or Account permission with every right except Read lets a signed-in visitor read the rows one lookup below it, in its scope; the parent table stays closed
 for (const [pipeline, settings] of Object.entries({ default: {}, 'native-classic': CLASSIC }))

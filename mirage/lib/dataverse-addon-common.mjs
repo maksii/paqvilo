@@ -87,15 +87,34 @@ export function addonHandlers(packs = []) {
   );
 }
 
+// Per API: the message names that look for a pack handler when they are called (registerAddon, declarePackAnswered).
+const packAnswered = new WeakMap();
+
+/** A message registered without registerAddon that reads api.addonHandlers itself. */
+export function declarePackAnswered(api, name) {
+  if (!packAnswered.has(api)) packAnswered.set(api, new Set());
+  packAnswered.get(api).add(name);
+}
+
 // Attaches the handlers to the API (api.addonHandlers). Install it after every add-on module: it fails when a pack names a
-// message that no module registered.
-export function addonHandlerExtension(handlers) {
+// message that no module registered, and reports a handler for a message that never calls one.
+export function addonHandlerExtension(handlers, { diagnostic } = {}) {
   return {
     name: 'dataverse-addon-handlers',
     install(api) {
       for (const [name, { pack }] of handlers) {
         if (!api.registry.has(name))
           throw new Error(`Data pack ${pack}: dataverseMessages names unknown message ${name}`);
+        if (!packAnswered.get(api)?.has(name))
+          diagnostic?.({
+            code: 'PACK_MESSAGE_HANDLER_UNUSED',
+            severity: 'warning',
+            pack,
+            operation: name,
+            message:
+              `Data pack ${pack}: the dataverseMessages handler for ${name} is never called. Only add-on and ` +
+              'internal-only messages call pack handlers; this message keeps its own behaviour.',
+          });
       }
       api.addonHandlers = handlers;
     },
@@ -153,6 +172,7 @@ export function registerAddon(api, spec) {
   const { absent } = spec;
   if (!addonOwnHandlers.has(api)) addonOwnHandlers.set(api, new Map());
   addonOwnHandlers.get(api).set(name, Boolean(own));
+  declarePackAnswered(api, name);
   api.registry.register({
     name,
     kind,

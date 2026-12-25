@@ -13,7 +13,7 @@ import {
 } from './storage-provider.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { syncIo } from './sync-io-bridge.mjs';
-import { clockFunction, systemClock } from './runtime-clock.mjs';
+import { clockFunction, computerTime, realNow, systemClock } from './runtime-clock.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 
@@ -588,7 +588,8 @@ export function createAzuriteStorage({
       key = validateKey(key, id);
       if (!['r', 'w', 'rw'].includes(permission)) throw fail('InvalidKey', "SAS permission must be 'r', 'w' or 'rw'.");
       endpoint();
-      const se = sasTime(expiresOn ?? now() + 3_600_000);
+      // Azurite checks the signature against the computer's time.
+      const se = sasTime(computerTime(clock, new Date(expiresOn ?? now() + 3_600_000).getTime()));
       const sig = hmac(accountKey, serviceSasStringToSign({ sp: permission, se, accountName, container, key }));
       return `${blobUrl(key)}?${new URLSearchParams({ sv: BLOB_API_VERSION, sr: 'b', sp: permission, se, sig })}`;
     },
@@ -622,7 +623,7 @@ export function createAzuriteStorage({
         given = Buffer.from(q('sig'));
       if (expected.length !== given.length || !timingSafeEqual(expected, given)) throw denied();
       const expiry = Date.parse(q('se'));
-      if (!Number.isFinite(expiry) || expiry <= now()) throw denied();
+      if (!Number.isFinite(expiry) || expiry <= realNow(clock)) throw denied();
       if (permission && ![...permission].every((p) => q('sp').includes(p))) throw denied();
       return { key, permission: q('sp'), expiresOn: q('se') };
     },

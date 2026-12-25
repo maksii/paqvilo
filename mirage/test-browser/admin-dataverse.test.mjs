@@ -283,6 +283,8 @@ test('the environment form saves the runtime settings, and a user password is se
   await page.locator('#dv-env-tds').uncheck();
   await page.locator('#dv-env-plugin-timeout').fill('45');
   await page.locator('#dv-env-requests').fill('7');
+  await page.locator('#dv-env-execution').fill('90000');
+  await page.locator('#dv-env-concurrent').fill('4');
   await page.getByRole('button', { name: 'Save environment settings' }).click();
   await page.getByText('Environment settings saved.', { exact: true }).waitFor();
   const environment = (await (await fetch(`${app.url}/_sim/api/dataverse`)).json()).environment;
@@ -292,8 +294,17 @@ test('the environment form saves the runtime settings, and a user password is se
       tdsEnabled: environment.tdsEnabled,
       pluginTimeoutSeconds: environment.pluginTimeoutSeconds,
       requestsPer300s: environment.requestsPer300s,
+      executionMsPer300s: environment.executionMsPer300s,
+      concurrentRequests: environment.concurrentRequests,
     },
-    { auditing: true, tdsEnabled: false, pluginTimeoutSeconds: 45, requestsPer300s: 7 },
+    {
+      auditing: true,
+      tdsEnabled: false,
+      pluginTimeoutSeconds: 45,
+      requestsPer300s: 7,
+      executionMsPer300s: 90000,
+      concurrentRequests: 4,
+    },
   );
   await page.getByRole('heading', { name: 'Restart required', exact: true }).waitFor();
 

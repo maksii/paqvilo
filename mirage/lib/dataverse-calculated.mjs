@@ -443,6 +443,7 @@ function chainDepth(api, state, table, column) {
 // A job has one context for its whole run, so its reads take the time as it is.
 const answerTimes = new WeakMap();
 function answerTime(store) {
+  store.noteOutsideRead?.();
   const request = currentRequest();
   const now = () => Math.floor(store.clock.now() / 1000) * 1000;
   if (request?.mode !== 'sync') return now();

@@ -400,10 +400,9 @@ const STARTED = Date.now();
  */
 export function platformResourceHeaders(
   kind,
-  { pathname = '', body = '', contentType = '', frameOptions = 'SAMEORIGIN', modified = null } = {},
+  { pathname = '', body = '', contentType = '', frameOptions = 'SAMEORIGIN', modified = null, now = Date.now() } = {},
 ) {
   const changed = Number.isFinite(modified) ? modified : STARTED;
-  const now = Date.now();
   if (kind === 'axd')
     return {
       'content-type': 'application/x-javascript',
@@ -533,6 +532,7 @@ export function webFileHeaders({
   caching = 'platform',
   disposition = 'inline',
   mimeCharset = 'utf8',
+  now = Date.now(),
 }) {
   const type = String(contentType || 'application/octet-stream');
   const headers = {
@@ -542,7 +542,7 @@ export function webFileHeaders({
     'cache-control': caching === 'revalidate' ? 'no-cache' : 'public, max-age=3600',
     vary: 'Accept-Encoding',
   };
-  if (caching !== 'revalidate') headers.expires = new Date(Date.now() + 3600 * 1000).toUTCString();
+  if (caching !== 'revalidate') headers.expires = new Date(now + 3600 * 1000).toUTCString();
   return headers;
 }
 
@@ -572,10 +572,17 @@ const CODE_SITE_FILE_TYPES = {
  * `caching: 'revalidate'` (settings.webFileCaching) is the explicit opt-in to no-cache with an ETag, as for other web
  * files.
  */
-export function codeSiteFileHeaders({ body, fileName, caseVariant = false, caching = 'platform', fallbackType }) {
+export function codeSiteFileHeaders({
+  body,
+  fileName,
+  caseVariant = false,
+  caching = 'platform',
+  fallbackType,
+  now = Date.now(),
+}) {
   const known = CODE_SITE_FILE_TYPES[path.extname(fileName).toLowerCase()];
   if (!known)
-    return { headers: webFileHeaders({ body, contentType: fallbackType, fileName, caching }), compress: false };
+    return { headers: webFileHeaders({ body, contentType: fallbackType, fileName, caching, now }), compress: false };
   const headers = {
     'content-type': known.type,
     'content-disposition': `inline;filename*=UTF-8''${rfc5987(fileName)}`,
@@ -591,7 +598,7 @@ export function codeSiteFileHeaders({ body, fileName, caseVariant = false, cachi
   else {
     const shared = known.cache === 'public' && !caseVariant;
     headers['cache-control'] = `${shared ? 'public' : 'private'}, max-age=3600`;
-    headers.expires = new Date(Date.now() + 3600 * 1000).toUTCString();
+    headers.expires = new Date(now + 3600 * 1000).toUTCString();
     if (shared) headers.etag = etag();
   }
   if (known.compress) headers.vary = 'Accept-Encoding';

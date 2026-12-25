@@ -2222,7 +2222,7 @@ export function createConnectorRuntime({
           resolve();
         },
         ms,
-        { name },
+        { name, real: true },
       );
       if (handle === null) return reject(connectorError('ProviderUnavailable', 'The runtime is closing.'));
       signal?.addEventListener('abort', onAbort, { once: true });

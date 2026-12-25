@@ -473,7 +473,10 @@ export function dataverseHost(
     get language() {
       return languageOf();
     },
-    now: () => (typeof api.clock === 'function' ? api.clock() : Date.now()),
+    now: () => {
+      api.store?.noteOutsideRead?.();
+      return typeof api.clock === 'function' ? api.clock() : Date.now();
+    },
     diagnostic: diagnostic ?? api.diagnostic ?? undefined,
     // The record User() answers in Dataverse functions is not documented; the canvas User() columns are filled from systemuser.
     user: user

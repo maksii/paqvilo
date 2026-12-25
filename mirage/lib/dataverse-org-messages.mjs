@@ -343,7 +343,7 @@ function operations(api) {
   });
   // The privilege check and its refusal text are guesses.
   const requireAdmin = (c) => {
-    if (!api.principals.roles(c.user).some((r) => r.name === ADMIN))
+    if (!api.principals.holdsRole(c.user, ADMIN))
       throw new DataError('The caller is not a System Administrator.', 403, 'PrivilegeDenied', {
         innerCode: '0x80040220',
       });

@@ -151,7 +151,9 @@ test('a virtual table without a provider refuses writes with 501 and reports VIR
 
 test("api.virtualProviders.query returns the provider's rows and passes the query through", async (t) => {
   const { api, provider, diagnostics } = await setup(t);
+  const outside = api.store.outsideReads;
   const rows = await api.virtualProviders.query('x_thing', { filter: 'x_value gt 0', top: 5 });
+  assert.ok(api.store.outsideReads > outside, 'an answer of a provider is never kept');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].x_thingid, ROW);
   assert.deepEqual(provider.calls[0], [

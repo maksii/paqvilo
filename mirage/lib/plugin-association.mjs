@@ -1,6 +1,7 @@
 import { DataError } from './data-error.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import { assertReferenceTable, missingReference } from './reference-target.mjs';
+import { withoutPrivileges } from './dataverse-security.mjs';
 const fail = (message, code = 'LocalSdkRelationshipUnsupported', status = 501) => {
   throw new DataError(message, status, code);
 };
@@ -118,7 +119,7 @@ function authorizeIntersectBefore(store, rel, source, records, associate, author
     const values = { [rel.intersect.from]: scalar(source[rel.from]), [rel.intersect.to]: scalar(row[rel.to]) };
     const existing = edges.filter((edge) => Object.keys(values).every((key) => scalar(edge[key]) === values[key]));
     for (const edge of existing.length ? existing : [values])
-      authorize(rel.intersect.entity, associate ? 'create' : 'delete', edge);
+      authorize(rel.intersect.entity, associate ? 'create' : 'delete', edge, { link: true });
   }
 }
 
@@ -136,8 +137,9 @@ function authorizeLookupBefore(entity, rel, source, records, associate, authoriz
 function checkAssociationPermissions({ store, entity, id, rel, related, operation, associate, get, authorize }) {
   const source = get(entity, id),
     records = related.values.map((ref) => get(ref.logicalName, ref.id, missingReference));
-  authorize(entity, operation, source);
-  for (const row of records) authorize(rel.entity, operation, row);
+  const pair = Boolean(rel.intersect) && withoutPrivileges(store.resolveMapping(rel.intersect.entity));
+  authorize(entity, operation, source, { pair });
+  for (const row of records) authorize(rel.entity, operation, row, { pair });
   if (rel.intersect) authorizeIntersectBefore(store, rel, source, records, associate, authorize);
   else authorizeLookupBefore(entity, rel, source, records, associate, authorize);
   return { source, records };
@@ -150,7 +152,7 @@ function authorizeIntersectAfter(store, rel, source, records, authorize) {
     const values = { [rel.intersect.from]: scalar(source[rel.from]), [rel.intersect.to]: scalar(row[rel.to]) };
     for (const edge of edges)
       if (Object.keys(values).every((key) => scalar(edge[key]) === values[key]))
-        authorize(rel.intersect.entity, 'create', edge);
+        authorize(rel.intersect.entity, 'create', edge, { link: true });
   }
 }
 

@@ -70,6 +70,8 @@ async function portal(t, { observed = HOSTED, settings = [], permissions, extraM
             to: 'x_tagid',
             many: true,
             intersect: { entity: 'x_item_tag', from: 'x_itemid', to: 'x_tagid' },
+            schemaName: 'x_item_tags',
+            type: 'many-to-many',
           },
         },
       },
@@ -330,7 +332,8 @@ test('the table wording of permission refusals also names a refused create', asy
 });
 
 // dec17-portal ref-nn-associate-disassociate before phase (three runs): an unlisted N:N navigation, no link to remove.
-test('a DELETE $ref of an absent N:N link answers 204 before the navigation field check; an existing link is checked', async (t) => {
+// An existing link: online-behaviour-parity list-bh-notelinks standard-plain, states s0 to s4 (2026-12-25, two runs).
+test('a DELETE $ref of an N:N link asks no column list, whether the link exists or not', async (t) => {
   const { app, call } = await portal(t);
   const route = `/_api/x_items(${ITEM})/x_item_tags(${TAG})/$ref`;
   assert.equal((await call('DELETE', route)).status, 204);
@@ -338,9 +341,8 @@ test('a DELETE $ref of an absent N:N link answers 204 before the navigation fiel
     app.store.state.tables.x_item_tag.push({ x_item_tagid: ABSENT, x_itemid: ITEM, x_tagid: TAG });
   });
   const linked = await call('DELETE', route);
-  assert.equal(linked.status, 403, linked.text);
-  assert.equal(linked.json.error.code, '90040101');
-  assert.equal(app.store.tableRows('x_item_tag').length, 1);
+  assert.equal(linked.status, 204, linked.text);
+  assert.equal(app.store.tableRows('x_item_tag').length, 0);
 });
 
 // dec17-portal file-column-delete after.a and after.b (spare): PUT and DELETE on a listed file column answered 204, and the

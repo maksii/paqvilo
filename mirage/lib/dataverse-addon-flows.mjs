@@ -10,6 +10,7 @@ import { DataError } from './data-error.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import {
   argsOf,
+  declarePackAnswered,
   featureNotEnabled,
   recordNotFound,
   registerAddon,
@@ -697,6 +698,7 @@ function operations(api) {
 // unknown connection reference (connectionType 2), else the feature is not enabled (no machine).
 function registerRunDesktopFlow(api, spec, { boundRow, authorize, tableOf, write, runSession, createRow }) {
   const name = spec.name;
+  declarePackAnswered(api, name);
   api.registry.register({
     ...spec,
     handle: async (c) => {

@@ -1,4 +1,4 @@
-// @test-kind observation: the criteria of the row actions of a list and a subgrid, one recorded run of each case; invented tables
+// @test-kind observation: the criteria of the row actions of a list and a subgrid, recorded 2026-12-24; invented tables
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
@@ -11,9 +11,13 @@ const CONTACT = '99999999-9999-4999-8999-999999999999';
 const criterion = (body, fetch = '') => `<fetch${fetch}><entity name="child">${body}</entity></fetch>`;
 const named = '<filter type="and"><condition attribute="name" operator="like" value="Pend%" /></filter>';
 
-/** The rows of a subgrid whose Delete and Deactivate row actions have `filter`, with the criterion queries it sends. */
-async function grid(filter) {
+/**
+ * The rows of a subgrid whose Delete and Deactivate row actions have `filter`, with the criterion queries it sends.
+ * With `complete`, the columns of the table of the rows are all known.
+ */
+async function grid(filter, { complete = false } = {}) {
   const { portal, schemas, state, settings } = model();
+  if (complete) state.mappings.child.schemaComplete = true;
   settings.ItemActions = [
     { Type: 'CrmEntityFormView-DeleteAction', FilterCriteria: filter },
     { Type: 'DeactivateAction', FilterCriteria: filter },
@@ -91,8 +95,8 @@ test('the answer holds one entry for the signed-in contact under the id of the D
   }
 });
 
-// @test-kind security+unproven: the one recorded run shows the action on every row; until a second run agrees, a criterion that is not asked offers the action on no row
-test('a criterion that is not asked takes the actions from every row, and the grid answers', async () => {
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, a list and a subgrid with Delete and Deactivate: a filter without a fetch, broken XML and a fetch on another table are not asked, and every row keeps both actions. Plain text was recorded on a list only, not on the subgrid used here
+test('a criterion that is not asked leaves Delete and Deactivate on every row', async () => {
   for (const filter of [
     named,
     '<fetch><entity name="child">',
@@ -101,26 +105,29 @@ test('a criterion that is not asked takes the actions from every row, and the gr
   ]) {
     const answer = await grid(filter);
     assert.equal(answer.data.Records.length, 2, filter);
-    assert.equal(rows(answer).length, 4, filter);
+    assert.deepEqual(rows(answer), [], filter);
     assert.equal(own(answer).length, 1, filter);
     assert.deepEqual(answer.asked, [], filter);
     assert.ok(answer.findings.includes('GRID_ACTION_FILTER_UNRESOLVED'), filter);
   }
 });
 
-// @test-kind security+unproven: a failing criterion query is recorded in one run only, with the action on every row; until a second run agrees, it offers the action on no row
-test('a criterion query that fails takes the actions from every row, and the grid answers', async () => {
+// @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs, a list and a subgrid: a criterion with an unknown column is sent and fails, and every row keeps Delete and Deactivate
+test('a criterion query that fails leaves Delete and Deactivate on every row', async () => {
   const answer = await grid(
-    criterion('<filter><condition attribute="name" operator="no-such-operator" value="1" /></filter>'),
+    criterion('<filter><condition attribute="nosuchcolumn" operator="eq" value="1" /></filter>'),
+    {
+      complete: true,
+    },
   );
   assert.equal(answer.data.Records.length, 2);
-  assert.equal(rows(answer).length, 4);
+  assert.deepEqual(rows(answer), []);
   assert.equal(answer.asked.length, 1);
   assert.ok(answer.findings.includes('GRID_ACTION_FILTER_UNRESOLVED'));
 });
 
-// @test-kind security+unproven: no other row action is recorded; a criterion that is not asked or fails offers none of them, in a list as in a subgrid
-test('a list and a subgrid offer no row action of any kind under a criterion that cannot be used', async () => {
+// @test-kind security+unproven: no other row action is recorded with a criterion that cannot be used, so one that is not asked or fails offers none of them, in a list as in a subgrid
+test('a list and a subgrid offer no other row action under a criterion that cannot be used', async () => {
   const ids = [acceptedId, pendingId];
   const failing = criterion('<filter><condition attribute="name" operator="no-such-operator" value="1" /></filter>');
   for (const kind of ['list', 'subgrid']) {
@@ -152,13 +159,13 @@ test('a list and a subgrid offer no row action of any kind under a criterion tha
       );
       assert.deepEqual(
         disabled,
-        actions.flatMap(({ FilterCriteriaId }) =>
-          ids.map((EntityId) => ({ EntityId, LinkUniqueId: FilterCriteriaId })),
-        ),
+        actions
+          .slice(2)
+          .flatMap(({ FilterCriteriaId }) => ids.map((EntityId) => ({ EntityId, LinkUniqueId: FilterCriteriaId }))),
       );
       // The actions share one criterion, which is looked at once.
       assert.equal(reports.length, 1);
-      assert.match(reports[0], /No row has the action/);
+      assert.match(reports[0], /Delete and Deactivate are on every row/);
     }
   }
 });

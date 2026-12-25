@@ -9,6 +9,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ITEM_ENTITY, startPackSimulator } from './support/simulation-pack-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const FLOW = '77777777-7777-4777-8777-0000000000f1',
   PACK_API = '77777777-7777-4777-8777-0000000000f2';
@@ -86,7 +87,7 @@ test(
       2,
       'business rows go to the DATA file',
     );
-    const state = JSON.parse(await fs.readFile(fixture.stateFile, 'utf8'));
+    const state = await readStateFile(fixture.stateFile);
     assert.equal(
       state.simulator.operations[`cloud-flow:${FLOW}`].activation,
       'local-enabled',

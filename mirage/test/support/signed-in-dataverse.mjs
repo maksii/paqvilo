@@ -16,11 +16,13 @@ export function inventedSecret(t, name) {
 }
 
 /** The settings of an organization with one invented client. */
-export const oneClientSettings = ({ app, secret, roles = ['System Administrator'], ...settings }) =>
+export const oneClientSettings = ({ app, secret, roles = ['System Administrator'], redirectUris, ...settings }) =>
   dataverseSettings({
     enabled: true,
     ...settings,
-    applications: [{ appId: app, displayName: 'Invented client', secretEnvironmentVariable: secret, roles }],
+    applications: [
+      { appId: app, displayName: 'Invented client', secretEnvironmentVariable: secret, roles, redirectUris },
+    ],
   });
 
 /** The access token an application gets with its secret. */

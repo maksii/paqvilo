@@ -12,8 +12,9 @@ what a run of your sources still needs (the preflight report).
 | `behaviour`        | The local runtime executes the documented behaviour.                                                                        |
 | `native-qualified` | `behaviour` compared with a native environment in at least one named scenario.                                              |
 
-A placeholder or mock never counts as `behaviour`, and a placeholder never reports success. The registry refuses a
-`native-qualified` record or operation whose `evidence` does not name a compared scenario (`{ scenario: '<id>' }`).
+A placeholder or mock never counts as `behaviour`. A call of a server logic or cloud flow in placeholder mode answers 501. A plug-in step, classic workflow or flow trigger in placeholder mode is skipped with a finding, so the write
+succeeds without its logic. The registry refuses a `native-qualified` record or operation whose `evidence` does not
+name a compared scenario (`{ scenario: '<id>' }`).
 
 ## Capability records
 

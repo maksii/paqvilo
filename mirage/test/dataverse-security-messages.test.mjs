@@ -1086,7 +1086,7 @@ test('SetBusinessSystemUser moves an owned row the caller cannot read, stamps th
   assert.equal(Number(widget.versionnumber), 8);
 });
 
-test('RetrieveAadUserRoles and RetrieveAadUserPrivileges resolve a user by Entra object id, and an unknown id answers none', async () => {
+test('RetrieveAadUserRoles and RetrieveAadUserPrivileges resolve a user by Entra object id', async () => {
   const { store, call } = await setup();
   const admin = userOf(store, ADMIN_OID);
   const roles = await call('RetrieveAadUserRoles', { user: admin, params: { DirectoryObjectId: BASIC_OID } });
@@ -1102,9 +1102,10 @@ test('RetrieveAadUserRoles and RetrieveAadUserPrivileges resolve a user by Entra
     !grantedNames(privileges).some((name) => name.startsWith('prvBulkDelete:')),
     'no privilege of a role the user does not hold',
   );
+  // An unknown id is refused (dataverse-security-absent-answers.test.mjs holds the recorded answer).
   const unknown = { user: admin, params: { DirectoryObjectId: 'aaaaaaaa-0000-4000-8000-0000000000ff' } };
-  assert.deepEqual((await call('RetrieveAadUserRoles', unknown)).body.value, []);
-  assert.deepEqual((await call('RetrieveAadUserPrivileges', unknown)).body.RolePrivileges, []);
+  for (const name of ['RetrieveAadUserRoles', 'RetrieveAadUserPrivileges'])
+    await assert.rejects(call(name, unknown), (e) => e.status === 400 && e.details?.innerCode === '0x80041d28');
 });
 
 // @test-kind observation: operations-functions RetrieveAadUserRoles.success wrote the role without its null columns, its
@@ -1453,7 +1454,7 @@ test('shared links: GenerateSharedLink needs Share, GrantAccessUsingSharedLink g
   assert.equal((await call('RetrieveSharedLinks', { user: admin, params: { Target } })).body.value.length, 0);
 });
 
-test('RetrieveAadUserSetOfPrivileges by names and by ids read the user found by Entra object id; an unknown id is not found', async () => {
+test('RetrieveAadUserSetOfPrivileges by names and by ids read the user found by Entra object id; an unknown id is refused', async () => {
   const { store, call } = await setup();
   const admin = userOf(store, ADMIN_OID),
     norole = userOf(store, NOROLE_OID);
@@ -1478,7 +1479,8 @@ test('RetrieveAadUserSetOfPrivileges by names and by ids read the user found by 
       user: admin,
       params: { DirectoryObjectId: 'cccccccc-0000-4000-8000-000000000009', PrivilegeNames: [] },
     }),
-    (e) => e.status === 404,
+    // Live list-bg-enhanced c-look ByNames.random (2026-12-25), two runs.
+    (e) => e.status === 400 && e.details?.innerCode === '0x80041d28',
   );
 });
 

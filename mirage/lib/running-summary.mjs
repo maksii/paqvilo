@@ -29,6 +29,8 @@ function companionSummary(services, startupPreset) {
   return { state, services: services.map((service) => service.name) };
 }
 
+const timeSummary = ({ server, frozen, offset, source }) => ({ server, frozen, offset, source });
+
 export function runningSummary({
   instance,
   stateFile = null,
@@ -39,6 +41,7 @@ export function runningSummary({
   services,
   emptySolutionRoots = [],
   unsetSecrets = [],
+  time = null,
 }) {
   return {
     version: toolkitVersion(),
@@ -49,6 +52,7 @@ export function runningSummary({
     plugins: pluginSummary(uploadedAssemblies, operations),
     companions: companionSummary(services, startupPreset),
     stateFile,
+    ...(time?.moved ? { time: timeSummary(time) } : {}),
     ...(emptySolutionRoots.length ? { emptySolutionRoots } : {}),
     ...(unsetSecrets.length ? { warnings: unsetSecrets.map(({ message }) => message) } : {}),
   };

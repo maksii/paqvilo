@@ -110,6 +110,9 @@ const TRACE_ID_HEADER = 'x-trace-id';
 const SPAN_HEADER = 'x-sim-span-id';
 
 const round = (value) => Math.round(value * 100) / 100;
+// The place in time of a span that ran before it is written (replay): how long ago it began, how long it took.
+const BEGAN_MS_AGO = Symbol('began ms ago');
+const TOOK_MS = Symbol('took ms');
 const validId = (value) => (typeof value === 'string' && ID.test(value) ? value : null);
 // secretName holds a Key Vault secret's name from a reference (secret spans), never its value, so it stays readable.
 const NAME_KEYS = new Set(['secretName']);
@@ -422,7 +425,7 @@ function overflowOf(trace) {
   return trace.overflow;
 }
 
-let recordOf, startOf, traceOf;
+let recordOf, startOf, markOf, traceOf;
 // A span handle: hook sites hold it; the store keeps the plain record (the D2 span shape) behind it.
 class Span {
   #core;
@@ -441,6 +444,7 @@ class Span {
   static {
     recordOf = (span) => span.#record;
     startOf = (span) => span.#start;
+    markOf = (span) => span.#mark;
     traceOf = (span) => span.#trace;
   }
   get enabled() {
@@ -522,13 +526,13 @@ class Span {
     }
     return this;
   }
-  event(type, { message, attributes } = {}) {
+  event(type, { message, attributes, offsetMs = null } = {}) {
     const record = this.#record;
     if (record.events.length >= MAX_EVENTS) {
       record.attributes.droppedEvents = (record.attributes.droppedEvents ?? 0) + 1;
       return this;
     }
-    const entry = { offsetMs: round(this.#core.elapsed() - this.#mark), type: String(type) };
+    const entry = { offsetMs: offsetMs ?? round(this.#core.elapsed() - this.#mark), type: String(type) };
     if (message != null) entry.message = auditText(message, 4000);
     if (attributes) entry.attributes = flat(attributes);
     record.events.push(entry);
@@ -546,12 +550,12 @@ class Span {
   output(thunk) {
     return this.#capture('output', thunk);
   }
-  end({ status, error, attributes } = {}) {
+  end({ status, error, attributes, [TOOK_MS]: took = null } = {}) {
     const record = this.#record;
     if (record.status !== 'running') return this;
     if (attributes) this.#core.grow(this.#trace, merge(record.attributes, flat(attributes)));
     if (error != null) record.error = errorOf(error);
-    record.durationMs = round(this.#core.elapsed() - this.#mark);
+    record.durationMs = took ?? round(this.#core.elapsed() - this.#mark);
     if (STATUSES.has(status)) record.status = status;
     else if (this.#status != null) record.status = this.#status;
     else if (record.error) record.status = 'error';
@@ -855,7 +859,8 @@ function eventForListener(type, record, summary, payloads, copies) {
  * (or a function returning it, read when a trace is persisted); now: epoch milliseconds, Date.now() by default (the
  * wall clock that from/to filters, runtime.startedAt and the browser use); elapsed: milliseconds that a wall-clock step
  * does not move, for span durations, event offsets and a trace's total (performance.now() by default, `now` when a
- * clock is injected).
+ * clock is injected); serverTime(): the server's time as ISO text while it was moved, for the `serverTime` attribute of a
+ * root, else null.
  */
 export function createTraceStore({
   settings: initial = {},
@@ -863,6 +868,7 @@ export function createTraceStore({
   entityNames = null,
   now: injected = null,
   elapsed = injected ?? (() => performance.now()),
+  serverTime = () => null,
 } = {}) {
   const now = injected ?? (() => Date.now());
   let settings = traceSettings(initial);
@@ -884,6 +890,11 @@ export function createTraceStore({
   const recorders = new Set(); // cancel functions of the open captures (trace-hosts.mjs recordBody), cancelled by close()
   let queue = Promise.resolve();
 
+  // A root names the server time while it differs from the computer's.
+  const movedTime = () => {
+    const at = serverTime();
+    return at === null ? {} : { serverTime: at };
+  };
   const copy = (record) => structuredClone(record);
   const retained = (trace) => traces.get(trace.traceId) === trace;
   const directoryOf = () => (typeof stateDirectory === 'function' ? stateDirectory() : stateDirectory) || null;
@@ -1221,7 +1232,7 @@ export function createTraceStore({
         actor: actorOf(args.actor) ?? parentRecord?.actor ?? requestActor(request ?? currentRequest()) ?? SYSTEM_ACTOR,
         session: sessionOf(args.session) ?? parentRecord?.session ?? NO_SESSION,
         origin: originOf(args.origin) ?? parentRecord?.origin ?? NO_ORIGIN,
-        attributes: flat(args.attributes),
+        attributes: flat(parent ? args.attributes : { ...args.attributes, ...movedTime() }),
         events: [],
         links,
       },
@@ -1273,8 +1284,9 @@ export function createTraceStore({
       if (stored.overflow) return stored.overflow;
       const trace = stored.trace;
       const parentRecord = parent ? recordOf(parent) : null;
-      const start = now(),
-        mark = elapsed();
+      const ago = args[BEGAN_MS_AGO] ?? 0,
+        start = now() - ago,
+        mark = elapsed() - ago;
       trace.startMark ??= mark;
       const { record } = startRecord(args, parent, parentRecord, request, traceId, links, start);
       let bytes = 512 + attributeBytes(record.attributes);
@@ -1290,6 +1302,61 @@ export function createTraceStore({
     /** Runs fn with span (or an overflow handle) as the current span for everything synchronous and awaited inside it. */
     run(span, fn) {
       return span instanceof Span || OVERFLOWS.has(span) ? als.run(span, fn) : fn();
+    },
+    /** Where the spans that start from now on begin, for recorded(); null at level full, whose payloads are not repeated. */
+    mark() {
+      return settings.level === 'full' ? null : sequence;
+    },
+    /**
+     * What ended below the current span since mark(), for replay(). Null when it cannot be written again: a span failed or is
+     * still open, the level is full, or the trace is.
+     */
+    recorded(mark) {
+      const top = als.getStore();
+      if (settings.level === 'full' || !(top instanceof Span)) return null;
+      const trace = traceOf(top);
+      if (trace.spans.length >= settings.spansPerTrace) return null;
+      const below = new Set([top.spanId]);
+      const found = [];
+      for (let index = trace.spans.length - 1; index >= 0; index--) {
+        const span = trace.spans[index],
+          record = recordOf(span);
+        if (record.sequence <= mark) break;
+        found.push({ record, offsetMs: markOf(span) - markOf(top) });
+      }
+      found.reverse();
+      const written = found.filter(({ record }) => {
+        if (below.has(record.parentSpanId)) below.add(record.spanId);
+        return below.has(record.spanId);
+      });
+      if (written.some(({ record }) => record.status !== 'ok' || record.links.length)) return null;
+      return written.map(({ record: { spanId, parentSpanId, ...record }, offsetMs }) => ({
+        ...copy(record),
+        offsetMs,
+        id: spanId,
+        parent: parentSpanId === top.spanId ? null : parentSpanId,
+      }));
+    },
+    /**
+     * Writes recorded() spans again below the current span, each with an id of its own: at the present time, or with
+     * `tookMs` at the times they had in a run that took so long and has just ended.
+     */
+    replay(recorded, { tookMs = null } = {}) {
+      const written = [];
+      const byId = new Map();
+      const timed = tookMs !== null;
+      for (const record of recorded) {
+        const { kind, name, module, operation, entity, recordId, actor, async, attributes } = record;
+        const args = { kind, name, module, operation, entity, recordId, actor, async, attributes };
+        if (timed) args[BEGAN_MS_AGO] = Math.max(0, tookMs - record.offsetMs);
+        const parent = byId.get(record.parent);
+        const span = parent ? store.run(parent, () => store.start(args)) : store.start(args);
+        byId.set(record.id, span);
+        written.push([span, timed ? { [TOOK_MS]: record.durationMs } : {}]);
+        for (const { type, message, attributes: facts, offsetMs } of record.events)
+          span.event(type, { message, attributes: facts, ...(timed ? { offsetMs } : {}) });
+      }
+      for (const [span, time] of written.toReversed()) span.end(time);
     },
     /** Runs fn outside every current span of this store (the request context is left as it is). */
     detached(fn) {

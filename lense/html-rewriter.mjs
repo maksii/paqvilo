@@ -14,9 +14,14 @@ import { racyStat } from './file-cache.mjs';
 import { readLocalFile } from './local-file.mjs';
 import { diffLines } from './line-diff.mjs';
 import { urlKey, sourceText, createSourceReader, isSourceFile, indexingPass, isPageSource } from './portal-model.mjs';
-import { applyRenderEdits, finalizePortalProvenance } from '../mirage/lib/render-provenance.mjs';
+import { applyRenderEdits, finalizePortalProvenance, TOOLKIT_MARKUP } from '../mirage/lib/render-provenance.mjs';
 import { antiXssHtmlEncode, htmlDecode, htmlEncode } from '../mirage/lib/liquid-dotnet.mjs';
 import { alignDocument, scanLiquidTokens as liquidTokens } from './response-alignment.mjs';
+
+// A local Mirage marks the elements of its documents with their sources. The overlay names elements itself, and a
+// mark inside a start tag would keep that tag, and its line, from matching the source that wrote it.
+const SOURCE_MARKS = new RegExp(String.raw` (?:${TOOLKIT_MARKUP.annotations.join('|')})="[\w-]{1,64}"`, 'g');
+const withoutSourceMarks = (text, html = true) => (html ? text.replace(SOURCE_MARKS, '') : text);
 
 /** URL prefix of everything the overlay answers itself; nothing under it exists on the portal. */
 export const LOCAL_PREFIX = '/__paqvilo/';
@@ -1854,6 +1859,7 @@ export class HtmlRewriter {
     // The export's own view of the document, when the session has one: which script and style elements a markup
     // source wrote, and (for a changed markup file) whether a place in the document is that file's or another's.
     const scope = sourceIndex && html ? { index: sourceIndex, route: pageKey(urlPath, this.model) } : null;
+    body = withoutSourceMarks(body, html);
     // The response as the portal sent it against what the baseline says the portal has.
     const served = scope ? this.#servedState(body, scope) : null;
     const markupBlocks = served && this.blocks.length ? served.markupBlocks : null;
@@ -2564,7 +2570,8 @@ export class HtmlRewriter {
     if (!source) return null;
     let aligned;
     try {
-      ({ aligned } = this.#servedAlignment(body, scope, new Map([[sourceRefId, text ?? source.text]])));
+      const versions = new Map([[sourceRefId, text ?? source.text]]);
+      ({ aligned } = this.#servedAlignment(withoutSourceMarks(body), scope, versions));
     } catch {
       return null;
     }

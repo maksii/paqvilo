@@ -362,6 +362,40 @@ export const TOOL_HELP = {
     },
     exit: '0 success; 1 failure.',
   },
+  time: {
+    purpose: 'Show or change the server time of a running local runtime, and move the dates of its records.',
+    syntax:
+      '[show|set WHEN|shift +DURATION|freeze|resume|advance DURATION|records shift|newest|at|spread|undo|apply SITUATION|reset] [options]',
+    options: {
+      ...catalogueHelp,
+      origin: 'Address of the runtime, such as http://127.0.0.1:8787 (instead of a site or --project).',
+      project: 'Project file whose running runtime is used (instead of a site).',
+      freeze: 'set: the time stands still there.',
+      'max-runs': 'advance: runs of one recurrence before the rest of its missed runs is skipped (default: 100).',
+      part: 'reset: only the server time or only the moves of records.',
+      table: 'records: table whose records move. Without one, shift moves every table.',
+      id: 'records: only this record.',
+      filter: 'records: only the records that this OData filter or FetchXML finds.',
+      column:
+        'records shift: only this date column. newest, at, spread: the column that gets the time (spread: createdon).',
+      only: 'records newest, at, spread: move no other column than those of --column.',
+      exclude: 'records: leave out this column, as column or table.column.',
+      'no-history': 'records: leave the audit rows, notes, activities and process stages of the records.',
+      label: 'records: a name for the move in the list.',
+      ago: 'records newest, at: the time so long before the server time, such as 10m.',
+      at: 'records newest, at: the time, such as tomorrow or +1d.',
+      keep: 'records at: the other dates of a record keep their distance to the column.',
+      last: 'records spread: the window that ends now, such as 24h.',
+      from: 'records spread: start of the window.',
+      to: 'records spread: end of the window.',
+      mode: 'records spread: even distances (default), or scale the present ones.',
+      seed: 'records spread: a random order that the same text repeats.',
+      all: 'records undo: every move, instead of the last one.',
+      'dry-run': 'Show what would change, and change nothing.',
+      json: 'Print { schemaVersion, ok, command, origin, status, change }.',
+    },
+    exit: '0 success; 1 failure.',
+  },
 };
 
 function optionLine(name, key, { type, label, multiple, default: fallback }) {

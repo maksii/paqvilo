@@ -249,6 +249,38 @@ test('work that a transaction starts holds neither its tables nor its rollback c
       }
 });
 
+test('a finished call of a plug-in leaves no rollback copy in the transaction that goes on', async () => {
+  const store = await new DataStore({ state: invented() }).init(),
+    open = [];
+  await store.transact(
+    async () => {
+      for (let n = 0; n < 6; n++) {
+        const call = store.sdkMutationAsync(
+          async () => {
+            // As a C# step does before it runs: the call gets a rollback point of its own.
+            store.isolatePluginTransaction();
+            store.mutateRow('x_part', store.state.tables.x_part, n, { x_name: `Changed ${n}` });
+            if (n % 2) throw new Error('refused');
+          },
+          { joined: true },
+        );
+        await (n % 2 ? assert.rejects(call, /refused/) : call);
+        open.push(store.stateTracker.tracked.get('tables').parts.size);
+      }
+    },
+    { tracked: true },
+  );
+  assert.ok(open[0] > 0, 'the transaction keeps its own rollback point');
+  assert.deepEqual(
+    open,
+    open.map(() => open[0]),
+  );
+  assert.deepEqual(
+    store.state.tables.x_part.slice(0, 6).map((row) => row.x_name),
+    ['Changed 0', 'Part 1', 'Changed 2', 'Part 3', 'Changed 4', 'Part 5'],
+  );
+});
+
 test('a plug-in host that starts inside a transaction holds one version', { skip: CLR_SKIP }, async (t) => {
   const { app, call } = await clrSolution(t, {
     source: `public class Stamp : Step { protected override void Run(IPluginExecutionContext ctx, IOrganizationService svc) {

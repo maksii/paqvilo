@@ -842,7 +842,9 @@ describe('elastic tables over HTTP and SOAP', () => {
       const id = idOf(row);
       assert.equal(expiresAt(row), clockAt + 60_000);
       clockAt += 59_000;
+      const outside = store.outsideReads;
       assert.equal(await visible(id), 200);
+      assert.ok(store.outsideReads > outside, 'an answer that ends with the time to live is never kept');
       clockAt += 1_000;
       assert.equal(await visible(id), 404);
       assert.equal(

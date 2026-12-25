@@ -13,7 +13,7 @@ import {
   traceJob,
   wholeSecond,
 } from './committed-work.mjs';
-import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
+import { clockFunction, isComputerClock, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import { createRequestContext, runWithRequest } from './request-context.mjs';
 import { PLUGIN_MAX_DEPTH, recordToSdkEntity } from './plugin-clr.mjs';
 import { multipleMessage, writesTargets } from './plugin-single-multiple.mjs';
@@ -159,7 +159,7 @@ const TRACKED = { tracked: true };
 
 // UTC remains wall time. Only elapsed SYSTEM time is monotonic; a virtual clock owns its elapsed time.
 function executionTimer(clock, wallNow) {
-  const systemElapsed = (clock ?? systemClock) === systemClock;
+  const systemElapsed = isComputerClock(clock ?? systemClock);
   const elapsedNow = systemElapsed ? () => performance.now() : wallNow;
   let startedElapsedMs;
   return {

@@ -53,7 +53,7 @@ function assertSameRoles(named, roleIds, webRoles) {
 
 /** A new list of web roles replaces all that Mirage noted about the earlier one. */
 function forgetNotes(value, previous, body) {
-  for (const name of ['unresolvedRoleIds', 'ownRoleIds', 'inheritedRoles'])
+  for (const name of ['unresolvedRoleIds', 'ownRoleIds', 'inheritedRoles', 'withoutWebRole'])
     if (!Object.hasOwn(body, name) || isDeepStrictEqual(body[name], previous?.[name])) delete value[name];
 }
 

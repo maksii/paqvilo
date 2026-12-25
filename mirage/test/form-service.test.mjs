@@ -826,6 +826,8 @@ async function setupUnits() {
   const state = options.store.snapshot();
   state.mappings.annotation = { entitySet: 'annotations', idColumn: 'annotationid' };
   state.tables.annotation = [];
+  // The editor may attach notes to a contact: Attach File needs AppendTo on the record.
+  state.permissions.find((row) => row.entity === 'contact').operations.push('appendTo');
   // Anonymous visitors may create contacts in these synthetic forms.
   state.permissions.push({
     entity: 'contact',

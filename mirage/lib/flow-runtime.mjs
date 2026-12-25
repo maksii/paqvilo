@@ -48,7 +48,7 @@ import {
   unknownFunctionFailure,
 } from './flow-template-errors.mjs';
 import { TIME_FUNCTIONS } from './flow-time-functions.mjs';
-import { MAX_TIMER_DELAY, systemClock, systemIds } from './runtime-clock.mjs';
+import { MAX_TIMER_DELAY, realNow, systemClock, systemIds } from './runtime-clock.mjs';
 import { inspectSchema, validateFlowInput } from './flow-input-schema.mjs';
 import { itemFailure, missingPropertyFailure, propertyKey } from './flow-property-names.mjs';
 export { validateFlowInput } from './flow-input-schema.mjs';
@@ -2705,14 +2705,16 @@ export function executeFlowDefinition({
   const childOf = (span) => (span?.spanId ? { parentSpanId: span.spanId, traceId: span.traceId } : {});
   // The run's clock (store.clock, the system clock by default). Only a finite limits.timeoutMs sets a deadline.
   const runClock = () => Number(store?.clock?.now?.() ?? Date.now());
+  // The deadline bounds work of this computer, wherever the server's time stands.
+  const workClock = () => realNow(store?.clock ?? systemClock);
   const maxActions = Math.min(limits.maxActions ?? 2000, 10000),
     maxIterations = Math.min(limits.maxIterations ?? 100, 1000),
     timeoutMs = Number(limits.timeoutMs ?? Number.NaN),
-    deadline = Number.isFinite(timeoutMs) ? runClock() + timeoutMs : Infinity;
+    deadline = Number.isFinite(timeoutMs) ? workClock() + timeoutMs : Infinity;
   // A provider call receives the time left on an explicit deadline, capped at the longest timer delay, so a pending call is
   // bounded by the run's limit and no timer fires early.
   const providerTimeout = () =>
-    deadline === Infinity ? {} : { timeoutMs: Math.min(MAX_TIMER_DELAY, Math.max(0, deadline - runClock())) };
+    deadline === Infinity ? {} : { timeoutMs: Math.min(MAX_TIMER_DELAY, Math.max(0, deadline - workClock())) };
   const signal = context.signal ?? null;
   const stopped = () => {
     if (terminated || cancelled) return true;
@@ -3000,7 +3002,7 @@ export function executeFlowDefinition({
         if (typeof met !== 'boolean') throw controlResultFailure(action.type, name, v, met);
         return met;
       };
-    if (++budget > maxActions || runClock() > deadline)
+    if (++budget > maxActions || workClock() > deadline)
       fail('Local flow execution limit exceeded.', 504, 'LocalFlowTimeout');
     const statuses = action.runAfter ?? {};
     if (Object.entries(statuses).some(([dep, allowed]) => !allowed.includes(ctl.local[dep]?.status))) {

@@ -8,6 +8,7 @@ import { isElastic, recordKey } from './dataverse-elastic.mjs';
 import { odataToSdkQuery } from './plugin-query.mjs';
 import { sdkQueryParameters } from './plugin-clr.mjs';
 import { pluginStoreScope } from './plugin-execution-lifetime.mjs';
+import { withoutPrivileges } from './dataverse-security.mjs';
 import { assertParentCustomer, lookupReferenceTable, missingLookup } from './reference-target.mjs';
 
 const fail = (message, code = 'LocalOrganizationServiceUnsupported', status = 501) => {
@@ -387,26 +388,50 @@ export function validateServiceProfile(profile) {
   return profile;
 }
 
+const MESSAGE_OF = { create: 'Create', update: 'Update', delete: 'Delete' };
+// The organization has no such message for a many-to-many table, whoever asks (dataverse-records.mjs answers the same).
+function assertPairMessage(logical, operation) {
+  const message = MESSAGE_OF[operation];
+  if (!message) return;
+  throw new DataError(
+    `The '${message}' method does not support entities of type '${logical}'. MessageProcessorCache returned MessageProcessor.Empty. `,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80040800' },
+  );
+}
+// The security roles of a Dataverse user decide.
+function authorizeRoles(store, user, entity, operation, { row, pair }) {
+  const principals = store.recordPipeline?.organizationApi?.principals;
+  if (!principals)
+    fail('A Dataverse run-as user needs the organization security model.', 'LocalBackendIdentityRequired', 409);
+  // The owner of a new row is tested by the record pipeline (authorizeOwner), after the PreValidation steps.
+  for (const asked of pair ? ['append', 'appendto'] : [ROLE_OPERATION[operation] ?? operation])
+    principals.authorize({
+      user,
+      entity,
+      operation: asked,
+      ...(operation === 'create' ? { privilegeOnly: true } : { row }),
+    });
+}
 /** One explicit local backend grant check (the SDK service and the organization entries a flow connector calls with the
  * same profile: dataverse-files.mjs fileContentInternal, dataverse-customapi.mjs executeMessageInternal): a grant on the
  * table for the operation whose predicate (when it has one) accepts the row; otherwise 403 LocalBackendPermissionDenied. */
-export function authorizeGrant(store, profile, entity, operation, row) {
-  const logical = store.resolveMapping(entity).logicalName;
+/** `link`: the row is a pair of a many-to-many link, whose table has no privileges for a user's roles to hold. `pair`: the row
+ * is one end of such a link, which asks a user Append and Append To. */
+export function authorizeGrant(store, profile, entity, operation, row, { link = false, pair = false } = {}) {
+  const mapping = store.resolveMapping(entity);
+  const logical = mapping.logicalName;
   // A plug-in service of a Dataverse user (plugin-clr.mjs dispatchSdkCallCore): that user's security roles decide, as the
   // Web API decides for its callers; the SYSTEM user is not checked.
   const security = profile.dataverseSecurity;
+  if (security && withoutPrivileges(mapping)) {
+    if (link) return logical;
+    assertPairMessage(logical, operation);
+  }
   if (security === 'system') return logical;
   if (security) {
-    const principals = store.recordPipeline?.organizationApi?.principals;
-    if (!principals)
-      fail('A Dataverse run-as user needs the organization security model.', 'LocalBackendIdentityRequired', 409);
-    // The owner of a new row is tested by the record pipeline (authorizeOwner), after the PreValidation steps.
-    principals.authorize({
-      user: security,
-      entity: logical,
-      operation: ROLE_OPERATION[operation] ?? operation,
-      ...(operation === 'create' ? { privilegeOnly: true } : { row }),
-    });
+    authorizeRoles(store, security, logical, operation, { row, pair });
     return logical;
   }
   const grants = profile.grants.filter((g) => g.entity === logical && g.operations.includes(operation));
@@ -449,7 +474,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
   validateServiceProfile(profile);
   // Bypass portal grants only AFTER the separate backend grant check below.
   const localIdentity = { id: profile.userId, admin: true };
-  const authorize = (entity, operation, row) => authorizeGrant(store, profile, entity, operation, row);
+  const authorize = (entity, operation, row, options) =>
+    authorizeGrant(store, profile, entity, operation, row, options);
   // A Dataverse user's roles are tested on the owner a row has and on the owner it gets by their own rules (dataverse-records.mjs).
   const authorizeOwner = Boolean(profile.dataverseSecurity) && profile.dataverseSecurity !== 'system';
   const ownedAsBefore = (row, previous) =>

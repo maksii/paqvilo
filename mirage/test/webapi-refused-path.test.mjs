@@ -160,20 +160,57 @@ test('a HEAD of a row that asks for JSON answers 406 without a body or a content
   }
 });
 
-// @test-kind unproven: not recorded: a write without a token, an entity in the query string or before the table name
-test('requests outside the recorded cases are handled as before', async (t) => {
+// @test-kind observation: hosted Power Pages recording (two runs, signed in, a table with all rights): <, > or & in the address of a write answers the 500 page also without the request token and also before the table name; restated on an invented table.
+test('a write with such a character is refused before the token and before the table name', async (t) => {
   const { call, rows } = await portal(t);
   const before = rows();
-  const untokened = await call('PATCH', ROW + '&lt;', { body: { x_name: 'x' }, withToken: false });
-  assert.equal(untokened.headers.get('content-type').startsWith('application/json'), true);
-  assert.match(untokened.text, /90040107/);
-  for (const route of ['/_api/&lt;x_lines', '/_api/%26lt%3B/x_lines']) {
-    const answer = await call('POST', route, { body: { x_name: 'x' } });
-    assert.equal(answer.headers.get('content-type').startsWith('application/json'), true, route);
-  }
-  assert.equal((await call('HEAD', '/_api/&lt;x_lines')).status, 406);
+  for (const [method, route, withToken] of [
+    ['PATCH', ROW + '%3C', false],
+    ['PATCH', ROW + '&lt;', false],
+    ['POST', '/_api/&lt;x_lines', true],
+    ['PATCH', `/_api/&lt;/x_lines(${LINE})`, true],
+    ['POST', '/_api/%26lt%3B/x_lines', true],
+  ])
+    assertErrorPage(await call(method, route, { body: { x_name: 'x' }, withToken }), method, `${method} ${route}`);
   assert.equal(rows(), before);
-  assert.equal((await call('PATCH', ROW + '?x=&lt;b', { body: { x_name: 'query' } })).status, 204);
+});
+
+// @test-kind observation: hosted Power Pages recording (two runs): a POST, PATCH or DELETE with a query parameter that the Web API does not read answers 400 9004010B and writes nothing, whatever the value; $select and $filter are read; restated on an invented table.
+test('a write with a query parameter that the Web API does not read is refused and writes nothing', async (t) => {
+  const { call, rows } = await portal(t);
+  const before = rows();
+  for (const [query, name] of [
+    ['x=1', 'x'],
+    ['x=&lt;b', 'x'],
+    ['x=%3Cscript%3E', 'x'],
+    ['x', '{0}'],
+    ['x=1&x=1', 'x'],
+    ['$select=x_name&x=1', 'x'],
+    ['=1&x=1', 'x'],
+    ['=&tag=x', 'tag'],
+  ])
+    for (const [method, route] of [
+      ['POST', SET],
+      ['PATCH', ROW],
+      ['DELETE', ROW],
+    ]) {
+      const label = `${method} ?${query}`;
+      const answer = await call(method, `${route}?${query}`, { body: { x_name: 'x' } });
+      assert.equal(answer.status, 400, `${label} ${answer.text}`);
+      const { code, message } = JSON.parse(answer.text).error;
+      assert.deepEqual([code, message], ['9004010B', `The ${name} query parameter is not supported`], label);
+      assert.equal(rows(), before, label);
+    }
+  for (const query of ['', '$select=x_name', "$filter=x_name eq 'none'"])
+    assert.equal((await call('PATCH', `${ROW}?${query}`, { body: { x_name: 'kept' } })).status, 204, query);
+  assert.match(rows(), /kept/);
+  assert.equal((await call('POST', `${SET}?`, { body: { x_name: 'second' } })).status, 204);
+});
+
+// @test-kind unproven: not recorded: a HEAD with an entity before the table name
+test('a HEAD with an entity before the table name is handled as before', async (t) => {
+  const { call } = await portal(t);
+  assert.equal((await call('HEAD', '/_api/&lt;x_lines')).status, 406);
 });
 
 // @test-kind contract: observed.requestValidation: diagnostic turns the path rule off for every method

@@ -5,6 +5,7 @@ import { remainingPageTop } from './dataverse-top.mjs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve, basename } from 'node:path';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { cloneStateData } from './state-clone.mjs';
@@ -19,6 +20,8 @@ import { collectRecordGarbage, waitOutSharingHold } from './record-file-lease.mj
 import { syncDirectory } from './record-page-file.mjs';
 import { encodeRecordReferences } from './record-state.mjs';
 import { releaseStamps, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
+import { createSeedTime } from './record-date-seeds.mjs';
+import { createTimeCalendar } from './time-calendar.mjs';
 import { currentRequest } from './request-context.mjs';
 import {
   nativeFormPartyRows,
@@ -146,6 +149,7 @@ import {
   liquidJoinPermissions,
   isListedLookupJoin,
   isRecordedAnonymousLink,
+  isRowJoin,
   isOuterLink,
   openViewJoins,
   DIRECT_PARENT_OF_READ,
@@ -591,9 +595,18 @@ function applyLaneChange(store, change, rows) {
   Object.assign(row, change.set);
   for (const column of change.unset) delete row[column];
 }
-// A whole-state replacement was prepared from a state that has changed since.
-const REPLACEMENT_CONFLICT =
-  'Records changed while this change was prepared; nothing was applied. Repeat the action to use the current records.';
+const NAMED_TABLES = 5;
+/** A whole-state replacement was prepared from a state that has changed since, in `tables` where they are known. */
+function replacementConflict(tables = []) {
+  const names = tables.slice(0, NAMED_TABLES).join(', ');
+  const of = names && ` of ${names}`;
+  const more = tables.length > NAMED_TABLES ? ` and ${tables.length - NAMED_TABLES} more` : '';
+  return new DataError(
+    `Records${of}${more} changed while this change was prepared; nothing was applied. Repeat the action to use the current records.`,
+    409,
+    'StateConflict',
+  );
+}
 // A CLR callback's Web API request is an independent transaction. Merge only the waiting writer's delta
 // onto the latest committed state. Two writers touching the same row (or the same non-table section)
 // conflict; a rollback must never undo a successful callback, even when the CLR sandbox timed out.
@@ -1374,6 +1387,59 @@ const restoreInPlace = (current, saved) => {
   }
   return clone(saved);
 };
+// A table restored in place: each record goes back into the object that holds it now, never into whichever object stands
+// at its position. A caller that holds a row (a running pipeline, the undo journal) keeps the record it had.
+const restoreRowsInPlace = (current, saved, idColumn) => {
+  if (!Array.isArray(current) || !Array.isArray(saved) || pagedRecordsOf(current))
+    return restoreInPlace(current, saved);
+  const same = (row, other) => row?.[idColumn] === other?.[idColumn] && row?.partitionid === other?.partitionid;
+  if (current.length === saved.length && saved.every((row, i) => same(row, current[i])))
+    return restoreInPlace(current, saved);
+  const held = new Map(),
+    keyOf = (row) => (row?.[idColumn] == null ? null : `${row[idColumn]}\u0000${row.partitionid ?? ''}`);
+  for (const row of current) {
+    const key = keyOf(row);
+    if (key === null) continue;
+    if (held.has(key)) held.get(key).push(row);
+    else held.set(key, [row]);
+  }
+  const rows = saved.map((row) => {
+    const holder = held.get(keyOf(row))?.shift();
+    return holder ? restoreInPlace(holder, row) : clone(row);
+  });
+  for (let i = 0; i < rows.length; i++) current[i] = rows[i];
+  current.length = rows.length;
+  return current;
+};
+const restoreTableInPlace = (state) => (current, saved, table) =>
+  restoreRowsInPlace(current, saved, untrackedMember(state.mappings ?? {}, table)?.idColumn ?? `${table}id`);
+// A section of the state restored in place; `tables` restores row by row (restoreRowsInPlace).
+const restoreSectionInPlace = (state, key, saved) => {
+  const tables = state[key];
+  if (key !== 'tables' || !tables) return restoreInPlace(tables, saved);
+  const restoreTable = restoreTableInPlace(state);
+  for (const table of Object.keys(tables)) if (!own(saved, table)) delete tables[table];
+  for (const [table, rows] of Object.entries(saved)) tables[table] = restoreTable(tables[table], rows, table);
+  return tables;
+};
+// Every section of `saved` restored in place; a section that is not in it is removed.
+const restoreSectionsInPlace = (state, saved) => {
+  for (const key of Object.keys(state)) if (!own(saved, key)) delete state[key];
+  for (const [key, value] of Object.entries(saved)) state[key] = restoreSectionInPlace(state, key, value);
+  return state;
+};
+// One section of a LazyBackup.
+const restoreLazySection = (state, backup, key) => {
+  const part = backup.parts.get(key);
+  if (!part) return restoreSectionInPlace(state, key, backup.sections[key]);
+  const current = state[key];
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return backup.restore()[key];
+  restorePartInPlace(part, current, {
+    fresh: cloneInternal,
+    restoreMember: key === 'tables' ? restoreTableInPlace(state) : restoreInPlace,
+  });
+  return current;
+};
 // restoreInPlace from either kind of rollback backup. A LazyBackup restores the tables and mappings it copied; the
 // others were never handed out, so they are as the backup recorded them.
 const restoreBackupInPlace = (state, backup) => {
@@ -1382,16 +1448,9 @@ const restoreBackupInPlace = (state, backup) => {
     backup.transaction.rollback(state, restoreInPlace);
     return state;
   }
-  if (!(backup instanceof LazyBackup)) return restoreInPlace(state, backup);
+  if (!(backup instanceof LazyBackup)) return restoreSectionsInPlace(state, backup);
   for (const key of Object.keys(state)) if (!backup.order.includes(key)) delete state[key];
-  for (const key of backup.order) {
-    const part = backup.parts.get(key),
-      current = state[key];
-    if (!part) state[key] = restoreInPlace(current, backup.sections[key]);
-    else if (current && typeof current === 'object' && !Array.isArray(current))
-      restorePartInPlace(part, current, { fresh: cloneInternal, restoreMember: restoreInPlace });
-    else state[key] = backup.restore()[key];
-  }
+  for (const key of backup.order) state[key] = restoreLazySection(state, backup, key);
   return state;
 };
 /**
@@ -1635,14 +1694,17 @@ const pluginContext = {
 };
 
 /** Compile rather than eval OData expressions. Unknown syntax always fails visibly. */
-export function compileFilter(source) {
+export function compileFilter(source, now = Date.now()) {
   if (!source) return () => true;
   const predicate = compileODataPredicate(parseODataExpression(source, { dialect: 'extended' }), pluginMapping, {
     ...pluginContext,
-    now: Date.now(),
+    now,
   });
   return (row) => predicate(row);
 }
+
+// The tables of Power Pages and of Microsoft solutions: a site, an app or a definition can be read from their rows.
+const SOURCE_TABLE = /^(?:adx|mspp|msdyn\w*|mserp|mscrm|powerpage\w*)_/;
 
 export function emptyState() {
   return {
@@ -2030,6 +2092,15 @@ const RIGHT_NAMES = {
   appendTo: 'Append To',
 };
 const EVERY_RIGHT = Object.keys(RIGHT_NAMES);
+// The rights of the two permissions of the recorded moves by a PUT of a lookup's $ref that leave the named row unchecked,
+// parent then child (setsReferenceUnchecked): every right on both, or only those below (recorded 2026-12-24, two runs each).
+const UNCHECKED_MOVE_RIGHTS = [
+  [EVERY_RIGHT, EVERY_RIGHT],
+  [
+    ['read', 'append'],
+    ['read', 'update', 'appendTo'],
+  ],
+];
 // The creates without the contact or the account of the visitor that are recorded, two runs each: the scope and the exact
 // rights of the permission, and whether the visitor is signed in. By default the create is a Web API request that names no
 // other row; `binds` admits a row of another lookup, `form` a basic form on a page. The signed-in visitors held a Self permission on
@@ -2337,7 +2408,9 @@ function unmappedTable(store, entity) {
 }
 
 // The key of the ETags of rows without a stored version (DataStore.etag), new in every process.
-const ROW_VERSION_KEY = randomBytes(32);
+// One key for the threads of this process: a copy of the state in a worker (dataverse-read-workers.mjs) gives the same versions.
+const ROW_VERSION_KEY = getEnvironmentData('paqvilo.rowVersionKey') ?? randomBytes(32);
+setEnvironmentData('paqvilo.rowVersionKey', ROW_VERSION_KEY);
 
 export class DataStore {
   static {
@@ -2376,7 +2449,10 @@ export class DataStore {
   #recordCommits = 0;
   // Transactions that ended, and whether finishWrites() gave one up: nothing is saved from then on.
   #transactionsEnded = 0;
+  #transactionsStarted = 0;
   #savesEnded = false;
+  // Those who keep a copy of the committed state (followCommits).
+  #followers = new Set();
   // What the journal holds until the host's start completes (startup-baseline.mjs), and whether a stage left its save
   // to a later one.
   #startup = null;
@@ -2448,6 +2524,11 @@ export class DataStore {
     // Advances with every committed change (transact), so consumers such as OData
     // paging can bind to the data without digesting the whole state per request.
     this.revision = 0;
+    this.definitionCommits = 0;
+    // The transactions that failed: their rows were put back, as they were or as copies.
+    this.rollbacks = 0;
+    // The reads that followed more than the committed state (noteOutsideRead).
+    this.outsideReads = 0;
     this.isolatedCount = 0;
     // The rows that a portal Web API request creates (ownerlessCreate).
     this.webApiCreatedRows = new WeakSet();
@@ -2506,17 +2587,43 @@ export class DataStore {
     for (const table of tables) key += `.${this.tableRevisions?.get(table) ?? 0}`;
     return key;
   }
-  /** Advance revision after a commit; `tables` names what an incremental commit touched (null: anything). */
-  committed(tables = null) {
+  /**
+   * A key that changes whenever the definitions of tables may have changed: every commit but one whose journal proves that
+   * it changed only rows of custom tables (RowTransaction#changedOnlyRows). No definition is read from such a row.
+   */
+  definitionsRevision() {
+    return `${this.definitionCommits}.${this.dataRevision().split('.')[1]}`;
+  }
+  /**
+   * Advance revision after a commit; `tables` names what an incremental commit touched (null: anything), `onlyRows` says
+   * that it changed no definition.
+   */
+  committed(tables = null, { onlyRows = false } = {}) {
     this.revision++;
+    if (!onlyRows) this.definitionCommits++;
     // The embedding server's observer (server.mjs: a visitor read that committed data is not dispatched again).
     this.onCommitted?.();
     if (tables === null) {
       this.tableEpoch = (this.tableEpoch ?? 0) + 1;
+      this.#unnamedCommit = this.revision;
       return;
     }
     this.tableRevisions ??= new Map();
-    for (const table of tables) this.tableRevisions.set(table, (this.tableRevisions.get(table) ?? 0) + 1);
+    for (const table of tables) {
+      this.tableRevisions.set(table, (this.tableRevisions.get(table) ?? 0) + 1);
+      this.#tableCommits.set(table, this.revision);
+    }
+  }
+  // The revision of the last commit to each table, and of the last one that named no tables.
+  #tableCommits = new Map();
+  #unnamedCommit = 0;
+  /** The tables written after `revision`, by name; none when a commit since then did not name its tables. */
+  #tablesCommittedSince(revision) {
+    if (this.#unnamedCommit > revision) return [];
+    return [...this.#tableCommits]
+      .filter(([, last]) => last > revision)
+      .map(([table]) => table)
+      .sort((a, b) => a.localeCompare(b));
   }
   /**
    * `prepare(state)` sees the loaded state before it is validated and answers `{ state, save }`: the state to use, and
@@ -2588,7 +2695,17 @@ export class DataStore {
     if (!this.#startup) this.startupDigest = { file: this.file, digest: this.persistedDigest, value: '' };
   }
   recordContext() {
-    return { records: recordSources(() => this.ensureRecordSession()) };
+    const now = (this.clock ?? systemClock).now();
+    return {
+      records: recordSources(() => this.ensureRecordSession()),
+      // How the rows of a preset or dataset get their dates (record-date-seeds.mjs).
+      time:
+        this.recordDates?.seedTime(now) ??
+        createSeedTime(
+          { store: this, calendar: createTimeCalendar({ zone: this.querySettings().timeZoneOffsetMinutes }) },
+          now,
+        ),
+    };
   }
   ensureRecordSession() {
     if (!this.recordSession) {
@@ -2919,8 +3036,16 @@ export class DataStore {
     yield* journalEntries(unsaved.map((table) => ({ op: 'replace-table', table, rows: state.tables[table] })));
     for await (const entry of operations) if (!unsaved.includes(entry.table)) yield entry;
   }
+  // Asked for while a start is not complete, which can save the stage later, with another transaction.
+  #wholeSaveDue = false;
+  /** The transaction in progress, with those around it, writes the state whole. */
+  #requireCheckpoint() {
+    for (let boundary = this.pluginRollbackBoundary; boundary; boundary = boundary.parent) boundary.checkpoint = true;
+    this.#wholeSaveDue ||= this.unpublished;
+  }
   /** The journal operations of the commit in progress, or null when it writes a checkpoint. */
   #journalOperations(state) {
+    if (this.#wholeSaveDue || this.pluginRollbackBoundary?.checkpoint) return null;
     if (!this.storage.journal || !this.storage.canAppend(state)) return null;
     const rows = this.rowTransaction;
     // Until a start completes, only its baseline knows what the file holds.
@@ -3047,6 +3172,7 @@ export class DataStore {
         });
         syncDirectory(dirname(this.file));
         await this.storage.checkpointCommitted(prepared);
+        this.#wholeSaveDue = false;
         this.#unsavedTables.clear();
         this.persistedDigest = this.storage.digest;
         if (compaction) this.lastCompaction = { durationMs: performance.now() - saveStarted };
@@ -3600,7 +3726,7 @@ export class DataStore {
         const right = parentRight(operation, grant, { direct: !above, signedIn: !isAnonymous(identity) });
         const parent = this.portalParentPermissionSource(grant, identity, right);
         if (parent) pending.push([...parent, true]);
-        yield { grant, parent };
+        yield { grant, parent, direct: !above };
       }
     }
   }
@@ -3626,9 +3752,12 @@ export class DataStore {
     if (operation !== 'read' || !plan.links.length) return joined;
     const parents = new Map();
     const root = this.resolveMapping(plan.root.attrs.name).logicalName;
-    for (const { parent } of this.portalPermissionSteps(identity, [[root, operation]])) {
-      if (!parent) continue;
+    const permissions = this.portalPermissions ?? this.state.permissions;
+    for (const { parent, direct } of this.portalPermissionSteps(identity, [[root, operation]])) {
+      if (!parent || !direct) continue;
       const [table, , permissionId] = parent;
+      // A permission without Read that has a parent permission itself is not recorded in such a join.
+      if (permissions.some(({ id, scope }) => scope === 'parent' && equal(id, permissionId))) continue;
       parents.set(table, [...(parents.get(table) ?? []), permissionId]);
     }
     for (const link of plan.links) {
@@ -3695,6 +3824,49 @@ export class DataStore {
       typeof boundary?.ensureSnapshot === 'function' &&
       boundary.backup === null
     );
+  }
+  /**
+   * Whether the stored rows of `tables` are the committed ones: no transaction is open, or the open one journals its rows and
+   * wrote none of these tables yet.
+   */
+  tablesSettled(tables) {
+    if (!this.transactionPending()) return true;
+    const running = this.rowTransaction;
+    if (!running || running.promoted || this.isolatedCount) return false;
+    const touched = running.touchedTables();
+    return !tables.some((table) => touched.has(table));
+  }
+  /**
+   * Tells `follower.committed({ changes, tables, onlyRows })` what each commit changed, as operations of state-delta.mjs
+   * that turn the state before it into the one after it, right after it took effect and before anything can read it.
+   * `follower.wanted()` says whether the next commit is of interest. A commit whose changes nothing names is not told: the
+   * revision then moved without a word, as it does for a change outside a transaction. Returns a function that ends this.
+   */
+  followCommits(follower) {
+    this.#followers.add(follower);
+    return () => this.#followers.delete(follower);
+  }
+  async #followedChanges() {
+    const by = [...this.#followers].filter((follower) => follower.wanted());
+    if (!by.length) return null;
+    const rows = this.rowTransaction;
+    if (rows && !rows.promoted) {
+      const changes = await rows.committedChanges();
+      return changes && { by, changes };
+    }
+    const before = this.#deltaBaseline();
+    return before && { by, changes: stateDelta(before, untracked(this.state)) };
+  }
+  /** How many transactions were queued so far: two equal answers have none between them. */
+  transactionsStarted() {
+    return this.#transactionsStarted;
+  }
+  /**
+   * Called by what makes an answer follow more than the committed state: a plug-in step on a read, a table provider, the time,
+   * or a finding that the read reports. Such an answer is never kept (dataverse-read-cache.mjs).
+   */
+  noteOutsideRead() {
+    this.outsideReads++;
   }
   /** True while any transaction of this store is queued or running, in any async context. */
   transactionPending() {
@@ -3888,6 +4060,7 @@ export class DataStore {
   /** Runs `fn` after the services' work before it, and outside the transaction of the caller, which its listeners never join. */
   #inServiceOrder(fn) {
     this.#servicesQueued++;
+    this.#transactionsStarted++;
     const run = this.#serviceQueue
       .then(() => transactionFrames.run(undefined, () => outsideStoreOperations(fn)))
       .finally(() => this.#servicesQueued--);
@@ -3930,7 +4103,7 @@ export class DataStore {
    * a row, table or mapping kept from before the transaction is outside that backup, so a callback that may use one
    * must not ask for it. Without it a plain transaction copies the whole state first, as it always did.
    * `checkpoint: true` is for one that replaces the state: the commit writes the new state whole, so the file does not
-   * keep the replaced rows.
+   * keep the replaced rows. Inside another transaction it is the outer one's commit.
    * `derivedTables` (a Set, with `incremental`) names tables whose rows every start derives from the sources again: a
    * commit that wrote rows of these tables only does not save. The next save writes such a table whole, because the
    * journal addresses rows by position.
@@ -3971,6 +4144,7 @@ export class DataStore {
       return (async () => {
         // A read beside a transaction joins further reads; anything else needs the queue.
         if (active.readOnly && !(skipSaveIfUnchanged && lazyReadSnapshot)) this.ensureReadSnapshot();
+        if (checkpoint) this.#requireCheckpoint();
         const result = await fn();
         return cloneResult ? clone(result) : result;
       })();
@@ -3991,6 +4165,7 @@ export class DataStore {
     if (composing) this.#composing = composing;
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
     this.transactionsQueued = (this.transactionsQueued ?? 0) + 1;
+    this.#transactionsStarted++;
     const run = owner.queue.then(() =>
       this.withOperationContext(
         /* NOSONAR: single-pass routine, splitting it would change shared state */ async () => {
@@ -4047,6 +4222,7 @@ export class DataStore {
             eventCount: 0,
             // Whether the commit may journal its difference from persistenceBackup (#deltaBaseline).
             deltaCommit: (tracked || incremental || isolated || !lazyReadSnapshot) && !checkpoint,
+            checkpoint,
             // A callback without these options may also replace the state: then the commit writes a checkpoint.
             graph: tracked || incremental || isolated || lazyReadSnapshot ? null : this._state,
           };
@@ -4122,6 +4298,7 @@ export class DataStore {
             frame.tracker?.release();
             // A read that changed nothing leaves the committed state as it is, also when something committed beside it.
             let publish = isolated && !lazyReadSnapshot;
+            let followed = null;
             if (
               staged.length ||
               !skipSaveIfUnchanged ||
@@ -4140,12 +4317,17 @@ export class DataStore {
                 changed = boundary.persistenceBackup.changedTables(this.state);
               else if (this.deltaTables) changed = this.deltaTables;
               this.deltaTables = null;
-              this.committed(changed);
+              followed = await this.#followedChanges();
+              const onlyRows =
+                !isolated && rowTransaction?.changedOnlyRows((table) => this.#holdsCustomRows(table)) === true;
+              this.committed(changed, { onlyRows });
+              if (followed) Object.assign(followed, { tables: changed, onlyRows });
               // Section copies the journal commit proved unchanged seed the next row transaction (RowTransaction reuse).
               const reusable = rowTransaction && !isolated ? rowTransaction.reusableSections() : null;
               if (reusable) this.sectionSnapshot = { ...reusable, revision: this.revision };
             } else if (privateInitialization && this.file) await this.storage.assertUnchanged();
             if (publish) this.#publish(frame, service);
+            for (const follower of followed?.by ?? []) follower.committed(followed);
             if (privateInitialization) this.#startupStageEnded(startupDigest, frame);
             this.dispatchCommittedEvents(this.committedEventCandidates);
             this.afterStagedCommit(staged);
@@ -4179,6 +4361,7 @@ export class DataStore {
               else this.state = restoreOf(rollback);
             }
             if (retaining) this.#openRetention(frame, boundary);
+            this.rollbacks++;
             this.afterTransactionRollback?.();
             for (const note of boundary.rollbackNotes ?? [])
               try {
@@ -4237,6 +4420,16 @@ export class DataStore {
     run.then(settled, settled);
     return run;
   }
+  // A table of a publisher that the state maps and no standard or site definition describes.
+  #holdsCustomRows(table) {
+    return (
+      /^[a-z\d]+_/.test(table) &&
+      Boolean(untrackedMember(this.state.mappings, table)) &&
+      !SOURCE_TABLE.test(table) &&
+      !standardTableDef(table) &&
+      !this.virtualTable(table)
+    );
+  }
   /** Makes the working copy of an isolated transaction the committed state. */
   #publish(frame, service = false) {
     this._state = frame.working;
@@ -4264,8 +4457,12 @@ export class DataStore {
     if (!transaction || transaction.promoted) return false;
     const written = transaction.touchedTables();
     if (!written.isSubsetOf(derivedTables)) return false;
-    for (const table of written) this.#unsavedTables.add(table);
+    this.saveLater(written);
     return true;
+  }
+  /** Names tables whose rows changed in memory only: the next save writes them whole. */
+  saveLater(tables) {
+    for (const table of tables) this.#unsavedTables.add(table);
   }
   // What a rolled-back transaction keeps is journaled as the difference from the durable state, never as the row journal
   // of the transaction itself: that one holds the aborted writes.
@@ -4294,8 +4491,10 @@ export class DataStore {
     const staged = this.stageOnCommit(events);
     frame.tracker?.release();
     await this.save();
+    const followed = await this.#followedChanges();
     this.committed();
     if (isolated) this.#publish(frame);
+    for (const follower of followed?.by ?? []) follower.committed(followed);
     this.dispatchCommittedEvents(events);
     this.afterStagedCommit(staged);
   }
@@ -4882,6 +5081,10 @@ export class DataStore {
       },
       close: () => {
         savepoint.close();
+        // The call is over, so nothing goes back to its rollback point. Left open, it would copy every table the rest of
+        // the transaction reaches and keep those copies until the end.
+        closeBackup(boundary.backup);
+        closeBackup(boundary.persistenceBackup);
         this.pluginRollbackBoundary = previousBoundary;
         this.rowTransaction = previousRows;
       },
@@ -5146,11 +5349,10 @@ export class DataStore {
     return this.transact(
       () => {
         if (expectedRevision !== undefined && !this.#isCurrent(expectedRevision))
-          throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');
-        if (expectedDigest !== undefined && this.snapshotDigest() !== expectedDigest)
-          throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');
+          throw replacementConflict(this.#tablesCommittedSince(expectedRevision));
+        if (expectedDigest !== undefined && this.snapshotDigest() !== expectedDigest) throw replacementConflict();
         if (expectedSnapshot !== undefined && JSON.stringify(this.snapshot()) !== expectedSnapshot)
-          throw new DataError(REPLACEMENT_CONFLICT, 409, 'StateConflict');
+          throw replacementConflict();
         const next = normalizeState(state, this.presetLibrary, this.platformConfig, !cloneInput);
         // Replacement never edits the old graph. Retain it as the rollback input
         // instead of copying it on the successful path; failed saves still restore
@@ -5198,8 +5400,12 @@ export class DataStore {
   setPluginPipeline(provider, active = () => true, requiresCheckpoint = () => true) {
     if (typeof provider !== 'function') throw new DataError('Plugin pipeline must be a function.');
     this.pluginPipeline = provider;
-    this.pluginPipelineActive = (context = {}) =>
-      !provider.steps && pluginStepBypassed(provider, context, provider.diagnostic) ? false : active(context);
+    this.pluginPipelineActive = (context = {}) => {
+      const runs =
+        !provider.steps && pluginStepBypassed(provider, context, provider.diagnostic) ? false : active(context);
+      if (runs && String(context.operation).startsWith('retrieve')) this.noteOutsideRead();
+      return runs;
+    };
     this.pluginPipelineRequiresCheckpoint = requiresCheckpoint;
   }
   /**
@@ -5285,6 +5491,15 @@ export class DataStore {
     this.replacedListeners ??= new Set();
     this.replacedListeners.add(listener);
     return () => this.replacedListeners.delete(listener);
+  }
+  /**
+   * Hears of rows that the platform writes again without a record operation (record-dates.mjs), inside their transaction.
+   * listener(table, columns) answers note(before, after) for each such row of the table, or null.
+   */
+  onRestamped(listener) {
+    this.restampListeners ??= new Set();
+    this.restampListeners.add(listener);
+    return () => this.restampListeners.delete(listener);
   }
   /** Runs fn() once the outermost open transaction has committed (dataverse-virtual-providers.mjs: an enlisted provider's
    * commit). Outside a transaction it does nothing. */
@@ -5668,11 +5883,15 @@ export class DataStore {
   liveData() {
     return this.state.simulator?.mode === 'live';
   }
-  /** Site tables are derived from the export; local writes to them aren't simulated. */
-  assertWritable(logical) {
+  /**
+   * Site tables are derived from the export; local writes to them aren't simulated. The organization changes the site's
+   * components (model-driven/site-component-tables.mjs); what a portal answers to such a write is not recorded.
+   */
+  assertWritable(logical, identity) {
     if (this.computedTables?.has(logical))
       throw new DataError(`${logical} rows are computed and cannot be written.`, 501, 'NotImplemented');
-    if (this.virtualTable(logical))
+    const fromSite = !identity?.admin && this.state.mappings?.[logical]?.siteComponents === true;
+    if (fromSite || this.virtualTable(logical))
       throw new DataError(
         `${logical} rows come from the portal export and are read-only locally.`,
         501,
@@ -5786,16 +6005,20 @@ export class DataStore {
     else if (identity.id || identity.contactId) implicitRoles = ['Authenticated Users'];
     const roles = new Set([...(identity.roles ?? []), ...implicitRoles]);
     const anonymous = isAnonymous(identity);
-    const granted = (this.portalPermissions ?? this.state.permissions).filter(
+    const permissions = this.portalPermissions ?? this.state.permissions;
+    const onTable = (p) => p.enabled !== false && (p.entity === entity || p.entity === '*');
+    const held = (p) =>
+      identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
+        ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
+        : !p.roles?.length || p.roles.some((r) => roles.has(r));
+    const alone = (rule) => () => !permissions.some((other) => other !== rule && onTable(other) && held(other));
+    const granted = permissions.filter(
       (p) =>
-        p.enabled !== false &&
+        onTable(p) &&
         (p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
-        (p.entity === entity || p.entity === '*') &&
         grantsRight(p, operation) &&
-        recordedRequest(p, operation, identity) &&
-        (identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
-          ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
-          : !p.roles?.length || p.roles.some((r) => roles.has(r))),
+        recordedRequest(p, operation, identity, alone(p)) &&
+        held(p),
     );
     // Enhanced authorization: a grant also needs the Dataverse privilege of its mapped security role (portal-authorization.mjs).
     const usable = this.portalAuthorization
@@ -5878,6 +6101,7 @@ export class DataStore {
             table: mapping.logicalName,
             definition: (attribute) => customTablePermissionDefinition(mapping, attribute),
             settings: this.querySettings(),
+            now: this.clock.now(),
           });
           customFilters.set(rule, predicate);
         }
@@ -6790,11 +7014,11 @@ export class DataStore {
       }
       return computedRead.get(name);
     };
-    const backend = (name, rows) => {
+    const backend = (name, rows, listedRows = null) => {
       countWork(this, 'rowsVisited', rows.length);
-      const kept = options.backendRowsFilter
-        ? rows.filter((row) => options.backendRowsFilter(name, row) === true)
-        : rows;
+      const kept =
+        listedRows ??
+        (options.backendRowsFilter ? rows.filter((row) => options.backendRowsFilter(name, row) === true) : rows);
       if (!readsComputed(name)) return kept;
       let computed = this.withComputed(name, kept);
       const parts = options.rowParts?.(this.resolveMapping(name));
@@ -6841,6 +7065,19 @@ export class DataStore {
       this.traceFiltered(name, identity, source, kept.length, memo);
       return kept;
     };
+    // A whole stored table for a caller whom no table permission limits: its row filter can hold the answer already.
+    const wholeTable = (name) => {
+      const listed = options.backendRowsFilter?.ofTable;
+      if (listed && identity.admin && this.allowed === DataStore.prototype.allowed) {
+        const source = sourceRows(name),
+          kept = pagedRecordsOf(source) ? null : listed(name, source);
+        if (kept) {
+          this.traceFiltered(name, identity, source, source.length, permissionMemo(true));
+          return backend(name, source, kept);
+        }
+      }
+      return backend(name, visibleRows(name));
+    };
     const rowsOfParentGrants = (name, permissionIds, source) => {
       const memo = permissionMemo(true);
       const kept = readCopies(source).filter((row) =>
@@ -6865,13 +7102,10 @@ export class DataStore {
       // One render's queries share these rows (fetchCache): stored rows stay apart from the copies a later query needs.
       const stored = `${name}\u0000stored`;
       if (!readsComputed(name)) {
-        if (!readable.has(stored)) readable.set(stored, backend(name, visibleRows(name)));
+        if (!readable.has(stored)) readable.set(stored, wholeTable(name));
         return readable.get(stored);
       }
-      readable.set(
-        name,
-        readable.has(stored) ? this.withComputed(name, readable.get(stored)) : backend(name, visibleRows(name)),
-      );
+      readable.set(name, readable.has(stored) ? this.withComputed(name, readable.get(stored)) : wholeTable(name));
       return readable.get(name);
     };
     const key = (value) => {
@@ -6979,6 +7213,7 @@ export class DataStore {
       odataNullEquality: options.odataNullEquality === true,
       // A Dataverse Web API read: the filter semantics of the service itself (odata-query.mjs).
       nativeQuery: options.nativeQuery === true,
+      reportHierarchyJoin: this.reportHierarchyJoin,
       readLookup: options.readLookup,
       // A portal Web API text `ne` also matches a stored null (odata-query.mjs compare), not one that a computed column
       // or Dataverse field security produced.
@@ -7958,9 +8193,16 @@ export class DataStore {
     if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply)) {
       const expression = parseODataExpression(p.$filter, queryOptions);
       const lambdas = this.lambdaReads(expression, mapping, ctx, options);
-      rows = rows.filter(compileODataPredicate(expression, mapping, { ...ctx, ...lambdas }));
+      const joinsTables = options.nativeQuery === true && this.expandsLookup(mapping, p.$expand, ctx.identity);
+      rows = rows.filter(compileODataPredicate(expression, mapping, { ...ctx, ...lambdas, joinsTables }));
     }
     return rows;
+  }
+  /** Whether an $expand names a lookup, whose table a direct Dataverse read joins to the rows. */
+  expandsLookup(mapping, expand, identity) {
+    if (!expand) return false;
+    const relationships = this.relationshipsFor(mapping, identity);
+    return parseExpand(expand, 0, 'dataverse').some(({ navigation }) => relationships[navigation]?.many === false);
   }
   /** The permissions and relationships that decide which rows the lambdas of a $filter read (lambda-permissions.mjs). */
   lambdaTables({ identity }) {
@@ -8626,7 +8868,7 @@ export class DataStore {
           durationMs: Math.round((performance.now() - started) * 100) / 100,
           ...extra,
         });
-      if (p.when && !compileFilter(p.when)(row)) {
+      if (p.when && !compileFilter(p.when, this.clock.now())(row)) {
         evaluated('skipped');
         continue;
       }
@@ -8706,7 +8948,7 @@ export class DataStore {
     if (validation.min != null) valid = valid && (absent || compareNumeric(value, validation.min) >= 0);
     if (validation.max != null) valid = valid && (absent || compareNumeric(value, validation.max) <= 0);
     if (validation.oneOf) valid = valid && validation.oneOf.some((item) => equal(item, value));
-    if (validation.assert) valid = valid && compileFilter(validation.assert)(row);
+    if (validation.assert) valid = valid && compileFilter(validation.assert, this.clock.now())(row);
     if (validation.unique && !absent) {
       const mapping = this.resolveMapping(entity);
       valid = valid && this.isUniquePluginValue(mapping, validation, row, value);
@@ -8848,9 +9090,19 @@ export class DataStore {
         key.endsWith('@odata.bind') ? (relationships[key.slice(0, -11)]?.from ?? key.slice(0, -11)) : key,
       ),
     );
-    const context = { identity, previous, nativeContactAssociation, pendingParent, lookupReference };
+    const bound = [];
+    const context = { identity, previous, nativeContactAssociation, pendingParent, lookupReference, bound };
     for (const relationship of this.scopeBareLookups(mapping, relationships, changed, row, previous))
       this.validateBindingRelationship(mapping, relationship, changed, row, context);
+    // Dataverse sees the write after the portal has checked all its lookups.
+    for (const { targetMapping, target } of bound.filter(({ emptied }) => !emptied))
+      this.assertMappedUserLink(
+        [
+          [targetMapping, 'appendTo', target],
+          [mapping, 'append', null],
+        ],
+        identity,
+      );
   }
   /**
    * The relationships to validate. A polymorphic lookup has one single-valued relationship per target table, all with the
@@ -8890,7 +9142,7 @@ export class DataStore {
     return this.rowIndex(target, rows, id, { partitionId: row[`${relationship.from}pid`] }) >= 0;
   }
   validateBindingRelationship(mapping, relationship, changed, row, context) {
-    const { identity, previous, nativeContactAssociation, pendingParent, lookupReference } = context;
+    const { identity, previous, nativeContactAssociation, pendingParent, lookupReference, bound: links } = context;
     // Primary-key joins describe table inheritance, not a visitor-authored
     // lookup. The generated key is visible to plug-ins before those related
     // platform rows exist and must not be admitted as an association.
@@ -8929,15 +9181,34 @@ export class DataStore {
       String(relationship.from).toLowerCase() === nativeContactAssociation?.column &&
       targetMapping.logicalName === 'contact' &&
       String(id).toLowerCase() === nativeContactAssociation.contactId
-    ))
-      // An emptied lookup: the row was appended as it stood before the change.
-      this.assertBindingTarget(
-        mapping,
-        field(row, relationship.from) == null ? (previous ?? row) : row,
-        targetMapping,
-        target,
-        identity,
-      );
+    )) {
+      // An emptied lookup: the row was appended as it stood before the change. The organization does not check it.
+      const emptied = field(row, relationship.from) == null;
+      this.assertBindingTarget(mapping, emptied ? (previous ?? row) : row, targetMapping, target, identity);
+      links.push({ targetMapping, target, emptied });
+    }
+  }
+  /**
+   * The rights that Dataverse asks of the visitor's mapped user for a link, after the portal has checked the table
+   * permissions: with enhanced authorization the portal writes as that user. It is the other pair of rights than the
+   * portal's (assertAssociationPermissions), so a link needs Append and Append To on both tables: a lookup Append To on the
+   * named row and Append on the written table, a many-to-many link Append on the row of the request and Append To on the
+   * other one, also when it is removed. Emptying a lookup asks nothing. Recorded 2026-12-25 through the portal's Web API with
+   * each right taken away alone; the forms and server logic write as the same user. `rights`: [mapping, operation, row].
+   */
+  assertMappedUserLink(rights, identity) {
+    if (!this.associationEnforced() || !this.enhancedAuthorization() || identity?.dataverse) return;
+    for (const [mapping, operation, row] of rights)
+      this.portalAuthorization.assertPrivilege(identity, mapping, operation, row);
+  }
+  /** The same for a many-to-many link; not for a caller that asks for the portal's own checks only (option `portalChecks`). */
+  assertMappedUserPair({ mapping, row, targetMapping, target, options, identity }) {
+    if (options.portalChecks === true) return;
+    const rights = [
+      [mapping, 'append', row],
+      [targetMapping, 'appendTo', target],
+    ];
+    this.assertMappedUserLink(rights, identity);
   }
   /**
    * Whether lookup bindings and associations check Append/Append To: the explicit `associationPermissions` setting, else
@@ -8965,23 +9236,24 @@ export class DataStore {
   /**
    * Whether a PUT of the `$ref` of the lookup `relationship` leaves the row that it names unchecked, where a bind of the same
    * lookup is checked (option `lookupReference`). Recorded 2026-12-24 under standard authorization for a signed-in visitor
-   * and a `row` in reach through a Parent permission of this lookup, directly below a Contact permission, both with every
-   * right.
+   * and a `row` in reach through a Parent permission of this lookup, directly below a Contact permission, with the two sets
+   * of rights of UNCHECKED_MOVE_RIGHTS (two runs each). Other sets were not recorded.
    */
   setsReferenceUnchecked(mapping, row, relationship, identity) {
     if (!row || !identity?.contactId || !this.associationEnforced() || this.enhancedAuthorization()) return false;
-    const holdsAll = (rule) => PERMISSION_OPERATIONS.every((right) => grantsRight(rule, right));
-    const parents = this.rules(relationship.entity, 'append', identity).filter(
-      (rule) => rule.scope === 'contact' && holdsAll(rule),
-    );
-    return this.rules(mapping.logicalName, 'update', identity).some(
-      (rule) =>
-        rule.scope === 'parent' &&
-        holdsAll(rule) &&
-        equal(rule.relationship?.from, relationship.from) &&
-        parents.some(({ id }) => equal(id, rule.parentPermissionId)) &&
-        this.allowed(mapping.logicalName, 'update', row, identity, new Set(), rule.id),
-    );
+    return UNCHECKED_MOVE_RIGHTS.some(([parentRights, childRights]) => {
+      const parents = this.rules(relationship.entity, 'append', identity).filter(
+        (rule) => rule.scope === 'contact' && exactRights(rule, parentRights),
+      );
+      return this.rules(mapping.logicalName, 'update', identity).some(
+        (rule) =>
+          rule.scope === 'parent' &&
+          exactRights(rule, childRights) &&
+          equal(rule.relationship?.from, relationship.from) &&
+          parents.some(({ id }) => equal(id, rule.parentPermissionId)) &&
+          this.allowed(mapping.logicalName, 'update', row, identity, new Set(), rule.id),
+      );
+    });
   }
   /**
    * Power Pages table permissions define Append as attaching another record to the specified record and Append To as
@@ -9321,7 +9593,7 @@ export class DataStore {
     const nativeContactAssociation = takeNativeFormContactAssociation(m.logicalName, identity);
     // The parties a portal service writes with an activity it creates (a portal comment's sender and recipient).
     const serviceParties = Array.isArray(options.activityParties) ? options.activityParties : [];
-    this.assertWritable(m.logicalName);
+    this.assertWritable(m.logicalName, identity);
     const rows = (this.state.tables[m.logicalName] ??= []);
     const { input, nested, collectionBinds } = this.splitDeepInsert(m, data, identity);
     let row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options), options.pendingParent) };
@@ -9788,7 +10060,7 @@ export class DataStore {
   }
   *updateStepsCore(entity, id, data, identity = {}, options = {}) {
     const m = this.resolveMapping(entity);
-    this.assertWritable(m.logicalName);
+    this.assertWritable(m.logicalName, identity);
     const rows = (this.state.tables[m.logicalName] ??= []);
     const index = this.rowIndex(m, rows, id, { ...options, partitionId: options.partitionId ?? data.partitionid });
     if (index < 0) throw new DataError('Record not found', 404, 'NotFound');
@@ -10177,7 +10449,7 @@ export class DataStore {
   }
   *elasticUpsertSteps(entity, id, data, identity = {}, options = {}) {
     const mapping = this.resolveMapping(entity);
-    this.assertWritable(mapping.logicalName);
+    this.assertWritable(mapping.logicalName, identity);
     const rows = (this.state.tables[mapping.logicalName] ??= []);
     const key = this.upsertKey(mapping, id);
     const found = this.upsertIndex(mapping, rows, key, data, options);
@@ -10258,7 +10530,7 @@ export class DataStore {
   }
   *removeStepsCore(entity, id, identity = {}, options = {}) {
     const m = this.resolveMapping(entity);
-    this.assertWritable(m.logicalName);
+    this.assertWritable(m.logicalName, identity);
     const rows = (this.state.tables[m.logicalName] ??= []);
     const index = this.rowIndex(m, rows, id, options);
     if (index < 0) throw new DataError('Record not found', 404, 'NotFound');
@@ -10615,11 +10887,14 @@ export class DataStore {
     const context = { mapping, row, target, stored, targetMapping, edgeMapping, relationship, nativeIntersect };
     // A portal $ref removing a web role membership checks the association rights only (hosted session F1, AUTH-03c).
     if (options.associationOnly === true) return context;
-    // After the association check (native order): Write on the request's row.
-    if (relationship.intersect || !(this.unlinksThroughParent(options) || options.savedLink === true))
-      this.assertAssociationSourceWrite(mapping, row, identity, {
-        named: !relationship.intersect || this.siteMembership(edgeMapping.logicalName),
-      });
+    // After the association check (native order): Write on the request's row. The removal of a many-to-many link through the
+    // portal's Web API does not ask it (option `removedPair`; recorded 2026-12-25, two runs).
+    const withoutWrite = relationship.intersect
+      ? nativeIntersect && options.removedPair === true
+      : this.unlinksThroughParent(options) || options.savedLink === true;
+    if (!withoutWrite) this.assertAssociationSourceWrite(mapping, row, identity);
+    // Dataverse sees the link after the portal's own checks, the listed columns included (option `portalChecks`: those only).
+    if (nativeIntersect) this.assertMappedUserPair({ mapping, row, targetMapping, target, options, identity });
     // Another export-derived intersect is read-only locally; the web role memberships are stored on their first change
     // (storeSiteMembership).
     if (relationship.intersect && (this.liveData() || !this.siteMembership(edgeMapping.logicalName)))
@@ -10662,6 +10937,34 @@ export class DataStore {
         holds(onChild[0], besidesCreate) &&
         this.rules(childTable, 'read', identity).includes(onChild[0]) &&
         parents.some(({ id }) => equal(id, onChild[0].parentPermissionId)))
+    );
+  }
+  /**
+   * The same for a create below an Account permission. Recorded 2026-12-24 and 2026-12-25, two runs each, under standard
+   * authorization, for a signed-in contact: Create is asked on neither table, with every other right on the parent table
+   * and on the child table in a Parent permission below it, each the visitor's only permission on its table.
+   * With no Parent permission on the child table a 204 was recorded only beside another permission of the visitor on that
+   * table, so the rights on both rows are asked there.
+   */
+  createsBelowAccountParent(mapping, relationship, row, identity) {
+    if (!row || !identity?.contactId || this.enhancedAuthorization()) return false;
+    const rights = PERMISSION_OPERATIONS.filter((right) => right !== 'create');
+    // The one permission of the visitor on a table, with the scope and the rights of the recording.
+    const only = (table, scope) => {
+      const own = (this.portalPermissions ?? this.state.permissions).filter(
+        (rule) => !holdsNoPermissionRow([rule], table, identity),
+      );
+      const recorded =
+        own.length === 1 && own[0].scope === scope && rights.every((right) => grantsRight(own[0], right));
+      return recorded && this.rules(table, 'read', identity).includes(own[0]) ? own[0] : null;
+    };
+    const [parent, child] = [only(mapping.logicalName, 'account'), only(relationship.entity, 'parent')];
+    return Boolean(
+      parent &&
+      child &&
+      equal(child.relationship?.from, relationship.to) &&
+      equal(parent.id, child.parentPermissionId) &&
+      this.allowed(mapping.logicalName, 'update', row, identity, new Set(), parent.id),
     );
   }
   /**
@@ -10729,14 +11032,13 @@ export class DataStore {
   }
   /**
    * Write on the row whose collection a request changes. The portal reports its absence as 403 90040103 "...create records
-   * for <table> table." (captured 2026-11-23; for the web role membership intersect too, hosted session F1, AUTH-03c).
+   * for <table> table." (captured 2026-11-23; for a many-to-many link too, recorded 2026-12-25, two runs).
    */
-  assertAssociationSourceWrite(mapping, row, identity, { named = true } = {}) {
+  assertAssociationSourceWrite(mapping, row, identity) {
     try {
       this.assertAllowed(mapping.logicalName, 'update', row, identity);
     } catch (error) {
-      if (error?.code === 'PermissionDenied' && named)
-        error.details = { ...error.details, associationSourceWrite: true };
+      if (error?.code === 'PermissionDenied') error.details = { ...error.details, associationSourceWrite: true };
       throw error;
     }
   }
@@ -10854,6 +11156,7 @@ export class DataStore {
         `Unknown preset ${name}. ${presetChoices(name, { state: this.state, library: generatedPresets })}`,
         404,
       );
+    if (startup) this.presetSituation = preset.timeSituation ?? null; // time-control.mjs settle
     if (preset.personaCatalog !== undefined) validatePersonaCatalog(preset.personaCatalog, `Preset ${name}`);
     identifyPresetRows(name, preset, this.state.mappings);
     const owned = startup ? this.storageAdapter?.dataOwned : null;
@@ -10861,7 +11164,7 @@ export class DataStore {
       this.transact(
         () => {
           const fileRows = owned ? Object.entries(this.state.tables ?? {}).filter(([table]) => owned(table)) : [];
-          applyPresetSections(this.state, preset, { owned: true });
+          applyPresetSections(this.state, preset, { owned: true, stays: owned });
           recordPresetRules(this.state, name, preset, [generatedPresets, builtinPresets]);
           recordPresetVersion(this.state, name, preset, [generatedPresets, builtinPresets], { merges: true });
           if (fileRows.length) this.state.tables ??= {};
@@ -10970,8 +11273,8 @@ export class DataStore {
    * Whether a Liquid query reads the table of `link` without a permission. Recorded for a signed-in contact without a
    * permission on the table, or without Read on it (2026-12-23, two runs). Recorded below a Global permission on the listed
    * table (2026-12-24, two runs): an ignored Custom Access permission on the table of a lookup, and for a visitor who is not
-   * signed in a table without a permission of their web role (liquidJoinPermissions), also of an outer lookup join inside such
-   * a join.
+   * signed in a table without a permission of their web role (liquidJoinPermissions), also of every join inside such a join
+   * (isInOpenJoin, 2026-12-25, two runs).
    */
   opensLiquidLink(link, root, identity, options) {
     if (options.liquidTag !== true || !this.readsByStandardModel(options)) return false;
@@ -10988,18 +11291,34 @@ export class DataStore {
     return (
       byLookup ||
       isRecordedAnonymousLink(link, root, { listed, joined }) ||
-      root.children.some((near) => this.isInOpenLookupJoin(link, near, root, identity, options))
+      root.children.some(
+        (near) =>
+          near.name === 'link-entity' &&
+          this.isInOpenJoin(link, near, permissions, identity) &&
+          this.opensLiquidLink(near, root, identity, options),
+      )
     );
   }
-  /** Whether `link` is an outer lookup join directly inside `near`, an outer lookup join of the listed table that is open. */
-  isInOpenLookupJoin(link, near, root, identity, options) {
-    if (near.name !== 'link-entity' || !near.children.includes(link) || !isOuterLink(near) || !isOuterLink(link))
-      return false;
-    const [listed, between, joined] = [root, near, link].map(({ attrs }) => this.resolveMapping(attrs.name));
+  /**
+   * Whether `link` stands inside the join `near`, at any depth, and it and every join between them is an outer or inner join,
+   * by a lookup or to child rows, of a table without a permission for the visitor (recorded 2026-12-25, two runs; an inner
+   * lookup inside child rows was not). `near` itself has to be open too.
+   */
+  isInOpenJoin(link, near, permissions, identity) {
+    const isPlainJoin = ({ attrs }) => /^(?:inner|outer)$/i.test(attrs['link-type'] ?? 'inner');
+    const opens = (child) => {
+      if (child.name !== 'link-entity' || !isPlainJoin(child)) return false;
+      const [from, to] = [near, child].map(({ attrs }) => this.resolveMapping(attrs.name));
+      // The rows of a many-to-many pair are not child rows: such a join was not recorded here.
+      return (
+        !to.isIntersect && isRowJoin(child, from, to) && holdsNoPermissionRow(permissions, to.logicalName, identity)
+      );
+    };
     return (
-      isListedLookupJoin(near, root, { listed, joined: between }) &&
-      isListedLookupJoin(link, near, { listed: between, joined }) &&
-      this.opensLiquidLink(near, root, identity, options)
+      isPlainJoin(near) &&
+      near.children.some(
+        (child) => opens(child) && (child === link || this.isInOpenJoin(link, child, permissions, identity)),
+      )
     );
   }
   /** Whether a query is a portal read under the standard permission model. Enhanced authorization was not recorded. */
@@ -11033,6 +11352,9 @@ export class DataStore {
     if (isAnonymous(identity)) return kind === 'direct' && this.recordedForAnonymous(reads, link, direct, identity);
     if (nested) return this.recordedViewChain(reads, path, outerChain, identity);
     let states = reads[direct];
+    // With a join below it or a filter in it, such an inner join is left to a Global permission.
+    const plain = !link.children.some(({ name }) => name === 'link-entity' || name === 'filter');
+    if (direct === 'inner' && reads.innerAlone && !plain) states = [];
     // These kinds of join are recorded for fewer grids, under their own names.
     if (kind === 'listedTable' || kind === 'manyToMany') states = reads[kind]?.[direct];
     if (kind === 'anyFilter') states = reads.anyFilter;
@@ -11041,8 +11363,8 @@ export class DataStore {
   /**
    * Whether the last join of a chain, `path` from the listed table on, is recorded as open for a signed-in visitor. A chain of
    * outer joins is, for the CSV download of a subgrid only behind a table that is read whole (chainFromGlobal). A chain with an
-   * inner join is recorded two joins deep and without a filter in a join, to a second table under Contact scope. The first one
-   * was under Contact scope too, and for the CSV download of a list under a Global permission (innerChainFromGlobal).
+   * inner join is recorded two joins deep and without a filter in a join, to a second table under Contact scope. `innerChain`
+   * names what the first one may be (JOINED_TABLE_READS).
    */
   recordedViewChain(reads, path, outerChain, identity) {
     const first = this.resolveMapping(path[0].attrs.name).logicalName;
@@ -11051,20 +11373,27 @@ export class DataStore {
       if (reads.chainFromGlobal && !fromGlobal) return false;
       return this.holdsViewState(reads.chain, path.at(-1), identity);
     }
-    if (path.length !== 2 || fromGlobal !== Boolean(reads.innerChainFromGlobal)) return false;
-    if (path.some((link) => link.children.some(({ name }) => name === 'filter'))) return false;
-    return path.every((link) => this.holdsViewState(reads.innerChain, link, identity));
+    if (path.length !== 2 || path.some((link) => link.children.some(({ name }) => name === 'filter'))) return false;
+    let forms = ['behindContact'];
+    if (fromGlobal) {
+      const endsThere = !path[1].children.some(({ name }) => name === 'link-entity');
+      forms = endsThere ? ['behindGlobal', 'pairBehindGlobal'] : ['behindGlobal'];
+    }
+    if (!forms.some((form) => reads.innerChain?.includes(form))) return false;
+    return path.every((link) => this.holdsViewState(['contact'], link, identity));
   }
   /**
    * Whether a join of the listed table is recorded as open for a visitor who is not signed in: an outer join of the lookup
-   * dialog to a table that no permission of theirs covers, and in a plain view a join, outer or inner, without links or a
-   * filter of its own, to a table without a permission of any web role.
+   * dialog to a table that no permission of theirs covers, and in a plain view a join without links or a filter of its own,
+   * to a table without a permission of any web role: outer or inner in a grid, outer in the downloads of a list.
    */
   recordedForAnonymous(reads, link, direct, identity) {
     if (direct === 'outer' && this.holdsViewState(reads.anonymousOuter, link, identity)) return true;
     const plain = !link.children.some((child) => child.name === 'filter' || child.name === 'link-entity');
     return (
-      Boolean(reads.anonymousUnheld) && plain && !this.holdsAnyRow(this.resolveMapping(link.attrs.name).logicalName)
+      Boolean(reads.anonymousUnheld?.includes(direct)) &&
+      plain &&
+      !this.holdsAnyRow(this.resolveMapping(link.attrs.name).logicalName)
     );
   }
   /** Whether any web role has a table permission row for a table. */
@@ -11101,7 +11430,8 @@ export class DataStore {
   /**
    * Whether the rows of a table are checked for a visitor who is not signed in, in every pipeline, unless they hold a Global
    * permission on it. A condition of theirs compares with the empty id, and a row that really holds that id stays closed (what
-   * a hosted site does with such a row is not recorded). Without a permission, no open join was recorded for them.
+   * a hosted site does with such a row is not recorded). Without a permission, only the joins of opensLiquidLink and
+   * recordedForAnonymous are open.
    */
   checksForAnonymous(node, identity) {
     if (!isAnonymous(identity)) return false;
@@ -11858,6 +12188,13 @@ export class DataStore {
           ? (callerMask(mapping.logicalName)?.hiddenColumn?.(attribute) ?? null)
           : (ctx.hiddenColumn?.(mapping, attribute) ?? null),
       permissionLink: (node) => permissionLinkNodes.has(node),
+      // A portal puts the parents of a Parent permission, and a many-to-many scope, into the query as links of the root.
+      rootHasPermissionLink:
+        options.portalRequest === true &&
+        this.rules(rootMapping.logicalName, 'read', identity).some(
+          (rule) => rule.scope === 'parent' || rule.identityRelationship,
+        ),
+      reportHierarchyJoin: this.reportHierarchyJoin,
       permissionTerminalConditions: options.permissionQuery?.generatedTerminalConditions ?? [],
       nativePagingCookies:
         options.portalRequest === true && this.observed?.tablePermissionQueryPipeline === 'native-classic',

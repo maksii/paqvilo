@@ -490,13 +490,14 @@ export function startupProfiles(value, label, base, outbound) {
         'dataverse',
         'providers',
         'companionServices',
+        'timeSituation',
         'startupTimeout',
         'preStart',
         'nodeHeapMb',
       ]);
       startupTimeoutSetting(profile.startupTimeout, at + '.startupTimeout');
       nodeHeapSetting(profile.nodeHeapMb, at + '.nodeHeapMb');
-      for (const key of ['preset', 'defaultPersona', 'deploymentProfile'])
+      for (const key of ['preset', 'defaultPersona', 'deploymentProfile', 'timeSituation'])
         if (profile[key] !== undefined && !id(profile[key])) throw new Error(at + '.' + key + ' must be an ID.');
       if (profile.startPath !== undefined) personaStartPath(profile.startPath, at + '.startPath');
       if (profile.personaGroups !== undefined) {

@@ -109,29 +109,38 @@ const SYSTEM_OPTIONS = new Set([
 // on the collection, the keyed read and a FetchXML read). A parameter alias (@name) reaches the query
 // (spare-more2-a-1797640261018 and spare-more2-b-1797640448536). A segment without "=" has no name: the message keeps its
 // placeholder (r12-spare-pcf-options-a-1797704316242 and -b-1797704357623, a raw & inside a $filter literal). A DELETE
-// of a row is refused in the same way, also when there is no such row (recorded 2026-12-24, two runs).
+// of a row is refused in the same way, also when there is no such row, and so are a create in a table and a change of a
+// row, which then write nothing (recorded 2026-12-24, two runs). A PUT and a write through a navigation were not recorded.
 const READ_PARAMETERS = new Set([...SYSTEM_OPTIONS, 'fetchXml', 'fetchxml']);
+const PARAMETER_CHECKED_ROUTES = new Map([
+  ['GET', ['collection', 'entity']],
+  ['POST', ['collection']],
+  ['PATCH', ['entity']],
+  ['DELETE', ['collection', 'entity']],
+]);
 
 function unreadParameter(url, method, jsonNet) {
-  if (!jsonNet || !['GET', 'DELETE'].includes(method)) return undefined;
+  const routes = jsonNet ? PARAMETER_CHECKED_ROUTES.get(method) : undefined;
+  if (!routes) return undefined;
   let kind;
   try {
     kind = parseWebApiRoute(url.pathname, { trailingSlash: true }).kind;
   } catch {
     return undefined;
   }
-  if (kind !== 'collection' && kind !== 'entity') return undefined;
+  if (!routes.includes(kind)) return undefined;
   for (const segment of url.search.slice(1).split('&')) {
     if (!segment) continue;
     if (!segment.includes('=')) return '{0}';
     const [name] = new URLSearchParams(segment).keys();
-    if (!name.startsWith('@') && !READ_PARAMETERS.has(name)) return name;
+    // "=1" has an empty name, which is not refused; the parameters after it still are.
+    if (name && !name.startsWith('@') && !READ_PARAMETERS.has(name)) return name;
   }
   return undefined;
 }
 
 // The tag of a create or an update, which Dataverse hands to its plug-ins, is refused by name (recorded 2026-12-24, two
-// runs): nothing is written. The headers `tag` and `MSCRM.tag` are ignored. Other names on a write were not recorded.
+// runs): nothing is written. The headers `tag` and `MSCRM.tag` are ignored.
 const writesTag = (url, method, { kind }) =>
   ['POST', 'PATCH'].includes(method) && ['collection', 'entity'].includes(kind) && url.searchParams.has('tag');
 
@@ -3892,8 +3901,8 @@ function prepareRow(t, policy, mapping, body, operation, id) {
 // It asks for Write on the addressed row first; without it the answer names that row's table (recorded 2026-12-24, two runs
 // of a Parent scope below a Contact scope). The table permissions of the new row's own table are not asked (the same
 // recording), which the finding WEBAPI_COLLECTION_CREATE_UNCHECKED reports. Read on the addressed row is not asked either;
-// the answer holds nothing of that row. Every state outside the recordings (store.parentDecides and
-// store.createsBelowGlobalParent) and a many-to-many collection ask for all of them.
+// the answer holds nothing of that row. Every state outside the recordings (store.parentDecides,
+// store.createsBelowGlobalParent and store.createsBelowAccountParent) and a many-to-many collection ask for all of them.
 async function createInNavigation(t) {
   const { mapping, store, target } = t;
   const navigation = target.segment;
@@ -3903,7 +3912,8 @@ async function createInNavigation(t) {
   const parentDecides =
     !rel.intersect &&
     (store.parentDecides('update', mapping, parent, t.deps.identity) ||
-      (parent != null && store.createsBelowGlobalParent(mapping, rel.entity, t.deps.identity)));
+      (parent != null && store.createsBelowGlobalParent(mapping, rel.entity, t.deps.identity)) ||
+      store.createsBelowAccountParent(mapping, rel, parent, t.deps.identity));
   const options = rel.intersect ? {} : { createdRow: true, parentDecides };
   if (parent) store.assertAssociationSourceWrite(mapping, parent, t.deps.identity);
   // The read answers for a row that does not exist.
@@ -4278,6 +4288,7 @@ async function fileColumnTransfer(t) {
   // The table permission check above is the grant; the profile only carries it into the seam's own check.
   const principal = filePrincipal(t, mapping, operation);
   assertSingleRequestUpload(method, header('x-ms-transfer-mode'));
+  assertFileMediaType(t, header('content-type'));
   assertImageSizeSupported(t, download);
   const ranged = transferRange(t, download, header('range'));
   if ('refused' in ranged) return ranged.refused;
@@ -4311,6 +4322,16 @@ async function fileColumnTransfer(t) {
   recordFileTransfer(t, download, answer, fileName);
   const thumbnail = download && fileKind(t) === 'image' && url.searchParams.get('size') !== 'full';
   return sendFileColumnResponse(t, answer, etag, { thumbnail });
+}
+
+// A PUT of a file column takes application/octet-stream: another media type is refused and nothing is stored (recorded
+// 2026-12-24, two runs). A request without a Content-Type, a PATCH and an image column were not recorded.
+function assertFileMediaType(t, contentType) {
+  if (t.method !== 'PUT' || fileKind(t) !== 'file' || contentType === null) return;
+  if (contentType.split(';')[0].trim().toLowerCase() === 'application/octet-stream') return;
+  throw new DataError('A file column takes application/octet-stream.', 400, 'InvalidRequest', {
+    innerCode: '0x80048d19',
+  });
 }
 
 // A file column upload without bytes is refused and stores nothing, with or without a name, by PUT and PATCH and through
@@ -4515,12 +4536,13 @@ function membershipLinked(store, id, rel, targetId) {
 
 // Native order for a collection-valued POST $ref (captured 2026-11-23): the association's table permissions and Write
 // on the request's row are refused before the navigation's Web API field check. A DELETE of a derived web role
-// membership checks its association rights first too (assertMembershipRemoval).
+// membership checks its association rights first too (assertLinkRemoval).
 function fieldCheckDeferred(t, rel) {
   const { store, target, method } = t;
   if (!rel) return false;
   // A DELETE $ref of an N:N link that does not exist answers 204 before the navigation's field check (dec17-portal
-  // ref-nn-associate-disassociate before phase, three runs, navigation not listed); an existing link is still checked.
+  // ref-nn-associate-disassociate before phase, three runs, navigation not listed), and so does the removal of an existing
+  // one (assertLinkRemoval).
   if (method === 'DELETE')
     return (
       membershipIntersect(store, rel) ||
@@ -4572,10 +4594,15 @@ function unsetLookup(t, rel) {
 }
 
 // A $ref names its navigation in the path: the column list still enables it by its lookup column (webapi-policy.mjs).
+// The removal of a lookup or of a one-to-many link asks the list for no name, from either side (recorded 2026-12-24, two
+// runs, and through the collection also on the site with observed.webApiCollectionUnlink lookup, 2026-12-25, two runs; other
+// columns were listed); its column permissions are still asked. The removal of a many-to-many link asks the list for no name
+// and does without Write on the request's row (recorded 2026-12-25, two runs, from both sides). With an empty list, for the
+// owner and for a web role membership the names are asked: not recorded.
 const REFERENCE_WRITE = { reference: true };
+const REFERENCE_REMOVAL = { reference: 'removal' };
+const removesUnlisted = (t, rel) => t.method === 'DELETE' && Boolean(rel) && !rel.intersect;
 
-// Some portals accept a collection DELETE through its underlying lookup even when
-// POST requires a listed navigation. Preserve both endpoint field and column checks.
 // The association pipeline still checks table permissions and relationship membership.
 function assertReferenceWrite(t, rel) {
   if (fieldCheckDeferred(t, rel)) return;
@@ -4587,13 +4614,14 @@ function assertReferenceWrite(t, rel) {
     rel.from === t.mapping.idColumn &&
     rel.to
   ) {
-    t.policy.assertWrite({ [rel.from]: null }, 'update');
+    t.policy.assertWrite({ [rel.from]: null }, 'update', REFERENCE_REMOVAL);
     const child = webApiPolicy(policyPortal(t.store, t.deps), t.store, rel.entity, { wildcard: 'allowed' });
-    child.assertWrite({ [rel.to]: null }, 'update');
+    child.assertWrite({ [rel.to]: null }, 'update', REFERENCE_REMOVAL);
     // The observed $id form advanced the child ETag even after a prior unlink.
     return { touchNullLookup: t.target.targetKey == null && t.url.searchParams.has('$id') };
   }
-  t.policy.assertWrite({ [`${t.target.segment}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
+  const check = removesUnlisted(t, rel) ? REFERENCE_REMOVAL : REFERENCE_WRITE;
+  t.policy.assertWrite({ [`${t.target.segment}@odata.bind`]: null }, 'update', check);
 }
 
 // The body of a $ref write, read as the portal reads it (dec17-portal spare-more2 and r2-probe-window, runs a and b): an
@@ -4622,6 +4650,7 @@ async function addReference(t, id, referenced) {
   const { id: targetId } = referenced(body['@odata.id'], '@odata.id');
   store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
     portalRequest: true,
+    portalChecks: true,
   });
   policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
   await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, true));
@@ -4685,7 +4714,8 @@ async function removeSingleReference(t, id, rel) {
   if (target.targetKey != null)
     throw badRequest('A single-valued navigation reference is removed without a key.', 'InvalidLookup', '0x0');
   if (unsetLookup(t, rel)) return sendNoContent(t);
-  const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
+  const check = removesUnlisted(t, rel) ? REFERENCE_REMOVAL : REFERENCE_WRITE;
+  const prepared = policy.prepareWrite({ [`${navigation}@odata.bind`]: null }, 'update', check);
   // The association rights come before Write on the row (recorded 2026-12-24, two runs).
   const row = t.store.associationEnforced() && t.store.findByKey(mapping, id, { readOnly: true });
   const denial = row && t.store.associationDenial(mapping, row, rel, t.deps.identity);
@@ -4740,10 +4770,12 @@ async function reference(t) {
     target.targetKey != null
       ? locate(t, targetMapping, target.targetKey).id
       : referenced(t.url.searchParams.get('$id') ?? undefined, '$id').id;
-  if (!assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId })) return sendNoContent(t);
+  if (!assertLinkRemoval(t, { mapping, id, rel, navigation, targetId })) return sendNoContent(t);
   const parent = rel.intersect ? null : store.findByKey(mapping, id, { readOnly: true });
   const parentDecides = store.parentDecides('appendTo', mapping, parent, t.deps.identity);
-  const unlink = { ...options, removedLink: !rel.intersect, parentDecides };
+  // Without Write only the removal of a role that the contact does not hold is recorded for a web role membership.
+  const removedPair = Boolean(rel.intersect) && !membershipIntersect(store, rel);
+  const unlink = { ...options, removedLink: !rel.intersect, removedPair, parentDecides };
   assertReferenceAddress(t, { mapping, id, rel, navigation, targetId, unlink });
   await portalWrite(t, () => portalAssociation(t, mapping, id, navigation, targetId, false, unlink));
   return sendNoContent(t);
@@ -4768,15 +4800,16 @@ function assertReferenceAddress(t, { mapping, id, rel, navigation, targetId, unl
   );
 }
 
-// A DELETE $ref of a derived web role membership: the association rights, then (when the link exists) the navigation field
-// check reference() deferred. False when there is nothing to remove.
-function assertMembershipRemoval(t, { mapping, id, rel, navigation, targetId }) {
+// A DELETE $ref of a many-to-many link: the association rights, then (when the link exists) the column check reference()
+// deferred, with the name of the navigation for a derived web role membership. False when there is nothing to remove.
+function assertLinkRemoval(t, { mapping, id, rel, navigation, targetId }) {
   if (!membershipIntersect(t.store, rel) && !rel.intersect?.entity) return true;
   t.store.authorizedAssociation(mapping.logicalName, id, navigation, targetId, t.deps.identity, {
     portalRequest: true,
     associationOnly: true,
   });
   if (!membershipLinked(t.store, id, rel, targetId)) return false;
-  t.policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update', REFERENCE_WRITE);
+  const check = membershipIntersect(t.store, rel) ? REFERENCE_WRITE : REFERENCE_REMOVAL;
+  t.policy.assertWrite({ [`${navigation}@odata.bind`]: null }, 'update', check);
   return true;
 }

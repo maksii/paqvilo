@@ -19,6 +19,7 @@ const OBJECT_SECTIONS = [
   'dataverse',
   'datasetPermissions',
   'provenance',
+  'recordDates',
 ];
 const LIST_SECTIONS = ['permissions', 'configuredPermissions', 'plugins'];
 // What the administration and the organization read of the Dataverse section.
@@ -64,6 +65,7 @@ function assertSections(owner, objects, lists, prefix = '') {
 export function assertSectionShapes(state) {
   assertSections(state, OBJECT_SECTIONS, LIST_SECTIONS);
   assertSections(state.simulator ?? {}, [], ['importDiagnostics'], 'simulator.');
+  assertSections(state.recordDates ?? {}, ['asOf'], ['moves'], 'recordDates.');
   assertSections(state.dataverse ?? {}, DATAVERSE_OBJECTS, DATAVERSE_LISTS, 'dataverse.');
   for (const key of DATAVERSE_NAMES)
     if (state.dataverse?.[key] != null && !Array.isArray(state.dataverse[key]))

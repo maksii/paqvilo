@@ -47,9 +47,12 @@ const STATE_KEYS = new Set([
   'settings',
   'personaCatalog',
   'provenance',
+  'recordDates',
   ...DATA_SECTIONS,
 ]);
-const DEFAULT_JOURNAL_THRESHOLD = 16 * 1024 * 1024;
+// A smaller state is rewritten whole with every commit, as plain JSON: at this size that costs about as much as a journal
+// commit, and a larger one would pay for its size (its table definitions, mostly) with every created row.
+const DEFAULT_JOURNAL_THRESHOLD = 1024 * 1024;
 const DEFAULT_COMPACTION_IDLE_MS = 2000;
 const REPLAY_BUFFER_ENTRIES = 4096;
 const REPLAY_BUFFER_BYTES = 8 * 1024 * 1024;

@@ -43,6 +43,7 @@ import {
   roleIdsOfUser,
   roleUpdateDenied,
   sameId,
+  assertDirectoryObjectId,
   systemuserByAad,
   systemuserOf,
   tableOf,
@@ -292,6 +293,7 @@ export function install(api) {
   // The privilege-derived rights of an Entra object id: privileges through its systemuser's roles, filtered by `keep`.
   const aadPrivileges = (c, name, keep, requested) => {
     need(c, 'prvReadUser', 'systemuser');
+    assertDirectoryObjectId(c.params?.DirectoryObjectId);
     assertPrivilegesExist(store, ...requested);
     const user = systemuserByAad(store, c.params?.DirectoryObjectId);
     return respond(c, name, { RolePrivileges: entriesOf(store, roleIdsOfUser(store, user.systemuserid)).filter(keep) });
@@ -299,12 +301,12 @@ export function install(api) {
   const orgId = () => organizationRecord(store)?.organizationid ?? null;
   // The System Administrator role check of dataverse-fls.mjs; the privilege name in the refusal is a guess.
   const needSystemAdministrator = (c) => {
-    if (!api.principals.roles(c.user).some((r) => r.name === ADMIN_ROLE))
+    if (!api.principals.holdsRole(c.user, ADMIN_ROLE))
       throw api.principals.deniedError(c.user, 'prvSystemAdministrator', 'organization');
   };
   // The System Administrator or System Customizer role gates ResetInheritedAccess. The refusal sentence is a guess.
   const needAdministratorOrCustomizer = (c) => {
-    if (!api.principals.roles(c.user).some((r) => RESET_ROLES.has(r.name)))
+    if (!api.principals.holdsRole(c.user, ...RESET_ROLES))
       throw new DataError(
         `Principal user (Id=${c.user.systemuserid}) is missing the System Administrator or System Customizer role for ResetInheritedAccess.`,
         403,

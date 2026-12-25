@@ -764,7 +764,9 @@ test('Now is the time of the request in whole seconds, and a difference to it co
   // Every look at the clock is 400 ms later than the one before.
   let time = Date.parse('2026-12-23T22:33:14.100Z') - 400;
   store.clock = { now: () => (time += 400) };
+  const outside = store.outsideReads;
   const rows = await read('$select=x_now,x_hourstonow,x_hours,x_minutes,x_days,x_later&$orderby=x_name');
+  assert.ok(store.outsideReads > outside, 'an answer with the time in it is never kept');
   assert.equal(new Set(rows.map((row) => row.x_now)).size, 1, 'one time for all rows');
   assert.match(rows[0].x_now, /^2026-12-23T22:33:\d\dZ$/);
   assert.deepEqual(

@@ -111,7 +111,7 @@ const viewModel = (store) => ({
     if (!columns.has(baseName(name))) throw unknownProperty(name);
   },
   definition: (_mapping, name) => standardTableDef(LOGICAL).attributes[name],
-  now: new Date(),
+  now: new Date(store.clock.now()),
 });
 function selectOf(text, store) {
   const names = parseSelect(ownSelect(text, store));

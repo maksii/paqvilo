@@ -79,16 +79,17 @@ application-cookie lifetime. Once `Authentication/ApplicationCookie/SecurityStam
 that is inactive or missing is already anonymous at once. A passed validation issues no cookie: a sliding renewal
 carries the new validation time, and until then the session is validated on each request. Local account sessions keep
 their own credential stamp, checked on every request. A programmatic session from `signIn()` and the testing session
-helpers (`testing/session.mjs`) is a tool identity: it carries no stamp and no lifetime. With the option
-`browserSession: true`, `signIn()` issues a browser session instead and returns its `Set-Cookie` header as `setCookie`.
+helpers (`testing/session.mjs`) is a tool identity: it carries no stamp, and a lifetime only when `SlidingExpiration` is
+`false`, as said above. With the option `browserSession: true`, `signIn()` issues a browser session instead and returns
+its `Set-Cookie` header as `setCookie`.
 
 ### OAuth 2.0, SAML 2.0 and WS-Federation providers
 
 Each exported provider signs in through the runtime's local identity provider with its own protocol. The local
 identity provider answers under its local authority (`GET /_sim/api/session` lists it as
 `identityProvider.providers[].localAuthority`), never at the exported `MetadataAddress` or online endpoints, and uses
-invented local keys only. It answers 403 to a host name other than `localhost`, `127.0.0.1` or `[::1]`, so a tunnel must
-send `localhost` as the host name.
+invented local keys only. It answers 403 to a host name other than `localhost`, a `127.x` address or `[::1]`, so a
+tunnel must send `localhost` as the host name.
 
 - **OAuth 2.0** (`Authentication/OpenAuth/<Name>/ClientId`, `ConsumerKey` or `AppId`): the portal redirects to the
   authorize page with `response_type=code` and `Scope` (comma-separated in the setting, space-separated in the
@@ -372,8 +373,10 @@ browser with Azure Functions Core Tools and Mirage's Dataverse API. It also docu
 returns the RS256 token as `application/jwt`, with `expires_in` and the supplied `state` in response headers. The
 protected JWT header carries `nonce`, including an empty string when omitted. The payload carries the contact subject
 and profile, `aud` and `appid` (both empty without a client ID), and the observed Power Pages `scp` and
-`lp_sdes` claims. `scp` uses `observed.portalId` when known and the exported website ID for a
-local-only site. The public key endpoint returns the PEM-encoded RSA public key.
+`lp_sdes` claims. On a live site `scp` is the portal ID, which differs from the website ID and is not in an export. Set
+[`observed.portalId`](../../docs/configuration.md#observed-platform-behaviour) to the portal ID from the admin center when
+an API checks `scp`. Without it the claim is the website ID, and the finding `IMPLICIT_GRANT_SCOPE_WEBSITE_ID` (severity
+`info`) says so. The public key endpoint returns the PEM-encoded RSA public key.
 
 `POST /_services/auth/portalusertoken` is a second address, used by the site agent script. For a signed-in contact it
 answers 200 `application/jwt` without an anti-forgery token, as recorded; `GET` answers 404 without a body. The two tokens
@@ -385,7 +388,7 @@ are signed with the same key, but have different claims:
 | `given_name`, `family_name`, `email`, `phone_number` | From the contact                                               | From the contact, and `name` with both names. A contact with a telephone number is not recorded |
 | `preferred_username`                                 | Username, email or name                                        | A GUID that is not the contact ID: local value                                                  |
 | `aud`, `appid`                                       | The `client_id` of the request, empty without one              | One GUID for both: local value                                                                  |
-| `scp`                                                | Portal ID                                                      | A GUID: local value                                                                             |
+| `scp`                                                | Portal ID, the website ID without `observed.portalId`          | A GUID: local value                                                                             |
 | `userid`                                             | None                                                           | A text: local value                                                                             |
 | `tid`                                                | None                                                           | The tenant ID of the local Dataverse, else a local value                                        |
 | `lp_sdes`                                            | Yes                                                            | None                                                                                            |
@@ -432,9 +435,17 @@ precedence over the contact's preference, the page's language and `Accept-Langua
 captured German validation messages and the German UTC timestamp format (`11.12.2026 10:05:24`). Uncaptured
 messages use the English text. The demo translates its user-facing guidance separately through the page language.
 
-Without a configured key, each Mirage runtime signs with its own generated key pair. On the platform, an uploaded custom
-certificate signs when `CustomCertificates/ImplicitGrantflow` names its thumbprint. To get stable tokens locally, list
-PEM RSA private key files (unencrypted, at least 2048 bits) in the project file:
+Every site signs with its own key, also when several sites share an [organization](toolkit-integration.md#shared-organizations).
+Without a configured key, Mirage generates one with the first token or public key request and keeps it as
+`implicit-grant/<website id>.pem` in the folder of the state file, readable by your account only. A restart, a reset and a
+state import keep the key. A copy of the state gets a new one. To get a new key, stop Mirage and delete the file. Without a
+state file (in a dry run, for example) the key lasts until Mirage stops. A damaged key file is not replaced: requests that
+need it answer 400 `PortalSTS0018`, and the finding `IMPLICIT_GRANT_SIGNING_KEY_INVALID` names the file. Delete it, and
+the next request creates a new key.
+
+On the platform, an uploaded custom certificate signs when `CustomCertificates/ImplicitGrantflow` names its thumbprint. To
+choose the keys yourself, list PEM RSA private key files (unencrypted, at least 2048 bits) in the project file, or under
+`mirage` of a catalogue site:
 
 ```yaml
 implicitGrant:
@@ -444,9 +455,25 @@ implicitGrant:
       thumbprint: 0123456789ABCDEF0123456789ABCDEF01234567
 ```
 
-Paths resolve against the project file's folder. An entry with a thumbprint signs when the site setting names that
-thumbprint; otherwise the entry without a thumbprint signs, and otherwise the runtime's generated key. The public key endpoint
-serves the public key of the signing key. Project load refuses a key file that is missing, unreadable, encrypted, not
+```yaml
+sites:
+  writers:
+    source: ./portals/writers
+    environments: { dev: https://writers.example.invalid }
+    mirage:
+      implicitGrant: { signingKeys: [{ privateKeyFile: ./keys/writers.pem }] }
+  readers:
+    source: ./portals/readers
+    environments: { dev: https://readers.example.invalid }
+    mirage:
+      implicitGrant: { signingKeys: [{ privateKeyFile: ./keys/readers.pem }] }
+```
+
+Set under `defaults.mirage` or on an organization, one key signs for all its sites.
+
+Paths resolve against the folder of the project file or catalogue. An entry with a thumbprint signs when the site setting names that
+thumbprint; otherwise the entry without a thumbprint signs, and otherwise the site's generated key. The public key endpoint
+serves the public key of the signing key. Loading a project, and starting a catalogue site, refuses a key file that is missing, unreadable, encrypted, not
 RSA, shorter than 2048 bits or inside a portal export or Solution folder, with `IMPLICIT_GRANT_SIGNING_KEY_INVALID`
 naming the file and the reason. A key file that becomes unusable while the runtime runs answers 400 `PortalSTS0018` and is
 reported in `/_sim/api/diagnostics`. The private key content never appears in settings, state, responses or logs. A replaced
@@ -599,6 +626,8 @@ Paths are below `/_sim/api`. The last column names the query parameters a route 
 | `PUT /environment/variables/<schemaName>`                          | both        | Override one environment variable                                                                            |                                                                                                                                                                                                                                                                                                                                          |
 | `DELETE /environment/variables/<schemaName>`                       | both        | Reset one environment variable                                                                               |                                                                                                                                                                                                                                                                                                                                          |
 | `POST /environment/reference`                                      | Power Pages | Select the reference origin                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /time`                                                        | both        | The server time, its distance from the real time and the moves of record dates                               |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /time`                                                       | both        | Change the server time or the dates of records: `action` with its members                                    |                                                                                                                                                                                                                                                                                                                                          |
 | `GET /dataverse`                                                   | both        | Organization, applications, users and roles                                                                  | `summary`                                                                                                                                                                                                                                                                                                                                |
 | `GET /dataverse/certificate`                                       | both        | CA certificate of the https listener (PEM)                                                                   |                                                                                                                                                                                                                                                                                                                                          |
 | `GET /dataverse/requests`                                          | both        | Newest Web API requests                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
@@ -776,8 +805,9 @@ as it is when it commits. A plug-in job or SDK write that commits meanwhile keep
 
 Applying a preset (also through a scenario), importing a state and applying an enrichment plan replace whole sections
 instead. When another write commits while they prepare, they apply nothing and answer 409 `StateConflict`, for example
-`Records changed while this change was prepared; nothing was applied. Repeat the action to use the current records.`
-Wait for pending jobs (`backend.settle()`, see [asynchronous steps](dataverse-plugins.md)) and send the request again.
+`Records of x_item changed while this change was prepared; nothing was applied. Repeat the action to use the current records.`
+The message names the changed tables, or none when a change of the whole state was among them. Wait for pending jobs
+(`backend.settle()`, see [asynchronous steps](dataverse-plugins.md)) and send the request again.
 
 A `PATCH` of a mapping, rule, permission, endpoint or preset keeps the properties it does not name. To remove properties,
 list them in `$remove`: `{ "$remove": ["validate"] }`. A required property cannot be removed.
@@ -894,7 +924,7 @@ listener. Every listener refuses a `Host` header that is not its own address.
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
 | Portal (`url`)                          | The portal. Browsers reach administration and apps paths only through the [allow-list](#portal-address-allow-list) or a redirect; programmatic clients reach all of `/_sim/api` here | `portalToken` |
 | Administration (`adminUrl`, `setupUrl`) | `/_sim/` (page, assets, `/_sim/api`, `/_sim/events`, evidence) and `/_setup/`                                                                                                        | `csrf`        |
-| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*` (except the rich text image read on the allow-list), and `/__sim/api/dataverse/session`   | `appsToken`   |
+| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*` (except the rich text reads on the allow-list), and `/__sim/api/dataverse/session`        | `appsToken`   |
 
 On the standalone host the main listener carries `appsToken`, which is also its page token, and the administration
 listener carries `csrf`. The standalone host has no `portalToken`.
@@ -951,7 +981,8 @@ and apps path is refused to browsers as described above.
 | any             | `/__sim/api/flow-triggers/<id>/triggers/<name>/paths/invoke`                                                            | Authenticated by the signed callback URL or, unless the trigger is open to anyone, by a bearer token, as on the platform                                  |
 | any             | Registered pack endpoint paths                                                                                          | Trusted pack routes for visitors; the handler requires sign-in and the portal token for writes                                                            |
 | GET, HEAD       | `/__sim/session-token/<ticket>`                                                                                         | Ticket consumption; a browser GET that is not a navigation is refused with `TicketInvalid` and a HEAD answers 405 `Allow: GET`; neither spends the ticket |
-| GET, HEAD       | `/api/data/v9.<n>/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value`                                                     | The rich text editor's inserted image, answered as the portal `/_api` read of the same image; every other `/api/data` path stays on the apps address      |
+| GET, HEAD       | `/api/data/v9.<n>/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value`                                                     | The rich text editor's inserted image, answered as the portal `/_api` read of the same image                                                              |
+| GET             | `/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_fileblob/$value`                                                        | The editor's link to an attached file, answered the same way; every other `/api/data` path stays on the apps address                                      |
 
 The table is the `PORTAL_ROUTES` list of `mirage/lib/admin-origin.mjs`, with the pack endpoints checked by the runtime.
 Two administration paths are not on the list: `/__sim/api/dataverse/session` is served on the apps and administration
@@ -1174,14 +1205,16 @@ Earlier hashes are replaced in place (`history.replaceState`), so bookmarks and 
   the model-driven surface is enabled (empty on an API-only runtime).
 - `traceHosts`: the values the trace `host` filter accepts; the Activity view's host filter lists them.
 - `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `codeApps`, `powerPages`, `dataverseApi` and
-  `dataverseAuthority` addresses, each `null` when the runtime does not serve it.
+  `dataverseAuthority` addresses, each `null` when the runtime does not serve it, and `dataversePublicOrigins` when
+  [public names](dataverse-api.md#public-names-through-your-gateway) are set.
 - `modelDrivenApps`: the imported model-driven apps as `{ id, uniqueName, name }`.
 - `running`: `version`, `startedAt`, `uptimeSeconds`, `profile`, `persona` (`key`, `contactId`, `name`; `null` on the
   standalone host), `plugins` (`uploadedAssemblies`, and `steps` counted by mode), `companions` (`state`, `services`, or
   `null`), `stateFile` and `configuration` (`changed`, the changed `settings` names, `loadable: false` when the files
   cannot be loaded; `null` when the runtime was not started by the command line from a configuration file). It lists
   `emptySolutionRoots` when a selected Solution root holds no Solution, and `warnings` when the secret of a Dataverse
-  application is not set. `?summary=1` leaves `running` out.
+  application is not set. While the [server time](time.md) is moved, `time` has `server`, `frozen`, `offset` and `source`.
+  `?summary=1` leaves `running` out.
 - `docs`: documentation keys mapped to `{ href, path, label }`; `href` points at the release tag of the installed
   version (`main` for a prerelease). The Power Pages `GET /_sim/api/state` carries it too.
 - `csrf` (see [tokens](#tokens)), `adminUrl` (`<adminOrigin>/_sim/`) and, on the Power Pages host only, `appsUrl`.

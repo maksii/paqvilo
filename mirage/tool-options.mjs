@@ -281,11 +281,40 @@ export const TOOL_SCHEMAS = {
     json: flag(),
     help: { ...flag(), short: 'h' },
   },
+  time: {
+    ...catalogue,
+    origin: string('LOOPBACK_ORIGIN'),
+    project: string('FILE'),
+    freeze: flag(),
+    'max-runs': string('N'),
+    part: string('server|records'),
+    table: { ...string('NAME'), multiple: true },
+    id: { ...string('GUID'), multiple: true },
+    filter: string('ODATA|FETCHXML'),
+    column: { ...string('NAME'), multiple: true },
+    only: flag(),
+    exclude: { ...string('NAME'), multiple: true },
+    'no-history': flag(),
+    label: string('TEXT'),
+    ago: string('DURATION'),
+    at: string('WHEN'),
+    keep: flag(),
+    last: string('DURATION'),
+    from: string('WHEN'),
+    to: string('WHEN'),
+    mode: string('even|scale'),
+    seed: string('TEXT'),
+    all: flag(),
+    'dry-run': flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
 };
 
 // Kept here with node:fs, node:url and the Solution root rule only: help loads this file (test/cli-help-guard.mjs) and never calls the check.
 // pathToFileURL resolves a relative path against the working directory, as path.resolve does.
-const resolvePath = (value) => fileURLToPath(pathToFileURL(value));
+// A file URL drops the host `localhost`, which leaves \\localhost\D$\… without one: such a UNC path is kept as given.
+const resolvePath = (value) => (/^[\\/]{2}localhost[\\/]/i.test(value) ? value : fileURLToPath(pathToFileURL(value)));
 const ABSOLUTE = /^(?:[a-z]:)?[\\/]/i;
 const NOUN = {
   file: 'file',
@@ -400,6 +429,7 @@ const TOOL_PATHS = {
   'portal-matrix': { ...catalogueInputs, project: 'file', samples: 'dir' },
   trace: { config: 'file', project: 'file' },
   operations: { ...catalogueInputs, project: 'file' },
+  time: { ...catalogueInputs, project: 'file' },
 };
 
 /** Refuses a tool's missing input file or directory in one line naming the option and the path. */
@@ -434,6 +464,20 @@ export function joinNegativeValues(args, options) {
   return joined;
 }
 
+/**
+ * `time shift -1h` and `time set -3d`: a duration back in time that follows an action is a value, not the options -1 and -h.
+ * It goes behind a `--`, which ends the options. After an option it stays, as that option's value.
+ */
+function withNegativeDurations(args, schema) {
+  const end = args.indexOf('--');
+  const options = end < 0 ? args : args.slice(0, end);
+  const takesValue = (option) => option?.startsWith('--') && schema[option.slice(2)]?.type === 'string';
+  const isBack = (arg, index) => /^-(?:\d|P\d|PT\d)/i.test(arg) && !takesValue(options[index - 1]);
+  const back = options.filter(isBack);
+  if (!back.length) return args;
+  return [...options.filter((arg, index) => !isBack(arg, index)), '--', ...back, ...args.slice(options.length + 1)];
+}
+
 export function assertSourceProfileFlags(args) {
   const name = args['source-profile'];
   if (name === '') throw new Error('--source-profile requires a nonempty value');
@@ -446,7 +490,7 @@ export function parseToolCommand(name, args, { allowPositionals = false, help = 
     Object.entries(TOOL_SCHEMAS[name]).map(([key, { label, ...definition }]) => [key, definition]),
   );
   if (help) Object.assign(options, { help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' } });
-  args = joinNegativeValues(args, options);
+  args = joinNegativeValues(name === 'time' ? withNegativeDurations(args, options) : args, options);
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     const key = args[i].startsWith('--') ? args[i].slice(2) : null;
     if (options[key]?.type === 'string' && (args[i + 1] == null || args[i + 1].startsWith('--')))
@@ -491,10 +535,20 @@ export const TOOL_ACTIONS = {
   'baseline-suite': ['capture', 'compare'],
   trace: ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'],
   operations: ['list', 'set'],
+  time: ['show', 'set', 'shift', 'freeze', 'resume', 'advance', 'records', 'apply', 'reset'],
 };
 
 /** How many values follow an action; every action not named here takes none. */
-const actionValues = (name, action) => ({ 'trace show': 1, 'operations set': 1 })[`${name} ${action}`] ?? 0;
+const ACTION_VALUES = {
+  'trace show': 1,
+  'operations set': 1,
+  'time set': 4,
+  'time shift': 1,
+  'time advance': 1,
+  'time records': 2,
+  'time apply': 1,
+};
+const actionValues = (name, action) => ACTION_VALUES[`${name} ${action}`] ?? 0;
 
 /** Syntax only: required operational inputs may be omitted, and no input is resolved. */
 export function parseToolHelp(name, args) {

@@ -240,6 +240,7 @@ test('a nested declaration that needs nothing of its scope, an object default, f
     '}',
     'export const has = (items) => (items.find((item) => item > 1) ? 1 : 0);',
     'export const prefixed = (text) => /^mscrm\\./.test(String(text));',
+    'export const thenable = (value) => ({ then: value });',
     '',
   ].join('\n');
   write('lib/scopes.mjs', source);
@@ -260,5 +261,6 @@ test('a nested declaration that needs nothing of its scope, an object default, f
     'lib/scopes.mjs:11 unicorn/no-object-as-default-parameter',
     'lib/scopes.mjs:14 unicorn/prefer-array-some',
     'lib/scopes.mjs:15 @typescript-eslint/prefer-string-starts-ends-with',
+    'lib/scopes.mjs:16 unicorn/no-thenable',
   ]);
 });

@@ -8,8 +8,8 @@ baseline (forms, lists, multistep forms), see the [baseline](../../docs/baseline
 
 The portal HTTP surfaces with replay cases are `portal-file-range` (file column downloads), `portal-form-postback`
 (basic form postbacks, attachments included), `portal-webapi` (Web API writes, raw bodies, tokens and queries),
-`portal-webrole-refs` (web role membership reads through the Web API) and `portal-dataverse-query` (portal FetchXML,
-date conditions and virtual rows). The first four name their recordings, what they establish and how to regenerate them
+`portal-webrole-refs` (web role membership reads through the Web API), `portal-dataverse-query` (portal FetchXML,
+date conditions and virtual rows) and `portal-implicit-grant` (the implicit grant token endpoints). The first four name their recordings, what they establish and how to regenerate them
 in an evidence file beside their cases in the repository (`mirage/test/parity/portal-file-range-evidence.md`,
 `portal-form-postback-evidence.md`, `portal-webapi-evidence.md` and `portal-webrole-refs-evidence.md`); the `upstream-*`
 suites of several surfaces share `upstream-evidence.md`. Test files are not part of the package.

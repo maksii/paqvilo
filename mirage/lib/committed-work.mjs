@@ -1,5 +1,5 @@
 import v8 from 'node:v8';
-import { clockFunction, stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
+import { clockFunction, onClockChange, stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
 import { runWithRequest } from './request-context.mjs';
 
 /** Drain all post-commit consumers to a common quiescent point. A consumer may
@@ -34,6 +34,8 @@ const READY = 0,
 // statuscode of a Suspended job: Waiting (Learn "Asynchronous service": Resume changes Suspended to Ready; "The PostPoneUntil
 // column contains a datetime value when the system job changes state from 1 (Suspended) to 0 (Ready)").
 const WAITING = 10;
+// The longest start latency a setting gives (dataverse asyncStartDelayMs).
+const MAX_START_LATENCY_MS = 600_000;
 // A wait-until in year 9999 is no time: a waiting or failed classic workflow job waits for a write or a Resume.
 const NO_TIME = Date.UTC(9999, 0, 1);
 const timeOf = (text) => {
@@ -171,7 +173,11 @@ export function committedJobs(store) {
     if (row && wokenEarly.has(row.asyncoperationid)) return 0;
     const after = jobOf(row)?.startAfter;
     let until = Number.NaN;
-    if (Number.isFinite(after)) until = after;
+    if (Number.isFinite(after)) {
+      // The start latency is a moment of the computer: a frozen or moved-back server time does not make it longer.
+      if (store.clock?.frozen || after - nowMs() > MAX_START_LATENCY_MS) return 0;
+      until = after;
+    }
     // A wait-until in year 9999 (a woken classic workflow job keeps it) does not postpone the row.
     else if (row?.postponeuntil) until = timeOf(row.postponeuntil);
     return Number.isFinite(until) ? Math.max(0, until - nowMs()) : 0;
@@ -179,6 +185,21 @@ export function committedJobs(store) {
   const autoRuns = () => {
     const status = scheduler().status();
     return ready() && !status.manual && !status.closed;
+  };
+  // A moved clock changes which rows are due, and how long the latency of one takes (waitOf).
+  const stopClock = onClockChange(store.clock, ({ reason }) => {
+    if (reason === 'advance' || !(queued.size || waiting.size)) return;
+    kicked = null;
+    kick();
+  });
+  // The jobs that a tick at `due` starts, as a person knows them (runtime-clock.mjs `label`).
+  const namesDue = (due) => {
+    const rows = store.state.tables?.asyncoperation ?? [];
+    const names = [...waiting]
+      .filter((id) => suspendedJob(rows, id)?.until <= due)
+      .map((id) => rows[indexOf(store, rows, id)]?.name)
+      .filter(Boolean);
+    return [...new Set(names)].join(', ') || 'background jobs';
   };
   // One scheduled tick at a time: an earlier one replaces a later one (that later one still runs, as a harmless no-op tick).
   // A tick is never a continuation of the task that kicks it (a running tick or job): that task does not await it, so it
@@ -196,7 +217,7 @@ export function committedJobs(store) {
             return tick();
           }),
         delay,
-        { name: 'committed-jobs', continuation: false },
+        { name: 'committed-jobs', continuation: false, label: () => namesDue(due) },
       ) === null
     )
       kicked = null;
@@ -586,6 +607,7 @@ export function committedJobs(store) {
     /** Settle close: resume() and kick() run nothing afterwards; enqueued rows wait for the next runtime. */
     close() {
       closed = true;
+      stopClock();
     },
     get closed() {
       return closed;

@@ -123,9 +123,13 @@ import {
   NO_DEPLOYMENT_PROFILES,
   routes as ENVIRONMENT_ROUTES,
 } from './sim-environment-routes.mjs';
+import { createTimeRoutes, routes as TIME_ROUTES } from './sim-time-routes.mjs';
+import { createPageClock } from './page-clock.mjs';
+import { createServerTime, hostClockOf, timeMethods } from './time-control.mjs';
 import { docsLinks } from './docs-links.mjs';
 import { writeJsonChunks } from './json-response.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
+import { dateResponses } from './server-clock.mjs';
 import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import { RUNNING, runningSummary } from './running-summary.mjs';
@@ -375,7 +379,8 @@ function profileDefaultLocation({ setup, project }) {
     diagnostic: (entry) => sourceDiagnostic(entry),
   });
   // Host clock/ids/scheduler (runtime-clock.mjs) drive the store, the organization and its backend; defaults are wall time.
-  const clock = typeof options.clock === 'function' ? { now: options.clock } : (options.clock ?? undefined);
+  // The time of a clock that the caller did not give is moved by the setting `time` and /_sim/api/time (time-control.mjs).
+  const clock = hostClockOf(options.clock);
   const store = new DataStore({
     unpublished: true,
     file: stateFile,
@@ -394,9 +399,19 @@ function profileDefaultLocation({ setup, project }) {
     onCompactionFailure: (entry) => sourceDiagnostic(entry),
     persistence: options.persistence,
     platform: options.platform,
-    ...(clock ? { clock } : {}),
+    clock,
     ...(options.ids ? { ids: options.ids } : {}),
   });
+  const serverTime = createServerTime({
+    store,
+    value: options.time,
+    situation: options.startupProfile?.timeSituation,
+    packs,
+    metadataFields: (logical) => metadata().entities?.[logical]?.fields,
+    diagnostic: (entry) => sourceDiagnostic(entry),
+  });
+  serverTime.prepare();
+  const pageClock = createPageClock(serverTime, store.clock);
   bootstrapTimings.stateSeedMs = Math.round(performance.now() - seedStarted);
   if (options.refreshDatasets?.length)
     throw new Error('refreshDatasets needs a Power Pages runtime: a standalone runtime has no startup datasets.');
@@ -419,6 +434,7 @@ function profileDefaultLocation({ setup, project }) {
       .sourceFindings(sources.metadata.diagnostics.filter(isUnknownPluginType))
       .map((entry) => withSeverity(entry)),
     ...loaderFindings(sources.scan).map((entry) => withSeverity(entry)),
+    ...(dataverse?.faults.findings() ?? []),
     ...notedDiagnostics(),
   ];
   const startupPresetStatus = () => {
@@ -540,6 +556,7 @@ function profileDefaultLocation({ setup, project }) {
       uploadedAssemblies: options.uploadedAssemblies,
       pluginAssemblyBuilds: options.pluginAssemblyBuilds,
       pluginOutbound: options.pluginOutbound,
+      webhookOrigins: options.webhookOrigins,
       pluginSandboxAssemblies: options.pluginSandboxAssemblies ?? null,
       connections: options.connections,
       secrets: options.secrets,
@@ -586,6 +603,9 @@ function profileDefaultLocation({ setup, project }) {
     dataverseApi: dataverse?.origin ?? null,
     // The token authority that mirage/docs/dataverse-api.md tells clients to read (mirage status prints it).
     dataverseAuthority: dataverse?.authority ?? null,
+    // The names besides loopback under which a gateway may reach the Dataverse API and its authority.
+    ...(dataverse?.publicOrigins.length && { dataversePublicOrigins: dataverse.publicOrigins }),
+    ...(store.webhookOrigins && { webhookOrigins: store.webhookOrigins }),
   });
   const policy = () => organizationHost.simulationReport(storageAdapter?.report(store.state) ?? simulationReport());
   const managedIdentityList = () => [
@@ -652,6 +672,7 @@ function profileDefaultLocation({ setup, project }) {
       services: options.companionServices,
       emptySolutionRoots: emptyRoots(sources.scan),
       unsetSecrets: organization?.unsetSecrets(),
+      time: serverTime.status(),
     });
   // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
   const statusAnswer = async ({ summary } = {}) => {
@@ -702,6 +723,7 @@ function profileDefaultLocation({ setup, project }) {
       PACK_STATE_ROUTES,
       PLUGIN_RULE_ROUTES,
       ENVIRONMENT_ROUTES,
+      TIME_ROUTES,
       HOST_API_ROUTES,
       adminRoutes,
     ),
@@ -802,6 +824,8 @@ function profileDefaultLocation({ setup, project }) {
   const startup = startupStop();
   const close = () =>
     (closing ??= (async () => {
+      // Said at once: an advance under way starts nothing more, and its request ends.
+      const timeStopped = serverTime.close();
       startup.stop();
       releaseProjectCodeFaults();
       releasePackFiles();
@@ -816,6 +840,7 @@ function profileDefaultLocation({ setup, project }) {
       };
       // A caller that waits for a flow's Response is an active request itself: it is answered before the requests drain.
       await cleanup(() => organization?.api?.flowRuns?.closeResponses());
+      await timeStopped;
       await cleanup(() => watcher?.close());
       // The admin listener stops first: its connections close before the main listener's.
       const adminStopped = stopListener(adminServer);
@@ -847,6 +872,7 @@ function profileDefaultLocation({ setup, project }) {
       prepare: packState.prepare,
       importDiagnostics: (options.initial?.simulator ?? boot.state.simulator)?.importDiagnostics,
     });
+    serverTime.restore();
     bootstrapTimings.stateRestoreMs = Math.round(performance.now() - stageAt);
     stageAt = performance.now();
     bootstrapTimings.stateRestore = {
@@ -1013,6 +1039,7 @@ function profileDefaultLocation({ setup, project }) {
       diagnostic,
     });
     model = createModelDrivenHandler({
+      pageClock,
       streamMetadata: true,
       workerMetadata: true,
       sourceMaps: options.sourceMaps ?? true,
@@ -1248,7 +1275,7 @@ function profileDefaultLocation({ setup, project }) {
       csrf: () => adminToken,
       json,
       packState,
-      edit: (run) => change(() => store.transact(() => run(store.state))),
+      edit: (run) => change(() => serverTime.replacing(() => store.transact(() => run(store.state)))),
     });
     const pluginRuleRoutes = createPluginRuleRoutes({
       store,
@@ -1288,6 +1315,12 @@ function profileDefaultLocation({ setup, project }) {
           live: { supported: false, reason: 'The live bridge belongs to the Power Pages host.' },
         }),
       },
+    });
+    const timeRoutes = createTimeRoutes({
+      time: () => serverTime,
+      csrf: () => adminToken,
+      json,
+      jsonObjectBody: readAdminBody,
     });
     const setup = await createSetupHandler({
       directory: projectRoot,
@@ -1391,7 +1424,7 @@ function profileDefaultLocation({ setup, project }) {
           (await pluginRuleRoutes(req, res, url))
         )
           return;
-        if (await environmentRoutes(req, res, url)) return;
+        if ((await environmentRoutes(req, res, url)) || (await timeRoutes(req, res, url))) return;
         if ((await admin(req, res, url)) || (await hostApi(req, res, url)) || (await operationRoute?.(req, res, url)))
           return;
         // Any other path under /_sim/api answers as on the Power Pages host.
@@ -1483,10 +1516,11 @@ function profileDefaultLocation({ setup, project }) {
       requests.add(task);
       task.finally(() => requests.delete(task)).catch(() => {});
     };
-    server = keepIdleConnections(http.createServer(onRequest));
-    adminServer = keepIdleConnections(http.createServer(onRequest));
+    server = dateResponses(keepIdleConnections(http.createServer(onRequest)), store.clock);
+    adminServer = dateResponses(keepIdleConnections(http.createServer(onRequest)), store.clock);
     storageAdapter?.activate(store.state);
     store.completeInitialization();
+    await serverTime.start();
     startupPhase('listener');
     await new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -1768,6 +1802,8 @@ function profileDefaultLocation({ setup, project }) {
         return dataverse;
       },
       ...handleMethods({ state: exposed, preflight, reload }),
+      // The server's time and the dates of records (time-control.mjs), as /_sim/api/time and `paqvilo mirage time`.
+      time: timeMethods(serverTime),
       csrf: adminToken,
       appsToken: csrf,
       status(statusOptions) {

@@ -34,16 +34,14 @@ const API_WRITES = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 const NAMED_API_PATH = /^\/_api\/[^/<>&]/;
 
 /**
- * The path rule for a portal Web API request. GET takes the rule of a page. HEAD and the writes are refused as recorded,
- * with the character after the table name: the same page, and nothing changes. `tokenAccepted` keeps the token refusal of a
- * write without its token.
+ * The path rule for a portal Web API request. GET takes the rule of a page. The writes are refused as recorded: the same
+ * page, before the request token is read and also with the character before the table name, and nothing changes. HEAD is
+ * recorded with the character after the table name only.
  */
-export function apiPathRefusal(method, url, observed, tokenAccepted) {
+export function apiPathRefusal(method, url, observed) {
   const refused = pagePathRefusal(url, observed);
-  if (!refused || method === 'GET') return refused;
-  if (!NAMED_API_PATH.test(decodedPath(url.pathname))) return null;
-  if (method === 'HEAD') return refused;
-  return API_WRITES.has(method) && tokenAccepted() ? refused : null;
+  if (!refused || method === 'GET' || API_WRITES.has(method)) return refused;
+  return method === 'HEAD' && NAMED_API_PATH.test(decodedPath(url.pathname)) ? refused : null;
 }
 
 /**

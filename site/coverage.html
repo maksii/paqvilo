@@ -651,6 +651,11 @@
               <li>Have Dataverse connector actions read and write local rows.</li>
               <li>Execute Power Pages server logic JavaScript as exported.</li>
               <li>Replace any operation with a JSON mock or a provider from your project.</li>
+              <li>
+                Opt in to local Blob, Queue, Table Storage and Service Bus endpoints for unmodified Azure SDK clients,
+                or run a built .NET isolated-worker Azure Functions project with
+                <code>paqvilo mirage functions-host</code> (needs the .NET SDK 10 or later).
+              </li>
             </ul>
           </div>
           <div class="no">
@@ -668,7 +673,10 @@
           </div>
           <p class="cap-links">
             <a href="guide.html#flows">Guide: run or mock an operation →</a
-            ><a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/operations.md">Operations reference ↗</a>
+            ><a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/operations.md">Operations reference ↗</a
+            ><a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/azure-sdk-endpoints.md"
+              >Azure SDK endpoints ↗</a
+            ><a href="https://github.com/maksii/paqvilo/blob/main/mirage/docs/azure-functions.md">Azure Functions ↗</a>
           </p>
         </div>
       </section>

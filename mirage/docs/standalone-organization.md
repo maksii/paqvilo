@@ -29,7 +29,8 @@ the module declares, or startup fails. Remove `dataPacks` if none are needed. So
 form, view and app definitions; packs supply your local data and trusted handlers. To run supported form JavaScript,
 command actions and standard field PCF controls, explicitly enable
 [trusted Solution extensions](model-driven-customizations.md). No `portals`, website record, portal origin or live
-reference is required.
+reference is required. To run several organizations with the same users, use
+[`tenants`](toolkit-integration.md#several-organizations-behind-one-authority) of a catalogue.
 
 ```sh
 npx --no-install paqvilo mirage inspect --project ./mirage.project.yml --json
@@ -142,7 +143,7 @@ omit it to use the available default. The Mirage Site Manager provider is availa
 its records from the selected export.
 
 Standalone projects accept a root `platform` block, for example
-`{ QueryLinkEntityLimit: 50, evidence: "Invented approved organization setting" }`. Settings and evidence are validated
+`{ QueryLinkEntityLimit: 50 }`. The settings are validated
 before startup and compose the same organization store as programmatic `platform` options.
 `GET /_sim/api/platform-settings`, runtime status and configuration expose effective values and origins. Local instance
 overrides use `PATCH /_sim/api/platform-settings`; delete a named override to return to the project value. The

@@ -2,7 +2,7 @@
 // token (FEDAUTH); the batch runs in dataverse-tds-sql-eval.mjs and every table is read through the Web API record
 // handlers as the caller, so table permissions, field security, business units, sharing and service protection apply.
 //
-// startDataverseTds({ store, authority, principals, records, limits, metadataFields, clock, origin, tlsOrigin, tenantId,
+// startDataverseTds({ store, names, principals, records, limits, metadataFields, clock, origin, tlsOrigin, tenantId,
 //                     version, tls, host, port, enabled, traces, fieldSecurity, organizationName }) -> { port, close() }
 //   organizationName  what DB_NAME() and sys.databases answer: the organization's unique name.
 //   fieldSecurity () -> api.fieldSecurity (the FLS extension) or null: masked columns are refused as operands (maskedColumnsOf).
@@ -230,12 +230,14 @@ function signInRefusal(user) {
 
 export async function startDataverseTds({
   store,
-  authority,
+  names,
+  publicOrigins = [],
   principals,
   records,
   limits,
   metadataFields,
   clock,
+  elapsedClock = clock,
   origin,
   tlsOrigin,
   tenantId,
@@ -264,28 +266,37 @@ export async function startDataverseTds({
   const strictSecureContext = () => getContexts().strict;
   // The STS and the SPN are the listener's origin: the HTTPS origin when TLS is on, the HTTP origin otherwise.
   const spn = tlsOrigin ?? origin;
-  const stsUrl = `${spn}/${tenantId}`;
+  const stsUrl = `${names.authorityOf(spn)}/${tenantId}`;
   const apiVersion = `v${version.split('.').slice(0, 2).join('.')}`;
 
   // FEDAUTH library 0x02 (workflow) gets FEDAUTHINFO first; the token then arrives in a second login. SQL and Windows
   // logins (no FEDAUTH) are refused: the endpoint is Entra ID only.
   // Read per query: the setting and the organization row change while the endpoint runs.
   const isEnabled = () => (typeof enabled === 'function' ? enabled() : enabled);
-  // A token is accepted for the HTTP origin, and with TLS on also for the HTTPS origin the STS names.
-  function verifyToken(token) {
-    const verdict = authority.verifyBearer(`Bearer ${token}`, { origin, tenantId });
-    if (verdict.ok || tlsOrigin == null) return verdict;
-    return authority.verifyBearer(`Bearer ${token}`, { origin: tlsOrigin, tenantId });
+  // A token is accepted for the HTTP origin, with TLS on also for the HTTPS origin the STS names, and for the public
+  // origins: a TDS login names no web address that could choose one of them.
+  async function verifyToken(token) {
+    await names.prepare(`Bearer ${token}`);
+    const verdicts = [origin, tlsOrigin, ...publicOrigins]
+      .filter(Boolean)
+      .map((at) => names.verify(`Bearer ${token}`, at));
+    return verdicts.find(({ ok }) => ok) ?? verdicts.at(-1);
   }
   // The login is the first request of its connection.
   function refusedLogin(text) {
     const request = { id: randomUUID(), sequence: 1, time: new Date(clock()) };
     return { ok: false, error: sqlError(18456, withRequest(text, request), 14) };
   }
-  function login({ fedAuth }) {
+  async function login({ fedAuth }) {
     if (!fedAuth) return refusedLogin(SIGN_IN_FAILED);
     if (!fedAuth.token) return { fedAuthInfo: { stsUrl, spn } };
-    const verdict = verifyToken(fedAuth.token);
+    let verdict;
+    try {
+      verdict = await verifyToken(fedAuth.token);
+    } catch (error) {
+      // The keys of the trusted authority could not be read.
+      return refusedLogin(error.message);
+    }
     if (!verdict.ok) {
       return refusedLogin(hasReadableHeader(fedAuth.token) ? SIGN_IN_FAILED : UNDECODABLE_TOKEN);
     }
@@ -326,7 +337,7 @@ export async function startDataverseTds({
     // Service protection admits the query as one request for the caller (the HTTP path admits each request).
     const admission = limits.admit(user.systemuserid);
     if (!admission.ok) throw sqlError(40501, admission.error.message, 17);
-    const started = clock();
+    const started = elapsedClock();
     const controller = new AbortController();
     const cancel = () => controller.abort();
     let timedOut = false;
@@ -397,7 +408,7 @@ export async function startDataverseTds({
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
-      admission.release(clock() - started);
+      admission.release(elapsedClock() - started);
     }
   }
 

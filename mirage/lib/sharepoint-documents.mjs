@@ -242,6 +242,7 @@ async function claimName(storage, key, kind, { now = Date.now } = {}) {
 // third of STALE_CLAIM_MS, so another runtime never takes over a claim whose write is still in progress. A renewal is
 // conditional on the claim's ETag; one that finds the claim gone or replaced stops. Answers stop().
 const RENEW_CLAIM_MS = STALE_CLAIM_MS / 3;
+const CLAIM = { name: 'sharepoint-name-claim', label: () => 'an upload to SharePoint' };
 function keepClaim(api, storage, key, kind) {
   const scheduler = storeScheduler(api.store);
   let handle = null,
@@ -260,9 +261,9 @@ function keepClaim(api, storage, key, kind) {
     } catch (error) {
       if (['Conflict', 'PreconditionFailed'].includes(error?.code)) return;
     }
-    if (!stopped) handle = scheduler.schedule(renew, RENEW_CLAIM_MS, { name: 'sharepoint-name-claim' });
+    if (!stopped) handle = scheduler.schedule(renew, RENEW_CLAIM_MS, CLAIM);
   };
-  handle = scheduler.schedule(renew, RENEW_CLAIM_MS, { name: 'sharepoint-name-claim' });
+  handle = scheduler.schedule(renew, RENEW_CLAIM_MS, CLAIM);
   return () => {
     stopped = true;
     if (handle !== null) scheduler.cancel(handle);

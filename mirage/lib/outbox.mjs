@@ -3,7 +3,7 @@
 // Attachment bytes go to an optional storage provider (put/delete); rows keep metadata and the storage key, never bytes.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { stampMs, systemClock } from './runtime-clock.mjs';
+import { realNow, stampMs, systemClock } from './runtime-clock.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { outboxSettings } from './outbox-settings.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
@@ -302,11 +302,11 @@ export function createOutbox({
  */
 export async function waitForOutbox(outbox, predicate, { timeoutMs = 5000, clock } = {}) {
   const startReal = Date.now(),
-    startClock = clock ? +clock.now() : null;
+    startClock = clock ? realNow(clock) : null;
   for (;;) {
     const match = outbox.list().find(predicate);
     if (match) return match;
-    const elapsed = Math.max(Date.now() - startReal, clock ? +clock.now() - startClock : 0);
+    const elapsed = Math.max(Date.now() - startReal, clock ? realNow(clock) - startClock : 0);
     if (elapsed >= timeoutMs)
       throw new DataError(`No outbox entry matched within ${timeoutMs} ms`, 408, 'OutboxTimeout');
     await new Promise((resolve) => setTimeout(resolve, 20));

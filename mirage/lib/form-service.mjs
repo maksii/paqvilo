@@ -1,4 +1,4 @@
-import { throughForm } from './inactive-parent.mjs';
+import { throughForm, throughGridOrBasicForm } from './inactive-parent.mjs';
 import { randomUUID } from 'node:crypto';
 import {
   withNativeFormContactAssociation,
@@ -54,6 +54,7 @@ import { isExactNumeric, decimalParts, compareNumeric, parseNumericLiteral } fro
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { writeWebFormSessionRow } from './web-form-session-row.mjs';
 import { postedLookupFetch, recordExistsFetch } from './form-read-messages.mjs';
+import { clockFunction, systemClock } from './runtime-clock.mjs';
 import {
   isPcfHiddenValue,
   nativeFieldAdmission,
@@ -411,15 +412,21 @@ function formAttachmentInDataverse(portal, component) {
 }
 
 /**
- * Whether the visitor may add notes to the record, which the attach-file control needs: annotation Create on a note
- * regarding it. Hosted session F2 state-0 re-run (attach runs s0g and s0h, annotation permission Read only): the form
- * renders no attach-file control, Required is not applied and the form saves with no file; with Create and Append
- * (runs b/e, f/g, i/j, k/l and their state-0 repeats) the control renders. The captures do not separate Create from
- * Append. A form without a record (an insert form) keeps the control.
+ * Whether the visitor may add notes to the record, which the attach-file control needs: AppendTo on the record and
+ * annotation Create on a note regarding it. Recorded 2026-12-24, two runs, on an edit form: without AppendTo on the
+ * record there is no control, without Append on the record there is. The same recording kept the control without Create
+ * on the note permission; which right then shows it is not known, so Create stays required. Hosted session F2 state-0
+ * re-run (attach runs s0g and s0h, annotation permission Read only): the form renders no attach-file control, Required
+ * is not applied and the form saves with no file; with Create and Append (runs b/e, f/g, i/j, k/l and their state-0
+ * repeats) the control renders. The captures do not separate Create from Append. A form without a record (an insert
+ * form) keeps the control.
  */
 export function formAttachmentAllowed(store, identity, entity, recordId) {
   if (!recordId || typeof store?.allowed !== 'function') return true;
-  const logical = store.resolveMapping(entity).logicalName;
+  const mapping = store.resolveMapping(entity);
+  const logical = mapping.logicalName;
+  const record = store.findByKey?.(mapping, canonical(recordId), { readOnly: true });
+  if (record && !store.allowed(entity, 'appendTo', record, identity ?? {})) return false;
   return store.allowed(
     'annotation',
     'create',
@@ -2149,7 +2156,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     identity = {},
     writeProvider = store,
     readProvider = store,
-    now = () => new Date(),
+    now = () => new Date(clockFunction(store.clock ?? systemClock)()),
     requestUrl,
     // The runtime's advanced form sessions and the request's session owner (webFormSessionOwner).
     sessions = librarySessions,
@@ -2309,6 +2316,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       ...schemaFromFormXml(schema.formXml, { ...schema, entity: schema.entity ?? definition.entityName }),
     };
   if (!schema.entity) fail('Native form table is unresolved', 501, 'FormEntityRequired');
+  if (kind === 'entityform') identity = throughGridOrBasicForm(identity, schema.entity);
   const componentMetadata = schema.metadata ?? definition.metadata ?? {};
   if (action === 'workflow')
     return submitBasicFormWorkflow({
@@ -3143,7 +3151,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   );
   const attachments = [...posted, ...stagedAttachments];
   const attachmentsEnabled = truthy(portalField(componentMetadata, 'attachfile'));
-  // Without annotation Create the control is not rendered and Required does not apply (formAttachmentAllowed).
+  // Without the rights for it the control is not rendered and Required does not apply (formAttachmentAllowed).
   const attachmentAllowed = !attachmentsEnabled || formAttachmentAllowed(store, identity, schema.entity, recordId);
   const attachmentLimit = formAttachmentLimit(componentMetadata);
   const attachmentRequired = attachmentAllowed && truthy(portalField(componentMetadata, 'attachfilerequired'));

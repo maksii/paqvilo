@@ -1,3 +1,4 @@
+import { createRevisionMemo } from './revision-memo.mjs';
 import {
   METADATA_ENTITY_SETS,
   METADATA_ENTITY_TYPE_CSDL,
@@ -11,6 +12,7 @@ import { isDateOnlyField } from './dataverse-values.mjs';
 import { decimalParts, decimalText } from './exact-numeric.mjs';
 import { createHash } from 'node:crypto';
 import { mappedODataPropertyOrder } from './odata-property-order.mjs';
+import { importedIdOf, metadataComponentName, metadataUuidV5 } from './metadata-component-id.mjs';
 import { parseSolutionXml, pickLabel } from './solution-xml.mjs';
 import { ATTRIBUTE_TYPE_NAMES, attributeMetadata, isSecurableLookup } from './attribute-metadata.mjs';
 import { tableFields } from './solution-schema.mjs';
@@ -21,6 +23,7 @@ import {
   ownershipOf,
   organizationPrivilegeName,
   ownershipTypeName,
+  securitySchemaName,
   privilegeId,
   privilegeName,
   privilegeNounOf,
@@ -36,9 +39,11 @@ import {
   SYSTEM_COLUMNS,
   relationshipsOf,
   selfInverseName,
+  optimisticConcurrencyOf,
   standardEntitySet,
   standardFields,
   standardGlobalOptionSets,
+  standardNoteTables,
   standardRelationshipsFor,
   standardTableDef,
 } from './dataverse-standard.mjs';
@@ -555,56 +560,7 @@ const NESTED = {
 const ALIASES = { AttributeTypeCode: 'AttributeType' };
 const ENTITY_CHILD_COLLECTIONS = new Set([...Object.keys(NESTED), 'Keys', 'Privileges']);
 
-function uuidV5(namespace, name) {
-  const text = String(namespace ?? '');
-  // Identifier derivation only. Retain the historical fallback namespace and RFC 4122 UUIDv5 SHA-1
-  // so exported metadata IDs stay stable; these digests never authenticate or protect data.
-  const ns = GUID.test(text)
-    ? Buffer.from(text.replaceAll('-', ''), 'hex')
-    : createHash('sha1').update(text).digest().subarray(0, 16); // NOSONAR: non-security hash used for identity or checksums
-  const hash = createHash('sha1').update(ns).update(String(name), 'utf8').digest(); // NOSONAR: non-security hash used for identity or checksums
-  hash[6] = (hash[6] & 0x0f) | 0x50;
-  hash[8] = (hash[8] & 0x3f) | 0x80;
-  const hex = hash.subarray(0, 16).toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-/**
- * The MetadataId of a metadata component, the one id every caller uses: the metadata reader, solution membership
- * (solutioncomponent.objectid), AddSolutionComponent and the component messages, dependencies, managed layers and
- * import/export (for solution components that derive from MetadataBase the component id is the MetadataId). Entity `entity:<table>`, column `attribute:<table>:<column>`, key `key:<table>:<key>`,
- * local choice `optionset:<table>:<column>`, global choice `optionset:<name>`, relationship `relationship:<schema name>`
- * in lower case (relationship schema names match case-insensitively).
- */
-export function metadataComponentId(organizationId, kind, logical, name = null, mappings = null) {
-  return (
-    importedMetadataId(mappings, kind, logical, name) ??
-    uuidV5(organizationId, metadataComponentName(kind, logical, name)).toLowerCase()
-  );
-}
-// The id a table or column was imported with: mapping.dataverseMetadata.MetadataId for the table, the column
-// definition's MetadataId (mapping.fields, then mapping.fieldMetadata) for a column. Other components derive theirs.
-function importedMetadataId(mappings, kind, logical, name = null) {
-  if (!mappings) return null;
-  return importedIdOf(mappings[String(logical ?? '').toLowerCase()], kind, name);
-}
-function importedIdOf(mapping, kind, name) {
-  if (!mapping || (kind !== 'entity' && kind !== 'attribute')) return null;
-  const column = name == null ? null : String(name).toLowerCase();
-  const id =
-    kind === 'entity'
-      ? mapping.dataverseMetadata?.MetadataId
-      : (mapping.fields?.[column]?.MetadataId ?? mapping.fieldMetadata?.[column]?.MetadataId);
-  return typeof id === 'string' && GUID.test(id) ? id.toLowerCase() : null;
-}
-// The name a component id derives from. Every part is lower case: logical names, key names and global choice
-// names match case-insensitively.
-function metadataComponentName(kind, logical, name) {
-  const parts = (kind === 'relationship' ? [name ?? logical] : [logical, name])
-    .filter((part) => part != null)
-    .map((part) => String(part).toLowerCase());
-  return `${kind}:${parts.join(':')}`;
-}
+export { metadataComponentId } from './metadata-component-id.mjs';
 
 // Localized label block; labels is an lcid-keyed object (Solution exports), fallback a plain text.
 function labelBlock(labels, fallback, lcid) {
@@ -918,10 +874,10 @@ function managedMembers(meta, contracts) {
 
 // attribute-metadata.mjs reports enum members by number (the grid shape: Format, ImeMode); the Web API names them, as the
 // SOAP serializer does through the same table (ENUM_MEMBERS).
+const ENUM_MEMBERS_BY_CONTRACT = Map.groupBy(Object.entries(ENUM_MEMBERS), ([key]) => key.slice(0, key.indexOf('.')));
 function enumMembers(meta, contracts) {
   for (const contract of contracts) {
-    for (const [key, names] of Object.entries(ENUM_MEMBERS)) {
-      if (!key.startsWith(`${contract}.`)) continue;
+    for (const [key, names] of ENUM_MEMBERS_BY_CONTRACT.get(contract) ?? []) {
       const name = key.slice(contract.length + 1);
       if (typeof meta[name] === 'number' && names[meta[name]] !== undefined) meta[name] = names[meta[name]];
     }
@@ -1734,6 +1690,9 @@ function exportedColumnAttribute(src, attribute, byName) {
 // changeLog: the metadataLog array (or a function returning it), see the entry shape above. extraCsdl: CSDL text appended to $metadata
 // (the registry's csdlFragments()). clock: ms epoch; the seeded stamp (seq 0) is dated at creation, and expiry is measured from it.
 // revision: optional key that changes whenever the tables may have changed; with it, $metadata is built once per revision.
+// definitionsRevision: a key that changes with the definitions of tables, columns and relationships, or null inside a
+// transaction; with it, the column definitions and the property order of a table are derived once. settled(): whether no
+// transaction is open, so that what is derived now may be kept.
 export function createMetadataService({
   organizationId,
   schema,
@@ -1748,8 +1707,11 @@ export function createMetadataService({
   extraCsdl,
   clock = () => Date.now(),
   revision,
+  definitionsRevision = () => null,
+  settled = () => true,
   observedMetadataVersion,
 }) {
+  const derived = createRevisionMemo(definitionsRevision, settled);
   const read = (source) => (typeof source === 'function' ? source() : source) ?? null;
   const schemaRoot = () => read(schema);
   const mappingRoot = () => read(mappings) ?? {};
@@ -1765,7 +1727,7 @@ export function createMetadataService({
     const component = metadataComponentName(kind, logical, name);
     let id = metadataIds.get(component);
     if (id === undefined) {
-      id = uuidV5(organizationId, component).toLowerCase();
+      id = metadataUuidV5(organizationId, component).toLowerCase();
       // Request-supplied names derive ids too: the bound keeps the memo from growing without limit.
       if (metadataIds.size >= 65536) metadataIds.clear();
       metadataIds.set(component, id);
@@ -1895,7 +1857,8 @@ export function createMetadataService({
   }
 
   // The SchemaName a source, the standard catalogue or the create body gives; undefined when none does.
-  const statedSchemaName = (src) => src.s?.schemaName ?? src.def?.schemaName ?? src.m?.dataverseMetadata?.schemaName;
+  const statedSchemaName = (src) =>
+    src.s?.schemaName ?? src.def?.schemaName ?? src.m?.dataverseMetadata?.schemaName ?? securitySchemaName(src.logical);
   const tableSchemaName = (src) => statedSchemaName(src) ?? capitalize(src.logical);
 
   function entityOf(src) {
@@ -1957,13 +1920,17 @@ export function createMetadataService({
       ChangeTrackingEnabled: boolOf(
         src.s?.changeTrackingEnabled ?? src.m?.changeTrackingEnabled ?? dm.ChangeTrackingEnabled ?? false,
       ),
-      // Optimistic concurrency is enabled by default for custom tables. System-table support varies;
-      // a supplied Solution/mapping fact wins and an unknown system table is not asserted enabled or disabled.
+      // A supplied Solution or mapping fact wins. Else every custom, virtual and elastic table has it, a custom intersect
+      // table does not, and the platform's tables differ (live list-bg-enhanced c-look entities, 2026-12-25, two runs). An
+      // unknown system table is not asserted enabled or disabled.
       IsOptimisticConcurrencyEnabled:
         src.s?.isOptimisticConcurrencyEnabled ??
         src.m?.isOptimisticConcurrencyEnabled ??
-        (PREFIX.test(src.logical) && !src.isVirtual && !elastic ? true : null),
+        (PREFIX.test(src.logical) || src.isVirtual || elastic
+          ? !(src.s?.isIntersect || src.m?.intersect)
+          : optimisticConcurrencyOf(src.logical)),
       IsAuditEnabled: auditFlag(dm.IsAuditEnabled ?? src.s?.isAuditEnabled ?? false, true, 'canmodifyauditsettings'),
+      ...(src.def ? { HasNotes: src.s?.relatedNotes ?? standardNoteTables().includes(src.logical) } : {}),
     };
     // Elastic tables take no charts or duplicate detection (the CanManyToMany message refuses their N:N relationships;
     // EntityMetadata has no such property).
@@ -2100,6 +2067,22 @@ export function createMetadataService({
   }
 
   // Full AttributeMetadata from exported column facts when present, else the compact shape from the field.
+  // The tables a note can be about: the stated ones and each table whose notes a Solution or the metadata API switched on.
+  // The platform lists exactly the tables with HasNotes (live list-bg-enhanced c-look noteTargets, 2026-12-25, two runs).
+  function addNoteTables(src, name, meta) {
+    if (src.logical !== 'annotation' || name !== 'objectid') return;
+    const created = Object.entries(mappingRoot()).filter(
+      ([, mapping]) => mapping?.dataverseMetadata?.HasNotes === true,
+    );
+    meta.Targets = [
+      ...new Set([
+        ...(meta.Targets ?? []),
+        ...(schemaRoot()?.targets?.['annotation/objectid'] ?? []),
+        ...created.map(([logical]) => logical),
+      ]),
+    ].sort((a, b) => Number(a > b) - Number(a < b));
+  }
+
   function attributeOf(src, name, def) {
     const id = name === src.idColumn;
     // ownerid is the owner lookup whatever type the export or mapping gives it.
@@ -2166,6 +2149,7 @@ export function createMetadataService({
       ...meta.IsAuditEnabled,
       Value: boolOf(mappedAudit ?? dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
     };
+    addNoteTables(src, name, meta);
     applyAttributeVisibility(src, name, facts, meta);
     bindOptionSet(meta, src, name, type, def);
     const shaped = Object.assign(withOverrides(meta, dm), {
@@ -3092,7 +3076,7 @@ export function createMetadataService({
   // Privileges (EntityFilters bit 4, or named in a RetrieveMetadataChanges query): the table's rights as dataverse-security seeds them,
   // with its ids and names. User-owned tables get all four depths; organization-owned tables get global only.
   function privilegesOf(src) {
-    if (!hasTablePrivileges(src.logical)) return [];
+    if (!hasTablePrivileges(src.logical, src.m)) return [];
     const user = src.ownership === 'user';
     return (user ? Object.keys(ACCESS_RIGHTS) : ORGANIZATION_RIGHTS).map((right) => {
       const name = organizationPrivilegeName(privilegeName(right, privilegeNounOf(src.logical, src.s, src.m)));
@@ -3369,36 +3353,40 @@ export function createMetadataService({
     httpSelfLookup,
     httpNavigationNames,
     httpPropertyOrder(logical) {
-      const src = source(logical);
-      if (!src) return undefined;
-      const properties = attributesOf(src)
-        .filter((attribute) => attribute.IsValidODataAttribute !== false)
-        .map((attribute) => ({
-          name: stemOf(attribute) === 'Lookup' ? `_${attribute.LogicalName}_value` : attribute.LogicalName,
-        }))
-        .sort(sourcePropertyComparator(src))
-        .map((property) => property.name);
-      // A projected platform lookup can be present without an attribute declaration. Use the full
-      // captured order for ranking only. Field admission still comes from recordFields.
-      const declared = mappedODataPropertyOrder(src.m) ?? mappedODataPropertyOrder(src.s);
-      return declared ? [...new Set([...declared, ...properties])] : properties;
+      return derived(`order|${logical}`, () => {
+        const src = source(logical);
+        if (!src) return undefined;
+        const properties = attributesOf(src)
+          .filter((attribute) => attribute.IsValidODataAttribute !== false)
+          .map((attribute) => ({
+            name: stemOf(attribute) === 'Lookup' ? `_${attribute.LogicalName}_value` : attribute.LogicalName,
+          }))
+          .sort(sourcePropertyComparator(src))
+          .map((property) => property.name);
+        // A projected platform lookup can be present without an attribute declaration. Use the full
+        // captured order for ranking only. Field admission still comes from recordFields.
+        const declared = mappedODataPropertyOrder(src.m) ?? mappedODataPropertyOrder(src.s);
+        return declared ? [...new Set([...declared, ...properties])] : properties;
+      });
     },
 
     // Read admission and JSON projection consume the same derived definitions as $metadata. Write handlers
     // keep their source declarations; recognizing a platform read companion does not make it writable.
     recordFields(logical, { includeNonOData = false } = {}) {
-      const src = source(logical);
-      if (!src) return null;
-      const all = recordFieldsOf(src);
-      return includeNonOData
-        ? all
-        : Object.fromEntries(
-            Object.entries(all).filter(
-              ([, field]) =>
-                (field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) !==
-                false,
-            ),
-          );
+      return derived(`${includeNonOData ? 'all' : 'odata'}|${logical}`, () => {
+        const src = source(logical);
+        if (!src) return null;
+        const all = recordFieldsOf(src);
+        return includeNonOData
+          ? all
+          : Object.fromEntries(
+              Object.entries(all).filter(
+                ([, field]) =>
+                  (field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) !==
+                  false,
+              ),
+            );
+      });
     },
 
     objectTypeCode: (logical) => objectTypeCode(logical),

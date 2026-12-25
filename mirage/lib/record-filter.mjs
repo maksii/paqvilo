@@ -16,6 +16,7 @@
 import { parseXmlDocument, fieldValue } from './fetchxml-engine.mjs';
 import { compileOperator } from './dataverse-conditions.mjs';
 import { guidKey } from './dataverse-values.mjs';
+import { clockFunction, systemClock } from './runtime-clock.mjs';
 
 /** The privilege depth mask of a record-filter grant (roleprivileges.privilegedepthmask). */
 export const RECORD_FILTER_DEPTH = 16;
@@ -117,6 +118,7 @@ function conditionTest(condition, context, logical) {
       values,
       definition: context.definition(logical, attribute),
       identity: { systemUserId: context.userId },
+      now: context.now(),
       table: logical,
     });
     return (row) => {
@@ -188,6 +190,7 @@ export function recordFilterAdmits(fetchXml, { store, userId = null, logical, ac
   if (root !== String(logical).toLowerCase() && !(activity && root === ACTIVITY_ROOT)) return false;
   const context = {
     userId: key(userId),
+    now: clockFunction(store.clock ?? systemClock),
     rows: (table) => store.tableRows(table) ?? [],
     typeCode: (table) => tableTypeCode(store, table),
     definition: (table, attribute) => {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { zipOf } from '../lib/zip-writer.mjs';
 import { id, organization, withSolution } from './support/solution-organization.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const [FORM, VIEW, SCRIPT, APP, MAP, PROCESS] = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(id);
 const [ASSEMBLY, TYPE, STEP, RULE] = ['d7', 'd8', 'd9', 'da'].map(id);
@@ -201,7 +202,7 @@ test('a state without the column gets it, keeps what a person changed and counts
   await change(org);
   await org.sim.close();
   const file = path.join(org.dir, 'state/state.json');
-  const state = JSON.parse(await fs.readFile(file, 'utf8'));
+  const state = await readStateFile(file);
   const withoutMark = (value) => {
     if (value === null || typeof value !== 'object') return value;
     if (Array.isArray(value)) return value.map(withoutMark);

@@ -78,6 +78,9 @@ function restoreMappings(transaction, part, target, restoreSection) {
   Object.defineProperty(target, 'mappings', { value: restored, enumerable: true, configurable: true, writable: true });
 }
 
+// How many rows an operation of the journal adds.
+const ROWS_ADDED = { insert: 1, delete: -1 };
+
 /** Undo entries retain only replaced rows. Metadata is small and captured
  * separately; table arrays and unchanged row bodies are never cloned.
  *
@@ -117,11 +120,18 @@ export class RowTransaction {
         .map((key) => [key, Object.hasOwn(reused, key) ? reused[key] : copies[key]]),
     );
     this.unchanged = new Set();
+    this.changedSections = new Set();
     this.compared = false;
     this.tables = new Set(Object.keys(state.tables));
     this.lengths = new Map(untrackedEntries(state.tables).map(([table, rows]) => [table, rows?.length]));
     this.snapshots = new Map();
     this.comparison = { visited: 0, pauses: 0 };
+  }
+  /** The array an undo writes to. Once promoted, the backup restores the state first and may have put another array
+   * in the table's place; the journal's own is good only until then. */
+  #undoRows(target, table, rows) {
+    if (target !== this.state) return tableRows(target, table);
+    return (this.promoted && target.tables[table]) || rows;
   }
   /** One private snapshot per paged table and transaction. Its single undo entry
    * restores every later operation on that table; row facades restore separately. */
@@ -131,9 +141,12 @@ export class RowTransaction {
     if (!this.snapshots.has(paged)) {
       const snapshot = paged.fork();
       this.snapshots.set(paged, snapshot);
-      this.undo.push((target) =>
-        pagedRecordsOf(target === this.state ? rows : tableRows(target, table)).restore(snapshot),
-      );
+      this.undo.push((target) => {
+        if (target !== this.state) return pagedRecordsOf(tableRows(target, table)).restore(snapshot);
+        // The snapshot returns this paged array, also when a later write put another one in the table's place.
+        if (Object.hasOwn(target.tables, table) && target.tables[table] !== rows) target.tables[table] = rows;
+        pagedRecordsOf(rows).restore(snapshot);
+      });
     }
     return true;
   }
@@ -143,7 +156,7 @@ export class RowTransaction {
     if (!this.snapshot(table, rows))
       this.undo.push((target) =>
         replaceRow(
-          target === this.state ? rows : tableRows(target, table),
+          this.#undoRows(target, table, rows),
           index,
           target === this.state ? previous : materializeRecord(previous),
         ),
@@ -163,7 +176,9 @@ export class RowTransaction {
       });
     } else
       this.undo.push((target) => {
-        const destination = target === this.state ? row : tableRows(target, table).at(index);
+        // A promoted journal undoes on the restored table, where a row removed since is a new object: address the place.
+        const destination =
+          target === this.state && !this.promoted ? row : this.#undoRows(target, table, rows).at(index);
         for (const key of Object.keys(destination)) delete destination[key];
         assignRowValues(destination, target === this.state ? previous : materializeRecord(previous));
       });
@@ -172,8 +187,7 @@ export class RowTransaction {
   }
   insert(table, rows, index, row) {
     validateRowIndex(rows, index, true);
-    if (!this.snapshot(table, rows))
-      this.undo.push((target) => (target === this.state ? rows : tableRows(target, table)).splice(index, 1));
+    if (!this.snapshot(table, rows)) this.undo.push((target) => this.#undoRows(target, table, rows).splice(index, 1));
     rows.splice(index, 0, row);
     this.entries.push({ op: 'insert', table, index, row });
   }
@@ -182,7 +196,7 @@ export class RowTransaction {
     const previous = rows.at(index);
     if (!this.snapshot(table, rows))
       this.undo.push((target) =>
-        (target === this.state ? rows : tableRows(target, table)).splice(
+        this.#undoRows(target, table, rows).splice(
           index,
           0,
           target === this.state ? previous : materializeRecord(previous),
@@ -221,7 +235,9 @@ export class RowTransaction {
     for (const [key, value] of Object.entries(this.state)) {
       if (key === 'tables') continue;
       if (key === 'mappings' && this.mappingsPart) {
-        if (!partEquals(this.mappingsPart, value, sectionEqual)) yield { op: 'section', key, value: untracked(value) };
+        if (partEquals(this.mappingsPart, value, sectionEqual)) continue;
+        this.changedSections.add(key);
+        yield { op: 'section', key, value: untracked(value) };
         continue;
       }
       // Section copies come from cloneStateData, which never defines symbol keys.
@@ -231,8 +247,30 @@ export class RowTransaction {
         symbolFreeRight: true,
       });
       if (equal) this.unchanged.add(key);
-      else yield { op: 'section', key, value };
+      else {
+        this.changedSections.add(key);
+        yield { op: 'section', key, value };
+      }
     }
+  }
+  /** changes() as a list, without a second comparison once they were read; null when a table changed outside the journal. */
+  async committedChanges() {
+    if (!this.compared) await Array.fromAsync(this.changes());
+    const current = untracked(this.state.tables),
+      named = new Set(this.entries.map((entry) => entry.table)),
+      added = Object.keys(current).filter((table) => !this.tables.has(table));
+    // A new table that was filled beside the journal.
+    const rowsOf = (table) =>
+      this.entries.reduce((sum, entry) => sum + (entry.table === table ? (ROWS_ADDED[entry.op] ?? 0) : 0), 0);
+    if (added.some((table) => current[table].length !== rowsOf(table))) return null;
+    if ([...this.touchedTables()].some((table) => !named.has(table) && !added.includes(table))) return null;
+    const known = this.mappingsPart ? [...Object.keys(this.metadata), 'mappings'] : Object.keys(this.metadata);
+    return [
+      ...added.map((table) => ({ op: 'table', table })),
+      ...this.entries,
+      ...known.filter((key) => !Object.hasOwn(this.state, key)).map((key) => ({ op: 'remove-section', key })),
+      ...[...this.changedSections].map((key) => ({ op: 'section', key, value: untracked(this.state[key]) })),
+    ];
   }
   /** The value section `key` had when the transaction began, to read only; undefined when it had none. */
   sectionBefore(key) {
@@ -241,6 +279,18 @@ export class RowTransaction {
   /** A finished savepoint is never rolled back again: its lazily recorded mappings stop collecting copies. */
   close() {
     this.mappingsPart?.tracked.parts.delete(this.mappingsPart);
+  }
+  /**
+   * Whether the journal of this commit proves that it changed nothing but rows of `isData(table)` tables (and the row
+   * version counter): no mapping, choice, setting or other section.
+   */
+  changedOnlyRows(isData) {
+    if (!this.compared || this.promoted) return false;
+    if (Object.keys(this.metadata).some((key) => !Object.hasOwn(this.state, key))) return false;
+    return (
+      [...this.changedSections].every((key) => key === 'rowVersion') &&
+      [...this.touchedTables()].every((table) => isData(table))
+    );
   }
   /** After a fully compared commit: the section copies proven equal to the committed sections. */
   reusableSections() {

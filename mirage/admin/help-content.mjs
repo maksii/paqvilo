@@ -17,6 +17,7 @@ const EVIDENCE = 'mirage/docs/runtime-evidence.md';
 const DATAVERSE = 'mirage/docs/dataverse-api.md';
 const STACK = 'mirage/docs/platform-stack.md';
 const TRACING = 'mirage/docs/tracing.md';
+const TIME = 'mirage/docs/time.md';
 const SETUP = 'docs/setup.md';
 const CONFIG = 'docs/configuration.md';
 
@@ -302,6 +303,61 @@ const HELP = {
   'records.editor': {
     intro: 'Edit the record as JSON with logical column names. Authorization still runs before a write commits.',
     example: '{\n  "x_name": "Invented item",\n  "statecode": 0\n}',
+  },
+
+  time: {
+    intro:
+      'Two independent tools. The server time is what Mirage takes as now: schedules, expiry, sessions, tokens and relative filters follow it. Moving the dates of records makes old data look recent, overdue or spread over a window, without editing it. Preview shows what a change does and makes none.',
+    steps: [
+      'Set or freeze the server time, or let time pass so that due work runs.',
+      'Move the dates of some records and look at the pages that show them.',
+      'Undo a move, or go back to the settings.',
+    ],
+    doc: TIME,
+  },
+  'time.server': {
+    intro:
+      'Setting or shifting the time jumps: a flow with a recurrence runs once and skips the missed times. Let time pass runs what is due in between, each at its own time. The browser, C# code and your own application keep the time of the computer.',
+    doc: `${TIME}#server-time`,
+  },
+  'time.set': {
+    intro: 'Sets the server time.',
+    fields: {
+      at: 'A time (2026-12-31T22:00:00Z), a distance from the real time (+3d, -1h), or words such as tomorrow 09:00, next monday 08:30 and endOfYear.',
+    },
+  },
+  'time.advance': {
+    intro: 'Lets time pass at once.',
+    fields: {
+      by: 'For example 90s, 10m, 2h, 3d, 1mo or 1y.',
+      runs: 'A recurrence with more occurrences than this skips the rest. Default 100.',
+    },
+  },
+  'time.situation': {
+    intro:
+      'A situation is a named server time, a set of record moves, or both. The project declares them under time.situations; a data pack can declare them too.',
+    doc: `${TIME}#situations`,
+  },
+  'time.records': {
+    intro:
+      'Moves the date columns of the chosen records, createdon and modifiedon included. Birth dates, excluded columns and platform tables stay unless you name them. No plug-in or flow runs. Undo gives back the dates from before.',
+    doc: `${TIME}#dates-of-records`,
+    fields: {
+      value:
+        'Shift: +3d or -1mo. Newest and every record: an age (10m) or a time (+1d, 2026-12-31). Spread: 24h, or yesterday to today.',
+      table: 'Logical names, separated by commas. Empty with Shift: every table.',
+      column: 'Newest, every record and spread place this date column.',
+      filter: 'OData or FetchXML, for one table.',
+      ids: 'For one table, separated by commas.',
+      columns: 'Empty: every date column of the record.',
+      exclude: 'column or table.column.',
+      label: 'Shown in the list of active moves.',
+    },
+  },
+  'time.moves': {
+    intro:
+      'The moves that are in effect, the newest first. They are kept with the state, also after a restart. Undo leaves a value that somebody changed after the move. A move whose dates another move changed again has to wait: undo the newer move first.',
+    doc: `${TIME}#undo`,
   },
 
   packs: {

@@ -1,4 +1,4 @@
-import { throughService } from './inactive-parent.mjs';
+import { throughGridOrBasicForm, throughService } from './inactive-parent.mjs';
 import { stripMarkupTags } from './strip-markup-tags.mjs';
 import { parseGridSortExpression } from './grid-sort-expression.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -108,6 +108,7 @@ import { statusFromHttp } from './trace-store.mjs';
 import { decimalCell, xlsxWorkbook } from './xlsx-writer.mjs';
 import { applyPcfGridFilter, pcfGridUpdate } from './pcf-grid-query.mjs';
 import { requestChunks } from './http-body.mjs';
+import { clockFunction, systemClock, tokenNow } from './runtime-clock.mjs';
 
 /*
  * Local equivalents of the native Power Pages grid, lookup, subgrid, notes and
@@ -931,13 +932,13 @@ async function handleCalendarService(req, res, url, context, websiteId) {
     const range = calendarRange(url.searchParams);
     if (range.error && route.kind !== 'icalendar')
       return (sendCalendarJson(res, { success: 0, error: CALENDAR_RANGE_ERRORS[range.error] }), true);
-    const { from, to } = range.error ? downloadRange(context.store?.clock?.now() ?? Date.now()) : range;
+    const { from, to } = range.error ? downloadRange(timeOf(context)) : range;
     const events = await calendarEventRows(model, route, url, context, { from, to });
     if (!events)
       return (sendCalendarJson(res, { success: 0, error: "You don't have permissions to view these records." }), true);
     if (route.kind === 'icalendar') {
       // Captured headers: private caching, no attachment disposition, no pragma or expiry.
-      const body = Buffer.from(calendarIcs(events, { host: url.hostname }));
+      const body = Buffer.from(calendarIcs(events, { host: url.hostname, now: timeOf(context) }));
       res.writeHead(200, {
         'content-type': 'text/calendar; charset=utf-8',
         'cache-control': 'private',
@@ -967,7 +968,7 @@ function sendCalendarFailure(req, res, error, { route, context, url }) {
   context.recordDiagnostic?.({ code: error.code, severity: 'warning', message: error.message, path: url.pathname });
   if (route.kind === 'icalendar') {
     res[HTTP_ERROR] = { code: error.code, message: error.message };
-    return sendPlatformError(req, res, context.portal);
+    return sendPlatformError(req, res, context);
   }
   sendCalendarJson(res, { success: 0, error: 'There was a problem loading data for this calendar.' });
 }
@@ -1020,12 +1021,14 @@ function sendCalendarJson(res, value) {
   res.end(body);
 }
 
+// The time of a request's store, which a person can move (server-clock.mjs).
+const timeOf = (context) => clockFunction(context.store?.clock ?? systemClock)();
 function serveCalendarLanguage(req, res, context, culture) {
   const body = Buffer.from(
     calendarLanguageScript(/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(culture) ? culture : 'en-US'),
   );
   // A day of private caching from the render time; Vary: * on every answer.
-  const now = Date.now();
+  const now = timeOf(context);
   res.writeHead(200, {
     'content-type': 'text/javascript; charset=utf-8',
     'cache-control': 'private, max-age=86400',
@@ -1368,13 +1371,19 @@ const isViewGrid = (model, context) =>
  * The only joins of a grid's view that are read without a table permission: what two runs show on a Power Pages site
  * (2026-12-23 and 2026-12-24), for a signed-in contact unless a key says otherwise. Every other join keeps the permission of
  * its table. `outer` and `inner` are a join of the listed table by its link type. `chain` is a join inside a chain of outer
- * joins, `innerChain` one in a chain of two with an inner join, both under one scope (with `innerChainFromGlobal` recorded
- * below a join to a Global table only). Each names what the visitor may hold on
+ * joins. Each of these names what the visitor may hold on
  * the joined table: the scopes of their read permissions, or 'none' for no permission row at all (holdsNoPermissionRow in
  * permission-query.mjs); a Global permission reads every row in any case (recordedViewJoin in data.mjs). `listedTable` is a
  * join of the listed table to itself, `manyToMany` the two links of a many-to-many join, `anyFilter` a link with
  * link-type="any" in a filter. Of a visitor who is not signed in, `anonymousOuter` is an outer join of the listed table and
- * `anonymousUnheld` a join of either type to a table without a permission of any web role.
+ * `anonymousUnheld` the link types of a join to a table without a permission of any web role.
+ *
+ * With `innerAlone` an inner join of the listed table that has a join below it or a filter of its own keeps the
+ * permission, unless the visitor reads its table whole.
+ *
+ * `innerChain` names the chains of two with an inner join, the second to a table under Contact scope: 'behindContact' with
+ * the first under Contact scope too, 'behindGlobal' with the first under a Global permission, 'pairBehindGlobal' the same
+ * where the view joins nothing below the second.
  */
 const CONTACT = ['contact'];
 const OR_NONE = ['contact', 'none'];
@@ -1382,7 +1391,7 @@ const LIST_VIEW = {
   outer: ['contact', 'account', 'none'],
   inner: CONTACT,
   chain: ['contact', 'account+contact', 'none'],
-  innerChain: CONTACT,
+  innerChain: ['behindContact'],
 };
 const CLASSIC_GRID = {
   ...LIST_VIEW,
@@ -1391,26 +1400,46 @@ const CLASSIC_GRID = {
   anyFilter: OR_NONE,
 };
 const CALENDAR = { outer: CONTACT, inner: CONTACT, chain: OR_NONE };
+const BOTH_LINK_TYPES = ['outer', 'inner'];
 const JOINED_TABLE_READS = {
-  list: { ...CLASSIC_GRID, anonymousUnheld: true },
-  subgrid: { ...CLASSIC_GRID, anonymousUnheld: true },
-  entityview: { ...LIST_VIEW, anonymousUnheld: true },
+  list: { ...CLASSIC_GRID, anonymousUnheld: BOTH_LINK_TYPES },
+  subgrid: { ...CLASSIC_GRID, innerChain: ['behindContact', 'pairBehindGlobal'], anonymousUnheld: BOTH_LINK_TYPES },
+  entityview: { ...LIST_VIEW, anonymousUnheld: BOTH_LINK_TYPES },
   // The dialog of a basic form that inserts.
   lookup: { outer: ['contact', 'account', 'none'], inner: OR_NONE, anonymousOuter: ['none'] },
   // That of a basic form that edits and of a step that inserts: recorded over these two joins only.
   formLookup: { outer: CONTACT, inner: ['none'] },
   associate: { outer: CONTACT, chain: ['none'] }, // the dialog of a many-to-many subgrid
   associateOneToMany: { outer: CONTACT },
-  excelDownload: { outer: OR_NONE, inner: CONTACT, chain: OR_NONE }, // of a classic list
-  excelSubgridDownload: { outer: CONTACT, chain: OR_NONE },
+  // Of a classic list. For a visitor who is not signed in, only an outer join was recorded.
+  excelDownload: { outer: OR_NONE, inner: CONTACT, chain: OR_NONE, anonymousUnheld: ['outer'] },
+  // Of a subgrid. An inner join of the listed table was recorded without a join below it or a filter (innerAlone).
+  excelSubgridDownload: {
+    outer: CONTACT,
+    inner: CONTACT,
+    innerAlone: true,
+    chain: OR_NONE,
+    innerChain: ['pairBehindGlobal'],
+  },
   // Of a classic list. Its chains with an inner join were recorded two joins deep below a join to a Global table.
-  csvDownload: { outer: OR_NONE, inner: OR_NONE, innerChain: CONTACT, innerChainFromGlobal: true },
-  // Of a subgrid. Its chains of outer joins were recorded over a first join to a Global table, which reads every row.
-  csvSubgridDownload: { chain: OR_NONE, chainFromGlobal: true },
+  csvDownload: { outer: OR_NONE, inner: OR_NONE, innerChain: ['behindGlobal'], anonymousUnheld: ['outer'] },
+  // Of a subgrid. Its chains of joins were recorded over a first join to a Global table, which reads every row.
+  csvSubgridDownload: {
+    inner: CONTACT,
+    innerAlone: true,
+    chain: OR_NONE,
+    chainFromGlobal: true,
+    innerChain: ['pairBehindGlobal'],
+  },
   calendarFeed: CALENDAR, // of a list
   iCalendar: CALENDAR, // the iCalendar address of a list
   // The dataset code component of a list.
-  codeComponentList: { outer: OR_NONE, inner: OR_NONE, innerChain: CONTACT, anonymousUnheld: true },
+  codeComponentList: {
+    outer: OR_NONE,
+    inner: OR_NONE,
+    innerChain: ['behindContact'],
+    anonymousUnheld: BOTH_LINK_TYPES,
+  },
   // Not recorded: the portal search (view), a calendar or a code component of another grid, every other download.
 };
 
@@ -1455,7 +1484,7 @@ function joinReadsOf(kind, fetch, request) {
   const reads = JOINED_TABLE_READS[kind] ?? null;
   const asked =
     String(request.search ?? '').trim() || String(request.sortExpression ?? '').includes('.') || namesJoin(fetch);
-  return reads && asked ? { ...reads, anonymousUnheld: false } : reads;
+  return reads && asked ? { ...reads, anonymousUnheld: [] } : reads;
 }
 
 /** What the store must know about the view of a grid. `addedLinks` are the positions of the links that the grid added. */
@@ -1642,7 +1671,7 @@ const METAFILTER_REFUSED = 'MetaFilterRefused';
  * two runs). The grid answers the text as its 500 body.
  */
 const fixedConditionCheck =
-  (table, { metadata, attributeId }) =>
+  (table, { metadata, attributeId, store }) =>
   ({ attribute, operator }) => {
     if (!CHOICES_OPERATORS.has(operator)) return;
     try {
@@ -1652,6 +1681,7 @@ const fixedConditionCheck =
         attribute,
         table,
         attributeId: attributeId?.(table, attribute) ?? '',
+        now: timeOf({ store }),
       });
     } catch (error) {
       fail(error.message, 500, METAFILTER_REFUSED);
@@ -2798,7 +2828,7 @@ async function serveSolutionWebResource(req, res, url, context) {
           () => 'text/plain; charset=utf-8',
         ),
     );
-    const now = Date.now();
+    const now = timeOf(context);
     // An HTML web resource is served as a page: text/html with the page cache headers; other types
     // keep the private 30-day caching.
     if (/\.html?$/i.test(match[1]))
@@ -2915,6 +2945,7 @@ function verifiedManagedFrameworkResource(bundle, path, context) {
         contentType: equivalent.type,
         frameOptions: siteHeaders(context.portal ?? {})['x-frame-options'],
         modified,
+        now: timeOf(context),
       })
     : { 'content-type': equivalent.type, 'cache-control': 'no-cache' };
   // Script resources registered by a control carry their own type (the RadCaptcha resources are text/javascript).
@@ -3765,12 +3796,12 @@ async function runRecordActionService(key, body, context) {
       runFormMessage: context.runRecordMessage,
       writeProvider: writes,
       hostChange: context.change,
-      now: new Date(),
+      now: new Date(timeOf(context)),
     });
   const stateValues = nativeActionStateValues(entity, key, { metadata: context.metadata, store, row });
   if (!stateValues)
     fail('Record actions require unambiguous state and status metadata', 501, 'FormActionStateUnresolved');
-  const closeActivity = nativeCloseActivity(key, { configured: {}, resolution, now: new Date() });
+  const closeActivity = nativeCloseActivity(key, { configured: {}, resolution, now: new Date(timeOf(context)) });
   await context.change(() =>
     portalWrite(context, async (operations) => {
       assertActionSource(key, store.get(entity, id, { admin: true }));
@@ -4258,7 +4289,7 @@ const fileSizeDisplay = (bytes) =>
     )?.[0];
     const values = {
       notetext: `${notesFilter(context.portal)}${text}`,
-      subject: `Note created on ${noteStamp(new Date())} by ${fullname} [contact:${contact}]${body.isPrivate ? ' *PRIVATE*' : ''}`,
+      subject: `Note created on ${noteStamp(new Date(timeOf(context)))} by ${fullname} [contact:${contact}]${body.isPrivate ? ' *PRIVATE*' : ''}`,
       objecttypecode: parentMapping.logicalName,
       ...(navigation
         ? { [`${navigation}@odata.bind`]: `/${parentMapping.entitySet}(${id})` }
@@ -4770,14 +4801,16 @@ async function handleAnnotation(req, res, id, context) {
   noteFileTrace(context, { filename: note.filename, mimetype: note.mimetype, filesize: bytes.length }, 'download', id);
   const type = noteMediaType(note.mimetype);
   const inline = /^image\/(gif|jpeg|png|tiff|bmp|x-icon)$/i.test(type);
-  const name = encodeURIComponent(note.filename || 'attachment').replaceAll('%20', '+');
+  const name = encodeURIComponent(note.filename || 'attachment');
+  // Recorded 2026-12-24, two runs: a space of the name is %20, and every type ends with the utf-8 charset. A stored type
+  // with a charset of its own was not recorded and stays as it is.
   // Hosted session F2 (notes runs a and b, download-file-note, signed in): the name as an RFC 5987 extended value
   // (attachment;filename*=UTF-8''<name>), cached privately for an hour, last modified when the note was.
   const signedIn = Boolean(context.identity?.contactId || context.identity?.id);
   const modified = Date.parse(note.modifiedon ?? '');
-  const now = context.store?.clock?.now?.() ?? Date.now();
+  const now = timeOf(context);
   res.writeHead(200, {
-    'content-type': type,
+    'content-type': /;\s*charset=/i.test(type) ? type : `${type}; charset=utf-8`,
     'content-length': bytes.length,
     'content-disposition': `${inline ? 'inline' : 'attachment'};filename*=UTF-8''${name}`,
     'cache-control': signedIn ? 'private, max-age=3600' : 'public',
@@ -4865,7 +4898,7 @@ const exportDisposition = ({ type, name }) =>
  */
 function serveExport(req, res, url, context) {
   const key = url.searchParams.get('key');
-  if (!key && /\/download-as-csv\//i.test(url.pathname)) return sendPlatformError(req, res, context.portal);
+  if (!key && /\/download-as-csv\//i.test(url.pathname)) return sendPlatformError(req, res, context);
   const owner = exportOwner(req, context);
   const downloads = downloadsOf(context);
   const stored = key && owner ? downloads.get(key) : null;
@@ -5009,9 +5042,10 @@ export function antiForgeryCookie(csrf) {
       portalId: (context.config?.observed ?? context.portal?.observed)?.portalId,
       signingKeys: context.implicitGrant?.signingKeys,
       tenantId: context.tenantId,
-      keyScope: context.store,
+      generatedKey: context.siteSigningKey,
       onKeyError: context.recordDiagnostic,
-      ...(context.store?.clock ? { clock: () => context.store.clock.now() } : {}),
+      reportRepeated: context.recordPageFinding,
+      ...(context.store?.clock ? { clock: () => tokenNow(context.store.clock) } : {}),
     })
   )
     return true;
@@ -5188,9 +5222,12 @@ export function antiForgeryCookie(csrf) {
         pageSize: Number(body.pageSize) || null,
       });
       if (await hidesParent(model, secure, context)) return (sendSubgridAccessDenied(res), true);
+      // The rows of a list and of a subgrid, not of a lookup dialog, an associate dialog or a code component.
+      const grid = ['list', 'subgrid'].includes(secure.t) && !secure.pcf;
       const query = () =>
         gridData(model, body, {
           ...context,
+          ...(grid && { identity: throughGridOrBasicForm(context.identity, model.entity ?? view?.entity) }),
           secure,
           timezoneOffset: Number(body.timezoneOffset) || 0,
           timeZone: requestTimeZone(req, body.timezoneOffset),
@@ -5280,6 +5317,8 @@ export function antiForgeryCookie(csrf) {
       const entity = reference.LogicalName ?? reference.logicalName;
       const id = reference.Id ?? reference.id;
       if (!safeName(entity) || !GUID.test(String(id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
+      // The Delete of a list and of a subgrid.
+      context = { ...context, identity: throughGridOrBasicForm(context.identity, entity) };
       // A form subgrid delete must name its declared grid; plain list and form
       // deletes rely on the table permission of the current persona.
       if (body.base64SecureConfiguration) {
@@ -5329,6 +5368,8 @@ export function antiForgeryCookie(csrf) {
       const id = reference.Id ?? reference.id;
       if (!safeName(entity) || !GUID.test(String(id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
       const state = normalized === 'action-deactivate' ? 1 : 0;
+      // The Deactivate of a list and of a subgrid; Activate was not recorded without a sign-in.
+      if (state) context = { ...context, identity: throughGridOrBasicForm(context.identity, entity) };
       // The table's own state/status pair (solution metadata or the store's field definitions), then the standard 1/2 defaults.
       const resolved = nativeActionStateValues(entity, state ? 'deactivate' : 'activate', {
         metadata: context.metadata,
@@ -5446,7 +5487,7 @@ export function antiForgeryCookie(csrf) {
     if (error.portalRefusal) sendPortalRefusal(res, url, context, error);
     else if (error.code === NOT_A_SCRIPT_REQUEST) {
       res[HTTP_ERROR] = { code: error.code, message: error.message };
-      sendPlatformError(req, res, context.portal);
+      sendPlatformError(req, res, context);
     } else sendError(res, error);
     return true;
   }

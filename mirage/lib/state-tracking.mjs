@@ -638,7 +638,8 @@ export function restorePartInPlace(part, container, { fresh, restoreMember = nul
   for (const name of part.keys) {
     const { value, copied } = partValue(part, name);
     if (!copied) restoreShared(container, name, value, { tracked, fresh });
-    else if (restoreMember && Object.hasOwn(container, name)) container[name] = restoreMember(container[name], value);
+    else if (restoreMember && Object.hasOwn(container, name))
+      container[name] = restoreMember(container[name], value, name);
     else container[name] = fresh(value);
   }
   if (sameOrder(Object.keys(container), part.keys)) return;

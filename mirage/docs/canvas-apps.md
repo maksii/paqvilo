@@ -105,11 +105,12 @@ checks the declared output and bounded JSON shape separately. It does not execut
 A virtual control also needs its platform libraries as `<Library>@<version>.js` files in `modelDriven.clientSources`
 (see [PCF inputs and limits](model-driven-customizations.md#pcf-inputs-and-limits)); there is no CDN fallback. Refusals
 use `CANVAS_PCF_*` codes: `CANVAS_PCF_TRUST_REQUIRED`, `CANVAS_PCF_MANIFEST_UNAVAILABLE`,
-`CANVAS_PCF_DATASET_UNSUPPORTED` (dataset controls and the Canvas WebAPI are not available),
-`CANVAS_PCF_FEATURE_UNSUPPORTED`, `CANVAS_PCF_PROPERTY_UNSUPPORTED`, `CANVAS_PCF_DEFAULT_UNSUPPORTED`,
-`CANVAS_PCF_RESOURCE_UNAVAILABLE` and `CANVAS_PCF_EVENT_UNSUPPORTED`. A manifest `pfx-default-value` applies only
-without an authored binding; unresolved Studio `%...%` placeholders refuse. Localization and binary resource services
-are incomplete. Admission runs code you chose to trust; it does not prove native package equivalence.
+`CANVAS_PCF_DATASET_UNSUPPORTED` (dataset controls are not hosted), `CANVAS_PCF_FEATURE_UNSUPPORTED` (a required
+feature; Canvas code components also get no WebAPI), `CANVAS_PCF_PROPERTY_UNSUPPORTED`, `CANVAS_PCF_DEFAULT_UNSUPPORTED`,
+`CANVAS_PCF_RESOURCE_UNAVAILABLE` and `CANVAS_PCF_EVENT_UNSUPPORTED`. A missing platform library or another control type
+keeps its `PCF_*` code (`PCF_VIRTUAL_UNSUPPORTED`, `PCF_CONTROL_TYPE_UNSUPPORTED`). A manifest `pfx-default-value`
+applies only without an authored binding; unresolved Studio `%...%` placeholders refuse. Localization and binary resource
+services are incomplete. Admission runs code you chose to trust; it does not prove native package equivalence.
 
 ## Formulas and data
 
@@ -238,8 +239,8 @@ npm run validate
 ```
 
 Toolkit fixtures use invented schemas and ephemeral ports; browser tests run at 1366×768, 768×1024 and 390×844. They do
-not establish cloud or native parity. Creator Kit bundles that report PCF checksum warnings are not run as trusted
-components.
+not establish cloud or native parity, and they run no Creator Kit bundle. Mirage checks no bundle checksum: with
+`canvas.codeComponents: true` every admitted control runs.
 
 Not reproduced: native pixel, theme and version fidelity; hardware and device controls; arbitrary attachments; full
 HTML/CSS; every enhanced component and legacy metadata contract; complete PCF resources and context; native delegation

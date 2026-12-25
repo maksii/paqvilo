@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ID, SITE, editAndSettle, equal, observed, writeSite } from './support/content-reload-site.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const template = 'portal/web-templates/main/Main.webtemplate.source.html';
@@ -187,6 +188,27 @@ function actions({ dir, write, read }) {
 }
 
 const TASKS = () => [{ x_taskid: '33330001-1111-4111-8111-111111111111', x_name: 'First task' }];
+
+test(
+  'the first write after a content reload brings the reloaded rows into a journaled state',
+  { timeout: SCENARIO_HANG_GUARD_MS },
+  async (t) => {
+    const site = await writeSite(t);
+    const app = await site.start('journaled', {
+      watch: true,
+      tasks: TASKS(),
+      persistence: { journalThresholdBytes: 0 },
+    });
+    const steps = actions(site);
+    const { scope } = await editAndSettle(app, () => steps.edit(`${snippet}.value.html`, () => 'Welcome'));
+    assert.equal(scope, 'portal-content');
+    await app.store.create('x_task', { x_name: 'Second task' }, { admin: true });
+    const { tables } = await readStateFile(app.store.file);
+    assert.equal(tables.x_task.length, 2);
+    assert.deepEqual(tables.adx_contentsnippet, structuredClone(app.store.state.tables.adx_contentsnippet));
+    assert.ok(tables.adx_contentsnippet.some((row) => row.adx_value === 'Welcome'));
+  },
+);
 
 test(
   'a content reload and a full reload of the same edits give the same pages, rows, permissions and fingerprint',

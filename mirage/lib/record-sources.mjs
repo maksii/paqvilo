@@ -16,6 +16,17 @@ export const recordSources = (session = null) =>
 
 export const recordSourceOf = (value) => sources.get(value);
 
+function* projectedRows(rows, project) {
+  for (const row of rows) yield project(row);
+}
+/** The same stream with `project` applied to each row when it is stored. */
+export function projectRecordSource(value, project) {
+  const source = sources.get(value);
+  const projected = Object.freeze({});
+  sources.set(projected, { ...source, rows: projectedRows(source.rows, project) });
+  return projected;
+}
+
 export function materializeRecordSource(value, project = (row) => row) {
   const source = sources.get(value),
     paged = pagedRecordsOf(value);

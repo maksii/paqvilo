@@ -67,6 +67,9 @@ that creates a registry cycle; generators may import runtime utilities lazily.
 | `{ name, description, load() }`        | Lazy body, memoized; each use receives a detached copy. Wins when `createOwned` is also present.                 |
 | `{ name, description, createOwned() }` | Ownership transfer for large generated presets (see below).                                                      |
 
+A body can name a [situation](time.md#situations) as `timeSituation`: a new state that starts with the preset begins with
+it. A date in a row can be relative to now, such as `{ $time: '-1h' }` ([texts](time.md#writing-a-time)).
+
 Each form takes an optional `version`, a string or a number. Raise it when the data of the preset changes: a state that
 the earlier version seeded then says so ([changed packs and kept state](#changed-packs-and-kept-state)).
 
@@ -237,6 +240,7 @@ Profiles and companion services can share operation modes and rule switches thro
 - Applying a preset in the administration adds the profile's datasets again. A reset rebuilds the startup preset and then
   the datasets, as a new state gets them.
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
+  `timeSituation` names the [situation](time.md#situations) that a new state starts with.
   `personaGroups` lists groups in display order and hides other groups and uncatalogued contacts. These are display
   choices only: `/_sim/sign-in?persona=KEY`, launches and test sessions accept every persona and scenario of the
   state. **Show all groups** in the sign-in, identity-provider and administration pickers and in the Lense dev panel lists the hidden ones too. Each browser still signs in locally and retains its own cookies. `runtime.startupPreset` in
@@ -697,9 +701,83 @@ Selecting or merging a dataset fails before any data changes. `error.code` ident
 | `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                                                                                                                         |
 | `DATASET_INVALID`            | Any other malformed fragment or `mergeDataset()` argument, such as an invalid rule, an unknown option or a function in a row (`error.details.path` names the value). Checks with a code of their own keep that code. |
 
+## Dates that stay fresh
+
+Demo data gets old: a request that was due tomorrow is two months late. Write dates that count from the time the row is
+stored, or tell Mirage the date your data was written for. Both use the [server time](time.md).
+
+### Relative dates
+
+In a preset or a dataset a date column can hold `{ $time: <when> }`:
+
+```js
+const tables = {
+  x_request: [
+    {
+      x_requestid: '11111111-1111-4111-8111-111111111111',
+      createdon: { $time: '-1h' },
+      x_duedate: { $time: '-3bd' },
+      x_visit: { $time: 'startOfDay +9h' },
+    },
+  ],
+};
+```
+
+Mirage replaces the value once, when it stores the row. The [time guide](time.md) lists what `<when>` can be. The date gets
+the form of its column: a date for a date-only column, the wall clock of the zone for a time-zone-independent column. A text
+that is no time, or a column that holds no dates, stops the start and names the table, column and row. Data files that a
+pack owns do not support `$time`.
+
+### Data that was written for a date
+
+A pack can declare `time`:
+
+```js
+export default {
+  id: 'contoso',
+  // ...
+  time: {
+    asOf: '2026-11-30',
+    exclude: ['x_contract.x_signedon'],
+    situations: {
+      overdue: { records: [{ tables: ['x_request'], columns: ['x_duedate'], shift: '-14d' }] },
+    },
+  },
+};
+```
+
+With `asOf` the dates of the pack's rows move by the days between that date and today. A request due two days after
+`asOf` is always due in two days. The time of day stays, also when the clocks change.
+
+| `asOf`                                   | When the dates move                                          |
+| ---------------------------------------- | ------------------------------------------------------------ |
+| `'2026-11-30'`                           | When the rows are stored, and at each start on a later day   |
+| `{ date: '2026-11-30', apply: 'seed' }`  | Once, when the rows are stored                               |
+| `{ date: '2026-11-30', apply: 'never' }` | Never. Use it in the settings to switch off what a pack says |
+
+- Each start works the dates out from the values that the pack wrote, so they never add up and never drift.
+- A row that somebody changed after it was stored keeps its dates from then on. Rows that you created do not move.
+- `{ $time: … }` values count from the day the row was stored and move on from there. So does the creation date of a row
+  that the pack gives none.
+- Birth dates and similar (`birth`, `anniversary`, `deceased`, `dob` in the name), columns that the platform calculates,
+  platform tables and everything in `exclude` stay. Write `column` or `table.column` in `exclude`.
+- A date that would leave the range the platform stores, such as `9999-12-31`, stays.
+- Rows in data files that a pack owns stay, because a start never rewrites the files of your project.
+- When the server time changes while Mirage runs, the rows follow at the next start.
+- Applying the preset or refreshing the dataset again starts from the values of the pack.
+
+`mirage.time.asOf` in the settings replaces the `asOf` of every pack. For `asOf`, the `exclude` list of a pack counts for its
+own rows and the one of the settings for all. For the [moves you make](time.md), all lists count. A state that was
+seeded before `asOf` was set does not move: apply the preset again, refresh the dataset or reset the state. The same is
+true for a state file from `paqvilo mirage data generate`, whose `$time` values are fixed when the file is written.
+
+`situations` are named moves for `paqvilo mirage time apply <name>`. A situation in the settings replaces one of the same
+name from a pack.
+
 ## Dataset permissions
 
-A preset with `permissionSource: exported` normally uses only the portal's exported grants. To add the local
+A preset with `permissionSource: exported` normally uses only the portal's exported grants. The local rules that it
+lists count when you switch the grant source to `configured`, together with copies of the exported grants. To add the local
 rules declared by a particular fragment, set `additivePermissions: true` on its startup profile entry.
 
 ```yaml
@@ -864,9 +942,10 @@ cloudFlows: {
 - `runExportedServerLogic()` runs the trusted exported JavaScript in a worker with time and memory limits, with
   invocation context, site settings, user information and permission-scoped local Dataverse helpers. Writes need a
   verified HTTP write request; Liquid `serverlogic` calls are read-only and return `success`, `status_code`, `data` and
-  `raw_result`. External HTTP, connectors and custom APIs need a project handler. The worker limits resources; it is not
-  a sandbox for untrusted code. It has 32 MB of memory. It does not load the preloads of the process (`--import`,
-  `--require` or `NODE_OPTIONS`), except under the Node.js permission model.
+  `raw_result`. It reaches custom APIs, cloud flows and loopback HTTP services through the
+  [server logic bridges](operations.md#execution-boundary); any other host or connector needs a project handler. The
+  worker limits resources; it is not a sandbox for untrusted code. It has 32 MB of memory. It does not load the preloads
+  of the process (`--import`, `--require` or `NODE_OPTIONS`), except under the Node.js permission model.
 - `runExportedCloudFlow()` interprets supported request flows and activated Dataverse row triggers. Unsupported
   connectors, expressions and settings need project handlers or per-action mocks; see [operations](operations.md).
 
@@ -1167,6 +1246,7 @@ to `{ value, pack }`; `packProvides(packs)` lists `{ pack, export, key }`.
 | `serviceFixtures`                                                                                                      | `<service>.<operation>`                                         | error                   |
 | `powerFx`                                                                                                              | `adapter` (one adapter per runtime)                             | error                   |
 | `portalSearchSummary`, `portalDataSummary`                                                                             | `provider` (one function per runtime)                           | error                   |
+| `time` ([dates that stay fresh](#dates-that-stay-fresh))                                                               | `asOf`, `exclude` and `situations` of the pack                  | every pack counts       |
 | `capabilities`                                                                                                         | capability name (array) or map key                              | error                   |
 
 Provider exports are validated by their owning modules
@@ -1229,7 +1309,9 @@ collision warning until you delete it.
   without snippet values. A manual override edit clears it.
 - Lazy data presets declare `configurationPreset` on the descriptor so listings and preflight stay inexpensive.
 - `configurationPresetDiagnostics(packOrPacks, { portal, metadata, options })` from `paqvilo/mirage/packs` checks packs
-  in project tests without generating lazy data; diagnostics carry IDs and messages, never override values.
+  in project tests without generating lazy data; diagnostics carry IDs and messages, never override values. Their codes
+  are `PACK_CONFIGURATION_PRESET_DUPLICATE`, `PACK_CONFIGURATION_PRESET_LINK_INVALID` and
+  `PACK_CONFIGURATION_PRESET_LINK_UNKNOWN`.
 
 ## Schema-directed pack datasets
 

@@ -12,6 +12,7 @@ import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
 import { releaseHeld } from '../commands/mirage.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
+import { assertProcessFolder } from '../local-file.mjs';
 import { copiedPath } from './quick.mjs';
 import { openSetupLock } from './store.mjs';
 
@@ -247,8 +248,18 @@ export async function listFolders({
   } catch (error) {
     throw Object.assign(new Error(`This folder cannot be opened (${error.code ?? error.message}).`), { status: 400 });
   }
-  const names = entries
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !SKIP.has(entry.name))
+  // A junction or a symbolic link to a folder is listed as a link; it opens like a folder.
+  const opens = async (entry) =>
+    entry.isDirectory() ||
+    (entry.isSymbolicLink() &&
+      (await fs.stat(path.join(current, entry.name)).then(
+        (stat) => stat.isDirectory(),
+        () => false,
+      )));
+  const shownEntries = entries.filter((entry) => !entry.name.startsWith('.') && !SKIP.has(entry.name));
+  const openable = await Promise.all(shownEntries.map(opens));
+  const names = shownEntries
+    .filter((_, index) => openable[index])
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b, 'en'))
     .slice(0, 500);
@@ -514,6 +525,12 @@ const operationRunning = () =>
  */
 export async function runPreviewOperation({ kind, file, site = null, action, selection = null, configuration = null }) {
   if (!ACTIONS.has(action)) throw Object.assign(new Error('Choose start, stop or restart.'), { status: 400 });
+  // The runner and its commands run in the folder of the settings file.
+  try {
+    assertProcessFolder(path.dirname(file));
+  } catch (error) {
+    throw Object.assign(error, { status: 400 });
+  }
   const target = operationFile(file);
   // Two requests at once would both find no running operation.
   if (beginning.has(target)) throw operationRunning();

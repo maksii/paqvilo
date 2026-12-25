@@ -14,8 +14,8 @@ const EMAIL = '77777777-7777-4777-8777-7777777777d3';
 const FILE_BYTES = Buffer.from('legacy inline file bytes '.repeat(30));
 const NOTE_BODY = b64('legacy inline note body '.repeat(30));
 
-async function legacyState(t, root, file) {
-  const h = await routingApi(t, { storage: false, root, file });
+async function legacyState(t, root, file, persistence) {
+  const h = await routingApi(t, { storage: false, root, file, persistence });
   await h.call('PATCH', `fx_widgets(${WIDGET})/fx_doc`, FILE_BYTES, {
     'content-type': 'application/octet-stream',
     'x-ms-file-name': 'legacy.txt',
@@ -63,20 +63,23 @@ async function reads(h, attachmentId) {
 }
 const expected = { file: FILE_BYTES.toString(), note: NOTE_BODY, attachment: b64('legacy attachment') };
 
-for (const mode of MODES) {
+for (const mode of [
+  ...MODES,
+  { label: 'with a storage router and a journaled state', storage: true, persistence: { journalThresholdBytes: 0 } },
+]) {
   // @test-kind observation: live operations-actions CommitAnnotationBlocksUpload.success: the block commit's Target is the new row
   // with its file name, and the message declares no FileName parameter (open25 document.012); the migration itself is Paqvilo's.
   test(`a legacy state file loads ${mode.storage ? 'migrated once and idempotently' : 'unchanged'} ${mode.label}`, async (t) => {
     const root = await tempRoot(t);
     const file = path.join(root, 'state.json');
-    const attachmentId = await legacyState(t, root, file);
+    const attachmentId = await legacyState(t, root, file, mode.persistence);
     assert.equal(
       (await fs.readFile(file, 'utf8')).includes(NOTE_BODY.slice(0, 40)),
       true,
       'the legacy file holds inline bytes',
     );
 
-    const first = await routingApi(t, { storage: mode.storage, root, file });
+    const first = await routingApi(t, { ...mode, root, file });
     assert.deepEqual(await reads(first, attachmentId), expected);
     const migrated = first.diagnostics.filter((d) => d.code === 'STORAGE_MIGRATED');
     const saved = await fs.readFile(file, 'utf8');

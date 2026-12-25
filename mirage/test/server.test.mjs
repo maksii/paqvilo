@@ -15,6 +15,7 @@ import {
 } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 import { operationBudget } from '../../test/helpers/operation-budget.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 test('embedded simulator rejects empty and malformed ports before reading sources', async () => {
   for (const port of ['', ' ', null, true, -1, '0x10', '1.5', 65536]) {
@@ -699,7 +700,7 @@ test('HTTP: Liquid and API share identity/data; admin CRUD is protected and pers
     ).status,
     200,
   );
-  const disk = JSON.parse(await fs.readFile(path.join(dir, 'state.json'), 'utf8'));
+  const disk = await readStateFile(path.join(dir, 'state.json'));
   assert.equal(disk.tables.contact.find((r) => r.contactid === row.contactid).fullname, 'Updated');
   assert.equal((await call(`/__sim/api/records/contact/${row.contactid}`, 'DELETE')).status, 204);
   assert.equal((await call('/_api/contacts(missing)')).status, 404);

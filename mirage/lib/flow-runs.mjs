@@ -89,6 +89,7 @@ export function createFlowRunStore({
   resumeRun = null,
   stateDirectory = null,
   vault = flowVault(stateDirectory),
+  flowName = () => null,
 } = {}) {
   if (!store || typeof store.transact !== 'function') throw new TypeError('createFlowRunStore requires a DataStore');
   const keepRuns = limits.keepRuns ?? 200,
@@ -117,6 +118,8 @@ export function createFlowRunStore({
     return store.state.simulator.flowRuns;
   };
   const runEntry = (id) => Object.getOwnPropertyDescriptor(runs(), id)?.value;
+  /** The flow of a run, as a person knows it. */
+  const nameOf = (id) => flowName(runEntry(id)?.processId) ?? 'a waiting flow run';
   const table = () => (store.state.tables.flowrun ??= []);
   // Locally tracked runs use the default partition. Other partitions may repeat their IDs.
   const localRun = (row) => row.partitionid == null;
@@ -189,6 +192,7 @@ export function createFlowRunStore({
     const handle = tasks().schedule(() => fire(id, wait.id, due[0]), Math.max(0, due[1] - now()), {
       name: 'flow-run-wait',
       continuation: false,
+      label: () => nameOf(id),
     });
     if (handle !== null) timers.set(id, handle);
   }
@@ -287,7 +291,7 @@ export function createFlowRunStore({
           }),
         ),
       0,
-      { name: 'flow-run-recovery', continuation: false },
+      { name: 'flow-run-recovery', continuation: false, label: () => nameOf(id) },
     );
     if (handle !== null) timers.set(id, handle);
   };
@@ -753,6 +757,7 @@ export function createHostFlowRuns({
     diagnostic,
     approvals,
     stateDirectory,
+    flowName: (processId) => flowOf?.(processId)?.name,
   });
   // Requests held for a waiting run's Response (exported-operations.mjs awaitPortalFlowResponse): runId -> settle callbacks.
   const responseWaiters = new Map();
@@ -828,7 +833,8 @@ export function createHostFlowRuns({
           closeResponse(runId).then(() => resolve({ status: 'TimedOut' }), reject);
         },
         timeoutMs,
-        { name: 'flow-response-timeout' },
+        // The caller waits on its own clock, wherever the server's time stands.
+        { name: 'flow-response-timeout', real: true },
       );
       if (handle === null) return settle();
       waiters.add(settle);

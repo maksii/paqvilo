@@ -511,7 +511,7 @@ function changedRows(context) {
 }
 
 // The rows that joined the solution, by table: each has a solutioncomponent row, and a note that a request added it. A table
-// with all its parts brings its views, which are no members: `whole` says that the row is there for its table.
+// with all its parts brings its views and forms, which are no members: `whole` says that the row is there for its table.
 function joinedRows(context) {
   const { root, state, solution, wholeTables, rowsOf, rowById } = context;
   const notes = state.dataverse?.solutionComponents ?? {};
@@ -532,11 +532,16 @@ function joinedRows(context) {
     .filter(({ table, id }) => table && (VARIABLES.has(table) || noted.has(`${table}|${guid(id)}`)))
     .map(({ table, id }) => ({ table, row: rowById(table, id) }))
     .filter(({ table, row }) => row && (table !== 'appmodule' || isExportedApp(row)));
-  const views = rowsOf('savedquery')
-    .filter((row) => wholeTables.has(lower(row.returnedtypecode)) && managedValue(row.ismanaged) !== true)
-    .map((row) => ({ table: 'savedquery', row, whole: !noted.has(`savedquery|${guid(row.savedqueryid)}`) }));
-  const joined = new Set(members.map(({ row }) => row));
-  return [...members, ...views, ...changedRows(context).filter(({ row }) => !joined.has(row))];
+  const seen = new Set(members.map(({ table, row }) => `${table}|${guid(row[idColumnOf(table)])}`));
+  const partsOf = (table, column) =>
+    rowsOf(table)
+      .filter((row) => wholeTables.has(lower(row[column])) && managedValue(row.ismanaged) !== true)
+      .map((row) => ({ table, row, key: `${table}|${guid(row[idColumnOf(table)])}` }))
+      .filter(({ key }) => !seen.has(key))
+      .map(({ key, ...part }) => ({ ...part, whole: !noted.has(key) }));
+  const parts = [...members, ...partsOf('savedquery', 'returnedtypecode'), ...partsOf('systemform', 'objecttypecode')];
+  const joined = new Set(parts.map(({ row }) => row));
+  return [...parts, ...changedRows(context).filter(({ row }) => !joined.has(row))];
 }
 
 /** Whether an app can be in an export: one that a request created is, once it is published (recorded 2026-12-24, two runs). */

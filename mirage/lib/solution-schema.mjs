@@ -2,7 +2,7 @@ import { throwIfAborted } from './start-signal.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { recordSourceOf, materializeRecordSource } from './record-sources.mjs';
+import { materializeRecordSource, projectRecordSource, recordSourceOf } from './record-sources.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { solutionRootKind } from '../solution-root-path.mjs';
@@ -2864,17 +2864,21 @@ export function tableColumnDefaults(attributes) {
   return defaults;
 }
 
+const isoSecond = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 /**
  * Rows a data pack or preset seeds bypass the create pipeline; give them what Dataverse sets on
  * create: `createdon`/`modifiedon` (the seeding time) on tables that export them, the column
  * default of omitted Yes/No and choice columns (AppDefaultValue), a state with its default status
  * reason, and autonumber values ({SEQNUM:n} from seed 1000 in row order; `sequences` receives the
- * next value per `table.column`, the DataStore's autoNumberSequences). Explicit values
+ * next value per `table.column`, the DataStore's autoNumberSequences). A store gives its own `stamp`. Explicit values
  * (including null) are kept. Returns new row arrays.
  */
-function seedRecordDefaults(tables, schema, { now = Date.now(), sequences = {}, owned = false } = {}) {
+function seedRecordDefaults(
+  tables,
+  schema,
+  { now = Date.now(), stamp = isoSecond(now), sequences = {}, owned = false } = {},
+) {
   if (!schema?.tables || !tables) return tables;
-  const stamp = new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z');
   const out = {};
   for (const [name, rows] of Object.entries(tables)) {
     const attributes = schema.tables[name]?.attributes;
@@ -2900,7 +2904,9 @@ function seedRecordDefaults(tables, schema, { now = Date.now(), sequences = {}, 
       out[name] = rows;
       continue;
     }
-    out[name] = materializeRecordSource(rows, (row) =>
+    // A stream stays one, so that its rows are read once. The numbers of the sequences are due when this returns.
+    const seeded = recordSourceOf(rows) && !autonumbers.length ? projectRecordSource : materializeRecordSource;
+    out[name] = seeded(rows, (row) =>
       seedRecordDefaultRow(row, { owned, defaults, states, attributes, autonumbers, name, sequences, stamp }),
     );
   }

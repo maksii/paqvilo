@@ -1,3 +1,4 @@
+import { createRevisionMemo } from './revision-memo.mjs';
 import { columnsOfKey, displayLabel, duplicateKeyError, keyLabel, upsertRefusal } from './upsert-target.mjs';
 import { ownsChange, runAtomic, runOwned } from './dataverse-transaction-context.mjs';
 import { QUERY_FAULTS } from './dataverse-condition-checks.mjs';
@@ -137,6 +138,7 @@ import {
   privilegeDeniedError,
   privilegeName,
   uuidV5,
+  withoutPrivileges,
 } from './dataverse-security.mjs';
 import {
   statusReasonError,
@@ -2013,6 +2015,11 @@ async function elasticOutcome(outcome, write) {
   }
 }
 
+const everyRow = () => true;
+// The row lists kept for callers (rowsOfCaller): tables from this size on, and this many row references together.
+const KEPT_ROWS_FROM = 200;
+const KEPT_ROWS = 2_000_000;
+
 // changeTrackingEnabled(logical) overrides the table's metadata flag; without it the flag is read from the mapping,
 // and an undefined flag keeps tracking allowed.
 // fieldSecurity is a getter for api.fieldSecurity (dataverse-fls): the extension installs after the handlers exist. Absent or
@@ -2028,6 +2035,7 @@ export function createRecordHandlers({
   changeTrackingEnabled,
   hooks = createRecordHooks(),
   fieldSecurity,
+  definitionsRevision = () => null,
 }) {
   const authorize = (c, entity, operation, mapping, row) =>
     principals.authorize({ user: c.user, entity, operation, row, mapping });
@@ -2196,18 +2204,42 @@ export function createRecordHandlers({
   const rowsFilterOf = (c, readId = null) => {
     const filterFor = (single) => {
       const filters = new Map();
-      return (name, row) => {
+      return (name) => {
         if (!filters.has(name))
           filters.set(
             name,
-            principals.readFilter({ user: c.user, entity: name, single, unpublished: c.unpublished }) ?? (() => true),
+            principals.readFilter({ user: c.user, entity: name, single, unpublished: c.unpublished }) ?? everyRow,
           );
-        return filters.get(name)(row);
+        return filters.get(name);
       };
     };
     const [listed, read] = [filterFor(false), filterFor(true)];
     const isRead = (name, row) => readId != null && sameId(row[store.resolveMapping(name).idColumn], readId);
-    return (name, row) => (isRead(name, row) ? read : listed)(name, row);
+    const admits = (name, row) => (isRead(name, row) ? read : listed)(name)(row);
+    return readId == null
+      ? Object.assign(admits, { ofTable: (name, rows) => rowsOfCaller(c, name, rows, listed) })
+      : admits;
+  };
+  // The rows of a whole stored table that a caller may list, kept until a commit changes the table or what the security
+  // filter follows: a page of reads asks for the same few tables with other filters. null when they are not kept: a part of
+  // a table, rows of another source, or a filter that tests more than the owner of a row and its business unit.
+  const callerRows = createRevisionMemo(definitionsRevision);
+  const rowsOfCaller = (c, name, rows, listed) => {
+    if (c.unpublished || rows.length < KEPT_ROWS_FROM || rows !== store.state.tables[name]) return null;
+    const filter = listed(name);
+    if (filter === everyRow) return rows.slice();
+    if (!filter.revision || !store.tablesSettled([name, ...filter.follows])) return null;
+    const held = callerRows('held', () => ({ count: 0, lists: new Map() }));
+    const who = `${c.user.systemuserid}|${c.user.impersonator?.systemuserid ?? ''}|${name}`;
+    const revision = `${filter.revision}|${store.tablesRevision([name])}|${store.rollbacks}`;
+    const known = held.lists.get(who);
+    if (known?.revision === revision && known.source === rows) return known.rows.slice();
+    const admitted = rows.filter(filter);
+    held.count += admitted.length - (known?.rows.length ?? 0);
+    held.lists.delete(who);
+    if (held.count <= KEPT_ROWS) held.lists.set(who, { revision, source: rows, rows: admitted });
+    else held.count -= admitted.length;
+    return admitted.slice();
   };
   // Column security for the same reads: the store evaluates every table's rows with the columns the caller cannot read nulled
   // (api.fieldSecurity.rowMask), so no filter, order, aggregate, join, lambda or $expand option observes a hidden value.
@@ -2356,14 +2388,20 @@ export function createRecordHandlers({
     projectionFields?.set(key, found);
     return found;
   };
+  const keptFields = createRevisionMemo(definitionsRevision, () => !store.transactionPending());
   const readFieldsOf = (logical) => {
     if (projectionFields?.has(logical)) return projectionFields.get(logical);
+    const fields = keptFields(logical, () => buildReadFields(logical));
+    projectionFields?.set(logical, fields);
+    return fields;
+  };
+  const buildReadFields = (logical) => {
     const definitions = declaredFields(logical);
     if (!definitions) return fieldsOf(logical);
     const originalFields = fieldsOf(logical);
     // Metadata controls which structural properties exist. Preserve the record pipeline's source/observed
     // formatting facts for those properties instead of replacing option labels with synthesized defaults.
-    const fields = Object.fromEntries(
+    return Object.fromEntries(
       Object.entries(definitions).map(([name, definition]) => {
         const source = store.fieldDefinition(logical, name, () => originalFields);
         const field = source ? { ...definition, ...source } : definition;
@@ -2371,8 +2409,6 @@ export function createRecordHandlers({
         return [name, options ? { ...field, options } : field];
       }),
     );
-    projectionFields?.set(logical, fields);
-    return fields;
   };
   const describedFieldsOf = (logical) => (metadata?.recordFields ? readFieldsOf(logical) : null);
   const readDefinition = (mapping, name, fields = describedFieldsOf(mapping.logicalName)) => {
@@ -3245,6 +3281,8 @@ export function createRecordHandlers({
       // A row that holds its organization as a value column (role) names it there alone (live RetrieveAadUserRoles.success).
       // An expanded organization is no such column (live open24 star.017).
       (formatted.organizationid === undefined || typeof formatted.organizationid === 'object') &&
+      // A many-to-many row has its key, the two linked keys and its version only (recorded 2026-12-25).
+      !mapping.intersect &&
       ownershipOf(mapping.logicalName, undefined, mapping) === 'org'
     ) {
       formatted._organizationid_value = organizationId;
@@ -3477,6 +3515,12 @@ export function createRecordHandlers({
   // The stored row behind a projected row. Each table is read once per request into an id map (c.storedRows), so a page
   // makes one pass over its table however many rows it returns.
   function storedRowOf(c, mapping, projected) {
+    const id = projected[mapping.idColumn];
+    // The store's key index answers for a stored table; what it does not know is searched in the map below.
+    if (typeof id === 'string' && !isElastic(mapping) && !c.storedRows?.has(mapping.logicalName)) {
+      const found = store.primaryKeySubset?.(mapping, [id])?.find((row) => idKey(row[mapping.idColumn]) === idKey(id));
+      if (found) return found;
+    }
     const tables = (c.storedRows ??= new Map());
     if (!tables.has(mapping.logicalName))
       tables.set(
@@ -8765,7 +8809,10 @@ export function createRecordHandlers({
     // Direct intersect writes are unavailable. Association and disassociation go through the endpoint's $ref.
     if (c.mapping.intersect) {
       const operation = WEB_API_OPERATION[c.route.kind]?.[c.method];
+      // A row by its key: recorded 2026-12-25 with five tables. A property or a file of a row is not recorded.
       const verb = { create: 'Create', update: 'Update', delete: 'Delete' }[operation];
+      if (c.route.kind === 'entity' && operation === 'retrieve')
+        throw unsupportedEntityMethod('Retrieve', c.mapping.logicalName);
       if (verb) throw unsupportedEntityMethod(verb, c.mapping.logicalName);
     }
     switch (c.route.kind) {
@@ -9231,8 +9278,19 @@ export function createRecordHandlers({
   }
   // Every write of a one-to-many link needs the update permission on the child's lookup, from whichever side it comes
   // (recorded 2026-12-24, two runs: $ref, Associate and Disassociate). The answer never depends on the stored link.
+  // A many-to-many link asks Append and Append To on both rows, from either side, also when it is removed; the callers have
+  // asked one pair (recorded 2026-12-25, two runs, as a user with each right taken away alone).
+  function assertPairPrivileges(c, { mapping, rel, id, relatedIds }) {
+    // A web role membership that no change has stored yet has its mapping from the site tables only.
+    if (!c.user || !withoutPrivileges(store.resolveMapping(rel.intersect.entity))) return;
+    const target = store.resolveMapping(rel.entity);
+    const row = (table, key) => (key ? store.findByKey(table, key, { readOnly: true }) : undefined);
+    authorize(c, mapping.logicalName, 'append', mapping, row(mapping, id));
+    for (const relatedId of relatedIds) authorize(c, target.logicalName, 'appendto', target, row(target, relatedId));
+  }
   function assertLinkWrites(c, { mapping, rel, id, relatedIds }) {
-    if (!rel || rel.intersect) return;
+    if (rel?.intersect) return assertPairPrivileges(c, { mapping, rel, id, relatedIds });
+    if (!rel) return;
     const [child, column, ids] =
       rel.many === false ? [mapping.logicalName, rel.from, [id]] : [rel.entity, rel.to, relatedIds];
     for (const childId of ids)

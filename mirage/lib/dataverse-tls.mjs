@@ -131,7 +131,7 @@ function pem(label, der) {
 // ---- certificate
 
 export function createSelfSignedCertificate({
-  commonName = DEFAULT_COMMON_NAME,
+  commonName,
   hosts = DEFAULT_HOSTS,
   days = 825,
   modulusLength = 2048,
@@ -147,7 +147,9 @@ export function createSelfSignedCertificate({
     .update(publicKey.export({ type: 'pkcs1', format: 'der' }))
     .digest();
   const algorithm = seq(oid(SHA256_WITH_RSA), nul());
-  const name = seq(set(seq(oid('2.5.4.3'), utf8String(commonName))));
+  // A client that trusts the CAs of several organizations finds the one to check by its subject, so each CA has its own.
+  const subject = commonName ?? `${DEFAULT_COMMON_NAME} ${keyIdentifier.toString('hex', 0, 8)}`;
+  const name = seq(set(seq(oid('2.5.4.3'), utf8String(subject))));
   const serial = randomBytes(16);
   serial[0] &= 0x7f;
   const extensions = seq(
@@ -237,7 +239,7 @@ async function writeTrustCertificateIfAllowed(file, cert, beside) {
 // The CA's private key is for the current user only. Windows ignores POSIX modes and gives a new file its folder's
 // permissions, so the file gets an access list of its own there. A folder without permissions (FAT, some shares) or a
 // read-only one keeps what it has, with a warning.
-async function restrictKeyFile(file) {
+export async function restrictKeyFile(file) {
   try {
     if (process.platform !== 'win32') await chmod(file, 0o600);
     else restrictToCurrentUser(file);

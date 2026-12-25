@@ -895,10 +895,9 @@ export function createFlowTriggerRunner({
     });
   const scheduleOf = ({ frequency, interval, zone = 'UTC', schedule = null }) =>
     `Every ${interval} ${frequency}${zone && zone !== 'UTC' ? ' ' + zone : ''}${schedule ? ' ' + JSON.stringify(schedule) : ''}`;
+  const following = (host) => (host.next = nextOccurrence(host.recurrence, now(), host.armedAt));
   const arm = (host, fn) => {
-    const next = nextOccurrence(host.recurrence, now(), host.armedAt);
-    host.next = next;
-    if (next === null) {
+    if (following(host) === null) {
       record('FLOW_TRIGGER_SCHEDULE_EMPTY', {
         operationKey: host.key,
         message: 'The recurrence schedule has no occurrence in the next 17 years.',
@@ -917,15 +916,23 @@ export function createFlowTriggerRunner({
             kind: 'flow-schedule',
             trigger: host.kind === 'recurrence' ? 'recurrence' : 'poll',
             schedule: scheduleOf(host.recurrence),
-            scheduledFor: new Date(next).toISOString(),
+            scheduledFor: new Date(host.next).toISOString(),
             ...(host.connectorId ? { connectorId: host.connectorId, operationId: host.operationId } : {}),
           },
           fn,
         );
         if (hosts.get(host.key) === host) arm(host, fn);
       },
-      Math.max(0, next - now()),
-      { name: 'flow-recurrence' },
+      Math.max(0, host.next - now()),
+      {
+        name: 'flow-recurrence',
+        recurrence: host.key,
+        label: () => workflows().get(host.processId)?.name || host.key,
+        again() {
+          host.armedAt = Math.min(host.armedAt, now());
+          return (following(host) ?? now()) - now();
+        },
+      },
     );
   };
   const context = (host) => ({

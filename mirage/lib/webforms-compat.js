@@ -450,8 +450,6 @@
       if (input.__ppOriginalValue != null) input.value = input.__ppOriginalValue;
     }
   }
-  // The attach-file control gives a waiting Submit back when an upload fails (fileuploadcontrol-compat.js).
-  w.__ppRestoreButtons = restoreButtons;
   document.addEventListener(
     'click',
     (event) => {

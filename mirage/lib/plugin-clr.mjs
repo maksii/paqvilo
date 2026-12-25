@@ -1877,8 +1877,7 @@ function sdkBypassOptions(parameters, profile, store) {
   const holds = (privilege) =>
     security === 'system' ||
     (principals
-      ? principals.privileges(security).get(privilege) > 0 ||
-        principals.roles(security).some((role) => role.name === 'System Administrator')
+      ? principals.privileges(security).get(privilege) > 0 || principals.holdsRole(security, 'System Administrator')
       : profile.privileges?.includes(privilege));
   for (const [requested, privilege] of [
     [parameters.BypassCustomPluginExecution === true, 'prvBypassCustomPlugins'],
@@ -2907,11 +2906,22 @@ function drainSessionPackets(session, kind = 'host-exited') {
 }
 // Session-level packets carry no invocation id: they are kept on the session, so the stop that follows still sees them.
 function keepSessionPacket(session, message) {
-  if (message.kind === 'host-exited') session.hostExited = true;
+  if (message.kind === 'host-exited') Object.assign(session, { hostExited: true, startFailure: message.startFailure });
   else if (message.kind === 'worker-failed') session.workerError ??= message;
   else if (message.kind === 'ready') session.ready = true;
   else if (message.kind === 'host-process-exited') session.hostProcessExited = true;
   else session.backlog?.get(message.invocationId)?.push(message);
+}
+function pooledHostGone({ pid, startFailure }) {
+  if (startFailure?.code === 'LocalPluginParentUnavailable')
+    return new DataError(startFailure.message, 409, startFailure.code);
+  if (startFailure?.code === 'LocalPluginHostUnavailable')
+    return new DataError(startFailure.message, 503, startFailure.code);
+  return pid
+    ? new DataError(SANDBOX_WORKER_CRASH.message, 400, 'LocalPluginHostExited', {
+        innerCode: SANDBOX_WORKER_CRASH.code,
+      })
+    : new DataError('Owned pooled CLR host could not start.', 503, 'LocalPluginHostUnavailable');
 }
 function drainPooledSessions(diagnostic = () => {}) {
   const sessions = [...pooledHosts.values()];
@@ -3254,7 +3264,7 @@ function failureAnswer(message, innerCode, plugin, asynchronous) {
             error = { code: cause.code ?? 'LocalPluginSdkError', message: cause.message };
             if (cause.code === 'LocalPluginTagDuplicate') error.clrExceptionType = 'System.ArgumentException';
             else {
-              const fault = sdkFault(cause, retrieveFacts(message, input.context));
+              const fault = sdkFault(cause, retrieveFacts(message, input.context), store.clock.now());
               if (fault) error.organizationServiceFault = fault;
             }
           }
@@ -3352,12 +3362,7 @@ function failureAnswer(message, innerCode, plugin, asynchronous) {
         );
       if (session?.dead) throw session.dead;
       // A pooled host gone before its process was reported never started: as for a fresh host, that is 503.
-      if (session?.hostExited)
-        throw session.pid
-          ? new DataError(SANDBOX_WORKER_CRASH.message, 400, 'LocalPluginHostExited', {
-              innerCode: SANDBOX_WORKER_CRASH.code,
-            })
-          : new DataError('Owned pooled CLR host could not start.', 503, 'LocalPluginHostUnavailable');
+      if (session?.hostExited) throw pooledHostGone(session);
       if (channel.workerExitCode !== undefined)
         throw workerFault(new Error(`CLR worker ended unexpectedly (exit code ${channel.workerExitCode}).`));
       if (Date.now() > deadline)

@@ -8,6 +8,7 @@ import { createSimulator } from '../../server.mjs';
 import { solutionImportJob } from '../../lib/dataverse-solutions.mjs';
 import { ownedFixture } from '../../testing/owned-fixture.mjs';
 import { clientCredentialsCall } from './web-api.mjs';
+import { readStateFile } from '../../lib/state-storage.mjs';
 
 /**
  * Starts the organization with its state under `directory`, below the portal `sourceDir` where one is given. `sim()` is the running simulator, `call` a request that answers
@@ -70,7 +71,7 @@ export async function restartableOrganization(t, { directory, solutionRoots, app
     restart: async (change) => {
       await sim.close();
       if (change) {
-        const state = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+        const state = await readStateFile(stateFile);
         change(state);
         await fs.writeFile(stateFile, JSON.stringify(state));
       }

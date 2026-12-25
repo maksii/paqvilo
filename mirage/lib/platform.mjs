@@ -1,4 +1,4 @@
-import { throughService } from './inactive-parent.mjs';
+import { throughGridOrBasicForm, throughService } from './inactive-parent.mjs';
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { isAnonymous } from './permission-query.mjs';
 import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
@@ -604,19 +604,21 @@ export function injectRuntime(
   languages = null,
   // rootTraceId: the page's trace-store trace id; sent: shown the document as it leaves here (the caller's record of
   // what it answers), it changes nothing; injectedScripts: the response's injected-script marker under a nonce policy
-  // (lib/document-injection.mjs scriptMarker)
-  { rootTraceId = null, sent = null, site = {}, injectedScripts = null } = {},
+  // (lib/document-injection.mjs scriptMarker); pageClock: the script of page-clock.mjs, which must run first
+  { rootTraceId = null, sent = null, site = {}, injectedScripts = null, pageClock = '' } = {},
 ) {
   // The trace id travels in the x-sim-trace-id header and the runtime script only: a meta
   // element would shift every head child the platform renders (charset, viewport, links).
   // The $pages client API (lib/pages-client-api.js) runs right after the runtime, before authored scripts.
   // languages: the site's active website language codes (the client object's activeLanguages, $pages.languages.getAll).
-  let runtime = clientRuntime(token, revision, identity, traceId, {
-    ...pageSite(html),
-    ...(languages?.length ? { languages } : {}),
-    ...site,
-    rootTraceId,
-  });
+  let runtime =
+    pageClock +
+    clientRuntime(token, revision, identity, traceId, {
+      ...pageSite(html),
+      ...(languages?.length ? { languages } : {}),
+      ...site,
+      rootTraceId,
+    });
   if (html.includes(LOCAL_POWERBI_ATTRIBUTES)) runtime += `\n;(${installLocalPowerBi})();`;
   const mark = scriptMarker(injectedScripts);
   const script = hasPlatformBundles(html)
@@ -3321,7 +3323,11 @@ function prepopulateValue(row, identity, now) {
       ...schema,
       ...schemaFromFormXml(schema.formXml, { ...schema, entity: schema.entity ?? definition?.entityName }),
     };
-  const identity = componentIdentity(context);
+  // A basic form, not a step of a multistep form, is recorded without a sign-in below an inactive parent permission.
+  const identity =
+    kind === 'entityform'
+      ? throughGridOrBasicForm(componentIdentity(context), schema.entity ?? definition?.entityName)
+      : componentIdentity(context);
   const params = context.request?.params ?? {};
   let postback =
     options.nativePostbackState?.kind === kind && options.nativePostbackState?.formId === definition?.id
@@ -5336,7 +5342,7 @@ function prepopulateValue(row, identity, now) {
   // Attach file (adx_attachfile*): the platform's file upload control. Its files are saved as
   // annotations by the form service (JSON transport: data files; postback: multipart parts).
   let attachHtml = '';
-  // Without annotation Create on the record the control is not rendered (formAttachmentAllowed).
+  // Without the rights to add a note to the record the control is not rendered (formAttachmentAllowed).
   if (
     !readOnly &&
     truthy(fieldOf(componentMetadata, 'attachfile')) &&

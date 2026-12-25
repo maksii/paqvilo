@@ -1,6 +1,7 @@
 // Platform adapter: documented Power Pages management tables, never site-specific data.
 // https://learn.microsoft.com/power-pages/admin/enhanced-data-model
 import { portalField } from '../portal-field.mjs';
+import { isSiteComponentTable, siteComponentOverlay, siteComponentTables } from './site-component-tables.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const managementGroups = [
@@ -192,7 +193,7 @@ export function powerPagesTables(portal, metadata = {}) {
       primaryWebsiteId,
     });
   }
-  return tables;
+  return Object.assign(tables, siteComponentTables(portal));
 }
 
 function projectedRows(portal, kind, prefix, idColumn, nameColumn, primaryWebsiteId) {
@@ -372,6 +373,7 @@ export function defaultManagementApp(portal) {
 }
 
 export function managementOverlay(table, row, previousRow) {
+  if (isSiteComponentTable(table)) return siteComponentOverlay(table, row, previousRow);
   const patch = { kind: table.kind, id: row[table.idColumn] };
   for (const [column, value] of Object.entries(row)) {
     if (

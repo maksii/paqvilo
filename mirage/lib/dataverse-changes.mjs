@@ -75,6 +75,11 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
       return { id: '' };
     }
   };
+  const trim = () => {
+    if (entries.length <= limit) return;
+    const dropped = entries.splice(0, entries.length - limit);
+    expiredBelow = Math.max(expiredBelow, dropped.at(-1).revision);
+  };
   const unsubscribe = store.addCommittedEvents((events) => {
     if (rowVersionOf(store) === lastStamp) nextRowVersion(store);
     const revision = (lastStamp = rowVersionOf(store));
@@ -84,10 +89,28 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
       if (named.id)
         entries.push({ revision, entity: lower(event.entity), ...named, deleted, version: storedVersion(event.row) });
     }
-    if (entries.length > limit) {
-      const dropped = entries.splice(0, entries.length - limit);
-      expiredBelow = Math.max(expiredBelow, dropped.at(-1).revision);
-    }
+    trim();
+  });
+
+  // A move of record dates (record-dates.mjs) writes rows without a record operation. More rows than the log holds expire
+  // the tokens, as too many record writes do.
+  const unsubscribeRestamped = store.onRestamped?.((entity) => {
+    const named = [];
+    let count = 0;
+    store.onCommit(() => {
+      if (count > limit) return api.reset();
+      if (!count) return;
+      if (rowVersionOf(store) === lastStamp) nextRowVersion(store);
+      lastStamp = rowVersionOf(store);
+      for (const entry of named) entries.push({ revision: lastStamp, entity: lower(entity), ...entry, deleted: false });
+      trim();
+    });
+    return (before, after) => {
+      count += 1;
+      if (count > limit) return;
+      const name = rowNamed(entity, after);
+      if (name.id) named.push({ ...name, version: storedVersion(after) });
+    };
   });
 
   // The last entry of each row of `entity` logged after `revision` and up to `until`, in log order.
@@ -104,7 +127,7 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
     return [...found.values()];
   }
 
-  return {
+  const api = {
     /** Token for the current row version and this log's epoch. */
     token: (revision = rowVersionOf(store)) => `${revision}!${epochStamp()}`,
 
@@ -177,6 +200,10 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
       epoch = nextEpoch(store, clock);
     },
 
-    close: unsubscribe,
+    close() {
+      unsubscribe();
+      unsubscribeRestamped?.();
+    },
   };
+  return api;
 }

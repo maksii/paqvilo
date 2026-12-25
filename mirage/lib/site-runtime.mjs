@@ -26,3 +26,9 @@ export async function standaloneSiteOrigin(selection) {
     );
   return serving[0];
 }
+
+/** The tenant of the selected catalogue site, `{ id, sites, authority }`; null for a site without one. */
+export function tenantOf(selection) {
+  const catalogue = loadCatalogue(catalogueOptions(selection));
+  return catalogue.sites[selectedSite(catalogue, selection.site)]?.tenant ?? null;
+}

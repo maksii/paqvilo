@@ -104,7 +104,7 @@ async function site(t, options = {}, { directory = null, stateFile = null, ...si
         mode: 'local',
         pageMode: 'local',
         permissionSource: 'exported',
-        contactRoles: [{ contactId: CONTACT, roleId: RUNNER }],
+        contactRoles: (options.heldRoles ?? [RUNNER]).map((roleId) => ({ contactId: CONTACT, roleId })),
         live: {},
         endpoints: [],
       },
@@ -164,6 +164,12 @@ test('a refused membership $ref leaves the memberships unchanged', async (t) => 
     assert.deepEqual(await fixture.roles(), ['Runner'], label);
     assert.equal(fixture.app.store.state.tables.powerpagecomponent_mspp_webrole_contact, undefined, label);
   }
+  // A role that the contact holds is not removed without Write on the contact either.
+  const held = await site(t, { contactRights: ['read', 'append', 'appendto'], heldRoles: [RUNNER, TARGET] });
+  assert.deepEqual(await held.roles(), ['Runner', 'Target']);
+  const removal = await held.disassociate();
+  assert.deepEqual([removal.status, removal.error?.code], [403, '90040103']);
+  assert.deepEqual(await held.roles(), ['Runner', 'Target']);
   // The intersect itself is never a writable table of the portal Web API.
   const fixture = await site(t);
   const direct = await fixture.call('POST', '/_api/powerpagecomponent_mspp_webrole_contacts', {
@@ -196,10 +202,16 @@ test('a permitted membership $ref changes the roles every portal surface reads a
       .map((row) => row.powerpagecomponentid)
       .sort();
   assert.deepEqual(links(), [RUNNER, TARGET]);
+  // As an earlier release stored it.
+  const intersect = 'powerpagecomponent_mspp_webrole_contact';
+  await first.app.store.transact(() => {
+    first.app.store.state.mappings[intersect].entitySet = `${intersect}s`;
+  });
   await first.app.close();
 
   const second = await site(t, {}, { directory: first.sourceDir, stateFile });
   assert.deepEqual(await second.roles(), ['Runner', 'Target'], 'the stored membership after a restart');
+  assert.equal(second.app.store.resolveMapping(intersect).entitySet, `${intersect}set`);
   assert.equal((await second.disassociate()).status, 204);
   assert.deepEqual(await second.roles(), ['Runner']);
   assert.deepEqual(await second.reads(), { contacts: ['Invented contact'], roles: ['Runner'] });

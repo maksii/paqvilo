@@ -186,6 +186,28 @@ test('exported server connector writes exact raw literals and returns raw-number
 });
 
 const role = 'd0000000-0000-4000-8000-000000000001';
+// @test-kind security: a page can show what server logic answers, so an error's stack names no file of this computer
+test('the stack of an error in server logic names lines of the logic only', async (t) => {
+  const { record } = await source(
+    t,
+    `function get() {
+      const stacks = [new Error('own').stack];
+      try { Server.Logger.Log({ value: 1n }); } catch (error) { stacks.push(error.stack); }
+      return JSON.stringify(stacks);
+    }`,
+  );
+  const answer = await runExportedServerLogic({
+    record,
+    portal: { observed: { serverLogicResponse: 'local' } },
+    store: store(),
+    identity: { roles: ['Reader'], roleIds: [role] },
+    method: 'GET',
+  });
+  const [own, bridge] = JSON.parse(answer);
+  assert.match(own, /^Error: own\n {4}at get \(exported-server-logic\.js:2:\d+\)$/);
+  assert.match(bridge, /exported-server-logic\.js:3:/);
+  for (const stack of [own, bridge]) assert.doesNotMatch(stack, /file:|worker\.mjs|node:/);
+});
 async function source(t, code) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-operation-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -320,6 +342,7 @@ console.log(JSON.stringify({value,elapsed:performance.now()-started,limits}));`,
 
 // More memory than the server-logic worker has, taken in every thread that loads it.
 const HEAVY_PRELOAD = 'globalThis.held = Array.from({ length: 6_000_000 }, (_, index) => index + 0.5);';
+import { readStateFile } from '../lib/state-storage.mjs';
 test('a preload of the process does not take the memory of a large server-logic call', async (t) => {
   const { dir, record } = await source(
     t,
@@ -1106,7 +1129,7 @@ test('Imported flow HTTP failure retains completed connector commits; a Response
   assert.equal(rejected.status, 400);
   assert.equal((await rejected.json()).ErrorCode, 'IncorrectPayload');
   assert.equal(app.state().data.widget.length, 1);
-  assert.equal(JSON.parse(await fs.readFile(stateFile, 'utf8')).tables.widget.length, 1);
+  assert.equal((await readStateFile(stateFile)).tables.widget.length, 1);
   const accepted = await send(true);
   assert.equal(accepted.status, 200);
   assert.equal(accepted.headers.get('x-invented-flow'), null);

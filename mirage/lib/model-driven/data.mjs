@@ -581,7 +581,8 @@ export function createModelDrivenData({
       if (table.projected) {
         const recordId = id ?? row[table.idColumn];
         const previous = table.rows.find((record) => record[table.idColumn] === recordId);
-        await saveOverlay(`${table.kind}/${recordId}`, remove ? null : managementOverlay(table, row, previous));
+        const patch = managementOverlay(table, remove ? previous : row, previous);
+        await saveOverlay(`${patch.kind}/${recordId}`, remove ? null : patch);
         if (!remove) {
           return store.readOperation(() => {
             const savedTable = tableFor(entity),

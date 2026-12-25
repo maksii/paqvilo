@@ -80,6 +80,36 @@ function preserveSystemOrganizationRows(previous, next) {
   }
 }
 
+// A row of powerpagesusermapping that the runtime wrote for a visitor (portal-authorization.mjs syncUserMapping).
+const isDerivedMapping = (row) =>
+  key(row.powerpagesusermappingid) === uuidV5(key(row.systemuser), 'powerpagesusermapping');
+
+/**
+ * Adds to `next` the rows that enhanced authorization derived in `previous`: the security role of each web role with its
+ * grants and record filters, and the user mappings of the visitors. They are no data of a preset, and
+ * dataverse.portalAuthorization, which names them, stays in the state: without them a grant points to a filter that is gone, and
+ * the mapped users read nothing until a permission changes. A row of `next` with the same id wins.
+ */
+export function keepDerivedAuthorization(previous, next) {
+  const marks = Object.entries(previous.dataverse?.portalAuthorization?.roles ?? {});
+  if (!marks.length) return;
+  const roles = new Set(marks.map(([id]) => key(id))),
+    filters = new Set(marks.flatMap(([, mark]) => mark?.filters ?? []).map(key));
+  const derived = {
+    role: ['roleid', (row) => roles.has(key(row.roleid))],
+    roleprivileges: ['roleprivilegeid', (row) => roles.has(key(row.roleid))],
+    recordfilter: ['recordfilterid', (row) => filters.has(key(row.recordfilterid))],
+    powerpagesusermapping: ['powerpagesusermappingid', isDerivedMapping],
+  };
+  for (const [table, [idColumn, isDerived]] of Object.entries(derived)) {
+    const present = new Set((next.tables[table] ?? []).map((row) => key(row[idColumn])));
+    const missing = (previous.tables?.[table] ?? []).filter(
+      (row) => isDerived(row) && !present.has(key(row[idColumn])),
+    );
+    if (missing.length) next.tables[table] = [...(next.tables[table] ?? []), ...copyPlainGraph(missing)];
+  }
+}
+
 /** Data presets own only their explicit organization sections. The core table
  * catalogue and bootstrap flags identify platform/source rows; no project names are inferred here.
  * Explicit preset entries retain their existing replacement semantics. */
@@ -95,6 +125,7 @@ export function preserveOrganizationPresetSections(previous, preset, next) {
   // A preset may replace staff rows and revoke their grants, but cannot remove the
   // already-seeded internal identity needed by standard portal writes and hooks.
   preserveSystemOrganizationRows(previous, next);
+  keepDerivedAuthorization(previous, next);
   return next;
 }
 

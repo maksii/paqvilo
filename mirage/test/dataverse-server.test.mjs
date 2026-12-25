@@ -966,6 +966,8 @@ test('the environment settings are listed with the restart-only values, and PATC
     tdsEnabled: true,
     pluginTimeoutSeconds: 120,
     requestsPer300s: null,
+    executionMsPer300s: null,
+    concurrentRequests: null,
     restartRequired: {
       port: 0,
       tls: false,

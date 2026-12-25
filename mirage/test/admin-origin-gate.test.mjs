@@ -69,6 +69,8 @@ const REFUSED = [
   ['POST', '/__sim/api/trace/clear'],
   ['PUT', '/__sim/api/trace/settings', { level: 'basic' }],
   ['PATCH', '/__sim/api/config', { permissionMode: 'permissive' }],
+  ['GET', '/__sim/api/time'],
+  ['POST', '/__sim/api/time', { action: 'set', at: '+1d' }],
   ['PATCH', '/__sim/api/operations/operation-1', { mode: 'clr' }],
   ['POST', '/__sim/api/session/sign-in', { contactId: 'alex' }],
   ['POST', '/__sim/api/session/portal-ticket', { action: 'sign-in', contactId: 'alex' }],
@@ -91,6 +93,7 @@ async function effectSnapshot(app) {
     trace: await jsonOf(`${app.url}/__sim/api/trace/settings`),
     config: await jsonOf(`${app.url}/__sim/api/config`),
     operations: await jsonOf(`${app.url}/__sim/api/operations`),
+    movedTime: app.time.status().offset,
   };
 }
 

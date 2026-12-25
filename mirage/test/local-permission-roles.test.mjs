@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { contactId, contoso, packStateFixture } from './fixtures/pack-state.mjs';
 import { applyLocalRoles, assertLocalRoles } from '../lib/local-permission-roles.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const roleId = (n) => `66666666-6666-4666-8666-${String(n).padStart(12, '0')}`;
 /** Contact 1 has the web role Member, contact 2 Other and contact 3 Third. */
@@ -83,7 +84,7 @@ async function fixture(t) {
   };
   /** The lists of each permission in the state file, as they were written. */
   const written = async () => {
-    const { permissions, configuredPermissions = [] } = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    const { permissions, configuredPermissions = [] } = await readStateFile(stateFile);
     const kept = new Map([...permissions, ...configuredPermissions].map((rule) => [rule.id, rule]));
     const lists = ({ roles, roleIds }) => ({ ...(roles && { roles }), ...(roleIds && { roleIds }) });
     return Object.fromEntries(TABLES.map((table) => [table, lists(kept.get(table))]));

@@ -66,7 +66,7 @@ const WITHOUT_OPTIONS = {
   'Mirage.PowerPagesSimulator': 'identity settle pendingWork applyPreset close',
   'Mirage.StandaloneSimulator': 'identity settle pendingWork close',
   'Mirage.TraceMethods': 'tree span ancestry clear settings configure status flush',
-  'Mirage.Scheduler': 'cancel pending runDue advance drain beginClose close status',
+  'Mirage.Scheduler': 'cancel pending dueUntil runDue advance drain beginClose close status',
   'Testing.RuntimeClient':
     'transportDiagnostics personaRuntimes stopPersonaRuntime status identity platformSettings setPlatformSettings ' +
     'resetPlatformSetting siteSettings setSiteSetting resetSiteSetting setSnippet resetSnippet experiments ' +

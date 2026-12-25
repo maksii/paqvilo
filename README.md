@@ -47,7 +47,8 @@ area, the [capabilities page](https://paqvilo.dev/coverage.html) shows how each 
 ## Try it
 
 Install [Node.js](https://nodejs.org/en/download) 26.13.1 or later in the 26.x line and have Edge installed (with Chrome
-only, add `--browser chrome` to the last command). Then, in an empty folder:
+only, add `--browser chrome` to the last command). The `engines` field of the package names a wider range, so that npm does
+not install an older Paqvilo without a word; `paqvilo` itself refuses an unsupported Node.js. Then, in an empty folder:
 
 ```sh
 npm init -y

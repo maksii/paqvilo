@@ -20,18 +20,20 @@ const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !key.startsWith('PAQVILO_') && !/^GIT_/i.test(key)),
 );
-const run = (...args) =>
+const runIn = (cwd, ...args) =>
   withProcessSlot(
     () =>
       new Promise((resolve) =>
         execFile(
           process.execPath,
           [cli, ...args],
-          { env, encoding: 'utf8', windowsHide: true },
+          { cwd, env, encoding: 'utf8', windowsHide: true },
           (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }),
         ),
       ),
   );
+
+const run = (...args) => runIn(undefined, ...args);
 
 function fixture(t) {
   const dir = tempDirSync('paqvilo-mirage-only-');
@@ -69,6 +71,31 @@ test('the model-driven template site needs no portal export and no environment',
   assert.equal(report.mirage.ready, true);
   assert.equal(init.status, 0, init.stdout + init.stderr);
   assert.deepEqual(JSON.parse(init.stdout).writesFiles, []);
+});
+
+test('a Mirage command in the folder of the catalogue takes its default site, also when that site has no portal', async (t) => {
+  const { dir, file } = fixture(t);
+  fs.renameSync(file, path.join(dir, 'paqvilo.config.yml'));
+  const other = path.join(dir, 'other-checkout');
+  fs.mkdirSync(other);
+  const [inspected, elsewhere, startElsewhere, checked, refused] = await Promise.all([
+    runIn(dir, 'mirage', 'inspect'),
+    runIn(dir, 'mirage', 'inspect', '--repo', other),
+    runIn(dir, 'mirage', 'start', '--repo', other, '--json'),
+    runIn(dir, 'mirage', 'preflight', '--json'),
+    runIn(dir, 'lense', 'resources', '--json'),
+  ]);
+  assert.equal(inspected.status, 0, inspected.stdout + inspected.stderr);
+  assert.equal(JSON.parse(inspected.stdout).runtime.kind, 'model-driven');
+  assert.equal(JSON.parse(checked.stdout).runtime.kind, 'model-driven', checked.stdout);
+  assert.match(refused.stdout + refused.stderr, /it is not a Lense target/, 'Lense still has no target there');
+  // --repo names a portal checkout, which this site does not have: it is not left out without a word.
+  for (const answer of [elsewhere, startElsewhere]) assert.notEqual(answer.status, 0, answer.stdout);
+  const started = await runIn(dir, 'mirage', 'start', '--port', '0', '--json');
+  const stopped = await runIn(dir, 'mirage', 'stop', '--json');
+  assert.equal(started.status, 0, started.stdout + started.stderr);
+  assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+  assert.equal(JSON.parse(stopped.stdout).stopped.length, 1, stopped.stdout);
 });
 
 test('portals=all keeps a Mirage-only site out of the Lense targets', async (t) => {

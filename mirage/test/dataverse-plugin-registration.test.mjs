@@ -737,7 +737,7 @@ describe('plug-in registration: unit rules and mirror shape', () => {
       registry: { names: () => ['WhoAmI'] },
       recordHooks: { add: (name, fn) => hooks.push({ name, fn }) },
       principals: {
-        roles: () => roles.map((name) => ({ name })),
+        holdsRole: (_user, ...names) => names.some((name) => roles.includes(name)),
         privileges: () => new Map(privileges.map((name) => [name, 1])),
         deniedError: privilegeDeniedError,
       },
@@ -1409,7 +1409,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
       store,
       registry: { names: () => ['WhoAmI', 'OnExternalCreated', 'OnExternalUpdated', 'OnExternalDeleted'] },
       recordHooks: { add: (name, fn) => hooks.push({ name, fn }) },
-      principals: { roles: () => [], privileges: () => new Map() },
+      principals: { holdsRole: () => false, privileges: () => new Map() },
     };
     await install(api);
     const hook = hooks.find((entry) => entry.name === 'beforeWrite').fn;

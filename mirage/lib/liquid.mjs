@@ -3327,7 +3327,9 @@ export function createPortalRenderer(
           [...(user.roles ?? [])].map(String).sort(compareCodeUnits),
         ]
       : ['anonymous'];
-    const key = JSON.stringify([part, portal.website?.id ?? null, context.__language?.id ?? null, visitor]);
+    // The links of a copy name the origin of its request, so each name of the site (publicOrigins) has a copy of its own.
+    const origin = URL.parse(extra.request?.url ?? '')?.origin ?? null;
+    const key = JSON.stringify([part, portal.website?.id ?? null, context.__language?.id ?? null, visitor, origin]);
     const now = clock();
     const entry = outputCache.get(key);
     if (!entry || now >= entry.expires || entry.revision !== index.sourceRevision || entry.source !== template.source) {

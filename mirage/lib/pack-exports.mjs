@@ -8,6 +8,7 @@ import { choiceMessage } from './runtime-config.mjs';
 import { operationKey } from './operation-keys.mjs';
 import { operationMap } from './startup-profiles.mjs';
 import { expectedKeys } from './close-matches.mjs';
+import { timeSettings } from './simulation-settings.mjs';
 
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -52,6 +53,21 @@ const shellEntries = (value) => [
     ? [[`headerNotificationQuery:${value.headerNotificationQuery}`, value.headerNotificationQuery]]
     : []),
 ];
+
+const PACK_TIME = ['asOf', 'exclude', 'situations'];
+function checkTime(value, packId) {
+  const other = isMap(value) ? Object.keys(value).find((name) => !PACK_TIME.includes(name)) : undefined;
+  if (other !== undefined)
+    fail(
+      packId,
+      `time.${other} is not known. A pack declares ${PACK_TIME.join(', ')}; the rest belongs to the settings.`,
+    );
+  try {
+    timeSettings(value, 'time');
+  } catch (error) {
+    fail(packId, error.message);
+  }
+}
 
 function checkCustomApis(value, packId) {
   if (!isMap(value)) fail(packId, 'customApis must map custom API unique names to functions');
@@ -157,6 +173,8 @@ export const PACK_EXPORTS = {
     collide: 'none',
   }),
   shell: row({ kind: 'value', entries: shellEntries, check: checkShell }),
+  // The date the rows of the pack were written for, columns that never move, and named situations (record-dates.mjs).
+  time: row({ kind: 'value', entries: (value) => [['time', value]], check: checkTime, collide: 'none' }),
 };
 
 // Provider exports whose modules register their real rows when they load.

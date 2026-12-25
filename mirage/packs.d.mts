@@ -49,7 +49,8 @@ export function resolvePreset(
   state: RuntimeState | JsonObject,
   name: string,
   generatedPresets?: PresetLibrary,
-  context?: { records?: unknown },
+  /** What a runtime gives when it stores the rows: paged record tables, and the time that `$time` counts from. */
+  context?: { records?: unknown; time?: unknown },
 ): JsonObject | null;
 
 /** Refuses a path that is not portal-relative or that can sign out, submit or export. Returns the path. */

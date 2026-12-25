@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
+import { DataStore } from '../lib/data.mjs';
 import { startAdminHosts } from './support/admin-hosts.mjs';
 
 const initial = () => ({
@@ -147,6 +148,30 @@ test('an existing or missing item is still refused when a background write meets
   assert.equal((await call('DELETE', '/api/scenarios/none')).status, 404);
 });
 
+test('the refusal names a few of the changed tables, and none when a change of the whole state is among them', async () => {
+  const tables = ['f', 'e', 'd', 'c', 'b', 'a'].map((name) => `x_${name}`);
+  const refusal = async (between) => {
+    const store = new DataStore({
+      state: {
+        mappings: Object.fromEntries(
+          tables.map((table) => [table, { entitySet: `${table}s`, idColumn: `${table}id` }]),
+        ),
+        tables: Object.fromEntries(tables.map((table) => [table, []])),
+      },
+    });
+    const prepared = store.snapshot();
+    const expectedRevision = store.revision;
+    for (const table of tables) await store.create(table, { [`${table}id`]: 'one' }, { admin: true });
+    await between(store);
+    return store.replaceState(prepared, { expectedRevision }).then(
+      () => assert.fail('The replacement was accepted.'),
+      ({ status, code, message }) => [status, code, message.split(' changed')[0]],
+    );
+  };
+  assert.deepEqual(await refusal(() => {}), [409, 'StateConflict', 'Records of x_a, x_b, x_c, x_d, x_e and 1 more']);
+  assert.deepEqual(await refusal((store) => store.replaceState(store.snapshot())), [409, 'StateConflict', 'Records']);
+});
+
 test('a preset that replaces tables refuses when a record changed meanwhile and changes nothing', async (t) => {
   const [{ sim, call }] = await hosts(t);
   commitDuring(sim.store).arm();
@@ -156,7 +181,7 @@ test('a preset that replaces tables refuses when a record changed meanwhile and 
     [
       409,
       'StateConflict',
-      'Records changed while this change was prepared; nothing was applied. Repeat the action to use the current records.',
+      'Records of x_item changed while this change was prepared; nothing was applied. Repeat the action to use the current records.',
     ],
   );
   assert.equal(sim.store.state.tables.contact[0].contactid, 'alex');

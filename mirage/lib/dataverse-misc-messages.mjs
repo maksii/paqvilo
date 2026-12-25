@@ -161,7 +161,7 @@ function typedValue(text, column) {
     case 'datetime': {
       // A form the strict reader does not take is written as .NET reads it (live cov7-fetchxml
       // date-value-forms.to-query-expression.*: 05.01.2026 is 2026-05-01T00:00:00+00:00).
-      const lenient = readConditionDate(value);
+      const lenient = readConditionDate(value, { year: column.year?.() });
       const parsed = parseDateValue(value) ?? (lenient && { ms: lenient.wall - (lenient.offset ?? 0) * 60000 });
       if (!parsed) return { Type: 'System.String', Value: value };
       const local =
@@ -201,6 +201,7 @@ function conditionJson(node, kindOf) {
   const column = Object.assign(() => kindOf(node.attrs.entityname ?? null, node.attrs.attribute), {
     attribute: node.attrs.attribute,
     table: kindOf.table?.(node.attrs.entityname ?? null),
+    year: kindOf.year,
   });
   return {
     EntityName: node.attrs.entityname ?? null,
@@ -338,6 +339,7 @@ function linkJson(node, parentName, kindOf) {
   const linkKind = Object.assign((entity, attribute) => kindOf(entity ?? name, attribute), {
     table: (entity) => entity ?? name,
     primaryKey: kindOf.primaryKey,
+    year: kindOf.year,
   });
   return {
     LinkFromAttributeName: to,
@@ -375,6 +377,7 @@ export function queryJson(fetch, kindOf = () => null) {
   const rootKind = Object.assign((name, attribute) => kindOf(name ?? root, attribute), {
     table: (name) => name ?? root,
     primaryKey: kindOf.primaryKey,
+    year: kindOf.year,
   });
   return {
     Distinct: attrs.distinct === 'true',
@@ -556,6 +559,7 @@ const SYSTEM_LOOKUPS = new Set([
   'owningteam',
   'owningbusinessunit',
 ]);
+const timeOf = (api) => (api.clock ? api.clock() : (api.store.clock?.now?.() ?? Date.now()));
 const columnKindOf = (api) =>
   Object.assign(
     (entity, attribute) => {
@@ -570,7 +574,10 @@ const columnKindOf = (api) =>
         return null;
       }
     },
-    { primaryKey: (logical) => primaryIdOf(api, logical) },
+    {
+      primaryKey: (logical) => primaryIdOf(api, logical),
+      year: () => new Date(timeOf(api)).getUTCFullYear(),
+    },
   );
 function primaryIdOf(api, logical) {
   try {
@@ -614,7 +621,7 @@ export const fetchQueryJson = (api, xml) => queryJson(parsedFetch(xml, api, { co
 
 // The platform's own rendering of the query (dataverse-query-expression.mjs); a FetchExpression's text converts first.
 function queryExpressionToFetchXml(api, ctx) {
-  const schema = nativeFetchSchema(api.store, (logical) => api.metadataFields?.(logical));
+  const schema = nativeFetchSchema(api.store, (logical) => api.metadataFields?.(logical), { now: () => timeOf(api) });
   const FetchXml = queryExpressionFetchXml(ctx.body?.Query, {
     schema,
     allColumns: (logical) => readableColumns(api, logical),

@@ -160,12 +160,14 @@ export function createOauth1Provider({ clock }) {
   /** POST oauth/request_token: a request token for the registered callback. */
   function requestToken(provider, request) {
     const protocol = verifyRequest(provider, request);
-    if (protocol.get('oauth_callback') !== provider.redirectUri)
+    const callback = protocol.get('oauth_callback');
+    if (callback !== provider.redirectUri && !provider.redirectUris?.includes(callback))
       throw new Oauth1Problem(`The oauth_callback is not the registered callback URL (${provider.redirectUri}).`, 403);
     const value = token();
     const secret = token();
     remember(requestTokens, value, {
       slug: provider.slug,
+      callback,
       secret,
       verifier: null,
       user: null,
@@ -186,7 +188,7 @@ export function createOauth1Provider({ clock }) {
     if (!entry) throw new Oauth1Problem('The request token is unknown, expired or already authorized.', 400);
     entry.verifier = token();
     entry.user = user;
-    const target = new URL(provider.redirectUri);
+    const target = new URL(entry.callback);
     target.searchParams.set('oauth_token', value);
     target.searchParams.set('oauth_verifier', entry.verifier);
     return target.href;

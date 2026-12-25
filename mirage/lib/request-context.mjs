@@ -12,6 +12,7 @@ export const correlationOf = (value) => (typeof value === 'string' && CORRELATIO
  * initiator: who asked ({ kind: 'contact'|'staff'|'app'|'anonymous'|'system', id }); principal: who executes (the organization
  * principal context or a service profile); portal / connection: surface facts. organization (an organization runtime or its
  * api) supplies organizationId, clock and ids; clock / ids may be given directly. mode: 'sync' | 'async' | 'job'.
+ * webOrigin: the public origin a client used (dataverse-names.mjs), for texts that name a page; null on loopback.
  * traceId / spanId: the trace-store span that roots this call (trace-store.mjs falls back to them when its own span stack is
  * empty); child() and with() keep them.
  */
@@ -30,6 +31,7 @@ export function createRequestContext({
   signal = null,
   inBatch = false,
   mode = 'sync',
+  webOrigin = null,
   clock = organization?.clock ?? systemClock,
   ids = organization?.ids ?? systemIds,
 } = {}) {
@@ -48,6 +50,7 @@ export function createRequestContext({
     signal,
     inBatch,
     mode,
+    webOrigin,
     clock: { now: clockFunction(clock) },
     ids,
   };

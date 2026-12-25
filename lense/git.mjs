@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { isFolder } from './local-file.mjs';
+import { assertProcessFolder, isFolder } from './local-file.mjs';
 
 // child-output.cjs is loaded by the first read: resolving settings that name no worktree reads nothing, and loads few
 // modules (test/settings-contracts.test.mjs). It is CommonJS: not every supported Node.js can require() an ES module.
@@ -97,6 +97,7 @@ function disableFilters(keys) {
 const FILTER_KEYS = ['config', '--includes', '--name-only', '--null', '--list'];
 const readsWorkingFiles = (args) => args[0] === 'status' || args[1] === 'diff';
 const git = (repo, args, options) => {
+  assertProcessFolder(repo.cwd);
   const filters = repo.profiled && readsWorkingFiles(args) ? disableFilters(git(repo, FILTER_KEYS)) : [];
   const command = [...repo.args, ...filters, ...args];
   const { result, stdout } = require('./child-output.cjs').withOutputFiles(
@@ -112,6 +113,7 @@ const gitAsync = (repo, args, options) => {
 };
 const executeAsync = (repo, args, options) =>
   new Promise((resolve, reject) => {
+    assertProcessFolder(repo.cwd);
     const { input, ...settings } = gitOptions(repo, options);
     /* NOSONAR */ const child = execFile('git', [...repo.args, ...args], settings, (err, stdout) =>
       err ? reject(err) : resolve(stdout),

@@ -337,10 +337,10 @@ const startError = (error, route) =>
           });
           const { authorization } = req.headers;
           if (
-            !checkTriggerCaller(flowTriggerCallers(flow.definition, api.store), api.flowCaller, {
+            !(await checkTriggerCaller(flowTriggerCallers(flow.definition, api.store), api.flowCaller, {
               authorization,
               signature,
-            })
+            }))
           )
             api.diagnostic?.({
               code: 'FLOW_TRIGGER_CALLER_UNCHECKED',
@@ -517,9 +517,10 @@ const startError = (error, route) =>
           // An approval keeps its own answer; any other one is kept with the run, so a restart before the resume does not lose it.
           if (wait.kind !== 'approval') await runs.keepAnswer(wait.runId, id, outcome);
           recordedRun(runs, wait.runId, 'while its wait was answered');
-          const scheduled = runs
-            .scheduler()
-            .schedule(() => resumeRun(wait.runId, outcome, { waitId: id }), 0, { name: 'flow-run-resume' });
+          const scheduled = runs.scheduler().schedule(() => resumeRun(wait.runId, outcome, { waitId: id }), 0, {
+            name: 'flow-run-resume',
+            label: () => 'a flow run that was resumed',
+          });
           if (scheduled === null) throw failure(503, 'SchedulerClosed', 'The runtime is closing.');
           reply(202, {
             runId: wait.runId,

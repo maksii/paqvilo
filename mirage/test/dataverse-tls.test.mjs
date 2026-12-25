@@ -58,6 +58,25 @@ async function trustedHttpsFixture(t) {
   return { caFile, port };
 }
 
+// @test-kind contract: the CA of every organization has a subject of its own, so one client can trust several of them
+test('one client trusts the CAs of two organizations at the same time', async (t) => {
+  const listeners = await Promise.all(
+    [createSelfSignedCertificate(), createSelfSignedCertificate()].map(async ({ key, cert }) => {
+      const server = https.createServer({ key, cert }, (req, res) => res.end('ok'));
+      ownedFixture(t).add(() => new Promise((resolve) => server.close(resolve)));
+      return { cert, port: await listen(server) };
+    }),
+  );
+  const [first, second] = listeners.map(({ cert }) => new crypto.X509Certificate(cert));
+  assert.notEqual(first.subject, second.subject);
+  assert.equal(first.subject, first.issuer);
+  const ca = listeners.map(({ cert }) => cert);
+  for (const { port } of listeners)
+    for (const trusted of [ca, ca.toReversed()])
+      assert.deepEqual(await get(port, { ca: trusted, agent: false }), { status: 200, body: 'ok' });
+  await assert.rejects(get(listeners[1].port, { ca: ca[0], agent: false }));
+});
+
 test('generated certificate is a CA-flagged self-signed loopback certificate', () => {
   const { key, cert, fingerprint256, notAfter } = createSelfSignedCertificate({ clock: () => ISSUED });
   const x509 = new crypto.X509Certificate(cert);

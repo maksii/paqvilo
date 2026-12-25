@@ -1,7 +1,9 @@
 // Validate configuration before it can become a browser URL, path, or routing rule.
 import { nameChoices } from '../mirage/lib/close-matches.mjs';
 import { catalogueKeys, parseSetting, solutionRootPath } from '../mirage/lib/config-keys.mjs';
+import { GRAPH_ORIGIN, dataverseSettings } from '../mirage/lib/dataverse-settings.mjs';
 import { ownProfiles } from '../mirage/lib/startup-profiles.mjs';
+import { uuidV5 } from '../mirage/lib/uuid-v5.mjs';
 import { parseAnalysisLimits } from './analysis/limits.mjs';
 import { boolean, httpUrl, keys, object, string, validateBrowser } from './browser-settings.mjs';
 export {
@@ -213,6 +215,7 @@ function validateOrganizationSite(root, site, label, assigned) {
     'pluginAssemblySources',
     'pluginSandboxAssemblies',
     'pluginOutbound',
+    'webhookOrigins',
     'dataverse',
     'modelDriven',
     'connections',
@@ -251,6 +254,165 @@ function validateOrganizations(root) {
   }
 }
 
+const TENANT_KEYS = ['sites', 'authority', 'tenantId', 'publicAuthority', 'users', 'applications'];
+const TENANT_NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-tenant');
+
+// The lists of people and applications that a tenant shares: the setting, what identifies an entry, and its name in a text.
+const TENANT_LISTS = [
+  ['users', (user) => user.domainname.toLowerCase(), 'user'],
+  ['applications', (application) => application.appId.toLowerCase(), 'application'],
+];
+
+// Each site belongs to one tenant at most, and shares its rows with no other site.
+function assignTenantSites(root, label, sites, assigned) {
+  array(sites, `${label}.sites`);
+  if (!sites.length) throw new Error(`${label}.sites requires at least one site`);
+  const shared = new Set(Object.values(root.organizations ?? {}).flatMap(({ portals }) => portals));
+  for (const site of sites) {
+    if (!Object.hasOwn(root.sites ?? {}, site))
+      throw new Error(
+        `${label} names unknown site ${site}. ${nameChoices(site, Object.keys(root.sites ?? {}), 'sites')}`,
+      );
+    if (assigned.has(site)) throw new Error(`Site ${site} is listed more than once in tenants`);
+    if (shared.has(site))
+      throw new Error(
+        `Site ${site} shares the rows of an organization in organizations; an organization of ${label} has rows of its own`,
+      );
+    assigned.add(site);
+  }
+}
+
+/** The tenants of a catalogue: sites with an organization each, whose users sign in at the authority of one of them. */
+function validateTenants(root) {
+  if (root.tenants === undefined) return;
+  object(root.tenants, 'tenants');
+  const assigned = new Set();
+  for (const [name, tenant] of Object.entries(root.tenants)) {
+    identifier(name, 'tenant name');
+    const label = `tenants.${name}`;
+    keys(tenant, TENANT_KEYS, label);
+    const { sites, authority, ...settings } = tenant;
+    assignTenantSites(root, label, sites, assigned);
+    if (authority !== undefined && !sites.includes(authority))
+      throw new Error(`${label}.authority must be one of ${label}.sites`);
+    const parsed = dataverseSettings(settings, label);
+    for (const [key, identityOf, title] of TENANT_LISTS) {
+      const names = parsed[key].map(identityOf);
+      const repeated = names.find((item, index) => names.indexOf(item) !== index);
+      if (repeated) throw new Error(`${label}.${key} lists the ${title} ${repeated} twice`);
+    }
+  }
+}
+
+/** One site of a tenant: its own Dataverse settings and the addresses that they give it on this computer. */
+function tenantMember(label, name, mirage) {
+  const at = `sites.${name}.mirage`;
+  const dataverse = mirage?.dataverse === true ? {} : (mirage?.dataverse ?? {});
+  if (dataverse === false || dataverse.enabled === false)
+    throw new Error(`${label} needs the Dataverse API of site ${name}: remove enabled: false of ${at}.dataverse`);
+  if (mirage?.project)
+    throw new Error(
+      `${label} cannot extend the project file of site ${name}. Set dataverse.authorityFor or dataverse.trustedAuthority in that project, or move its settings to ${at}`,
+    );
+  for (const key of ['tenantId', 'publicAuthority', 'authorityFor', 'trustedAuthority'])
+    if (dataverse[key] != null) throw new Error(`${at}.dataverse.${key} comes from ${label}: remove it from the site`);
+  for (const [profile, { dataverse: changed } = {}] of Object.entries(mirage?.profiles ?? {}))
+    if (changed?.port !== undefined || changed?.enabled === false)
+      throw new Error(`${at}.profiles.${profile}.dataverse cannot change the port or the API of a site of ${label}`);
+  const listeners = [['http', 'port'], ...(dataverse.tls ? [['https', 'tlsPort']] : [])];
+  const loopback = listeners.flatMap(([scheme, key]) => {
+    if (!dataverse[key])
+      throw new Error(
+        `${label} needs a fixed ${at}.dataverse.${key}: the other organizations and the authority know this address before the start`,
+      );
+    return ['127.0.0.1', 'localhost'].map((host) => new URL(`${scheme}://${host}:${dataverse[key]}`).origin);
+  });
+  const uniqueName = dataverse.uniqueName ?? name.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
+  if (!/^[a-z][a-z0-9]{1,23}$/.test(uniqueName))
+    throw new Error(`Set ${at}.dataverse.uniqueName: the site name ${name} gives no name for its organization`);
+  // Microsoft Graph's name is a service of the authority, not an address of an organization.
+  const publicOrigins = [dataverse.publicOrigins ?? []].flat().filter((origin) => origin !== GRAPH_ORIGIN);
+  return { name, at, dataverse, uniqueName, loopback, publicOrigins };
+}
+
+/** The tenant's entries, each with what the site says about the same one; a site cannot add an identity of its own. */
+function tenantEntries(label, { at, dataverse }, tenant, [key, identityOf, title]) {
+  const shared = tenant[key] ?? [];
+  const own = new Map((dataverse[key] ?? []).map((entry) => [identityOf(entry), entry]));
+  const entries = shared.map((entry) => {
+    const changes = own.get(identityOf(entry));
+    own.delete(identityOf(entry));
+    if (changes?.objectId && changes.objectId !== entry.objectId)
+      throw new Error(`${at}.dataverse.${key} gives ${identityOf(entry)} another objectId than ${label}.${key}`);
+    return { ...entry, ...changes };
+  });
+  const [unknown] = own.keys();
+  if (unknown !== undefined)
+    throw new Error(
+      `${at}.dataverse.${key} names the ${title} ${unknown}, which the authority of ${label} does not know: add it to ${label}.${key}`,
+    );
+  return entries;
+}
+
+function refuseAuthorityHost(label, { publicAuthority }, members) {
+  if (!publicAuthority) return;
+  const { host } = new URL(publicAuthority);
+  const member = members.find(({ publicOrigins }) => publicOrigins.some((origin) => new URL(origin).host === host));
+  if (member)
+    throw new Error(
+      `${member.at}.dataverse.publicOrigins lists the host of ${label}.publicAuthority, which only signs users in`,
+    );
+}
+
+/** A merged site with what its tenant gives it. `mirageOf(site)` answers the merged Mirage settings of another member. */
+export function tenantSite(name, site, root, mirageOf) {
+  const [id, tenant] = Object.entries(root.tenants ?? {}).find(([, { sites }]) => sites.includes(name)) ?? [];
+  if (!id) return site;
+  const label = `tenants.${id}`;
+  const members = tenant.sites.map((member) =>
+    tenantMember(label, member, member === name ? site.mirage : mirageOf(member)),
+  );
+  refuseAuthorityHost(label, tenant, members);
+  const owners = new Map();
+  for (const { name: member, uniqueName, loopback, publicOrigins } of members)
+    for (const item of [
+      `the uniqueName ${uniqueName}`,
+      ...[...loopback, ...publicOrigins].map((url) => `the address ${url}`),
+    ]) {
+      if (owners.has(item) && owners.get(item) !== member)
+        throw new Error(`Sites ${owners.get(item)} and ${member} of ${label} both have ${item}`);
+      owners.set(item, member);
+    }
+  const tenantId = tenant.tenantId ?? uuidV5(TENANT_NAMESPACE, id);
+  const own = members.find((member) => member.name === name);
+  const authority = members.find((member) => member.name === (tenant.authority ?? tenant.sites[0]));
+  const isAuthority = own === authority;
+  const addresses = (member) => [...member.loopback, ...member.publicOrigins];
+  const others = members.filter((member) => member !== own).flatMap(addresses);
+  const issuers = tenant.publicAuthority ? [...authority.loopback, tenant.publicAuthority] : addresses(authority);
+  const dataverse = {
+    ...own.dataverse,
+    enabled: true,
+    tenantId,
+    uniqueName: own.uniqueName,
+    ...Object.fromEntries(TENANT_LISTS.map((list) => [list[0], tenantEntries(label, own, tenant, list)])),
+    ...(isAuthority && tenant.publicAuthority && { publicAuthority: tenant.publicAuthority }),
+    ...(isAuthority && others.length && { authorityFor: { organizations: others } }),
+    ...(!isAuthority && {
+      trustedAuthority: { issuers, keysUrl: `${authority.loopback[0]}/${tenantId}/discovery/v2.0/keys` },
+    }),
+  };
+  // Only one site can have the default port of a preview, the first tenant's authority; the others take a free one unless
+  // they name theirs.
+  const keepsDefault = isAuthority && Object.keys(root.tenants)[0] === id;
+  const port = site.mirage.port ?? (keepsDefault ? undefined : 0);
+  return {
+    ...site,
+    tenant: { id, sites: tenant.sites, authority: authority.name },
+    mirage: { ...site.mirage, dataverse, ...(port !== undefined && { port }) },
+  };
+}
+
 export function validateCatalogue(root) {
   keys(
     root,
@@ -261,6 +423,7 @@ export function validateCatalogue(root) {
       'includeCaution',
       'sites',
       'organizations',
+      'tenants',
       'defaults',
       'browser',
       'agent',
@@ -290,6 +453,7 @@ export function validateCatalogue(root) {
   }
   validateSites(root.sites);
   validateOrganizations(root);
+  validateTenants(root);
 }
 
 // `{ sourceRoot: <path> }`, the spelling of pluginAssemblySources, says of a Solution root what its string form means too.

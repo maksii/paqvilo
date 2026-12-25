@@ -349,7 +349,7 @@ function restore(api) {
 function emptyRecycleBin(api) {
   return async (c) => {
     const { store } = api;
-    if (!api.principals.roles(c.user).some((role) => role.name === 'System Administrator'))
+    if (!api.principals.holdsRole(c.user, 'System Administrator'))
       throw api.principals.deniedError(c.user, RECYCLE_PRIVILEGE, REFERENCE);
     const keys = (store.state.tables[REFERENCE] ?? []).map((r) => guidKey(r.deleteditemreferenceid));
     await api.change(() =>

@@ -21,6 +21,7 @@ import {
   captureExitCode,
   runCaptureShellCommand,
 } from '../capture-shell.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const bin = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
 
@@ -681,7 +682,7 @@ test('offline shell capture writes state and matching runtime capture uses its A
   });
   assert.equal(report.complete, true);
   const stateFile = path.join(root, '.paqvilo/simulator/invented/state.json');
-  const state = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+  const state = await readStateFile(stateFile);
   assert.equal(state.simulator.shellProfile.platformStyles.mode, 'captured');
   assert.equal(bridge.connected, false);
   assert.ok(calls.includes('connect') && calls.includes('/theme.css'));

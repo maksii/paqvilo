@@ -8,6 +8,7 @@ import path from 'node:path';
 import { blobRoutes } from '../lib/azure-blob-endpoint.mjs';
 import { createBlobStore } from '../lib/azure-blob-store.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { createServerClock } from '../lib/server-clock.mjs';
 import { createMemoryStorage } from '../lib/storage-memory.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { startEndpoints, signText } from './support/azure-endpoints.mjs';
@@ -290,6 +291,23 @@ test('requests without a valid signature are refused and never show the expected
   ]) {
     const answer = await reply;
     assert.deepEqual([answer.status, code(answer)], [403, expected]);
+  }
+});
+
+// @test-kind contract: a shared access signature ends when the server time passes it, and with time.tokens: real it does not.
+test('a signature follows the server time unless tokens keep the time of the computer', async (t) => {
+  for (const [tokens, status] of [
+    ['server', 403],
+    ['real', 200],
+  ]) {
+    const clock = createServerClock();
+    clock.setTokensReal(tokens === 'real');
+    const { blob, account, endpoints } = await withContainer(t, { clock });
+    await blob('PUT', '/orders/a', { headers: text, body: 'x' });
+    const link = `/orders/a?${serviceSas({ account, key: accountKey(endpoints) }, 'r')}`;
+    assert.equal((await blob('GET', link, { authorization: null })).status, 200, tokens);
+    clock.change({ offsetMs: 3_600_000 }, 'set');
+    assert.equal((await blob('GET', link, { authorization: null })).status, status, tokens);
   }
 });
 

@@ -217,7 +217,9 @@ async function prepare(services, reservations, context, signal, revocations) {
 function guardOutbound(plan, context) {
   const guarded = plan.apps.filter((app) => app.outbound);
   if (!guarded.length) return undefined;
-  const guard = outboundGuard(effectiveRewrites(context.outboundPolicy(plan), context.dataverse?.origin));
+  const guard = outboundGuard(
+    effectiveRewrites(context.outboundPolicy(plan), context.dataverse?.authorityOrigin ?? context.dataverse?.origin),
+  );
   for (const { name, devServer } of guarded) {
     const proxies = proxyVariables(devServer.env);
     if (proxies.length)

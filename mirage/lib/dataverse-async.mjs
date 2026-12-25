@@ -549,13 +549,13 @@ const schedulerOf = (api) => {
   return fallbackSchedulers.get(api);
 };
 /** Default schedule: the next turn of the event loop, or after delayMs on an unref'd timer, through the API's scheduler. */
-export function defaultSchedule(api, task, delayMs = 0) {
+export function defaultSchedule(api, task, delayMs = 0, { recurrence = null, label = null } = {}) {
   if (closedApis.has(api)) return;
   const scheduler = schedulerOf(api);
   // A job start is never awaited by the task that queues it (an async plug-in's BulkDelete, a system job): it does not make
   // that task count as blocked on a manual scheduler (runtime-clock.mjs continuation).
   if (scheduler === fallbackSchedulers.get(api)) {
-    scheduler.schedule(task, delayMs, { name: 'dataverse-async', continuation: false });
+    scheduler.schedule(task, delayMs, { name: 'dataverse-async', continuation: false, recurrence, label });
     return;
   }
   if (!ownHandles.has(api)) ownHandles.set(api, new Set());
@@ -566,7 +566,7 @@ export function defaultSchedule(api, task, delayMs = 0) {
       return task();
     },
     delayMs,
-    { name: 'dataverse-async', continuation: false },
+    { name: 'dataverse-async', continuation: false, recurrence, label },
   );
   if (handle !== null) handles.add(handle);
 }
@@ -845,7 +845,7 @@ function failInterruptedBackgroundOperation(row, stamp) {
 export async function install(
   api,
   {
-    schedule = (task, delayMs) => defaultSchedule(api, task, delayMs),
+    schedule = (task, delayMs, options) => defaultSchedule(api, task, delayMs, options),
     pageSize = 5000,
     notify = (url, body) => postCallback(api.store.traces, url, body),
   } = {},
@@ -889,21 +889,26 @@ export async function install(
   // A journaled write of single rows: it does not copy the tables it leaves alone.
   const writeRows = (fn) => api.change(() => store.transact(fn, { incremental: true }));
   // A task on a later tick; a failure is logged rather than thrown into the scheduler.
-  const defer = (task, delayMs = 0) =>
+  const defer = (task, delayMs = 0, options = {}) =>
     schedule(
       () => task().catch((error) => api.log?.('dataverse async task failed', { message: error?.message })),
       delayMs,
+      { label: () => 'a system job', ...options },
     );
   // jobId -> the token of its latest planned start: a job whose time was moved starts at the new time only, and once.
   const planned = new Map();
-  const planStart = (jobId, delayMs = 0) => {
+  const planStart = (jobId, delayMs = 0, options = {}) => {
     const token = {};
     planned.set(jobId, token);
-    defer(async () => {
-      if (planned.get(jobId) !== token) return;
-      planned.delete(jobId);
-      await start(jobId);
-    }, delayMs);
+    defer(
+      async () => {
+        if (planned.get(jobId) !== token) return;
+        planned.delete(jobId);
+        await start(jobId);
+      },
+      delayMs,
+      { ...options, label: () => rowOf(store, 'asyncoperation', jobId)?.name ?? 'a system job' },
+    );
   };
   const isCustomApi = (name) => store.tableRows('customapi').some((row) => row.uniquename === name);
   const active = new Map(); // jobId -> the token of the run allowed to continue; a newer run supersedes older ones
@@ -1480,7 +1485,7 @@ export async function install(
       mirrorState(row);
     });
     store.traces?.forget?.(`job:${jobId}`); // the next run does not belong to the request that made the job
-    planStart(jobId, waitFor(api.clock(), next));
+    planStart(jobId, waitFor(api.clock(), next), { recurrence: `bulk-delete:${jobId}` });
   }
 
   // The finished run of a recurring job as rows of its own: the job, its operation with the counts, and its failures.

@@ -9,7 +9,8 @@ Every host of one runtime shares one trace store: the Power Pages host, the stan
 canvas and code apps, the Dataverse Web API listener (with SOAP and TDS), the local identity provider and a SharePoint
 contract fixture server started with the store. A portal request, the Dataverse request it makes and the job it stages
 are one trace. Nothing leaves the machine. The request audit stays a separate ledger: each audit entry carries the
-`traceId` and `spanId` of its request, and the root span names its entry in the attribute `auditId`.
+`traceId` and `spanId` of its request, and the root span names its entry in the attribute `auditId`. Times are those of the
+computer; while the [server time](time.md) is moved, a root span and a log line also have `serverTime`.
 
 ## Levels
 

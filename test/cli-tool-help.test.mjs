@@ -59,6 +59,7 @@ const examples = {
   'capture-shell': ['--config', 'missing.yml', '--no-rich-text', '--strict'],
   trace: ['show', 'invented-id', '--config', 'missing.yml'],
   operations: ['set', 'plugin-step:invented', '--mode', 'placeholder', '--config', 'missing.yml'],
+  time: ['records', 'shift', '-3d', '--table', 'x_item', '--config', 'missing.yml'],
 };
 
 const helpFlags = (name, args) => [

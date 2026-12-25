@@ -80,8 +80,36 @@ function materializedFields(previous, fields) {
   return { ...Object.fromEntries(kept.map((name) => [name, next[name]])), ...next };
 }
 
+// The metadata names of a table whose schema name is not the capitalized logical one.
+const metadataNames = (table, previous) =>
+  table.schemaName ? { dataverseMetadata: { schemaName: table.schemaName, ...previous.dataverseMetadata } } : {};
+
+/** The mapping of a table that the site has and the runtime fills: one that a Solution or the user declares stays as it is. */
+function declareTable(state, entity, table) {
+  state.mappings[entity] ??= {
+    logicalName: entity,
+    entitySet: table.entitySet,
+    idColumn: table.idColumn,
+    nameColumn: table.nameColumn,
+    ownership: table.ownership,
+    ...metadataNames(table, {}),
+    fields: copy(table.fields),
+    relationships: {},
+  };
+}
+
+// Component rows that the project supplies itself stay, as they do for the portal (site-tables.mjs). A reload of a Solution
+// replaces the mapping, so the rows tell them from an earlier projection.
+function holdsOwnRows(state, entity, table) {
+  const rows = state.tables[entity] ?? [];
+  if (!table.websiteColumn || !rows.length || state.mappings[entity]?.modelDrivenSource === true) return false;
+  const projected = new Set(table.rows.map((row) => row[table.idColumn]));
+  return !rows.some((row) => projected.has(row[table.idColumn]));
+}
+
 function materializeProjection(state, projections, entity, table) {
-  if (!table.projected) return;
+  if (table.definitionOnly) declareTable(state, entity, table);
+  if (!table.projected || holdsOwnRows(state, entity, table)) return;
   const preserve = preservedColumns(table);
   const previousMapping = state.mappings[entity] ?? {};
   const relationships = { ...previousMapping.relationships };
@@ -94,12 +122,14 @@ function materializeProjection(state, projections, entity, table) {
   state.mappings[entity] = {
     ...previousMapping,
     modelDrivenSource: true,
+    ...(table.websiteColumn ? { siteComponents: true } : {}),
     logicalName: entity,
     entitySet: table.entitySet ?? previousMapping.entitySet ?? `${entity}s`,
     idColumn: table.idColumn,
     nameColumn: table.nameColumn,
     ownership: table.ownership ?? previousMapping.ownership ?? 'OrganizationOwned',
     ...(table.tableType ? { tableType: table.tableType } : {}),
+    ...metadataNames(table, previousMapping),
     fields: materializedFields(previousMapping.fields, table.fields),
     relationships,
     columnDefaults: {
@@ -150,14 +180,11 @@ export function createModelDrivenStorage({ store, tables, overlayOf }) {
     store.state.simulator ??= {};
     const settings = (store.state.simulator.modelDriven ??= {});
     settings.records ??= {};
-    const key = `${table.kind}/${id}`;
-    settings.records[key] =
-      event.operation === 'delete'
-        ? null
-        : {
-            ...settings.records[key],
-            ...overlayOf(table, sourceFields(event.row), sourceFields(event.previous)),
-          };
+    // A component's kind is a value of its row, so the overlay names it.
+    const deleted = event.operation === 'delete';
+    const patch = overlayOf(table, sourceFields(event.row), sourceFields(deleted ? event.row : event.previous));
+    const key = `${patch.kind ?? table.kind}/${id}`;
+    settings.records[key] = deleted ? null : { ...settings.records[key], ...patch };
   };
   const unsubscribe = store.addMutationObserver(observe, { matches: (event) => owns(event.entity) });
   const materialize = (state = store.state) => {
@@ -171,6 +198,7 @@ export function createModelDrivenStorage({ store, tables, overlayOf }) {
   const materializeRows = (projections) => {
     const { state } = store;
     for (const [entity, table] of Object.entries(projections)) {
+      if (holdsOwnRows(state, entity, table)) continue;
       const current = new Map((state.tables[entity] ?? []).map((row) => [row[table.idColumn], row]));
       const rows = materializedRows(state, entity, table, preservedColumns(table)).map((row) => {
         const before = current.get(row[table.idColumn]);

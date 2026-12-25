@@ -1,20 +1,41 @@
 // Shared local administration for every Mirage organization host. The caller enforces CSRF/origin.
 import { randomUUID, X509Certificate, createPublicKey } from 'node:crypto';
-import { dataverseSettings, GRANT_TYPES, isManagedIdentityResourceId, spaRedirectUris } from './dataverse-settings.mjs';
+import {
+  dataverseSettings,
+  faultRules,
+  GRANT_TYPES,
+  isManagedIdentityResourceId,
+  spaRedirectUris,
+} from './dataverse-settings.mjs';
 import { createApplicationUser, assignRoles, uuidV5 } from './dataverse-security.mjs';
 import { hashSecret, newClientSecret, certificateThumbprints } from './dataverse-auth.mjs';
 import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { changeWithBody } from './http-body.mjs';
 import { configuredPlatformValue, organizationSetting } from './platform-settings.mjs';
 import { classicWorkflowsView, runOverride } from './dataverse-workflows.mjs';
+// The service protection limits: a positive integer each, or null for no limit.
+const LIMIT_SETTINGS = {
+  requestsPer300s: 'the request limit',
+  executionMsPer300s: 'the execution time limit',
+  concurrentRequests: 'the concurrency limit',
+};
 const ENVIRONMENT_SETTINGS = [
   'auditing',
   'duplicateDetection',
   'tdsEnabled',
   'pluginTimeoutSeconds',
-  'requestsPer300s',
+  ...Object.keys(LIMIT_SETTINGS),
+  'faults',
 ];
 const error = (message, status = 400, code = 'INVALID_REQUEST') => Object.assign(new Error(message), { status, code });
+// The failure rules of a PATCH with the settings checks; null turns them off, as an empty list does.
+const checkFaults = (value) => {
+  try {
+    return faultRules(value ?? [], 'faults');
+  } catch (error_) {
+    throw error(`${error_.message}.`);
+  }
+};
 // The settings validator, with its message as the administration error.
 const checkSpaRedirectUris = (value, publicClient) => {
   try {
@@ -108,12 +129,23 @@ export function createDataverseAdmin({
       store.tableRows('organization').find((item) => lower(item.organizationid) === lower(dataverse.organizationId)) ??
       null;
     const auditing = () => organizationSetting(store, 'IsAuditEnabled') === true;
+    // The failure rules in force; absent when there are none.
+    const faultsView = () => {
+      const faults = environmentValue('faults', dataverseConfig.faults ?? []);
+      return faults.length ? { faults } : {};
+    };
     const environmentView = () => ({
+      ...faultsView(),
       auditing: auditing(),
       duplicateDetection: organizationRow()?.isduplicatedetectionenabled !== false,
       tdsEnabled: environmentValue('tdsEnabled', dataverseConfig.tds.enabled),
       pluginTimeoutSeconds: environmentValue('pluginTimeoutSeconds', dataverseConfig.pluginTimeoutSeconds),
-      requestsPer300s: environmentValue('requestsPer300s', dataverseConfig.serviceProtection?.requestsPer300s ?? null),
+      ...Object.fromEntries(
+        Object.keys(LIMIT_SETTINGS).map((name) => [
+          name,
+          environmentValue(name, dataverseConfig.serviceProtection?.[name] ?? null),
+        ]),
+      ),
       // Read once when the API starts: shown here, changed in the settings and restarted.
       restartRequired: {
         port: dataverseConfig.port,
@@ -148,7 +180,7 @@ export function createDataverseAdmin({
       ...identity,
       source: configuredIdentities.has(identity) ? 'settings' : 'runtime',
     });
-    const expiry = () => new Date(Date.now() + 2 * 365 * 24 * 3600 * 1000).toISOString();
+    const expiry = () => new Date(store.clock.now() + 2 * 365 * 24 * 3600 * 1000).toISOString();
     const NOT_AVAILABLE = (message) => error(message, 501, 'NOT_AVAILABLE');
     // A redirect URI lands in a form action and a Location header, so only http(s) is accepted; grants must be known.
     const httpUrl = (value) => {
@@ -263,7 +295,7 @@ export function createDataverseAdmin({
         await store.transact(() => {
           registrations().push({
             appId,
-            createdOn: new Date().toISOString(),
+            createdOn: new Date(store.clock.now()).toISOString(),
             secrets: [entry],
             certificates: [],
             publicClient: false,
@@ -630,12 +662,10 @@ export function createDataverseAdmin({
             body.pluginTimeoutSeconds > 3600)
         )
           throw error('pluginTimeoutSeconds must be an integer from 1 to 3600.');
-        if (
-          body.requestsPer300s !== undefined &&
-          body.requestsPer300s !== null &&
-          (!Number.isInteger(body.requestsPer300s) || body.requestsPer300s < 1)
-        )
-          throw error('requestsPer300s must be a positive integer, or null to turn the limit off.');
+        for (const [name, limit] of Object.entries(LIMIT_SETTINGS))
+          if (body[name] !== undefined && body[name] !== null && (!Number.isSafeInteger(body[name]) || body[name] < 1))
+            throw error(`${name} must be a positive integer, or null to turn ${limit} off.`);
+        const faults = body.faults === undefined ? undefined : checkFaults(body.faults);
         if ((body.auditing !== undefined || body.duplicateDetection !== undefined) && !organizationRow())
           throw error('Organization row not found.', 404, 'DATAVERSE_ORGANIZATION_NOT_FOUND');
         await store.transact(() => {
@@ -653,9 +683,12 @@ export function createDataverseAdmin({
           if (body.duplicateDetection !== undefined)
             organizationRow().isduplicatedetectionenabled = body.duplicateDetection;
           const environment = (store.state.dataverse.environment ??= {});
-          for (const key of ['tdsEnabled', 'pluginTimeoutSeconds', 'requestsPer300s'])
+          for (const key of ['tdsEnabled', 'pluginTimeoutSeconds', ...Object.keys(LIMIT_SETTINGS)])
             if (body[key] !== undefined) environment[key] = body[key];
+          if (faults !== undefined) environment.faults = faults;
         });
+        // A list that is set again counts from the start.
+        if (faults !== undefined) dataverse.faults?.reset();
         json(res, 200, environmentView());
       });
 

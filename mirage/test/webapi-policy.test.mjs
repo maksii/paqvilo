@@ -985,6 +985,17 @@ test('native lookup bindings do not publish target endpoints and enforce source 
     sim: 'WebApiColumnPermissionDenied',
   });
   assert.equal(app.store.snapshot().tables.account.find((row) => row.accountid === 'company').ownerid, 'person');
+  // The column list is not asked for the removal of a lookup; a column permission still is.
+  await fs.writeFile(
+    path.join(directory, 'Column.columnpermission.yml'),
+    'adx_columnpermissionid: no-update\nadx_columnpermissionprofileid: profile\nadx_columnname: companyid\nadx_permissions:\n- 746610001\n',
+  );
+  await app.reload();
+  const bound = () => app.store.snapshot().tables.contact.find((row) => row.fullname === 'Native bound row');
+  response = await call(`/_api/contacts(${bound().contactid})/company/$ref`, 'DELETE');
+  assert.equal(response.status, 403);
+  assert.deepEqual(await apiError(response), { code: '90040101', sim: 'WebApiColumnPermissionDenied' });
+  assert.equal(bound().companyid.id, 'company');
 });
 
 test('HTTP Web API field gates cover projection, selects, filters, expands, FetchXML joins and all writes; Liquid remains table-scoped', async (t) => {

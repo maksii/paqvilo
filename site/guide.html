@@ -978,7 +978,7 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                         width="1720"
                         height="1768"
                         loading="lazy"
-                        alt="The Inspect tab for the home page: a filter, section chips, the page with its template, and groups for page source files, page access rules and the template chain."
+                        alt="The Inspect tab for the home page: a filter, section chips, the page with its template, the identification check, and groups for page source files, page access rules and the template chain."
                       />
                       <a
                         class="spot"
@@ -997,35 +997,35 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                       <a
                         class="spot"
                         href="#lp-inspect-3"
-                        style="--x: 1.28%; --y: 17.76%; --w: 69.65%; --h: 2.71%"
+                        style="--x: 1.28%; --y: 17.76%; --w: 73.62%; --h: 2.73%"
                         aria-label="3. Sections"
                         ><span>3</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-inspect-4"
-                        style="--x: 1.28%; --y: 21.38%; --w: 95.7%; --h: 8.37%"
+                        style="--x: 1.28%; --y: 21.38%; --w: 97.44%; --h: 8.37%"
                         aria-label="4. Page and template"
                         ><span>4</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-inspect-5"
-                        style="--x: 1.28%; --y: 45.08%; --w: 95.7%; --h: 5.43%"
+                        style="--x: 1.28%; --y: 52.02%; --w: 97.44%; --h: 5.41%"
                         aria-label="5. Open or copy the source"
                         ><span>5</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-inspect-6"
-                        style="--x: 1.28%; --y: 71.44%; --w: 95.7%; --h: 5.49%"
+                        style="--x: 1.28%; --y: 78.38%; --w: 97.44%; --h: 5.49%"
                         aria-label="6. Access rules"
                         ><span>6</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-inspect-7"
-                        style="--x: 1.28%; --y: 78.05%; --w: 95.7%; --h: 3.62%"
+                        style="--x: 1.28%; --y: 85%; --w: 97.44%; --h: 3.6%"
                         aria-label="7. Template chain"
                         ><span>7</span></a
                       >
@@ -1040,8 +1040,8 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                     </li>
                     <li id="lp-inspect-3">
                       <b>Sections:</b> <b>Page &amp; templates</b>, <b>Forms &amp; controls</b>,
-                      <b>Tables &amp; access</b>, <b>Files &amp; snippets</b>, and <b>Not found</b> for what the page
-                      uses but your sources lack.
+                      <b>Tables &amp; access</b>, <b>Files &amp; snippets</b>, and <b>Unresolved</b> for missing or
+                      ambiguous references and source diagnostics.
                     </li>
                     <li id="lp-inspect-4">
                       <b>The page</b>, its template and publishing state. On a live portal Inspect says that web-role
@@ -1072,7 +1072,7 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                         width="1720"
                         height="1768"
                         loading="lazy"
-                        alt="The Inspect tab with a heading selected on the page. It is headed Likely source file, Home, h2, and lists Contained in: Home, web page; and Source files: the page copy and the page template, both marked Likely with the reason for the match."
+                        alt="The Inspect tab with a heading selected on the page. It is headed Source file, Home, h2, and lists Contained in: Home, web page; and Source files: the page copy, marked Exact, and the page template, marked Likely, each with its line and the reason for the match."
                       />
                       <a
                         class="spot"
@@ -1091,28 +1091,28 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                       <a
                         class="spot"
                         href="#lp-element-3"
-                        style="--x: 93.26%; --y: 22.62%; --w: 3.26%; --h: 3.17%"
+                        style="--x: 95%; --y: 22.64%; --w: 3.26%; --h: 3.17%"
                         aria-label="3. Clear the selection"
                         ><span>3</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-element-4"
-                        style="--x: 2.33%; --y: 31.45%; --w: 93.6%; --h: 4.64%"
+                        style="--x: 2.33%; --y: 31.42%; --w: 95.35%; --h: 4.64%"
                         aria-label="4. Containing page, form or list"
                         ><span>4</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-element-5"
-                        style="--x: 2.33%; --y: 40.55%; --w: 85.47%; --h: 7.41%"
+                        style="--x: 2.33%; --y: 40.57%; --w: 87%; --h: 9.42%"
                         aria-label="5. File matching evidence"
                         ><span>5</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-element-6"
-                        style="--x: 88.37%; --y: 42.65%; --w: 6.63%; --h: 3.17%"
+                        style="--x: 86%; --y: 43.64%; --w: 10.75%; --h: 3.17%"
                         aria-label="6. Open or copy a source reference"
                         ><span>6</span></a
                       >
@@ -1128,7 +1128,8 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                     <li id="lp-element-4"><b>Contained in:</b> the page, form or list around the element.</li>
                     <li id="lp-element-5">
                       <b>Source files</b> with a state each: <b>Exact</b>, <b>Likely</b>, <b>Conflict</b>,
-                      <b>Not found</b> or <b>Outdated</b>, and the reason, here a markup match on a parent element.
+                      <b>Not found</b> or <b>Outdated</b>, and the reason. Here the page copy is <b>Exact</b>, with its
+                      line, and the template is <b>Likely</b> from a markup match on a parent element.
                     </li>
                     <li id="lp-element-6">
                       <b>Open</b> the file in your editor at the matching line, or copy the reference.
@@ -1331,33 +1332,33 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                         width="1720"
                         height="1768"
                         loading="lazy"
-                        alt="The panel in Online mode. The switch is on Online, a banner says: Overrides are off, this is the page exactly as online serves it, with a Back to local button. The file list says: Online mode, switch back to Local to lay your sources over the site."
+                        alt="The panel in Online mode. The switch is on Online. Below the page's own files, a banner says: Overrides are off, this is the page exactly as online serves it, with a Back to local button."
                       />
                       <a
                         class="spot"
                         href="#lp-online-1"
-                        style="--x: 65.06%; --y: 1.36%; --w: 12.5%; --h: 2.71%"
+                        style="--x: 66.1%; --y: 1.35%; --w: 11.34%; --h: 2.71%"
                         aria-label="1. Selected mode"
                         ><span>1</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-online-2"
-                        style="--x: 1.28%; --y: 70.36%; --w: 84.3%; --h: 4.64%"
+                        style="--x: 1.28%; --y: 81.15%; --w: 83.5%; --h: 4.62%"
                         aria-label="2. Overrides banner"
                         ><span>2</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-online-3"
-                        style="--x: 86.16%; --y: 71.15%; --w: 11.4%; --h: 3.05%"
+                        style="--x: 85.53%; --y: 81.95%; --w: 12.02%; --h: 3.03%"
                         aria-label="3. Back to local"
                         ><span>3</span></a
                       >
                       <a
                         class="spot"
                         href="#lp-online-4"
-                        style="--x: 1.28%; --y: 75.85%; --w: 97.44%; --h: 10.75%"
+                        style="--x: 1.28%; --y: 22.38%; --w: 97.44%; --h: 57.66%"
                         aria-label="4. File list in Online mode"
                         ><span>4</span></a
                       >
@@ -1371,7 +1372,9 @@ node examples/implicit-grant/run-local.mjs</code></pre>
                       version it is.
                     </li>
                     <li id="lp-online-3"><b>Back to local</b> lays your files over the site again.</li>
-                    <li id="lp-online-4"><b>The list is empty</b> in this mode: nothing local is applied.</li>
+                    <li id="lp-online-4">
+                      <b>Nothing local is applied</b> in this mode. The panel still lists the page's own files.
+                    </li>
                   </ol>
                 </section>
               </div>

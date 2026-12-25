@@ -107,6 +107,14 @@ A key without a dedicated form appears in the **More settings** editor of its st
 snippet validated on save. `secrets`, `connections` and `dataverse.applications` accept references only; their values
 are redacted in the guided view. The document editor edits every setting and can repair invalid YAML.
 
+A value with keys inside it, such as `observed`, `environments` or `sourceProfiles`, is one YAML box; its (i) links the
+page that lists those keys, for example [observed platform behaviour](configuration.md#observed-platform-behaviour).
+
+The sites of a [shared organization](../mirage/docs/toolkit-integration.md#shared-organizations) keep their Solutions,
+data modules, simulation, Web API and outside services under `organizations.<name>`. Their forms say so and a save of
+such a key on the site is refused. Edit `organizations` under **What to run > More settings**, or, when it holds secrets
+or connections, in **Settings file**.
+
 ## Configure through the page
 
 - **Layers.** The shared layer is the team catalogue; the personal layer is the ignored `paqvilo.config.local.yml`.
@@ -114,6 +122,10 @@ are redacted in the guided view. The document editor edits every setting and can
   `.env` choices without exposing `.env` contents or discovery records, and does not edit them. In a catalogue session,
   each `sites.<id>.mirage.project` file inside the catalogue folder is a further layer, `project:<site>`. A project
   file's [local file](configuration.md#personal-project-settings) is applied and named, but edited outside the page.
+- **One file per value.** A **More settings** row shows and saves only what the file under **Save to** (or a linked
+  project file) says, and names what another file sets. A shared save never takes a value from a personal file: when a
+  guided form would copy one into the shared list or mapping, the save is refused and nothing is written. Save it under
+  personal, or change the shared file in **Settings file**.
 - **Paths.** Catalogue website exports and Solution folders resolve from `sourceRoot`. Canvas app folders and
   model-driven script folders resolve from the settings folder. Use **All settings > Exported files** to add
   these folders. Setting [model-driven client sources](../mirage/docs/model-driven-customizations.md) replaces

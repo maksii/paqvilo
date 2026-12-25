@@ -10,6 +10,7 @@ import { importPortal } from '../lib/importer.mjs';
 import { buildPermissionModel } from '../lib/permissions.mjs';
 import { applySolutionData } from '../lib/solution-data.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const id = (tail) => `30000000-0000-4000-8000-0000000000${tail}`;
 const [ME, ACCOUNT, MEMBER, ORDER] = [id('0c'), id('0a'), id('70'), id('61')];
@@ -728,7 +729,7 @@ test('a state of an earlier release without the kept rules opens as before', asy
   let runtime = await start({ permissionSource: 'exported' });
   await runtime.app.close();
   const file = path.join(directory, 'state', 'state.json');
-  const { configuredPermissions, ...earlier } = JSON.parse(await fs.readFile(file, 'utf8'));
+  const { configuredPermissions, ...earlier } = await readStateFile(file);
   assert.equal(configuredPermissions.length, PERMISSIONS.length);
   await fs.writeFile(file, JSON.stringify(earlier));
   runtime = await start();

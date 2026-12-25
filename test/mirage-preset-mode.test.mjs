@@ -16,6 +16,7 @@ import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ownStartedRuntimes } from './helpers/mirage-runtimes.mjs';
 import { boundedCommand, RUNTIME_COMMAND_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { countOperations, operationBudget } from './helpers/operation-budget.mjs';
+import { readStateFile } from '../mirage/lib/state-storage.mjs';
 const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
 
 test(
@@ -71,11 +72,11 @@ test(
       assert.equal(first.status, 0, first.stdout + first.stderr);
       const started = JSON.parse(first.stdout);
       assert.equal(started.runtime.startupPreset.applied, true);
-      const firstState = JSON.parse(fs.readFileSync(started.stateFile, 'utf8'));
+      const firstState = await readStateFile(started.stateFile);
       assert.equal(firstState.simulator.activeExperiment.id, 'tiny-config');
       assert.equal(firstState.simulator.portalOverrides.snippets.Synthetic, 'Startup override');
       assert.equal((await run('stop', '--site', 'fixture', '--json')).status, 0);
-      const state = JSON.parse(fs.readFileSync(started.stateFile, 'utf8'));
+      const state = await readStateFile(started.stateFile);
       state.tables.widget.push({ widgetid: 'local', name: 'Local' });
       fs.writeFileSync(started.stateFile, JSON.stringify(state));
       catalog.defaults.mirage.presetMode = 'always';
@@ -86,9 +87,7 @@ test(
       assert.equal(second.status, 0, second.stdout + second.stderr);
       const kept = JSON.parse(second.stdout);
       assert.equal(kept.runtime.startupPreset.applied, false);
-      assert.ok(
-        JSON.parse(fs.readFileSync(kept.stateFile, 'utf8')).tables.widget.some((row) => row.widgetid === 'local'),
-      );
+      assert.ok((await readStateFile(kept.stateFile)).tables.widget.some((row) => row.widgetid === 'local'));
       // Three readers of the running runtime: a start that reuses it and prints text, and the status in both forms.
       const [text, status, listed] = await Promise.all([
         run('start', '--site', 'fixture'),

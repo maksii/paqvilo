@@ -179,6 +179,8 @@ export function createModelDrivenHandler({
   portalUrl = () => '/',
   // The origin of the listener that received the request (req → origin or null): a table read names it in its continuation.
   listenerOrigin = () => null,
+  // The server's time for the app's page (page-clock.mjs), or null.
+  pageClock = null,
 }) {
   const mapLimits = { assetBytes: 16 * 1024 * 1024, totalBytes: 64 * 1024 * 1024 };
   for (const [key, value] of Object.entries(sourceMapLimits)) {
@@ -313,10 +315,13 @@ export function createModelDrivenHandler({
               .replace('__MIRAGE_TRACE_ID__', () => traceHeader(res, 'x-trace-id'))
               .replace('__MIRAGE_TRACE_PARENT__', () => traceHeader(res, 'x-sim-span-id'))
               .replace('__MIRAGE_PORTAL__', () => escapeHtml(portalUrl() ?? ''));
+          const clockScript = shell ? pageClock?.script() : null,
+            clockHash = clockScript ? ' ' + pageClock?.hash(clockScript) : '';
+          if (clockScript) content = content.replace('<head>', () => `<head><script>${clockScript}</script>`);
           // Only explicitly trusted local Solution scripts are served by the resource allowlist.
           res.setHeader(
             'content-security-policy',
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
+            `default-src 'self'; script-src 'self'${clockHash}; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'`,
           );
           res.writeHead(200, { 'content-type': shell ? 'text/html; charset=utf-8' : assets[name] });
           res.end(req.method === 'HEAD' ? undefined : content);

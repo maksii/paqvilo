@@ -545,7 +545,9 @@ for (const [standalone, steps] of [
     assert.deepEqual(await read(), last);
     await organization(sim, 'PUT', definition('fax'), original);
     assert.deepEqual(await read(), original);
-    const refused = await callOrganization(sim, 'PUT', definition('fax'), { ...original, HasNotes: true });
+    // Fax has notes (live list-bg-enhanced c-look entities, 2026-12-25, two runs).
+    assert.equal(original.HasNotes, true);
+    const refused = await callOrganization(sim, 'PUT', definition('fax'), { ...original, HasNotes: false });
     assert.equal(refused.status, 400);
   });
 

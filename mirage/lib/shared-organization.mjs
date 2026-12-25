@@ -42,6 +42,7 @@ export function sharedOrganizationHost() {
     bindStore,
     current,
     projections,
+    siteTables: [],
     // Every portal is loaded.
     complete: false,
     companionPortals: [],
@@ -57,6 +58,40 @@ export function sharedOrganizationHost() {
       return (...args) => scopes.run(site, fn, ...args);
     },
   };
+}
+
+/**
+ * The site tables (data.mjs setSiteTables) of one site with those of its siblings: the organization holds the web role
+ * memberships of every site, whichever site or service reads them. `providers` grows while the sites start.
+ */
+export function sharedSiteTables(own, providers) {
+  let parts = [],
+    merged = null;
+  return () => {
+    const next = [own, ...providers.filter((provider) => provider !== own)].map((provider) => provider());
+    if (merged && next.length === parts.length && next.every((part, index) => part === parts[index])) return merged;
+    parts = next;
+    merged = next.length === 1 ? next[0] : mergeSiteTables(next);
+    return merged;
+  };
+}
+function mergeSiteTables(parts) {
+  const tables = {},
+    relationships = {};
+  for (const part of parts) {
+    for (const [logical, table] of Object.entries(part.tables)) {
+      const { idColumn } = table.mapping;
+      const seen = new Set(tables[logical]?.rows.map((row) => row[idColumn]));
+      tables[logical] = {
+        ...table,
+        ...tables[logical],
+        rows: [...(tables[logical]?.rows ?? []), ...table.rows.filter((row) => !seen.has(row[idColumn]))],
+      };
+    }
+    for (const [logical, navigations] of Object.entries(part.relationships ?? {}))
+      relationships[logical] = { ...navigations, ...relationships[logical] };
+  }
+  return { ...parts[0], tables, relationships };
 }
 
 // A single model-driven mutation observer needs the union of the exported site management rows.
@@ -217,7 +252,8 @@ export function sharedPortalOptions(primary, portal) {
 // Sparse model-driven edits do not contain the website lookup unless the edit changed it. Preserve
 // the website identity independently of edited fields when composing a shared organization.
 export function sharedOverlay(overlay, table, row, previous) {
-  const website = table.kind === 'website' ? row[table.idColumn] : row[table.prefix + 'websiteid'];
+  const website =
+    table.kind === 'website' ? row[table.idColumn] : row[table.websiteColumn ?? table.prefix + 'websiteid'];
   return {
     ...overlay(table, row, previous),
     _website: website?.id ?? website,

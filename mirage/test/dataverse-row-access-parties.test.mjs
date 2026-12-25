@@ -244,7 +244,9 @@ describe('a team role with a record filter', () => {
     await org.store.transact(() => {
       org.store.state.tables.recordfilter = [];
     });
+    const outside = org.store.outsideReads;
     const seen = await visible();
+    assert.ok(org.store.outsideReads > outside, 'an answer of a filter that can name the time is never kept');
     await org.store.transact(() => {
       org.store.state.tables.recordfilter = saved;
     });

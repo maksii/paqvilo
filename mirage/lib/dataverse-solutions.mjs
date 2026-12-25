@@ -1018,6 +1018,33 @@ function addSolutionMemberRoots(store, solutionId, roots) {
   }
 }
 
+// The columns that a table in the solution with all its parts brings to the export although they are no members: the ones that a
+// request or an import added or changed, but not one that only a managed solution defines. A lookup needs its relationship,
+// which is a member of its own.
+function wholeTableColumns(api, logical, relationships) {
+  const { state } = api.store;
+  const mapping = state.mappings?.[logical];
+  if (!mapping) return [];
+  const noted = Object.values(state.dataverse?.solutionComponents ?? {})
+    .flat()
+    .filter((entry) => entry.kind === 'attribute' && lower(entry.logical) === logical)
+    .map((entry) => lower(entry.name));
+  const added = Object.entries(state.dataverse?.customColumns?.[logical] ?? {})
+    .filter(([, field]) => field.columnMetadata?.isCustomField !== false)
+    .map(([name]) => name);
+  const hasRelationship = (name) =>
+    Object.entries(mapping.relationships ?? {}).some(
+      ([nav, rel]) => !rel.many && rel.from === name && relationships.has(lower(rel.schemaName ?? `${logical}_${nav}`)),
+    );
+  return [...new Set([...added, ...noted])].filter((name) => {
+    const field = mapping.fields?.[name];
+    if (!field || mapping.fields[/^(.+)_name$/.exec(name)?.[1]]?.dataverseType === 'file') return false; // comes with its file
+    if (LOOKUPS.has(field.dataverseType) && !hasRelationship(name)) return false;
+    const layer = managedLayerOf(api, 'attribute', logical, name);
+    return !layerStack(layer).length || activeOnTop(api, layer);
+  });
+}
+
 // The archive for one solution: the components of the Solution source it was loaded from, and the ones recorded by the metadata
 // writes that named it.
 async function buildSolutionArchive(api, row, { managed = false } = {}) {
@@ -1045,6 +1072,19 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   for (const entry of entries)
     if (entry.kind === 'attribute')
       attributes.set(lower(entry.logical), [...(attributes.get(lower(entry.logical)) ?? []), lower(entry.name)]);
+  const tables = new Set(
+    entries.filter(({ kind, behavior }) => kind === 'entity' && behavior !== 1).map(({ logical }) => lower(logical)),
+  );
+  const relationshipNames = new Set(
+    entries.filter(({ kind }) => kind === 'relationship').map(({ name }) => lower(name)),
+  );
+  const wholeTables = new Set(
+    entries.filter(({ kind, behavior }) => kind === 'entity' && !behavior).map(({ logical }) => lower(logical)),
+  );
+  for (const logical of wholeTables) {
+    const columns = wholeTableColumns(api, logical, relationshipNames);
+    attributes.set(logical, [...new Set([...(attributes.get(logical) ?? []), ...columns])]);
+  }
   const roots = [],
     entities = [],
     relationships = [],
@@ -1056,9 +1096,6 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const uniqueEntries = { seen, tables: intersect };
   const parts = { roots, entities, relationships, optionSets, source, declared, imageConfigs, formulas };
   for (const entry of entries) addSolutionArchiveComponent(state, entry, uniqueEntries, attributes, parts);
-  const tables = new Set(
-    entries.filter(({ kind, behavior }) => kind === 'entity' && behavior !== 1).map(({ logical }) => lower(logical)),
-  );
   addColumnsOfOtherTables(state, attributes, tables, parts);
   addSolutionMemberRoots(api.store, row.solutionid, roots);
   latestSolutionAssetEntries(state, row.solutionid); // verify every persisted entry before exporting
@@ -1127,7 +1164,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
       writeJoinedRecords(root, present, {
         state,
         solution: row,
-        wholeTables: tables,
+        wholeTables,
         rowsOf: (table) => api.store.tableRows(table, { readOnly: true }),
         contentOf: (item) => contentOf(api, item),
       }),

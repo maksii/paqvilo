@@ -346,7 +346,8 @@ test('classic PAC YAML with an explicit enhanced model supplies component rows a
   const role = await get(`/_api/powerpagecomponents(${PUBLISHER})?$select=name,content,powerpagecomponenttype`);
   assert.equal(role.status, 200);
   assert.equal(role.body.powerpagecomponenttype, 11);
-  assert.equal(JSON.parse(role.body.content).adx_description, 'Source description');
+  // Content names have no prefix (live list-bg-enhanced c-look components, 2026-12-25, two runs).
+  assert.equal(JSON.parse(role.body.content).description, 'Source description');
   const components = await get('/_api/powerpagecomponents?$select=name,powerpagecomponenttype');
   assert.equal(components.status, 200);
   assert.equal(components.body.value.length, 6, 'website and unknown YAML kinds are not site component rows');

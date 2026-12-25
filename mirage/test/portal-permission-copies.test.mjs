@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const id = (tail) => `50000000-0000-4000-8000-0000000000${tail}`;
 const ME = id('0c');
@@ -215,12 +216,25 @@ test('a reset copies the export of each site anew, a preset with permissions rep
   assert.deepEqual(await runtime.open(), { contoso: 'x_a1', fabrikam: 'x_a1' });
 });
 
+test('a preset of local rules under the exported grants leaves each site its copies', async (t) => {
+  const { start } = await fixture(t);
+  let runtime = await start('contoso');
+  const rule = { id: 'local', entity: 'x_b1', operations: ['read'], scope: 'global', roles: ['Member'] };
+  await runtime.admin('contoso', 'POST', '/presets', { id: 'own', permissionSource: 'exported', permissions: [rule] });
+  await runtime.admin('contoso', 'POST', '/presets/own/apply', {});
+  await runtime.app.close();
+  // The second site starts after the preset.
+  runtime = await start('contoso', 'fabrikam');
+  await runtime.admin('contoso', 'PATCH', '/config', { permissionSource: 'configured' });
+  assert.deepEqual(await runtime.open(), { contoso: 'x_a1 x_a2 x_b1', fabrikam: 'x_b1 x_b2' });
+});
+
 test('a site without copies in a state of an earlier release gets them once', async (t) => {
   const { start, stateFile } = await fixture(t);
   let runtime = await start('contoso');
   await runtime.admin('contoso', 'DELETE', route('x_a1'));
   await runtime.app.close();
-  assert.equal(JSON.parse(await fs.readFile(stateFile, 'utf8')).simulator.permissionWebsites, undefined);
+  assert.equal((await readStateFile(stateFile)).simulator.permissionWebsites, undefined);
   runtime = await start('fabrikam', 'contoso');
   assert.deepEqual(await runtime.open(), { contoso: 'x_a2', fabrikam: 'x_b1 x_b2' });
   for (const table of ['x_b1', 'x_b2']) await runtime.admin('fabrikam', 'DELETE', route(table));
@@ -263,7 +277,7 @@ test('without a grant source of its own, a group uses the exported permissions a
 test('a stored rule whose web roles differ counts on each site for the ones in both lists', async (t) => {
   const { start, stateFile } = await fixture(t);
   await (await start('contoso', 'fabrikam')).app.close();
-  const stored = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+  const stored = await readStateFile(stateFile);
   const rule = (name, table, lists) => ({ id: name, entity: table, operations: ['read'], scope: 'global', ...lists });
   const rules = [
     rule('second', 'x_a1', { roleIds: [roleId('b')] }),
@@ -297,7 +311,7 @@ test('a stored rule whose web roles differ counts on each site for the ones in b
       assert.deepEqual(named.map(({ id: name }) => name).sort(), ['apart', 'mixed'], `${order.join()}: ${site}`);
     }
     await app.close();
-    const saved = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    const saved = await readStateFile(stateFile);
     const kept = new Map(
       [...saved.permissions, ...(saved.configuredPermissions ?? [])].map((entry) => [entry.id, entry]),
     );

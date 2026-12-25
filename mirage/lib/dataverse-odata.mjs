@@ -1190,10 +1190,23 @@ function cdsErrorAnnotations(prefer, { code, status, method, logical, requestId,
 /** Store error -> { status, body, headers }. Dataverse innerCode wins, then the store code, then the status. */
 export function dataverseError(
   error,
-  { prefer, logical, requestId, origin, tenantId, id, method, errorStacks, errorTemplates, attributeErrorContext } = {},
+  {
+    prefer,
+    logical,
+    requestId,
+    origin,
+    authorityOrigin = origin,
+    tenantId,
+    id,
+    method,
+    errorStacks,
+    errorTemplates,
+    attributeErrorContext,
+  } = {},
 ) {
   const details = error?.details ?? {};
-  if (error?.code === 'Unauthorized') return unauthorizedDataverseError(details, requestId, origin, tenantId);
+  if (error?.code === 'Unauthorized')
+    return unauthorizedDataverseError(details, requestId, { origin, authorityOrigin, tenantId });
   if (details.routing)
     return {
       status: error.status ?? 400,
@@ -1247,7 +1260,7 @@ export function dataverseError(
   return { status, body, headers, ...(unmetered ? { unmetered: true } : {}) };
 }
 
-function unauthorizedDataverseError(details, requestId, origin, tenantId) {
+function unauthorizedDataverseError(details, requestId, { origin, authorityOrigin, tenantId }) {
   // Every bearer refusal is the front end's, before the service: no OData headers, an empty text/html page, the reason it
   // names and a challenge without error parameters whatever the token (live gaps errors.no-token, cov2-cross auth-*). The
   // authority is this simulator's own, so authorization_uri names it where the service names login.microsoftonline.com.
@@ -1271,7 +1284,8 @@ function unauthorizedDataverseError(details, requestId, origin, tenantId) {
         : {}),
       ...(details.challenge ? { 'x-content-type-options': 'nosniff' } : {}),
       'WWW-Authenticate':
-        details.challenge ?? `Bearer authorization_uri=${origin}/${tenantId}/oauth2/authorize, resource_id=${origin}/`,
+        details.challenge ??
+        `Bearer authorization_uri=${authorityOrigin}/${tenantId}/oauth2/authorize, resource_id=${origin}/`,
     },
   };
 }

@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { VAULT_KEY_FILE } from './flow-vault.mjs';
 import { SESSION_FILE } from './offline-state.mjs';
+import { SITE_KEY_FOLDER } from './site-signing-key.mjs';
 
 // Folders that hold nothing but runtime data: file bytes, endpoint keys, built scripts and traces.
-const FOLDERS = new Set(['blobs', 'azure-endpoints', 'connector-scripts', 'traces']);
+const FOLDERS = new Set(['blobs', 'azure-endpoints', 'connector-scripts', 'traces', SITE_KEY_FOLDER]);
 // Folders that an export may have as well (an enhanced site keeps its records in Assets/): only the files of the caches.
 const CACHE_FILE = /^cache[\\/](?:solution-sources|portal-sources|solution-discovery)\.json(?:\.|$)/;
 const ASSET_FILE =

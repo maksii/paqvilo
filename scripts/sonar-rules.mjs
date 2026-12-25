@@ -42,6 +42,7 @@ const UNICORN_RULES = [
   'prefer-class-fields', // S7757
   'prefer-math-trunc', // S7767
   'prefer-structured-clone', // S7784
+  'no-thenable', // S7739
 ];
 
 /** The SonarJS key (S<number>) of a sonarjs rule, from its documentation link; undefined for other plugins. */

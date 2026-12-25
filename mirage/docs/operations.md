@@ -540,7 +540,8 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
   fails the action. Response headers are validated locally.
 - **Variables** must be declared at the global workflow level (nested declarations are rejected unless mocked or
   disabled) and get no inferred default without an initial value.
-- **Not approximated:** an action-level `retryPolicy`, `operationOptions`, `limit` (except on `Until`, and `timeout` on a
+- **Not approximated:** an action-level `retryPolicy`, `operationOptions` (except `Sequential` on a `Foreach` and
+  `DisableAsyncPattern` on an `Http` or connector action), `limit` (except on `Until`, and `timeout` on an `Http` or
   connector action, which has no effect) or
   `staticResults`, an enabled `runtimeConfiguration.staticResult`, and arbitrary external connectors. A connector
   action accepts `runtimeConfiguration.secureData` and `inputs.retryPolicy` ([flow runs](#flow-runs-waits-and-approvals)).

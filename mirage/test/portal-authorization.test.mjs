@@ -7,7 +7,8 @@ import fs from 'node:fs/promises';
 import { signInHeaders } from '../testing.mjs';
 import { platformChangeDiagnostics } from '../lib/platform-changes.mjs';
 import { buildSourceGraph } from '../lib/source-graph.mjs';
-import { portalAuthorizationModel } from '../lib/portal-authorization.mjs';
+import { createPortalAuthorization, portalAuthorizationModel } from '../lib/portal-authorization.mjs';
+import { observedConfig } from '../lib/project-config.mjs';
 import { runExportedServerLogic } from '../lib/exported-operations.mjs';
 import { createPrincipals } from '../lib/dataverse-security.mjs';
 import { portalRecordWrites } from '../lib/form-service.mjs';
@@ -784,8 +785,8 @@ test('generated security roles grant every scope at depth 16 through the record 
     `<fetch mapping="logical"><entity name="${root}"><filter type="and"><filter type="or">${branches}</filter></filter></entity></fetch>`;
   const contactBranch = (to) =>
     `<link-entity name="contact" from="contactid" to="${to}" link-type="any">${MAPPING_INNER}</link-entity>`;
-  const accountBranch = (to) =>
-    `<link-entity name="account" from="accountid" to="${to}" link-type="any"><link-entity name="powerpagesusermapping" from="parentcustomerid" to="accountid" link-type="inner"><filter><condition attribute="systemuser" operator="eq-userid" /></filter></link-entity></link-entity>`;
+  const accountBranch = (to, type = 'any') =>
+    `<link-entity name="account" from="accountid" to="${to}" link-type="${type}"><link-entity name="powerpagesusermapping" from="parentcustomerid" to="accountid" link-type="inner"><filter><condition attribute="systemuser" operator="eq-userid" /></filter></link-entity></link-entity>`;
   assert.deepEqual(grants.get('prvReadX_item'), {
     mask: 16,
     fetchxml: '<fetch mapping="logical"><entity name="x_item" /></fetch>',
@@ -802,7 +803,7 @@ test('generated security roles grant every scope at depth 16 through the record 
     mask: 16,
     fetchxml: filtered(
       'x_line',
-      `<filter type="and"><link-entity name="x_order" from="x_orderid" to="x_orderid" link-type="any">${accountBranch('x_accountid')}</link-entity></filter>`,
+      `<link-entity name="x_order" from="x_orderid" to="x_orderid" link-type="any">${accountBranch('x_accountid', 'inner')}</link-entity>`,
     ),
   });
   assert.deepEqual(grants.get('prvReadContact'), {
@@ -826,8 +827,8 @@ test('generated security roles grant every scope at depth 16 through the record 
   assert.deepEqual(
     fixture.sim.store
       .tableRows('powerpagesusermapping')
-      .map((row) => [row.contact.id, row.systemuser.id, row.parentcustomerid?.id ?? null]),
-    [['alex', user.systemuserid, 'acme']],
+      .map((row) => [row.contact.id, row.systemuser.id, row.parentcustomerid?.id ?? null, row.siteid.logical_name]),
+    [['alex', user.systemuserid, 'acme', 'powerpagesite']],
   );
 });
 
@@ -944,4 +945,61 @@ test('a team holding a generated role reaches rows only through filters that nee
   assert.match(access('x_item', 'i2'), /ReadAccess/, 'Global: the unfiltered record filter');
   assert.doesNotMatch(access('x_order', 'o1'), /ReadAccess/, 'Account: the filter needs the visitor');
   assert.doesNotMatch(access('x_item', 'i1'), /WriteAccess/, 'Contact: the filter needs the visitor');
+});
+
+// @test-kind contract: observed.recordFilterDelaySeconds keeps the generated roles in their former state, also a filter that is now too wide, until the time has passed; without it a change applies at once
+test('a delay keeps the former record filters until its time has passed', async (t) => {
+  const rule = (scope) => ({
+    id: 'p1',
+    entity: 'x_item',
+    operations: ['read'],
+    roleIds: ['r1'],
+    scope,
+    field: 'x_contactid',
+  });
+  const mapped = async (delaySeconds) => {
+    let time = 0;
+    const found = [];
+    const { sim } = await site(t, 3);
+    const { store } = sim;
+    const others = new Set(store.tableRows('recordfilter').map((row) => row.recordfilterid));
+    await store.transact(() => (store.state.permissions = [rule('global')]));
+    const bridge = createPortalAuthorization({
+      store,
+      website: () => ({ id: 's1', enhancedauthorization: 3 }),
+      portal: () => ({ records: [{ kind: 'webrole', id: 'r1', name: 'Member' }] }),
+      principals: createPrincipals(store),
+      organizationId: store.tableRows('organization')[0].organizationid,
+      diagnostic: (entry) => found.push(entry.code),
+      delaySeconds: () => delaySeconds,
+      now: () => time,
+    });
+    const filter = async (at) => {
+      time = at;
+      await bridge.prepare({ contactId: 'c1', roleIds: ['r1'], roleSource: 'memberships' });
+      return (
+        store
+          .tableRows('recordfilter')
+          .find((row) => row.displayname === 'Pages_prvReadX_item' && !others.has(row.recordfilterid))?.fetchxml ?? null
+      );
+    };
+    return { store, filter, found };
+  };
+  const wide = '<fetch mapping="logical"><entity name="x_item" /></fetch>';
+  const late = await mapped(300);
+  assert.equal(await late.filter(0), wide, 'the first request applies the permissions of the start');
+  await late.store.transact(() => (late.store.state.permissions = [rule('contact')]));
+  assert.equal(await late.filter(1_000), wide);
+  await late.store.transact(() => (late.store.state.permissions = []));
+  assert.equal(await late.filter(300_999), wide, 'the time runs from the first change');
+  assert.equal(await late.filter(301_000), null, 'then the state of that moment applies');
+  assert.deepEqual(late.found, ['PORTAL_AUTHORIZATION_ROLES_DELAYED']);
+  const prompt = await mapped(0);
+  assert.equal(await prompt.filter(0), wide);
+  await prompt.store.transact(() => (prompt.store.state.permissions = [rule('contact')]));
+  assert.match(await prompt.filter(1), /x_contactid/);
+  assert.deepEqual(prompt.found, []);
+  assert.equal(observedConfig({ recordFilterDelaySeconds: 300 }).recordFilterDelaySeconds, 300);
+  for (const recordFilterDelaySeconds of [-1, 1.5, '300', 86401])
+    assert.throws(() => observedConfig({ recordFilterDelaySeconds }), /an integer from 0 through 86400/);
 });

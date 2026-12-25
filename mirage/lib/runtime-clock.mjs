@@ -44,7 +44,7 @@ export const clockFunction = (clock) => (typeof clock === 'function' ? clock : (
 // saw 0.9 to 1.3 s steps on its WSL runners). A larger backward move is a deliberate clock set (fixedClock.set, a reset to an
 // earlier time) and is honoured.
 const CLOCK_STEP_HOLD_MS = 5000;
-const heldStamps = new WeakMap(); // holder -> the last stamp in epoch ms
+let heldStamps = new WeakMap(); // holder -> the last stamp in epoch ms
 
 /** The time in epoch ms for a stored row's stamp: the clock's time, or the holder's last stamp while the clock reads at most
  * CLOCK_STEP_HOLD_MS behind it, so a small backward step never stamps a later row older. One hold per holder, whatever clock
@@ -65,15 +65,41 @@ export function releaseStamps(holder) {
   heldStamps.delete(holder);
 }
 
-// The manual-scheduler task whose code is running, so schedule() knows which task queued a continuation.
+/** Forgets every held stamp: a person moved a server clock, so also a small step back is meant (server-clock.mjs). */
+export function releaseAllStamps() {
+  heldStamps = new WeakMap();
+}
+
+const noStop = () => {};
+/**
+ * Calls listener({ previous, current, frozen, moved, reason, version }) once for each change of a clock that a person can
+ * move (server-clock.mjs); returns a function that ends that. Time that merely passes is no change, and a clock without
+ * changes of its own (systemClock, a caller's clock) never calls it: what depends on the time still needs its own limit.
+ */
+export const onClockChange = (clock, listener) => clock?.onChange?.(listener) ?? noStop;
+/** Whether the time of a clock comes from the computer, moved or not; a caller's clock (fixedClock) has a time of its own. */
+export const isComputerClock = (clock) => clock === systemClock || typeof clock?.real === 'function';
+/** The time of the computer behind a clock, for durations and evidence; a caller's clock is its own. */
+export const realNow = (clock = systemClock) => clock.real?.() ?? Number(clockFunction(clock)());
+/** A time `ms` of a clock as the computer writes it, for what another program compares with its own time. */
+export const computerTime = (clock, ms) => (clock.moved ? ms - clock.now() + clock.real() : ms);
+/** The time that tokens are dated and checked with (setting `time.tokens`). */
+export const tokenNow = (clock = systemClock) => clock.tokenNow?.() ?? Number(clockFunction(clock)());
+
+// The scheduler task whose code is running, so schedule() knows which task queued a continuation.
 const currentTask = new AsyncLocalStorage();
 // libuv requests (file system, socket writes, connects, DNS) in flight: a task waiting on one is still making progress.
 const IO_REQUEST = /Req|WriteWrap|ShutdownWrap|ConnectWrap|QueryWrap|SendWrap/;
 const ioPending = () => process.getActiveResourcesInfo().some((name) => IO_REQUEST.test(name));
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 
+const LATE = Symbol('the bound of a task passed');
 /**
- * Tracked tasks on one clock. Real mode runs a task on the next turn (delay 0) or after its delay on an unref'd timer;
+ * Tracked tasks on one clock. Real mode runs a task on the next turn (delay 0) or after its delay on an unref'd timer, and
+ * arms its timers anew when the clock is moved (onClockChange): a task that became due runs at once, and none starts while
+ * the time stands still before it. `real: true` marks a wait on the computer's time (a request's time-out, a retry pause),
+ * which a moved clock leaves alone; a manual scheduler has one time only and ignores it. advanceTo(target, options) lets the
+ * time pass at once: see there.
  * manual mode only queues them, and runDue()/advance(ms) run the due ones in due order. close() cancels every task and
  * refuses new ones. faults({ task, name, attempt }) may return an Error: that attempt does not run the task, is counted
  * in status().faults and the task is queued again as due now (return null to let the next attempt run).
@@ -92,6 +118,7 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
   const tasks = new Map(); // handle -> { task, name, due, delay, order, attempt, timer, immediate }
   const running = new Set(); // entries of started tasks, each with its settle promise (entry.tracked)
   let closed = false,
+    stepping = false,
     sequence = 0,
     executed = 0,
     faulted = 0,
@@ -118,8 +145,9 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
     entry.timer = entry.immediate = null;
   };
   const arm = (handle, entry, delay) => {
-    if (manual) return;
+    if (manual || (stepping && !entry.real)) return;
     if (delay > 0) {
+      if (clock.frozen && !entry.real) return;
       entry.remaining = delay;
       const fire = () => {
         entry.remaining -= Math.min(entry.remaining, MAX_TIMER_DELAY);
@@ -158,7 +186,7 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
     running.add(entry); // before the task starts, so what it queues synchronously counts as its continuation
     let result;
     try {
-      result = Promise.resolve(manual ? currentTask.run(entry, entry.task) : entry.task());
+      result = Promise.resolve(currentTask.run(entry, entry.task));
     } catch (error) {
       result = Promise.reject(error);
     }
@@ -180,6 +208,22 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
   const waiting = (entry) =>
     Boolean(entry.children) &&
     [...entry.children].some((child) => tasks.get(child.order) === child || (running.has(child) && waiting(child)));
+  // Moved clock, real mode: every waiting timer is set again for the time that is left now.
+  const rearm = (admitted = () => true) => {
+    if (closed || stepping) return;
+    for (const [handle, entry] of tasks) {
+      if (entry.real || entry.immediate || !admitted(entry)) continue;
+      disarm(entry);
+      arm(handle, entry, Math.max(0, entry.due - now()));
+    }
+  };
+  const followClock = ({ previous, current }) => {
+    // A time that a recurrence already reached comes again, so it counts its next one from the earlier time.
+    if (current < previous)
+      for (const entry of tasks.values()) if (entry.again) entry.due = current + Math.max(0, entry.again());
+    rearm();
+  };
+  const stopClock = manual ? () => {} : onClockChange(clock, followClock);
   const blocked = () => {
     let count = 0;
     for (const entry of running) if (waiting(entry)) count += 1;
@@ -217,17 +261,18 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
       if (!running.size || !(await settles())) return count;
     }
   }
-  const due = () => {
-    const at = now();
+  const due = (at = now(), admitted = () => true) => {
     let next = null;
     for (const [handle, entry] of tasks)
       if (
         entry.due <= at &&
+        admitted(entry) &&
         (!next || entry.due < next[1].due || (entry.due === next[1].due && entry.order < next[1].order))
       )
         next = [handle, entry];
     return next;
   };
+  const labelOf = (entry) => entry.label?.() || entry.name || 'work of the runtime';
   const immediates = () => {
     let count = 0;
     for (const entry of tasks.values()) if (entry.immediate) count += 1;
@@ -238,8 +283,22 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
     clock,
     // continuation: false marks a task the scheduling task never awaits (a durable wake-up such as the next committed-job
     // tick or a suspended flow run's wait timer), so it never makes that task count as blocked.
-    schedule(task, delayMs = 0, { name = null, continuation = true, ...extra } = {}) {
-      assertKnownOptions('scheduler.schedule(task, delayMs, options)', extra, ['name', 'continuation']);
+    // recurrence: the identity of a repeating task, whose occurrences one advanceTo() bounds together; again(): its delay
+    // counted from now, asked for when the clock was moved back. label(): what a person calls the work, such as the name of a
+    // flow, asked for when it is shown.
+    schedule(
+      task,
+      delayMs = 0,
+      { name = null, continuation = true, real = false, recurrence = null, again = null, label = null, ...extra } = {},
+    ) {
+      assertKnownOptions('scheduler.schedule(task, delayMs, options)', extra, [
+        'name',
+        'continuation',
+        'real',
+        'recurrence',
+        'again',
+        'label',
+      ]);
       if (typeof task !== 'function') throw new TypeError('A scheduled task must be a function.');
       if (closed) return null;
       const delay = Math.max(0, Number(delayMs) || 0),
@@ -247,6 +306,10 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
       const entry = {
         task,
         name,
+        real: real && !manual,
+        recurrence,
+        again,
+        label,
         due: now() + delay,
         delay,
         order: handle,
@@ -257,11 +320,9 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
         tracked: null,
       };
       tasks.set(handle, entry);
-      if (manual) {
-        const parent = currentTask.getStore();
-        if (continuation !== false && parent?.children && running.has(parent)) parent.children.add(entry);
-        progressed();
-      }
+      const parent = currentTask.getStore();
+      if (continuation !== false && parent?.children && running.has(parent)) parent.children.add(entry);
+      progressed();
       arm(handle, entry, delay);
       return handle;
     },
@@ -275,6 +336,12 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
       [...tasks]
         .map(([handle, entry]) => ({ handle, name: entry.name, due: entry.due, attempt: entry.attempt }))
         .sort((a, b) => a.due - b.due || a.handle - b.handle),
+    /** What is due until `target` in the order of advanceTo(), as `{ name, due }` with the names a person knows. */
+    dueUntil: (target) =>
+      [...tasks.values()]
+        .filter((entry) => !entry.real && entry.due <= target)
+        .sort((a, b) => a.due - b.due || a.order - b.order)
+        .map((entry) => ({ name: labelOf(entry), due: entry.due })),
     /** Manual mode: runs every task due at the clock's time, one after another, including tasks they queue as due, and
      * returns once the started tasks settled or are blocked. */
     runDue() {
@@ -288,6 +355,75 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
         throw new Error('advance(ms) needs a clock with advance(ms), such as fixedClock().');
       clock.advance(ms);
       return scheduler.runDue();
+    },
+    /**
+     * Real mode: lets the time pass up to `target` at once. The tasks due until then run one after another in due order,
+     * each at its own time: `move(ms)` sets the clock, and a task is awaited before the next starts, unless it waits for one
+     * that comes later or longer than `taskMs` of the computer's time. A recurrence runs at most `maxRuns` times; its next
+     * occurrence then waits for `target`, where it runs once more and the ones missed in between are skipped. Resolves to
+     * `{ ran, skipped }`: the tasks run, and the labels of the recurrences that reached the bound. No task starts any more
+     * once `stopped()` says so.
+     */
+    async advanceTo(target, { move, maxRuns = 100, taskMs = 60_000, stopped = () => false, ...extra } = {}) {
+      assertKnownOptions('scheduler.advanceTo(target, options)', extra, ['move', 'maxRuns', 'taskMs', 'stopped']);
+      if (typeof move !== 'function')
+        throw new TypeError('advanceTo(target, { move }) needs a function that sets the clock.');
+      if (manual) throw new Error('advanceTo() is for a real scheduler; a manual one has advance(ms).');
+      if (stepping) throw new Error('The time already advances.');
+      stepping = true;
+      const runs = new Map(),
+        held = new Set(),
+        skipped = new Set();
+      let ran = 0;
+      // Tasks of the computer's time keep their timers; every other one waits for its turn here.
+      for (const entry of tasks.values()) if (!entry.real) disarm(entry);
+      const step = async ([handle, entry]) => {
+        if (entry.recurrence !== null) runs.set(entry.recurrence, (runs.get(entry.recurrence) ?? 0) + 1);
+        ran += 1;
+        const tracked = execute(handle);
+        // The bound is for this task: other work that goes on beside it gives it no more time.
+        let timer, first;
+        const bound = new Promise((resolve) => (timer = setTimeout(resolve, taskMs, LATE)));
+        while (first !== LATE && running.has(entry) && !waiting(entry))
+          first = await Promise.race([tracked, woken(), bound]);
+        clearTimeout(timer);
+        if (first === LATE) return; // the task goes on beside the next ones
+        await turn(); // what the task started without awaiting it is queued now
+      };
+      const ended = () => closed || stopped();
+      const admitted = (entry) => {
+        if (entry.real) return false;
+        if (entry.recurrence === null || (runs.get(entry.recurrence) ?? 0) < maxRuns) return true;
+        held.add(entry);
+        return false;
+      };
+      const passTime = async () => {
+        for (let next = due(target, admitted); next && !ended(); next = due(target, admitted)) {
+          // Tasks that keep queuing themselves: what is left starts at the target like any other work that is due.
+          if (ran >= MAX_DUE_RUNS) {
+            skipped.add(labelOf(next[1]));
+            return;
+          }
+          if (next[1].due > now()) move(next[1].due);
+          await step(next);
+        }
+      };
+      try {
+        // Work of a request that is under way queues what it needs first.
+        await turn();
+        await passTime();
+        if (!ended() && target > now()) move(target);
+        for (const entry of held) if (!ended() && tasks.get(entry.order) === entry) await step([entry.order, entry]);
+      } finally {
+        stepping = false;
+        // After a stop only what is under way goes on: the work of requests, and the parts that a running task waits for. What
+        // the time made due waits for the next start.
+        const stop = stopped();
+        const awaited = (entry) => [...running].some((task) => task.children?.has(entry));
+        rearm((entry) => !stop || entry.delay === 0 || awaited(entry));
+      }
+      for (const entry of held) skipped.add(labelOf(entry));
+      return { ran, skipped: [...skipped] };
     },
     /** Waits for running tasks, and in real mode for tasks queued for the next turn. Timers that are not due are not awaited. */
     async drain() {
@@ -304,6 +440,7 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
     beginClose() {},
     close() {
       closed = true;
+      stopClock();
       for (const entry of tasks.values()) disarm(entry);
       tasks.clear();
     },

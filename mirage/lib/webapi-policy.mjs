@@ -986,12 +986,15 @@ export function webApiPolicy(
       notEnabled(column, mapping.logicalName);
   };
   const assertWriteName = (name, column, value, reference) => {
-    assertWriteListed(column, reference);
+    // A DELETE $ref that empties a lookup asks a list for no name (reference 'removal', webapi-handler.mjs). Not recorded,
+    // so still asked: a table without a list, and the owner, which a row cannot be without.
+    const listed = reference !== 'removal' || !writeFields.size || column === 'ownerid';
+    if (listed) assertWriteListed(column, reference);
     // The portal knows no attribute ownerid: a bare id under that name is its own refusal, 400 90040100 (recorded
     // 2026-12-22, two runs, POST and PATCH).
     if (name === 'ownerid' && isPlainValue(value)) throw unknownAttribute(name, mapping.logicalName);
     if (name.endsWith('@odata.bind')) assertBindNavigation(column);
-    if (!enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
+    if (listed && !enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
     if (!ownable || (column !== 'ownerid' && column !== '_ownerid_value')) assertWrittenColumnExists(column);
   };
   const writeEntry = (name, value, operation, reference) => {

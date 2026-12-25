@@ -7,6 +7,7 @@ import { portalField } from './importer.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
+import { standardRelationship } from './dataverse-standard.mjs';
 import { contactRoleAssignments } from './site-tables.mjs';
 import { grantsRight } from './permission-query.mjs';
 import { accessBelowInactive, besideOthers, missingParentReason } from './inactive-parent.mjs';
@@ -257,6 +258,13 @@ function exportedPermissions(portal, { includeInactive = false } = {}) {
     });
 }
 
+/**
+ * The relationship a permission names: the Solutions' one, else the platform's own (account_parent_account), which every
+ * organization has whether or not a selected Solution contains its tables.
+ */
+export const scopeRelationship = (relationships, name) =>
+  relationships[String(name ?? '').toLowerCase()] ?? standardRelationship(name);
+
 function descriptor(rel, permission, target, mappings) {
   return resolveScopedRelationship(rel, permission, target, mappings)?.descriptor ?? null;
 }
@@ -436,6 +444,7 @@ export function buildPermissionModel(
           // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
           // restored Global permission read as Parent scope after a restart on the state of the Parent-scope phase).
           delete merged.observedUnlinkedParent;
+          delete merged.withoutWebRole;
           return merged;
         });
   if (source === 'combined')
@@ -515,9 +524,17 @@ export function buildPermissionModel(
     const found = belowInactive.get(parent) ?? null;
     // A later check can have closed the parent permission.
     const above = found && { ...found, open: found.open && parent.enabled !== false };
-    const relationship = relationships[String(rule.relationshipName ?? '').toLowerCase()];
+    const relationship = scopeRelationship(relationships, rule.relationshipName);
     const ownRoleIds = ownExportedRoles(rule);
     const switchedOffInExport = above?.inactive ?? parent;
+    if (!above) {
+      // Kept with the permission: the inactive ones are not in the list (liquidJoinPermissions).
+      const roleIds = union(...[parent, ...exportedAncestors(parent)].map((other) => other.roleIds)).filter((roleId) =>
+        identityModel.roles.has(roleId),
+      );
+      const roles = roleIds.map((roleId) => identityModel.roles.get(roleId).name);
+      rule.inactiveSourceParent = { scope: parent.scope, roleIds, roles };
+    }
     const access = accessBelowInactive({
       rule,
       parent,
@@ -594,6 +611,8 @@ export function buildPermissionModel(
     rule.id = key;
     delete rule.observedOrphanParent;
     delete rule.observedOrphanAncestor;
+    delete rule.inactiveSourceParent;
+    if (rule.withoutWebRole) delete rule.withoutWebRole;
     // A recompile starts from the exported Parent scope again.
     if (rule.observedUnlinkedParent) {
       rule.scope = 'parent';
@@ -604,6 +623,8 @@ export function buildPermissionModel(
         const matches = identityModel.webRoles.filter((role) => role.name === name);
         return matches.length === 1 ? [matches[0].id] : [];
       });
+      // Its names are lost below; later starts must still know that it had one.
+      if (rule.roles?.length && !rule.roleIds.length) rule.withoutWebRole = false;
       // A new copy names its web roles. One that is inactive at the first start is known from the export.
       rule.unresolvedRoleIds = (sourceDefinitions.get(key)?.roleIds ?? []).filter(
         (roleId) => !identityModel.roles.has(roleId),
@@ -702,6 +723,9 @@ export function buildPermissionModel(
       if (rule.scope === 'parent') rule.ownRoleIds = linkedIds;
       rule.roleIds = assignedIds.filter((roleId) => identityModel.roles.has(roleId));
       rule.unresolvedRoleIds = unresolvedIds;
+      // Neither the export nor the state gives it a web role of its own (liquidJoinPermissions).
+      if (rule.withoutWebRole !== false && !linkedIds.length && sourceDefinitions.get(key)?.roleIds?.length === 0)
+        rule.withoutWebRole = true;
       if (unresolvedIds.length)
         diagnostics.push({
           code: 'PERMISSION_ROLE_ID_UNRESOLVED',
@@ -787,7 +811,7 @@ export function buildPermissionModel(
           delete rule.metadataSource;
         }
         const target = parent?.entity ?? (rule.scope === 'account' ? 'account' : 'contact');
-        const rel = relationships[String(rule.relationshipName ?? '').toLowerCase()];
+        const rel = scopeRelationship(relationships, rule.relationshipName);
         let resolved = descriptor(rel, rule, target, state.mappings ?? {});
         if (
           !resolved?.entity ||

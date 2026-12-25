@@ -1928,6 +1928,8 @@ function heroChips(runtime, planned, health) {
   let clockValue = runtime.clock;
   if (runtime.clock === 'system') clockValue = 'real time';
   else if (runtime.clock === 'fixed') clockValue = 'fixed time';
+  else if (runtime.clock === 'moved') clockValue = 'moved time';
+  else if (runtime.clock === 'frozen') clockValue = 'frozen time';
   const healthChips = health
     ? `${chip('Site', health.site, 'The portal site this runtime serves.')}${chip('Uptime', health.uptime, 'How long this runtime has been running since it started.')}`
     : '';

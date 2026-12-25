@@ -49,8 +49,10 @@ export function permissionCopyFinding(portal, state, compiled, { relationships, 
     ),
   );
   const removed = names([...copies.values()].filter((rule) => !current.has(rule.id)));
+  // With no permission at all, every one of the export is missing: nothing opens what the export opens.
+  const none = !compiled.length;
   const added = names(
-    [...current.values()].filter((rule) => !copies.has(rule.id) && (copies.size || !knownIds.has(rule.id))),
+    [...current.values()].filter((rule) => !copies.has(rule.id) && (none || copies.size || !knownIds.has(rule.id))),
   );
   const total = changed.length + removed.length + added.length;
   if (!total) return null;
@@ -59,6 +61,6 @@ export function permissionCopyFinding(portal, state, compiled, { relationships, 
     code: 'PERMISSION_COPIES_DIFFER',
     severity: 'warning',
     count: total,
-    message: `The local table permissions differ from the portal export (${differences.filter(Boolean).join('; ')}). Mirage applies the local copies. To apply the export, select "Imported portal grants" or "Imported grants + local additions" as the grant source in /_sim/, or set permissionSource to exported or combined.`,
+    message: `${none ? 'No table permission is in force: the local list is empty. It differs' : 'The local table permissions differ'} from the portal export (${differences.filter(Boolean).join('; ')}). Mirage applies the local copies. To apply the export, select "Imported portal grants" or "Imported grants + local additions" as the grant source in /_sim/, or set permissionSource to exported or combined.${none ? ' To copy the export into the local state again, reset the state.' : ''}`,
   };
 }

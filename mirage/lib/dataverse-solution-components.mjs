@@ -14,6 +14,8 @@ import {
   serializeXml,
 } from './solution-xml.mjs';
 import { dropUnpublished, unpublishedVersion } from './dataverse-unpublished.mjs';
+import { organizationRecord } from './organization-context.mjs';
+import { wholeTableOf } from './solution-whole-tables.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import {
@@ -451,7 +453,8 @@ export function applySolutionPayloads(
       dropUnpublished(state, table, id, component.row);
     }
     if (taken === 'unmanaged' || (!row && !origin[id])) origin[id] = solutionId;
-    addPayloadMember(membership, solutionId, component);
+    if (!wholeTableOf(state, organizationRecord(state)?.organizationid, solutionId, component))
+      addPayloadMember(membership, solutionId, component);
   }
 }
 

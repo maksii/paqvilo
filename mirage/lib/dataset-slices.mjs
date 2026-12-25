@@ -1,4 +1,5 @@
 import { isDatasetPermission } from './dataset-permissions.mjs';
+import { forgetReplaced, takeSeeds } from './record-date-log.mjs';
 
 const details = (state) => Object.values(state.provenance?.datasetSliceDetails ?? {});
 
@@ -10,9 +11,11 @@ export function forgetDatasetPlugin(state, id) {
   }
 }
 
-// Both the portal and DataStore replace data presets. A rules-only preset transfers ownership of its whole list,
-// while a preset omitting rules keeps local rules and discards only those installed with the replaced data.
-export function resetDatasetSlices(state, preset) {
+// Both the portal and DataStore replace data presets, and `state` has the tables of the preset already. A rules-only preset
+// transfers ownership of its whole list, while a preset omitting rules keeps local rules and discards only those installed
+// with the replaced data. `stays(table)` names a table that keeps its rows all the same.
+export function resetDatasetSlices(state, preset, stays) {
+  takeSeeds(state, preset, { kept: forgetReplaced(state, preset, stays) });
   if (preset.permissions) delete state.configuredPermissions;
   const slices = details(state);
   if (preset.plugins) {

@@ -12,6 +12,7 @@ import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ownStartedRuntimes } from './helpers/mirage-runtimes.mjs';
 import { boundedCommand, RUNTIME_COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { countOperations, operationBudget } from './helpers/operation-budget.mjs';
+import { readStateFile } from '../mirage/lib/state-storage.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -463,7 +464,7 @@ test(
     };
     const first = await start();
     await stop();
-    const state = JSON.parse(await fs.readFile(first.stateFile, 'utf8'));
+    const state = await readStateFile(first.stateFile);
     const sample = state.tables.contact.length;
     state.tables.contact.push({ contactid: '00000000-0000-4000-8000-0000000000aa', fullname: 'Added locally' });
     await fs.writeFile(first.stateFile, JSON.stringify(state));
@@ -472,7 +473,7 @@ test(
     const second = await start();
     assert.deepEqual(second.runtime.startupPreset, { ...second.runtime.startupPreset, mode: 'always', applied: true });
     await stop();
-    const restored = JSON.parse(await fs.readFile(second.stateFile, 'utf8')).tables.contact;
+    const restored = (await readStateFile(second.stateFile)).tables.contact;
     assert.equal(restored.length, sample);
     assert.ok(!restored.some((row) => row.fullname === 'Added locally'));
     assert.match(await fs.readFile(source, 'utf8'), /my source edit/);

@@ -7,6 +7,7 @@ import { roleKey, sliceRows } from './dataset-receipt.mjs';
 import { configureContactRoles } from './site-tables.mjs';
 import { batchRecordEdits, readRecordValues } from './record-tables.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { forgetDates } from './record-date-log.mjs';
 
 const own = (value, key) => (value != null && Object.hasOwn(value, key) ? value[key] : undefined);
 
@@ -52,6 +53,8 @@ function retireRows(state, receipt, context) {
     const next = new Set(
       Array.from(readRecordValues(own(fragment.tables, table) ?? []), (row) => rowKey(own(row, column))),
     );
+    // A dropped row that comes back for another row's sake keeps its place among the rows that `asOf` moves.
+    forgetDates(state, table, (key) => next.has(key.split('\u0001')[0]) && keys.has(key.split('\u0001')[0]));
     counts[table] = removeRows(rows, (row) => {
       const key = rowKey(own(row, column));
       if (!keys.has(key)) return false;

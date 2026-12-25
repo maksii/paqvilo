@@ -8,6 +8,7 @@ import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs'
 import { requestChunks } from './http-body.mjs';
 import { foreignCaller } from './loopback-url.mjs';
 import { releaseBody } from './storage-provider.mjs';
+import { clockFunction, tokenNow } from './runtime-clock.mjs';
 
 // A parser reads a raw carriage return as a line feed, so one that belongs to the text is a character reference (XML 1.0, 2.11).
 const REFERENCES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\r': '&#xD;' };
@@ -142,11 +143,22 @@ async function write(req, res, { status, headers = {}, body = null, reason }) {
 }
 
 /**
- * Starts one service. accounts: a Set of account names. route(request) → { access, run(req, granted) } or throws;
- * granted is what authorizeStorage returns and run returns { status, headers, body }. errorReply(failure, requestId) →
+ * Starts one service. accounts: a Set of account names. clock: the store's, for the error texts and the signatures. route(request) → { access, run(req, granted) } or throws;
+ * granted is what authorizeStorage returns and run returns { status, headers, body }. errorReply(failure, requestId, at) →
  * { headers, body, reason }, where reason is the HTTP reason phrase. onError(error) receives unexpected failures.
  */
-export async function listenStorage({ service, accounts, key, host = '127.0.0.1', port, route, errorReply, onError }) {
+export async function listenStorage({
+  service,
+  accounts,
+  key,
+  clock,
+  host = '127.0.0.1',
+  port,
+  route,
+  errorReply,
+  onError,
+}) {
+  const now = clockFunction(clock);
   const signingKey = Buffer.from(key, 'base64');
   async function answer(req, res) {
     const requestId = randomUUID();
@@ -159,13 +171,20 @@ export async function listenStorage({ service, accounts, key, host = '127.0.0.1'
       const request = requestOf(req);
       if (!accounts.has(request.account)) throw new AzureStorageError('AuthenticationFailed');
       const { access, run } = route(request);
-      const granted = authorizeStorage({ request, service, account: request.account, key: signingKey, access });
+      const granted = authorizeStorage({
+        request,
+        service,
+        account: request.account,
+        key: signingKey,
+        access,
+        now: tokenNow(clock),
+      });
       await writeReply(req, res, await run(req, granted));
     } catch (error) {
       const failure = storageFailureOf(error);
       if (failure.status === 500) onError(error);
       if (res.headersSent) return void res.destroy(); // a download that broke off
-      const reply = errorReply(failure, requestId);
+      const reply = errorReply(failure, requestId, now());
       if (failure.status === 304 || req.method === 'HEAD') {
         delete reply.headers['content-type'];
         reply.body = null;
@@ -192,8 +211,8 @@ export async function listenStorage({ service, accounts, key, host = '127.0.0.1'
 }
 
 /** An error of the Blob and Queue services: the code is a header too, and the reason phrase is the message. */
-export const xmlError = ({ code, message, elements = {} }, requestId) => {
-  const details = `${message}\nRequestId:${requestId}\nTime:${new Date().toISOString()}`;
+export const xmlError = ({ code, message, elements = {} }, requestId, at) => {
+  const details = `${message}\nRequestId:${requestId}\nTime:${new Date(at).toISOString()}`;
   const more = Object.entries(elements).map(([name, text]) => xml(name, text));
   const { headers, body } = xmlReply(0, xml('Error', [xml('Code', code), xml('Message', details), ...more]));
   return { headers: { ...headers, 'x-ms-error-code': code }, body: `\uFEFF${body}`, reason: message };

@@ -77,11 +77,11 @@ for (const transport of ['postback', 'json'])
     assert.equal(row().x_doc, first.x_doc);
     assert.equal(row().x_photo, first.x_photo);
 
-    // A refused file changes nothing: the stored one stays shown and saved.
+    // An empty file changes nothing: the stored one stays shown and saved.
     await page.goto(url);
     await document.setInputFiles(text('good.txt'));
-    await document.setInputFiles(text('big.txt', 2000));
-    assert.match(await page.locator('.error_message [role="alert"]').innerText(), /too large/);
+    await document.setInputFiles(text('none.txt', 0));
+    assert.match(await page.locator('.error_message [role="alert"]').innerText(), /empty/);
     assert.equal((await names.innerText()).trim(), 'first.txt');
     await photo.setInputFiles({ name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) });
     assert.equal(await page.locator('.image-inline img').isVisible(), true);
@@ -100,6 +100,41 @@ for (const transport of ['postback', 'json'])
     await save(page, '#UpdateButton');
     assert.equal(row().x_doc ?? null, null);
     assert.equal(row().x_photo ?? null, null);
+    assert.deepEqual(errors, []);
+  });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, on a basic edit form whose file column has a file: choosing a file over the column's size shows the size message, hides the link and Delete and sets "delete"; Submit saves the form and the file is gone
+for (const transport of ['postback', 'json'])
+  test(`a file over the column's size removes the stored file with the next save (${transport})`, async (t) => {
+    const site = await ticketSite(t, {
+      liquid: `{% entityform name: "${FORM}" %}`,
+      files: { 'edit.basicform.yml': basicForm(FORM, 'edit', 'adx_hideformonsuccess: false') },
+      schemas: { [FORM]: { entity: 'x_ticket', mode: 100000001, fields: [NAME, DOC] } },
+      mutate: (initial) => {
+        initial.mappings.x_ticket.fields.x_doc.MaxSizeInKB = 1;
+        initial.simulator.observed = { nativeFormTransport: transport, evidence: 'Invented loopback fixture' };
+      },
+    });
+    const { page, errors } = await visitor(t, site);
+    const row = () => site.rows('x_ticket')[0];
+    const input = page.locator('[id="x_doc_input_file"]');
+    await page.goto(`${site.app.url}/?id=${rowId('d', 1)}`);
+    await input.setInputFiles(text('first.txt'));
+    await save(page, '#UpdateButton');
+    assert.equal(row().x_doc_name, 'first.txt');
+
+    await input.setInputFiles(text('big.txt', 2000));
+    assert.match(await page.locator('.error_message [role="alert"]').innerText(), /too large/);
+    assert.equal((await page.locator('.break-file-name').innerText()).trim(), 'No file selected');
+    assert.equal(await page.locator('#x_doc_delete_button').isVisible(), false);
+    assert.equal(await page.locator('button#x_doc').innerText(), 'Choose File');
+    assert.equal(await page.locator('[id="x_dochidden_file_change"]').inputValue(), 'delete');
+    assert.equal(await page.locator('[id="x_dochidden_filename"]').inputValue(), '');
+    await page.fill('#x_name', 'Renamed');
+    await save(page, '#UpdateButton');
+    assert.equal(row().x_name, 'Renamed');
+    assert.equal(row().x_doc ?? null, null);
+    assert.equal(row().x_doc_name ?? null, null);
     assert.deepEqual(errors, []);
   });
 
@@ -188,35 +223,103 @@ test('a refused file of a selection leaves the accepted ones and gives its place
   assert.deepEqual(errors, []);
 });
 
-test('a file whose upload does not start leaves the list, and the same file can be chosen once more', async (t) => {
-  const site = await attachSite(t, 'adx_maximumnooffiles: 1\nadx_attachfilerequired: true');
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a request to open a file that fails with an empty 500, a network error or an HTML 403 shows no line and no dialog, the file stays in the list with its cancel icon, Submit stays free and the icon removes the file without a request
+for (const [failure, fail] of [
+  ['an empty 500', (route) => route.fulfill({ status: 500, contentType: 'text/html', body: '' })],
+  ['a network error', (route) => route.abort()],
+  ['an HTML 403', (route) => route.fulfill({ status: 403, contentType: 'text/html', body: '<!DOCTYPE html>' })],
+])
+  test(`after ${failure} to the request that opens a file, the file stays listed until it is cancelled`, async (t) => {
+    const site = await attachSite(t, 'adx_maximumnooffiles: 1\nadx_attachfilerequired: true');
+    const { page, errors } = await visitor(t, site);
+    const sent = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/_api/file/')) sent.push(request.method());
+    });
+    await page.route(/InitializeFileUpload/, fail, { times: 1 });
+    await page.goto(site.app.url + '/');
+    await page.fill('#x_name', 'Attached');
+    const input = page.locator('#AttachFile'),
+      cancel = page.locator('#newdivforfileinfo .cancelIconDiv');
+    await input.setInputFiles(text('a.txt'));
+    await settled(page);
+    assert.deepEqual(await control(page), { ids: 0, listed: ['a.txt'], full: true, chosen: 0 });
+    assert.equal(await page.locator('.errordiv.generic').isVisible(), false);
+    assert.equal(await page.locator('#InsertButton').isDisabled(), false);
+    await cancel.click();
+    assert.deepEqual(await control(page), { ids: 0, listed: [], full: false, chosen: 0 });
+    assert.deepEqual(sent, ['POST']);
+    // Required still refuses the post without a stored file.
+    await page.locator('#InsertButton').click();
+    assert.match(await page.locator('.validation-summary').innerText(), /File is a required field\./);
+    assert.equal(site.ticket('Attached'), undefined);
+    await input.setInputFiles(text('a.txt'));
+    await settled(page);
+    await save(page, '#InsertButton');
+    assert.deepEqual(savedNames(site), ['a.txt']);
+    assert.deepEqual(errors, []);
+  });
+
+// @test-kind unproven: the cancel icon of a failed file is offered when that file fails, also while another file of the selection has no answer (several files were not recorded that way)
+test('a failed file has its cancel icon while another file of the selection is still pending', async (t) => {
+  const site = await attachSite(t, 'adx_maximumnooffiles: 2');
   const { page, errors } = await visitor(t, site);
-  await page.route(/InitializeFileUpload/, (route) => route.fulfill({ status: 500, body: '' }), { times: 1 });
+  const later = Promise.withResolvers();
+  await page.route(/InitializeFileUpload/, async (route) => {
+    if (route.request().headers()['x-ms-file-name'] === 'first.txt')
+      return route.fulfill({ status: 500, contentType: 'text/html', body: '' });
+    await later.promise;
+    return route.continue();
+  });
   await page.goto(site.app.url + '/');
   await page.fill('#x_name', 'Attached');
-  const input = page.locator('#AttachFile');
-  await input.setInputFiles(text('a.txt'));
+  await page.locator('#AttachFile').setInputFiles([text('first.txt'), text('second.txt')]);
+  const cancel = page.locator('#newdivforfileinfo .cancelIconDiv');
+  await cancel.waitFor({ timeout: 10_000 });
+  await cancel.click();
+  assert.deepEqual(await control(page), { ids: 0, listed: ['second.txt'], full: false, chosen: 0 });
+  later.resolve();
   await settled(page);
-  assert.deepEqual(await control(page), { ids: 0, listed: [], full: false, chosen: 0 });
-  assert.equal(await page.locator('.errordiv.generic').isVisible(), true);
-  // Required still refuses the post without a stored file.
-  await page.locator('#InsertButton').click();
-  assert.match(await page.locator('.validation-summary').innerText(), /File is a required field\./);
-  assert.equal(site.ticket('Attached'), undefined);
-  await input.setInputFiles(text('a.txt'));
-  await settled(page);
+  assert.deepEqual(await control(page), { ids: 1, listed: ['second.txt'], full: false, chosen: 0 });
+  assert.equal(await cancel.count(), 0);
   await save(page, '#InsertButton');
-  assert.deepEqual(
-    site.rows('annotation').map((note) => note.filename),
-    ['a.txt'],
-  );
+  assert.deepEqual(savedNames(site), ['second.txt']);
   assert.deepEqual(errors, []);
 });
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs for an empty 500 and one for a network error: a block that fails shows nothing, the file stays listed and Submit disabled; the cancel icon sends the delete, the empty note is gone and the form saves
+for (const [failure, fail] of [
+  ['an empty 500', (route) => route.fulfill({ status: 500, contentType: 'text/html', body: '' })],
+  ['a network error', (route) => route.abort()],
+])
+  test(`after ${failure} to a block, Submit is disabled until the file is cancelled`, async (t) => {
+    const site = await attachSite(t, 'adx_maximumnooffiles: 2');
+    const { page, errors } = await visitor(t, site);
+    await page.route(/UploadFileBlock/, fail, { times: 1 });
+    await page.goto(site.app.url + '/');
+    await page.fill('#x_name', 'Attached');
+    const button = page.locator('#InsertButton');
+    await page.locator('#AttachFile').setInputFiles(text('a.txt'));
+    await settled(page);
+    assert.deepEqual(await control(page), { ids: 0, listed: ['a.txt'], full: false, chosen: 0 });
+    assert.equal(await page.locator('.errordiv.generic').isVisible(), false);
+    assert.equal(await button.isDisabled(), true);
+    const deleted = page.waitForResponse(/file\/delete\/note/);
+    await page.locator('#newdivforfileinfo .cancelIconDiv').click();
+    assert.equal((await deleted).status(), 204);
+    await page.locator('#newdivforfileinfo .custom-button').waitFor({ state: 'detached' });
+    assert.equal(await button.isDisabled(), false);
+    await save(page, '#InsertButton');
+    assert.ok(site.ticket('Attached'));
+    assert.deepEqual(savedNames(site), []);
+    assert.deepEqual(errors, []);
+  });
 
 // @test-kind unproven+observation: recorded 2026-12-24 on a Power Pages site, two runs: Submit is disabled from the first answer of InitializeFileUpload until every opened file is complete; the order of the notes is a local model
 test('Submit is disabled until every opened file is complete, and the notes keep the order of the choice', async (t) => {
   const site = await attachSite(t, 'adx_maximumnooffiles: 3');
   const { page, errors } = await visitor(t, site);
+  const warnings = pendingWarnings(page);
   const later = Promise.withResolvers();
   await page.route(/UploadFileBlock/, async (route) => {
     if (route.request().headers()['x-ms-file-name'] === 'first.txt') await later.promise;
@@ -243,68 +346,80 @@ test('Submit is disabled until every opened file is complete, and the notes keep
     site.rows('annotation').map((note) => note.filename),
     ['first.txt', 'second.txt'],
   );
+  assert.deepEqual(warnings, []);
   assert.deepEqual(errors, []);
 });
 
-/** Presses Submit while the server has not opened `a.txt` yet; `open` answers that request. */
-async function submitWhileOpening(t, open) {
-  const site = await attachSite(t, 'adx_maximumnooffiles: 1');
-  const { page, errors } = await visitor(t, site);
-  const later = Promise.withResolvers();
-  await page.route(
-    /InitializeFileUpload/,
-    async (route) => {
+const savedNames = (site) => site.rows('annotation').map((note) => note.filename);
+/** The local warnings of a Submit that left a file out. */
+const pendingWarnings = (page) => {
+  const warnings = [];
+  page.on('console', (message) => {
+    if (message.text().startsWith('FORM_ATTACHMENT_UPLOAD_PENDING')) warnings.push([message.type(), message.text()]);
+  });
+  return warnings;
+};
+const PENDING_ONE = [
+  'warning',
+  'FORM_ATTACHMENT_UPLOAD_PENDING: Submit was pressed before the upload of 1 file(s) had an answer; the form is saved without them, as on the hosted site.',
+];
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, on a basic edit form: Submit is enabled while the request that opens a file has no answer, and the form saves without the file when the request has not reached the server, or with one empty note when only its answer is late
+for (const [moment, held, notes] of [
+  ['the request has not reached the server', true, []],
+  ['only the answer is late', false, [null]],
+])
+  test(`a Submit while ${moment} saves without the file`, async (t) => {
+    const site = await attachSite(t, 'adx_maximumnooffiles: 1', { mode: 'edit' });
+    const { page, errors } = await visitor(t, site);
+    const warnings = pendingWarnings(page);
+    const later = Promise.withResolvers(),
+      reached = Promise.withResolvers();
+    await page.route(/InitializeFileUpload/, async (route) => {
+      const response = held ? null : await route.fetch();
+      reached.resolve();
       await later.promise;
-      await open(route, page);
-    },
-    { times: 1 },
-  );
+      // The page that asked is gone by now.
+      await (response ? route.fulfill({ response }) : route.abort()).catch(() => {});
+    });
+    await page.goto(`${site.app.url}/?id=${rowId('d', 1)}`);
+    await page.fill('#x_name', 'Attached');
+    await page.locator('#AttachFile').setInputFiles(text('a.txt'));
+    await reached.promise;
+    assert.equal(await page.locator('#UpdateButton').isDisabled(), false);
+    await save(page, '#UpdateButton');
+    later.resolve();
+    assert.ok(site.ticket('Attached'));
+    assert.deepEqual(
+      site.rows('annotation').map((note) => note.filename ?? null),
+      notes,
+    );
+    // Said once for the developer; the page and the post are as on the hosted site.
+    assert.deepEqual(warnings, [PENDING_ONE]);
+    assert.deepEqual(errors, []);
+  });
+
+// @test-kind unproven: a file of a selection that has its answer is in the post although another file of the selection has none; only the pending file is left out and counted (a selection of several files was not recorded around Submit)
+test('a Submit while the second file has no answer saves the first and counts one', async (t) => {
+  const site = await attachSite(t, 'adx_maximumnooffiles: 2');
+  const { page, errors } = await visitor(t, site);
+  const warnings = pendingWarnings(page);
+  const later = Promise.withResolvers();
+  await page.route(/InitializeFileUpload/, async (route) => {
+    if (route.request().headers()['x-ms-file-name'] !== 'second.txt') return route.continue();
+    await later.promise;
+    await route.abort().catch(() => {});
+  });
   await page.goto(site.app.url + '/');
   await page.fill('#x_name', 'Attached');
-  const button = page.locator('#InsertButton');
-  await page.locator('#AttachFile').setInputFiles(text('a.txt'));
-  await button.click();
-  assert.equal(await button.isDisabled(), true);
-  assert.equal(site.ticket('Attached'), undefined);
-  return { site, page, errors, button, answer: later.resolve };
-}
-const savedNames = (site) => site.rows('annotation').map((note) => note.filename);
-
-test('a Submit pressed before the server has opened the file waits for the file', async (t) => {
-  const { site, page, errors, answer } = await submitWhileOpening(t, (route) => route.continue());
-  const navigation = page.waitForNavigation();
-  answer();
-  await navigation;
-  assert.deepEqual(savedNames(site), ['a.txt']);
-  assert.deepEqual(errors, []);
-});
-
-test('a file that fails while Submit waits for it is not left out of the saved record silently', async (t) => {
-  const { site, page, errors, button, answer } = await submitWhileOpening(t, (route) =>
-    route.fulfill({ status: 500, body: '' }),
-  );
-  answer();
-  await page.locator('.errordiv.generic').waitFor();
+  const first = page.waitForResponse(/UploadFileBlock/);
+  await page.locator('#AttachFile').setInputFiles([text('first.txt'), text('second.txt')]);
+  await first;
   await page.waitForFunction(() => !document.getElementById('InsertButton').disabled);
-  assert.equal(await button.inputValue(), 'Submit');
-  assert.equal(site.ticket('Attached'), undefined);
-  assert.equal(await page.inputValue('#x_name'), 'Attached');
-  await page.locator('#AttachFile').setInputFiles(text('a.txt'));
   await save(page, '#InsertButton');
-  assert.deepEqual(savedNames(site), ['a.txt']);
-  assert.deepEqual(errors, []);
-});
-
-test('a block that fails while Submit waits for it leaves Submit disabled', async (t) => {
-  const { site, page, errors, button, answer } = await submitWhileOpening(t, async (route, opened) => {
-    await opened.route(/UploadFileBlock/, (block) => block.fulfill({ status: 500, body: '' }));
-    await route.continue();
-  });
-  answer();
-  await page.locator('.errordiv.generic').waitFor();
-  await settled(page);
-  assert.equal(await button.isDisabled(), true);
-  assert.equal(site.ticket('Attached'), undefined);
+  later.resolve();
+  assert.deepEqual(savedNames(site), ['first.txt']);
+  assert.deepEqual(warnings, [PENDING_ONE]);
   assert.deepEqual(errors, []);
 });
 

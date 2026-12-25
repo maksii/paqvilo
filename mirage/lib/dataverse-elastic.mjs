@@ -5,6 +5,7 @@
 // The restrictions are documented without error codes: each refusal is a guessed 400 InvalidRequest.
 import { DataError } from './data-error.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
+import { onClockChange } from './runtime-clock.mjs';
 import { createHash } from 'node:crypto';
 import { contextUrl } from './dataverse-url.mjs';
 import { compileCosmosQuery, cosmosParameters } from './dataverse-cosmos-query.mjs';
@@ -353,6 +354,7 @@ export function close(api) {
   const lifecycle = lifecycles.get(api);
   if (!lifecycle) return;
   clearInterval(lifecycle.timer);
+  lifecycle.stopClock();
   if (api.store.expiryFilter === lifecycle.filter) api.store.expiryFilter = lifecycle.previous;
   lifecycles.delete(api);
 }
@@ -363,17 +365,25 @@ export function install(api) {
   installCosmosQuery(api);
   // Reads filter first, so an expired row is invisible from the moment its time runs out; the purge only removes it.
   const previous = store.expiryFilter;
-  const filter = (logical, rows) => liveRows(rows, api.clock());
+  const filter = (logical, rows) => {
+    if (rows.some((row) => expiresAt(row) !== null)) store.noteOutsideRead?.();
+    return liveRows(rows, api.clock());
+  };
   store.expiryFilter = filter;
   // The lazy filter hides expired rows immediately; the timer removes their storage and reports the system deletes.
-  const timer = setInterval(() => {
+  const purge = () => {
     if (!hasExpired(store, api.clock())) return;
     Promise.resolve()
       .then(() => purgeExpired(api))
       .catch((error) => api.log?.('elastic TTL purge failed', { message: error?.message }));
-  }, 1000);
+  };
+  const timer = setInterval(purge, 1000);
   timer.unref?.();
-  lifecycles.set(api, { timer, filter, previous });
+  // With a jump ahead the rows go at once: how soon the time is set back must not decide whether they return.
+  const stopClock = onClockChange(store.clock, ({ previous: before, current }) => {
+    if (current > before) purge();
+  });
+  lifecycles.set(api, { timer, stopClock, filter, previous });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */
