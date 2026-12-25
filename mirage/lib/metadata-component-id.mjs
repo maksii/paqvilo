@@ -1,21 +1,14 @@
 // The ids of metadata components. A leaf module: Solution code derives them without loading the metadata service
 // (dataverse-metadata.mjs), which re-exports metadataComponentId.
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
+import { uuidV5 } from './uuid-v5.mjs';
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The name-based id of `name`. An organization id that is no GUID still gives stable ids: its digest is the namespace. */
 export function metadataUuidV5(namespace, name) {
   const text = String(namespace ?? '');
-  // Identifier derivation only. Retain the historical fallback namespace and RFC 4122 UUIDv5 SHA-1
-  // so exported metadata IDs stay stable; these digests never authenticate or protect data.
-  const ns = GUID.test(text)
-    ? Buffer.from(text.replaceAll('-', ''), 'hex')
-    : createHash('sha1').update(text).digest().subarray(0, 16); // NOSONAR: non-security hash used for identity or checksums
-  const hash = createHash('sha1').update(ns).update(String(name), 'utf8').digest(); // NOSONAR: non-security hash used for identity or checksums
-  hash[6] = (hash[6] & 0x0f) | 0x50;
-  hash[8] = (hash[8] & 0x3f) | 0x80;
-  const hex = hash.subarray(0, 16).toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return uuidV5(GUID.test(text) ? text : hash('sha1', text).slice(0, 32), name);
 }
 
 /**

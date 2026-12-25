@@ -11,7 +11,7 @@ import { isDateOnlyField } from './dataverse-values.mjs';
 import { decimalParts, decimalText } from './exact-numeric.mjs';
 import { createHash } from 'node:crypto';
 import { mappedODataPropertyOrder } from './odata-property-order.mjs';
-import { importedIdOf, metadataComponentId, metadataComponentName, metadataUuidV5 } from './metadata-component-id.mjs';
+import { importedIdOf, metadataComponentName, metadataUuidV5 } from './metadata-component-id.mjs';
 import { parseSolutionXml, pickLabel } from './solution-xml.mjs';
 import { ATTRIBUTE_TYPE_NAMES, attributeMetadata, isSecurableLookup } from './attribute-metadata.mjs';
 import { tableFields } from './solution-schema.mjs';
@@ -556,7 +556,7 @@ const NESTED = {
 const ALIASES = { AttributeTypeCode: 'AttributeType' };
 const ENTITY_CHILD_COLLECTIONS = new Set([...Object.keys(NESTED), 'Keys', 'Privileges']);
 
-export { metadataComponentId };
+export { metadataComponentId } from './metadata-component-id.mjs';
 
 // Localized label block; labels is an lcid-keyed object (Solution exports), fallback a plain text.
 function labelBlock(labels, fallback, lcid) {
