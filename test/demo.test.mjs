@@ -457,8 +457,12 @@ test(
       assert.equal(result.status, 0, result.stdout + result.stderr);
       return JSON.parse(result.stdout);
     };
+    const stop = async () => {
+      const result = await run('stop', '--json');
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    };
     const first = await start();
-    assert.equal((await run('stop', '--json')).status, 0);
+    await stop();
     const state = JSON.parse(await fs.readFile(first.stateFile, 'utf8'));
     const sample = state.tables.contact.length;
     state.tables.contact.push({ contactid: '00000000-0000-4000-8000-0000000000aa', fullname: 'Added locally' });
@@ -467,7 +471,7 @@ test(
     await fs.appendFile(source, '\n/* my source edit */\n');
     const second = await start();
     assert.deepEqual(second.runtime.startupPreset, { ...second.runtime.startupPreset, mode: 'always', applied: true });
-    assert.equal((await run('stop', '--json')).status, 0);
+    await stop();
     const restored = JSON.parse(await fs.readFile(second.stateFile, 'utf8')).tables.contact;
     assert.equal(restored.length, sample);
     assert.ok(!restored.some((row) => row.fullname === 'Added locally'));

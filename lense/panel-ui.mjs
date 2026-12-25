@@ -314,6 +314,7 @@ function panelBrowserImpl(data) {
       completedInspectionLoadingId: 0,
       tweaks: null,
       tweaksLoading: null,
+      tweaksAgain: false,
       presetQuery: '',
       defaults: {},
       more: {},
@@ -4213,6 +4214,7 @@ function panelBrowserImpl(data) {
       const version = c.version;
       const failures = current?.version === version && !current.ok ? current.failures : 0;
       S.tweaksLoading = version;
+      S.tweaksAgain = false;
       // Apply and its opt-in stop being usable on refresh. Keep focus in the review if it was there.
       root.activeElement
         ?.closest('.pp-preset-confirm')
@@ -4233,6 +4235,7 @@ function panelBrowserImpl(data) {
         S.tweaks.presets = presetChoices(r.presets);
         if (!r.ok) cancelPreset();
         if (!r.ok || !selectedTweak('preset')) S.pick.preset = undefined;
+        if (S.tweaksAgain) ensureTweaks(true);
         render();
       });
     };
@@ -4405,11 +4408,11 @@ function panelBrowserImpl(data) {
           refreshPersonaRows();
           break;
         case 'persona-groups':
-          // One read at a time: a choice made during a read would be answered with the earlier list.
-          if (S.tweaksLoading) break;
           setAllPersonaGroups(!S.tweaks?.personaCatalog?.groupFilter?.showingAll);
           S.personaPage = 0;
-          ensureTweaks(true);
+          // One read at a time: a read that runs answers with the earlier list, so another one follows it.
+          if (S.tweaksLoading === null) ensureTweaks(true);
+          else S.tweaksAgain = true;
           break;
         case 'persona-clear':
           expandedPersonaFacets.clear();

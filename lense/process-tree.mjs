@@ -27,7 +27,7 @@ function posixProcesses(environment) {
         pid: Number(pid),
         ppid: Number(ppid),
         pgid: Number(pgid),
-        ended: stat.startsWith('Z'),
+        ended: /^[ZX]/.test(stat),
         ending: stat.includes('E'),
         // lstart has five words: weekday, month, day, time and year.
         started: rest.slice(0, 5).join(' '),
@@ -45,7 +45,7 @@ function linuxProcess(pid, environment) {
       pid,
       ppid: Number(fields[1]),
       pgid: Number(fields[2]),
-      ended: fields[0] === 'Z',
+      ended: fields[0] === 'Z' || fields[0] === 'X',
       ending: (Number(fields[6]) & PF_EXITING) !== 0,
       started: fields[19],
       marked: Boolean(environment) && linuxEnvironment(pid).includes(environment),

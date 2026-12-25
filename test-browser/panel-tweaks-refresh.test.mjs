@@ -25,9 +25,9 @@ const tweaks = (permissionMode) => ({
   scenarios: [{ id: 'invented-scenario', name: 'Invented scenario' }],
 });
 
-test('a newer Mirage version refreshes Tweaks without removing an open confirmation or its focus', async (t) => {
-  const { state, page } = await panelSession(t, browser, origin),
-    pending = [],
+/** Routes an invented page whose Tweaks requests stay open: `tweaksRequest(n)` is the nth one, `pending` holds all. */
+async function holdTweaks(page) {
+  const pending = [],
     arrivals = new EventEmitter();
   await page.route('**/*', (route) => {
     if (new URL(route.request().url()).pathname === '/__paqvilo/api/tweaks') {
@@ -43,6 +43,12 @@ test('a newer Mirage version refreshes Tweaks without removing an open confirmat
     while (pending.length < count) await once(arrivals, 'request');
     return pending[count - 1];
   };
+  return { pending, tweaksRequest };
+}
+
+test('a newer Mirage version refreshes Tweaks without removing an open confirmation or its focus', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  const { tweaksRequest } = await holdTweaks(page);
   const panel = (selector) => page.locator('#paqvilo-panel').locator(selector);
 
   await page.goto(origin);
@@ -79,6 +85,40 @@ test('a newer Mirage version refreshes Tweaks without removing an open confirmat
   await ask.press('Enter');
   await cancel.click();
   assert.equal(await ask.evaluate((node) => node.matches(':focus')), true, 'Cancel returns to the initiating action');
+});
+
+test('a choice of persona groups that is made while Tweaks refresh is read after the refresh', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  const { pending, tweaksRequest } = await holdTweaks(page);
+  const listed = (showingAll) => ({
+    ...tweaks('enforce'),
+    session: { supported: true },
+    personas: [{ contactId: 'a', label: 'Member', name: 'Member', roles: [] }],
+    personaCatalog: { groups: [], groupFilter: { hidden: 2, showingAll } },
+  });
+  const asksForAll = (route) => route.request().postDataJSON().allPersonaGroups;
+  await page.goto(origin);
+  state.ui = { open: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  await (await tweaksRequest(1)).fulfill({ json: listed(false) });
+  const toggle = page.locator('#paqvilo-panel [data-act="persona-groups"]');
+  await toggle.waitFor();
+
+  state.mirage = { active: true, version: 2 };
+  await page.evaluate(panelUi, state);
+  const refresh = await tweaksRequest(2);
+  await toggle.click();
+  assert.equal(pending.length, 2, 'one read at a time');
+  assert.equal(asksForAll(refresh), false);
+  await refresh.fulfill({ json: listed(false) });
+
+  const chosen = await tweaksRequest(3);
+  assert.equal(asksForAll(chosen), true);
+  await chosen.fulfill({ json: listed(true) });
+  await toggle.filter({ hasText: 'Show only the profile’s groups' }).waitFor();
+  assert.equal(pending.length, 3, 'the choice is read once');
 });
 
 test('narrow Tweaks wraps catalogue labels and confirms the visible choice after a preset refresh', async (t) => {

@@ -48,17 +48,28 @@ export const isForeignHost = (host, here = lockHost(), leases = {}) => host !== 
 const procFields = (stat) => stat.slice(stat.lastIndexOf(')') + 2).split(' ');
 
 /**
- * Whether a Linux process has ended and only waits for its parent to collect it (state Z, no other thread left). It has
- * released all it held, but still answers signal 0 with its start time unchanged. In a container whose first process
- * collects nothing it stays until the container ends. macOS and Windows collect what a killed command leaves behind.
+ * Whether a Linux process has ended and only waits for its parent to collect it (state Z, no other thread left; X while
+ * it is collected). It has released all it held, but still answers signal 0 with its start time unchanged. In a container
+ * whose first process collects nothing it stays until the container ends. macOS and Windows collect what a killed command
+ * leaves behind.
  */
 function uncollected(pid) {
   if (process.platform !== 'linux') return false;
   try {
     const fields = procFields(fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8'));
-    return fields[0] === 'Z' && Number(fields[17]) <= 1;
+    return fields[0] === 'X' || (fields[0] === 'Z' && Number(fields[17]) <= 1);
   } catch {
-    return false; // hidden by the system, or gone since: the next question tells
+    return !answersSignal(pid); // hidden by the system, or collected since the caller asked
+  }
+}
+
+/** Whether a process has this PID (EPERM: one of another account), also one that has ended and is not collected. */
+function answersSignal(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
   }
 }
 
@@ -68,12 +79,7 @@ function uncollected(pid) {
  */
 export function isAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (error.code !== 'EPERM') return false;
-  }
-  return !uncollected(pid);
+  return answersSignal(pid) && !uncollected(pid);
 }
 
 const WINDOWS_SHELL = 'powershell.exe';

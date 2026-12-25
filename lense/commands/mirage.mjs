@@ -1413,7 +1413,8 @@ function requestSignal(signal, interrupt, graceMs) {
   for (const entry of targets) {
     if (!alive(entry.pid)) continue;
     const now = await current(entry);
-    if (now == null || now === entry.processIdentity) remaining.push(entry);
+    // Null also when it ended between these questions.
+    if (now == null ? alive(entry.pid) : now === entry.processIdentity) remaining.push(entry);
   }
   const services = await endLeftoverGroups(ownershipFolder(paths));
   const removedDiscoveries = [];
@@ -1522,9 +1523,11 @@ async function inspectOwnedTarget(entry, { alive, current: read, isForeign, owne
   // Its PID names a process of another host: whether it runs can only be judged there, so its record stays.
   if (isForeign(entry))
     return { kind: 'unverified', foreignHost: true, reason: foreignStopReason(entry, ownershipFile) };
-  const running = alive(entry.pid);
+  let running = alive(entry.pid);
   // A record without an identity is never read: nothing could be compared with it.
   const current = running && entry.processIdentity ? await read(entry) : null;
+  // Null also when it ended between these questions.
+  if (running && current == null) running = alive(entry.pid);
   // A live process whose start identity was never recorded or cannot be read now is neither
   // proof of a reused process ID nor safe to signal: its record stays for a later stop.
   if (running && (!entry.processIdentity || current == null))

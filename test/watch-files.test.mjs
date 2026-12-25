@@ -68,8 +68,9 @@ test('a link that leads elsewhere since the reading is news, also when its new t
   const at = (name) => path.join(dir, name);
   fs.symlinkSync(at('one'), at('root/f'), 'junction');
   const since = fs.lstatSync(at('root/f')).ctimeMs;
-  // File times go on with the clock.
-  while (Date.now() <= since + 2);
+  // The file system's clock goes on in ticks, up to some milliseconds behind Date.now(): wait until its times have.
+  do fs.writeFileSync(at('tick'), '');
+  while (fs.statSync(at('tick')).ctimeMs <= since + 2);
   const { inner, watcher, taken } = watching(t, at('root'), { since });
   fs.unlinkSync(at('root/f'));
   fs.symlinkSync(at('two'), at('root/f'), 'junction');
