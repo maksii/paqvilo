@@ -7,6 +7,8 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { importedPermissions } from '../lib/bootstrap.mjs';
 import { importPortal } from '../lib/importer.mjs';
+import { liquidJoinPermissions } from '../lib/permission-query.mjs';
+import { buildPermissionModel } from '../lib/permissions.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 
 const id = (tail) => `20000000-0000-4000-8000-0000000000${tail}`;
@@ -269,8 +271,14 @@ const unescaped = (value) =>
     .replaceAll('&apos;', "'")
     .replaceAll('&amp;', '&');
 
+const TWINS = ['15', '16'].map((tail) => `\n- adx_webroleid: ${id(tail)}\n  adx_name: Members`).join('');
+
 /** A running site whose one page renders the joins of `query`, for a visitor who is not signed in unless `signedIn`. */
-async function site(t, joins, { permissions = [], exported = [], observed = {}, signedIn = false } = {}) {
+async function site(
+  t,
+  joins,
+  { permissions = [], exported = [], observed = {}, signedIn = false, twins = false } = {},
+) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-anonymous-joins-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   // An alias that the query does not have prints nothing, so every row shows the same places.
@@ -280,7 +288,7 @@ async function site(t, joins, { permissions = [], exported = [], observed = {}, 
     .join('');
   const files = {
     'website.yml': 'adx_websiteid: 00000000-0000-4000-8000-000000000001\nadx_name: Contoso',
-    'webrole.yml': `- adx_webroleid: ${ANONYMOUS}\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true\n- adx_webroleid: ${EDITORS}\n  adx_name: Editors`,
+    'webrole.yml': `- adx_webroleid: ${ANONYMOUS}\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true\n- adx_webroleid: ${EDITORS}\n  adx_name: Editors${twins ? TWINS : ''}`,
     'home.webpage.yml':
       'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true\nadx_pagetemplateid: page',
     'home.pagetemplate.yml':
@@ -475,6 +483,172 @@ const EXPORTS = {
   'a child without a role below a parent that the export does not hold': [[exportedChild('42', 'x_case', '41')], []],
 };
 const DEEP = cases('inner', tasks('inner', steps('inner')));
+const WRITE_ONLY = { adx_read: false, adx_write: true };
+const SCOPES = { contact: 756150001, account: 756150002 };
+/** An active exported permission of a person, without a web role. */
+const personal = (tail, entity, scope, extra) =>
+  record(tail, entity, [], {
+    adx_scope: SCOPES[scope],
+    [`adx_${scope}relationship`]: `x_${scope}_${entity}`,
+    ...extra,
+  });
+const ROLELESS = {
+  'Global, Read': [record('41', 'x_case', [])],
+  'Global, only Write': [record('41', 'x_case', [], WRITE_ONLY)],
+  'Contact, Read': [personal('41', 'x_case', 'contact')],
+  'Contact, only Write': [personal('41', 'x_case', 'contact', WRITE_ONLY)],
+  'Account, Read': [personal('41', 'x_case', 'account')],
+  'Account, only Write': [personal('41', 'x_case', 'account', WRITE_ONLY)],
+  'Parent, only Write, below a Global one': [
+    record('41', 'x_type', []),
+    { ...exportedChild('42', 'x_case', '41'), ...WRITE_ONLY },
+  ],
+  'Global, Contact and Account together': [
+    record('41', 'x_case', [], WRITE_ONLY),
+    personal('42', 'x_case', 'contact'),
+    personal('43', 'x_case', 'account', WRITE_ONLY),
+  ],
+};
+// @test-kind observation: recorded 2026-12-25 on a Power Pages site without enhanced authorization, two runs agree, not signed in and signed in: an active permission without a web role neither closes nor filters a joined table, in every scope recorded, with and without Read; not signed in, the portal Web API refuses the same query
+for (const signedIn of [false, true])
+  test(`an active permission without a web role leaves a Liquid join open, ${signedIn ? '' : 'not '}signed in`, async (t) => {
+    for (const [label, exported] of Object.entries(ROLELESS)) {
+      const outer = await site(t, cases('outer'), { exported, signedIn });
+      assert.deepEqual(await outer.rows(), CONTROL, label);
+      assert.equal(await outer.flags(), 'true|true|true', label);
+      assert.doesNotMatch(await outer.sent(), /<filter/, label);
+      assert.deepEqual(await outer.told('PERMISSION_JOIN_NOT_RECORDED'), [], label);
+      const inner = await site(t, cases('inner'), { exported, signedIn });
+      assert.deepEqual(await inner.rows(), CONTROL.slice(0, 3), label);
+      if (signedIn) continue;
+      const refused = await outer.api(`x_roots?fetchXml=${encodeURIComponent(query(cases('outer')))}`);
+      assert.deepEqual(refused.slice(0, 2), [403, '90040120'], label);
+      assert.deepEqual((await outer.api('x_cases?$select=x_name')).slice(0, 2), [403, '90040120'], label);
+    }
+  });
+
+// @test-kind observation: recorded 2026-12-25 with the same runs, not signed in: such permissions inside an open join, and the visitor's own Contact permission beside one still filters
+test('permissions without a web role inside an open join, and beside a permission of the visitor', async (t) => {
+  const nested = [personal('41', 'x_case', 'account', WRITE_ONLY), personal('42', 'x_task', 'contact')];
+  assert.deepEqual(await (await site(t, DEEP, { exported: nested })).rows(), STEPS);
+  const beside = {
+    exported: [record('41', 'x_task', [])],
+    permissions: [grant('x_task', ofPerson('contact'))],
+  };
+  const page = await site(t, cases('inner', tasks('inner')), beside);
+  assert.deepEqual(await page.rows(), []);
+  assert.match(await page.sent(), /<filter/);
+});
+
+/** A rule of the project without a web role: it counts for everybody. */
+const forEverybody = (entity, extra) => ({
+  id: `${entity}-local`,
+  entity,
+  roles: [],
+  operations: ['read'],
+  scope: 'global',
+  ...extra,
+});
+const mismatched = {
+  scope: 'parent',
+  relationship: { entity: 'x_task', from: 'x_type', to: 'x_taskid', many: false },
+};
+const contactRule = { scope: 'contact', field: 'x_person' };
+const NAMED_OR_LOCAL = {
+  'a web role that the export does not hold': { exported: [record('41', 'x_case', [id('77')])] },
+  'a child of one of two web roles of the same name': {
+    twins: true,
+    exported: [record('41', 'x_type', []), exportedChild('42', 'x_case', '41', [id('15')])],
+  },
+  'a child of the web role of others below one without a web role': {
+    exported: [record('41', 'x_type', []), exportedChild('42', 'x_case', '41', [EDITORS])],
+  },
+  'a local Contact rule for everybody': { permissions: [forEverybody('x_case', contactRule)] },
+  'a local Contact rule for everybody without Read': {
+    anonymousOnly: true,
+    permissions: [forEverybody('x_case', { ...contactRule, operations: ['update'] })],
+  },
+  'a local child for everybody with a wrong relationship': {
+    permissions: [
+      forEverybody('x_type'),
+      forEverybody('x_case', { ...mismatched, parentPermissionId: 'x_type-local' }),
+    ],
+  },
+  'a local child for everybody below an exported one without a web role': {
+    exported: [record('41', 'x_type', [])],
+    permissions: [
+      forEverybody('x_case', {
+        scope: 'parent',
+        parentPermissionId: id('41'),
+        relationship: { entity: 'x_type', from: 'x_type', to: 'x_typeid', many: false },
+      }),
+    ],
+  },
+};
+
+// @test-kind security+unproven: only an exported permission that names no web role at all is without one; a role that Mirage cannot find and a local rule for everybody keep the join closed
+test('a permission that may be the one of the visitor keeps the join closed', async (t) => {
+  for (const signedIn of [false, true])
+    for (const [label, { anonymousOnly, ...given }] of Object.entries(NAMED_OR_LOCAL)) {
+      if (signedIn && anonymousOnly) continue;
+      const page = await site(t, cases('outer'), { ...given, signedIn });
+      assert.deepEqual(await page.rows(), ['row1 -', 'row2 -', 'row3 -', 'row4 -'], `${label}, ${signedIn}`);
+    }
+});
+
+// @test-kind security+unproven: with childPermissionRoles intersect a child can keep no effective role; its own one still counts after the parent loses its role in the state
+test('a child keeps its own web role when its parent loses the role in the state', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-own-role-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  const files = {
+    'website.yml': 'adx_websiteid: 00000000-0000-4000-8000-000000000001\nadx_name: Contoso',
+    'webrole.yml': `- adx_webroleid: ${EDITORS}\n  adx_name: Editors\n- adx_webroleid: ${id('14')}\n  adx_name: Members`,
+    'parent.tablepermission.yml': JSON.stringify(record('41', 'x_type', [EDITORS])),
+    'child.tablepermission.yml': JSON.stringify(exportedChild('42', 'x_case', '41', [id('14')])),
+  };
+  for (const [name, content] of Object.entries(files)) await fs.writeFile(path.join(directory, name), content);
+  const portal = await importPortal(directory);
+  const settings = { childPermissionRoles: 'intersect' };
+  const model = (permissions) =>
+    buildPermissionModel(portal, { version: 1, mappings: {}, tables: {}, permissions, settings }).permissions;
+  const without = { roles: [], roleIds: [], unresolvedRoleIds: [] };
+  const changed = model(
+    model(importedPermissions(portal)).map((rule) => (rule.id === id('41') ? { ...rule, ...without } : rule)),
+  );
+  const visitor = { id: 'c', contactId: 'c', roles: ['Members'], roleIds: [id('14')] };
+  assert.deepEqual(
+    liquidJoinPermissions(changed, visitor)
+      .filter((rule) => rule.entity === 'x_case')
+      .map((rule) => rule.id),
+    [id('42')],
+  );
+});
+
+// @test-kind security+unproven: a state can name a web role that the site does not have for an exported permission without one; that is no permission without a web role, at later starts either
+test('a copy with an unknown web role name does not count as one without a web role', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-lost-name-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  const files = {
+    'website.yml': 'adx_websiteid: 00000000-0000-4000-8000-000000000001\nadx_name: Contoso',
+    'webrole.yml': `- adx_webroleid: ${EDITORS}\n  adx_name: Editors`,
+    'parent.tablepermission.yml': JSON.stringify(record('41', 'x_type', [])),
+    'child.tablepermission.yml': JSON.stringify(exportedChild('42', 'x_case', '41')),
+  };
+  for (const [name, content] of Object.entries(files)) await fs.writeFile(path.join(directory, name), content);
+  const portal = await importPortal(directory);
+  const model = (permissions) =>
+    buildPermissionModel(portal, { version: 1, mappings: {}, tables: {}, permissions }).permissions;
+  const counted = (permissions) =>
+    liquidJoinPermissions(permissions, { id: 'c', roles: ['Editors'], roleIds: [EDITORS] }).map((rule) => rule.id);
+  for (const named of ['41', '42']) {
+    const first = model(
+      importedPermissions(portal).map((rule) => (rule.id === id(named) ? { ...rule, roles: ['Unknown'] } : rule)),
+    );
+    assert.ok(counted(first).includes(id('42')), named);
+    assert.ok(counted(model(first)).includes(id('42')), `${named}, second start`);
+  }
+  assert.deepEqual(counted(model(importedPermissions(portal))), []);
+});
 
 test('an inactive permission of the export counts like a switched-off one', async (t) => {
   for (const [label, exported] of Object.entries(RECORDED_EXPORTS))

@@ -322,8 +322,22 @@ const TABLE_DEFS = {
     name: 'name',
     schemaName: 'Role',
     // organizationid is a plain id column of role (the organization's $metadata and its role reads).
-    fields: { roleid: GUID, name: TEXT, businessunitid: LOOKUP, organizationid: GUID, isinherited: INT },
+    fields: {
+      roleid: GUID,
+      name: TEXT,
+      businessunitid: LOOKUP,
+      organizationid: GUID,
+      isinherited: INT,
+      roletemplateid: LOOKUP,
+    },
     relationships: { roleprivileges_association: nn('privilege', 'roleid', 'privilegeid', 'roleprivileges') },
+  },
+  roletemplate: {
+    set: 'roletemplates',
+    id: 'roletemplateid',
+    name: 'name',
+    schemaName: 'RoleTemplate',
+    fields: { roletemplateid: GUID, name: TEXT },
   },
   systemuserroles: {
     set: 'systemuserrolescollection',
@@ -489,13 +503,22 @@ function admissionRow(logical, row) {
   return businessOwned(logical) ? { ...row, ownerid: null, owningbusinessunit: row.businessunitid ?? null } : row;
 }
 
+// The table of the role templates: OwnershipType None in Microsoft's table reference, so without privileges of its own, and
+// no user changes a template. A project can have a table of this name with another ID column.
+const isRoleTemplates = (logical, mapping) =>
+  logical === 'roletemplate' && mapping?.idColumn === TABLE_DEFS.roletemplate.id;
+
 /** Dataverse OwnershipType name for metadata: the standard file's value for a standard table; else the ten security tables report BusinessOwned. */
 export function ownershipTypeName(logical, table, mapping) {
   const standard = standardTableDef(logical)?.ownershipType;
   if (standard && !table?.ownership) return standard;
+  if (isRoleTemplates(logical, mapping)) return 'None';
   if (TABLE_DEFS[logical]) return 'BusinessOwned';
   return ownershipOf(logical, table, mapping) === 'user' ? 'UserOwned' : 'OrganizationOwned';
 }
+
+/** The SchemaName of a built-in security table that the standard file may not list; undefined for another table. */
+export const securitySchemaName = (logical) => TABLE_DEFS[logical]?.schemaName;
 
 // A table's SchemaName: its Solution schema entry, else the mapping's dataverseMetadata (a Solution or metadata-API table keeps it there),
 // else the security table, else the standard file, else the capitalised logical name.
@@ -582,6 +605,13 @@ const INTERSECT_PARENT = {
 // privilege catalogue declares no privileges of its own (EntityDefinitions: OwnershipType None, Privileges []) and no parent
 // gates it, so the platform has no privilege to demand for reading it; writes stay refused.
 const PUBLIC_READ = new Set(['timezonedefinition', 'timezonerule', 'timezonelocalizedname', 'privilege']);
+// A many-to-many table has no privileges: every user reads all its rows, whatever the user may read of the two linked tables
+// (read live 2026-12-25: 17 tables, as a user who reads both, one or none of them; a user without any role was not tried). The
+// ones of the security tables follow INTERSECT_PARENT. A mapping that names an owner is an ordinary table.
+export const withoutPrivileges = (mapping) =>
+  mapping?.intersect === true &&
+  !INTERSECT_PARENT[mapping.logicalName] &&
+  ownershipOf(mapping.logicalName, undefined, mapping) === 'org';
 // Customer addresses follow their parent account or contact (objecttypecode). Without a row (create, lists) either parent's privilege passes.
 // ponytail: create (no row) checks either parent's privilege, not the body's parent; records would need to pass the body to narrow it.
 const FOLLOWS_PARENT = new Set(['activityparty', 'customeraddress']);
@@ -747,7 +777,8 @@ const roleIdOf = (organizationId, role) =>
 // An existing mapping (from a Solution or the user) is left exactly as it is: no flags, no dataverseOnly.
 export function seedMappings(store) {
   for (const [logical, def] of Object.entries(TABLE_DEFS)) {
-    store.state.mappings[logical] ??= mappingFor(logical, def);
+    const mapping = (store.state.mappings[logical] ??= mappingFor(logical, def));
+    if (logical === 'roletemplate' && !isRoleTemplates(logical, mapping)) continue;
     rowsOf(store, logical);
   }
 }
@@ -1461,16 +1492,23 @@ export function isInteractiveUser(row) {
  * principalobjectaccess, customeraddress, ...) have none. Platform tables keep theirs: the simulator's modules (custom API,
  * team templates, audit) check them.
  */
-export const hasTablePrivileges = (logical) =>
-  standardTableDef(logical)?.ownershipType !== 'None' || PLATFORM_TABLES.has(logical);
+export const hasTablePrivileges = (logical, mapping) =>
+  standardTableDef(logical)?.ownershipType !== 'None'
+    ? !isRoleTemplates(logical, mapping)
+    : PLATFORM_TABLES.has(logical);
 
 /** Table list for privilege generation: mapped tables, the ten security tables and schema tables. */
-function tableInfo(store, schema) {
+function tableInfo(store, schema, { manyToMany = false } = {}) {
   const source = typeof schema === 'function' ? schema() : schema;
   const byName = new Map(Object.values(source?.tables ?? {}).map((t) => [t.logicalName, t]));
   const names = new Set([...Object.keys(store.state.mappings), ...Object.keys(TABLE_DEFS), ...byName.keys()]);
   return [...names]
-    .filter((logical) => !INTERSECT_PARENT[logical] && hasTablePrivileges(logical))
+    .filter(
+      (logical) =>
+        !INTERSECT_PARENT[logical] &&
+        hasTablePrivileges(logical, untrackedMember(store.state.mappings, logical)) &&
+        (manyToMany || !withoutPrivileges({ ...untrackedMember(store.state.mappings, logical), logicalName: logical })),
+    )
     .map((logical) => {
       const mapping = untrackedMember(store.state.mappings, logical),
         meta = mapping?.dataverseMetadata;
@@ -1649,6 +1687,11 @@ function seedSecurity(store, settings, schema) {
   const roleIds = {};
   for (const role of ROLE_NAMES) {
     roleIds[role] = roleIdOf(org, role);
+    if (isRoleTemplates('roletemplate', store.state.mappings.roletemplate))
+      insertMissing(rowsOf(store, 'roletemplate'), 'roletemplateid', {
+        roletemplateid: ROLE_TEMPLATES[role],
+        name: role,
+      });
     insertMissing(rowsOf(store, 'role'), 'roleid', {
       roleid: roleIds[role],
       name: role,
@@ -1781,7 +1824,8 @@ export function grantTablePrivileges(store, organizationId, logical, { schema } 
 
 /** Removes a table's privileges and the role grants on them. Call before its mapping is deleted (the names come from the mapping). */
 export function revokeTablePrivileges(store, organizationId, logical) {
-  const table = tableInfo(store, undefined).find((t) => t.logical === logical);
+  // A state of an earlier release holds privileges of many-to-many tables too.
+  const table = tableInfo(store, undefined, { manyToMany: true }).find((t) => t.logical === logical);
   if (!table) return;
   const ids = new Set(tablePrivilegesOf(table).map((p) => privilegeId(organizationId, p.name, store)));
   removeWhere(rowsOf(store, 'roleprivileges'), (g) => ids.has(key(refId(g.privilegeid))));
@@ -3070,7 +3114,8 @@ export function createPrincipals(store, settings = {}) {
     // checks either parent's privilege at table level, so System Administrator still passes.
     const parent = row && FOLLOWS_PARENT.has(logical) ? parentRowOf(store, logical, row) : null;
     if (parent) return gate(user, parent.logical, operation, { row: parent.row });
-    if (operation === 'read' && PUBLIC_READ.has(logical)) return { m, grants: [], depth: DEPTH.Global };
+    if (operation === 'read' && (PUBLIC_READ.has(logical) || isRoleTemplates(logical, m) || withoutPrivileges(m)))
+      return { m, grants: [], depth: DEPTH.Global };
     const nouns =
       logical === 'customeraddress' ? ADDRESS_PARENTS.map((p) => privilegeNounOf(p)) : [nounFor(logical, schema)];
     const names = nouns.map((noun) => privilegeName(operation, noun)),

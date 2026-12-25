@@ -818,6 +818,14 @@ For custom many-to-many relationships, look up the intersect table's `EntitySetN
 Mirage derives it from the intersect logical name plus `set` when the export omits it. Use the navigation
 property's `$ref` endpoint to change the links. The intersect set itself is read-only.
 
+To add or remove a link, a user needs Append and Append To on both tables, whichever side the request names. Without one the
+answer is 403 `0x80040220`, names the missing privilege and changes nothing (recorded 2026-12-25, two runs, each right taken
+away alone). The service of a plug-in that runs as a user follows the same rule in Mirage, which is not recorded.
+
+An intersect table has no privileges. Every user reads all its rows, also without Read on the linked tables (read live
+2026-12-25 with 17 tables; a user without any role was not tried). A read by key answers 400: "The 'Retrieve' method does not
+support entities of type …".
+
 ### Batch
 
 Multipart requests accept LF, CRLF or a mixture of both. A part's URL may contain spaces in OData expressions
@@ -1124,8 +1132,8 @@ answer 403 `0x80040216` ("Schema changes require deep simulation. ...").
   already repeat starts Failed with an `ALTERNATE_KEY_DUPLICATES` diagnostic.
 - Relationships: `RelationshipDefinitions` POST (one-to-many, many-to-many), PUT and DELETE. GET, PUT and DELETE
   address a relationship as `RelationshipDefinitions(<MetadataId>)` or `RelationshipDefinitions(SchemaName='…')`; a GET
-  may cast to `Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata` or `ManyToManyRelationshipMetadata`. A many-to-many
-  relationship grants its intersect table's privileges as a Solution one does, and deleting it revokes them.
+  may cast to `Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata` or `ManyToManyRelationshipMetadata`. The intersect
+  table of a many-to-many relationship has no privileges.
 - Lookups: `CreateCustomerRelationships`, `CreatePolymorphicLookupAttribute`.
 - Choices: `GlobalOptionSetDefinitions` POST, PUT, DELETE; `InsertOptionValue`, `UpdateOptionValue`,
   `DeleteOptionValue`, `OrderOption`, `InsertStatusValue`, `UpdateStateValue`. The actions change the list of any choice
@@ -2406,7 +2414,9 @@ and `powerpagecomponents`. The `mspp_` tables are views of the same records.
   service does with them is not recorded.
 - The portal Web API cannot write these tables (501), whatever the table permissions say.
 - `powerpagesusermappings` lists the rows that [enhanced authorization](dataverse-parity.md) keeps for visitors, with
-  `contact`, `systemuser`, `parentcustomerid` and `siteid`.
+  `contact`, `systemuser`, `parentcustomerid` and `siteid`, and `recordfilters` the filters of the generated security roles.
+- `powerpagecomponent_mspp_webrole_contactset` lists the web roles of the contacts, for every site of the organization. Its
+  counterpart of a standard site is `adx_webrole_contactset`.
 - A standard data model site has none of these tables.
 
 ## Not simulated

@@ -51,8 +51,9 @@ function statusLines({
   ];
 }
 
-function effectLines({ tables = [], id }) {
-  if (!tables.length) return ['no record changes'];
+function effectLines({ tables = [], id, never }) {
+  const left = never ? [`${plural(never, 'date')} of 9999-12-31 left as is`] : [];
+  if (!tables.length) return ['no record changes', ...left];
   return [
     ...(id ? [`move ${id}`] : []),
     ...tables.flatMap((table) => [
@@ -62,6 +63,7 @@ function effectLines({ tables = [], id }) {
           `  ${name}  ${plural(values, 'value')}  oldest ${oldest.before} -> ${oldest.after}  newest ${newest.before} -> ${newest.after}`,
       ),
     ]),
+    ...left,
   ];
 }
 

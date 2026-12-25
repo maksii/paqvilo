@@ -537,6 +537,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   recorded; before, only failures of Dataverse had one. A 500 `9004010A` and the 404 of a missing row have none. Delete
   `observed.webApiInnerError: all-errors`. The value `dataverse-errors` keeps the former answer. Correct tests that compare a
   whole error object.
+- **On a site with enhanced authorization a link needs Append and Append To on both tables**, as recorded. This applies to a
+  note, a lookup and a many-to-many link. Before, one right on each side was enough. Without the others the answer is 403
+  `9004010D` "Common Data Service error occurred.", and the inner error names the privilege. Add the rights to the table
+  permissions; the hosted site needs them too. See [the table](../mirage/docs/dataverse-parity.md#links-under-enhanced-authorization).
+- **A parent table permission without Read opens more child rows**, as recorded, when it has every other right: in a chain of
+  three from a Contact permission, and for writes of a child row or note below one. Before, Mirage refused them. Do not rely
+  on a missing Read to protect child rows: change the child permission or the scope. See
+  [parent permissions without Read](../mirage/docs/dataverse-parity.md#parent-permissions-without-read).
+- A `DELETE` of the `$ref` of a many-to-many link needs neither the navigation in `Webapi/<table>/fields` nor Write on the
+  row, only the association rights, as recorded. To keep visitors from removing links, take away Append or Append To. The
+  removal of a web role from a contact still needs both. A `POST` without Write on the row now answers 403 `90040103`, where
+  it answered `90040102`.
 - `observed.webApiTwoDigitYearMax` no longer needs `webApiDateParsing`.
 - A page's `{% fetchxml %}` and the portal `/_api?fetchXml=` now ignore `top` and return every matching row, as a hosted
   site does. Replace `top` with `count` in portal FetchXML that must limit its rows, or use OData `$top` on `/_api`, and
@@ -705,7 +717,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   lookup or to child rows, is open too, and a switched-off permission that names no web role of the visitor does not
   close a join, nor does a permission of another web role directly below a switched-off Global one of that role. Other
   joins stay closed for this visitor, with the finding `PERMISSION_JOIN_NOT_RECORDED`. A permission of another web role,
-  or a Global one without a web role, does not close the join by a lookup, for a signed-in visitor either. Where
+  or one without a web role, does not close the join by a lookup, for a signed-in visitor either. Where
   visitors should not see its values, give their own web role a limited permission on the joined table, or remove the
   join.
 - For a visitor who is not signed in, `q.xml` now has the whole filter of a `Contact` or `Account` permission on a joined
@@ -938,6 +950,18 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   System Administrator and Portal Application User hold the privilege. Without it the answer is 403 `0x8004d24b`, for a person
   always. Without `prvActOnBehalfOfAnotherUser` it is 403 `0x8004a110`, no longer `0x80040220`. See
   [Impersonation](../mirage/docs/dataverse-api.md#impersonation).
+- The web role memberships are `powerpagecomponent_mspp_webrole_contactset`, as online, and by the same naming rule
+  `adx_webrole_contactset` for a standard site. Before, the names ended in `contacts`. Correct the address in clients. In an
+  organization with several sites the sets hold the memberships of all of them.
+- **A many-to-many link needs Append and Append To on both tables**, as recorded, over the Dataverse Web API and for a plug-in
+  that runs as a user, also to remove the link. Before, one right on each side was enough. Without the others the answer is
+  403 `0x80040220`. Add the missing privileges to the security role in your Solution; Dataverse needs them too.
+- A many-to-many table has no privileges, as online: every user reads all its rows, and a read by key answers 400
+  `0x80040800`. Remove a role's `prvRead` privilege for such a table and tests that expect 403. A plug-in that
+  creates, updates or deletes such a row directly gets that answer too: use `Associate` and `Disassociate`.
+- A user mapping and a record filter have `statecode` 0 and `statuscode` 1, and `recordfilters` can be read. A System
+  Administrator reads the site tables of every site of an organization; where a site with another data model started first, the
+  answer was 403 `0x80040220`.
 - The user that enhanced authorization makes for a visitor is Read-Write and without a licence (`accessmode` 0, `islicensed`
   false), as online, where it was Non-interactive (4). Users that a state already has stay as they are.
 - A refresh or code redemption that names a resource the simulator does not have now answers 400 `invalid_scope`

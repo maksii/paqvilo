@@ -16,6 +16,7 @@ import { createChangeLog } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
+import { renameMembershipSets } from './site-tables.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
 import { identityOf } from './object-identity.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
@@ -564,6 +565,7 @@ async function composeOrganizationRuntime({
   const seedMappings = (state) => {
     const store = { state };
     const restore = setRemovedMappingsAside(state);
+    renameMembershipSets(state);
     seedManagedIdentityMapping(store);
     seedSecurityMappings(store);
     const view = Object.create(api, { store: { value: store } });
@@ -683,6 +685,8 @@ async function composeOrganizationRuntime({
       store.transact(fn, { nested: true, skipSaveIfUnchanged: true, cloneResult: false, lazyReadSnapshot: true }),
     // A preset applied to a running organization (its rows bypass the create pipeline).
     stampSeededRows,
+    // Gives tables that were declared after the start their privileges and role grants.
+    seedTables: () => change(seedSecurity),
     // Every host calls it after it applied the Solution data, before that state is compared or saved.
     seedMappings,
     // The security parts of the Solution sources that a reload brings into force, in its transaction.

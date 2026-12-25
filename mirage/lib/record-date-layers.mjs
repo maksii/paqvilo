@@ -1,14 +1,14 @@
 // The dates that `asOf` keeps fresh and the moves on top of them (record-dates.mjs). Every value is worked out from the one
 // that was written first, never from the last one, so any number of starts adds nothing up.
 import { ABSENT, datesOf, entriesOf, movedCells } from './record-date-log.mjs';
-import { dateMs, daysShift, inRange, kindOf, LOCAL_KIND, shiftRow, writeLike } from './record-date-values.mjs';
+import { dateMs, daysShift, inRange, isNever, kindOf, LOCAL_KIND, shiftRow, writeLike } from './record-date-values.mjs';
 
 /** The number of the day that a date (`2026-11-30`) names, as dayNumber() counts. */
 export const dayOfDate = (date) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
 
 /**
- * The texts of one row moved by whole days. A value that would leave the dates of the platform stays: such a value (9999-12-31)
- * stands for "never", not for a day.
+ * The texts of one row moved by whole days. A 9999-12-31 stays: it stands for "never", not for a day. So does a value that
+ * would leave the dates of the platform.
  */
 export function shiftTexts(values, days, columns, calendar) {
   if (!days) return values;
@@ -16,8 +16,9 @@ export function shiftTexts(values, days, columns, calendar) {
   const cells = [];
   for (const [name, text] of Object.entries(values)) {
     const ms = dateMs(text);
-    if (ms === null || !inRange(ms + days * 86_400_000)) continue;
-    cells.push({ name, text, ms, kind: kindOf(text, columns.kindOf(name, text) ?? LOCAL_KIND) });
+    const kind = columns.kindOf(name, text) ?? LOCAL_KIND;
+    if (ms === null || isNever(text, kind, calendar) || !inRange(ms + days * 86_400_000)) continue;
+    cells.push({ name, text, ms, kind: kindOf(text, kind) });
   }
   const moved = shiftRow(cells, shift);
   const result = { ...values };

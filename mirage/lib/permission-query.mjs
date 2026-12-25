@@ -10,43 +10,77 @@ const key = (value) =>
 const node = (name, attrs = {}, children = []) => ({ name, attrs, children, text: '' });
 
 /**
- * What a read asks of the permissions above a Parent scope. Rule callbacks receive these names in place of an operation.
- * PARENT_OF_READ asks for Read. DIRECT_PARENT_OF_READ asks a Contact permission for no right at all, a Global or Account one
- * for Read or every other right, and any other one for Read. PARENT_OF_COLLECTION_WRITE, for a write through the collection of
- * the parent row, asks only a Contact permission for no right. In every case the parent permission must be enabled and held by
- * the visitor, and its scope filters the child rows.
+ * What a request asks of each permission above a Parent scope. Rule callbacks receive these names in place of an operation. In
+ * every case the parent permission must be enabled and held by the visitor, and its scope filters the child rows.
  */
-const PARENT_OF_READ = 'parent-of-read';
+const PARENT_OF_READ = 'parent-of-read'; // Read.
+// The first permission above the one of the table: for a read, for another right, for a write through the parent's collection.
 export const DIRECT_PARENT_OF_READ = 'direct-parent-of-read';
+const DIRECT_PARENT_OF_WRITE = 'direct-parent-of-write';
 const PARENT_OF_COLLECTION_WRITE = 'parent-of-collection-write';
-const PARENT_RIGHTS = new Set([PARENT_OF_READ, DIRECT_PARENT_OF_READ, PARENT_OF_COLLECTION_WRITE]);
+// The second one above it: below it a permission with Read, or one without.
+const TOP_OF_CHAIN = 'top-of-chain';
+const TOP_ABOVE_NO_READ = 'top-above-no-read';
+const NOT_RECORDED = 'not-recorded'; // No permission answers it.
+const PARENT_RIGHTS = new Set([
+  PARENT_OF_READ,
+  DIRECT_PARENT_OF_READ,
+  DIRECT_PARENT_OF_WRITE,
+  PARENT_OF_COLLECTION_WRITE,
+  TOP_OF_CHAIN,
+  TOP_ABOVE_NO_READ,
+  NOT_RECORDED,
+]);
 export const isParentOfRead = (right) => PARENT_RIGHTS.has(right);
 const isLookup = (relationship) => Boolean(relationship) && !relationship.intersect && relationship.many !== true;
+const hasRead = (grant) => (grant.operations ?? ['read']).includes('read');
 /**
- * What `operation` on a row under the Parent permission `grant` asks of its parent permission. Without Read there, only
- * this read is recorded (two runs each): a signed-in visitor, one step by a lookup to a Contact permission (2026-12-22), or to
- * a Global or Account one with every other right (2026-12-24).
- * `direct`: `grant` is on the table that is read, not further up its chain. `collectionWrite`: the read stands for a write
+ * What `operation` on a row under the Parent permission `grant` asks of its parent permission. Further up a chain `operation` is
+ * the answer for the step below. Without Read, this is recorded (two runs each) for a signed-in visitor and lookups:
+ * a read one step below a Contact permission (2026-12-22) or below a Global or Account one with every other right (2026-12-24);
+ * reads and writes in a chain of three permissions from a Contact one, and of notes below one, with every right but Read on the
+ * first, the middle one or both (2026-12-24 and 2026-12-25).
+ * `direct`: `grant` is on the table of the request, not further up its chain. `collectionWrite`: the read stands for a write
  * through the collection of the parent row.
  */
 export function parentRight(operation, grant, { direct = false, signedIn = false, collectionWrite = false } = {}) {
-  if (operation === 'read' && direct && signedIn && isLookup(grant.relationship))
-    return collectionWrite ? PARENT_OF_COLLECTION_WRITE : DIRECT_PARENT_OF_READ;
-  return operation === 'read' || isParentOfRead(operation) ? PARENT_OF_READ : 'read';
+  const lookup = signedIn && isLookup(grant.relationship);
+  // A lookup to the same table is not recorded for a write or further up a chain.
+  const recorded = lookup && grant.relationship.entity !== grant.entity;
+  if (isParentOfRead(operation)) return rightFurtherUp(operation, grant, recorded);
+  if (operation !== 'read') return recorded && direct ? DIRECT_PARENT_OF_WRITE : 'read';
+  if (!lookup || !direct) return PARENT_OF_READ;
+  return collectionWrite ? PARENT_OF_COLLECTION_WRITE : DIRECT_PARENT_OF_READ;
+}
+function rightFurtherUp(below, grant, recorded) {
+  if (!hasRead(grant)) return recorded ? TOP_ABOVE_NO_READ : NOT_RECORDED;
+  return recorded && [DIRECT_PARENT_OF_READ, DIRECT_PARENT_OF_WRITE].includes(below) ? TOP_OF_CHAIN : PARENT_OF_READ;
 }
 const RIGHTS_WITHOUT_READ = ['create', 'update', 'delete', 'append', 'appendTo'];
-/** Whether a parent permission without Read is recorded to let the rows directly below it be read. */
-function passesWithoutRead({ scope = 'global', operations = ['read'] }, right) {
-  if (scope === 'contact') return right === DIRECT_PARENT_OF_READ || right === PARENT_OF_COLLECTION_WRITE;
+// The scopes whose permission does without Read when it has every other right.
+const SCOPES_WITHOUT_READ = {
+  [DIRECT_PARENT_OF_READ]: ['global', 'account', 'parent'],
+  [DIRECT_PARENT_OF_WRITE]: ['contact', 'parent'],
+  [TOP_OF_CHAIN]: ['contact'],
+  [TOP_ABOVE_NO_READ]: ['contact'],
+};
+/** Whether a parent permission without Read is recorded to let the rows below it be read or written. */
+function passesWithoutRead(grant, right) {
+  const { scope = 'global', operations = ['read'] } = grant;
+  if (scope === 'contact' && (right === DIRECT_PARENT_OF_READ || right === PARENT_OF_COLLECTION_WRITE)) return true;
   return (
-    right === DIRECT_PARENT_OF_READ &&
-    ['global', 'account'].includes(scope) &&
+    SCOPES_WITHOUT_READ[right]?.includes(scope) === true &&
+    !belowInactiveParent(grant) &&
+    !filledLookup(grant) &&
     RIGHTS_WITHOUT_READ.every((other) => operations.includes(other))
   );
 }
 /** Whether the rights of a permission answer an operation, or what a read asks of a parent permission. */
-export const grantsRight = (grant, right) =>
-  passesWithoutRead(grant, right) || (grant.operations ?? ['read']).includes(isParentOfRead(right) ? 'read' : right);
+export function grantsRight(grant, right) {
+  if (passesWithoutRead(grant, right)) return true;
+  if (right === NOT_RECORDED || (right === TOP_ABOVE_NO_READ && grant.scope !== 'contact')) return false;
+  return isParentOfRead(right) ? hasRead(grant) : (grant.operations ?? ['read']).includes(right);
+}
 /** Whether each right of this permission meets every row of its table: its parent permission is inactive (inactive-parent.mjs). */
 export const belowInactiveParent = (grant) => Boolean(grant.observedOrphanParent?.field);
 /**
@@ -482,10 +516,17 @@ export function holdsNoPermissionRow(permissions, table, identity) {
         permission.roleIds?.some((roleId) => ids.has(String(roleId).toLowerCase()))),
   );
 }
+const CLOSED_BY_MIRAGE = new Set([
+  'PERMISSION_ROOT_ROLE_MISSING',
+  'PERMISSION_PARENT_DISABLED',
+  'PERMISSION_RELATIONSHIP_UNRESOLVED',
+]);
 /**
  * The permissions that count for the visitor on a joined table in Liquid. Left out, where every permission of the chain is
- * active: a Parent one whose chain names web roles, none of them the visitor's, and a Global one without a web role (recorded
- * 2026-12-24, two runs, for a parent of the same web role and one without a web role).
+ * active: an exported one of a chain without any web role, with or without Read (recorded 2026-12-25, two runs: Global,
+ * Contact, Account, and Parent below a Global one), a Global one of the state without a web role, and a Parent one whose
+ * chain names web roles, none of them the visitor's (recorded 2026-12-24, two runs, for a parent of the same web role and one
+ * without a web role). Any other permission of the state without a web role is a local rule for everybody, so it counts.
  *
  * For a visitor who is not signed in, a switched-off permission whose chain names no web role of theirs is left out too, and
  * so is a Parent one without a web role of its own below it, or one directly below a switched-off Global permission that
@@ -494,8 +535,13 @@ export function holdsNoPermissionRow(permissions, table, identity) {
  */
 export function liquidJoinPermissions(permissions, identity) {
   const byId = new Map(permissions.map((rule) => [key(rule.id), rule]));
-  const isActive = (rule) => rule.enabled !== false && !rule.disabledCode && !rule.switchedOff;
   const hasRoles = (rule) => Boolean(rule.roles?.length || rule.roleIds?.length);
+  // Mirage closes an exported permission without a web role, those below it, and one whose relationship it does not know. On
+  // the site they are active.
+  const isClosedWithoutRole = (rule) =>
+    rule.withoutWebRole === true && !rule.switchedOff && CLOSED_BY_MIRAGE.has(rule.disabledCode);
+  const isActive = (rule) =>
+    (rule.enabled !== false && !rule.disabledCode && !rule.switchedOff) || isClosedWithoutRole(rule);
   // The web roles alone decide: the scope of a Parent permission would count for everybody.
   const isOfOthers = ({ entity, roles, roleIds }) =>
     holdsNoPermissionRow([{ entity, roles, roleIds }], entity, identity);
@@ -528,7 +574,8 @@ export function liquidJoinPermissions(permissions, identity) {
     );
   };
   const counts = (rule) => {
-    if (!rule.parentPermissionId) return hasRoles(rule) || !isActive(rule) || (rule.scope ?? 'global') !== 'global';
+    if (!rule.parentPermissionId)
+      return hasRoles(rule) || !isActive(rule) || !(rule.withoutWebRole || (rule.scope ?? 'global') === 'global');
     const chain = new Set();
     for (let at = rule; at; at = at.parentPermissionId && byId.get(key(at.parentPermissionId))) {
       if (chain.has(at) || !isActive(at)) return true;
@@ -537,7 +584,7 @@ export function liquidJoinPermissions(permissions, identity) {
       if (at.parentPermissionId && !byId.has(key(at.parentPermissionId))) return true;
     }
     const named = [...chain].filter(hasRoles);
-    return !named.length || !named.every(isOfOthers);
+    return named.length ? !named.every(isOfOthers) : ![...chain].every((at) => at.withoutWebRole);
   };
   return permissions.filter((rule) => !isSwitchedOffForVisitor(rule) && counts(rule));
 }
@@ -1038,19 +1085,20 @@ function permissionGrantPath(context, state, grant) {
   const descriptors = [],
     seen = new Set();
   let current = grant,
+    right = context.operation,
     terminal;
   while (current) {
     const currentKey = key(current.id);
     if (seen.has(currentKey) || descriptors.length > context.maxPathDepth)
       throw new DataError('Cyclic or excessive parent table permission path.', 400, 'InvalidPermission');
     seen.add(currentKey);
-    const step = permissionPathStep(context, state, current, descriptors);
+    const step = permissionPathStep(context, state, current, { descriptors, right });
     if (step.terminal) {
       terminal = step.terminal;
       break;
     }
     if (step.next) {
-      current = step.next;
+      ({ next: current, right } = step);
       continue;
     }
     break;
@@ -1064,7 +1112,8 @@ function permissionGrantPath(context, state, grant) {
   return null;
 }
 
-function permissionPathStep(context, state, current, descriptors) {
+function permissionPathStep(context, state, current, path) {
+  const { descriptors } = path;
   const scope = current.scope ?? 'global';
   // Two levels below an inactive permission a query asks for a filled lookup and joins nothing (recorded 2026-12-23: the rows
   // and the query of Liquid in two runs, the query of fetchXml in one).
@@ -1078,7 +1127,7 @@ function permissionPathStep(context, state, current, descriptors) {
     });
     return { terminal: { attribute: current.observedOrphanParent.field, operator: 'not-null' } };
   }
-  if (scope === 'parent') return parentPermissionStep(context, state, current, descriptors);
+  if (scope === 'parent') return parentPermissionStep(context, state, current, path);
   if (scope === 'global')
     return { terminal: { attribute: primaryPermissionKey(context, current.entity), operator: 'not-null' } };
   if (!['contact', 'account', 'self'].includes(scope)) return {};
@@ -1087,10 +1136,10 @@ function permissionPathStep(context, state, current, descriptors) {
   return { terminal: identityPermissionTerminal(context, current, scope, value, descriptors) };
 }
 
-function parentPermissionStep(context, state, current, descriptors) {
+function parentPermissionStep(context, state, current, { descriptors, right: below }) {
   const relationship = current.relationship;
   const parent = state.byId.get(key(current.parentPermissionId ?? current.parentId));
-  const right = parentRight(context.operation, current, {
+  const right = parentRight(below, current, {
     direct: descriptors.length === 0,
     signedIn: !isAnonymous(context.identity),
   });
@@ -1105,7 +1154,7 @@ function parentPermissionStep(context, state, current, descriptors) {
   )
     return {};
   descriptors.push(relationship);
-  return { next: parent };
+  return { next: parent, right };
 }
 
 function identityPermissionTerminal(context, current, scope, value, descriptors) {

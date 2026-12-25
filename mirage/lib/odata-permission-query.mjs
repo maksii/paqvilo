@@ -95,9 +95,12 @@ function readGrants(permissions, identity, rules) {
   };
 }
 
-/** Whether a read of the rows of `child` passes through its parent permission; `seen` holds the chain up to `child`. */
-const parentSteps = (selected, identity) => (child, parent, seen) => {
-  const right = parentRight('read', child, { direct: seen.size === 1, signedIn: !isAnonymous(identity) });
+/** Whether a read passes from `child` to its parent permission; `seen` holds the chain in order, up to `child`. */
+const parentSteps = (selected, identity, byId) => (child, parent, seen) => {
+  const signedIn = !isAnonymous(identity);
+  let right = 'read';
+  for (const [index, id] of [...seen].entries())
+    right = parentRight(right, byId.get(id) ?? child, { direct: index === 0, signedIn });
   return selected(parent.entity, right).some((grant) => key(grant.id) === key(parent.id));
 };
 
@@ -106,8 +109,8 @@ const parentSteps = (selected, identity) => (child, parent, seen) => {
  * the successful single-intersect conversion before a caller enables a fault. */
 export function odataPermissionPathFeatures({ table, permissions = [], identity = {}, rules } = {}) {
   const selected = readGrants(permissions, identity, rules);
-  const passesTo = parentSteps(selected, identity);
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant])),
+    passesTo = parentSteps(selected, identity, byId),
     grants = selected(table),
     paths = [];
   for (const leaf of grants) {
@@ -310,8 +313,8 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
     mapping = mappings[table] ?? {};
   const primary = (entity) => mappings[entity]?.idColumn ?? `${entity}id`;
   const selected = readGrants(permissions, identity, rules);
-  const passesTo = parentSteps(selected, identity);
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant]));
+  const passesTo = parentSteps(selected, identity, byId);
   let grants = selected(table);
   // A permission below an inactive parent, without another one, sends no filter either (recorded 2026-12-23, two runs).
   const global = bypass || identity.admin || grants.some(opensEveryRow);

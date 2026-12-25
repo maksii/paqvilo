@@ -233,17 +233,135 @@ test('a start stays before its end', async () => {
 
 test('a date outside the platform range refuses the whole move and names the row', async () => {
   const { apply, tables } = await openDates({
-    tables: { x_request: requests(2, (index) => ({ x_duedate: ['2026-01-01', '9999-12-31'][index] })) },
+    tables: { x_request: requests(2, (index) => ({ x_duedate: ['2026-01-01', '9999-12-30'][index] })) },
   });
   const before = tables();
   await assert.rejects(
-    apply({ shift: '+1d' }),
+    apply({ shift: '+2d' }),
     (error) =>
-      refusal('DateOutOfRange', /x_request\(00000000-0000-4000-8000-000000000002\)\.x_duedate is 9999-12-31/)(error) &&
+      refusal('DateOutOfRange', /x_request\(00000000-0000-4000-8000-000000000002\)\.x_duedate is 9999-12-30/)(error) &&
       error.status === 422,
   );
   await assert.rejects(apply({ shift: '-300y' }), refusal('DateOutOfRange', /1753-01-01/));
   assert.deepEqual(tables(), before);
+});
+
+test('a 9999-12-31 stands for never: it stays in every move, the answer counts it, and undo gives back the rest', async () => {
+  const never = '9999-12-31T23:59:59Z';
+  const { apply, rows, undo, tables } = await openDates({
+    tables: {
+      x_request: requests(3, (index) => ({
+        createdon: `2026-11-0${index + 1}T08:00:00Z`,
+        x_duedate: ['2026-11-10', '9999-12-31', '2026-11-12'][index],
+        x_seen: [null, '2026-11-02T10:00:00Z', never][index],
+      })),
+    },
+  });
+  const before = tables();
+  const values = () => pick(rows('x_request'), 'createdon', 'x_duedate', 'x_seen');
+  const forward = await apply({ shift: '+3d' });
+  assert.deepEqual([forward.rows, forward.values, forward.never], [3, 6, 2]);
+  assert.deepEqual(values(), [
+    ['2026-11-04T08:00:00Z', '2026-11-13', null],
+    ['2026-11-05T08:00:00Z', '9999-12-31', '2026-11-05T10:00:00Z'],
+    ['2026-11-06T08:00:00Z', '2026-11-15', never],
+  ]);
+  await undo();
+  assert.deepEqual(tables(), before);
+  // Backwards too, where the result would be a date that the platform stores.
+  assert.equal((await apply({ shift: '-1d' })).never, 2);
+  assert.deepEqual([values()[1][1], values()[2][2]], ['9999-12-31', never]);
+  await undo();
+  // Nothing is counted from it.
+  const newest = await apply({
+    tables: ['x_request'],
+    columns: ['x_duedate'],
+    newest: { column: 'x_duedate', at: '2026-12-01' },
+  });
+  assert.equal(newest.never, 1);
+  assert.deepEqual(
+    values().map((row) => row[1]),
+    ['2026-11-29', '9999-12-31', '2026-12-01'],
+  );
+  await undo();
+  const spread = { column: 'x_seen', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z' };
+  await apply({ tables: ['x_request'], spread });
+  assert.deepEqual(
+    values().map((row) => row[2]),
+    [null, '2026-12-02T00:00:00Z', never],
+  );
+  await undo();
+  // A date that is asked for replaces it, and the other dates of the record have nothing to follow.
+  await apply({ tables: ['x_request'], ids: [guid(3)], at: { column: 'x_seen', ago: '10m', keep: true } });
+  assert.deepEqual(values()[2], ['2026-11-03T08:00:00Z', '2026-11-12', '2026-12-10T11:50:00Z']);
+  await undo();
+  assert.deepEqual(tables(), before);
+  // A move that finds nothing else changes nothing.
+  const none = await apply({ tables: ['x_request'], ids: [guid(2)], columns: ['x_duedate'], shift: '+1d' });
+  assert.deepEqual([none.id, none.rows, none.never], [null, 0, 1]);
+});
+
+test('the count of 9999-12-31 takes only dates that the move left', async () => {
+  const { apply, rows, undo } = await openDates({
+    tables: {
+      x_request: requests(2, (index) => ({
+        x_name: '9999-12-31 is the last day',
+        createdon: ['2026-11-01T00:00:00Z', '9999-12-31T00:00:00Z'][index],
+        x_duedate: ['9999-12-31', '2026-11-05'][index],
+      })),
+    },
+  });
+  const one = { tables: ['x_request'], ids: [guid(1)] };
+  // A text is no date, and a date that a later step replaces was not left.
+  const due = { ...one, at: { column: 'x_duedate', at: '2026-12-24' } };
+  assert.equal((await apply([{ ...one, shift: '+1d' }, due])).never, undefined);
+  assert.deepEqual(pick(rows('x_request'), 'createdon', 'x_duedate')[0], ['2026-11-02T00:00:00Z', '2026-12-24']);
+  await undo();
+  // The record that spread cannot place.
+  const spread = { column: 'createdon', last: '24h' };
+  assert.equal((await apply({ tables: ['x_request'], columns: ['createdon'], spread })).never, 1);
+  await undo();
+  // The same date again changes nothing.
+  const same = await apply({ ...one, at: { column: 'x_duedate', at: '9999-12-31' } });
+  assert.deepEqual([same.id, same.rows, same.never], [null, 0, 1]);
+  await assert.rejects(
+    apply({ tables: ['x_request'], ids: [guid(2)], newest: { column: 'createdon', ago: '1d' } }),
+    refusal(
+      'InvalidMove',
+      /No chosen record has a date to move in createdon\. A 9999-12-31 stands for "never" and stays\./,
+    ),
+  );
+});
+
+test('a date set where none was does not put a start after its end', async () => {
+  for (const scheduledend of ['9999-12-31T00:00:00Z', null]) {
+    const { apply, rows } = await openDates({
+      tables: { x_request: requests(1, () => ({ scheduledstart: '2026-12-01T00:00:00Z', scheduledend })) },
+    });
+    const end = (at) => apply({ tables: ['x_request'], at: { column: 'scheduledend', at } });
+    await assert.rejects(
+      end('2026-11-01T00:00:00Z'),
+      refusal('InvalidMove', /scheduledstart of .* after its scheduledend/),
+    );
+    assert.equal(rows('x_request')[0].scheduledend, scheduledend);
+    // What counts is the state after the last step.
+    const step = (column, at) => ({ tables: ['x_request'], at: { column, at } });
+    await apply([step('scheduledend', '2026-11-02T00:00:00Z'), step('scheduledstart', '2026-11-01T00:00:00Z')]);
+    assert.deepEqual(pick(rows('x_request'), 'scheduledstart', 'scheduledend'), [
+      ['2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z'],
+    ]);
+  }
+});
+
+test('9999-12-31 is the day in the zone too', async () => {
+  const { apply, rows } = await openDates({
+    zone: 'Europe/Berlin',
+    tables: { x_request: requests(1, () => ({ x_seen: '2026-11-01T00:00:00Z', createdon: '2026-11-01T00:00:00Z' })) },
+  });
+  await apply({ tables: ['x_request'], at: { column: 'x_seen', at: '9999-12-31' } });
+  assert.equal(rows('x_request')[0].x_seen, '9999-12-30T23:00:00Z');
+  for (const shift of ['+3d', '-1d']) assert.equal((await apply({ shift })).never, 1, shift);
+  assert.equal(rows('x_request')[0].x_seen, '9999-12-30T23:00:00Z');
 });
 
 test('a value keeps the form it was written in', async () => {

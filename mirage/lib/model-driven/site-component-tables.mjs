@@ -1,5 +1,5 @@
 // The platform's own tables of an enhanced data model site: powerpagesite, powerpagesitelanguage and powerpagecomponent,
-// which the mspp_ tables are views of, and powerpagesusermapping, which only the runtime fills.
+// which the mspp_ tables are views of, and powerpagesusermapping and recordfilter, which only the runtime fills.
 // Columns, types, lengths and schema names as the organization's definitions give them, and the content's keys as its rows hold
 // them (live list-bg-enhanced c-look, 2026-12-25, two runs):
 // - A component keeps its settings as one JSON text in `content`, under names without a prefix. Only a relationship to web
@@ -100,6 +100,14 @@ const MAPPING_COLUMNS = {
   systemuser: lookup('systemuser'),
   parentcustomerid: { type: 'lookup', dataverseType: 'customer', targets: ['account', 'contact'] },
   siteid: lookup('powerpagesite'),
+};
+// Live list-bh-notelinks facts, 2026-12-25; the lengths were not read.
+const RECORD_FILTER_COLUMNS = {
+  displayname: text(undefined, { isPrimaryName: true }),
+  uniquename: text(),
+  fetchxml: memo(),
+  filterlinkedrecords: { type: 'boolean', dataverseType: 'bit' },
+  isrolebusinessunitquery: { type: 'boolean', dataverseType: 'bit' },
 };
 
 // The importer gives these two kinds the language of their component under the name that a standard site uses.
@@ -276,6 +284,15 @@ export function siteComponentTables(portal) {
       singular: 'Power Pages User Mapping',
       schemaName: 'PowerPagesUserMapping',
       columns: MAPPING_COLUMNS,
+      definitionOnly: true,
+    }),
+    recordfilter: tableOf('recordfilter', {
+      label: 'Record Filters',
+      singular: 'Record Filter',
+      schemaName: 'RecordFilter',
+      ownership: 'OrganizationOwned',
+      nameColumn: 'displayname',
+      columns: RECORD_FILTER_COLUMNS,
       definitionOnly: true,
     }),
   };

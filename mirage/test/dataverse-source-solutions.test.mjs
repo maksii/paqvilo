@@ -12,6 +12,7 @@ import { descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
+import { findDanglingLookups } from '../fixtures.mjs';
 
 const MANIFEST = `<ImportExportXml><SolutionManifest><UniqueName>InventedTools</UniqueName>
 <LocalizedNames><LocalizedName description="Invented tools" languagecode="1033" /></LocalizedNames>
@@ -1740,6 +1741,42 @@ test('the built-in roles name their role template', async (t) => {
       ['System Administrator', '627090ff-40a3-4053-8790-584edc5be201'],
       ['System Customizer', '119f245c-3cc8-4b62-b31c-d1a046ced15d'],
     ],
+  );
+});
+
+// @test-kind contract: a new organization has no broken link of its own, so findDanglingLookups finds those of a project.
+test('the role templates are rows, so only a broken link of a project is reported', async (t) => {
+  const { sim, get, call } = await start(t, await sources(t, { solution: { 'Other/Solution.xml': MANIFEST } }));
+  const { value: templates } = await get('roletemplates?$select=name&$orderby=name');
+  assert.deepEqual(
+    templates.map(({ name, roletemplateid }) => [name, roletemplateid]),
+    [
+      ['Basic User', '236750cd-45ae-4939-ab12-b24b920ced93'],
+      ['System Administrator', '627090ff-40a3-4053-8790-584edc5be201'],
+      ['System Customizer', '119f245c-3cc8-4b62-b31c-d1a046ced15d'],
+    ],
+  );
+  // Nobody changes them: the table has no privileges of its own.
+  const [first] = templates;
+  for (const [method, path, body] of [
+    ['POST', 'roletemplates', { name: 'Invented' }],
+    ['PATCH', `roletemplates(${first.roletemplateid})`, { name: 'Invented' }],
+    ['DELETE', `roletemplates(${first.roletemplateid})`],
+  ])
+    assert.equal((await call(method, path, body)).status, 403, method);
+  const definition = await get(
+    "EntityDefinitions(LogicalName='roletemplate')?$select=SchemaName,OwnershipType,Privileges",
+  );
+  assert.deepEqual(
+    [definition.SchemaName, definition.OwnershipType, definition.Privileges],
+    ['RoleTemplate', 'None', []],
+  );
+  const state = sim.store.snapshot();
+  assert.deepEqual(findDanglingLookups(state), []);
+  state.tables.x_item = [{ x_itemid: 'one', x_other: { id: 'absent', logical_name: 'x_item' } }];
+  assert.deepEqual(
+    findDanglingLookups(state).map(({ table, field }) => [table, field]),
+    [['x_item', 'x_other']],
   );
 });
 

@@ -3726,7 +3726,7 @@ export class DataStore {
         const right = parentRight(operation, grant, { direct: !above, signedIn: !isAnonymous(identity) });
         const parent = this.portalParentPermissionSource(grant, identity, right);
         if (parent) pending.push([...parent, true]);
-        yield { grant, parent };
+        yield { grant, parent, direct: !above };
       }
     }
   }
@@ -3752,9 +3752,12 @@ export class DataStore {
     if (operation !== 'read' || !plan.links.length) return joined;
     const parents = new Map();
     const root = this.resolveMapping(plan.root.attrs.name).logicalName;
-    for (const { parent } of this.portalPermissionSteps(identity, [[root, operation]])) {
-      if (!parent) continue;
+    const permissions = this.portalPermissions ?? this.state.permissions;
+    for (const { parent, direct } of this.portalPermissionSteps(identity, [[root, operation]])) {
+      if (!parent || !direct) continue;
       const [table, , permissionId] = parent;
+      // A permission without Read that has a parent permission itself is not recorded in such a join.
+      if (permissions.some(({ id, scope }) => scope === 'parent' && equal(id, permissionId))) continue;
       parents.set(table, [...(parents.get(table) ?? []), permissionId]);
     }
     for (const link of plan.links) {
@@ -9087,9 +9090,19 @@ export class DataStore {
         key.endsWith('@odata.bind') ? (relationships[key.slice(0, -11)]?.from ?? key.slice(0, -11)) : key,
       ),
     );
-    const context = { identity, previous, nativeContactAssociation, pendingParent, lookupReference };
+    const bound = [];
+    const context = { identity, previous, nativeContactAssociation, pendingParent, lookupReference, bound };
     for (const relationship of this.scopeBareLookups(mapping, relationships, changed, row, previous))
       this.validateBindingRelationship(mapping, relationship, changed, row, context);
+    // Dataverse sees the write after the portal has checked all its lookups.
+    for (const { targetMapping, target } of bound.filter(({ emptied }) => !emptied))
+      this.assertMappedUserLink(
+        [
+          [targetMapping, 'appendTo', target],
+          [mapping, 'append', null],
+        ],
+        identity,
+      );
   }
   /**
    * The relationships to validate. A polymorphic lookup has one single-valued relationship per target table, all with the
@@ -9129,7 +9142,7 @@ export class DataStore {
     return this.rowIndex(target, rows, id, { partitionId: row[`${relationship.from}pid`] }) >= 0;
   }
   validateBindingRelationship(mapping, relationship, changed, row, context) {
-    const { identity, previous, nativeContactAssociation, pendingParent, lookupReference } = context;
+    const { identity, previous, nativeContactAssociation, pendingParent, lookupReference, bound: links } = context;
     // Primary-key joins describe table inheritance, not a visitor-authored
     // lookup. The generated key is visible to plug-ins before those related
     // platform rows exist and must not be admitted as an association.
@@ -9168,15 +9181,34 @@ export class DataStore {
       String(relationship.from).toLowerCase() === nativeContactAssociation?.column &&
       targetMapping.logicalName === 'contact' &&
       String(id).toLowerCase() === nativeContactAssociation.contactId
-    ))
-      // An emptied lookup: the row was appended as it stood before the change.
-      this.assertBindingTarget(
-        mapping,
-        field(row, relationship.from) == null ? (previous ?? row) : row,
-        targetMapping,
-        target,
-        identity,
-      );
+    )) {
+      // An emptied lookup: the row was appended as it stood before the change. The organization does not check it.
+      const emptied = field(row, relationship.from) == null;
+      this.assertBindingTarget(mapping, emptied ? (previous ?? row) : row, targetMapping, target, identity);
+      links.push({ targetMapping, target, emptied });
+    }
+  }
+  /**
+   * The rights that Dataverse asks of the visitor's mapped user for a link, after the portal has checked the table
+   * permissions: with enhanced authorization the portal writes as that user. It is the other pair of rights than the
+   * portal's (assertAssociationPermissions), so a link needs Append and Append To on both tables: a lookup Append To on the
+   * named row and Append on the written table, a many-to-many link Append on the row of the request and Append To on the
+   * other one, also when it is removed. Emptying a lookup asks nothing. Recorded 2026-12-25 through the portal's Web API with
+   * each right taken away alone; the forms and server logic write as the same user. `rights`: [mapping, operation, row].
+   */
+  assertMappedUserLink(rights, identity) {
+    if (!this.associationEnforced() || !this.enhancedAuthorization() || identity?.dataverse) return;
+    for (const [mapping, operation, row] of rights)
+      this.portalAuthorization.assertPrivilege(identity, mapping, operation, row);
+  }
+  /** The same for a many-to-many link; not for a caller that asks for the portal's own checks only (option `portalChecks`). */
+  assertMappedUserPair({ mapping, row, targetMapping, target, options, identity }) {
+    if (options.portalChecks === true) return;
+    const rights = [
+      [mapping, 'append', row],
+      [targetMapping, 'appendTo', target],
+    ];
+    this.assertMappedUserLink(rights, identity);
   }
   /**
    * Whether lookup bindings and associations check Append/Append To: the explicit `associationPermissions` setting, else
@@ -10855,11 +10887,14 @@ export class DataStore {
     const context = { mapping, row, target, stored, targetMapping, edgeMapping, relationship, nativeIntersect };
     // A portal $ref removing a web role membership checks the association rights only (hosted session F1, AUTH-03c).
     if (options.associationOnly === true) return context;
-    // After the association check (native order): Write on the request's row.
-    if (relationship.intersect || !(this.unlinksThroughParent(options) || options.savedLink === true))
-      this.assertAssociationSourceWrite(mapping, row, identity, {
-        named: !relationship.intersect || this.siteMembership(edgeMapping.logicalName),
-      });
+    // After the association check (native order): Write on the request's row. The removal of a many-to-many link through the
+    // portal's Web API does not ask it (option `removedPair`; recorded 2026-12-25, two runs).
+    const withoutWrite = relationship.intersect
+      ? nativeIntersect && options.removedPair === true
+      : this.unlinksThroughParent(options) || options.savedLink === true;
+    if (!withoutWrite) this.assertAssociationSourceWrite(mapping, row, identity);
+    // Dataverse sees the link after the portal's own checks, the listed columns included (option `portalChecks`: those only).
+    if (nativeIntersect) this.assertMappedUserPair({ mapping, row, targetMapping, target, options, identity });
     // Another export-derived intersect is read-only locally; the web role memberships are stored on their first change
     // (storeSiteMembership).
     if (relationship.intersect && (this.liveData() || !this.siteMembership(edgeMapping.logicalName)))
@@ -10997,14 +11032,13 @@ export class DataStore {
   }
   /**
    * Write on the row whose collection a request changes. The portal reports its absence as 403 90040103 "...create records
-   * for <table> table." (captured 2026-11-23; for the web role membership intersect too, hosted session F1, AUTH-03c).
+   * for <table> table." (captured 2026-11-23; for a many-to-many link too, recorded 2026-12-25, two runs).
    */
-  assertAssociationSourceWrite(mapping, row, identity, { named = true } = {}) {
+  assertAssociationSourceWrite(mapping, row, identity) {
     try {
       this.assertAllowed(mapping.logicalName, 'update', row, identity);
     } catch (error) {
-      if (error?.code === 'PermissionDenied' && named)
-        error.details = { ...error.details, associationSourceWrite: true };
+      if (error?.code === 'PermissionDenied') error.details = { ...error.details, associationSourceWrite: true };
       throw error;
     }
   }

@@ -12,6 +12,7 @@ const { port, executable, launcher, parentProcessId, label } = workerData;
 const active = new Map();
 let closed = false,
   ready = false,
+  answered = false,
   child,
   hostLauncher;
 try {
@@ -46,8 +47,13 @@ function stop(message, owner = null) {
   for (const timer of active.values()) if (typeof timer !== 'function') clearTimeout(timer);
   child.kill();
   if (message) for (const id of active.keys()) send({ ...(owner && id !== owner ? crash : message), invocationId: id });
-  // Session-level: the host is gone for the pool even when no invocation was in flight.
-  send({ kind: 'host-exited', hostExitCode: child.exitCode });
+  // Session-level: the host is gone for the pool even when no invocation was in flight. An invocation that arrives after a host
+  // that never got ready, and never answered, learns from it why.
+  send({
+    kind: 'host-exited',
+    hostExitCode: child.exitCode,
+    ...(message && !ready && !answered ? { startFailure: message } : {}),
+  });
 }
 child.on('spawn', () => send({ kind: 'owned-child', pid: child.pid }));
 child.on('error', (error) => {
@@ -87,6 +93,7 @@ readline.createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line'
   // A late line of a completed invocation (a thread it left running) has no receiver.
   if (!active.has(message.invocationId)) return;
   if (['result', 'failure'].includes(message.kind)) {
+    answered = true;
     clearTimeout(active.get(message.invocationId));
     active.delete(message.invocationId);
   }

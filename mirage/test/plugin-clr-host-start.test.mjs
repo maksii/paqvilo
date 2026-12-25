@@ -343,8 +343,14 @@ for (const persistentHost of [false, true])
         { persistentHost },
         'public static class Failing{public static int Main(){System.Console.Error.WriteLine("Invented: no ICU package.");return 5;}}',
       );
-      // An input larger than a pipe holds is still being written when the host ends.
-      for (const input of [{}, { text: 'x'.repeat(3_000_000) }])
+      // An input larger than a pipe holds is still being written when the host ends. The slow one is sent after its end.
+      const slow = {
+        get text() {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+          return 'late';
+        },
+      };
+      for (const input of [{}, { text: 'x'.repeat(3_000_000) }, slow])
         assert.throws(
           () => executeClrPlugin(runtime, input, { store: {}, diagnostic: () => {} }),
           (error) =>

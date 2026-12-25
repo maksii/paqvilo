@@ -14,6 +14,7 @@ import {
   distanceShift,
   durationShift,
   inRange,
+  isNever,
   kindOf,
   LOCAL_KIND,
   shiftRow,
@@ -28,6 +29,8 @@ const wholeSecond = (ms) => Math.floor(ms / 1000) * 1000;
 /** The changed values of several tables, by position. Later steps see what earlier ones changed. */
 export function createDraft({ store, metadataFields, exclude }) {
   const tables = new Map();
+  const never = new Set();
+  const place = (table, index, column) => `${table.name}\u0001${index}\u0001${column}`;
   const open = (name) => {
     if (!tables.has(name))
       tables.set(name, {
@@ -54,8 +57,14 @@ export function createDraft({ store, metadataFields, exclude }) {
       if (cell.before[index] === undefined) cell.before[index] = Object.hasOwn(row, column) ? row[column] : ABSENT;
       cell.after[index] = after;
       table.changed.add(index);
+      never.delete(place(table, index, column));
     },
     tables: () => [...tables.values()].filter((table) => table.changed.size),
+    /** Notes a date that stands for never, which a move leaves (isNever); one that this move wrote is none of these. */
+    leave(table, index, column) {
+      if (table.cells.get(column)?.after[index] === undefined) never.add(place(table, index, column));
+    },
+    left: () => never.size,
   };
 }
 
@@ -120,6 +129,11 @@ const PAIRS = [
   ['begin', 'end'],
   ['from', 'to'],
 ];
+/** The columns of the platform where the start never passes the end. */
+const ENDS = [
+  ['scheduledstart', 'scheduledend'],
+  ['actualstart', 'actualend'],
+];
 /** The names a column's other end can have, each with whether it is the end: scheduledstart and scheduledend. */
 const partnersOf = (column) =>
   PAIRS.flatMap(([start, end]) => [
@@ -131,11 +145,17 @@ const partnersOf = (column) =>
 export function createPlanner(context, { draft = createDraft(context), within = null } = {}) {
   const { store, calendar, now } = context;
 
+  // A date that stands for never is none: it stays, and nothing is counted from it.
   const dateOf = (table, index, row, column) => {
     const value = draft.value(table, index, row, column);
     const kind = table.columns.kindOf(column, value);
+    if (isNever(value, kind, calendar)) return null;
     const ms = kind && dateMs(value);
     return kind && ms !== null ? { column, value, ms, kind: kindOf(value, kind) } : null;
+  };
+  const staysForever = (table, index, row, column) => {
+    const value = draft.value(table, index, row, column);
+    return isNever(value, table.columns.kindOf(column, value), calendar);
   };
   const put = (table, index, row, cell, ms) => {
     const { column, value } = cell;
@@ -166,11 +186,29 @@ export function createPlanner(context, { draft = createDraft(context), within = 
       }
   };
 
+  // A date set where none was has no distance to keep, so the other end cannot follow it. Asked after the last step, which
+  // can still set the other end.
+  const newEnds = [];
+  const assertEnds = () => {
+    for (const { table, index, row, column } of newEnds)
+      for (const [first, last] of ENDS) {
+        if (column !== first && column !== last) continue;
+        const [start, end] = [first, last].map((name) => dateOf(table, index, row, name));
+        if (!start || start.kind !== end?.kind || start.ms <= end.ms) continue;
+        throw invalid(
+          `The move would put ${table.name}.${first} of ${table.handle.keyAt(index)} after its ${last}. Move both, or choose another time.`,
+          { table: table.name, column },
+        );
+      }
+  };
+
   const moveRow = (table, index, row, choice, shift) => {
     const cells = [];
     for (const column of Object.keys(row)) {
-      const cell = choice.takes(column) ? dateOf(table, index, row, column) : null;
+      if (!choice.takes(column)) continue;
+      const cell = dateOf(table, index, row, column);
       if (cell) cells.push(cell);
+      else if (staysForever(table, index, row, column)) draft.leave(table, index, column);
     }
     const times = shiftRow(cells, shift);
     cells.forEach((cell, at) => put(table, index, row, cell, times[at]));
@@ -257,15 +295,21 @@ export function createPlanner(context, { draft = createDraft(context), within = 
   };
   const anchors = (selected) => {
     const found = [];
+    let left = false;
     each(selected, (table, index, row, { anchor }) => {
       const cell = dateOf(table, index, row, anchor);
       if (cell) found.push({ table: table.name, index, ms: cell.ms, kind: cell.kind });
+      else if (staysForever(table, index, row, anchor)) {
+        left = true;
+        draft.leave(table, index, anchor);
+      }
     });
     // Among some rows only, a move that finds nothing leaves them as they are.
     if (!found.length && !within)
-      throw invalid(`No chosen record has a value in ${selected[0].choice.anchor}.`, {
-        column: selected[0].choice.anchor,
-      });
+      throw invalid(
+        `No chosen record has a ${left ? 'date to move' : 'value'} in ${selected[0].choice.anchor}.${left ? ' A 9999-12-31 stands for "never" and stays.' : ''}`,
+        { column: selected[0].choice.anchor },
+      );
     return found;
   };
 
@@ -287,14 +331,20 @@ export function createPlanner(context, { draft = createDraft(context), within = 
         const cell = dateOf(table, index, row, settings.column);
         if (cell) return distanceShift(cell.ms, to, cell.kind, calendar);
         const held = draft.value(table, index, row, settings.column);
-        if (held !== null && held !== ABSENT && held !== '')
+        const never = staysForever(table, index, row, settings.column);
+        if (held !== null && held !== ABSENT && held !== '' && !never)
           throw invalid(`${table.name}.${settings.column} of ${table.handle.keyAt(index)} holds no date.`, {
             table: table.name,
             column: settings.column,
           });
-        // A record without a value gets one.
+        // A record without a value, or with one that stands for never, gets one.
         const kind = table.columns.kindOf(settings.column, null) ?? LOCAL_KIND;
-        draft.set(table, index, row, settings.column, writeInstant(to, kind, calendar));
+        const text = writeInstant(to, kind, calendar);
+        if (never && dateMs(text) === dateMs(held)) draft.leave(table, index, settings.column);
+        else {
+          newEnds.push({ table, index, row, column: settings.column });
+          draft.set(table, index, row, settings.column, text);
+        }
         return null;
       };
     },
@@ -421,7 +471,7 @@ export function createPlanner(context, { draft = createDraft(context), within = 
       const column = path.slice(9);
       const kind = choice.takes(column) ? table.columns.kindOf(column, value) : null;
       const ms = kind && dateMs(value);
-      if (!kind || ms === null) return value;
+      if (!kind || ms === null || isNever(value, kind, calendar)) return value;
       const to = shift[kindOf(value, kind)](ms);
       return inRange(to) && to !== ms ? writeLike(value, to) : value;
     };
@@ -440,7 +490,7 @@ export function createPlanner(context, { draft = createDraft(context), within = 
     }
   }
 
-  return { draft, plan };
+  return { draft, plan, assertEnds };
 }
 
 /** Fisher and Yates with numbers that follow from the seed. */
@@ -474,6 +524,7 @@ export function describeDraft(draft) {
     tables,
     rows: tables.reduce((sum, { rows }) => sum + rows, 0),
     values: tables.reduce((sum, { columns }) => sum + columns.reduce((count, { values }) => count + values, 0), 0),
+    ...(draft.left() ? { never: draft.left() } : {}),
   };
 }
 

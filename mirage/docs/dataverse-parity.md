@@ -270,9 +270,11 @@ Global permission to a table without a permission of the visitor's web role:
 - An outer and an inner join by a lookup of the listed table, and inside the outer one another outer join by a lookup.
 - An outer join, and a link with `link-type="any"` in the filter of the listed table, that compare two text columns.
 
-A permission that only another web role has does not close such a join, nor does a Global permission without a web role
-(recorded 2026-12-24, two runs, for the joins by a lookup, not signed in and signed in). The scopes Contact, Global and
-Parent were recorded, a Parent one below a Contact permission of the same web role or of none. The join shows every joined
+A permission that only another web role has does not close such a join (recorded 2026-12-24, two runs, for the joins by a
+lookup, not signed in and signed in). The scopes Contact, Global and Parent were recorded, a Parent one below a Contact
+permission of the same web role or of none. An active permission without a web role does not close or filter it either, with
+or without Read (recorded 2026-12-25, two runs, not signed in and signed in, for Global, Contact, Account and a Parent one
+below such a Global one). The join shows every joined
 row. To limit them, give the visitor's own web role a permission on the table. The portal Web API refuses the same query
 with 403 `90040120`.
 
@@ -829,6 +831,16 @@ runs). Below the Global one the visitor reads each child row that has a parent, 
 visitor's account. A parent permission without any web role closes the child table: 403 `90040120` in the portal Web API, and
 no rows with a `total_record_count` of 0 in Liquid (recorded for a Global one).
 
+Two more cases do without Read, when the parent permission has every other right (recorded 2026-12-24 and 2026-12-25, two
+runs each, standard authorization, a signed-in visitor, lookups):
+
+- **A chain of three permissions** from a Contact one, with Read missing on the first, the middle one or both. The visitor
+  reads, changes, deletes and creates the rows at its end.
+- **Writes of a child row** below a Contact permission or in that chain: update, delete, create under an own parent, moving
+  the row with its lookup or a `$ref`, and emptying the lookup. The same holds for notes.
+
+The scope of the first permission still decides which rows these are. A table whose permission lacks Read stays closed itself.
+
 These are the answers without Read on a Contact permission above (recorded 2026-12-22, two runs, standard authorization, a
 signed-in visitor, the child table with a lookup to the parent table):
 
@@ -844,12 +856,11 @@ These cases were not recorded. Mirage asks for Read on the parent permission in 
 without it. The hosted site may show the rows, so do not rely on a missing Read to hide them:
 
 - A parent permission with the Self scope, and a Global or Account one that lacks more rights than Read.
-- A chain of several parent permissions: each of them needs Read.
-- A many-to-many relationship between the two tables.
+- A parent permission in a chain, or for a write of a child row, that lacks more rights than Read; a chain that starts at a
+  Global, Account or Self permission, or has more than three permissions; a write below a Global or an Account one. The
+  writes through the [collection of the parent row](#parent-scope-create) have their own recorded rules.
+- A many-to-many relationship between two tables of the chain, or a chain or a write over a lookup to the same table.
 - A visitor who is not signed in.
-- Update, delete, create and association of a child row. The writes through the
-  [collection of the parent row](#parent-scope-create) do not when that permission has the Contact scope (recorded
-  2026-12-24, two runs).
 - [Enhanced authorization](#enhanced-authorization).
 
 Also not recorded: the Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor
@@ -1564,6 +1575,22 @@ filtered only through joins grants every row (observed on a new site and on a pa
 refusal is a security decision: Mirage does not reproduce that wider grant. `paqvilo analyze` reports the same
 permissions as `PP-PERM-001`.
 
+### Links under enhanced authorization
+
+A link needs Append and Append To on both tables. The portal checks its [pair of rights](#portal-associations)
+first, then Write and the listed columns as [for any link](#portal-associations). After that Dataverse checks the other pair for the mapped user:
+
+| Request                                                     | Portal, 403 `90040106`                              | Dataverse as the mapped user, 403 `9004010D`        |
+| ----------------------------------------------------------- | --------------------------------------------------- | --------------------------------------------------- |
+| Set a lookup (create, `PATCH`, `PUT` of its `$ref`), a note | Append To on the written table, Append on the other | Append on the written table, Append To on the other |
+| Empty a lookup (`DELETE` of its `$ref`)                     | the same                                            | nothing                                             |
+| Add or remove a many-to-many link                           | Append To on the URL's table, Append on the other   | Append on the URL's table, Append To on the other   |
+
+The Dataverse refusal says `Common Data Service error occurred.`; its inner error `0x80040220` names the missing privilege, for
+example `prvAppendNote`. Nothing is written. Recorded 2026-12-25 through the Web API of a site with enhanced authorization off
+and on, each right taken away alone. Basic forms, subgrids and server logic follow the same rule in Mirage, which is not
+recorded. A link through the collection of a one-to-many relationship asks both checks for one and the same pair.
+
 ## Column security on portal reads
 
 Every portal read answers secured columns the same way: forms and advanced form steps, lists and subgrids, portal
@@ -1810,6 +1837,8 @@ Dataverse shows there is not recorded.
 Notes and attachment listings read their annotation rows through the same masking. The SharePoint document listing returns only file and folder names, sizes, types and
 dates.
 
+### Portal associations
+
 Portal associations follow the table permission definitions (Learn `mspp_entitypermission`: Append attaches another
 record to the specified record, Append To appends the specified record to another record). A lookup bind on create or
 update, a single- or collection-valued `$ref` and a many-to-many `$ref` need Append To on the table of the request (the
@@ -1818,8 +1847,9 @@ settings and no Read. Either missing grant is 403 `90040106` "You don’t have p
 table <related> to <request table>". In one case a `PUT` of a lookup's `$ref` does not check the [row that it names](#parent-scope-create).
 A `POST` of a collection-valued `$ref` then needs Write on its URL row (403 `90040103` "You
 don’t have permission to create records for <table> table."), and a `$ref` navigation must be a listed Web API field
-(403 `90040101`, checked after the permissions). A `DELETE` of a lookup or of a one-to-many link
-[asks for no name](#parent-scope-create). These are the hosted answers,
+(403 `90040101`, checked after the permissions). A `DELETE` of a lookup, of a one-to-many link or of a many-to-many link
+[asks for no name](#parent-scope-create), and that of a many-to-many link does without Write on the URL row too (recorded
+2026-12-25, two runs, from both sides). With enhanced authorization [Dataverse checks more](#links-under-enhanced-authorization). These are the hosted answers,
 observed through a site's `/_api`. A lookup that a create sets by a deep insert is checked like a
 bind; that case was not observed on a hosted site. Grants imported from a portal export enforce these checks unless the
 state sets `settings.associationPermissions: "compatibility"`. An associate or disassociate request of a lookup dialog or

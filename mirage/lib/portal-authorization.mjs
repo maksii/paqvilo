@@ -220,6 +220,8 @@ function recordFilterRow(roleId, name, grant) {
     fetchxml: recordFilterFetchXml(grant.root, grant),
     filterlinkedrecords: false,
     isrolebusinessunitquery: false,
+    statecode: 0,
+    statuscode: 1,
   };
 }
 
@@ -248,6 +250,8 @@ function syncUserMapping({ tables, identity, userId, contactOf, ref, name, siteI
     systemuser: ref('systemuser', userId, name),
     parentcustomerid: identity.accountId ? ref('account', key(identity.accountId)) : null,
     siteid: ref('powerpagesite', siteId()),
+    statecode: 0,
+    statuscode: 1,
   };
   if (index >= 0) rows[index] = row;
   else rows.push(row);
@@ -265,7 +269,8 @@ function userMappingCurrent(store, identity, userId, contactOf, siteId) {
     Boolean(row) &&
     key(row.contact) === contact &&
     key(row.parentcustomerid) === key(identity.accountId) &&
-    key(row.siteid) === siteId()
+    key(row.siteid) === siteId() &&
+    row.statecode !== undefined
   );
 }
 
@@ -774,6 +779,18 @@ export function createPortalAuthorization({
           'PermissionDenied',
         );
       return { user, caller: (applicationUserId && principals.byId(applicationUserId)) || user };
+    },
+    /** Refuses what the visitor's mapped user may not do in the organization; without a row only the table is asked. */
+    assertPrivilege(identity, mapping, operation, row) {
+      const { user } = this.principal(identity);
+      if (user)
+        principals.authorize({
+          user,
+          entity: mapping.logicalName,
+          mapping,
+          operation: operation.toLowerCase(),
+          ...(row ? { row } : {}),
+        });
     },
     /** Refuses a column the visitor's mapped user may not write, for a value the portal write itself leaves out. */
     assertColumnWrite(identity, logical, column, operation, id) {

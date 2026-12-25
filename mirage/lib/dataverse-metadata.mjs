@@ -23,6 +23,7 @@ import {
   ownershipOf,
   organizationPrivilegeName,
   ownershipTypeName,
+  securitySchemaName,
   privilegeId,
   privilegeName,
   privilegeNounOf,
@@ -1856,7 +1857,8 @@ export function createMetadataService({
   }
 
   // The SchemaName a source, the standard catalogue or the create body gives; undefined when none does.
-  const statedSchemaName = (src) => src.s?.schemaName ?? src.def?.schemaName ?? src.m?.dataverseMetadata?.schemaName;
+  const statedSchemaName = (src) =>
+    src.s?.schemaName ?? src.def?.schemaName ?? src.m?.dataverseMetadata?.schemaName ?? securitySchemaName(src.logical);
   const tableSchemaName = (src) => statedSchemaName(src) ?? capitalize(src.logical);
 
   function entityOf(src) {
@@ -3074,7 +3076,7 @@ export function createMetadataService({
   // Privileges (EntityFilters bit 4, or named in a RetrieveMetadataChanges query): the table's rights as dataverse-security seeds them,
   // with its ids and names. User-owned tables get all four depths; organization-owned tables get global only.
   function privilegesOf(src) {
-    if (!hasTablePrivileges(src.logical)) return [];
+    if (!hasTablePrivileges(src.logical, src.m)) return [];
     const user = src.ownership === 'user';
     return (user ? Object.keys(ACCESS_RIGHTS) : ORGANIZATION_RIGHTS).map((right) => {
       const name = organizationPrivilegeName(privilegeName(right, privilegeNounOf(src.logical, src.s, src.m)));

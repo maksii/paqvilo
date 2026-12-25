@@ -65,6 +65,18 @@ export function writeInstant(ms, kind, calendar, like) {
   return like?.trim()[10] ? writeLike(like, at) : new Date(at).toISOString().replace('.000Z', 'Z');
 }
 
+const LAST_DAY = Date.UTC(9999, 11, 31);
+/**
+ * Whether a value of a date column stands for "never": the last day that the platform stores, 9999-12-31, with any time of
+ * day, as written, in UTC or for a `local` column in the zone. `kind` is the one of the column, null without dates.
+ */
+export function isNever(value, kind, calendar) {
+  const ms = kind ? dateMs(value) : null;
+  if (ms === null) return false;
+  if (ms >= LAST_DAY || value.trim().startsWith('9999-12-31')) return true;
+  return kind === LOCAL_KIND && ms >= LAST_DAY - DAY && calendar.toWall(ms) >= LAST_DAY;
+}
+
 export const inRange = (ms) => ms >= FIRST && ms <= LAST;
 
 export function assertInRange(ms, { table, id, column, value }) {

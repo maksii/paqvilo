@@ -59,14 +59,15 @@ const STANDARD = {
   'Home.webpage.yml': `adx_webpageid: ${PAGE}\nadx_name: Home\nadx_partialurl: /\n`,
 };
 
-async function start(t, files, { permissions, own = {} } = {}) {
+async function start(t, files, { permissions, own = {}, second } = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-site-components-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
-  for (const [name, content] of Object.entries(files)) {
-    const file = path.join(root, 'site', name);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, content);
-  }
+  for (const [folder, contents] of Object.entries({ site: files, second: second ?? {} }))
+    for (const [name, content] of Object.entries(contents)) {
+      const file = path.join(root, folder, name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, content);
+    }
   const contact = { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' };
   const account = { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name' };
   const accounts = [
@@ -84,6 +85,7 @@ async function start(t, files, { permissions, own = {} } = {}) {
       stateFile: path.join(root, 'state.json'),
       projectRoot: root,
       watch: false,
+      ...(second ? { additionalPortals: [{ sourceDir: path.join(root, 'second'), port: 0 }] } : {}),
       dataverse: { enabled: true, tls: false, port: 0, tds: { enabled: false } },
       ...(initial ? { initial } : {}),
     });
@@ -106,10 +108,14 @@ async function start(t, files, { permissions, own = {} } = {}) {
     const { access_token: token } = await (
       await fetch(`${origin}/${tenantId}/oauth2/v2.0/token`, { method: 'POST', body })
     ).json();
-    const organization = async (method, query, value) => {
+    const organization = async (method, query, value, headers = {}) => {
       const response = await fetch(`${origin}/api/data/v9.2/${query}`, {
         method,
-        headers: { authorization: `Bearer ${token}`, ...(value ? { 'content-type': 'application/json' } : {}) },
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(value ? { 'content-type': 'application/json' } : {}),
+          ...headers,
+        },
         ...(value ? { body: JSON.stringify(value) } : {}),
       });
       const text = await response.text();
@@ -343,4 +349,125 @@ test('an account permission through account_parent_account works without a Solut
     body.value.map((row) => row.name),
     ['Child'],
   );
+});
+
+const enabled = (files) =>
+  Object.fromEntries(
+    Object.entries(files).map(([name, content]) => [
+      name,
+      content.replace('<enhancedauthorization>0<', '<enhancedauthorization>3<'),
+    ]),
+  );
+const firstRead = (site) =>
+  fetch(`${site.url}/_api/accounts?$select=name`, { headers: { cookie: site.signIn(ME).cookieHeader } });
+const MEMBERSHIPS = 'powerpagecomponent_mspp_webrole_contactset';
+
+// @test-kind observation: online-behaviour-parity list-bh-notelinks facts to facts5, live reads of 2026-12-25: the set names, the refusal of a read by key, the states of mappings and record filters, and link tables read in full by a user without rights on the linked tables.
+test('link tables, user mappings and record filters read as the organization has them', async (t) => {
+  const { sim, organization } = await start(t, enabled(enhancedSite()));
+  assert.equal((await firstRead(sim)).status, 200);
+  const { body: mappings } = await organization(
+    'GET',
+    'powerpagesusermappings?$select=statecode,statuscode,_systemuser_value',
+  );
+  assert.deepEqual(
+    mappings.value.map((row) => [row.statecode, row.statuscode]),
+    [[0, 1]],
+  );
+  const { body: filters } = await organization('GET', 'recordfilters?$select=uniquename,statecode,statuscode');
+  assert.ok(filters.value.length > 0);
+  for (const row of filters.value) {
+    assert.match(row.uniquename, /^Pages_/);
+    assert.deepEqual([row.statecode, row.statuscode], [0, 1]);
+  }
+  const user = { MSCRMCallerID: mappings.value[0]._systemuser_value };
+  for (const headers of [{}, user]) {
+    const { status, body } = await organization('GET', MEMBERSHIPS, undefined, headers);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(
+      body.value.map((row) => [row.contactid, row.powerpagecomponentid, row._organizationid_value]),
+      [[ME, ROLE, undefined]],
+    );
+    const id = body.value[0].powerpagecomponent_mspp_webrole_contactid;
+    const one = await organization('GET', `${MEMBERSHIPS}(${id})`, undefined, headers);
+    assert.equal(one.status, 400);
+    assert.match(one.body.error.message, /^The 'Retrieve' method does not support entities of type 'powerpagecomp/);
+  }
+  const roles = await organization('GET', 'powerpagecomponents?$select=name', undefined, user);
+  assert.equal(roles.status, 403);
+  assert.match(roles.body.error.message, /is missing prvReadpowerpagecomponent privilege/);
+  assert.equal((await organization('GET', 'powerpagecomponent_mspp_webrole_contacts')).status, 404);
+  const { body: privileges } = await organization(
+    'GET',
+    "privileges?$select=name&$filter=contains(name,'webrole_contact')",
+  );
+  assert.deepEqual(privileges.value, []);
+});
+
+test('an administrator reads the site tables of every site of an organization, whichever starts first', async (t) => {
+  const enhanced = enabled(enhancedSite());
+  for (const [first, second] of [
+    [STANDARD, enhanced],
+    [enhanced, STANDARD],
+  ]) {
+    const { sim, organization } = await start(t, first, { second });
+    assert.equal((await firstRead(first === enhanced ? sim : sim.additionalPortals[0])).status, 200);
+    const count = async (set) => {
+      const { status, body } = await organization('GET', set);
+      assert.equal(status, 200, `${set} ${JSON.stringify(body)}`);
+      return body.value.length;
+    };
+    for (const set of ['powerpagesites', 'powerpagesitelanguages', 'powerpagesusermappings', MEMBERSHIPS])
+      assert.equal(await count(set), 1, set);
+    assert.ok((await count('recordfilters')) > 0);
+    assert.ok((await count('powerpagecomponents')) > 0);
+    assert.equal(await count('adx_websites'), 1);
+    assert.equal(await count('adx_webrole_contactset'), 0);
+  }
+});
+
+// @test-kind observation: online-behaviour-parity list-bh-notelinks (2026-12-25, two runs): a many-to-many link asks Append and Append To on both tables; also while the web role membership still comes from the export
+test('removing an exported web role membership asks the four rights of a link', async (t) => {
+  const { sim, organization } = await start(t, enabled(enhancedSite()));
+  assert.equal((await firstRead(sim)).status, 200);
+  const intersect = 'powerpagecomponent_mspp_webrole_contact';
+  const uuid = (n) => `99999999-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const reference = (logical_name, id) => ({ id, logical_name });
+  const [user, role] = [uuid(1), uuid(2)];
+  await sim.store.transact(() => {
+    const { systemuser, role: roles, systemuserroles } = sim.store.state.tables;
+    const model = systemuser.find((row) => row.fullname === 'SYSTEM');
+    systemuser.push({ ...model, systemuserid: user, fullname: 'Linker', accessmode: 0, isdisabled: false });
+    roles.push({ ...roles[0], roleid: role, name: 'Linker', roletemplateid: null });
+    systemuserroles.push({
+      systemuserroleid: uuid(3),
+      systemuserid: reference('systemuser', user),
+      roleid: reference('role', role),
+    });
+  });
+  const grant = (names) =>
+    sim.store.transact(() => {
+      const { privilege, roleprivileges } = sim.store.state.tables;
+      for (const name of names) {
+        const { privilegeid } = privilege.find((row) => row.name.toLowerCase() === name.toLowerCase());
+        roleprivileges.push({
+          roleprivilegeid: uuid(100 + roleprivileges.length),
+          roleid: reference('role', role),
+          privilegeid: reference('privilege', privilegeid),
+          privilegedepthmask: 8,
+        });
+      }
+    });
+  const remove = () =>
+    organization('DELETE', `contacts(${ME})/${intersect}(${ROLE})/$ref`, undefined, { MSCRMCallerID: user });
+  const links = () => sim.store.tableRows(intersect).length;
+  await grant(['prvReadContact', 'prvAppendToContact', 'prvReadpowerpagecomponent', 'prvAppendpowerpagecomponent']);
+  assert.equal(sim.store.state.tables[intersect], undefined, 'the membership comes from the export');
+  const refused = await remove();
+  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.equal(links(), 1);
+  await grant(['prvAppendContact', 'prvAppendTopowerpagecomponent']);
+  const { status, body } = await remove();
+  assert.equal(status, 204, JSON.stringify(body));
+  assert.equal(links(), 0);
 });

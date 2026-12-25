@@ -40,6 +40,7 @@ const FIELDS = {
   inheritedRoles: flag,
   switchedOff: flag,
   userConfigured: flag,
+  withoutWebRole: flag,
   field: text,
   relationshipName: text,
   websiteId: text,

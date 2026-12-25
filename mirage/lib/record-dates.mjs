@@ -90,6 +90,7 @@ export function createRecordDates({
   async function draftOf(list, now, within = null) {
     const planner = createPlanner({ ...context, now }, { within });
     for (const move of list) await planner.plan(move);
+    planner.assertEnds();
     assertAlternateKeys(store, planner.draft);
     return planner.draft;
   }

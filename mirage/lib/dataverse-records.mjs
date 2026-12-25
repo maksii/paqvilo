@@ -138,6 +138,7 @@ import {
   privilegeDeniedError,
   privilegeName,
   uuidV5,
+  withoutPrivileges,
 } from './dataverse-security.mjs';
 import {
   statusReasonError,
@@ -3280,6 +3281,8 @@ export function createRecordHandlers({
       // A row that holds its organization as a value column (role) names it there alone (live RetrieveAadUserRoles.success).
       // An expanded organization is no such column (live open24 star.017).
       (formatted.organizationid === undefined || typeof formatted.organizationid === 'object') &&
+      // A many-to-many row has its key, the two linked keys and its version only (recorded 2026-12-25).
+      !mapping.intersect &&
       ownershipOf(mapping.logicalName, undefined, mapping) === 'org'
     ) {
       formatted._organizationid_value = organizationId;
@@ -8806,7 +8809,10 @@ export function createRecordHandlers({
     // Direct intersect writes are unavailable. Association and disassociation go through the endpoint's $ref.
     if (c.mapping.intersect) {
       const operation = WEB_API_OPERATION[c.route.kind]?.[c.method];
+      // A row by its key: recorded 2026-12-25 with five tables. A property or a file of a row is not recorded.
       const verb = { create: 'Create', update: 'Update', delete: 'Delete' }[operation];
+      if (c.route.kind === 'entity' && operation === 'retrieve')
+        throw unsupportedEntityMethod('Retrieve', c.mapping.logicalName);
       if (verb) throw unsupportedEntityMethod(verb, c.mapping.logicalName);
     }
     switch (c.route.kind) {
@@ -9272,8 +9278,19 @@ export function createRecordHandlers({
   }
   // Every write of a one-to-many link needs the update permission on the child's lookup, from whichever side it comes
   // (recorded 2026-12-24, two runs: $ref, Associate and Disassociate). The answer never depends on the stored link.
+  // A many-to-many link asks Append and Append To on both rows, from either side, also when it is removed; the callers have
+  // asked one pair (recorded 2026-12-25, two runs, as a user with each right taken away alone).
+  function assertPairPrivileges(c, { mapping, rel, id, relatedIds }) {
+    // A web role membership that no change has stored yet has its mapping from the site tables only.
+    if (!c.user || !withoutPrivileges(store.resolveMapping(rel.intersect.entity))) return;
+    const target = store.resolveMapping(rel.entity);
+    const row = (table, key) => (key ? store.findByKey(table, key, { readOnly: true }) : undefined);
+    authorize(c, mapping.logicalName, 'append', mapping, row(mapping, id));
+    for (const relatedId of relatedIds) authorize(c, target.logicalName, 'appendto', target, row(target, relatedId));
+  }
   function assertLinkWrites(c, { mapping, rel, id, relatedIds }) {
-    if (!rel || rel.intersect) return;
+    if (rel?.intersect) return assertPairPrivileges(c, { mapping, rel, id, relatedIds });
+    if (!rel) return;
     const [child, column, ids] =
       rel.many === false ? [mapping.logicalName, rel.from, [id]] : [rel.entity, rel.to, relatedIds];
     for (const childId of ids)

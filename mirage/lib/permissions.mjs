@@ -444,6 +444,7 @@ export function buildPermissionModel(
           // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
           // restored Global permission read as Parent scope after a restart on the state of the Parent-scope phase).
           delete merged.observedUnlinkedParent;
+          delete merged.withoutWebRole;
           return merged;
         });
   if (source === 'combined')
@@ -611,6 +612,7 @@ export function buildPermissionModel(
     delete rule.observedOrphanParent;
     delete rule.observedOrphanAncestor;
     delete rule.inactiveSourceParent;
+    if (rule.withoutWebRole) delete rule.withoutWebRole;
     // A recompile starts from the exported Parent scope again.
     if (rule.observedUnlinkedParent) {
       rule.scope = 'parent';
@@ -621,6 +623,8 @@ export function buildPermissionModel(
         const matches = identityModel.webRoles.filter((role) => role.name === name);
         return matches.length === 1 ? [matches[0].id] : [];
       });
+      // Its names are lost below; later starts must still know that it had one.
+      if (rule.roles?.length && !rule.roleIds.length) rule.withoutWebRole = false;
       // A new copy names its web roles. One that is inactive at the first start is known from the export.
       rule.unresolvedRoleIds = (sourceDefinitions.get(key)?.roleIds ?? []).filter(
         (roleId) => !identityModel.roles.has(roleId),
@@ -719,6 +723,9 @@ export function buildPermissionModel(
       if (rule.scope === 'parent') rule.ownRoleIds = linkedIds;
       rule.roleIds = assignedIds.filter((roleId) => identityModel.roles.has(roleId));
       rule.unresolvedRoleIds = unresolvedIds;
+      // Neither the export nor the state gives it a web role of its own (liquidJoinPermissions).
+      if (rule.withoutWebRole !== false && !linkedIds.length && sourceDefinitions.get(key)?.roleIds?.length === 0)
+        rule.withoutWebRole = true;
       if (unresolvedIds.length)
         diagnostics.push({
           code: 'PERMISSION_ROLE_ID_UNRESOLVED',

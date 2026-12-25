@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
-import { grantTablePrivileges, privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
+import { privilegeDeniedError, revokeTablePrivileges } from './dataverse-security.mjs';
 import { customIntersectSetName, pluralizeEntitySetName } from './solution-standard.mjs';
 import { activityRelationshipTemplates, relationshipsOf, standardGlobalOptionSets } from './dataverse-standard.mjs';
 import { assertElasticManyToMany, assertElasticOneToMany, isElastic, partitionColumnOf } from './dataverse-elastic.mjs';
@@ -891,8 +891,6 @@ export function createManyToMany(api, body) {
     relationships: {},
   };
   api.store.state.tables[intersect] ??= [];
-  // The intersect table's privileges, as a Solution-defined N:N gets them when the security tables are seeded.
-  grantTablePrivileges(api.store, orgId(api), intersect);
   let relationships1 = e1.relationships;
   if (relationships1 == null) {
     relationships1 = {};

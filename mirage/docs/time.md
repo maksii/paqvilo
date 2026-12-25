@@ -226,6 +226,10 @@ its `createdon` moves. `--no-history` leaves them.
 whole days: `+36h` moves it by one day. A `scheduledstart` never passes its `scheduledend`. A date outside 1753 to 9999 is
 refused with its table, record and column, and then nothing moves.
 
+**No end date.** `9999-12-31`, with any time of day, stands for "never": every move leaves it, and the answer counts these dates
+as `never`, without those in audit rows. Only `records at` for that column replaces it. A move that sets a date there, or in an
+empty column, is refused when a `scheduledstart` would then be after its `scheduledend`.
+
 **Alternate keys.** One month after 29, 30 and 31 January is always 28 February. When a move or an undo would give two records
 the same alternate key, it is refused with the table, the key and the records (`DuplicateKey`), and nothing moves. A dry run
 says so too. The daily move of `asOf` then leaves the dates as they are, and the finding `RECORD_DATES_NOT_MOVED` says why.

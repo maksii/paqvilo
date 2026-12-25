@@ -207,3 +207,30 @@ test('a many-to-many $ref follows the same direction, before the navigation fiel
     assert.equal(s.linked(), expected.status === 204, label);
   }
 });
+
+// @test-kind observation: online-behaviour-parity list-bh-notelinks standard-plain and standard-listed (2026-12-25, two runs each)
+test('removing a many-to-many link needs the association rights only; adding one also Write and the column list', async (t) => {
+  const createDenied = {
+    status: 403,
+    code: '90040103',
+    message: 'You don’t have permission to create records for pqx_child table.',
+  };
+  for (const [child, probe, added, removed] of [
+    [['read', 'appendto'], ['read', 'append'], createDenied, { status: 204 }],
+    [['read', 'append'], ['read', 'append'], denied('pqx_child', 'pqx_probe'), denied('pqx_child', 'pqx_probe')],
+    [['read', 'appendto'], ['read', 'appendto'], denied('pqx_child', 'pqx_probe'), denied('pqx_child', 'pqx_probe')],
+  ]) {
+    const s = await site(t, { child, probe, navigations: false });
+    const label = JSON.stringify({ child, probe });
+    const link = `/_api/pqx_children(${CHILD})/pqx_child_probe`;
+    const body = { '@odata.id': `${s.sim.url}/_api/pqx_probes(${PROBE})` };
+    assert.deepEqual(await s.call('POST', `${link}/$ref`, body), added, label);
+    assert.equal(s.linked(), false, label);
+    await s.sim.store.transact(() =>
+      s.sim.store.changeAssociationRecord('pqx_child', CHILD, 'pqx_child_probe', PROBE, { admin: true }, true),
+    );
+    assert.equal(s.linked(), true, label);
+    assert.deepEqual(await s.call('DELETE', `${link}(${PROBE})/$ref`), removed, label);
+    assert.equal(s.linked(), removed.status !== 204, label);
+  }
+});

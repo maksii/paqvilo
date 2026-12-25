@@ -67,6 +67,7 @@ function outcome(ctx, answer) {
     ...(change.records
       ? [['Records', e(`${count(change.records.values, 'value')} in ${count(change.records.rows, 'record')}`)]]
       : []),
+    ...(change.records?.never ? [['Left as is', e(`${count(change.records.never, 'date')} of 9999-12-31`)]] : []),
     ...(change.again
       ? [
           [

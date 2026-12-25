@@ -587,10 +587,11 @@ test('observed one-to-many unlink clears the lookup while POST stays refused', a
 });
 
 // @test-kind security+observation: recorded 2026-12-24, two runs: DELETE of the $ref of a lookup or of a one-to-many link answers 204 with neither the lookup nor the navigation in Webapi/<table>/fields, from either side; an encoded $id answers 400; POST and PUT of $ref still ask for their names. A many-to-many link was not recorded and keeps the check.
-test('a DELETE of a lookup or one-to-many $ref asks for no field name', async (t) => {
+test('a DELETE of a lookup, one-to-many or many-to-many $ref asks for no field name', async (t) => {
   const settings = { ...SETTINGS, 'Webapi/account/fields': 'name', 'Webapi/contact/fields': 'fullname' };
   const fromParent = `/_api/accounts(${G(1)})/contact_customer_accounts`;
   const fromChild = `/_api/contacts(${G(11)})/parentcustomerid/$ref`;
+  const tag = `/_api/accounts(${G(1)})/account_tags(${G(21)})/$ref`;
   const refusal = ({ status, body }) => [status, body?.error?.code];
   const parent = (sim) => sim.rows('contact').find((row) => row.contactid === G(11)).parentcustomerid;
   for (const observed of [undefined, { webApiCollectionUnlink: 'lookup', evidence: 'Invented portal' }]) {
@@ -609,15 +610,16 @@ test('a DELETE of a lookup or one-to-many $ref asks for no field name', async (t
       body: { '@odata.id': `${sim.app.url}/_api/accounts(${G(1)})` },
     });
     assert.deepEqual(refusal(put), [403, '90040101']);
-    const many = await sim.json(`/_api/accounts(${G(1)})/account_tags(${G(21)})/$ref`, { method: 'DELETE' });
-    assert.deepEqual(refusal(many), [403, '90040101']);
-    assert.equal(sim.rows('account_tag').length, 1);
+    // A many-to-many link too (online-behaviour-parity list-bh-notelinks standard-plain, 2026-12-25, two runs).
+    const many = await sim.json(tag, { method: 'DELETE' });
+    assert.equal(many.status, 204, JSON.stringify(many.body));
+    assert.equal(sim.rows('account_tag').length, 0);
   }
   // Not recorded, so still asked: tables whose list is missing.
   const unlisted = await start(t, {
     settings: Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => !name.endsWith('/fields'))),
   });
-  for (const route of [`${fromParent}(${G(11)})/$ref`, fromChild])
+  for (const route of [`${fromParent}(${G(11)})/$ref`, fromChild, tag])
     assert.deepEqual(refusal(await unlisted.json(route, { method: 'DELETE' })), [403, '90040101'], route);
   assert.equal(parent(unlisted).id, G(1));
   const encoded = await start(t, { settings });

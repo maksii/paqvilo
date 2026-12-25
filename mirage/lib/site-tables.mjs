@@ -9,6 +9,7 @@
 // learn.microsoft.com/power-apps/developer/data-platform/reference/entities/powerpagecomponent
 // and .../contact#BKMK_powerpagecomponent_mspp_webrole_contact.
 import { createHash } from 'node:crypto';
+import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { readRecordValues } from './record-tables.mjs';
 
 const chooseLazily = (condition, yes, no) => {
@@ -100,6 +101,19 @@ function webRoleTable(records, declared) {
     },
     rows,
   };
+}
+
+// The set of a many-to-many table ends in "set" (powerpagecomponent_mspp_webrole_contactset, read live 2026-12-25). A state of an
+// earlier release that stored a membership has the former name.
+const membershipSetName = (intersect, stored) => (stored && stored !== `${intersect}s` ? stored : `${intersect}set`);
+/** Gives the web role memberships that an earlier release stored in this state their set name. */
+export function renameMembershipSets(state) {
+  for (const intersect of SITE_MEMBERSHIPS) {
+    const mapping = state.mappings?.[intersect];
+    if (!mapping?.siteMembership) continue;
+    const entitySet = membershipSetName(intersect, mapping.entitySet);
+    if (mapping.entitySet !== entitySet) mapping.entitySet = entitySet;
+  }
 }
 
 export function contactRoleIntersection(portal) {
@@ -305,7 +319,7 @@ export function buildSiteTables(portal, state) {
     tables[intersect] = {
       mapping: {
         logicalName: intersect,
-        entitySet: declared(intersect)?.entitySet ?? `${intersect}s`,
+        entitySet: membershipSetName(intersect, declared(intersect)?.entitySet),
         idColumn: declared(intersect)?.idColumn ?? `${intersect}id`,
         fields: { contactid: { dataverseType: 'uniqueidentifier' }, [idColumn]: { dataverseType: 'uniqueidentifier' } },
         relationships: {},

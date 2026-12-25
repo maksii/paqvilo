@@ -346,6 +346,7 @@ import {
   portalDeploymentPin,
   sharedProfileBindings,
   sharedManagementTables,
+  sharedSiteTables,
   sharedOrganizationHost,
   sharedPortalOptions,
   sharedStartupPreset,
@@ -1301,6 +1302,8 @@ async function createPortalGroup(options, runtime) {
       member.close = owner.close;
       members.push(member);
     }
+    // The organization was seeded with the tables of the first site: those of the others need their privileges too.
+    await group.organization?.seedTables();
     // All listeners and scoped datasets must be ready before starting any service.
     group.complete = true;
     await group.launchCompanions(group.companionPortals);
@@ -2387,7 +2390,9 @@ async function startSimulator(options) {
     store.state.simulator.contentPolicySource = policyOrigin(store.state.simulator.contentPolicySource);
   if (personaInstance)
     Object.assign(store.state.simulator, { mode: 'local', pageMode: 'local', live: { enabled: false } });
-  store.setSiteTables(siteTables); // read-only site tables (see siteTables)
+  portalGroup?.siteTables.push(siteTables);
+  // Read-only site tables (see siteTables).
+  store.setSiteTables(portalGroup ? sharedSiteTables(siteTables, portalGroup.siteTables) : siteTables);
   store.setObserved(observed); // observed anonymousDataAccess for table permissions
   // Simulated Dataverse API (lib/dataverse-api.mjs): started before the portal listens, closed by close().
   // Managed identity mode uses the same validated configuration on every runtime surface.

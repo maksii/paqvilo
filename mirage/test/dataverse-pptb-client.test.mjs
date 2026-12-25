@@ -6,6 +6,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { startGate, clientCredentialsToken } from '../test-sdk/harness.mjs';
+import { privilegeId } from '../lib/dataverse-security.mjs';
 
 // dataverseManager.ts makeHttpRequest: the headers of every Web API call.
 const pptbHeaders = (token, body, prefer = []) => ({
@@ -496,8 +497,8 @@ describe('Power Platform ToolBox metadata writes', () => {
     assert.equal((await call("RelationshipDefinitions(SchemaName='tbx_nosuch')", { method: 'DELETE' })).status, 404);
   });
 
-  // @test-kind unproven: assumes an N:N made through RelationshipDefinitions gets its intersect table's privileges as Mirage's model gives a Solution-defined N:N (no capture of a hosted environment), and that deleting the relationship revokes them.
-  it('lets System Administrator read through the intersect of an N:N made through the API, and revokes it on delete', async () => {
+  // @test-kind observation: online-behaviour-parity list-bh-notelinks facts and facts2 (2026-12-25): the definitions of many-to-many tables list no privilege.
+  it('lets System Administrator read through the intersect of an N:N made through the API, which has no privileges', async () => {
     await ok('RelationshipDefinitions', {
       method: 'POST',
       body: {
@@ -521,10 +522,30 @@ describe('Power Platform ToolBox metadata writes', () => {
       ['Gear'],
     );
 
-    const granted = await ok("privileges?$select=name&$filter=contains(name,'tbx_project_gadget')");
-    assert.ok(granted.body.value.length > 0, 'the intersect table has privileges while the relationship exists');
+    const own = async () =>
+      (await ok("privileges?$select=name&$filter=contains(name,'tbx_project_gadget')")).body.value.length;
+    assert.equal(await own(), 0);
+
+    // A state of an earlier release has them; they go with the relationship.
+    const { store } = gate;
+    await store.transact(() => {
+      const { privilege, roleprivileges } = store.state.tables;
+      const [row] = privilege;
+      const privilegeid = privilegeId(
+        store.state.tables.organization[0].organizationid,
+        'prvReadtbx_project_gadget',
+        store,
+      );
+      privilege.push({ ...row, privilegeid, name: 'prvReadtbx_project_gadget' });
+      roleprivileges.push({
+        ...roleprivileges[0],
+        roleprivilegeid: '99999999-0000-4000-8000-000000000001',
+        privilegeid: { id: privilegeid, logical_name: 'privilege' },
+      });
+    });
+    assert.equal(await own(), 1);
     await ok("RelationshipDefinitions(SchemaName='tbx_project_gadget')", { method: 'DELETE' });
-    const revoked = await ok("privileges?$select=name&$filter=contains(name,'tbx_project_gadget')");
-    assert.deepEqual(revoked.body.value, []);
+    assert.equal(await own(), 0);
+    assert.ok(!store.state.tables.roleprivileges.some((row) => row.roleprivilegeid.startsWith('99999999-')));
   });
 });
