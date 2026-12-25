@@ -415,9 +415,9 @@ export interface TraceMethods {
  * A time: `now`, a date (`2026-12-31T22:00:00Z`, `2026-12-31`), an anchor (`tomorrow 09:00`, `startOfMonth`, `next monday`),
  * a signed duration (`+3d`, `-1h`), or an anchor followed by signed durations. See mirage/docs/time.md.
  */
-export type TimeText = string;
+export type TimeText = string; // NOSONAR: the name carries the format, which its comment describes
 /** `90s`, `10m`, `2h`, `3d`, `2w`, `1mo`, `1y`, `3bd` (business days), joined as in `1d12h`, or ISO 8601. */
-export type DurationText = string;
+export type DurationText = string; // NOSONAR: the name carries the format, which its comment describes
 interface TimeMoveChoice {
   /** May be left out for `shift` only: then every table moves. */
   tables?: string[];

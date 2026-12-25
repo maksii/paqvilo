@@ -287,7 +287,10 @@ export class RowTransaction {
   changedOnlyRows(isData) {
     if (!this.compared || this.promoted) return false;
     if (Object.keys(this.metadata).some((key) => !Object.hasOwn(this.state, key))) return false;
-    return [...this.changedSections].every((key) => key === 'rowVersion') && [...this.touchedTables()].every(isData);
+    return (
+      [...this.changedSections].every((key) => key === 'rowVersion') &&
+      [...this.touchedTables()].every((table) => isData(table))
+    );
   }
   /** After a fully compared commit: the section copies proven equal to the committed sections. */
   reusableSections() {

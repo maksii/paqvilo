@@ -222,7 +222,7 @@ export function createRecordDates({
   }
 
   /**
-   * For the rows of a table that were stored again, by key: `then`, what `$time` was at `now`, and `after`, the dates that
+   * For the rows of a table that were stored again, by key: `solved`, what `$time` was at `now`, and `after`, the dates that
    * `move` gave and that still count: those of `$time`, and those whose value is what it was before the move.
    */
   function heldRows(open, move, { now, stored }) {
@@ -234,10 +234,10 @@ export function createRecordDates({
     for (const { index, key, row } of record || relative ? keyedRows(open.handle) : []) {
       if (!stored.has(open.name, key)) continue;
       const entry = entries.get(key);
-      const then = relative?.get(key)?.(now) ?? {};
+      const solved = relative?.get(key)?.(now) ?? {};
       const { before, after } = entry ? sides(key, entry) : { after: {} };
-      const counts = ([column]) => Object.hasOwn(then, column) || valueOf(row, column) === before[column];
-      rows.set(key, { index, row, then, after: Object.fromEntries(Object.entries(after).filter(counts)) });
+      const counts = ([column]) => Object.hasOwn(solved, column) || valueOf(row, column) === before[column];
+      rows.set(key, { index, row, solved, after: Object.fromEntries(Object.entries(after).filter(counts)) });
     }
     return rows;
   }
@@ -256,7 +256,7 @@ export function createRecordDates({
     };
     for (const table of Object.keys(store.state.tables).filter((name) => stored.has(name, null))) {
       held.set(table, heldRows(planned.open(table), move, { now, stored }));
-      setAll(planned, table, 'then');
+      setAll(planned, table, 'solved');
     }
     const planner = createPlanner({ ...context, now }, { draft: planned, within: stored.has });
     for (const step of list) await planner.plan(step);
@@ -474,10 +474,10 @@ function takePlanned(draft, { name, cells, history, changed }, rows) {
   open.history = history;
   for (const { index, key, row } of keyedRows(open.handle)) {
     if (!changed.has(index)) continue;
-    const { after = {}, then = {} } = rows?.get(key) ?? {};
+    const { after = {}, solved = {} } = rows?.get(key) ?? {};
     for (const [column, cell] of cells) {
       const value = cell.after[index];
-      if (value !== undefined && value !== then[column] && !Object.hasOwn(after, column))
+      if (value !== undefined && value !== solved[column] && !Object.hasOwn(after, column))
         draft.set(open, index, row, column, value);
     }
   }

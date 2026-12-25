@@ -93,6 +93,7 @@ const IO_REQUEST = /Req|WriteWrap|ShutdownWrap|ConnectWrap|QueryWrap|SendWrap/;
 const ioPending = () => process.getActiveResourcesInfo().some((name) => IO_REQUEST.test(name));
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 
+const LATE = Symbol('the bound of a task passed');
 /**
  * Tracked tasks on one clock. Real mode runs a task on the next turn (delay 0) or after its delay on an unref'd timer, and
  * arms its timers anew when the clock is moved (onClockChange): a task that became due runs at once, and none starts while
@@ -381,12 +382,12 @@ export function createScheduler({ clock = systemClock, manual = false, faults = 
         ran += 1;
         const tracked = execute(handle);
         // The bound is for this task: other work that goes on beside it gives it no more time.
-        let timer,
-          late = false;
-        const bound = new Promise((resolve) => (timer = setTimeout(resolve, taskMs))).then(() => (late = true));
-        while (!late && running.has(entry) && !waiting(entry)) await Promise.race([tracked, woken(), bound]);
+        let timer, first;
+        const bound = new Promise((resolve) => (timer = setTimeout(resolve, taskMs, LATE)));
+        while (first !== LATE && running.has(entry) && !waiting(entry))
+          first = await Promise.race([tracked, woken(), bound]);
         clearTimeout(timer);
-        if (late) return; // the task goes on beside the next ones
+        if (first === LATE) return; // the task goes on beside the next ones
         await turn(); // what the task started without awaiting it is queued now
       };
       const ended = () => closed || stopped();

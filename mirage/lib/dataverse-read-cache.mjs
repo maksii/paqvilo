@@ -183,7 +183,7 @@ export function createReadCache({
     drop(key);
     answers.set(key, entry);
     bytes += entry.bytes;
-    while (bytes > largest || answers.size > most) drop(answers.keys().next().value);
+    while (bytes > largest || answers.size > most) drop(answers.keys().next().value); // NOSONAR: drop() lowers both counts
   };
   // Everything that would make the answer of a read that is running now follow more than its revision.
   const beside = () => `${store.outsideReads}|${store.transactionsStarted()}`;

@@ -1740,7 +1740,7 @@ async function showServerTime() {
   const text = movedTimeText(status);
   const link = $('#moved-time');
   link.hidden = !text;
-  link.textContent = text ?? '';
+  if (text) link.textContent = text;
 }
 async function refreshOnce() {
   try {
