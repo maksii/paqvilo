@@ -76,6 +76,7 @@ Unknown keys are refused.
 | `port`                                                           | HTTP port. `0` (default) picks an ephemeral port. `Microsoft.PowerPlatform.Dataverse.Client` drops the port: see the client notes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `tls`, `tlsPort`                                                 | `tls: true` adds an `https` listener on `tlsPort` (`0` is ephemeral). The certificate is a self-signed CA name-constrained to the loopback hosts, reused while valid for more than 7 days and regenerated when the hosts change, written to `dataverse-ca.pem` beside the state file under `.paqvilo/` and reported as `certificateFile`. That file also holds the CA's private key and only the current user may read it (on Windows through its own access list); the certificate alone is written beside it as `dataverse-ca.crt` and reported as `trustCertificateFile`, the file to give a client. Dry run has no state file, so the CA stays in memory, a new one is made at each start and no file is written; `GET /_sim/api/dataverse/certificate` serves its certificate at every level. It is never installed into the OS store. |
 | `serviceProtection`                                              | `{ requestsPer300s, executionMsPer300s, concurrentRequests }` per user, in a sliding 300-second window. Over the request limit: 429 `0x80072322`; over the execution-time limit: 429 `0x80072321`; over the concurrency limit: 429 `0x80072326`; all with `Retry-After`. Unset limits do not apply. `executionTimeMsPer300s` is an alias of `executionMsPer300s`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `faults`                                                         | Simulated delays and failures of the Web API, off unless set. See [failures on request](#failures-on-request).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `tenantId`                                                       | Tenant in the authority. Defaults to a GUID derived from `uniqueName`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `organizationId`, `uniqueName`, `friendlyName`                   | Organization identity returned by `WhoAmI` and `RetrieveCurrentOrganization`. `uniqueName` defaults to `orgsim`, `friendlyName` to `Simulated environment`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `organizationUniqueName`, `environmentId`, `datacenterId`, `geo` | Facts `RetrieveCurrentOrganization` reports: `UniqueName` (defaults to `uniqueName`), `EnvironmentId` (`Default-<tenantId>`), `DatacenterId` (the empty GUID) and `Geo` (`NA`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -89,6 +90,8 @@ Unknown keys are refused.
 | `tds`                                                            | `{ enabled, port }`. Default `{ enabled: true, port: 0 }`. Port `1433` or `5558` is opt-in. See [SQL endpoint](#sql-tds-endpoint).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `pluginTimeoutSeconds`                                           | Execution limit of a custom API's trusted handler ([custom API handlers](../../docs/project-extensions.md#custom-api-handlers)); past it the call fails with 400 `0x80040224` and its writes roll back. 1 to 3600, default `120` (the platform's 2-minute sandbox limit).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `asyncStartDelayMs`                                              | Delay before an asynchronous plug-in step or web hook job may start after its commit, 0 to 600000, default `1000`. See [asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `readCache`                                                      | `true` keeps the answers of repeated record reads until something in the organization changes. Default `false`. See [repeated reads](#repeated-reads).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `readWorkers`                                                    | Threads that answer record reads beside the main thread, 0 to 8. Default `0`. Each one holds a copy of the organization in memory. See [reads on more than one thread](#reads-on-more-than-one-thread).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `maxUploadSessions`, `maxUploadBytes`                            | Memory bounds for in-flight uploads: open sessions (chunked `PATCH`, `Initialize*BlocksUpload`, SAS upload) and bytes held across them plus inline note and attachment SAS download copies. Idle sessions do not expire. At capacity, Mirage can evict the least recently used range or download session. Open block uploads keep their slots. A request that still exceeds a limit gets 400 naming the setting. Defaults `32` and `268435456` (256 MiB).                                                                                                                                                                                                                                                                                                                                                                                   |
 | `currencyCode`, `currencySymbol`                                 | Base currency (`transactioncurrency` row). Defaults `USD` and `$`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `localeId`                                                       | Organization LCID (`organization.localeid` and `languagecode`). Default `1033`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -99,6 +102,11 @@ Unknown keys are refused.
 | `applications[].spaRedirectUris`                                 | Single-page application redirect URIs: http(s), no fragment or wildcard, public clients only. See [token behaviour](#token-behaviour).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `applications[].federatedCredentials`                            | `[{ issuer, subject, audiences }]`: trusts a client assertion from `issuer` with that `subject`. Exactly one audience; default `api://AzureADTokenExchange`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `users`                                                          | Interactive users `{ domainname, fullname, objectId?, roles? }`. `objectId` is the Entra object id (`azureactivedirectoryobjectid`); without it a deterministic id is derived from `domainname`. `roles` defaults to `Basic User`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `graphUsers`                                                     | Read-only Microsoft Graph lookups of `users` and tokens for the Graph resource. Default `false`. See [Graph user lookups](#graph-user-lookups).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `publicOrigins`                                                  | Names besides loopback under which your own gateway reaches this organization: exact origins such as `https://org.crm.example.com`. None by default. See [public names](#public-names-through-your-gateway).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `publicAuthority`                                                | The name under which users sign in for those origins, such as `https://login.microsoftonline.com`. Default: each public origin signs in under its own name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `authorityFor`                                                   | `{ organizations, keysFile? }`: origins of organizations in other runtimes for which this authority also issues tokens. See [link runtimes by hand](#link-runtimes-by-hand).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `trustedAuthority`                                               | `{ issuers, keysUrl or keysFile }`: the authority of another runtime, whose tokens this organization takes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Secrets come only from named environment variables; Administration can also generate a secret and show it once. Set the
 variable in the shell that starts Mirage, before the start (`export SIM_CLIENT_SECRET=…`, or `$env:SIM_CLIENT_SECRET = '…'`
@@ -109,7 +117,8 @@ and user passwords are stored hashed, with private control-plane persistence sel
 [simulation level](simulation-levels.md); dry run keeps control-plane changes in memory.
 
 `mirage status` prints the organization URL as `dataverse api <origin>` and the token authority as `authority
-<origin>/<tenantId>` (`links.dataverseApi` and `links.dataverseAuthority` with `--json`). `GET /_sim/api/dataverse`
+<origin>/<tenantId>` (`links.dataverseApi` and `links.dataverseAuthority` with `--json`), and any [public names](#public-names-through-your-gateway)
+(`links.dataversePublicOrigins`). `GET /_sim/api/dataverse`
 returns the origin, the token authority and the TDS port, with the same shape on the Power Pages host and a standalone
 runtime (see [endpoints](#endpoints)); the `serve --json` report carries the same values as `dataverse` on both hosts.
 
@@ -152,9 +161,11 @@ curl -s "$ORIGIN/api/data/v9.2/WhoAmI" -H "Authorization: Bearer $ACCESS_TOKEN"
 
 Client notes:
 
-- **MSAL** needs an https authority: set `tls: true`, use `<tlsOrigin>/<tenantId>` and disable instance discovery
+- **MSAL** needs an https authority. It takes `https://login.microsoftonline.com` as it is through
+  [your gateway](#public-names-through-your-gateway). Without one, set `tls: true`, use `<tlsOrigin>/<tenantId>` and disable instance discovery
   (`@azure/msal-node`: `knownAuthorities` with the tlsOrigin host; MSAL Python: `validate_authority=False` and
-  `instance_discovery=False`; .NET: `WithInstanceDiscovery(false)`). Trust the certificate (`trustCertificateFile`, or the PEM from
+  `instance_discovery=False`; .NET: `WithInstanceDiscovery(false)`). Each organization has a certificate authority of its
+  own with its own subject name, so a client can trust several. Trust the certificate (`trustCertificateFile`, or the PEM from
   `GET /_sim/api/dataverse/certificate` in dry run) with `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE`; .NET clients that read only the OS store need their own trust
   configuration. Microsoft's Python Dataverse SDK takes `tlsOrigin` as `base_url`.
 - **`Microsoft.PowerPlatform.Dataverse.Client`** drops the port from the org URL. Start the application with
@@ -200,6 +211,117 @@ the `clientId`, the `grant` and the `error` code. Every failed request is listed
 `dataverse request failed` with its `requestId`, `requestPath` (no query string), `status` and `reason` (the error message, which may quote a query's filter text); tokens and secrets are
 never listed.
 
+## Public names through your gateway
+
+An application may insist on `https` addresses such as `https://org.crm.example.com`, and MSAL on
+`https://login.microsoftonline.com`. List these names and send them to the listener through a gateway of your own that
+ends TLS. Mirage still listens on loopback only.
+
+```yaml
+dataverse:
+  port: 9001
+  publicOrigins: [https://org.crm.example.com]
+  publicAuthority: https://login.microsoftonline.com
+```
+
+The gateway needs one rule: forward the request with its original `Host` header. It rewrites no address and no body. For
+Caddy, which keeps `Host` by default:
+
+```text
+{
+	local_certs
+}
+org.crm.example.com, login.microsoftonline.com {
+	reverse_proxy 127.0.0.1:9001
+}
+```
+
+nginx replaces `Host` by default, so tell it to keep the header:
+
+```text
+server {
+	listen 443 ssl;
+	server_name org.crm.example.com login.microsoftonline.com;
+	ssl_certificate /etc/nginx/tls/gateway.crt;
+	ssl_certificate_key /etc/nginx/tls/gateway.key;
+	location / {
+		proxy_pass http://127.0.0.1:9001;
+		proxy_set_header Host $http_host;
+	}
+}
+```
+
+A gateway in a container of Docker Desktop reaches the listener at `host.docker.internal:9001` instead of `127.0.0.1:9001`.
+
+Without the original `Host`, a gateway in a container gets 403 for every request. A gateway on the computer itself, which
+sends `127.0.0.1:9001`, turns every request into a loopback one: answers name loopback addresses, and the managed identity
+endpoint gives a token to anyone who asks.
+
+Point the names at the gateway only where the application runs, for example in its container or in the hosts file, and
+trust the gateway's certificate authority there. While `login.microsoftonline.com` points at the gateway, no program on
+that computer or in that container can sign in to Microsoft.
+
+**Anyone who reaches the gateway can sign in as any user of the simulator**, because the sign-in page asks for no
+password. Keep the gateway on your computer or on a private container network, and use invented data only.
+
+- An entry is an exact origin: scheme, host and port, in lower case, `https` (or `http` on a loopback name). A wildcard, path,
+  query, credentials or a default port such as `:443` is refused. A request is found by its `Host` header; the scheme
+  comes from the entry. `X-Forwarded-*` headers have no effect. Every other name gets 403 as before.
+- All addresses of an answer have the name that the request used: `@odata.context`, `@odata.id`, `@odata.nextLink`,
+  `OData-EntityId`, `Location`, `$batch` parts, SOAP and discovery documents, file transfer addresses, and the issuer,
+  audience and metadata of the authority. Loopback clients keep loopback addresses at the same time.
+- A token is for one name. Only the pair `https://org.crmN.dynamics.com` and `https://org.api.crmN.dynamics.com` shares
+  tokens, when both are listed, since they are two addresses of one environment. Entra puts the requested address into
+  the audience, and an API accepts only its own. An `.api` address that is not listed is never named in an answer.
+- With `publicAuthority`, that name serves the sign-in, token, key and instance discovery endpoints and nothing else. It
+  issues tokens for the public origins and for the loopback addresses. An MSAL client needs no `knownAuthorities`
+  setting for `https://login.microsoftonline.com/<tenantId>`.
+- `https://graph.microsoft.com` in `publicOrigins` serves the [Graph user lookups](#graph-user-lookups) and nothing
+  else. It needs `graphUsers: true`.
+- A public name opens neither `/_sim/`, the apps or portal listeners nor the managed identity endpoints. The pages of a
+  site have [their own setting](runtime-identity.md#public-names-of-a-site). The rules for
+  other browser origins stay as they are. The global discovery host (`globaldisco`) is not a public name.
+- `mirage status` prints the names as `public origins`, and `mirage preflight` lists them as `DATAVERSE_PUBLIC_ORIGINS`,
+  `DATAVERSE_PUBLIC_AUTHORITY` and `DATAVERSE_PUBLIC_GRAPH`.
+
+The rules follow Microsoft's documentation and were not recorded: "Access tokens in the Microsoft identity platform",
+"Use OAuth authentication with Microsoft Dataverse" and "Custom authority aliases".
+
+### Link runtimes by hand
+
+Use [`tenants`](toolkit-integration.md#several-organizations-behind-one-authority) of a catalogue to run several
+organizations behind one authority; it derives the settings below. Set them yourself only for runtimes in separate
+project files. Both sides need the same `tenantId`, the same `applications`, and users with the same `objectId`.
+
+The runtime that signs people in:
+
+```yaml
+dataverse:
+  port: 9001
+  tenantId: 11111111-1111-1111-1111-111111111111
+  authorityFor:
+    organizations: [http://127.0.0.1:9002]
+```
+
+The runtime that trusts it:
+
+```yaml
+dataverse:
+  port: 9002
+  tenantId: 11111111-1111-1111-1111-111111111111
+  trustedAuthority:
+    issuers: [http://127.0.0.1:9001]
+    keysUrl: http://127.0.0.1:9001/11111111-1111-1111-1111-111111111111/discovery/v2.0/keys
+```
+
+- `organizations` and `issuers` list exact origins. List every address that a client uses, `localhost` and public names
+  included.
+- `keysUrl` is an `http` address on loopback. For runtimes that do not share a loopback, set the same `keysFile` on both
+  sides: the authority writes its public keys there at each start. Only public keys are written. Whoever can write that
+  file can sign tokens that the organization accepts, so give write access to the authority alone.
+- The runtime that trusts another authority has no sign-in of its own: its sign-in and token endpoints answer 404 with
+  the address of the authority. Its managed identities and staff previews still get tokens of its own.
+
 ## Token behaviour
 
 Grants: `client_credentials` (client secret or certificate assertion), `authorization_code` with PKCE, `device_code`,
@@ -220,8 +342,33 @@ served. Tokens, codes and refresh tokens live in memory, so they do not survive 
   answer then names that origin in `Access-Control-Allow-Origin` with `Vary: Origin`. Every other cross-origin
   redemption, and any client secret or assertion sent from a browser origin, is refused with AADSTS9002326. Device code,
   password and on-behalf-of requests are not affected by this rule.
-- A refresh token issued to a single-page redirect URI lasts 24 hours from sign-in; rotation keeps that expiry.
+- A refresh token lasts 90 days, and each refresh gives a new one with 90 days of its own. One that was issued to a
+  single-page redirect URI lasts 24 hours from sign-in; rotation keeps that expiry.
 - An authorization code is spent on any redemption attempt.
+- A code redemption, refresh, password or on-behalf-of request gets a token for the resource it names: `scope` on the v2
+  endpoint, `resource` on the v1 endpoint, which ignores `scope`. Known resources are the environment, the API
+  (`<appId>` or `api://<appId>`) of a registered application, the flow service and, with `graphUsers`, Microsoft Graph.
+  Another one answers 400 `invalid_scope` with AADSTS70011 (v1 `resource`: `invalid_resource`, AADSTS500011).
+- A code redemption or refresh that names no resource keeps the one of the sign-in. A refresh token is not tied to a
+  resource: after it is used for another one, it still keeps the sign-in's. A refresh that names several resources gets a
+  token for the first one, as Entra documents. The device code token request takes no `scope`, so the device code
+  request's resource stands.
+- A user can sign in with only OpenID scopes (`openid`, `profile`, `email`, `offline_access`). The answer has an id token
+  when `openid` is among them. Its access token is
+  [for the UserInfo endpoint of Microsoft Graph](https://learn.microsoft.com/entra/identity-platform/scopes-oidc#openid-connect-scopes):
+  treat it as opaque. The Web API answers 401 to it, and Mirage serves no UserInfo endpoint; its claims are not recorded.
+  With `offline_access`, redeem the refresh token with `scope=<origin>/user_impersonation` for a Dataverse token.
+- `scp` lists the permissions named for the token's resource. For `.default` alone it is `user_impersonation`
+  (Graph: `User.Read`); Mirage keeps no consent list. An id token needs `openid` in the request (for a code: in the
+  sign-in or the redemption).
+- A refresh answers a new refresh token and does not revoke the presented one, as Entra documents. The old one stays
+  valid until its own expiry (24 hours from sign-in for a single-page one), so simultaneous requests with it succeed. A
+  sign-in keeps its newest 20 refresh tokens, the one in use among them, and the listener keeps 1000 in all; an older one
+  answers `invalid_grant`.
+- An authorization request may name scopes of several known resources, as MSAL's `extraScopesToConsent` does. Its code
+  is redeemed for the first one, or for the one the token request names. An unknown one is refused.
+- The v1 authorization request names its resource with `resource` and then ignores `scope` for it. A v1 code redemption
+  that also sends `resource` must send the same one. Such a sign-in gets an id token without `openid`.
 - Interactive users sign in through a local picker at `/<tenantId>/oauth2/v2.0/authorize` and device sign-in through
   `/common/oauth2/deviceauth`. The pickers list only enabled interactive users with an Entra object id (never SYSTEM or
   application users). A POST to either page from another origin, or `Origin: null`, answers 403 and issues nothing;
@@ -451,6 +598,124 @@ caller, and takes the target as a reference, not an entity:
 An empty record id answers 400 `0x80040203` ("objectId=Guid.Empty for entity=widget"), an unknown one 404 `0x80040217`.
 Cascading shares are described under [cascade](dataverse-contract-modules.md#cascade).
 
+## Graph user lookups
+
+`dataverse.graphUsers: true` adds a small Microsoft Graph fixture to the listener, for an application that looks people
+up in the directory. It reads the `dataverse.users` list and nothing else. It is off by default and follows Microsoft's
+documentation; nothing was recorded from Microsoft Graph.
+
+```yaml
+dataverse:
+  graphUsers: true
+  users:
+    - domainname: alice@contoso.com
+      fullname: Alice Example
+```
+
+Each request needs a bearer token of this authority with the audience `https://graph.microsoft.com`. Ask for it as from
+Entra, for example with the scope `https://graph.microsoft.com/.default` or `User.Read`: the authorization request, code,
+refresh token, client credentials, on-behalf-of, password, device code and managed identity paths issue it. A Graph token
+does not open the Web API, and a Dataverse token does not open Graph. Permissions are not checked.
+
+| Request                                     | Answer                                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------------------ |
+| `GET /v1.0/users/{id \| userPrincipalName}` | One user, or 404 `Request_ResourceNotFound`. Takes `$select`.                  |
+| `GET /v1.0/me`                              | The signed-in user. An application token answers 400.                          |
+| `GET /v1.0/users`                           | The users. Takes `$filter`, `$select`, `$top` (100, at most 999) and `$count`. |
+
+- A user has `id` (the `objectId`), `userPrincipalName` and `mail` (both the `domainname`), `displayName` (the
+  `fullname`), `givenName` (its first word) and `surname` (the rest). `jobTitle`, `mobilePhone`, `officeLocation` and
+  `preferredLanguage` are `null` and `businessPhones` is empty.
+- `$filter` takes `eq` and `startswith` on `mail`, `userPrincipalName`, `displayName`, `givenName`, `surname` and `id`
+  (`eq` only), joined by `or`. Letter case is ignored. Write a quote inside a text twice.
+- `$count=true` adds `@odata.count` only with the header `ConsistencyLevel: eventual`. A longer list has an
+  `@odata.nextLink`.
+- Everything else is a Graph error that says this simulator does not have it: another path, `/beta`, a write, another
+  query option or property (501 `notImplemented`) and another filter (400 `Request_UnsupportedQuery`).
+
+To reach the fixture, set the base URL of your Graph client to the listener, such as `http://127.0.0.1:<port>/v1.0` (or
+the `https` origin with `tls: true`, whose CA certificate the application must trust). Keep the Graph scope: the token's
+audience stays `https://graph.microsoft.com`. Some Graph SDKs send a token only to the hosts they know, so add this one.
+For an application that can only call `graph.microsoft.com`, list `https://graph.microsoft.com` in
+[`publicOrigins`](#public-names-through-your-gateway) and send that name to the listener.
+
+## Changing limits while Mirage runs
+
+`PATCH /_sim/api/dataverse/environment` sets `requestsPer300s`, `executionMsPer300s` and `concurrentRequests`; `null`
+turns one off. So do the fields of Environment settings in the administration. A change applies to the next request; a
+value set this way is kept with the state and replaces the one of the settings. Requests already made within the window
+count. The windows follow the simulated clock. The same route sets [`faults`](#failures-on-request).
+
+## Failures on request
+
+`dataverse.faults` makes the Web API listener slow or failing, so that an app's loading states, timeouts, retries and
+circuit breaker can be tested. It is a list of at most 50 rules, off unless set. This is a local test tool: apart from
+the 503 status and the error shape, nothing here copies recorded behaviour of the hosted service.
+
+```yaml
+dataverse:
+  faults:
+    - { table: account, operation: read, delayMs: [500, 1500] }
+    - { operation: createMultiple, answer: 503, retryAfter: 5, times: 2 }
+    - { operation: batch, share: 0.2, seed: 7, answer: drop }
+```
+
+A rule needs `delayMs`, `answer` or both. The other keys narrow it; a key that is left out matches every request.
+
+| Key          | Meaning                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `table`      | Logical name or entity set name of the table the URL starts with. `$expand`, navigation and FetchXML joins are not followed.                     |
+| `operation`  | `read` (every `GET`), `create`, `update`, `delete`, `action`, `batch`, `createMultiple`, `updateMultiple`, `upsertMultiple` or `deleteMultiple`. |
+| `method`     | `GET` (with `HEAD`), `POST`, `PATCH`, `PUT` or `DELETE`.                                                                                         |
+| `path`       | Start of the URL path, such as `/api/data/v9.2/WhoAmI`. Letter case is ignored.                                                                  |
+| `share`      | Part of the matching requests the rule acts on, 0 to 1. Default 1.                                                                               |
+| `seed`       | Whole number that picks which requests `share` and a delay range take. Default 0.                                                                |
+| `times`      | How often the rule acts. After that it matches nothing.                                                                                          |
+| `delayMs`    | Milliseconds to wait, up to 300000, or `[lowest, highest]`. Real time: a fixed or stepped simulated clock does not change it.                    |
+| `answer`     | `503`, `500`, `timeout` or `drop`.                                                                                                               |
+| `retryAfter` | Seconds sent in `Retry-After` with a 503.                                                                                                        |
+
+- Every request has one operation: `create` does not include `createMultiple`, and `action` does not include the bulk
+  messages. A `PATCH` that upserts is `update`. A `$ref` write or a `DELETE` of one column is `update`.
+- The first rule that matches a request decides it. With `share` below 1, a request that the rule leaves alone is served;
+  later rules are not tried.
+- A `$batch` is one request, `batch`. Its parts are not examined, so a rule with `table` or another `operation` never
+  takes a batch or a part of it.
+- Which requests `share` takes depends only on the seed and the position among the rule's matching requests. Requests are
+  counted in the order the listener receives them: with parallel requests, the same positions fail, but which request
+  holds a position can differ. The counters start again when the list changes or is set again, and at a restart.
+- `delayMs` comes first, then `answer`. A delayed request is then served as usual. If the client goes away during the
+  delay, the request is not run.
+- A failed request is decided before the sign-in check, the service protection limits and the handler: it reads nothing,
+  changes no row, runs no plug-in and does not count against a limit. A delay is not counted as execution time and holds
+  no concurrency slot.
+- `timeout` keeps the connection open until the client gives up, at most 300 seconds, then closes it. `drop` closes it at
+  once. A stopping runtime closes both. Some clients repeat a request by themselves after a closed connection; Mirage
+  counts that as another request.
+- `503` and `500` answer the Web API error shape, `{ "error": { "code", "message" } }`, and name the rule in the message.
+  Microsoft Learn lists
+  [503 as "the web API service isn't available"](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/webapi/compose-http-requests-handle-errors#identify-status-codes)
+  and documents `Retry-After` for
+  [429](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/api-limits#retry-operations). The empty code
+  and the message of the 503, its `Retry-After`, and the code `0x80040216` of the 500 are local choices.
+- Only `/api/data/` requests of an organization are affected: not the names of the public authority and of Graph, not the token endpoint, discovery, SOAP, the SQL endpoint, CORS preflights,
+  the administration or the in-process `Xrm.WebApi` of model-driven apps.
+
+A response that a rule delayed or answered has the header `x-sim-fault` with the rule's number. While rules are in force,
+the status (`dataverse.faults`, with `matched` and `applied` per rule) and the finding `DATAVERSE_FAULTS_ACTIVE` name
+them. Change or clear them without a restart:
+
+```http
+PATCH /_sim/api/dataverse/environment
+X-Sim-CSRF: <token>
+Content-Type: application/json
+
+{ "faults": [{ "answer": 503, "share": 0.5 }] }
+```
+
+`{ "faults": [] }` or `null` turns them off. The list set here is kept with the state and replaces the one of the
+settings.
+
 ## Request handling
 
 ### Validation
@@ -514,14 +779,20 @@ Cascading shares are described under [cascade](dataverse-contract-modules.md#cas
 
 ### Impersonation
 
-`CallerObjectId` and `MSCRMCallerID` require `prvActOnBehalfOfAnotherUser` (403 `0x80040220` without it). A disabled
+`CallerObjectId` and `MSCRMCallerID`, and `CallerId` in SOAP, require `prvActOnBehalfOfAnotherUser` (403 `0x8004a110` without
+it). The user a portal with enhanced authorization maps a visitor to has no licence: only an application user whose own role
+holds `prvPortalApplication` as well may act as it, and anyone else gets 403 `0x8004d24b`, a person with System Administrator
+included. System Administrator holds the privilege, System Customizer and Basic User do not, so give an application a small
+role with both privileges instead of an administrator role. A disabled
 target answers 400 `0x80040225`, as `RetrievePrincipalAccess` does for a disabled user; an unknown `MSCRMCallerID` answers 404 `0x80040217` in the legacy `_error` body
 (`Code`, `Description`, `ErrorCode`, ...), not the envelope. Metadata writes and metadata messages (table, column,
 relationship, option set and key definitions, publish, solution import, export and component messages) check the
 privilege against the intersection of the caller's and the impersonated user's privileges: an administrator
 impersonating a user without it gets 403 `0x80040220` naming the impersonated principal. A row needs both users as
 well, each by a privilege or by a share with that user or one of its teams: a row shared with only one of them is not
-reachable unless the other reaches it by a privilege.
+reachable unless the other reaches it by a privilege. All of this is the same over SOAP. A message that only administrators
+may send needs that role on both sides. A secured column needs a profile, a share or that role on both sides. Neither was
+recorded.
 
 ### Creating related rows
 
@@ -650,6 +921,17 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   `RetrieveAllEntities`, `RetrieveMetadataChanges`) add them only when their filters ask.
   `GlobalOptionSetDefinitions` rejects `$filter`. `ManagedPropertyDefinitions` answers the platform's own managed
   properties, or the list in `state.dataverse.managedProperties`.
+- Reading definitions needs privileges (recorded 2026-12-25, two runs with twelve kinds of callers). Every read of
+  `EntityDefinitions` and `RelationshipDefinitions`, also of one part, a count or an absent name, and
+  `RetrieveMetadataChanges` need `prvReadEntity`, `prvReadAttribute` and `prvReadRelationship`, asked in this order, whether or
+  not relationships are read. `GlobalOptionSetDefinitions` needs `prvReadOptionSet`, `ManagedPropertyDefinitions`
+  `prvReadCustomization`. System Administrator, System Customizer and Basic User have all of them, at Global. The refusal is
+  403 `0x80040220` with a `SecLib::CheckPrivilege failed` text that names the first missing privilege. An unknown property
+  in `$select` or `$expand` is refused before that. Not recorded, and not checked: `$metadata`, the service document and
+  the SOAP metadata requests. No caller was asked for `prvReadAsyncOperation` or `prvReadEntityKey` to read `Keys`. The functions
+  `RetrieveEntity`, `RetrieveAllEntities` and `RetrieveAttribute` follow the rule of the definitions; that was not recorded.
+- `IsOptimisticConcurrencyEnabled` is recorded for the platform's own tables; it is null for a table that was not recorded,
+  such as `lead`. `HasNotes` is true exactly for the targets of `annotation.objectid`.
 - Operations are declared from a platform contract catalogue that keeps native action/function kinds, overloads,
   parameter order, nullability and nested types; project custom APIs keep their authored signatures. A declared
   operation does not mean every option's business semantics are implemented.
@@ -658,6 +940,62 @@ Repeated reads of table definitions are kept, as the organization keeps them. Th
 `ETag` made of the organization's language and the metadata version, and its body answers every later read, whatever the
 request accepts or prefers. `If-None-Match` with that tag answers `304`. This covers the table list, one table, its type cast
 and children named by key; a metadata change starts again.
+
+### Repeated reads
+
+With `dataverse.readCache: true`, Mirage keeps the answer of a record read and sends it again for the same request of the
+same caller. Use it when many clients ask the same questions, for example the browser sessions of a test run. Every
+committed change of the organization drops all kept answers: a row, a role, a share, a team, a definition, a setting, a user,
+a Solution import or a source reload. A change of the simulated clock drops them too.
+
+- Only a `GET` of a table or of one row is kept, outside `$batch`, and only an answer `200`. The address and every header that
+  can change the answer must be the same, and so must the user, the impersonated user and the application.
+- Token checks, service protection limits, request ids and traces work as for any other read.
+- These reads always run: relative dates and times without a day, stored views (`savedQuery`, `userQuery`), change tracking,
+  files, calculated columns that use the current time, tables with an external provider, rows with a time to live, access
+  through a record filter, and tables with a plug-in step on `Retrieve` or `RetrieveMultiple`. With traces at the level
+  `full`, every read runs.
+- The answers take 64 MB and 5,000 entries at most. The ones used least recently go first.
+
+It is off by default for two reasons. While a write is running, a kept answer shows the last committed rows, and a read that
+runs can already show rows of that write. And an extension module or a data pack can read a source that Mirage does not see:
+its answer would stay the same until the next change in the organization.
+
+### Reads on more than one thread
+
+Mirage answers all requests on one processor core. With `dataverse.readWorkers`, for example `2`, record reads of the Web API
+run on that many more threads. Use it when several clients read large tables at the same time, for example the browser
+sessions of a test run. The answers are the same as without it.
+
+- Each worker holds a copy of the organization. Every committed change is sent to all copies before anybody can read it, so a
+  client sees its own confirmed write in its next read.
+- Failure rules, sign-in, service protection limits and [kept answers](#repeated-reads) come first, on the main thread. Limits,
+  traces, counters and the request log take a read of a worker as any other. The time of a read is that of the main thread,
+  also after the simulated clock was changed.
+- Each worker needs memory: about five times the size of the saved state, and about 100 MB for itself. Start with `2`.
+  `GET /_sim/api/dataverse` names the workers, how many are ready, their memory and the number of their answers; preflight
+  names them too (`DATAVERSE_READ_WORKERS`).
+- A copy takes a moment to make: at the start, and again after a source reload or another change that is not a normal write.
+  The main thread answers until the copies are ready.
+- When a worker ends or gives no answer for a minute, the main thread answers its reads and a new worker starts
+  (`READ_WORKER_RESTARTED`). After five restarts in ten minutes no other one is started (`READ_WORKERS_STOPPED`).
+
+These requests stay on the main thread:
+
+- All writes, messages, functions, `$metadata`, table definitions, `$batch`, `$value`, files, SOAP and SQL.
+- Change tracking, `odata.metadata=full` and `respond-async`.
+- Every answer other than `200`. A worker hands such a read back, so a refused read costs time twice.
+- Tables with a plug-in step on `Retrieve` or `RetrieveMultiple`, virtual tables, tables of the site, tables with an external
+  provider and tables that Mirage keeps on disk.
+- Calculated columns, formula columns and hierarchies with code of a data pack, and notes, attachments and images when a
+  storage provider holds their bytes.
+- With traces at the level `full`, every read.
+- Every read, when an extension module or a data pack brings other code that can take part in reads. `READ_WORKERS_STOPPED`
+  names it.
+
+Workers do not make a write itself faster. They keep the main thread free, so a write waits less for the reads of others.
+One client that sends one request after the other gains nothing. A worker runs one read at a time, so a short read can wait
+for a long one: more workers help there.
 
 ## Messages
 
@@ -1696,7 +2034,8 @@ local token matcher: no distributed index, Lucene, fuzzy matching, boosting or p
 - Shared links: only the answer of `GenerateSharedLink` holds the token that `GrantAccessUsingSharedLink` takes. Table
   reads do not show it, and a state export leaves it out. A reset of the state, `RevokeSharedLink` and the deletion of the
   link's `team` row each end the link.
-- Entra users: `RetrieveAadUserRoles`, `RetrieveAadUserPrivileges`. Sharing: `RetrieveSharedPrincipalsAndAccess`,
+- Entra users: `RetrieveAadUserRoles`, `RetrieveAadUserPrivileges`. An object id without a user answers 400 `0x80041d28`, an
+  empty one 400 `0x80040203` (recorded). The answer for an Entra user who is not yet a Dataverse user is not recorded: Mirage refuses it in the same way. Sharing: `RetrieveSharedPrincipalsAndAccess`,
   `RetrieveAccessOrigin`.
 - Field security: profiles, field permissions, field sharing and masking rules; `RetrievePrincipalAttributePrivileges`.
   - **One read projection.** Every read route (entity, collection, property, `$value`, navigation, `$expand`, FetchXML
@@ -1809,7 +2148,17 @@ The separate `resource` parameter names what the token is for:
   libraries drop the port when they go through `http_proxy`. Both name this organization, so the audience is its
   origin. Aliases are `http` or `https` URLs. Host casing and a trailing slash do not matter.
 
-Any other resource answers 400 `invalid_resource`.
+- With [`graphUsers`](#graph-user-lookups), Microsoft Graph.
+- Another organization of the same [tenant](toolkit-integration.md#several-organizations-behind-one-authority), for an
+  identity of the site that is the authority. Give the identity a user in that organization as well: list it under
+  `managedIdentities` of both sites.
+
+Any other resource answers 400 `invalid_resource`, so does the origin of an organization outside the tenant. Each
+tenant is a directory with its own token signing key. Azure has the same limit:
+[a managed identity cannot access a resource of another
+directory](https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/managed-identities-faq#can-i-use-a-managed-identity-to-access-a-resource-in-a-different-directorytenant).
+Within a tenant Mirage is narrower than Azure: an identity of a site that is not the authority gets tokens for its own
+organization only.
 
 ```yaml
 dataverse:
@@ -2009,7 +2358,7 @@ show `passwordSet`).
 | `POST /_sim/api/dataverse/managed-identities`                               | `{ displayName, clientId?, principalId?, resourceId?, roles? }` (new GUIDs and `Basic User` by default). 201 `{ clientId, systemuserid }`. 409 `DataverseManagedIdentityExists`.                                                                                                                                                                                                |
 | `DELETE /_sim/api/dataverse/managed-identities/<clientId>`                  | Removes an identity added here with its application user. 204. 409 `DataverseManagedIdentityConfigured` for one from settings, 404 `DataverseManagedIdentityNotFound`.                                                                                                                                                                                                          |
 | `PATCH /_sim/api/dataverse/workflows/<id>`                                  | `{ mode, mock? }`: `handler`, `placeholder`, `mock` (`{ status: 30 or 31, message? }`) or `disabled`. Trigger rules are not editable. 200. 404 `DataverseWorkflowNotFound`.                                                                                                                                                                                                     |
-| `PATCH /_sim/api/dataverse/environment`                                     | Any of `auditing`, `duplicateDetection` (booleans on the organization row; 404 `DataverseOrganizationNotFound` without it; `auditing` also sets the platform override `IsAuditEnabled` where the project gives that value), `tdsEnabled`, `pluginTimeoutSeconds` (1 to 3600), `requestsPer300s` (positive, or `null` for no limit). Applies on the next request. 200.           |
+| `PATCH /_sim/api/dataverse/environment`                                     | Any of `auditing`, `duplicateDetection` (booleans on the organization row; 404 `DataverseOrganizationNotFound` without it; `auditing` also sets the platform override `IsAuditEnabled` where the project gives that value), `tdsEnabled`, `pluginTimeoutSeconds` (1 to 3600), the [limits and `faults`](#changing-limits-while-mirage-runs). 200.                               |
 | `POST /_sim/api/dataverse/token`                                            | 501 `NotAvailable`: create a secret and use the token endpoint.                                                                                                                                                                                                                                                                                                                 |
 
 On the Power Pages host, `POST /_sim/api/reset` keeps registrations, passwords, users and their role assignments,
@@ -2043,6 +2392,23 @@ is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator 
   the limit, and a second run an hour later goes on. The pages stay in `.paqvilo/standard-tables-cache/`. `--check` exits 1 when the committed file differs, `--out <path>` writes elsewhere,
   `--commit <sha>` reads another revision and `--allow <table>,...` accepts parse problems for the named tables.
 
+### The site's own tables
+
+An enhanced data model export is readable through the platform's own tables too: `powerpagesites`, `powerpagesitelanguages`
+and `powerpagecomponents`. The `mspp_` tables are views of the same records.
+
+- Columns come from the export only. `content` is the JSON text of a record's settings, with names without a prefix; a
+  relationship to web roles keeps its name (`adx_entitypermission_webrole`). `solutionid`, `ismanaged`, `componentstate`,
+  `searchcontent` and `filecontent` are not simulated, and owner and audit columns are empty until a row is written.
+- A write to a component is a local change of the site, like a write to its `mspp_` row: the export stays as it is, the
+  portal and the other table follow. A name that is taken out of `content` reads as null afterwards.
+- `content` that is not a JSON object, and another `powerpagecomponenttype` for an existing component, answer 501. What the
+  service does with them is not recorded.
+- The portal Web API cannot write these tables (501), whatever the table permissions say.
+- `powerpagesusermappings` lists the rows that [enhanced authorization](dataverse-parity.md) keeps for visitors, with
+  `contact`, `systemuser`, `parentcustomerid` and `siteid`.
+- A standard data model site has none of these tables.
+
 ## Not simulated
 
 - A hosted Dataverse service, PAC deployment or external OAuth federation. Sources, the app catalogue, trusted
@@ -2053,6 +2419,7 @@ is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator 
 - Unsupported metadata query criteria and operators fail explicitly; a declared schema type does not prove every native
   query shape executes.
 - Browser MSAL.js sign-in beyond the minimal picker.
+- Microsoft Graph beyond the [user lookups](#graph-user-lookups).
 
 ## SDK compatibility checks
 

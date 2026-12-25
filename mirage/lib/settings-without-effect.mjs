@@ -62,7 +62,7 @@ const NOT_JUDGED = new Set([
   'version',
 ]);
 // Maps from a name to an entry: without its settings an entry is still there, so it is never left out itself.
-const NAMED_ENTRIES = new Set(['environments', 'organizations', 'profiles', 'sites']);
+const NAMED_ENTRIES = new Set(['environments', 'organizations', 'profiles', 'sites', 'tenants']);
 
 // A companion service runs in the folder of its file unless `cwd` names another one.
 const withFolder = (service) => ({ ...service, devServer: { cwd: '.', ...service.devServer } });

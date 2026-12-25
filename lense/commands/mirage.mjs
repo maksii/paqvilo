@@ -1974,7 +1974,16 @@ async function selectedStandaloneProject(values, action) {
 async function standaloneConfiguration(values, action, env) {
   const options = { resolveSources: action !== 'stop' && action !== 'whoami', env };
   const standaloneProject = await selectedStandaloneProject(values, action);
-  if (!values.project && (values.config || values.site)) {
+  // Without --config or --site it is the catalogue of this folder, unless an option names other sources or a runtime.
+  const catalogued =
+    values.config ||
+    values.site ||
+    (!standaloneProject &&
+      !values.runtime &&
+      !values.source &&
+      !values.repo &&
+      !isMissing(path.resolve('paqvilo.config.yml')));
+  if (!values.project && catalogued) {
     const catalogue = loadCatalogue(catalogueOptions(values), env),
       name =
         values.site ??
@@ -4835,6 +4844,13 @@ const stateText = (item) =>
     ? 'not persisted (dry-run keeps state in memory)'
     : item.stateFile;
 
+/** The addresses of an organization of a tenant, for the application that uses it and its gateway. */
+function tenantAddresses({ cfg, session }) {
+  const { dataverseApi, dataverseAuthority, dataversePublicOrigins } = session.runtime?.links ?? {};
+  if (!(cfg?.tenant ?? cfg?.site?.tenant) || !dataverseApi) return {};
+  return { dataverseApi, dataverseAuthority, ...(dataversePublicOrigins && { dataversePublicOrigins }) };
+}
+
 function portalStartSummary(portal) {
   if (portal.session)
     return {
@@ -4853,6 +4869,7 @@ function portalStartSummary(portal) {
       started: portal.session.started,
       writesFiles: portal.session.writesFiles ?? [],
       liveWrites: portal.session.runtime?.liveWrites ?? null,
+      ...tenantAddresses(portal),
     };
   return {
     site: portal.site,
@@ -5689,6 +5706,10 @@ function printSessions(sessions) {
     // The organization URL of the simulated Dataverse API (mirage/docs/dataverse-api.md) and its token authority.
     session.runtime?.links?.dataverseApi && `dataverse api ${session.runtime.links.dataverseApi}`,
     session.runtime?.links?.dataverseAuthority && `authority ${session.runtime.links.dataverseAuthority}`,
+    session.runtime?.links?.dataversePublicOrigins &&
+      `public origins ${session.runtime.links.dataversePublicOrigins.join(', ')}`,
+    session.runtime?.links?.publicOrigins && `pages also under ${session.runtime.links.publicOrigins.join(', ')}`,
+    session.runtime?.links?.webhookOrigins && `web hooks also to ${session.runtime.links.webhookOrigins.join(', ')}`,
     session.runtime?.liveWrites && `live writes ${session.runtime.liveWrites}`,
     session.runtime?.instance && `instance ${instanceLabel(session.runtime.instance)}`,
     session.sourceSelection && launchedSources(session),
@@ -5741,6 +5762,12 @@ function printInitProjects(value) {
 function printStartedPortals(value) {
   for (const portal of value.portals) {
     console.log(startedPortalSummary(portal));
+    if (portal.dataverseApi) {
+      const { dataverseApi, dataverseAuthority, dataversePublicOrigins } = portal;
+      const parts = [`dataverse api ${dataverseApi}`, `authority ${dataverseAuthority}`];
+      if (dataversePublicOrigins) parts.push(`public origins ${dataversePublicOrigins.join(', ')}`);
+      console.log(`    ${parts.join(' · ')}`);
+    }
     if (portal.sourceSelection) console.log(launchedSources(portal));
     for (const line of runningLines(portal.running)) console.log(`    ${line}`);
     for (const line of companionLogLines(portal.startupPreset ?? portal.runtime?.startupPreset))
@@ -5842,6 +5869,16 @@ function startReport(session, details) {
   };
 }
 
+function printDataverseAddresses({ dataverseApi, dataverseAuthority, dataversePublicOrigins } = {}) {
+  if (!dataverseApi) return;
+  // A standalone runtime has no portal source; its organization API is what it serves.
+  console.log(`Dataverse API: ${dataverseApi}`);
+  // Named when the users of this organization sign in elsewhere: at the authority of another runtime.
+  if (dataverseAuthority && !dataverseAuthority.startsWith(`${dataverseApi}/`))
+    console.log(`Authority: ${dataverseAuthority}`);
+  if (dataversePublicOrigins) console.log(`Public origins: ${dataversePublicOrigins.join(', ')}`);
+}
+
 function printStartedSession(value) {
   const kind = value.runtime?.runtime?.kind ?? value.launch?.runtime?.kind;
   console.log(`Mirage: ${value.url}${value.started === false ? '  (already running)' : ''}`);
@@ -5850,8 +5887,8 @@ function printStartedSession(value) {
   if (value.sourceDir) console.log(`Source:    ${value.sourceDir}`);
   if (value.sourceSelection) console.log(launchedSources(value));
   console.log(`Live writes: ${liveWritesText(value.runtime?.liveWrites, kind)}`);
-  // A standalone runtime has no portal source; its organization API is what it serves.
-  if (value.runtime?.links?.dataverseApi) console.log(`Dataverse API: ${value.runtime.links.dataverseApi}`);
+  // A session that was found running can have no links (null).
+  printDataverseAddresses(value.runtime?.links ?? undefined);
   if (value.runtime?.startupPreset?.name)
     console.log(
       `Preset:    ${value.runtime.startupPreset.name} (${value.runtime.startupPreset.mode}; ${value.runtime.startupPreset.applied ? 'applied at startup' : 'kept existing state'})`,
@@ -6295,9 +6332,17 @@ async function selectedStatus(cfg, args, paths, host) {
     if (session.owned) return selection.pids.includes(session.pid);
     return !explicit || serves(session);
   };
-  const outside = found.filter((session) => session.owned && !selected(session));
+  // Without --site, a status of a tenant's catalogue lists the whole set: the organizations that share its authority.
+  const tenant = cfg?.tenant ?? cfg?.site?.tenant;
+  const inTenant = (session) => {
+    if (!tenant || args.site || !session.owned) return false;
+    const scope = owned.find((entry) => entry.pid === session.pid)?.identity?.scope;
+    return samePath(scope?.configFile, cfg.configFile) && tenant.sites.includes(scope.catalogueSite);
+  };
+  const listed = (session) => selected(session) || inTenant(session);
+  const outside = found.filter((session) => session.owned && !listed(session));
   return {
-    sessions: found.filter(selected),
+    sessions: found.filter(listed),
     others: outsideSelection(
       owned.filter((entry) => outside.some((session) => session.pid === entry.pid)),
       cfg,

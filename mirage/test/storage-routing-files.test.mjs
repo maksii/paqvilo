@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { MODES, WIDGET, b64, routingApi, tempRoot, widgetRef } from './storage-routing-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7, 7]);
 const CONTENT = Buffer.from('invented file bytes for the routing test '.repeat(64));
@@ -269,7 +270,7 @@ test("a deleted row's file entry is removed from the saved state file, not only 
   assert.equal((await h.call('DELETE', widget)).status, 204);
   await h.settle();
   assert.deepEqual(Object.keys(h.store.state.dataverse?.files ?? {}), []);
-  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  const saved = await readStateFile(file);
   assert.deepEqual(Object.keys(saved.dataverse?.files ?? {}), [], 'the saved state holds no entry of the deleted row');
 });
 

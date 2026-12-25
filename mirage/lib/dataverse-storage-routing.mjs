@@ -460,31 +460,35 @@ async function presentFiles(api, state, files) {
   if (!fileMoves.length && !rowMoves.length) return null;
   const counts = { files: 0, annotations: 0, attachments: 0, bytes };
   const replaced = [];
-  await store.transact(() => {
-    const current = store.state.dataverse?.files ?? {};
-    for (const { id, data } of fileMoves) {
-      const entry = current[id];
-      if (entry?.data !== data) continue;
-      entry.key = fileKey(id);
-      delete entry.data;
-      counts.files += 1;
-    }
-    const rowsOf = Object.fromEntries(
-      Object.entries(ID_COLUMN).map(([logical, idColumn]) => [
-        logical,
-        rowsById(store.state.tables[logical] ?? [], idColumn),
-      ]),
-    );
-    for (const { logical, id, value, key, previous } of rowMoves) {
-      const column = ATTACHMENT_COLUMNS[logical];
-      const row = rowsOf[logical].get(id);
-      if (row?.[column] !== value) continue;
-      row[column] = null;
-      row.__blobkey = key;
-      if (previous) replaced.push(previous);
-      counts[logical === 'annotation' ? 'annotations' : 'attachments'] += 1;
-    }
-  });
+  // Written whole: a journal would keep the moved bytes in the state file until its next rewrite.
+  await store.transact(
+    () => {
+      const current = store.state.dataverse?.files ?? {};
+      for (const { id, data } of fileMoves) {
+        const entry = current[id];
+        if (entry?.data !== data) continue;
+        entry.key = fileKey(id);
+        delete entry.data;
+        counts.files += 1;
+      }
+      const rowsOf = Object.fromEntries(
+        Object.entries(ID_COLUMN).map(([logical, idColumn]) => [
+          logical,
+          rowsById(store.state.tables[logical] ?? [], idColumn),
+        ]),
+      );
+      for (const { logical, id, value, key, previous } of rowMoves) {
+        const column = ATTACHMENT_COLUMNS[logical];
+        const row = rowsOf[logical].get(id);
+        if (row?.[column] !== value) continue;
+        row[column] = null;
+        row.__blobkey = key;
+        if (previous) replaced.push(previous);
+        counts[logical === 'annotation' ? 'annotations' : 'attachments'] += 1;
+      }
+    },
+    { checkpoint: true },
+  );
   if (replaced.length) released(api, state, replaced);
   report(state, {
     code: 'STORAGE_MIGRATED',
@@ -667,7 +671,11 @@ async function install(api, { storage, diagnostic } = {}) {
           ATTACHMENT_COLUMNS[mapping.logicalName] ? afterStored(api, state, mapping.logicalName, id, sync) : undefined,
         'dataverse-storage-routing',
       );
-      recordHooks.add('project', (c, mapping, formatted) => hydrate(api, c, mapping, formatted));
+      recordHooks.add(
+        'project',
+        (c, mapping, formatted) => hydrate(api, c, mapping, formatted),
+        'dataverse-storage-routing',
+      );
     }
     await migrate(api, state);
   }

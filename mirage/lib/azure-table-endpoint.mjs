@@ -31,12 +31,12 @@ const PAGE = 1000;
 const fail = (code, detail) => new AzureStorageError(code, detail);
 const VALID_TABLE = /^[A-Za-z][A-Za-z0-9]{2,62}$/;
 
-export const tableError = ({ code, message }, requestId) => ({
+export const tableError = ({ code, message }, requestId, at) => ({
   headers: { 'content-type': 'application/json;odata=minimalmetadata;streaming=true;charset=utf-8' },
   body: JSON.stringify({
     'odata.error': {
       code,
-      message: { lang: 'en-US', value: `${message}\nRequestId:${requestId}\nTime:${new Date().toISOString()}` },
+      message: { lang: 'en-US', value: `${message}\nRequestId:${requestId}\nTime:${new Date(at).toISOString()}` },
     },
   }),
 });
@@ -324,7 +324,7 @@ export function tableRoutes({ store, origin }) {
       const failure = storageFailureOf(error);
       if (failure.status === 500) throw error;
       // The SDK reads the failed operation's position from the front of the message.
-      const reply = tableError({ ...failure, message: `${index}:${failure.message}` }, randomUUID());
+      const reply = tableError({ ...failure, message: `${index}:${failure.message}` }, randomUUID(), store.clock.now());
       return batchReply([{ status: failure.status, ...reply }]);
     }
   }

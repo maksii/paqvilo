@@ -18,7 +18,7 @@ import {
   assertReadableRoots,
 } from './solution-schema.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
-import { forgetClosing, isSwitchedOff, resolveScopedRelationship } from './permissions.mjs';
+import { forgetClosing, isSwitchedOff, resolveScopedRelationship, scopeRelationship } from './permissions.mjs';
 import { withKeptChanges } from './kept-source-columns.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
@@ -782,7 +782,7 @@ function resetImportedPermissions(permissions) {
 function resolveScopedPermission(permission, byId, metadata, result, resolved) {
   if (!permission.imported || permission.userConfigured === true || !SCOPED.has(permission.scope)) return false;
   if (isSwitchedOff(permission)) return false;
-  const rel = metadata.relationships[String(permission.relationshipName ?? '').toLowerCase()];
+  const rel = scopeRelationship(metadata.relationships, permission.relationshipName);
   if (!rel) return false;
   const parent = permission.scope === 'parent' ? byId.get(id(permission.parentPermissionId)) : null;
   if (permission.scope === 'parent' && (!parent || parent.enabled === false)) return false;
@@ -826,7 +826,7 @@ function setUnresolvedPermissionReasons(permissions, byId, metadata) {
 }
 
 function setUnresolvedPermissionReason(permission, byId, metadata) {
-  const rel = metadata.relationships[String(permission.relationshipName ?? '').toLowerCase()];
+  const rel = scopeRelationship(metadata.relationships, permission.relationshipName);
   const parent = byId.get(id(permission.parentPermissionId));
   if (!rel)
     permission.disabledReason = permission.relationshipName

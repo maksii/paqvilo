@@ -232,8 +232,8 @@ function replaceRecordFilters(tables, previous, filters) {
 }
 
 // The visitor's powerpagesusermapping row: its contact, mapped user and parent account (the columns the generated record
-// filters join on). Anonymous visitors have none, so a filtered grant reaches nothing for them.
-function syncUserMapping({ tables, identity, userId, contactOf, ref, name }) {
+// filters join on) and the site it belongs to. Anonymous visitors have none, so a filtered grant reaches nothing for them.
+function syncUserMapping({ tables, identity, userId, contactOf, ref, name, siteId }) {
   const rows = (tables.powerpagesusermapping ??= []);
   const id = uuidV5(userId, 'powerpagesusermapping');
   const index = rows.findIndex((row) => key(row.powerpagesusermappingid) === id);
@@ -247,29 +247,36 @@ function syncUserMapping({ tables, identity, userId, contactOf, ref, name }) {
     contact: ref('contact', contact, name),
     systemuser: ref('systemuser', userId, name),
     parentcustomerid: identity.accountId ? ref('account', key(identity.accountId)) : null,
+    siteid: ref('powerpagesite', siteId()),
   };
   if (index >= 0) rows[index] = row;
   else rows.push(row);
 }
 
 /** Whether the visitor's stored user mapping row is current (see syncUserMapping). */
-function userMappingCurrent(store, identity, userId, contactOf) {
+function userMappingCurrent(store, identity, userId, contactOf, siteId) {
   const id = uuidV5(userId, 'powerpagesusermapping');
   const row = store
     .tableRows('powerpagesusermapping')
     .find((candidate) => key(candidate.powerpagesusermappingid) === id);
   const contact = contactOf(identity);
   if (!contact) return !row;
-  return Boolean(row) && key(row.contact) === contact && key(row.parentcustomerid) === key(identity.accountId);
+  return (
+    Boolean(row) &&
+    key(row.contact) === contact &&
+    key(row.parentcustomerid) === key(identity.accountId) &&
+    key(row.siteid) === siteId()
+  );
 }
 
 function syncMappedUser(context) {
-  const { tables, identity, userId, wanted, derived, businessUnitRef, organizationRef, contactOf, ref } = context;
+  const { tables, identity, userId, wanted, derived, businessUnitRef, organizationRef, contactOf, ref, siteId } =
+    context;
   const users = (tables.systemuser ??= []);
   const name = String(
     identity.fullname || identity.name || (contactOf(identity) ? contactOf(identity) : 'Anonymous users'),
   );
-  syncUserMapping({ tables, identity, userId, contactOf, ref, name });
+  syncUserMapping({ tables, identity, userId, contactOf, ref, name, siteId });
   const user = users.find((row) => key(row.systemuserid) === userId);
   if (user) user.fullname = name;
   else
@@ -277,7 +284,9 @@ function syncMappedUser(context) {
       systemuserid: userId,
       fullname: name,
       systemmanagedusertype: 1,
-      accessmode: ACCESS_MODE.NonInteractive,
+      // As a hosted site writes it (list-bg-enhanced mapped, 2026-12-25): Read-Write and without a licence.
+      accessmode: ACCESS_MODE.ReadWrite,
+      islicensed: false,
       isdisabled: false,
       businessunitid: businessUnitRef,
       organizationid: organizationRef,
@@ -326,7 +335,8 @@ export function portalAuthorizationModel(website) {
 /**
  * The bridge for one site and organization. website(): the site record; principals, fieldSecurity(): the organization's
  * (dataverse-security createPrincipals, api.fieldSecurity); applicationUser(): async, the site's application user id (the
- * caller of impersonated writes); diagnostic(entry): records a runtime diagnostic.
+ * caller of impersonated writes); diagnostic(entry): records a runtime diagnostic; delaySeconds(): how long a permission
+ * change takes to reach the generated roles (observed.recordFilterDelaySeconds).
  */
 export function createPortalAuthorization({
   store,
@@ -338,6 +348,8 @@ export function createPortalAuthorization({
   applicationUser = async () => null,
   existingApplicationUser = () => null,
   diagnostic = () => {},
+  delaySeconds = () => 0,
+  now = Date.now,
 }) {
   const describe = () => portalAuthorizationModel(website());
   const enhanced = (identity) => !identity?.admin && describe().model === 'enhanced';
@@ -419,6 +431,29 @@ export function createPortalAuthorization({
     for (const role of out.values()) addImplicitGrants(role.grants);
     return out;
   }
+  // A hosted site writes its roles and record filters some minutes after a permission or web role changes. With a delay the
+  // roles stay as they were for that time, then take the state of that moment; the first request of a run takes it at once.
+  let generated = null;
+  function generatedRoles() {
+    const derived = derivedRoles(),
+      wait = Number(delaySeconds() ?? 0) * 1000;
+    if (!(wait > 0)) return derived; // NOSONAR: NaN means no delay
+    const signature = [...derived].map(([id, role]) => `${id}=${signatureOf(role.grants)}`).join('\n');
+    if (generated && generated.signature !== signature) {
+      if (generated.changedAt === null) {
+        generated.changedAt = now();
+        diagnostic({
+          code: 'PORTAL_AUTHORIZATION_ROLES_DELAYED',
+          severity: 'info',
+          model: 'enhanced',
+          message: `The table permissions or web roles changed. The security roles and record filters in Dataverse keep their former state for ${wait / 1000} seconds (observed.recordFilterDelaySeconds), so a deleted or narrowed permission still reaches its rows and a new one reaches none.`,
+        });
+      }
+      if (now() - generated.changedAt < wait) return generated.derived;
+    }
+    generated = { signature, derived, changedAt: null };
+    return derived;
+  }
   const signatureOf = (grants) =>
     [...grants]
       .map(([name, grant]) =>
@@ -445,7 +480,7 @@ export function createPortalAuthorization({
     if (!enhanced(identity)) return;
     try {
       applicationUserId ??= await applicationUser();
-      const derived = derivedRoles(),
+      const derived = generatedRoles(),
         userId = userIdOf(identity);
       const wanted = new Set(
         identityRoles(identity, webRoles())
@@ -467,7 +502,7 @@ export function createPortalAuthorization({
             !store.tableRows('role').some((row) => key(row.roleid) === roleId),
         ) ||
         !store.tableRows('systemuser').some((row) => key(row.systemuserid) === userId) ||
-        !userMappingCurrent(store, identity, userId, contactOf) ||
+        !userMappingCurrent(store, identity, userId, contactOf, siteId) ||
         [...derived.keys()].some((roleId) => linked.has(roleId) !== wanted.has(roleId)) ||
         Object.keys(marks).some((roleId) => !derived.has(roleId));
       if (stale) await store.transact(() => sync(derived, identity, userId, wanted));
@@ -519,7 +554,18 @@ export function createPortalAuthorization({
         storedGrants,
         diagnostic,
       });
-    syncMappedUser({ tables, identity, userId, wanted, derived, businessUnitRef, organizationRef, contactOf, ref });
+    syncMappedUser({
+      tables,
+      identity,
+      userId,
+      wanted,
+      derived,
+      businessUnitRef,
+      organizationRef,
+      contactOf,
+      ref,
+      siteId,
+    });
   }
 
   // Security role id -> Set(privilege id) of its grants, rebuilt when roleprivileges change.
@@ -541,7 +587,7 @@ export function createPortalAuthorization({
   const mappedUser = (identity) => (unusable.has(userIdOf(identity)) ? null : principals.byId(userIdOf(identity)));
   // The security roles prepare() would link the visitor to and the privileges sync() would grant them (organization-defined only).
   const previewMapping = (identity) => {
-    const derived = derivedRoles(),
+    const derived = generatedRoles(),
       known = new Set(store.tableRows('privilege').map((row) => key(row.privilegeid)));
     return {
       roles: new Set(

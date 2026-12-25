@@ -50,13 +50,13 @@ function sharedKey({ request, service, account, key, header }) {
 // A SAS time is a date or an ISO time without fractions.
 const sasTime = (text) => (text ? Date.parse(text) : null);
 const ipNumber = (text) => text.split('.').reduce((sum, item) => sum * 256 + Number(item), 0);
-function checkValidity(field) {
+function checkValidity(field, now) {
   const start = sasTime(field('st')),
     end = sasTime(field('se'));
   if (field('si')) throw refuse('NotImplemented', 'Stored access policies are not simulated.');
   // Each test must hold, so a time that cannot be read refuses.
-  const started = start === null || Date.now() >= start - MAX_SKEW_MS,
-    running = end !== null && Date.now() < end;
+  const started = start === null || now >= start - MAX_SKEW_MS,
+    running = end !== null && now < end;
   if (!started || !running)
     throw refuse('AuthenticationFailed', 'The signature is not valid in the specified time frame.');
   if (field('spr') && !field('spr').split(',').includes('http')) throw refuse('AuthorizationProtocolMismatch');
@@ -66,11 +66,11 @@ function checkValidity(field) {
 }
 
 const SERVICES = { blob: 'b', queue: 'q', table: 't' };
-function accountSas({ field, service, account, key, access }) {
+function accountSas({ field, service, account, key, access, now }) {
   const names = ['sp', 'ss', 'srt', 'st', 'se', 'sip', 'spr', 'sv'];
   if (field('sv') >= ENCRYPTION_SCOPE_VERSION) names.push('ses');
   verify(key, `${[account, ...names.map((name) => field(name))].join('\n')}\n`, field('sig'));
-  checkValidity(field);
+  checkValidity(field, now);
   if (!field('ss').includes(SERVICES[service])) throw refuse('AuthorizationServiceMismatch');
   if (!field('srt').includes(access.type)) throw refuse('AuthorizationResourceTypeMismatch');
 }
@@ -98,7 +98,7 @@ const SIGNED = {
     return [`/table/${account}/${table}`, ...range];
   },
 };
-function serviceSas({ field, service, account, key, access }) {
+function serviceSas({ field, service, account, key, access, now }) {
   const [resource, ...rest] = SIGNED[service]({ field, account, access });
   const text = [
     ...['sp', 'st', 'se'].map((name) => field(name)),
@@ -107,15 +107,16 @@ function serviceSas({ field, service, account, key, access }) {
     ...rest,
   ];
   verify(key, text.join('\n'), field('sig'));
-  checkValidity(field);
+  checkValidity(field, now);
 }
 
 /**
  * Authorizes a request or throws. Returns the permission letters of a shared access signature, or null for the account key,
  * which grants everything. access: { type: 's' | 'c' | 'o', permission: letters of which one is enough, and the
- * container, blob, queue or table it names }.
+ * container, blob, queue or table it names }. now: the time a shared access signature is checked at, in epoch milliseconds;
+ * the date of a Shared Key request is one that the client's computer just wrote, so it is checked against the computer's.
  */
-export function authorizeStorage({ request, service, account, key, access }) {
+export function authorizeStorage({ request, service, account, key, access, now }) {
   const header = request.headers.authorization;
   if (header) {
     sharedKey({ request, service, account, key, header });
@@ -126,7 +127,7 @@ export function authorizeStorage({ request, service, account, key, access }) {
   const field = (name) => query.get(name) ?? '';
   if (field('sv') < MIN_SAS_VERSION || query.has('skoid'))
     throw refuse('AuthenticationFailed', 'The SAS version or kind is not accepted by the local endpoint.');
-  (query.has('ss') ? accountSas : serviceSas)({ field, service, account, key, access });
+  (query.has('ss') ? accountSas : serviceSas)({ field, service, account, key, access, now });
   if (![...access.permission].some((letter) => field('sp').includes(letter)))
     throw refuse('AuthorizationPermissionMismatch');
   return field('sp');

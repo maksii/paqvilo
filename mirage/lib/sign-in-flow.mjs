@@ -37,6 +37,7 @@ import { CLAIM_TYPES, FederationProblem } from './identity-federation.mjs';
 
 import { PROVIDER_PREFIXES as SETTING_PREFIX } from './identity-provider-settings.mjs';
 import { EXTERNAL_IDENTITY as IDENTITY_TABLE, INVITE_REDEMPTION as REDEMPTION_TABLE } from './platform-tables.mjs';
+import { clockFunction, systemClock, tokenNow } from './runtime-clock.mjs';
 
 /**
  * The portal side of external sign-in.
@@ -226,7 +227,8 @@ function pendingExternalHtml(provider, external) {
 
 /**
  * Create the external sign-in flow of one runtime.
- * - portal(), origin(): the current portal model and the runtime's origin.
+ * - portal(), origin(): the current portal model and the site's origin for the request. publicOrigins: its other names,
+ *   which are registered with the local identity provider as well.
  * - requestTokens: the token issuer and expected browser verification token; adminToken(): the admin console token or null, also
  *   accepted as a form's anti-forgery field.
  * - sessions: lib/auth-session.mjs createAuthSessions().
@@ -240,6 +242,7 @@ function pendingExternalHtml(provider, external) {
 export function createExternalSignIn({
   portal,
   origin,
+  publicOrigins = [],
   csrf,
   requestTokens = { expected: () => csrf, issue: () => csrf },
   adminToken = () => null,
@@ -268,8 +271,10 @@ export function createExternalSignIn({
   renderPage,
   readBody,
 }) {
-  // One clock for issuing (local identity provider) and validating (this consumer): the organization clock when present.
-  const now = () => (store?.clock ? store.clock.now() : Date.now());
+  // One clock for issuing (local identity provider) and validating (this consumer): the organization's time for tokens. What a
+  // row holds and how long a session lasts goes by the organization's own time.
+  const now = () => tokenNow(store?.clock ?? systemClock);
+  const serverNow = clockFunction(store?.clock ?? systemClock);
   let idp = null;
   // The provider's metadata, keys, token and UserInfo requests are http-out spans of the sign-in's trace (D-R3-5); the
   // token exchange carries the client secret and answers tokens, so its bodies are never captured.
@@ -337,6 +342,8 @@ export function createExternalSignIn({
   const antiForgeryAccepted = (req, token) =>
     Boolean(token && (token === requestTokens.expected(req, token) || token === adminToken()));
   const redirectUri = (provider) => new URL(provider.callbackPath, origin()).href;
+  // Under a public https name the provider's form post comes from another site: a browser sends only SameSite=None cookies.
+  const postedSameSite = () => (origin().startsWith('https:') ? 'None' : 'Lax');
   const settings = () => authenticationSettings(portal());
   // OAuth 2.0, SAML 2.0 and WS-Federation providers (lib/sign-in-federation.mjs).
   const federation = createFederatedSignIn({
@@ -347,6 +354,7 @@ export function createExternalSignIn({
     unprotect,
     mac,
     redirectUri,
+    postedSameSite,
     providers: () => providerList(),
     fetchProvider: (operation, url, init, capture) => providerFetch(operation, url, init, capture),
     logoutKey: () => clientKeyPair(),
@@ -411,7 +419,9 @@ export function createExternalSignIn({
   };
   const addLedger = (entry) => {
     const simulator = (store.state.simulator ??= {});
-    simulator.signInRegistrations = [...ledger(), { at: new Date(now()).toISOString(), ...entry }].slice(-LEDGER_LIMIT);
+    simulator.signInRegistrations = [...ledger(), { at: new Date(serverNow()).toISOString(), ...entry }].slice(
+      -LEDGER_LIMIT,
+    );
   };
   // The sign-in writes run on the asynchronous pipeline (store.*Async): a synchronous service endpoint step on these tables
   // posts in process, never on the synchronous I/O bridge.
@@ -531,6 +541,7 @@ export function createExternalSignIn({
         providerList().map((provider) => ({
           ...provider,
           redirectUri: redirectUri(provider),
+          redirectUris: publicOrigins.map((name) => new URL(provider.callbackPath, name).href),
           clientKeys:
             provider.tokenAuthMethod === 'private_key_jwt' && provider.certificateKid
               ? [
@@ -559,7 +570,7 @@ export function createExternalSignIn({
       provision,
       allowRedirect: (target) => {
         try {
-          return new URL(target).origin === origin();
+          return [origin(), ...publicOrigins].includes(new URL(target).origin);
         } catch {
           return false;
         }
@@ -706,7 +717,7 @@ export function createExternalSignIn({
   const readExternal = (req) => {
     const data = unprotect(parseCookies(req.headers.cookie)[externalCookieName()]);
     const time = now();
-    return data && time - Number(data.t) < EXTERNAL_LIFETIME_MS && (data.e === undefined || data.e > time)
+    return data && time - Number(data.t) < EXTERNAL_LIFETIME_MS && (data.e === undefined || data.e > serverNow())
       ? data
       : null;
   };
@@ -785,7 +796,7 @@ export function createExternalSignIn({
     }
     for (const [name, value] of Object.entries(parameters)) params.set(name, value);
     const maxAge = Math.max(60, Math.round(provider.nonceLifetimeMs / 1000));
-    const nonceCookie = `${nonceCookieName(nonce)}=N; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+    const nonceCookie = `${nonceCookieName(nonce)}=N; Path=/; HttpOnly; SameSite=${postedSameSite()}; Max-Age=${maxAge}`;
     const location = `${meta.config.authorization_endpoint}?${params}`;
     return redirect(res, location, 'external-login', [nonceCookie, ...cookies], headers);
   }
@@ -1181,8 +1192,10 @@ export function createExternalSignIn({
 
   function applicationTokenDeadline(provider, claims) {
     if (!provider.useTokenLifetime) return null;
-    const deadline = claims.exp * 1000;
-    return Number.isFinite(claims.exp) && Number.isSafeInteger(deadline) && deadline > now() ? deadline : Number.NaN;
+    const deadline = Math.round(claims.exp * 1000 - now() + serverNow());
+    return Number.isFinite(claims.exp) && Number.isSafeInteger(deadline) && deadline > serverNow()
+      ? deadline
+      : Number.NaN;
   }
 
   async function providerResponse(req, res, url, message, privateSiteOnly) {
@@ -1450,7 +1463,7 @@ export function createExternalSignIn({
     if (
       expiry &&
       !Number.isNaN(expiry.getTime()) &&
-      now() > Date.UTC(expiry.getUTCFullYear(), expiry.getUTCMonth(), expiry.getUTCDate() + 1)
+      serverNow() > Date.UTC(expiry.getUTCFullYear(), expiry.getUTCMonth(), expiry.getUTCDate() + 1)
     )
       return refusedInvitation('The invitation has expired.');
     const type = Number(scalar(row.adx_type) ?? INVITATION_SINGLE) === INVITATION_GROUP ? 'group' : 'single';

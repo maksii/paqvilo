@@ -209,7 +209,7 @@ test('admin GET hydrates a builtin and a name-only PATCH preserves its body as a
   const expected = { ...hydrated.json, name: 'My saved preset', userConfigured: true };
   assert.deepEqual((await call(`/__sim/api/presets/${presetId}`)).json, expected);
   const file = path.join(dir, 'state', 'state.json');
-  const persisted = JSON.parse(await fs.readFile(file, 'utf8')).presets[presetId];
+  const persisted = (await readStateFile(file)).presets[presetId];
   assert.equal(persisted.userConfigured, true);
   assert.deepEqual(persisted.tables, hydrated.json.tables);
   await app.close();

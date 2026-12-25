@@ -375,16 +375,19 @@ function actingAs(c, api, headers) {
   const byId = headers.CallerId;
   if (!objectId && !byId) return { user: c.user, caller: c.caller, identity: c.identity };
   const { principals } = api;
+  const user = objectId ? principals.byObjectId(objectId) : principals.byId(byId);
+  const refusal = user && principals.impersonationRefusal(c.caller, user);
+  if (refusal) throw refusal;
   if (!principals.canImpersonate(c.caller))
     throw privilegeDeniedError(c.caller, 'prvActOnBehalfOfAnotherUser', 'systemuser');
-  const user = objectId ? principals.byObjectId(objectId) : principals.byId(byId);
   if (!user) throw invalid('Invalid argument.');
   if (user.isdisabled === true)
     throw new DataError(`The specified user(Id = ${user.systemuserid}) is disabled.`, 401, 'Disabled', {
       innerCode: '0x80040225',
     });
   return {
-    user,
+    // As over the Web API: a right counts only when the caller holds it too.
+    user: principals.effectivePrincipal(c.caller, user),
     caller: c.caller,
     identity: {
       ...c.identity,
@@ -1524,6 +1527,7 @@ async function runRequestCore(base, { name, params }) {
       // deserialize a nil value type and read the published endpoints after connecting.
       const dv = s.api.store.state.dataverse ?? {};
       const settings = s.api.settings ?? {};
+      const serviceOrigin = (s.api.serviceOrigin ?? organizationServiceOrigin)(s.origin);
       const member = (name, text) => (text == null ? `<x14:${name} i:nil="true"/>` : plain(`x14:${name}`, text));
       const endpoint = (type, url) =>
         `<x14:KeyValuePairOfEndpointTypestringyDL0RVHi>${plain('b:key', type)}${plain('b:value', url)}</x14:KeyValuePairOfEndpointTypestringyDL0RVHi>`;
@@ -1531,12 +1535,9 @@ async function runRequestCore(base, { name, params }) {
         `<b:value i:type="x14:OrganizationDetail">` +
         member('DatacenterId', settings.datacenterId ?? '00000000-0000-0000-0000-000000000000') +
         `<x14:Endpoints>` +
-        endpoint('OrganizationService', `${organizationServiceOrigin(s.origin)}/XRMServices/2011/Organization.svc`) +
-        endpoint(
-          'OrganizationDataService',
-          `${organizationServiceOrigin(s.origin)}/XRMServices/2011/OrganizationData.svc`,
-        ) +
-        endpoint('WebApplication', `${s.origin}/`) +
+        endpoint('OrganizationService', `${serviceOrigin}/XRMServices/2011/Organization.svc`) +
+        endpoint('OrganizationDataService', `${serviceOrigin}/XRMServices/2011/OrganizationData.svc`) +
+        endpoint('WebApplication', `${s.api.webOriginOf?.(s.origin) ?? s.origin}/`) +
         `</x14:Endpoints>` +
         member('EnvironmentId', dv.environmentId ?? settings.environmentId) +
         member('FriendlyName', dv.friendlyName ?? settings.friendlyName ?? '') +

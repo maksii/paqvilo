@@ -8,6 +8,9 @@ import type {
   PowerPagesSimulator,
   Scheduler,
   SessionDescription,
+  TimeAnswer,
+  TimeChanges,
+  TimeStatus,
   TraceFilters,
   TraceSettings,
 } from './api.mjs';
@@ -130,6 +133,12 @@ export interface RuntimeClient {
   audit(filters?: AuditFilters | URLSearchParams): Promise<any>;
   exportAudit(filters?: AuditFilters | URLSearchParams): Promise<any>;
   readonly trace: RemoteTraceMethods;
+  /** The server time and the dates of records, over `/_sim/api/time`. */
+  readonly time: TimeChanges & {
+    status(): Promise<TimeStatus>;
+    /** The body of `POST /_sim/api/time`. */
+    request(body: JsonObject & { action: string }): Promise<TimeAnswer>;
+  };
   /**
    * The findings and the portal requests. A finding that every request repeats is listed once: `count` occurrences from
    * `time` to `lastTime`, with the details and the ids of the latest. `traceId` finds it for the earlier activities too.

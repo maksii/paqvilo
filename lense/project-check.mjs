@@ -481,8 +481,10 @@ function chosenStateFolders(project, projectStateFile) {
 /** The personal file beside a project file and its state must stay out of Git. */
 function checkProjectIgnored(name, project, projectStateFile, add) {
   // The state file and what a runtime keeps beside it: a rule such as *.json covers only part of them.
+  const kept = ['state.json', 'mirage-vault.key', 'blobs/index.json'];
+  if (project.runtime.kind === 'power-pages') kept.push('implicit-grant/site.pem');
   for (const folder of chosenStateFolders(project, projectStateFile))
-    if (trackable(['state.json', 'mirage-vault.key', 'blobs/index.json'].map((file) => path.join(folder, file))))
+    if (trackable(kept.map((file) => path.join(folder, file))))
       add(
         name,
         'PROJECT_STATE_FOLDER_NOT_IGNORED',

@@ -11,6 +11,7 @@ import { createSimulator as createHost } from '../api.mjs';
 import { committedJobs, liveJob } from '../lib/committed-work.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 test('Stop drains accepted GET observers before closing their backend and rejects late reads', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-shutdown-read-'));
@@ -77,7 +78,7 @@ test('Stop drains accepted GET observers before closing their backend and reject
   assert.equal(accepted.status, 200);
   assert.equal((await accepted.json()).value[0].title, 'Accepted read');
   await stopped;
-  const saved = JSON.parse(await fs.readFile(path.join(dir, '.paqvilo/state.json'), 'utf8'));
+  const saved = await readStateFile(path.join(dir, '.paqvilo/state.json'));
   assert.deepEqual(
     saved.tables.x_log.map((row) => row.title),
     ['Accepted GET recorded'],
@@ -175,7 +176,7 @@ test('Stop rejects new HTTP writes and drains an accepted streaming mutation plu
   request.end('"Accepted before stop"}');
   assert.equal(await response, 204);
   await stopped;
-  const saved = JSON.parse(await fs.readFile(path.join(dir, '.paqvilo/state.json'), 'utf8'));
+  const saved = await readStateFile(path.join(dir, '.paqvilo/state.json'));
   assert.equal(saved.tables.widget.length, 1);
   assert.equal(saved.tables.widget[0].title, 'Accepted before stop');
   assert.equal(saved.tables.x_log.length, 1);

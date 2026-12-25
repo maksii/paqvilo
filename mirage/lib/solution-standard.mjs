@@ -399,7 +399,10 @@ const MANY_TO_MANY = [
   ],
 ];
 
-const reference = (logicalName) => {
+/** Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical). */
+export const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
+/** The Learn page of a standard table. */
+export const standardReference = (logicalName) => {
   const row = TABLES[logicalName];
   return (row?.[3] ?? PA) + logicalName;
 };
@@ -412,7 +415,7 @@ export function standardTable(logicalName) {
         entitySet: row[0],
         primaryIdAttribute: row[1],
         primaryNameAttribute: row[2],
-        reference: reference(name),
+        reference: standardReference(name),
       }
     : null;
 }
@@ -438,7 +441,8 @@ export function standardRelationships() {
         referencedAttribute,
         referencingNavigation,
         referencedNavigation,
-        source: reference(table),
+        ...(HIERARCHICAL_STANDARD.has(schemaName) ? { isHierarchical: true } : {}),
+        source: standardReference(table),
         standardFallback: true,
       }),
     ),
@@ -453,7 +457,7 @@ export function standardRelationships() {
         attribute2,
         navigation1,
         navigation2,
-        source: reference(table),
+        source: standardReference(table),
         standardFallback: true,
       }),
     ),

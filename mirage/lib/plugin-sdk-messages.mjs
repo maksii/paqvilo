@@ -51,9 +51,9 @@ export const organizationApiOf = (store) => store.recordPipeline?.organizationAp
  * The OrganizationServiceFault a plug-in's FaultException<OrganizationServiceFault> carries for an organization failure:
  * the Dataverse error code the Web API answers for the same failure (its innerCode, else the code its status maps to).
  * null for a local adapter gap (501) or an error that is not a DataError: those stay NotSupportedException in the host.
- * `retrieve` ({ depth, requestId }) is given for a Retrieve: the fault of a missing row then has the platform's details.
+ * `now`: the server's time. `retrieve` ({ depth, requestId }) is given for a Retrieve: the fault of a missing row then has the platform's details.
  */
-export function sdkFault(cause, retrieve = null) {
+export function sdkFault(cause, retrieve = null, now = Date.now()) {
   if (!(cause instanceof DataError) || cause.status === 501) return null;
   const inner = cause.details?.innerCode ?? (cause.code === 'NotFound' ? '0x80040217' : null);
   const hex = /^0x[a-f\d]{1,8}$/i.test(inner ?? '') ? inner : dataverseError(cause).body?.error?.code;
@@ -62,7 +62,7 @@ export function sdkFault(cause, retrieve = null) {
     $type: 'OrganizationServiceFault',
     errorCode: Number.parseInt(hex, 16) | 0, // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
     message: cause.message,
-    timestamp: new Date().toISOString(),
+    timestamp: new Date(now).toISOString(),
     errorDetails: {
       ...(retrieve && hex === '0x80040217' ? missingRowDetails({ ...retrieve, message: cause.message }) : {}),
       ...cause.details?.sourceException?.exceptionDetails,
@@ -247,7 +247,7 @@ function* executeMultipleItem(store, inner, dispatch) {
       invalid('An ExecuteMultiple request cannot contain another ExecuteMultiple request.');
     answer = yield* asRootOperation(store, () => dispatch(inner, { sdkFromSandbox: false }));
   } catch (error) {
-    fault = sdkFault(error);
+    fault = sdkFault(error, null, store.clock.now());
     if (!fault) throw error;
   }
   return { answer, fault };

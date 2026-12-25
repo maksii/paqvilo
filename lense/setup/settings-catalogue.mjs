@@ -67,6 +67,11 @@ const MIRAGE = {
   head: { kind: 'object', stage: 2, example: 'head:\n  stylesheets:\n    - ./local/invented-theme.css\n' },
   render: { kind: 'object', stage: 2, example: 'render:\n  timeLimitMs: 60000\n' },
   trace: { kind: 'object', stage: 10, example: 'trace:\n  level: summary\n  traces: 500\n' },
+  time: {
+    kind: 'object',
+    stage: 10,
+    example: "time:\n  situations:\n    quarter-end:\n      server: '2026-12-31T16:00:00Z'\n",
+  },
   logs: { kind: 'object', stage: 10, example: 'logs:\n  retain: 2000\n' },
   sourceMaps: { kind: 'boolean', stage: 10, example: 'sourceMaps: true\n' },
   personaContexts: { kind: 'object', stage: 6, example: 'personaContexts:\n  maxInstances: 4\n' },
@@ -100,6 +105,8 @@ const MIRAGE = {
     example: 'pluginAssemblySources:\n  - ./src/plugins\n  - { sourceRoot: ../shared/plugins }\n',
   },
   pluginOutbound: { kind: 'object', stage: 9, example: 'pluginOutbound:\n  allow: loopback\n' },
+  publicOrigins: { kind: 'list', stage: 9, example: 'publicOrigins:\n  - https://portal.example.com\n' },
+  webhookOrigins: { kind: 'list', stage: 9, example: 'webhookOrigins:\n  - http://backend:8080\n' },
   pluginSandboxAssemblies: { kind: 'string', stage: 9, example: 'pluginSandboxAssemblies: ./sandbox-assemblies\n' },
   dataverse: {
     kind: 'object',
@@ -276,6 +283,13 @@ const ROOT = [
     'organizations:\n  invented-org:\n    portals: [invented-portal, invented-partner]\n    solutionRoots:\n      - ./solutions/x_core\n',
   ],
   [
+    'tenants',
+    'object',
+    2,
+    'Sites with an organization each (own rows, data packs and state), whose users sign in once at the authority of one of them.',
+    'tenants:\n  contoso:\n    sites: [invented-sales, invented-service]\n    users:\n      - domainname: ada@contoso.example\n        fullname: Ada Example\n        roles: [System Administrator]\n',
+  ],
+  [
     'defaults',
     'object',
     2,
@@ -389,6 +403,7 @@ const PROJECT = [
 // The page that documents the keys inside a value, linked beside the setting.
 const GUIDES = {
   organizations: 'mirage/docs/toolkit-integration.md#shared-organizations',
+  tenants: 'mirage/docs/toolkit-integration.md#several-organizations-behind-one-authority',
   sourceProfiles: 'docs/configuration.md#choose-an-existing-checkout-for-each-environment',
   sourceProfile: 'docs/configuration.md#choose-an-existing-checkout-for-each-environment',
   environments: 'docs/configuration.md#lense-catalogue-settings',

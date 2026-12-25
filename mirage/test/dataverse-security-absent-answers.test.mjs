@@ -99,11 +99,35 @@ test('single-privilege and Entra set messages refuse an unknown privilege before
   );
 });
 
-test('an Entra object id without a user answers no roles and no privileges, and entries carry the empty record filter', async () => {
+// @test-kind observation: online-behaviour-parity list-bg-enhanced c-look (runs a and b) and c-more, 2026-12-25: 400 0x80041d28 for a random id and for the id that operations-functions RetrieveAadUserRoles.absent read as an empty list on 2026-12-17; the empty id is refused before the privilege is looked up
+test('the Entra functions refuse an unknown and an empty object id', async () => {
   const { call } = await setup();
-  const none = { params: { DirectoryObjectId: MISSING } };
-  assert.deepEqual((await call('RetrieveAadUserRoles', none)).body.value, []);
-  assert.deepEqual((await call('RetrieveAadUserPrivileges', none)).body.RolePrivileges, []);
+  const EMPTY = '00000000-0000-0000-0000-000000000000';
+  const unknown = `The User Object Id (${MISSING}) does not exist. Ensure User account exists in AAD or Microsoft Entra ID.`;
+  for (const [name, args, absent] of [
+    ['RetrieveAadUserRoles', {}],
+    ['RetrieveAadUserPrivileges', {}],
+    [
+      'RetrieveAadUserSetOfPrivilegesByNames',
+      { PrivilegeNames: ['prvReadUser'] },
+      { PrivilegeNames: ['prvNoSuchThing'] },
+    ],
+  ]) {
+    await assert.rejects(
+      call(name, { params: { DirectoryObjectId: MISSING, ...args } }),
+      refused(400, '0x80041d28', unknown),
+      name,
+    );
+    await assert.rejects(
+      call(name, { params: { DirectoryObjectId: EMPTY, ...(absent ?? args) } }),
+      refused(400, '0x80040203', 'Expected non-empty Guid.'),
+      name,
+    );
+  }
+});
+
+test('the privileges of an Entra user carry the empty record filter', async () => {
+  const { call } = await setup();
   const own = await call('RetrieveAadUserPrivileges', { params: { DirectoryObjectId: ADMIN_OID } });
   const entry = own.body.RolePrivileges[0];
   assert.equal(entry.RecordFilterId, '00000000-0000-0000-0000-000000000000');

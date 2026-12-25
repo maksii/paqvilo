@@ -41,6 +41,8 @@ export function sliceRecorder(state) {
       rows[table] ??= [];
       rows[table].push(key);
     },
+    /** The keys of the rows added to a table so far. */
+    keys: (table) => new Set(rows[table]),
     additions(result) {
       const added = Object.entries(contents(result)).map(([section, ids]) => {
         const earlier = new Set(before[section]);

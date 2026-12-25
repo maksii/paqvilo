@@ -103,6 +103,8 @@ function assertRegistration(op) {
 
 export function createOperationRegistry({ store } = {}) {
   const operations = [];
+  // The names no provider can take: those of the platform and of the registered operations.
+  const fixedNames = new Set(platformNames);
   const providers = new Map();
   const normalize = (op) => {
     assertRegistration(op);
@@ -136,13 +138,14 @@ export function createOperationRegistry({ store } = {}) {
     };
   };
   const current = () => {
-    const names = new Set([...platformNames, ...operations.map((op) => op.name.toLowerCase())]),
+    const names = new Set(),
+      taken = (name) => fixedNames.has(name) || names.has(name),
       dynamic = [];
     for (const provider of providers.values())
       for (const definition of provider()) {
         // Authored providers cannot replace platform registrations or declare a
         // second mutable operation under the same name.
-        if (names.has(String(definition?.name).toLowerCase())) continue;
+        if (taken(String(definition?.name).toLowerCase())) continue;
         // Row-authored metadata may be temporarily incomplete. It must remain
         // repairable through the record API instead of breaking every lookup in
         // the registry. Trusted static registrations still fail loudly in normalize.
@@ -180,6 +183,7 @@ export function createOperationRegistry({ store } = {}) {
       // No csdl text (undefined or null): the declaration comes from the signature, so $metadata lists the operation. An empty
       // string means the CSDL is declared by another fragment (no second declaration).
       operations.push(normalized);
+      fixedNames.add(normalized.name.toLowerCase());
     },
     // Only explicitly installed trusted modules supply providers. Replacing a
     // provider on reseed leaves one live source of mutable operation metadata.

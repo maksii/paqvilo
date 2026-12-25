@@ -6,13 +6,18 @@ provider instead; see [storage providers](storage-providers.md#routing).
 
 ## Formats
 
-- A state below 16 MiB is plain JSON.
-- At or above 16 MiB the same path holds a `mirage-state-journal-v3` checkpoint followed by committed transactions. The
+- A state below 1 MiB is plain JSON and is written whole with each commit.
+- At or above 1 MiB the same path holds a `mirage-state-journal-v3` checkpoint followed by committed transactions. The
   file is self-contained: a copy includes the checkpoint and every committed edit. A file named `.json` may therefore
   hold a journal. Tables in [paged storage](#paged-record-storage) are references to the folder beside it.
 - Journals of earlier releases (`-v1`, and `-v2` with paged records) open and take writes in their own format. The
   runtime rewrites such a file as `-v3` in an idle moment after its first write. A release that does not know `-v3`
   refuses the file with `StateVersion` and leaves it as it is, so keep a backup if you may go back.
+- A plain JSON state of 1 MiB or more becomes a journal with its first write, never by a read, `mirage status`,
+  `preflight`, a copy or a failed start. The new file replaces the old one only when it is complete: a process that
+  ends in between leaves the old one.
+- The table definitions of an organization alone take several MiB, so the state of most projects is a journal. A created
+  row then adds its own size to the file and does not rewrite it.
 - `persistence: { journalThresholdBytes }` on `DataStore` or `createSimulator` changes the threshold (a non-negative
   safe integer; `0` journals every size). It is compared with the actual streamed checkpoint size.
   `persistence: { compactionIdleMs }` (default 2000) is the wait before a grown journal is
@@ -64,7 +69,7 @@ const simulator = await createSimulator({
 - `copyState(from, to)` copies every format with what belongs to the state: `<state file>.records`, and from the folder of
   the state file `blobs/` (file and note bytes), `azure-endpoints/`, `mirage-vault.key`, `cache/` and `assets/`. The copy
   holds the same keys and data as the source: protect it the same way. It leaves out what a runtime makes again or what
-  describes one run: `dataverse-ca.pem`, `connector-scripts/`, `evidence/`, `traces/`, logs and discovery files.
+  describes one run: `dataverse-ca.pem`, `implicit-grant/` ([signing keys](sim-administration.md#implicit-grant-tokens)), `connector-scripts/`, `evidence/`, `traces/`, logs and discovery files.
 - **Storage roots.** A [`providers.storage.<id>.root`](storage-providers.md) lies in the folder of the state file, so
   each runtime has its own. `seedState` copies the roots that the new runtime's settings name. `copyState` reads no
   settings: pass them as `copyState(from, to, { storageRoots: ['files'] })`, relative to the folder of `from`. Bytes in
@@ -181,8 +186,9 @@ answers 409 `StateConflict` when these changed during each of three tries.
 
 A reset builds the state that a new start makes: the imported sources, the startup preset and the
 [datasets of the startup profile](data-packs.md#startup-profiles). It keeps saved scenarios, Dataverse registrations and
-users. The previous state stays in memory until the new one is saved. Both share their text, and only the startup preset's
-body is made, so a reset fits the heap of the [sizing rule](runtime-performance.md#table-sizes-and-heap); a large state
+users, with the security roles, record filters and user mappings that enhanced authorization derived. The next request of
+a visitor derives these roles again from the reset table permissions. The previous state stays in memory until the new
+one is saved. Both share their text, and only the startup preset's body is made, so a reset fits the heap of the [sizing rule](runtime-performance.md#table-sizes-and-heap); a large state
 needs more than for its start. A preset with a `createOwned()` factory makes its rows again, which needs room for a second
 set of them; [paged records](#paged-record-storage) keep those rows out of the heap.
 The solutions, workflows and other rows that the sources define are written again as well. An imported Solution goes
@@ -198,6 +204,8 @@ The transactions after a checkpoint may take as many bytes as the checkpoint, al
 `journalThresholdBytes: 0`, which journals a state of any size, allows at least 16 MiB. At half of that the runtime rewrites the checkpoint once no write has been requested for
 `compactionIdleMs`. A write requested meanwhile ends the rewrite and runs at once; the rewrite is tried again later. A
 commit that would pass the limit writes a checkpoint instead, so the file stays below twice its checkpoint size.
+Until the next checkpoint the file still holds values that were replaced or deleted; `store.compact()` removes them. A
+move of file bytes to a [storage provider](storage-providers.md) writes a checkpoint itself.
 A rewrite that fails is reported once as a `STATE_COMPACTION_FAILED` warning in `/_sim/api/diagnostics` and is tried
 again after the next write; the journal is complete either way. `store.lastCompaction` holds the duration of the last
 idle rewrite and `store.compactionError` the error of the last one that failed. An embedded host awaits `store.finishWrites()` and `store.stopCompaction()` before `store.close()`.

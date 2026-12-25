@@ -16,6 +16,7 @@
 // ponytail: each resolution rescans the table's rows and the relationship records, unless the caller passes `trees`: a Map that a
 // query asking for many rows of one table owns, which keeps both for its next row.
 import { DataError } from './data-error.mjs';
+import { hierarchyJoinedFinding } from './hierarchy-query.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import { standardNavigation } from './dataverse-standard.mjs';
 import { guidKey } from './dataverse-values.mjs';
@@ -291,6 +292,8 @@ function install(api, options = {}) {
     diagnostics: () => [...state.reporter.diagnostics],
     describe: () => describe(api),
   };
+  // Queries report a hierarchy condition that Dataverse joins although it stands in an or filter (hierarchy-query.mjs).
+  api.store.reportHierarchyJoin = (query) => report(state, hierarchyJoinedFinding(query));
   api.recordHooks?.add('mainOperation', (c, mapping, write) => guardParentLoops(api.store, mapping, write));
   api.recordHooks?.add('beforeWrite', (_c, mapping, write) => keepUnitParent(mapping, write));
   api.recordHooks?.add('beforeWrite', (c, mapping, write) => guardParentLinks(api.store, mapping, write));

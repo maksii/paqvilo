@@ -49,13 +49,13 @@ function frontDoorKey({ pathname, search }) {
     .digest('hex');
 }
 
-function response(body, frontDoor, age) {
+function response(body, frontDoor, now, age) {
   if (!frontDoor && age == null) return { body };
   const headers = { 'x-cache': age == null ? 'TCP_MISS' : 'TCP_HIT' };
   if (age != null) headers.age = String(Math.floor(age / 1000));
   if (frontDoor) {
     headers['cache-control'] = 'public, max-age=604800';
-    headers.expires = new Date(Date.now() + WEEK - (age ?? 0)).toUTCString();
+    headers.expires = new Date(now + WEEK - (age ?? 0)).toUTCString();
   }
   return { body, headers };
 }
@@ -77,7 +77,7 @@ function cacheFor(portal, frontDoor) {
     const entry = files.get(key);
     if (entry) {
       const age = now - entry.created;
-      if (entry.asset === asset && age >= 0 && age < lifetime) return response(entry.body, frontDoor, age);
+      if (entry.asset === asset && age >= 0 && age < lifetime) return response(entry.body, frontDoor, now, age);
       remove(key);
     }
     const body = await read();
@@ -87,7 +87,7 @@ function cacheFor(portal, frontDoor) {
       files.set(key, { asset, body, created: now });
       bytes += body.byteLength;
     }
-    return response(body, frontDoor);
+    return response(body, frontDoor, now);
   };
 }
 

@@ -221,12 +221,14 @@ export function unknownPropertyError(logical, name) {
   );
 }
 
-/** The System Administrator rule: the stand-in, or a user holding the System Administrator role. Every column check shares it. */
+/**
+ * The System Administrator rule: the stand-in, or a user holding the System Administrator role. Every column check shares it.
+ * Whoever acts for an administrator (effectivePrincipal) has to be one too.
+ */
 export function isSystemAdministrator(principals, user) {
-  return (
-    user === SYSTEM_ADMINISTRATOR_STAND_IN ||
-    (Boolean(user) && principals.roles(user).some((r) => r.name === ADMIN_ROLE))
-  );
+  if (user === SYSTEM_ADMINISTRATOR_STAND_IN) return true;
+  if (!user || !principals.roles(user).some((r) => r.name === ADMIN_ROLE)) return false;
+  return !user.impersonator || isSystemAdministrator(principals, user.impersonator);
 }
 
 // Aggregates that read only whether a value is present: masking keeps null as null, so they observe nothing of the clear value.
@@ -415,17 +417,29 @@ function createFieldSecurity({
   // A System Administrator passes every secured column (assumed); recordId is absent on create and on aggregates.
   // unmasked is the max-merged CanReadUnmasked (0 Not Allowed, 1 One Record, 3 All Records); a field share grants none.
   // A System Administrator may unmask every record, but still reads masked values until it asks.
-  function accessOf(user, entity, name, recordId) {
-    if (isAdmin(user)) return { create: true, read: true, update: true, unmasked: UNMASK_ALL };
+  const accessOf = (user, entity, name, recordId) => accessFor(partiesOf(user), entity, name, recordId);
+
+  /** The user, and whoever acts for the user, with what each may do by itself: a secured column needs both (assumed). */
+  function partiesOf(user) {
+    const { impersonator } = user;
+    const others = impersonator ? partiesOf(impersonator) : [];
+    if (isAdmin(impersonator ? { ...user, impersonator: undefined } : user))
+      return [{ administrator: true }, ...others];
     const { profiles, principals: ids } = scopeOf('systemuser', user.systemuserid);
-    const perm = grantsOf(profiles).get(`${key(entity)}.${key(name)}`) ?? {};
-    const shared = sharedOf(ids, recordId, attributeIdOf(entity, name));
-    return {
-      create: perm.cancreate === ALLOWED,
-      read: perm.canread === ALLOWED || shared.read,
-      update: perm.canupdate === ALLOWED || shared.update,
-      unmasked: Number(perm.canreadunmasked) || 0,
-    };
+    return [{ administrator: false, grants: grantsOf(profiles), ids }, ...others];
+  }
+  function accessFor(parties, entity, name, recordId) {
+    const out = { create: true, read: true, update: true, unmasked: UNMASK_ALL };
+    for (const { administrator, grants, ids } of parties) {
+      if (administrator) continue;
+      const perm = grants.get(`${key(entity)}.${key(name)}`) ?? {};
+      const shared = sharedOf(ids, recordId, attributeIdOf(entity, name));
+      out.create &&= perm.cancreate === ALLOWED;
+      out.read &&= perm.canread === ALLOWED || shared.read;
+      out.update &&= perm.canupdate === ALLOWED || shared.update;
+      out.unmasked = Math.min(out.unmasked, Number(perm.canreadunmasked) || 0);
+    }
+    return out;
   }
 
   // The masking rule of a column: attributemaskingrule (entityname, attributelogicalname) -> maskingrule
@@ -509,7 +523,7 @@ function createFieldSecurity({
   function capabilities(user, logical, columns, recordId, { compact = false } = {}) {
     const mapping = mappingOf(logical);
     const source = metadataFields(mapping?.logicalName ?? logical) ?? null;
-    let administrator, scope, grants;
+    let parties;
     const result = plainDataObject(),
       property = { value: undefined, writable: true, enumerable: true, configurable: true };
     const rights = (read, create, update) =>
@@ -519,19 +533,9 @@ function createFieldSecurity({
       const column = governingColumn(mapping, name, source);
       if (!isSecuredField(mappingField(mapping, column, source))) access = rights(true, true, true);
       else {
-        administrator ??= isAdmin(user);
-        if (administrator) access = rights(true, true, true);
-        else {
-          scope ??= scopeOf('systemuser', user.systemuserid);
-          grants ??= grantsOf(scope.profiles);
-          const permission = grants.get(`${key(logical)}.${key(column)}`) ?? {};
-          const shared = sharedOf(scope.principals, recordId, attributeIdOf(logical, column));
-          access = rights(
-            permission.canread === ALLOWED || shared.read,
-            permission.cancreate === ALLOWED,
-            permission.canupdate === ALLOWED || shared.update,
-          );
-        }
+        parties ??= partiesOf(user);
+        const { read, create, update } = accessFor(parties, logical, column, recordId);
+        access = rights(read, create, update);
       }
       property.value = access;
       Object.defineProperty(result, name, property);
@@ -616,7 +620,8 @@ function createFieldSecurity({
     if (access.read && !answered && readsMask(logical, column, access, view)) throw maskedOperand();
   }
   // A condition through a relationship tells a caller who reads the column masked which stored value it holds.
-  const reportTested = (table, logical, column) =>
+  const reportTested = (table, logical, column) => {
+    store.noteOutsideRead?.();
     diagnostic?.({
       code: 'MASKING_STORED_VALUE_TESTED',
       severity: 'warning',
@@ -625,6 +630,7 @@ function createFieldSecurity({
       path: column,
       message: `A $filter on ${table} tests ${column} of ${logical} through a relationship. Dataverse compares the stored value, also for a caller who reads the column masked, so the caller can find the value by guessing. Where that matters, take the read permission on the column away from the caller.`,
     });
+  };
   return {
     capabilities,
     assertSecurable,

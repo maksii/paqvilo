@@ -63,8 +63,8 @@ Cross-cutting rules: one request context per call carries the initiator, princip
 source and scheduler per runtime drive every timer, so tests can fix time and ids; one settings table
 (`MIRAGE_SETTINGS`, `lib/config-keys.mjs`) and one pack-export registry (`PACK_EXPORTS`, `lib/pack-exports.mjs`)
 validate configuration and packs; runtime outbound HTTP (webhooks, connectors, flows, local services) goes through
-`loopbackFetch`, which refuses non-loopback hosts. Live reference reads and opted-in live writes use the selected
-connected browser identity instead.
+`loopbackFetch`, which refuses non-loopback hosts; a registered web hook also reaches the origins that `webhookOrigins`
+lists. Live reference reads and opted-in live writes use the selected connected browser identity instead.
 
 Each module reports a capability level (`inventory`, `contract`, `behaviour` or `native-qualified`) to the host's
 capability registry. Runtime status, `paqvilo mirage preflight` and `GET /_sim/api/preflight` expose these levels and

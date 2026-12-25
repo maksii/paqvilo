@@ -42,12 +42,20 @@ function restartText(configuration) {
   return `configuration changed since start (${printable(configuration.settings ?? []).join(', ')}): restart needed`;
 }
 
+/** A moved server time and the way back to the real one, or null. */
+function timeText(time) {
+  if (!time) return null;
+  const from = time.source === 'setting' ? 'set by time.server' : 'kept with the state';
+  return `server time ${time.server} (${time.frozen ? 'frozen, ' : ''}${time.offset}, ${from}); reset with: paqvilo mirage time reset`;
+}
+
 /** The lines for one summary; none without one (an older runtime). */
 export function runningLines(running) {
   if (!running) return [];
   const shown = printable(running);
   return [
     setupLine(shown),
+    timeText(shown.time),
     restartText(shown.configuration),
     ...(shown.emptySolutionRoots ?? []).map((root) => `warning: no Solution in ${root}`),
     ...(shown.warnings ?? []).map((text) => `warning: ${text}`),

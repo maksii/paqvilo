@@ -208,6 +208,7 @@ export const HANDLES = {
       'schedule',
       (scheduler, options) => scheduler.schedule(() => {}, 0, options),
     ],
+    'scheduler.advanceTo(target, options)': ['advanceTo', (scheduler, options) => scheduler.advanceTo(0, options)],
   },
   'Testing.RuntimeClient': {
     'runtime.createSession(options)': ['createSession', (runtime, options) => runtime.createSession(options)],

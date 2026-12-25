@@ -34,6 +34,8 @@ export const OWNED_PRESET = Symbol('paqvilo-mirage.owned-preset');
 // The body as the pack returns it, before the imported mappings and tables are layered in. `declaredOnly` runs no loader:
 // a lazy entry then answers the `plugins` and `version` declared beside its loader, and `generator`, the name of the loader.
 export const PRESET_BODY = Symbol('paqvilo-mirage.preset-body');
+/** The body with the creation dates of the store that applies it; it shares rows with what the pack holds. */
+export const STAMPED_PRESET = Symbol('paqvilo-mirage.stamped-preset');
 // True on an entry whose body only its factory (`load` or `createOwned`) knows.
 export const GENERATED_PRESET = Symbol('paqvilo-mirage.generated-preset');
 const packIdPattern = /^[a-z0-9][a-z0-9._-]*$/;
@@ -481,6 +483,15 @@ function keptBody(build, { rebuilt }) {
   };
 }
 
+/** A second call of a pack's loader may answer something else, so what it returned is kept. */
+function answeredOnce(load) {
+  let answer = null;
+  return () => {
+    answer ??= { body: load() };
+    return answer.body;
+  };
+}
+
 /** What a lazy entry declares beside its loader. */
 const declaredParts = (entry) =>
   Object.fromEntries(
@@ -512,7 +523,7 @@ export function defineLazyPreset(
   const owned = typeof factory === 'function';
   const generated = legacyLoad || owned;
   let load;
-  if (legacyLoad) load = entry.load;
+  if (legacyLoad) load = answeredOnce(entry.load);
   else if (owned) load = factory;
   else load = () => entry;
   const declared = generated ? declaredParts(entry) : {};
@@ -527,7 +538,9 @@ export function defineLazyPreset(
       throw new Error(`Preset ${id}${pack ? ' in data pack ' + pack : ''} did not load an object`);
     return Object.keys(declared).length ? { ...value, ...structuredClone(declared) } : value;
   };
-  const build = (context) => {
+  // `stamp`: the creation date of a row that has none, when a store applies the preset; else the time of the computer. A store
+  // stores the streams itself, with their dates (record-date-seeds.mjs), so that each row is read and written once.
+  const build = (context, stamp) => {
     let value = loadBody(context);
     // Before any copy: the body of a generated preset is the largest graph of a start and of a reset.
     flattenRows(value.tables);
@@ -540,13 +553,14 @@ export function defineLazyPreset(
     if (value.configurationPreset !== undefined) experimentId(value.configurationPreset);
     let finished = value;
     if (finish) {
-      if (owned) finished = finish(value, { owned: true });
-      else finished = finish(value);
+      const options = { ...(owned ? { owned } : {}), ...(stamp ? { stamp } : {}) };
+      finished = finish(value, options);
     }
-    return finishRecordSources(finished);
+    return context && stamp ? finished : finishRecordSources(finished);
   };
-  const get = keptBody(build, { rebuilt: !generated });
+  const get = keptBody(() => build(), { rebuilt: !generated });
   if (buildsPrivately({ owned, generated, detached })) get[OWNED_PRESET] = build;
+  else get[STAMPED_PRESET] = (stamp) => build(undefined, stamp);
   get[GENERATED_PRESET] = generated;
   get[PRESET_BODY] = ({ declaredOnly = false } = {}) => {
     if (!declaredOnly) return loadBody();

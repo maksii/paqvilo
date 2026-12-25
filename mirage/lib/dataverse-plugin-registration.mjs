@@ -19,7 +19,7 @@ import {
   requestMessage,
 } from './dataverse-sdk-message-catalogue.mjs';
 import { InvalidAssembly, inspectAssembly, inspectPackage, inspectSigningCertificate } from './clr-assembly-reader.mjs';
-import { isLoopbackUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMessage } from './dataverse-webhooks.mjs';
+import { isWebhookUrl, loopbackFetch, serviceEndpointRoute, skippedEndpointMessage } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { isFromSource, withKeptChanges } from './kept-source-columns.mjs';
@@ -1593,9 +1593,7 @@ function validateStepSecurity({ store, principals, c, data, existing, handler, v
     ['impersonatinguserid', 'impersonatinguserid@odata.bind'].some((key) => key in data) &&
     ref(data, existing, 'impersonatinguserid');
   if (impersonates && c.user) {
-    const allowed =
-      principals.roles(c.user).some((role) => ADMIN_ROLES.has(role.name)) ||
-      principals.privileges(c.user).has(IMPERSONATE);
+    const allowed = principals.holdsRole(c.user, ...ADMIN_ROLES) || principals.privileges(c.user).has(IMPERSONATE);
     if (!allowed) throw principals.deniedError(c.user, IMPERSONATE, 'sdkmessageprocessingstep');
   }
   // A web hook step takes no configuration (documented); the text and code are guesses.
@@ -1888,8 +1886,8 @@ export function install(api) {
   return api.store.transact(() => seed(api));
 }
 
-// TriggerServiceEndpointCheck: probes a web hook endpoint. Only a contract 8 (webhook) endpoint on a loopback URL is contacted
-// (the guard is shared with the webhook delivery in dataverse-webhooks.mjs); the probe is a POST answered with any 2xx.
+// TriggerServiceEndpointCheck: probes a web hook endpoint. Only a contract 8 (webhook) endpoint that isWebhookUrl accepts is
+// contacted (the guard is shared with the webhook delivery in dataverse-webhooks.mjs); the probe is a POST answered with any 2xx.
 // Queue (2, 6), Topic (5) and local Event Hub (7) and Event Grid (9) captures pass when routing succeeds.
 // Nothing is sent for those checks. The probe body, headers and error texts are guesses.
 const WEBHOOK_CONTRACT = 8;
@@ -1909,15 +1907,18 @@ const triggerServiceEndpointCheck = (api) => ({
     }
     if (Number(row.contract) !== WEBHOOK_CONTRACT)
       throw fail(skippedEndpointMessage(Number(row.contract)), '0x80040203');
-    if (!isLoopbackUrl(row.url))
-      throw fail('The endpoint check reaches only loopback URLs in the simulator.', '0x80040203');
+    if (!isWebhookUrl(api.store, row.url))
+      throw fail(
+        'The endpoint check reaches only loopback URLs and the origins of webhookOrigins in the simulator.',
+        '0x80040203',
+      );
     const url = new URL(String(row.url));
     // The probe is an http-out span (the endpoint's answer, or the network failure, on it).
     const response = await tracedFetch(api.store.traces, {
       module: 'webhooks',
       operation: 'check',
       url,
-      fetch: loopbackFetch,
+      fetch: (target, init) => loopbackFetch(target, { ...init, origins: api.store.webhookOrigins }),
       attributes: { serviceEndpointId: row.serviceendpointid ?? null, contract: WEBHOOK_CONTRACT },
       init: {
         method: 'POST',

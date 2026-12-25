@@ -1367,14 +1367,14 @@ describe('dataverse API batch, metadata and sign-in', () => {
     const denied = await send(apiPath('WhoAmI'), { headers: { ...bearer(userToken), MSCRMCallerID: makerUserId } });
     assert.equal(denied.status, 403);
     const { error } = await denied.json();
-    assert.equal(error.code, '0x80040220');
+    // The answer of runs a to e of list-bg-enhanced caller3 (2026-12-25; dataverse-portal-user-impersonation.test.mjs).
+    assert.equal(error.code, '0x8004a110');
     assert.ok(
-      error.message.includes('roleCount=') &&
-        error.message.includes('privilegeCount=') &&
-        error.message.includes('accessMode='),
+      error.message.startsWith(
+        `contextUserId=${makerUserId} is missing privilege prvActOnBehalfOfAnotherUser(PrivilegeId: `,
+      ),
     );
-    assert.ok(error.message.includes('is missing prvActOnBehalfOfAnotherUser privilege'));
-    assert.ok(error.message.includes(`context.Caller=${makerUserId}`));
+    assert.ok(error.message.endsWith(`, Parameter'user'=${makerUserId}, callerId=${makerUserId})`));
   });
 
   // @test-kind observation: live cov5-writes/1797648510646 writes.r5-impersonate-other-disabled-user refuses a disabled user that

@@ -1877,8 +1877,7 @@ function sdkBypassOptions(parameters, profile, store) {
   const holds = (privilege) =>
     security === 'system' ||
     (principals
-      ? principals.privileges(security).get(privilege) > 0 ||
-        principals.roles(security).some((role) => role.name === 'System Administrator')
+      ? principals.privileges(security).get(privilege) > 0 || principals.holdsRole(security, 'System Administrator')
       : profile.privileges?.includes(privilege));
   for (const [requested, privilege] of [
     [parameters.BypassCustomPluginExecution === true, 'prvBypassCustomPlugins'],
@@ -3254,7 +3253,7 @@ function failureAnswer(message, innerCode, plugin, asynchronous) {
             error = { code: cause.code ?? 'LocalPluginSdkError', message: cause.message };
             if (cause.code === 'LocalPluginTagDuplicate') error.clrExceptionType = 'System.ArgumentException';
             else {
-              const fault = sdkFault(cause, retrieveFacts(message, input.context));
+              const fault = sdkFault(cause, retrieveFacts(message, input.context), store.clock.now());
               if (fault) error.organizationServiceFault = fault;
             }
           }

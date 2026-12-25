@@ -1,5 +1,7 @@
 import { readRawBody } from './http-body.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
+import { tokenTimeHeaders } from './authority-time.mjs';
+import { dateResponses } from './server-clock.mjs';
 import { entryMessageActive, recordSharingChange, runEntryMessage } from './plugin-platform-messages.mjs';
 import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
 import { unsimulatedOperation } from './dataverse-unsimulated-operations.mjs';
@@ -47,14 +49,20 @@ import {
   unknownSegment,
 } from './dataverse-metadata-paths.mjs';
 import { managedPropertyOf } from './dataverse-managed-properties.mjs';
+import { assertDefinitionRead, readDefinitions } from './dataverse-definition-privileges.mjs';
 import { createDefinitionReads } from './dataverse-definition-reads.mjs';
+import { createReadCache, writtenAnswer } from './dataverse-read-cache.mjs';
+import { createReadWorkers } from './dataverse-read-workers.mjs';
 import { encodeDataverseText } from './dataverse-text-value.mjs';
 import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
 import { createRequestContext, currentRequest, runWithRequest } from './request-context.mjs';
 export { runAtomic } from './dataverse-transaction-context.mjs';
-import { createOrganizationRuntime, organizationServiceOrigin } from './dataverse-organization.mjs';
+import { createOrganizationRuntime } from './dataverse-organization.mjs';
+import { createDataverseNames } from './dataverse-names.mjs';
+import { dataverseNameFindings, openedOrigins } from './dataverse-settings.mjs';
+import { publishKeys } from './dataverse-trusted-keys.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { createModelDrivenRecordService } from './dataverse-model-driven.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
@@ -88,7 +96,9 @@ import { EXTENSIONS } from './dataverse-extensions.mjs';
 import { runInBackground } from './dataverse-async.mjs';
 import { AUDIT_ACTION, writeAudit } from './dataverse-audit.mjs';
 import { createServiceProtection } from './dataverse-limits.mjs';
+import { createDataverseFaults } from './dataverse-faults.mjs';
 import { createDiscovery } from './dataverse-discovery.mjs';
+import { GRAPH_PATH, graphAnswer } from './dataverse-graph.mjs';
 import { handleSoap } from './dataverse-soap.mjs';
 import { startDataverseTds } from './dataverse-tds.mjs';
 import {
@@ -597,9 +607,9 @@ function organizationDetail(d, origin) {
       IsReadOnly: false,
       Keys: ['WebApplication', 'OrganizationService', 'OrganizationDataService'],
       Values: [
-        `${origin}/`,
-        `${organizationServiceOrigin(origin)}/XRMServices/2011/Organization.svc`,
-        `${organizationServiceOrigin(origin)}/XRMServices/2011/OrganizationData.svc`,
+        `${d.names.webOrigin(origin)}/`,
+        `${d.names.serviceOrigin(origin)}/XRMServices/2011/Organization.svc`,
+        `${d.names.serviceOrigin(origin)}/XRMServices/2011/OrganizationData.svc`,
       ],
     },
   };
@@ -645,7 +655,7 @@ async function stsDeviceVerification(d, c) {
   };
   return stsReply(d.authority.handleDeviceVerification(verification));
 }
-async function stsAuthorize(d, c, tenantSegment) {
+async function stsAuthorize(d, c, tenantSegment, lower) {
   const { req, url, origin } = c;
   if (pickerPostRefused(req, origin)) return pickerRefused();
   const request = {
@@ -655,6 +665,7 @@ async function stsAuthorize(d, c, tenantSegment) {
     query: Object.fromEntries(url.searchParams),
     form: await readForm(req),
     method: req.method,
+    version: lower.includes('v2.0') ? 'v2.0' : 'v1.0',
   };
   return stsReply(d.authority.handleAuthorize(request));
 }
@@ -681,18 +692,27 @@ async function stsToken(d, c, tenantSegment, lower) {
   );
 }
 
+const INSTANCE_DISCOVERY = /^\/common\/discovery\/instance$/i;
+const DEVICE_SIGN_IN = /^\/common\/oauth2\/deviceauth$/i;
+const USER_REALM = /^\/common\/userrealm\//i;
 async function stsRoute(d, c) {
   const { req, url, origin } = c;
   const path = url.pathname;
-  if (/^\/common\/discovery\/instance$/i.test(path))
-    return asJson({ status: 200, body: d.authority.instanceDiscovery(origin) });
-  if (/^\/common\/oauth2\/deviceauth$/i.test(path)) return stsDeviceVerification(d, c);
-  if (/^\/common\/userrealm\//i.test(path)) return { status: 204 };
+  if (!d.names.signsIn(origin)) {
+    if (![INSTANCE_DISCOVERY, DEVICE_SIGN_IN, USER_REALM, STS_PATH].some((route) => route.test(path))) return null;
+    const authority = `${d.names.authorityOf(origin)}/${d.tenantId}`;
+    return envelope(404, '', `Users of this organization sign in at ${authority}.`, c.requestId);
+  }
+  if (INSTANCE_DISCOVERY.test(path)) return asJson({ status: 200, body: d.authority.instanceDiscovery(origin) });
+  if (DEVICE_SIGN_IN.test(path)) return stsDeviceVerification(d, c);
+  if (USER_REALM.test(path)) return { status: 204 };
   const match = STS_PATH.exec(path);
   if (!match) return null;
   const [, tenantSegment, rest] = match;
   const lower = rest.toLowerCase();
-  if (lower.endsWith('keys')) return asJson({ status: 200, body: d.authority.jwks() });
+  if (lower.endsWith('keys')) {
+    return asJson({ status: 200, headers: tokenTimeHeaders(d.store.clock), body: d.authority.jwks() });
+  }
   if (lower.endsWith('openid-configuration')) {
     return asJson({
       status: 200,
@@ -702,7 +722,7 @@ async function stsRoute(d, c) {
   if (lower.endsWith('/token')) return stsToken(d, c, tenantSegment, lower);
   if (lower.endsWith('devicecode'))
     return d.authority.handleDeviceCode({ origin, tenantSegment, form: await readForm(req) });
-  if (lower.endsWith('authorize')) return stsAuthorize(d, c, tenantSegment);
+  if (lower.endsWith('authorize')) return stsAuthorize(d, c, tenantSegment, lower);
   return { status: 204 };
 }
 
@@ -725,8 +745,9 @@ const discoveryInstance = (d, origin) => ({
   FriendlyName: d.settings.friendlyName,
   State: 0,
   Version: d.settings.version,
-  Url: origin,
-  ApiUrl: origin,
+  Url: d.names.webOrigin(origin),
+  // On loopback both are the listener; a listed .api host is the public address of the Web API.
+  ApiUrl: d.names.isPublic(origin) ? d.names.serviceOrigin(origin) : origin,
   LastUpdated: new Date(d.clock()).toISOString(),
   Region: 'NA',
   TenantId: d.tenantId,
@@ -741,7 +762,7 @@ function discoveryCall(d, c) {
   if (c.method !== 'GET') return methodNotAllowed(c);
   const { req, origin } = c;
   if (!/\$metadata\/?$/.test(c.url.pathname)) {
-    let verdict = d.authority.verifyBearer(req.headers.authorization, { origin, tenantId: d.tenantId });
+    let verdict = d.names.verify(req.headers.authorization, origin);
     // verifyBearer also checks the issuer against the origin it is given, so a discovery token needs the global origin.
     if (!verdict.ok && verdict.reason !== 'missing')
       verdict = d.authority.verifyBearer(req.headers.authorization, { origin: GLOBAL_DISCO, tenantId: d.tenantId });
@@ -792,7 +813,7 @@ async function soapCall(d, c) {
     if (error?.code !== 'Unauthorized') throw error;
     const result = dataverseError(error, { origin: c.origin, tenantId: d.tenantId, requestId: c.requestId });
     result.headers['WWW-Authenticate'] =
-      `Bearer authorization_uri="${c.origin}/${d.tenantId}", resource_id="${c.origin}"`;
+      `Bearer authorization_uri="${d.names.authorityOf(c.origin)}/${d.tenantId}", resource_id="${c.origin}"`;
     return result;
   }
 }
@@ -889,7 +910,7 @@ function builtInFunction(d, c, route, common) {
     case 'RetrieveTotalRecordCount':
       return { status: 200, body: listParamTotals(d, c, route, common) };
     case 'RetrieveMetadataChanges':
-      return { status: 200, body: metadataChanges(d, c, route) };
+      return readDefinitions(d, common.user, route.name, () => ({ status: 200, body: metadataChanges(d, c, route) }));
     // Not a function: the name is read as an entity set (empty parentheses included), so an unknown one is the segment error.
     default:
       return recordCall(d, { version: route.version, kind: 'collection', set: route.name }, common);
@@ -2091,6 +2112,7 @@ function dataRequest(c, route, { user, caller, identity, bodyBuffer }) {
     prefer: c.prefer,
     origin: c.origin,
     requestId: c.requestId,
+    onGone: c.onGone,
   };
 }
 
@@ -2109,6 +2131,9 @@ function impersonatedUser(d, caller, headers, requestId, { part = false } = {}) 
   const callerObjectId = namedCaller(headers.callerobjectid);
   const callerId = namedCaller(headers.mscrmcallerid);
   if (callerObjectId === undefined && callerId === undefined) return { user: null };
+  const named = namedPrincipal(d, callerObjectId, callerId);
+  const refusal = named && d.principals.impersonationRefusal(caller, named);
+  if (refusal) throw refusal;
   if (!d.principals.canImpersonate(caller)) throw privilegeDenied(d, caller, 'prvActOnBehalfOfAnotherUser');
   const target = impersonationTarget(d, caller, callerObjectId, callerId, requestId);
   // In a $batch part a caller id that names no user, cannot be read or names the organization's system user leaves the
@@ -2119,13 +2144,21 @@ function impersonatedUser(d, caller, headers, requestId, { part = false } = {}) 
   return target;
 }
 
+// An MSCRMCallerID in braces names the same user (live cov2-writes writes.impersonate-callerid-braces).
+const callerText = (callerObjectId, callerId) =>
+  callerObjectId === undefined ? String(callerId).replace(/^\{(.*)\}$/s, '$1') : String(callerObjectId);
+function namedPrincipal(d, callerObjectId, callerId) {
+  const value = callerText(callerObjectId, callerId);
+  if (!GUID_TEXT.test(value)) return null;
+  return callerObjectId === undefined ? d.principals.byId(value) : d.principals.byObjectId(value);
+}
+
 // The user a caller id names, or the refusal of it ({ refused, ignoredInPart }).
 function impersonationTarget(d, caller, callerObjectId, callerId, requestId) {
   const byObjectId = callerObjectId !== undefined;
-  // An MSCRMCallerID in braces names the same user (live cov2-writes writes.impersonate-callerid-braces).
-  const value = byObjectId ? String(callerObjectId) : String(callerId).replace(/^\{(.*)\}$/s, '$1');
+  const value = callerText(callerObjectId, callerId);
   if (!GUID_TEXT.test(value)) return { refused: noCaller(), ignoredInPart: true };
-  const target = byObjectId ? d.principals.byObjectId(value) : d.principals.byId(value);
+  const target = namedPrincipal(d, callerObjectId, callerId);
   if (!target) return { refused: byObjectId ? noCaller() : unknownCaller(value, requestId), ignoredInPart: true };
   const organization = organizationRecord(d.store) ?? {};
   // The organization's system user is never impersonated, disabled as it is (live cov4-writes
@@ -2182,14 +2215,16 @@ function partOwnContext(result, own, origin) {
 
 // The bearer check alone, for an answer that comes after it but before the caller is resolved.
 function assertBearer(d, c) {
-  const verdict = d.authority.verifyBearer(c.req.headers.authorization, { origin: c.origin, tenantId: d.tenantId });
-  if (!verdict.ok)
+  const verdict = d.names.verify(c.req.headers.authorization, c.origin);
+  if (!verdict.ok) {
+    const { kid, signed } = d.names.signedBy(c.req.headers.authorization);
     throw unauthorized(verdict, {
-      errorReason: bearerRefusalReason(c.req.headers.authorization, verdict.reason, d.clock(), {
-        kid: () => d.authority.kid,
-        signed: (token) => d.authority.signs?.(token) === true,
+      errorReason: bearerRefusalReason(c.req.headers.authorization, verdict.reason, d.tokenClock(), {
+        kid,
+        signed: (token) => signed(token) === true,
       }),
     });
+  }
   return verdict;
 }
 
@@ -2206,7 +2241,7 @@ async function authenticated(d, c, handle) {
   // Service protection: admitted before dispatch and released when the request ends, whatever its outcome.
   const admission = d.limits.admit(caller.systemuserid);
   if (!admission.ok) return limitedEnvelope(admission.error, requestId);
-  const started = d.clock();
+  const started = d.elapsedClock();
   try {
     // A ';' parameter on a preference is refused once the caller is admitted, before the request is read: the answer is
     // metered (live cov8-odata-query prefer.semicolonSeparated and its variants).
@@ -2264,7 +2299,7 @@ async function authenticated(d, c, handle) {
         )
       : run());
   } finally {
-    admission.release(d.clock() - started);
+    admission.release(d.elapsedClock() - started);
   }
 }
 
@@ -2403,6 +2438,7 @@ function handleDataRequest(d, request) {
       headers,
     },
     origin === request.origin ? answer : async () => partOwnContext(await answer(), origin, request.origin),
+    () => assertDefinitionRead(d, request.user, route.set),
   );
 }
 async function handleTaggedDataRequest(
@@ -2420,6 +2456,7 @@ async function handleTaggedDataRequest(
     origin,
     requestId,
     embedded = false,
+    onGone,
   },
 ) {
   const req = { method, headers };
@@ -2436,6 +2473,7 @@ async function handleTaggedDataRequest(
   const common = {
     req,
     embedded,
+    onGone,
     origin,
     requestId,
     prefer,
@@ -2601,6 +2639,15 @@ function dispatchMetadataRoute(d, c, route, { method, origin, url, prefer }) {
   };
 }
 
+// A record read may be answered by what an earlier one kept (dataverse.readCache), else by a worker (dataverse.readWorkers).
+function keptRecordCall(d, route, common) {
+  const here = () => recordCall(d, route, common);
+  if (!d.readCache && !d.readWorkers) return here();
+  const request = { ...common, route, headers: common.req.headers };
+  const answer = d.readWorkers ? () => d.readWorkers.read(request, here) : here;
+  return d.readCache ? d.readCache.read(request, answer) : answer();
+}
+
 // Exported for in-process callers that already resolved the caller (the code-app bridge, organization-host.mjs).
 export function dispatchTaggedRoute(d, c, route, common, body) {
   const { method, origin, url, prefer } = c;
@@ -2630,9 +2677,9 @@ export function dispatchTaggedRoute(d, c, route, common, body) {
       if (BULK_ACTIONS.includes(route.name) && route.key == null) return bulkCall(d, route, common);
       return recordCall(d, route, common);
     case 'metadataEntity':
-      return metadataCall(d, c, route);
+      return readDefinitions(d, common.user, route.set, () => metadataCall(d, c, route));
     default:
-      return recordCall(d, route, common);
+      return keptRecordCall(d, route, common);
   }
 }
 
@@ -3222,9 +3269,10 @@ async function answerBatch(d, c, common) {
   };
 }
 
-// Managed identity endpoints (the server's hook) answer GET requests before any route, discovery or data path.
+// Managed identity endpoints (the server's hook) answer GET requests before any route, discovery or data path. They belong
+// to programs on this computer: a public name has none.
 function managedIdentityAnswer(d, c, path) {
-  if (c.method === 'GET' && d.managedIdentity) {
+  if (c.method === 'GET' && d.managedIdentity && !d.names.isPublic(c.origin)) {
     const identityReply = d.managedIdentity({
       method: c.req.method,
       pathname: path,
@@ -3238,7 +3286,32 @@ function managedIdentityAnswer(d, c, path) {
   }
   return undefined;
 }
+// The Graph user lookups (dataverse.graphUsers) check their own token, whose audience is Graph.
+function graphRoute(d, c, path) {
+  if (!d.settings.graphUsers || !GRAPH_PATH.test(path)) return null;
+  c.meta.kind = 'graph';
+  return graphAnswer({
+    now: d.clock(),
+    method: c.method,
+    url: c.url,
+    headers: c.req.headers,
+    origin: c.origin,
+    users: d.settings.users ?? [],
+    verify: (bearer, audiences) => d.names.verifyGraph(bearer, c.origin, audiences),
+  });
+}
+// The public name of the authority serves the sign-in and token endpoints, that of Microsoft Graph its user lookups, and
+// neither anything else.
+async function singlePurposeRoute(d, c) {
+  if (!d.names.isAuthority(c.origin)) return graphRoute(d, c, c.url.pathname) ?? notFound(c);
+  c.meta.kind = 'sts';
+  return (await stsRoute(d, c)) ?? notFound(c);
+}
 async function route(d, c) {
+  if (!d.names.servesData(c.origin)) return singlePurposeRoute(d, c);
+  return organizationRoute(d, c);
+}
+async function organizationRoute(d, c) {
   const path = c.url.pathname;
   const managed = managedIdentityAnswer(d, c, path);
   if (managed) return managed;
@@ -3253,6 +3326,8 @@ async function route(d, c) {
     c.meta.kind = 'sts';
     return sts;
   }
+  const graph = graphRoute(d, c, path);
+  if (graph) return graph;
   // Both Prefer refusals below come after the bearer check on the Web API (live cov2-cross auth-missing-empty-maxpagesize,
   // auth-missing-malformed-prefer).
   if ((c.prefer.maxPageSizeEmpty || c.prefer.malformed) && API_PATH.test(path)) assertBearer(d, c);
@@ -3351,20 +3426,55 @@ function replyOrDrop(reply, result, res, log, requestId, errorOptions) {
   }
 }
 
+// What the registered metadata document says about the members of an answer.
+const documentFacts = ({ metadataDocument, operations }) => ({
+  propertyOrder: documentPropertyOrder(metadataDocument),
+  navigationOrder: documentNavigationOrder(metadataDocument),
+  linkedNavigations: documentLinkedNavigations(metadataDocument),
+  linkedCollections: documentLinkedCollections(metadataDocument),
+  typeLayout: layeredTypeLayout(documentTypeLayout(metadataDocument)),
+  // Without a registered document only the declared custom operations are known.
+  rowOperations: documentRowOperations(metadataDocument) ?? ((entity) => operations?.rowOperations?.(entity) ?? []),
+});
+
+/** The answer of a data request in the form that its Accept and OData version headers ask for. */
+const inAskedForm = (d, url, headers, result) =>
+  dataverse401Response(
+    dataverseJsonResponse(
+      encodeDataverseText(url ? parseDataverseRoute(url.pathname) : null, result),
+      answeredType(headers.accept, url),
+      d.typeLayout,
+    ),
+    headers,
+  );
+
+/**
+ * Record reads for a copy of an organization in another thread (dataverse-read-worker.mjs): the answer as it is sent, or
+ * null for one that is not a plain 200.
+ */
+export function createRecordReader(deps) {
+  const d = { ...deps, ...documentFacts(deps) };
+  return async (route, common) => {
+    const { status = 200, headers, body, ...rest } = await recordCall(d, route, common);
+    if (status !== 200 || !body || Buffer.isBuffer(body)) return null;
+    // A count is text already.
+    if (typeof body === 'string') return { status, headers, body };
+    const result = { status, headers, body, ...rest };
+    return writtenAnswer(result.headers, inAskedForm(d, common.url, common.req.headers, result), JSON_CONTENT_TYPE);
+  };
+}
+
 export function createDataverseHandler(deps) {
-  const limits = deps.limits ?? createServiceProtection({ ...deps.settings?.serviceProtection, clock: deps.clock });
+  const limits =
+    deps.limits ??
+    createServiceProtection({ ...deps.settings?.serviceProtection, clock: deps.elapsedClock ?? deps.clock });
   const d = {
+    elapsedClock: deps.clock,
+    tokenClock: deps.clock,
     ...deps,
+    ...documentFacts(deps),
     change: deps.change ?? ((fn) => fn()),
     limits,
-    propertyOrder: documentPropertyOrder(deps.metadataDocument),
-    navigationOrder: documentNavigationOrder(deps.metadataDocument),
-    linkedNavigations: documentLinkedNavigations(deps.metadataDocument),
-    linkedCollections: documentLinkedCollections(deps.metadataDocument),
-    typeLayout: layeredTypeLayout(documentTypeLayout(deps.metadataDocument)),
-    // Without a registered document only the declared custom operations are known.
-    rowOperations:
-      documentRowOperations(deps.metadataDocument) ?? ((entity) => deps.operations?.rowOperations?.(entity) ?? []),
     definitionReads: createDefinitionReads({
       store: deps.store,
       metadata: deps.metadata,
@@ -3373,16 +3483,19 @@ export function createDataverseHandler(deps) {
     }),
     requests: deps.requests ?? [],
     hostNames: allowedHostNames(deps.host ?? '127.0.0.1'),
+    names: deps.names ?? createDataverseNames({ authority: deps.authority, tenantId: deps.tenantId }),
   };
   const log = deps.log ?? (() => {});
   // Every response write sits inside serve's try; a header that cannot be sent (for example a non-Latin-1 OData-EntityId)
   // becomes a Dataverse error envelope, and only if that write fails too does the connection drop.
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const serve = async (req, res) => {
     const requestId = randomUUID();
-    const started = d.clock();
+    const started = d.elapsedClock();
     const clientRequestId = req.headers['x-ms-client-request-id'];
     const proxied = acceptProxyForm(req);
-    const origin = originOf(req, d.host, proxied);
+    // A proxy request carries its own http address, which no https name can match: it keeps the loopback rule.
+    const publicOrigin = proxied ? null : d.names.publicOriginOf(req.headers.host);
+    const origin = publicOrigin ?? originOf(req, d.host, proxied);
     const meta = { appId: null, userId: null, grant: null, kind: 'data' };
     const prefer = parsePrefer(req.headers.prefer);
     // The http span of this handler (docs/design/tracing.md). On its own listener it is a root whose parent comes from the
@@ -3425,6 +3538,8 @@ export function createDataverseHandler(deps) {
       prefer,
       method: req.method === 'HEAD' ? 'GET' : req.method,
       span,
+      // Calls back when the client is gone before it had its answer.
+      onGone: (fn) => res.once('close', () => res.writableFinished || fn()),
     };
     let failure = null;
     // Ends on finish, or on a close before it (an aborted request or a destroyed in-process response, 499); idempotent.
@@ -3442,7 +3557,7 @@ export function createDataverseHandler(deps) {
         method: req.method,
         path: c.url?.pathname ?? '',
         status: res.statusCode,
-        ms: d.clock() - started,
+        ms: d.elapsedClock() - started,
         appId: meta.appId,
         userId: meta.userId,
         grant: meta.grant,
@@ -3452,23 +3567,17 @@ export function createDataverseHandler(deps) {
         spanId: span?.spanId ?? null,
       }),
     );
-    const reply = (result) =>
-      send(
-        res,
-        dataverse401Response(
-          dataverseJsonResponse(
-            encodeDataverseText(c.url ? parseDataverseRoute(c.url.pathname) : null, result),
-            answeredType(req.headers.accept, c.url),
-            d.typeLayout,
-          ),
-          req.headers,
-        ),
-        requestId,
-        { cors: wantsCors(req, origin) && !noCors(c), coding: webApiCoding(req), charset: webApiCharset(req) },
-      );
+    const reply = (result) => {
+      const answer = inAskedForm(d, c.url, req.headers, result);
+      send(res, d.readCache ? d.readCache.written(answer, JSON_CONTENT_TYPE) : answer, requestId, {
+        cors: wantsCors(req, origin) && !noCors(c),
+        coding: webApiCoding(req),
+        charset: webApiCharset(req),
+      });
+    };
     let result;
     try {
-      if (req.headers.host !== undefined && !hostAllowed(req.headers.host, d.hostNames)) {
+      if (!publicOrigin && req.headers.host !== undefined && !hostAllowed(req.headers.host, d.hostNames)) {
         result = {
           status: 403,
           headers: { 'content-type': 'text/plain; charset=utf-8' },
@@ -3491,8 +3600,20 @@ export function createDataverseHandler(deps) {
         const anonymousOptions =
           req.headers.authorization === undefined &&
           (req.headers.origin !== undefined || !API_PATH.test(c.url.pathname));
+        const emptyOptions = req.method === 'OPTIONS' && (preflight || anonymousOptions);
+        // Configured failures (dataverse.faults) come before authentication and the body: a failed request changes nothing.
+        const fault =
+          d.faults && !refused && !emptyOptions && d.names.servesData(origin) && DATA_PLANE.test(c.url.pathname)
+            ? await d.faults.intercept({ method: c.method, pathname: c.url.pathname, requestId, span }, res)
+            : null;
+        // The connection ended without an answer: nothing is run or written.
+        if (fault?.closed) {
+          failure = fault.error ?? null;
+          return;
+        }
         if (refused) result = refused;
-        else if (req.method === 'OPTIONS' && (preflight || anonymousOptions)) {
+        else if (fault) result = fault.result;
+        else if (emptyOptions) {
           meta.kind = 'options';
           // The recorded 200 preflight is the Web API's and the background operation status monitor's (live cov10-cross
           // 1797697671590 cross.background-monitor-cors-preflight); the token, discovery and sign-in paths keep the plain 204.
@@ -3506,7 +3627,9 @@ export function createDataverseHandler(deps) {
             requestId,
             traceId: span?.traceId ?? null,
             spanId: span?.spanId ?? null,
+            webOrigin: publicOrigin && d.names.webOrigin(publicOrigin),
           });
+          await d.names.prepare(req.headers.authorization);
           const routed = () => runWithRequest(context, () => requestMetadata(d, () => route(d, c)));
           result = await (span ? traces.run(span, routed) : routed());
         }
@@ -3517,6 +3640,7 @@ export function createDataverseHandler(deps) {
         prefer,
         requestId,
         origin,
+        authorityOrigin: d.names.authorityOf(origin),
         tenantId: d.tenantId,
         logical: error?.details?.logical,
         method: c.method,
@@ -3635,6 +3759,7 @@ export async function startDataverseApi({
   organization: suppliedOrganization = null,
   beforeListen,
   traces = null,
+  diagnostic = null,
 }) {
   const ownsOrganization = !suppliedOrganization;
   const organization =
@@ -3658,6 +3783,8 @@ export async function startDataverseApi({
     changes,
     routes,
     limits,
+    tokenClock,
+    elapsedClock,
     tenantId,
     organizationId,
     environmentId,
@@ -3670,11 +3797,13 @@ export async function startDataverseApi({
   // A supplied organization (the runtime hosts) carries the runtime log; token refusals and listener events go there.
   log ??= api.log ?? (() => {});
   const servers = [];
-  let tds, closing;
+  let tds, closing, names, readWorkers;
   const close = () =>
     (closing ??= (async () => {
       const results = await Promise.allSettled([
+        Promise.resolve().then(() => names?.close()),
         Promise.resolve().then(() => tds?.close()),
+        Promise.resolve().then(() => readWorkers?.close()),
         ...servers.map(closeServer),
       ]);
       if (ownsOrganization) await organization?.close();
@@ -3686,6 +3815,7 @@ export async function startDataverseApi({
       tenantId,
       applications: () => companionApplications(organization, store.state.dataverse?.applications ?? []),
       federatedIssuers: () => store.state.dataverse?.federatedIssuers ?? settings.federatedIssuers,
+      graphEnabled: () => settings.graphUsers === true,
       users: {
         byObjectId: principals.byObjectId,
         byDomainName: principals.byDomainName,
@@ -3695,7 +3825,8 @@ export async function startDataverseApi({
           return typeof password === 'string' && Boolean(record) && verifySecret(password, record);
         },
       },
-      clock,
+      clock: tokenClock,
+      resourcesAt: (at) => names.resourcesAt(at),
       onUnknownClient: ({ clientId, grant }) =>
         log('dataverse token refused: unknown application', {
           clientId,
@@ -3708,9 +3839,32 @@ export async function startDataverseApi({
       },
     });
 
+    names = createDataverseNames({ settings, authority, tenantId, log, clock: store.clock, report: diagnostic });
+    api.serviceOrigin = names.serviceOrigin;
+    api.webOriginOf = names.webOrigin;
+
     const requests = [];
+    // This listener's own: the in-process handler of the model-driven host takes no simulated failures.
+    const faults = createDataverseFaults({ rules: settings.faults, store, log });
+    const readCache =
+      settings.readCache && api.readRevision
+        ? createReadCache({ store, revision: api.readRevision, traces: () => traces ?? store.traces })
+        : null;
+    readWorkers =
+      settings.readWorkers && api.readRevision
+        ? createReadWorkers({
+            organization,
+            count: settings.readWorkers,
+            observed,
+            metadataDocument,
+            traces: () => traces ?? store.traces,
+          })
+        : null;
     const handle = createDataverseHandler({
+      names,
       store,
+      readCache,
+      readWorkers,
       observed,
       errorTemplates,
       metadataDocument,
@@ -3729,15 +3883,21 @@ export async function startDataverseApi({
       environmentId,
       host,
       clock,
+      tokenClock,
+      elapsedClock,
       log,
       requests,
       managedIdentity,
       limits,
       traces,
+      faults,
     });
 
     await beforeListen?.(organization);
-    const httpServer = keepIdleConnections(http.createServer({ maxHeaderSize: MAX_HEADER_SIZE }, handle));
+    const httpServer = dateResponses(
+      keepIdleConnections(http.createServer({ maxHeaderSize: MAX_HEADER_SIZE }, handle)),
+      store.clock,
+    );
     servers.push(httpServer);
     await listen(httpServer, settings.port ?? 0, host).catch((error) => {
       throw explainPrivilegedPort(error, host);
@@ -3745,11 +3905,16 @@ export async function startDataverseApi({
     const origin = listenerOrigin('http', host, httpServer.address().port);
     let tlsOrigin = null;
     if (tls) {
-      const httpsServer = keepIdleConnections(https.createServer({ ...tls, maxHeaderSize: MAX_HEADER_SIZE }, handle));
+      const httpsServer = dateResponses(
+        keepIdleConnections(https.createServer({ ...tls, maxHeaderSize: MAX_HEADER_SIZE }, handle)),
+        store.clock,
+      );
       servers.push(httpsServer);
       await listen(httpsServer, settings.tlsPort ?? 0, host);
       tlsOrigin = listenerOrigin('https', host, httpsServer.address().port);
     }
+    names.listening([origin, tlsOrigin].filter(Boolean), [new URL(origin).hostname]);
+    void names.checkTime();
     // On by default (Enable TDS endpoint); port 0 is ephemeral. Started last: the STS URL needs the HTTPS origin.
     // Listens and signs in even when disabled: the endpoint then refuses every query. The local setting and the
     // organization row can each switch it off.
@@ -3757,12 +3922,14 @@ export async function startDataverseApi({
     const tdsSetting = () => (typeof tdsSettings.enabled === 'function' ? tdsSettings.enabled() : tdsSettings.enabled);
     tds = await startDataverseTds({
       store,
-      authority,
+      names,
+      publicOrigins: names.publicOrigins,
       principals,
       records: recordHandlers,
       limits,
       metadataFields,
       clock,
+      elapsedClock,
       origin,
       tlsOrigin,
       tenantId,
@@ -3776,18 +3943,22 @@ export async function startDataverseApi({
       organizationName: settings.organizationUniqueName ?? settings.uniqueName,
     });
     api.tdsPort = tds?.port ?? null;
+    // Written once every listener is up: a start that fails must not replace the keys of an authority that runs.
+    if (settings.authorityFor?.keysFile) await publishKeys(settings.authorityFor.keysFile, authority.jwks());
     // The address an access refusal names for the record (dataverse-security.mjs accessDenied).
-    api.webOrigin = origin;
+    Object.defineProperty(api, 'webOrigin', {
+      configurable: true,
+      get: () => currentRequest()?.webOrigin ?? origin,
+    });
     // Who calls an HTTP Request trigger (sim-flow-routes.mjs): a token of this tenant for the flow service.
-    api.flowCaller = (header) => {
-      const verdicts = [origin, tlsOrigin]
+    api.flowCaller = async (header) => {
+      await names.prepare(header);
+      const verdicts = [origin, tlsOrigin, ...names.publicOrigins]
         .filter(Boolean)
-        .map((issuer) =>
-          authority.verifyBearer(header, { origin: issuer, tenantId, audiences: FLOW_SERVICE_AUDIENCES }),
-        );
+        .map((at) => names.verify(header, at, FLOW_SERVICE_AUDIENCES));
       let verdict = verdicts.find(({ ok }) => ok) ?? verdicts[0];
-      // Another audience counts only in a token that this authority signed.
-      if (verdict.reason === 'audience' && !authority.signs(String(header).replace(/^Bearer\s+/i, '')))
+      // Another audience counts only in a token that the authority signed.
+      if (verdict.reason === 'audience' && !names.signedBy(header).signed(String(header).replace(/^Bearer\s+/i, '')))
         verdict = { ok: false, reason: 'signature' };
       // The list of allowed users takes e-mail addresses, which can differ from the sign-in name in the token.
       return verdict.ok
@@ -3798,7 +3969,12 @@ export async function startDataverseApi({
     return {
       origin,
       tlsOrigin,
-      authority: `${origin}/${tenantId}`,
+      authority: `${names.authorityOf(origin)}/${tenantId}`,
+      // Where the token endpoints of this organization's users are: this listener, or the trusted authority.
+      authorityOrigin: names.authorityOf(origin),
+      trustedAuthority: Boolean(settings.trustedAuthority),
+      publicOrigins: openedOrigins(settings),
+      nameFindings: dataverseNameFindings(settings),
       tenantId,
       organizationId,
       tdsPort: api.tdsPort,
@@ -3808,7 +3984,16 @@ export async function startDataverseApi({
       organization,
       reseed: organization.reseed,
       requests: () => requests.map((entry) => ({ ...entry })),
-      issueManagedIdentityToken: authority.issueManagedIdentityToken,
+      faults,
+      issueManagedIdentityToken: (request) =>
+        authority.issueManagedIdentityToken({
+          ...request,
+          origin: names.issuerFor(request.resource) ?? request.origin,
+        }),
+      // The kept answers of repeated reads (dataverse.readCache); null when they are off.
+      readCache,
+      // The threads that answer record reads (dataverse.readWorkers); null when there are none.
+      readWorkers,
       // Code apps (code-apps-http.mjs authorityTokenIssuer) mint staff tokens for this origin through the same authority.
       issueAccessToken: authority.issueAccessToken,
       // Called by the local administration shell while it owns the host's change

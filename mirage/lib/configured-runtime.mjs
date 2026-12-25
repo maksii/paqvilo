@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCatalogue, loadConfig } from '../../lense/config.mjs';
+import { assertSigningKeyFiles } from './auth-token.mjs';
 import { configuredSettingKeys, runtimeOptions, startupPresetChoice } from './config-keys.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
 import { loadProjectConfig, projectOrigin, projectSummary } from './project-config.mjs';
@@ -244,6 +245,13 @@ export async function expandConfiguredOptions(call, options, { allowMissingSolut
     { allowMissingSolutions },
   );
   const resolved = configuredRuntimeOptions(selection, settings, { configuredPreset: true });
+  // A project checks its own when it loads.
+  if (selection.cfg && !selection.project?.implicitGrant)
+    await assertSigningKeyFiles(
+      selection.cfg.mirageConfig.implicitGrant,
+      [resolved.sourceDir, ...(resolved.solutionRoots ?? [])].filter(Boolean),
+      `sites.${selection.cfg.siteName}.mirage.implicitGrant`,
+    );
   const configuredPacks = selection.cfg?.mirageConfig.dataPacks ?? [];
   return {
     ...resolved,

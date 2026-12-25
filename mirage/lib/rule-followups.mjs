@@ -28,10 +28,10 @@ function committedRowId(store, event) {
   return (idColumn ? event.row?.[idColumn] : null) || null;
 }
 
-function ruleSelects(rule, event) {
+function ruleSelects(rule, event, now) {
   if (!(rule.entity === event.entity || rule.entity === '*')) return false;
   if (!(rule.operations ?? ['create', 'update']).includes(event.operation)) return false;
-  return !(rule.when && !compileFilter(rule.when)(event.row));
+  return !(rule.when && !compileFilter(rule.when, now)(event.row));
 }
 
 function followUpEntry(store, { rule, event, rowId, chain, now }) {
@@ -153,7 +153,7 @@ export function createRuleFollowUpRunner({ store, diagnostic = () => {}, accepte
       if (!rowId) continue;
       const chain = event.chain ?? { id: (store.ids ?? systemIds).uuid(), depth: 0 };
       for (const rule of delayed) {
-        if (!ruleSelects(rule, event) || standsAside(rule)) continue;
+        if (!ruleSelects(rule, event, now) || standsAside(rule)) continue;
         if (chain.depth >= PLUGIN_MAX_DEPTH) {
           notes.push({ code: 'RULE_FOLLOW_UP_LIMIT', rule: rule.id, entity: event.entity, rowId, chainId: chain.id });
           continue;

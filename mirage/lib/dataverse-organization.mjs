@@ -23,9 +23,10 @@ import { createServiceProtection } from './dataverse-limits.mjs';
 import { mergedGlobalOptionSets, fieldsWithStandard } from './dataverse-standard.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { DataError } from './data-error.mjs';
+import { readDefinitions } from './dataverse-definition-privileges.mjs';
 import { EXTENSIONS } from './dataverse-extensions.mjs';
 import { besideWaitingStep, ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
-import { clockFunction, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
+import { clockFunction, realNow, storeScheduler, systemClock, systemIds, tokenNow } from './runtime-clock.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { currentMetadataDocument } from './dataverse-metadata-document.mjs';
 import { createCounters } from './runtime-counters.mjs';
@@ -278,6 +279,7 @@ async function composeOrganizationRuntime({
   metadataSnapshot,
   reloadSources = async () => {},
   readMetadata = (fn) => fn(),
+  sourcesKey = null,
   clock: clockOption,
   ids: idsOption,
   scheduler: schedulerOption,
@@ -291,7 +293,7 @@ async function composeOrganizationRuntime({
 }) {
   // One clock, id and scheduler source (runtime-clock.mjs) for the store and the API: an option replaces the store's default,
   // otherwise the store's own drives the API too.
-  const { clock, ids, scheduler, ownsScheduler } = configureOrganizationRuntime(
+  const { clock, tokenClock, elapsedClock, ids, scheduler, ownsScheduler } = configureOrganizationRuntime(
     store,
     clockOption,
     idsOption,
@@ -344,8 +346,23 @@ async function composeOrganizationRuntime({
   const principals = createPrincipals(store, { organizationId, tenantId, objectTypeCode: tableTypeCode, schema });
   // Extension operations (dataverse-operations.mjs) answer before the built-in functions and actions.
   const operations = createOperationRegistry({ store });
+  const stateKey = (revision = store.dataRevision()) =>
+    `${revision}|${identityOf(store.state)}|${Object.keys(store.state.mappings).length}`;
+  /**
+   * A key for what a read of the organization can depend on besides the clock: every commit, and what the host names of its
+   * sources and operation modes. A transaction that is open elsewhere does not change it, and its changes are not committed
+   * yet, so nothing read beside it may be kept (store.transactionPending). null inside a transaction, which reads its own
+   * changes, and for a host that names no sources.
+   */
+  const readRevision = (revision) =>
+    sourcesKey && !store.inTransaction() ? `${stateKey(revision)}|${sourcesRevision()}` : null;
+  // The part of that key which no commit brings: the sources and the operation modes.
+  const sourcesRevision = () => `${identityOf(schema())}|${sourcesKey().map(identityOf).join('.')}`;
+  // The same for what is read of the definitions alone, which a write of business rows leaves as they are.
+  const definitionsRevision = () => readRevision(store.definitionsRevision());
   const metadata = createMetadataService({
     organizationId,
+    clock,
     observedMetadataVersion: () => store.observed?.webApiGlobalMetadataVersion,
     lcid: settings.localeId,
     schema,
@@ -369,7 +386,9 @@ async function composeOrganizationRuntime({
     extraCsdl: () => operations.csdlFragments(),
     // Commits advance dataRevision; a replaced state or a table added outside a commit changes the other parts.
     // A replaced state (restore, reset) never reuses a cached derivation: its object has another number.
-    revision: () => `${store.dataRevision()}|${identityOf(store.state)}|${Object.keys(store.state.mappings).length}`,
+    revision: () => stateKey(),
+    definitionsRevision,
+    settled: () => !store.transactionPending(),
   });
   // One change log per API: the record handlers read it, a rolled-back changeset rewinds it and a reset expires its tokens.
   const changes = createChangeLog(store, { clock });
@@ -389,13 +408,15 @@ async function composeOrganizationRuntime({
       changes,
       hooks: recordHooks,
       fieldSecurity: () => api.fieldSecurity,
+      definitionsRevision,
     });
 
   // Extensions get the registry, the routes and the api object; security is re-seeded after they install, so tables
   // they seed get privileges and role grants (seedSecurity is idempotent).
   const routes = [];
-  // Shared by the HTTP router and the TDS endpoint, so both admit requests against the same windows.
-  const limits = createServiceProtection({ ...settings.serviceProtection, clock });
+  // Shared by the HTTP router and the TDS endpoint, so both admit requests against the same windows. They count in the
+  // time that passes on the computer: a client waits out its Retry-After there, also while the server time stands still.
+  const limits = createServiceProtection({ ...settings.serviceProtection, clock: elapsedClock });
   const api = {
     store,
     change: recordChange,
@@ -406,6 +427,8 @@ async function composeOrganizationRuntime({
     metadataSnapshot,
     reloadSources,
     readMetadata,
+    readRevision: () => readRevision(),
+    sourcesRevision,
     records: recordHandlers,
     recordHooks,
     settings,
@@ -444,7 +467,7 @@ async function composeOrganizationRuntime({
       binding: 'unbound',
       csdl,
       handle: (c) => {
-        const response = respond(c.params);
+        const response = readDefinitions({ principals }, c.user, 'EntityDefinitions', () => respond(c.params));
         // A table looked up by its MetadataId alone names the id and the metadata version.
         if (!response && name === 'RetrieveEntity' && c.params?.LogicalName == null)
           throw new DataError(
@@ -626,6 +649,7 @@ async function composeOrganizationRuntime({
   return {
     api,
     providers: api.providers,
+    extensions,
     packs,
     packExport: api.packExport,
     store,
@@ -639,6 +663,8 @@ async function composeOrganizationRuntime({
     routes,
     limits,
     clock,
+    tokenClock,
+    elapsedClock,
     ids,
     scheduler,
     tenantId,
@@ -691,7 +717,9 @@ async function withSeededOrganization(store, organizationId, seed) {
 function configureOrganizationRuntime(store, clockOption, idsOption, schedulerOption) {
   if (clockOption && (!store.clock || store.clock === systemClock))
     store.clock = typeof clockOption === 'function' ? { now: clockOption } : clockOption;
-  const clock = clockOption ? clockFunction(clockOption) : () => (store.clock ?? systemClock).now();
+  const clock = clockOption ? clockFunction(clockOption) : () => (store.clock ?? systemClock).now(),
+    tokenClock = () => tokenNow(clockOption || store.clock || systemClock),
+    elapsedClock = () => realNow(clockOption || store.clock || systemClock);
   if (idsOption && (!store.ids || store.ids === systemIds)) store.ids = idsOption;
   const ids = idsOption ?? store.ids ?? systemIds;
   // Organizations own the scheduler only when one of them opened it (no backend or caller supplied one): the last of them
@@ -706,7 +734,7 @@ function configureOrganizationRuntime(store, clockOption, idsOption, schedulerOp
     organizationSchedulers.set(scheduler, organizationSchedulers.get(scheduler) + 1);
     pendingSchedulers.set(store, scheduler);
   }
-  return { clock, ids, scheduler, ownsScheduler };
+  return { clock, tokenClock, elapsedClock, ids, scheduler, ownsScheduler };
 }
 
 function organizationSecuritySettings(settings, organizationId, tenantId) {

@@ -728,12 +728,13 @@ HttpQueryString (6) adds query parameters; `authvalue` is read as XML settings, 
 `x-ms-dynamics-msg-size-exceeded` is sent. 502, 503 and 504 get one more attempt; each attempt times out after 60
 seconds. Message inputs keep their typed shapes; unknown SDK value types fail with `LocalWebhookContextUnsupported`.
 
-- **Loopback only.** Mirage contacts an endpoint only when its host is `localhost`, `*.localhost`, `127.0.0.0/8` or
-  `::1` (the same rule as `TriggerServiceEndpointCheck` and the `odata.callback` check). A host name is resolved first
-  and refused unless every address is loopback; redirects are refused. Any other URL, or a missing endpoint row, is
-  never contacted and records `WEBHOOK_NOT_CONTACTED` (host only): a synchronous step lets the
-  operation continue; an asynchronous step writes a Canceled job (32) "Simulator: endpoint not contacted (loopback
-  webhooks only)". The platform's 80/443 port restriction is not applied.
+- **Loopback, and the origins that you list.** Mirage contacts an endpoint only when its host is `localhost`,
+  `*.localhost`, `127.0.0.0/8` or `::1`, or when [`webhookOrigins`](#webhookorigins) lists its origin. `TriggerServiceEndpointCheck`
+  has the same rule; an `odata.callback` address must be loopback. A loopback name is resolved first and refused unless
+  every address is loopback; redirects are refused. Any other URL, or a missing endpoint row, is never contacted and
+  records `WEBHOOK_NOT_CONTACTED` (host only): a synchronous step lets the operation continue; an asynchronous step
+  writes a Canceled job (32) "Simulator: endpoint not contacted (loopback webhooks only)". The platform's 80/443 port
+  restriction is not applied.
 - **Synchronous** steps wait for the endpoint inside the operation. 2xx lets it commit; anything else, or no answer,
   fails it with "Endpoint unavailable" (`0x80040265`) and rolls back. A request already sent cannot be recalled:
   `SERVICE_ENDPOINT_SENT_BEFORE_ROLLBACK` or `SERVICE_ENDPOINT_SEND_INDETERMINATE` records it. While the endpoint has not
@@ -753,6 +754,31 @@ seconds. Message inputs keep their typed shapes; unknown SDK value types fail wi
   `EventHandler` matching no plug-in type. The `serviceendpoint` row comes from organization data, such as a pack.
 - `TriggerServiceEndpointCheck` probes a contract 8 endpoint only on loopback (204 for 2xx, no authentication sent); a
   mapped queue, topic or compatible event capture answers 204 without sending. Other configurations answer 400.
+
+### webhookOrigins
+
+A web hook can call a service in another container when the project lists its origin:
+
+```yaml
+webhookOrigins:
+  - http://backend:8080
+  - https://worker.contoso.test
+```
+
+- Write it in the catalogue's `mirage` mapping or at the top of the project file. Without it only loopback is called.
+- Each entry is one exact origin: scheme, host and port, in lower case, as in
+  [`dataverse.publicOrigins`](dataverse-api.md#public-names-through-your-gateway). Unlike there, `http` is accepted for
+  every name. The start refuses a path, user name, password, wildcard, default port (`:80` for `http`) or loopback name.
+- An address with a user name or password is refused, and so is every redirect, also one to an origin of the list.
+- Link-local, cloud metadata and multicast addresses, such as `169.254.169.254`, `fe80::1` and `fd00:ec2::254`, are never
+  called: not as an entry, and not when a listed name leads to one (`WebhookAddressRefused`). The name is looked up once
+  for each request, its addresses are checked, and the request goes to a checked address.
+- `WEBHOOK_NOT_CONTACTED` names the refused host and this setting. `mirage status`, `links.webhookOrigins` of the
+  [state](sim-administration.md) and the preflight finding `WEBHOOK_ORIGINS` name the listed origins.
+- The request carries what the registered step sends, with its key and record values. Do not list an address of a real
+  environment.
+- The list is for registered web hooks. Service Bus, connectors, flows, storage and
+  [plug-in code](#clr-plug-in-http) keep their own rules.
 
 ## Uploaded assemblies run by default
 

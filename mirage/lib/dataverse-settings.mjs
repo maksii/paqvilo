@@ -1,5 +1,6 @@
 import { uuidV5 } from './uuid-v5.mjs';
 import { expectedKeys } from './close-matches.mjs';
+import { faultRules as requestFaultRules } from './simulation-settings.mjs';
 
 /** An organization's default start latency of an asynchronous job (dataverse asyncStartDelayMs). Native pickup
  * (startedon - createdon, whole seconds) was 0-6 s, median 1-2 s, across the asyncLoop, async and asyncDeletedRow
@@ -7,6 +8,8 @@ import { expectedKeys } from './close-matches.mjs';
  * it started (native asyncDeletedRow Update lane 3/32, asyncStepDeleted 3/31 with no execution, both captures). One
  * second is the floor of the range, so such a follow-up write reaches the job locally as well. */
 export const ASYNC_START_DELAY_MS = 1000;
+// Each read worker has a copy of the data in memory, and the main thread still takes every request and write.
+const MAX_READ_WORKERS = 8;
 
 export const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Setting names mapped to their wire form on the token endpoint (grant_type values).
@@ -41,13 +44,20 @@ const TOP_KEYS = [
   'applications',
   'users',
   'serviceProtection',
+  'faults',
   'managedIdentity',
   'managedIdentities',
   'federatedIssuers',
+  'publicOrigins',
+  'publicAuthority',
+  'authorityFor',
+  'trustedAuthority',
   'auditing',
   'duplicateDetection',
   'pluginTimeoutSeconds',
   'asyncStartDelayMs',
+  'readCache',
+  'readWorkers',
   'currencyCode',
   'currencySymbol',
   'localeId',
@@ -55,6 +65,7 @@ const TOP_KEYS = [
   'gitRemoteDirectory',
   'maxUploadSessions',
   'maxUploadBytes',
+  'graphUsers',
 ];
 const APPLICATION_KEYS = [
   'appId',
@@ -78,6 +89,23 @@ const SERVICE_PROTECTION_KEYS = [
   'concurrentRequests',
 ];
 const TDS_KEYS = ['enabled', 'port'];
+const AUTHORITY_FOR_KEYS = ['organizations', 'keysFile'];
+const TRUSTED_AUTHORITY_KEYS = ['issuers', 'keysUrl', 'keysFile'];
+// What a dataverse.faults rule can name as its operation (dataverse-faults.mjs reads it from a request).
+export const FAULT_OPERATIONS = [
+  'read',
+  'create',
+  'update',
+  'delete',
+  'action',
+  'batch',
+  'createMultiple',
+  'updateMultiple',
+  'upsertMultiple',
+  'deleteMultiple',
+];
+export const faultRules = (value, label = 'dataverse.faults') =>
+  requestFaultRules(value, label, { operations: FAULT_OPERATIONS });
 
 function plainObject(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
@@ -362,6 +390,122 @@ function managedIdentityResourceAliases(value, label) {
   });
 }
 
+const LOOPBACK_HOST = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/;
+
+/** Whether an origin or URL names this computer by a loopback name. */
+export const isLoopbackOrigin = (value) => LOOPBACK_HOST.test(URL.parse(value)?.hostname ?? '');
+
+/** An origin written exactly as clients send it: https, or http on a loopback name, and nothing after the port. */
+function exactOrigin(value, label, { http = false } = {}) {
+  const url = typeof value === 'string' ? URL.parse(value) : null;
+  const secure =
+    url?.protocol === 'https:' || (url?.protocol === 'http:' && (http || LOOPBACK_HOST.test(url.hostname)));
+  const rule = http
+    ? 'http://backend:8080: http or https, ' // NOSONAR: sample in a message, the user lists the address
+    : 'https://org.crm.example.com: https (http only on a loopback name), ';
+  if (!secure || url.origin !== value || !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$/.test(url.hostname))
+    throw new Error(
+      `${label} must be an exact origin such as ${rule}` +
+        'lower case, without a path, query, credentials, wildcard or default port',
+    );
+  return value;
+}
+
+/**
+ * A list of exact origins. A request is found by its host and port alone, so two entries cannot share both. `http` also
+ * accepts http on other names than loopback, for addresses that Mirage calls.
+ */
+export function originList(value, label, options) {
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array of origins`);
+  const hosts = new Set();
+  return value.map((item, index) => {
+    const { host } = new URL(exactOrigin(item, `${label}[${index}]`, options));
+    if (hosts.has(host)) throw new Error(`${label}[${index}] repeats the host ${host}`);
+    hosts.add(host);
+    return item;
+  });
+}
+
+/** Microsoft Graph's own address: as a public origin it serves the user lookups (dataverse.graphUsers) and nothing else. */
+export const GRAPH_ORIGIN = 'https://graph.microsoft.com';
+
+function graphName(input, publicOrigins, label) {
+  if (!publicOrigins.includes(GRAPH_ORIGIN)) return;
+  if (input.graphUsers !== true)
+    throw new Error(`${label}.publicOrigins lists ${GRAPH_ORIGIN}, which needs ${label}.graphUsers: true`);
+  if (input.trustedAuthority)
+    throw new Error(`${label}.publicOrigins: list ${GRAPH_ORIGIN} at the runtime that is the authority of this tenant`);
+}
+
+function publicNames(input, label) {
+  const publicOrigins =
+    input.publicOrigins === undefined ? [] : originList(input.publicOrigins, `${label}.publicOrigins`);
+  const publicAuthority =
+    input.publicAuthority == null ? null : exactOrigin(input.publicAuthority, `${label}.publicAuthority`);
+  if (publicAuthority && publicOrigins.some((origin) => new URL(origin).host === new URL(publicAuthority).host))
+    throw new Error(
+      `${label}.publicAuthority must have a host of its own: an organization listed in publicOrigins signs its users in under its own name when publicAuthority is not set`,
+    );
+  graphName(input, publicOrigins, label);
+  // Emitted when stated, so a runtime without public names keeps its settings and status as they are.
+  return { ...(publicOrigins.length && { publicOrigins }), ...(publicAuthority && { publicAuthority }) };
+}
+
+function organizationList(value, label) {
+  const organizations = originList(required(value, label), label);
+  if (organizations.includes(GRAPH_ORIGIN)) throw new Error(`${label}: ${GRAPH_ORIGIN} is not an organization`);
+  return organizations;
+}
+
+// The organizations of other runtimes that this authority issues tokens for.
+function authorityFor(value, label) {
+  if (value == null) return null;
+  plainObject(value, label);
+  knownKeys(value, AUTHORITY_FOR_KEYS, label);
+  return {
+    organizations: organizationList(value.organizations, `${label}.organizations`),
+    keysFile: optionalText(value.keysFile, `${label}.keysFile`),
+  };
+}
+
+// The authority of another runtime that signs the users of this organization in.
+function trustedAuthority(value, label) {
+  if (value == null) return null;
+  plainObject(value, label);
+  knownKeys(value, TRUSTED_AUTHORITY_KEYS, label);
+  const issuers = originList(required(value.issuers, `${label}.issuers`), `${label}.issuers`);
+  if (!issuers.length) throw new Error(`${label}.issuers must name at least one origin of the authority`);
+  const keysUrl = optionalText(value.keysUrl, `${label}.keysUrl`);
+  const keysFile = optionalText(value.keysFile, `${label}.keysFile`);
+  if ((keysUrl === null) === (keysFile === null))
+    throw new Error(`${label} needs exactly one of keysUrl and keysFile: where the public keys of the authority are`);
+  const url = keysUrl && URL.parse(keysUrl);
+  if (keysUrl && (url?.protocol !== 'http:' || !isLoopbackOrigin(keysUrl) || url.username || url.password))
+    throw new Error(`${label}.keysUrl must be an http URL on a loopback name; use keysFile for an authority elsewhere`);
+  return { issuers, keysUrl, keysFile };
+}
+
+/** The settings of one authority for several organizations, and the rules between them. */
+function linkedAuthority(input, label) {
+  const linked = {
+    authorityFor: authorityFor(input.authorityFor, `${label}.authorityFor`),
+    trustedAuthority: trustedAuthority(input.trustedAuthority, `${label}.trustedAuthority`),
+  };
+  const used = Object.keys(linked).find((key) => linked[key]);
+  if (!used) return {};
+  if (linked.authorityFor && linked.trustedAuthority)
+    throw new Error(
+      `${label}.authorityFor and ${label}.trustedAuthority exclude each other: a tenant has one authority`,
+    );
+  if (input.tenantId == null)
+    throw new Error(`${label}.${used} requires ${label}.tenantId, the same one in every organization of the tenant`);
+  if (linked.trustedAuthority && input.publicAuthority != null)
+    throw new Error(
+      `${label}.publicAuthority belongs to the runtime that is the authority; list it in ${label}.trustedAuthority.issuers here`,
+    );
+  return { [used]: linked[used] };
+}
+
 export function dataverseSettings(value, label = 'dataverse') {
   if (value === undefined || value === false) return { enabled: false };
   const input = value === true ? {} : plainObject(value, label);
@@ -406,6 +550,10 @@ export function dataverseSettings(value, label = 'dataverse') {
     ),
     users: list(input.users, 'users').map((item, index) => user(item, `${label}.users[${index}]`)),
     serviceProtection: serviceProtection(input.serviceProtection),
+    // Simulated failures of the Web API listener (dataverse-faults.mjs). Present only when configured: off by default.
+    ...(input.faults === undefined || input.faults === null
+      ? {}
+      : { faults: faultRules(input.faults, `${label}.faults`) }),
     ...(input.managedIdentity !== undefined
       ? {
           managedIdentity: {
@@ -425,6 +573,10 @@ export function dataverseSettings(value, label = 'dataverse') {
     federatedIssuers: list(input.federatedIssuers, 'federatedIssuers').map((item, index) =>
       federatedIssuer(item, `${label}.federatedIssuers[${index}]`),
     ),
+    ...publicNames(input, label),
+    ...linkedAuthority(input, label),
+    // The Microsoft Graph user lookups over dataverse.users (dataverse-graph.mjs); off and absent unless configured.
+    ...(input.graphUsers === undefined ? {} : { graphUsers: boolean(input.graphUsers, `${label}.graphUsers`, false) }),
     // organization.isauditenabled, organization.isduplicatedetectionenabled and the base currency and locale of the organization.
     auditing: boolean(input.auditing, `${label}.auditing`, false),
     duplicateDetection: boolean(input.duplicateDetection, `${label}.duplicateDetection`, true),
@@ -433,6 +585,10 @@ export function dataverseSettings(value, label = 'dataverse') {
     // How long an asynchronous plug-in or web hook job waits before it may start (ASYNC_START_DELAY_MS: the native
     // floor); 0 starts it on the next scheduler turn. A job regarding a row deleted meanwhile never runs.
     asyncStartDelayMs: integer(input.asyncStartDelayMs, `${label}.asyncStartDelayMs`, ASYNC_START_DELAY_MS, 0, 600000),
+    // Whether the Web API keeps the answers of repeated record reads until the next change (dataverse-read-cache.mjs).
+    readCache: boolean(input.readCache, `${label}.readCache`, false),
+    // How many threads besides the main one answer record reads, each with a copy of the data (dataverse-read-workers.mjs).
+    readWorkers: integer(input.readWorkers, `${label}.readWorkers`, 0, 0, MAX_READ_WORKERS),
     currencyCode: text(input.currencyCode, `${label}.currencyCode`, 'USD', /^[A-Z]{3}$/),
     currencySymbol: text(input.currencySymbol, `${label}.currencySymbol`, '$'),
     localeId: integer(input.localeId, `${label}.localeId`, 1033, 1, 65535),
@@ -471,16 +627,89 @@ export function dataverseStatus(settings, runtime = {}) {
     organizationId: settings.organizationId ?? runtime.organizationId ?? null,
     uniqueName: settings.uniqueName ?? null,
     version: settings.version ?? null,
+    // The names besides loopback under which a gateway may reach the listener, and the authority of another runtime.
+    ...(settings.publicOrigins && { publicOrigins: settings.publicOrigins }),
+    ...(settings.publicAuthority && { publicAuthority: settings.publicAuthority }),
+    ...(settings.trustedAuthority && { trustedAuthority: settings.trustedAuthority.issuers }),
+    ...(settings.authorityFor && { authorityFor: settings.authorityFor.organizations }),
     // The listening TDS port (null when the endpoint is disabled).
     tdsPort: runtime.tdsPort ?? null,
   };
 }
 
+/** The names besides loopback that these settings open: for a status, and to say what a gateway may reach. */
+export const openedOrigins = ({ publicOrigins = [], publicAuthority = null } = {}) => [
+  ...publicOrigins,
+  ...(publicAuthority ? [publicAuthority] : []),
+];
+
+/** What a preflight names about the listener's public origins and its authority. */
+export function dataverseNameFindings(value) {
+  if (!value || typeof value !== 'object' || value.enabled === false) return [];
+  const { publicAuthority, trustedAuthority, authorityFor } = value;
+  const publicOrigins = (value.publicOrigins ?? []).filter((origin) => origin !== GRAPH_ORIGIN);
+  const graph = publicOrigins.length !== (value.publicOrigins ?? []).length;
+  const finding = (code, message) => ({ code, severity: 'info', message });
+  return [
+    ...(publicOrigins.length
+      ? [
+          finding(
+            'DATAVERSE_PUBLIC_ORIGINS',
+            `The Dataverse API also answers under ${publicOrigins.join(', ')}. Your gateway has to forward these names to the loopback listener.`,
+          ),
+        ]
+      : []),
+    ...(graph ? [finding('DATAVERSE_PUBLIC_GRAPH', `The Graph user lookups also answer under ${GRAPH_ORIGIN}.`)] : []),
+    ...(publicAuthority
+      ? [
+          finding(
+            'DATAVERSE_PUBLIC_AUTHORITY',
+            `Users also sign in under ${publicAuthority}. That name answers the sign-in and token endpoints only.`,
+          ),
+        ]
+      : []),
+    ...(trustedAuthority
+      ? [
+          finding(
+            'DATAVERSE_TRUSTED_AUTHORITY',
+            `Users of this organization sign in at the authority of another runtime, ${trustedAuthority.issuers.join(', ')}. Its public keys are read from ${trustedAuthority.keysUrl ?? trustedAuthority.keysFile}.`,
+          ),
+        ]
+      : []),
+    ...(authorityFor
+      ? [
+          finding(
+            'DATAVERSE_AUTHORITY_FOR',
+            `This authority also issues tokens for ${authorityFor.organizations.join(', ')}.`,
+          ),
+        ]
+      : []),
+  ];
+}
+
+/** What a preflight names about the threads of record reads: `status` is that of a running listener. */
+export function readWorkerFindings(value, status = null) {
+  const workers = status?.workers ?? (value?.enabled === false ? 0 : (value?.readWorkers ?? 0));
+  if (!workers) return [];
+  const megabytes = Math.round((status?.memoryBytes ?? 0) / 1024 / 1024);
+  const cost = 'Each one holds a copy of the organization, about five times the size of the saved state';
+  const use = status ? `; ${status.ready} of them are ready and use ${megabytes} MB together` : '';
+  const message = status?.stopped
+    ? `dataverse.readWorkers: ${status.stopped}. The main thread answers all record reads.`
+    : `${workers} worker threads answer record reads${use}. ${cost}.`;
+  return [{ code: 'DATAVERSE_READ_WORKERS', severity: 'info', message }];
+}
+
 // The Dataverse status both hosts (server.mjs and standalone-runtime.mjs) return from GET /_sim/api/dataverse and in
 // their state's dataverse section, so the two shapes cannot drift.
 export function dataverseHostStatus(settings, runtime, { organizationAvailable, certificate, managedIdentity }) {
+  // The failure rules in force, with their counters (dataverse-faults.mjs): absent when there are none.
+  const faults = runtime.faults?.report() ?? [];
   return {
     ...dataverseStatus(settings, runtime),
+    ...(faults.length ? { faults } : {}),
+    // The threads that answer record reads, with their memory (dataverse.readWorkers): absent when there are none.
+    ...(runtime.readWorkers ? { readWorkers: runtime.readWorkers.status() } : {}),
     organizationAvailable: Boolean(organizationAvailable),
     certificateFile: certificate?.file ?? null,
     // The CA certificate without its key: the file to give a client's CA bundle setting (null without a state file).

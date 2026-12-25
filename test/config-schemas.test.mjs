@@ -104,6 +104,7 @@ function markdownFiles(folder) {
 const OTHER_FILES = new Set([
   'deployment-profiles.md adx_webfile', // a deployment profile of the export
   'deployment-profiles.md dev', // one entry of deploymentProfiles.profiles
+  'docker.md services', // a compose file
 ]);
 
 test('every configuration sample of the guides validates', () => {

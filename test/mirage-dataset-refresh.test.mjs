@@ -4,6 +4,7 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { workspace } from './mirage-stop-workspace.mjs';
+import { readStateFile } from '../mirage/lib/state-storage.mjs';
 
 const pack = (version, title) => `export default {
   id: 'contoso', name: 'Contoso', description: 'Invented', matches: () => true,
@@ -63,7 +64,7 @@ test('start and status warn about a changed dataset until start refreshes it, an
   const settled = await run(['mirage', 'status', '--config', config, '--site', 'portal']);
   assert.doesNotMatch(settled.stdout, /Warning: Dataset/);
   await stop();
-  const state = JSON.parse(await fs.readFile(refreshed.stateFile, 'utf8'));
+  const state = await readStateFile(refreshed.stateFile);
   assert.equal(state.plugins[0].set.name, 'two');
   assert.deepEqual(state.provenance.datasetSlices, ['items']);
 });

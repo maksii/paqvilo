@@ -28,10 +28,14 @@ export function entitySetOwner(mappings, set) {
   return untrackedEntries(mappings ?? {}).findLast(([, mapping]) => mapping?.entitySet === set)?.[0];
 }
 
-/** The mapping of the table an entity set name routes to (entitySetOwner), or undefined. */
+/**
+ * The mapping of the table an entity set name routes to (entitySetOwner), or undefined. The mapping that a Solution gives a
+ * table it only names has no logicalName of its own, so the key it is stored under gives it.
+ */
 export function entitySetMapping(mappings, set) {
   const owner = entitySetOwner(mappings, set);
-  return owner === undefined ? undefined : mappings[owner];
+  if (owner === undefined) return undefined;
+  return mappings[owner].logicalName ? mappings[owner] : { ...mappings[owner], logicalName: owner };
 }
 
 const GUID_BODY = String.raw`[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}`;
@@ -52,10 +56,29 @@ export function lookupColumnValue(row, name) {
   return undefined;
 }
 
+const PLAIN_GUID_LENGTH = 36;
+const LOWER_CASE_BIT = 0x20;
+const isGuidHyphen = (index) => index === 8 || index === 13 || index === 18 || index === 23;
+// Every row of a read is tested by its keys, and nearly all are written plainly: these characters answer without a pattern.
+function isPlainGuid(text) {
+  for (let index = 0; index < PLAIN_GUID_LENGTH; index++) {
+    const code = text.codePointAt(index);
+    if (isGuidHyphen(index)) {
+      if (code !== 45) return false;
+      continue;
+    }
+    const letter = code | LOWER_CASE_BIT;
+    if ((code < 48 || code > 57) && (letter < 97 || letter > 102)) return false;
+  }
+  return true;
+}
 /** GUIDs compare case-insensitively with optional braces or parentheses. */
 export function guidKey(value) {
   if (value == null || typeof value === 'object') return null;
-  const match = DECORATED_GUID.exec(String(value));
+  const text = String(value);
+  if (text.length < PLAIN_GUID_LENGTH) return null;
+  if (text.length === PLAIN_GUID_LENGTH && isPlainGuid(text)) return text.toLowerCase();
+  const match = DECORATED_GUID.exec(text);
   return match ? (match[1] ?? match[2] ?? match[3]).toLowerCase() : null;
 }
 const isGuid = (value) => guidKey(value) != null;
@@ -117,9 +140,11 @@ export function equalityKey(value, collation = 'CI_AI') {
 // A word sort: a hyphen or an apostrophe weighs only where the rest of two texts is equal, so 'o-' sorts before 'o_' (live
 // cov2-cross collation-orderby).
 const WORD_SORT_IGNORED = /[-']/g;
+const wordSortText = (text) => (text.includes('-') || text.includes("'") ? text.replace(WORD_SORT_IGNORED, '') : text);
 function compareCollated(collation, a, b) {
   const collator = textCollator(collation);
-  return collator.compare(a.replace(WORD_SORT_IGNORED, ''), b.replace(WORD_SORT_IGNORED, '')) || collator.compare(a, b);
+  const [left, right] = [wordSortText(a), wordSortText(b)];
+  return collator.compare(left, right) || (left === a && right === b ? 0 : collator.compare(a, b));
 }
 const collators = new Map();
 function textCollator(collation = 'CI_AI') {

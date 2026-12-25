@@ -27,6 +27,7 @@ import { view as flowsView } from './view-flows.mjs';
 import { view as capabilitiesView } from './view-capabilities.mjs';
 import { view as packsView } from './view-packs.mjs';
 import { view as activityView } from './view-activity.mjs';
+import { movedTimeText, view as timeView } from './view-time.mjs';
 let personaCatalogue, selectedPersonaKey;
 const API = '/__sim/api';
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -41,7 +42,7 @@ const badge = (text, tone = '') => `<span class="badge ${tone}">${escape(text)}<
 // objects, plus the optional hooks `mounted(ctx)` (after each render) and `leave(ctx)` (when the view closes).
 // Wiring another module is one import and one entry in this array.
 const BOTH = ['power-pages', 'standalone'];
-const modules = [dashboardModule(), servicesView, flowsView, capabilitiesView, packsView, activityView];
+const modules = [dashboardModule(), servicesView, flowsView, capabilitiesView, packsView, activityView, timeView];
 // Built-in views: a view without `requires` exists on every host; otherwise its first route decides. When the
 // host publishes `status.routes` (its mounted admin routes) the list answers without a request; otherwise built-in
 // routes are probed on standalone hosts only (Power Pages hosts serve every built-in route) and module routes everywhere.
@@ -71,7 +72,7 @@ const NAV_GROUPS = [
   ['Data', ['records', 'packs', 'plugins', 'mappings', 'endpoints']],
   ['Platform', ['services', 'flows', 'capabilities', 'operations', 'environment', 'platform', 'overrides', 'portal']],
   ['Identity', ['access', 'dataverse', 'scenarios']],
-  ['Runtime', ['runtime', 'connection']],
+  ['Runtime', ['runtime', 'time', 'connection']],
 ];
 const groupOf = (id) => NAV_GROUPS.find(([, ids]) => ids.includes(id))?.[0] ?? 'Platform';
 const collapsedGroups = new Set();
@@ -1732,6 +1733,15 @@ async function readListed(next) {
     }),
   );
 }
+/** The header says a moved server time on every page. */
+async function showServerTime() {
+  const route = '/__sim/api/time';
+  const status = hasRoute(route) ? await request('/time').catch(() => null) : null;
+  const text = movedTimeText(status);
+  const link = $('#moved-time');
+  link.hidden = !text;
+  link.textContent = text ?? '';
+}
 async function refreshOnce() {
   try {
     const next = await request('/state?summary=1');
@@ -1743,6 +1753,7 @@ async function refreshOnce() {
     if (!state.docs && !state.status?.docs && statusExtra === undefined)
       statusExtra = await request('/status').catch(() => null);
     await probeViews();
+    await showServerTime();
     if (!availableViews().some(({ id }) => id === activeView)) {
       leaveCurrentView();
       showUnavailableView(activeView);
@@ -3939,6 +3950,14 @@ const ACCESS_MODES = {
     ['Certificate file', result.certificateFile],
     ['Trust certificate file', result.trustCertificateFile],
     ['Certificate fingerprint', result.certificateFingerprint],
+    ...(result.readWorkers
+      ? [
+          [
+            'Read workers',
+            `${result.readWorkers.ready} of ${result.readWorkers.workers} ready, ${Math.round(result.readWorkers.memoryBytes / 1024 / 1024)} MB`,
+          ],
+        ]
+      : []),
   ]
     .map(
       ([label, text]) =>
@@ -4262,7 +4281,7 @@ const ACCESS_MODES = {
         'dv-environment',
         'Environment settings',
         () =>
-          `<section><div class="panel-heading"><h2>Environment settings</h2>${badge('Applies now', 'green')}</div>${panelHelp('dataverse.environment')}<p class="note">Changes take effect on the next request, with no restart. Auditing and duplicate detection are organization settings; the others act on the Dataverse API.</p><form id="dv-environment-form" class="form-grid"><div><label class="checkbox-label"><input id="dv-env-auditing" type="checkbox" ${env.auditing ? 'checked' : ''}> Audit record changes</label><p class="note field-help">Records create, update and delete changes in the audit table.</p></div><div><label class="checkbox-label"><input id="dv-env-duplicates" type="checkbox" ${env.duplicateDetection ? 'checked' : ''}> Duplicate detection</label><p class="note field-help">Runs published duplicate detection rules on create and update.</p></div><div><label class="checkbox-label"><input id="dv-env-tds" type="checkbox" ${env.tdsEnabled ? 'checked' : ''}> Enable TDS endpoint</label><p class="note field-help">TDS is the SQL Server protocol that SQL tools use to query Dataverse tables. Off keeps the listener and the sign-in, but every query is refused.</p></div><div><label for="dv-env-plugin-timeout">Plug-in timeout (seconds)</label><input id="dv-env-plugin-timeout" type="number" min="1" max="3600" step="1" required value="${escape(String(env.pluginTimeoutSeconds))}">${kit.fieldHelp('dv-env-plugin-timeout', 'A plug-in step that runs longer fails with a timeout error.')}</div><div><label for="dv-env-requests">Requests per 300 seconds, per user</label><input id="dv-env-requests" type="number" min="1" step="1" value="${escape(env.requestsPer300s === null ? '' : String(env.requestsPer300s))}" placeholder="Off"><p class="note field-help">Empty turns the limit off. Over the limit, Web API requests answer 429.</p></div><div class="toolbar"><button class="button primary" type="submit">Save environment settings</button></div></form><h3>Restart required</h3><p class="note">Read when the Dataverse API starts. Change them in the mirage settings and restart.</p><div class="detail-list">${[
+          `<section><div class="panel-heading"><h2>Environment settings</h2>${badge('Applies now', 'green')}</div>${panelHelp('dataverse.environment')}<p class="note">Changes take effect on the next request, with no restart. Auditing and duplicate detection are organization settings; the others act on the Dataverse API.</p><form id="dv-environment-form" class="form-grid"><div><label class="checkbox-label"><input id="dv-env-auditing" type="checkbox" ${env.auditing ? 'checked' : ''}> Audit record changes</label><p class="note field-help">Records create, update and delete changes in the audit table.</p></div><div><label class="checkbox-label"><input id="dv-env-duplicates" type="checkbox" ${env.duplicateDetection ? 'checked' : ''}> Duplicate detection</label><p class="note field-help">Runs published duplicate detection rules on create and update.</p></div><div><label class="checkbox-label"><input id="dv-env-tds" type="checkbox" ${env.tdsEnabled ? 'checked' : ''}> Enable TDS endpoint</label><p class="note field-help">TDS is the SQL Server protocol that SQL tools use to query Dataverse tables. Off keeps the listener and the sign-in, but every query is refused.</p></div><div><label for="dv-env-plugin-timeout">Plug-in timeout (seconds)</label><input id="dv-env-plugin-timeout" type="number" min="1" max="3600" step="1" required value="${escape(String(env.pluginTimeoutSeconds))}">${kit.fieldHelp('dv-env-plugin-timeout', 'A plug-in step that runs longer fails with a timeout error.')}</div><div><label for="dv-env-requests">Requests per 300 seconds, per user</label><input id="dv-env-requests" type="number" min="1" step="1" value="${escape(env.requestsPer300s === null ? '' : String(env.requestsPer300s))}" placeholder="Off"><p class="note field-help">Empty turns the limit off. Over the limit, Web API requests answer 429.</p></div><div><label for="dv-env-execution">Execution time per 300 seconds, per user (milliseconds)</label><input id="dv-env-execution" type="number" min="1" step="1" value="${escape(env.executionMsPer300s === null ? '' : String(env.executionMsPer300s))}" placeholder="Off"><p class="note field-help">Empty turns the limit off. Over the combined time of a user's requests, Web API requests answer 429.</p></div><div><label for="dv-env-concurrent">Concurrent requests, per user</label><input id="dv-env-concurrent" type="number" min="1" step="1" value="${escape(env.concurrentRequests === null ? '' : String(env.concurrentRequests))}" placeholder="Off"><p class="note field-help">Empty turns the limit off. A request beside this many running ones answers 429.</p></div><div class="toolbar"><button class="button primary" type="submit">Save environment settings</button></div></form><h3>Restart required</h3><p class="note">Read when the Dataverse API starts. Change them in the mirage settings and restart.</p><div class="detail-list">${[
             ['Port (0 is ephemeral)', String(restart.port)],
             ['TLS', restart.tls ? 'On' : 'Off'],
             ['Tenant id', restart.tenantId],
@@ -4562,7 +4581,11 @@ function hasDataverseMutation(data) {
         break;
       }
       case form.id === 'dv-environment-form': {
-        const requests = $('#dv-env-requests').value.trim();
+        // An empty field turns its limit off.
+        const limit = (id) => {
+          const value = $(id).value.trim();
+          return value ? Number(value) : null;
+        };
         await dataverseWrite(
           '/dataverse/environment',
           {
@@ -4572,7 +4595,9 @@ function hasDataverseMutation(data) {
               duplicateDetection: $('#dv-env-duplicates').checked,
               tdsEnabled: $('#dv-env-tds').checked,
               pluginTimeoutSeconds: Number($('#dv-env-plugin-timeout').value),
-              requestsPer300s: requests ? Number(requests) : null,
+              requestsPer300s: limit('#dv-env-requests'),
+              executionMsPer300s: limit('#dv-env-execution'),
+              concurrentRequests: limit('#dv-env-concurrent'),
             }),
           },
           'Environment settings saved.',

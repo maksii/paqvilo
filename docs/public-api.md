@@ -94,13 +94,14 @@ to this local fixture. No live connection is needed.
 
 `createSimulator` (Power Pages and standalone hosts) accepts `clock` (epoch milliseconds, a function or
 `{ now() }`), `ids` (`{ uuid() }`) and `scheduler`, and shares them with its state store, organization
-runtime, asynchronous jobs and committed-work backend; `DataStore` also takes `clock` and `ids` directly.
+runtime, asynchronous jobs and committed-work backend; `DataStore` also takes `clock` and `ids` directly. Without a
+`clock` of yours, [`simulator.time`](../mirage/docs/time.md) can set, freeze and advance the time.
 `paqvilo/mirage/testing` exports:
 
 - `fixedClock(startMs)`: `now`, `advance(ms)`, `set(ms)`.
 - `sequentialIds(namespace)`: valid version 5 GUIDs over a counter; `namespace` is an optional GUID.
-- `createScheduler({ clock, manual, faults })`: `schedule`, `cancel`, `pending`, `runDue`, `advance`,
-  `drain`, `close`, `status`.
+- `createScheduler({ clock, manual, faults })`: `schedule`, `cancel`, `pending`, `dueUntil`, `runDue`,
+  `advance`, `advanceTo`, `drain`, `close`, `status`.
 
 With a fixed clock and sequential ids, row ids, `createdon`/`modifiedon`, audit rows, plug-in trace logs
 and web hook payloads repeat byte for byte. A manual scheduler runs durable jobs only on `runDue()` or
@@ -299,10 +300,11 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 | `status()`                                     | standalone  | The status without the state.                                                                                                                                                                |
 | `portal`                                       | Power Pages | The imported portal. A reload replaces it, so do not keep a reference.                                                                                                                       |
 | `runtime`, `organization`                      | standalone  | The resolved runtime settings, and the organization behind the APIs.                                                                                                                         |
-| `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                                                |
+| `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `publicOrigins`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                               |
 | `azureEndpoints`                               | both        | The local Azure endpoints with `connectionStrings()`. `null` when they are off.                                                                                                              |
 | `identityProvider`                             | both        | Status of the local identity provider.                                                                                                                                                       |
 | `live`                                         | both        | The optional read connection to a portal in your browser. `live.status()` describes it. Power Pages: `live.connect(cdpUrl)` connects to your browser through its loopback debugging address. |
+| `time`                                         | both        | The [server time and the dates of records](../mirage/docs/time.md#from-a-test): `status`, `set`, `shift`, `freeze`, `resume`, `advance`, `records`, `undo`, `apply`, `reset`, `onChange`.    |
 | `trace`                                        | both        | The recorded [traces](design/tracing.md): `query`, `spans`, `tree`, `span`, `ancestry`, `stats`, `export`, `clear`, `settings`, `configure`, `status`, `subscribe`, `flush`.                 |
 | `signIn(contactId, { roles, browserSession })` | Power Pages | Signs a contact in. Returns `cookieHeader` for the `Cookie` request header and the `identity`; with `browserSession: true` also `setCookie`.                                                 |
 | `applyPreset(name)`                            | Power Pages | Applies a preset and waits for it.                                                                                                                                                           |

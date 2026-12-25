@@ -19,9 +19,11 @@ Use `--browser chrome` for Chrome. Commit the manifest and lockfile together. Ch
 and profile in [Setup](setup.md) before starting a preview. If you use [Docker](docker.md), update any image tag
 pinned to the old version. For a prerelease build, follow [branch packages](branch-packages.md).
 
-Keep a copy of a state file that you may open with an earlier release again. State files of earlier releases open as
-they are. A journaled file (16 MiB or larger) is rewritten in a new format after its first write, and earlier releases
-refuse that format with `StateVersion`.
+State files of earlier releases open as they are. A state of 1 MiB or more, which most projects have, becomes a journal
+with its first write, and earlier releases refuse that format with `StateVersion`. Reading, `mirage status`, `preflight`
+and a failed start do not change the file. To be able to go back, copy the state file while Mirage is stopped, before
+the first start with 1.0.0, and put the copy back before you start the earlier release. Data that you changed since is
+not in it.
 
 Then check the lists below for what your project uses.
 
@@ -66,6 +68,8 @@ Then check the lists below for what your project uses.
   the data of the preset changes.
 - `--state` and `stateFile` do not overwrite other JSON than a state. Name a file that does not exist; `{}` stays an empty
   state.
+- A state of 1 MiB or more (before: 16 MiB) is now kept as a journal. A script or test that reads the state file with
+  `JSON.parse` fails; use [`readStateFile`](../mirage/docs/state-storage.md#read-and-change-state).
 - A state file with a section of another shape (such as `tables` as text) is now refused with `StateFileInvalid` by
   `copyState`, `readStateFile` and a start alike. Correct or remove that section in a hand-written state file.
 
@@ -357,6 +361,10 @@ Then check the lists below for what your project uses.
   and the times), is valid for one hour and has an empty `nonce` in its header. `GET` answers 404 without a body. Some
   values, such as `aud` and `tid`, are invented by Mirage and stay the same for the website: do not compare them in a check.
   See [implicit grant tokens](../mirage/docs/sim-administration.md#implicit-grant-tokens).
+- **Each site signs implicit grant tokens with its own key.** Before, the sites of a shared organization signed with one
+  key. An API that accepts tokens of several sites must read `/_services/auth/publickey` of each. A generated key now
+  stays the same over restarts, in `implicit-grant/` beside the state file: keep that folder out of Git, as the state.
+  Configured keys sign as before.
 
 #### Forms
 
@@ -923,6 +931,26 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 #### Dataverse operations
 
+- To act as the user that a portal with enhanced authorization maps a visitor to (`CallerObjectId`, `MSCRMCallerID` or SOAP
+  `CallerId`), an application now needs `prvPortalApplication` beside `prvActOnBehalfOfAnotherUser`, as online. An application
+  with System Administrator works without a change. For another role that `dataverse.applications` names, add
+  `<RolePrivilege name="prvPortalApplication" level="Global" />` to the role in your Solution; online, the standard roles
+  System Administrator and Portal Application User hold the privilege. Without it the answer is 403 `0x8004d24b`, for a person
+  always. Without `prvActOnBehalfOfAnotherUser` it is 403 `0x8004a110`, no longer `0x80040220`. See
+  [Impersonation](../mirage/docs/dataverse-api.md#impersonation).
+- The user that enhanced authorization makes for a visitor is Read-Write and without a licence (`accessmode` 0, `islicensed`
+  false), as online, where it was Non-interactive (4). Users that a state already has stay as they are.
+- A refresh or code redemption that names a resource the simulator does not have now answers 400 `invalid_scope`
+  (AADSTS70011), where it answered with the sign-in's token. Register the API under `dataverse.applications`, or set
+  `dataverse.graphUsers: true` for Microsoft Graph, without which a scope such as `User.Read` is unknown too.
+- A SOAP request with `CallerId` or `CallerObjectId` has only the rights that both the caller and the named user hold, as over
+  the Web API. Before, it had all rights of the named user. Messages for administrators and secured columns now ask both users for
+  the role or the field security profile. Give the calling application the roles that it needs itself.
+- One hierarchy condition (`under`, `eq-or-under`, `above`, `eq-or-above`, or the OData functions) in an `or` beside a link, a
+  nested filter or an `any` now leaves out the rows that only the other part matches, as online. Inside an `any`, `all`,
+  `exists` or `in` it answers 500 `0x80044150`. The finding `HIERARCHY_CONDITION_JOINED` names the table and column. Write the
+  condition twice in the same `or`, or read the ids first. See
+  [Record hierarchy](../mirage/docs/dataverse-contract-modules.md#record-hierarchy).
 - Read a lookup in an `Entity` or `EntityCollection` output of a custom API as `_<column>_value`, no longer as an object with
   `id`. The row has its id column only when the plug-in sets it: `Entity.Id` alone is not in the answer. See
   [Custom APIs](../mirage/docs/dataverse-api.md#custom-apis).
@@ -933,6 +961,19 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   with `AddAppComponents`. A change of `statecode` needs no publish.
 - `CopySystemForm` no longer writes into an existing form, as online: a `Target` with its `formid` answers 412 `0x80040237`.
   `Target` gives the id and name of the new form. To change an existing form, `PATCH` its `formxml` and publish it.
+- Reading table and relationship definitions needs `prvReadEntity`, `prvReadAttribute` and `prvReadRelationship`, as online.
+  The functions `RetrieveEntity`, `RetrieveAllEntities` and `RetrieveAttribute` need them too, which was not recorded.
+  System Administrator, System Customizer and Basic User have the three. A caller whose roles lack one gets 403 with the
+  code `0x80040220`. Add the privileges to the custom role, or give the caller Basic User too. The text names the first
+  missing one, and has `ApplicationId/FullName` only for an application user:
+
+  ```text
+  SecLib::CheckPrivilege failed. User: <id>, ApplicationId/FullName: <application id>/<name>, PrivilegeName: prvReadRelationship, PrivilegeId: <id>, Required Depth: Basic, BusinessUnitId: <id>, MetadataCache Privileges Count: <n>, User Privileges Count: <n>
+  ```
+
+  Choices need `prvReadOptionSet` and managed properties `prvReadCustomization`. See
+  [Queries and metadata](../mirage/docs/dataverse-api.md#queries-and-metadata).
+
 - Include `@odata.type` on each standard-table target of `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`, or the
   request answers 400. See [bulk requests](../mirage/docs/dataverse-api.md#records-and-bulk).
 - Send one `UpdateMultiple` entry per row, with its final `statecode` and `statuscode` together. For repeated rows the
@@ -1357,6 +1398,8 @@ project needs it, on how many sites the behaviour was recorded, and what to chec
 
 #### Setup, projects and settings
 
+- A catalogue site accepts [`implicitGrant.signingKeys`](../mirage/docs/sim-administration.md#implicit-grant-tokens), so each
+  site of a shared organization can have a signing key that you choose.
 - Guided Setup chooses export folders, checks prerequisites and recovers an unfinished configuration on a narrow or wide
   screen. [Select existing worktrees](configuration.md#choose-an-existing-checkout-for-each-environment) per environment;
   Paqvilo reads local edits and leaves each branch in place.
@@ -1530,6 +1573,8 @@ project needs it, on how many sites the behaviour was recorded, and what to chec
 
 #### Portal Web API and queries
 
+- A table permission that names a relationship of the platform's own tables, such as `account_parent_account`, works without a
+  Solution that contains it. It was reported as unresolved and granted nothing.
 - Distinct queries can page by cookie when the row keys are unambiguous, and paging by an empty text no longer repeats
   rows.
 - Masked columns answer as Dataverse answers them, and the knowledge searches do not reveal their values. The masking
@@ -1657,6 +1702,27 @@ lookup`. Do not rely on the fields list to keep a link; the table permissions de
 
 #### Dataverse Web API, SDK and SOAP
 
+- The record filters that enhanced authorization generates have the links of a hosted site: `any` only on the outermost link
+  and `inner` inside it, and the intersect table for many-to-many relationships, where a many-to-many Contact, Account or
+  Parent permission reached no row through Dataverse before. The row of `powerpagesusermapping` names its site in `siteid`.
+  See [enhanced authorization](../mirage/docs/dataverse-parity.md).
+- `observed.recordFilterDelaySeconds` keeps the security roles and record filters of enhanced authorization in their former
+  state for a time after a permission changes, as hosted sites do for minutes. The default stays 0: a change applies with the
+  next request.
+- The site's own tables of an enhanced data model export can be read and changed: `powerpagesites`,
+  `powerpagesitelanguages` and `powerpagecomponents`, with the settings of a component as JSON text in `content`. A changed
+  component, for example a table permission, changes the portal and its `mspp_` row, and the other way round. The rows of
+  `powerpagesusermappings` can be read too. See [the site's own tables](../mirage/docs/dataverse-api.md#the-sites-own-tables).
+- Functions bound to `systemusers`, such as `RetrieveUserPrivileges`, no longer answer 404 when a Solution has a lookup to the
+  user table.
+- `annotations(<id>)/documentbody/$value` answers the Base64 text of the file. With a storage route it answered an internal
+  reference.
+- `RetrieveAadUserRoles` and `RetrieveAadUserPrivileges` refuse an object id without a user with 400 `0x80041d28`, and an
+  empty one with 400 `0x80040203`, as online. The roles answered an empty list before.
+- Table definitions give `IsOptimisticConcurrencyEnabled` and `HasNotes` for the platform's own tables, and the regarding
+  column of a note lists every table with notes. The built-in roles name their role template.
+- The account hierarchy works when a Solution contains only a part of the account table. `Under` and the other hierarchy
+  conditions answered 400 `0x80047020`.
 - The rows of a Solution source have `ismanaged`: true for a managed Solution, else false. Before, it was null, so
   `$filter=ismanaged eq false` found no form, view, web resource, process, plug-in step or variable of a source. `IsManaged`
   of a global choice of a managed source is true. The rows can be changed and deleted as before
@@ -1669,10 +1735,36 @@ lookup`. Do not rely on the fields list to keep a link; the table permissions de
 - [Create related rows](../mirage/docs/dataverse-api.md#creating-related-rows) with binds to a parent or earlier sibling.
   Multipart batches accept LF line endings, many-to-many links read and write through the intersect set and `$ref`, and a
   many-to-many `$expand` reads beside a nested lookup.
+- A user can sign in with only OpenID scopes, such as `openid profile`, as with Microsoft Entra (Mirage answered
+  `AADSTS70011`). The answer has an ID token; its access token is not for Dataverse.
+- The local certificate authority of each organization has its own subject name, so one client can trust several. An
+  existing `dataverse-ca.pem` stays valid with its old name. If a client must trust two old ones, stop Mirage, delete one
+  of the files with its `.crt`, start again and trust the new `dataverse-ca.crt`.
 - [Replace a note's attachment](../mirage/docs/dataverse-api.md#files-and-images) with a block upload that keeps the note
   ID. Setting an image column to `null` removes the image.
 - The local [managed identity](../mirage/docs/dataverse-api.md#managed-identity-and-federated-credentials) issues tokens
   for registered applications, and refused token requests appear in the diagnostics.
+- A token request gets a token for the resource it names, also with a refresh token or an authorization code. Before,
+  the sign-in's resource came back, so MSAL kept it as the other resource's token. A used refresh token is no longer
+  spent: it stays valid until it expires, 90 days instead of 24 hours outside single-page apps (a sign-in keeps its newest 20), so requests for two resources at the same time
+  both succeed. An authorization request may name scopes of several resources and `email`, and the v1 one takes
+  `resource`. A resource that Mirage does not know is refused where it was ignored: with AADSTS70011 for a `scope` such
+  as `User.Read` or a bare `user_impersonation` in a refresh or redemption, with AADSTS500011 for a v1 `resource`. See
+  [token behaviour](../mirage/docs/dataverse-api.md#token-behaviour).
+- `dataverse.graphUsers: true` adds read-only [Graph user lookups](../mirage/docs/dataverse-api.md#graph-user-lookups)
+  over `dataverse.users`. Off by default.
+- `dataverse.publicOrigins` and `dataverse.publicAuthority` let your own TLS gateway reach the Dataverse API under the
+  names you list, such as `https://login.microsoftonline.com` for the sign-in. Answers name the address that was called,
+  so the gateway rewrites nothing. Off by default. See
+  [public names](../mirage/docs/dataverse-api.md#public-names-through-your-gateway).
+- `publicOrigins` of a site lets your own TLS gateway reach its pages under the exact names that you list, for example
+  from another container. The administration, the setup and the apps stay on loopback. Off by default. See
+  [public names of a site](../mirage/docs/runtime-identity.md#public-names-of-a-site).
+- In a folder whose catalogue has a default site without a portal, `mirage start`, `stop`, `preflight` and the other Mirage
+  commands take that site without `--config` or `--site`. They refused it as "not a Lense target".
+- `tenants` in a catalogue runs several organizations behind one authority: the same people sign in once, and each
+  organization has its own data packs, state and roles. One command starts, lists and stops the set. See
+  [several organizations](../mirage/docs/toolkit-integration.md#several-organizations-behind-one-authority).
 - SOAP runs `CreateMultiple`, `UpsertMultiple`, `DeleteMultiple`, `RetrievePrincipalAccess`, bulk delete, sharing, team,
   role and email requests, and `AddToQueueRequest`. An SDK client reads `ExecuteTransaction` responses.
 - SOAP handles typed numbers, whole-entity updates, more custom API parameter
@@ -1981,6 +2073,8 @@ solution asset layers`, also after a restart. An organization that is full takes
   warnings name only affected assemblies, `PLUGIN_ASSEMBLY_BUILD_UNCERTAIN` marks cases only a build can decide, and a
   missing build is reported.
 - `${origin}` in `pluginOutbound.rewrites[].to` and `environmentVariables` names the runtime itself.
+- [`webhookOrigins`](../mirage/docs/dataverse-plugins.md#webhookorigins) lists the exact origins that registered web hooks
+  may call besides loopback, such as a service in another container.
 - Saved background work runs after the next start is complete, and changed assemblies are accepted while old steps run.
 - A read with a writing step keeps rows that other requests commit. A start removes CLR folders of ended runtimes;
   `PLUGIN_CLR_FOLDERS_KEPT` names those
@@ -2115,8 +2209,25 @@ solution asset layers`, also after a restart. An organization that is full takes
 
 #### Administration
 
+- Move what Mirage takes as now, freeze it, or let time pass so that due flows and jobs run: `mirage time`, the page
+  **Runtime > Time**, `simulator.time` and the setting `time`. The same command moves the dates of records, so that old data
+  looks recent, overdue or spread over a window, and undoes it exactly
+  ([guide with recipes](../mirage/docs/time.md)). Without a setting or a command nothing changes.
+- Test how an app handles a slow or failing Dataverse: `dataverse.faults` delays Web API requests or answers them with a
+  503, a 500, no answer or a closed connection, by table, operation (bulk messages and `$batch` included), method or
+  path, for every request or a share of them
+  ([failures on request](../mirage/docs/dataverse-api.md#failures-on-request)).
+- `PATCH /_sim/api/dataverse/environment` and the Environment settings change all three service protection limits while
+  Mirage runs: `executionMsPer300s` and `concurrentRequests` as well as `requestsPer300s`.
 - A warning that a page or a grid repeats on every request, such as `PERMISSION_JOIN_WITHOUT_READ`, no longer pushes the
   other findings out of the list of 300. Findings about reads without a table permission now say what to do.
+- A reset or a preset keeps the security roles, record filters and user mappings that enhanced authorization derived.
+  Before, a mapped user read no rows, or got 403, through the Web API afterwards.
+- The 409 `StateConflict` of a preset, an import or an enrichment plan names the tables that changed meanwhile.
+- When a start moves file and note bytes to a storage provider, they leave the state file at once. In a journaled state
+  they stayed until its next rewrite.
+- The first write after a reload of site content also saves the reloaded rows in a journaled state. Before, each
+  restart gave them new row versions.
 - Pinned and recent personas of open tabs no longer replace each other, in the administration and on the sign-in pages.
 - Follow a request in [Activity](../mirage/docs/tracing.md) and check the steps behind a permission decision.
 - In a Power Pages preview, **Tweaks → Data presets** finds and reviews a preset. **Apply now** replaces its sections for
@@ -2150,6 +2261,8 @@ solution asset layers`, also after a restart. An organization that is full takes
   the types of `vite` and `@microsoft/power-apps`. The [guide](public-api.md#the-simulator-object) lists every member of the
   simulator object.
 - `connectRuntime` reads and changes operations and plug-in rules, and `runtime.logs({ before })` reads earlier lines.
+- `simulator.time` and `connectRuntime().time` set, freeze and advance the server time and move the dates of records
+  ([server time](../mirage/docs/time.md#from-a-test)). A `clock` that you pass to `createSimulator` still wins.
 - `store.upsert` accepts a key text such as `x_code='K1'`: it updates the row that holds the alternate key, or creates
   one with the key columns and a new primary key, instead of a row whose ID is the key text. With `ifMatch` it no longer
   creates a missing row of an elastic table; it answers 404.
@@ -2162,6 +2275,9 @@ solution asset layers`, also after a restart. An organization that is full takes
 
 #### Data packs, profiles, state and storage
 
+- Packs can say which date their data was written for (`time.asOf`), so that demo data stays fresh, and write dates such as
+  `{ $time: '-1h' }` ([dates that stay fresh](../mirage/docs/data-packs.md#dates-that-stay-fresh)). Rows without a creation
+  date get the server time.
 - [Startup profiles](../mirage/docs/data-packs.md#startup-profiles) apply each dataset once across portals, can build on
   another with `extends`, and accept plug-in rules. Catalogue files accept YAML merge keys.
 - A startup profile accepts `providers`. It merges over the site's `providers`, so one team can open the Azure SDK
@@ -2300,6 +2416,8 @@ solution asset layers`, also after a restart. An organization that is full takes
 
 - Page rendering does not slow down with more records or pages. Large Web API, FetchXML, `$apply` and SQL reads, writes,
   flow runs and deletes are much faster and copy far less of the state.
+- A write to a state of 1 MiB or more is appended to the state file, which was rewritten whole below 16 MiB. Creating
+  single rows through the Web API is several times faster, and an answered write is on the disk as before.
 - Restarts and reloads reuse parsed sources, state files stay small, and server logic keeps its memory when Node.js
   preloads modules. Resets, transactions and wide tables use much less time and memory; the
   [heap rule](../mirage/docs/runtime-performance.md#table-sizes-and-heap) gives measured values.
@@ -2307,6 +2425,13 @@ solution asset layers`, also after a restart. An organization that is full takes
   run added up to the size of the tables it changed until the run ended, and a large project needed a restart or ran out
   of memory at a reset. Plug-in hosts, timers and the row counts of the administration keep no old version either. If you
   raised `mirage.nodeHeapMb` for this reason, you can go back to the value of the heap rule.
+- Record reads of the Dataverse Web API take about half the processor time when several users read large tables at the same
+  time. Repeated reads can be faster still with the new setting `dataverse.readCache`
+  ([repeated reads](../mirage/docs/dataverse-api.md#repeated-reads)). It is off by default.
+- Record reads of the Dataverse Web API can run on more than one thread with the new setting `dataverse.readWorkers`, the
+  number of worker threads
+  ([reads on more than one thread](../mirage/docs/dataverse-api.md#reads-on-more-than-one-thread)). Writes then wait less for
+  the reads of others. Each worker holds a copy of the organization in memory. The default is `0`.
 - A transaction with many writes from a plug-in keeps one copy of a large table, not one for each write.
 - Text that a data pack joins in code, for example with template strings, no longer takes several times its size for as
   long as the state lives. The runtime keeps the plain text of the rows that a preset or a dataset returns. A pack needs

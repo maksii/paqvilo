@@ -1520,6 +1520,13 @@ once. When mapping a visitor fails (`PORTAL_AUTHORIZATION_SYNC_FAILED`), that vi
 mapping succeeds. Any other `enhancedauthorization` value runs the standard model, with the label "Unknown (n)" and the
 warning `PORTAL_AUTHORIZATION_STATE_UNKNOWN`.
 
+A hosted site writes the roles and record filters some minutes after a table permission or web role changes. Until then a
+new permission reaches no row, and the filter of a deleted or narrowed permission still admits its former rows. Mirage
+applies a change with the next request. To test an application against the delay, set `observed.recordFilterDelaySeconds` (up
+to 86400) for the site: the roles keep their former state for that time after the first change, and
+`PORTAL_AUTHORIZATION_ROLES_DELAYED` reports it. The time is the [server time](time.md), so `mirage time advance` ends the
+delay without waiting. A start applies the current permissions at once.
+
 Every privilege a table permission maps to has depth 16 (record filter) and a `recordfilter` row whose FetchXML
 selects the rows it reaches, in the shapes a hosted site generated for one web role per scope:
 
@@ -1531,6 +1538,11 @@ selects the rows it reaches, in the shapes a hosted site generated for one web r
 | Self          | The visitor's own mapping joined to the row                                                                           |
 | Parent        | The parent table through the relationship, holding the parent permission's filter (none for a Global parent)          |
 | Custom Access | The permission's root filter                                                                                          |
+
+Only the outermost link of a branch is an `any` link; every link inside it is `inner`, at any depth. A many-to-many
+relationship, to a parent table or to the contact or account of the scope, goes through its intersect table. Under a Global
+parent the link is empty, so a row without a parent row is not reached. A contact or account that points at the row through
+its own lookup is not recorded: such a permission reaches no row through Dataverse.
 
 The permissions of one web role on one privilege are the branches of one filter; a Global one makes it unfiltered.
 Activity tables, custom activity tables included, share the activity privileges (`prvReadActivity`, ...) and their

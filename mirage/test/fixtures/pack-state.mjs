@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../api.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
+import { readStateFile } from '../../lib/state-storage.mjs';
 
 export const contactId = (n) => `33333333-3333-4333-8333-${String(n).padStart(12, '0')}`;
 export const mappings = {
@@ -65,7 +66,7 @@ export async function packStateFixture(t) {
   };
   /** Change the stored state between two starts. */
   const editState = async (edit) => {
-    const state = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    const state = await readStateFile(stateFile);
     edit(state);
     await fs.writeFile(stateFile, JSON.stringify(state));
   };

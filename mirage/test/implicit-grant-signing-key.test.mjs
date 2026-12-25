@@ -1,7 +1,7 @@
 // @test-kind contract: the implicitGrant.signingKeys project setting is Paqvilo's own configuration for the uploaded custom certificate of https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#custom-certificates; the per-test kinds below override it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPublicKey, createVerify, generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ import { parseSetting, runtimeOptions } from '../lib/config-keys.mjs';
 import { resolveProjectConfig } from '../lib/project-config.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { oneContactState, pemBody, verifies } from './support/signed-tokens.mjs';
 
 const CONTACT = 'c3000000-0000-4000-8000-000000000020';
 const THUMBPRINT_A = '0123456789ABCDEF0123456789ABCDEF01234567';
@@ -22,8 +23,6 @@ const pemPair = (modulusLength = 2048) => {
   const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
   return { privatePem, publicPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }) };
 };
-// The base64 body of a PEM block: what a leak of the key would contain in any encoding of the file.
-const pemBody = (pem) => pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
 
 async function workspace(t) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'implicit-grant-key-'));
@@ -62,10 +61,6 @@ async function call(route, { signingKeys, settings = {}, onKeyError } = {}) {
   });
   return res;
 }
-const verifies = (token, publicPem) => {
-  const [header, payload, signature] = token.split('.');
-  return createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(publicPem, signature, 'base64url');
-};
 
 // @test-kind contract: the setting's shape, path resolution and refusals are Paqvilo's own configuration contract.
 test('implicitGrant validates signing key entries and resolves key files against the project folder', () => {
@@ -234,14 +229,7 @@ test('a runtime signs with the configured key and never exposes the private key'
   const { site, keys } = await workspace(t);
   const pair = pemPair();
   const keyFile = await writeKey(path.join(keys, 'runtime.pem'), pair.privatePem);
-  const initial = {
-    version: 1,
-    mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' } },
-    tables: { contact: [{ contactid: CONTACT, fullname: 'Invented Contact', firstname: 'Invented' }] },
-    permissions: [],
-    settings: { permissionMode: 'enforce' },
-    simulator: { mode: 'local', pageMode: 'local', identity: { roles: [] }, live: { origin: null }, endpoints: [] },
-  };
+  const initial = oneContactState(CONTACT);
   const app = await createSimulator({
     sourceDir: site,
     stateFile: path.join(site, '..', 'state.json'),

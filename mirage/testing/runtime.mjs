@@ -8,6 +8,7 @@ import { VISITOR_OPTIONS, createPortalSession } from './sessions.mjs';
 import { LAUNCH_NAMES, createPersonaSession } from './personas.mjs';
 import { eventLineParts } from './event-line.mjs';
 import { CONNECTION_LOST, runtimeFailure } from './transport-failure.mjs';
+import { timeRequests } from '../lib/time-methods.mjs';
 import { TRACE_SETTING_NAMES } from '../lib/trace-settings.mjs';
 
 // A handle method that sends its options as the query of a route takes the names this route declares.
@@ -358,6 +359,15 @@ export async function connectRuntime({
       return response.json();
     });
   const configurationRequest = (route, options) => configuration(() => request(route, options));
+  // /_sim/api/time (time-control.mjs): the methods of the in-process simulator.time, without onChange. An advance runs the
+  // jobs that become due, so it has no client time-out.
+  const changeTime = (body = requiredArgument('runtime.time.request(body)', 'an action')) =>
+    configurationRequest('/time', { method: 'POST', body, ...(body.action === 'advance' ? { timeoutMs: 0 } : {}) });
+  const time = Object.freeze({
+    status: () => request('/time'),
+    ...timeRequests(changeTime, 'runtime.time'),
+    request: changeTime,
+  });
   const changeOperations = (body) => configurationRequest('/operations', { method: 'PATCH', body });
   // /_sim/api/trace (sim-trace-routes.mjs): the read methods of the in-process simulator.trace, settings, status,
   // configure and clear, and subscribe over the runtime's /_sim/events trace channel.
@@ -529,6 +539,7 @@ export async function connectRuntime({
       return request(`/audit/export?${listQueryOf(filters)}`);
     },
     trace,
+    time,
     async diagnostics(filters) {
       assertKnownOptions('runtime.diagnostics(filters)', filters, DIAGNOSTIC_FILTERS);
       return request(`/diagnostics${traceQuery(filters)}`);

@@ -8,6 +8,7 @@ import { createSimulator } from '../server.mjs';
 import { runDataCommand } from '../lib/data-generation.mjs';
 import { assertPermissionShape } from '../lib/permission-shape.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const RULE = { id: 'notes', entity: 'x_note', operations: ['read'], scope: 'global', roles: ['Member'] };
 const LISTS = ['operations', 'roles', 'roleIds', 'ownRoleIds', 'unresolvedRoleIds', 'disabledReasons'];
@@ -194,5 +195,5 @@ export default { id: 'contoso', name: 'Contoso', description: 'Invented pack', m
   assert.equal((await send('POST', '/datasets/items/refresh', {})).status, 200);
   assert.deepEqual(ids(), ['notes', 'second', 'third']);
   await generate();
-  assert.ok(JSON.parse(await fs.readFile(stateFile, 'utf8')).permissions.some(({ id }) => id === 'third'));
+  assert.ok((await readStateFile(stateFile)).permissions.some(({ id }) => id === 'third'));
 });

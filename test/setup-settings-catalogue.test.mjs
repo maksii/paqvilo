@@ -137,7 +137,10 @@ test('every example parses as YAML, passes its validator and holds no literal se
     if (MIRAGE_SETTINGS[top] && entry.scope !== 'catalogue') parseSetting(top, value[top], { base: process.cwd() });
     else if (top === 'organizations')
       catalogueRoot({ sites: { 'invented-portal': { source: '.' }, 'invented-partner': { source: '.' } }, ...value });
-    else if (entry.scope === 'catalogue') catalogueRoot(value);
+    else if (top === 'tenants') {
+      const site = (port) => ({ mirage: { runtime: { kind: 'dataverse-api' }, dataverse: { port } } });
+      catalogueRoot({ sites: { 'invented-sales': site(8791), 'invented-service': site(8792) }, ...value });
+    } else if (entry.scope === 'catalogue') catalogueRoot(value);
     else if (entry.scope === 'site')
       catalogueRoot({
         sites: { invented: top === 'source' || top === 'environments' ? value : { source: '.', ...value } },

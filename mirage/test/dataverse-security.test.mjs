@@ -201,11 +201,12 @@ test('ensureSecurityModel seeds organization, root unit, roles, SYSTEM user and 
   assert.deepEqual(t.role.map((r) => r.name).sort(), ['Basic User', 'System Administrator', 'System Customizer']);
   assert.ok(t.systemuser.some((u) => u.fullname === 'SYSTEM' && u.systemuserid === uuidV5(ORG, 'systemuser:SYSTEM')));
   // widget: 8 user-owned rights; region: 6 org-owned rights; six org-owned security tables: 6 each, and prvAssignRole. privilege and principalobjectaccess are
-  // OwnershipType None (standard file), so they get none; the four intersect tables own none; 23 miscellaneous privileges (17, plus prvExportCustomization, prvImportCustomization, prvSendAppNotification and the three for SharePointData).
-  assert.equal(t.privilege.length, 8 + 6 + 36 + 1 + 23);
-  // Admins: every privilege at Global (74), less the three System Administrator only privileges (two bypasses, prvBulkDelete) that System Customizer does not hold (71).
-  // Basic User: 8 widget rights + Global Read on 7 org-owned tables (region and the six security tables). Miscellaneous privileges reach no Basic User.
-  assert.equal(t.roleprivileges.length, 74 + 71 + 8 + 7);
+  // OwnershipType None (standard file), so they get none; the four intersect tables own none; 28 miscellaneous privileges (17, plus prvPortalApplication, prvExportCustomization, prvImportCustomization, prvSendAppNotification, the three for SharePointData and the reads of relationships, keys, choices and customizations).
+  assert.equal(t.privilege.length, 8 + 6 + 36 + 1 + 28);
+  // Admins: every privilege at Global (79), less the four System Administrator only privileges (two bypasses, prvBulkDelete, prvPortalApplication) that System Customizer does not hold (75).
+  // Basic User: 8 widget rights + Global Read on 7 org-owned tables (region and the six security tables). Of the miscellaneous privileges Basic User has the six that read definitions
+  // (live list-bg-enhanced c-meta, 2026-12-25, two runs).
+  assert.equal(t.roleprivileges.length, 79 + 75 + 8 + 7 + 6);
   assert.ok(
     !t.roleprivileges.some(
       (rp) =>
@@ -428,8 +429,8 @@ test('retrieveUserPrivileges and principalAccess report depths and access flags'
   const privs = p.retrieveUserPrivileges(basic.systemuserid);
   assert.equal(
     privs.length,
-    15,
-    '8 widget rights and Global Read on the 7 organization-owned tables (region and six security tables)',
+    21,
+    '8 widget rights, Global Read on the 7 organization-owned tables (region and six security tables) and the 6 reads of definitions (live list-bg-enhanced c-meta, 2026-12-25)',
   );
   const read = privs.find((x) => x.PrivilegeName === 'prvReadWidget');
   assert.equal(read.Depth, 'Basic');
@@ -976,7 +977,7 @@ test('privilegeDeniedError builds the same message as the denial, with the count
   assert.equal(built.message, thrown.message);
   assert.equal(built.status, 403);
   assert.equal(built.details.innerCode, '0x80040220');
-  assert.ok(built.message.includes(`roleCount=1, privilegeCount=15, accessMode=0)`), built.message);
+  assert.ok(built.message.includes(`roleCount=1, privilegeCount=21, accessMode=0)`), built.message);
   assert.ok(built.message.includes(`(Id=${privilegeId(ORG, 'prvCreateRegion')})`), built.message);
   assert.ok(built.message.includes(`context.Caller=${basic.systemuserid}.`), built.message);
 });

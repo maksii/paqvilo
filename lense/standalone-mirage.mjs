@@ -103,6 +103,11 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
   });
   return {
     ...standaloneBase,
+    // The organizations of a tenant are one set: `portals: all` starts and stops them together, as it does portals.
+    ...(selected.tenant && {
+      tenant: selected.tenant,
+      portals: args.portals ?? catalogue.settings.values.PAQVILO_PORTALS ?? catalogue.root.portals,
+    }),
     ...(selected.sourceProfiles ? { site, envName } : {}),
     selectedEnv: envName,
     ...(sourceSelection ? { sourceSelection } : {}),

@@ -40,11 +40,14 @@ const namesTag = (header, etag) =>
     .split(',')
     .some((item) => item.trim().replace(/^W\//, '') === etag);
 
-/** The kept answers of one organization: `read(request, answer)` gives the answer of a definition read. */
+/**
+ * The kept answers of one organization: `read(request, answer, permit)` gives the answer of a definition read. `permit` refuses
+ * a caller who may not have it: an answer that another caller's reads kept skips the checks of `answer`.
+ */
 export function createDefinitionReads({ store, metadata, typeLayout, notModified }) {
   let version;
   let reads = new Map();
-  return async function read({ origin, apiVersion, odata401, path, search, headers }, answer) {
+  return async function read({ origin, apiVersion, odata401, path, search, headers }, answer, permit = () => {}) {
     const address = decoded(path.replace(/^\/api\/data\/v[\d.]+\//i, ''));
     if (!isKept(address)) return answer();
     const current = metadata.etag().slice(1, -1);
@@ -57,6 +60,7 @@ export function createDefinitionReads({ store, metadata, typeLayout, notModified
     const key = `${odata401 ? '4.01' : '4.0'} ${origin}/api/data/${apiVersion}/${address}${search}`;
     const entry = reads.get(key) ?? { count: 0 };
     if (entry.body !== undefined) {
+      permit();
       if (namesTag(headers['if-none-match'], etag)) return notModified(etag);
       return {
         status: 200,

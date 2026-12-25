@@ -1,5 +1,7 @@
-import { createPrivateKey, createPublicKey, createSign, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createPrivateKey, createPublicKey, createSign, generateKeyPair, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { parseCookies } from './auth-session.mjs';
 import { normalizeThumbprint } from './implicit-grant-settings.mjs';
 import { CONTEXT_LANGUAGE_COOKIE } from './portal-languages.mjs';
@@ -19,18 +21,9 @@ import { uuidV5 } from './uuid-v5.mjs';
  * (https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#token-endpoint-details).
  * The platform signs with its site certificate, or with the uploaded custom certificate that
  * CustomCertificates/ImplicitGrantflow names by thumbprint. Locally, the implicitGrant.signingKeys setting
- * (implicit-grant-settings.mjs) supplies stable private key files; without one, the key pair is generated per runtime.
+ * (implicit-grant-settings.mjs) supplies private key files; without one, the site has a generated key
+ * (site-signing-key.mjs).
  */
-// Generate on first use and keep it for the life of the portal runtime, across source reloads.
-const localSigningKeys = new WeakMap();
-const unscoped = {};
-const siteKeys = (scope) => {
-  if (!localSigningKeys.has(scope)) {
-    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    localSigningKeys.set(scope, { privateKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) });
-  }
-  return localSigningKeys.get(scope);
-};
 
 const base64Url = (value) => Buffer.from(value).toString('base64url');
 const setting = (portal, name) =>
@@ -47,11 +40,19 @@ function tokenLifetime(portal) {
 // Custom certificates hold an RSA private key of at least 2048 bits
 // (https://learn.microsoft.com/power-apps/maker/portals/admin/manage-custom-certificates#add-new-certificate).
 const MINIMUM_KEY_BITS = 2048;
-const keyFileError = (file, reason) =>
+export const keyFileError = (file, reason) =>
   Object.assign(new Error(`The implicit grant signing key file ${file} ${reason}`), {
     code: 'IMPLICIT_GRANT_SIGNING_KEY_INVALID',
     file,
+    reason,
   });
+
+const generatePair = promisify(generateKeyPair);
+/** A new key as { privateKey, publicKeyPem }. */
+export async function generateSigningKey() {
+  const { publicKey, privateKey } = await generatePair('rsa', { modulusLength: MINIMUM_KEY_BITS });
+  return { privateKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+}
 
 /**
  * Reads a PEM RSA private key file and returns { privateKey, publicKeyPem }. A failure is an
@@ -81,6 +82,40 @@ export function readSigningKey(file) {
   return { privateKey, publicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }) };
 }
 
+// For a caller that names no site.
+let processKey = null;
+const processSigningKey = () => (processKey ??= generateSigningKey());
+
+const inside = (root, file) => {
+  const relative = path.relative(root, file);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+};
+/**
+ * Refuses a configured key file that cannot be used, or that is inside one of `sources` (portal exports and Solution
+ * folders), so a source checkout or a pac upload never carries it. The error names the setting, the file and the reason only.
+ */
+export async function assertSigningKeyFiles(implicitGrant, sources, setting = 'implicitGrant') {
+  const keys = implicitGrant?.signingKeys ?? [];
+  if (!keys.length) return;
+  const roots = await Promise.all(sources.map((root) => fs.promises.realpath(root).catch(() => path.resolve(root))));
+  for (const [index, { privateKeyFile }] of keys.entries()) {
+    const refuse = (reason) =>
+      Object.assign(new Error(`${setting}.signingKeys[${index}].privateKeyFile: ${reason}`), {
+        code: 'IMPLICIT_GRANT_SIGNING_KEY_INVALID',
+      });
+    try {
+      readSigningKey(privateKeyFile);
+    } catch (error) {
+      throw refuse(error.message);
+    }
+    const file = await fs.promises.realpath(privateKeyFile);
+    if (roots.some((root) => inside(root, file)))
+      throw refuse(
+        `${privateKeyFile} is inside a portal export or Solution folder; keep signing keys outside the sources.`,
+      );
+  }
+}
+
 // Configured keys by file, read again when the file's size or modification time changes.
 const configuredKeys = new Map();
 function configuredKey(file) {
@@ -101,13 +136,13 @@ function configuredKey(file) {
 
 /**
  * The key that signs this site's tokens: the configured key whose thumbprint CustomCertificates/ImplicitGrantflow
- * names, else the configured key without a thumbprint, else the runtime's generated key.
+ * names, else the configured key without a thumbprint, else the site's generated key.
  */
-function signingKeyOf({ portal, signingKeys, keyScope = unscoped }) {
+async function signingKeyOf({ portal, signingKeys, generatedKey = processSigningKey }) {
   const keys = Array.isArray(signingKeys) ? signingKeys : [];
   const named = normalizeThumbprint(setting(portal, 'CustomCertificates/ImplicitGrantflow'));
   const entry = (named && keys.find((key) => key.thumbprint === named)) ?? keys.find((key) => !key.thumbprint);
-  return entry ? configuredKey(entry.privateKeyFile) : siteKeys(keyScope);
+  return entry ? configuredKey(entry.privateKeyFile) : generatedKey();
 }
 
 /** Sign a compact RS256 JWT with the given private key. */
@@ -295,11 +330,11 @@ function refuseInput(res, portal, params, clock, locale) {
   return refusal ? tokenError(res, 400, ...refusal, clock, locale) : false;
 }
 
-// The key that signs, or null after answering the certificate error (PortalSTS0018). A configured key file that cannot
-// be used goes to onKeyError with its path and reason; the response names neither.
-function requestSigningKey(res, context, clock, locale) {
+// The key that signs, or null after answering the certificate error (PortalSTS0018). A key file that cannot be used goes
+// to onKeyError with its path and reason; the response names neither.
+async function requestSigningKey(res, context, clock, locale) {
   try {
-    return signingKeyOf(context);
+    return await signingKeyOf(context);
   } catch (error) {
     if (error.code !== 'IMPLICIT_GRANT_SIGNING_KEY_INVALID') throw error;
     context.onKeyError?.({ code: error.code, file: error.file, message: error.message });
@@ -309,9 +344,9 @@ function requestSigningKey(res, context, clock, locale) {
 }
 
 // The public key of the signing key for GET or HEAD /_services/auth/publickey; another method is not handled.
-function handlePublicKey(req, res, context, clock, locale) {
+async function handlePublicKey(req, res, context, clock, locale) {
   if (!['GET', 'HEAD'].includes(req.method)) return false;
-  const key = requestSigningKey(res, context, clock, locale);
+  const key = await requestSigningKey(res, context, clock, locale);
   if (!key) return true;
   res.writeHead(200, {
     'content-type': 'text/plain; charset=utf-8',
@@ -405,9 +440,9 @@ function portalUserClaims({ contactId, contact, identity, portal, tenantId }) {
  * signs it with the implicit grant key. The claims of an anonymous visitor are not recorded: issuer and times only.
  * It always answers: the token, or the signing key error that requestSigningKey wrote.
  */
-function portalUserToken(res, context, clock) {
+async function portalUserToken(res, context, clock) {
   const { identity, origin } = context;
-  const key = requestSigningKey(res, context, clock);
+  const key = await requestSigningKey(res, context, clock);
   if (!key) return;
   const now = Math.floor(clock() / 1000);
   const contactId = identity?.contactId ?? identity?.id ?? null;
@@ -434,7 +469,9 @@ function refuseTokenRead(res) {
 /**
  * Handle /_services/auth/token, /_services/auth/publickey and /_services/auth/portalusertoken. `contact` is the
  * signed-in contact row (or null), `origin` the site origin used as the issuer, `signingKeys` the
- * resolved implicitGrant.signingKeys (paths only), `tenantId` the tenant of the project's local Dataverse. `keyScope` owns the generated key and `onKeyError` is a diagnostic sink.
+ * resolved implicitGrant.signingKeys (paths only), `tenantId` the tenant of the project's local Dataverse. `generatedKey`
+ * answers the key of a site without a configured one (site-signing-key.mjs) and `onKeyError` and
+ * `reportRepeated(finding, path)` are diagnostic sinks.
  */
 export async function handleImplicitGrant(req, res, url, context) {
   const { portal, identity, contact, origin, portalId, clock = () => Date.now() } = context;
@@ -442,7 +479,7 @@ export async function handleImplicitGrant(req, res, url, context) {
   if (!route) return false;
   if (route === 'portalusertoken') {
     if (['GET', 'HEAD'].includes(req.method)) refuseTokenRead(res);
-    else if (req.method === 'POST') portalUserToken(res, context, clock);
+    else if (req.method === 'POST') await portalUserToken(res, context, clock);
     else return false;
     return true;
   }
@@ -464,11 +501,21 @@ export async function handleImplicitGrant(req, res, url, context) {
   const params = await parameters(req, url);
   if (refuseInput(res, portal, params, clock, locale)) return true;
   const clientId = params.client_id;
-  const key = requestSigningKey(res, context, clock, locale);
+  const key = await requestSigningKey(res, context, clock, locale);
   if (!key) return true;
   const now = Math.floor(clock() / 1000);
   const lifetime = tokenLifetime(portal);
   const scope = String(portalId ?? portal?.website?.id ?? '').toLowerCase();
+  if (!portalId)
+    context.reportRepeated?.(
+      {
+        code: 'IMPLICIT_GRANT_SCOPE_WEBSITE_ID',
+        severity: 'info',
+        message:
+          'The scp claim of the token is the website ID. A live site writes its portal ID there, and an export does not contain that ID. When an API checks scp, set observed.portalId to the portal ID from the admin center.',
+      },
+      url.pathname,
+    );
   const claims = idTokenClaims({ contactId, contact, identity, clientId, now, lifetime, origin, scope });
   const headers = {
     'content-type': 'application/jwt; charset=utf-8',

@@ -288,8 +288,24 @@ selects the rows outside the `under` set. On a table that is not hierarchical th
 <table> entity doesn't have a hierarchical relationship.". Outside any query scope the operators keep the
 unsupported-operator refusal.
 
+**A condition that is joined.** Dataverse joins one `under`, `eq-or-under`, `above` or `eq-or-above` condition of a table to
+the query instead of testing it in its filter (recorded 2026-12-25, two runs each). Every row must then meet the condition,
+also when it stands in an `or` with a link, a nested filter or an OData `any`, and Mirage answers the same rows
+(`mirage/lib/hierarchy-query.mjs`). The condition is tested where it stands
+
+- when the table has two hierarchy conditions, or only `not-under`,
+- when its `or` filter has another plain condition directly beside it,
+- when the table has a `link-entity` outside its filters, an OData request expands a lookup, or the query aggregates.
+
+Inside a link that only tests for rows (`any`, `not any`, `all`, `not all`, `exists`, `in`,
+`matchfirstrowusingcrossapply`, and an OData lambda) the joined condition fails with 500, inner code `0x80044150`. To get the
+rows of either part, write the hierarchy condition twice in the `or` filter, or read the ids first and use `in`. How a
+portal converts an OData `$filter` with such a condition is not recorded; Mirage evaluates that one as written.
+
 **Diagnostics.**
 
+- `HIERARCHY_CONDITION_JOINED` (warning): once per table and column when a joined condition stands in an `or`, so that rows
+  are missing without an error.
 - `HIERARCHY_DEPTH_EXCEEDED`: once per table when a walk exceeds `maxDepth` (default 100, a local bound: the native
   limit is not known). The walk stops there and returns the records found so far; it never throws.
 - `HIERARCHY_CYCLE`: once per table when a lookup loops back to a record already visited. The loop is not followed.

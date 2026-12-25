@@ -7,6 +7,14 @@ import vm from 'node:vm';
 // One RPC channel (Atomics.wait over a SharedArrayBuffer) carries every bridge to the parent
 // (exported-operations.mjs runExportedServerLogic): Dataverse CRUD, custom APIs, cloud flows and HTTP.
 class ConnectorTimeout extends Error {}
+// Server logic can answer the stack of an error: it names the lines of the logic and no file of this computer.
+const LOGIC_FILE = 'exported-server-logic.js';
+const logicStack = (error, frames) =>
+  [
+    String(error),
+    ...frames.filter((frame) => frame.getFileName() === LOGIC_FILE).map((frame) => `    at ${frame}`),
+  ].join('\n');
+Error.prepareStackTrace = logicStack;
 const rpc = (kind, args) => {
   const bytes = new SharedArrayBuffer(1024 * 1024);
   const control = new SharedArrayBuffer(8);
@@ -110,9 +118,10 @@ try {
     { Server, console: { log() {}, warn() {}, error() {} } },
     { codeGeneration: { strings: false, wasm: false } },
   );
+  vm.runInContext('Error', context).prepareStackTrace = logicStack; // NOSONAR: a constant that names the context's Error
   const name = workerData.operation;
   if (!/^[A-Za-z_$][\w$]*$/.test(name)) throw new Error('Invalid server-logic operation');
-  /* NOSONAR */ new vm.Script(workerData.code, { filename: 'exported-server-logic.js' }).runInContext(context, {
+  /* NOSONAR */ new vm.Script(workerData.code, { filename: LOGIC_FILE }).runInContext(context, {
     timeout: workerData.timeout,
   });
   /* NOSONAR: intentional local script execution or generated handler */ const result = await new vm.Script(

@@ -5,6 +5,7 @@
 // holds the site map table in the same layout, read from its own Learn page.
 import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
+import { HIERARCHICAL_STANDARD, standardReference } from './solution-standard.mjs';
 import { builtInKey } from './dataverse-elastic.mjs';
 import { untrackedMember } from './state-tracking.mjs';
 
@@ -12,8 +13,6 @@ const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
 const SITE_MAP_FILE = new URL('./dataverse-standard-sitemap.json', import.meta.url);
 const SET_TYPE = { bit: 'boolean', picklist: 'picklist', state: 'state', status: 'status' };
-// Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical).
-const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
 // Standard tables whose definition reports IsCustomizable false; the platform reports true for the others.
 const NOT_CUSTOMIZABLE = new Set(
   `activityparty appmodule appmodulecomponent attributemaskingrule backgroundoperation botcomponent
@@ -31,6 +30,23 @@ const NOT_CUSTOMIZABLE = new Set(
   sourcecontrolbranchconfiguration sourcecontrolcomponent sourcecontrolcomponentpayload sourcecontrolconfiguration
   systemform theme timezonedefinition timezonelocalizedname timezonerule transformationmapping
   transformationparametermapping virtualentitymetadata webresource workflowlog`.split(/\s+/),
+);
+
+// The platform's tables whose definition reports IsOptimisticConcurrencyEnabled false (live list-bg-enhanced c-look entities,
+// 2026-12-25, two runs over 1119 tables); every other table of the reference reports true.
+const NO_OPTIMISTIC_CONCURRENCY = new Set(
+  `appmodulecomponent asyncoperation audit bulkdeletefailure bulkdeleteoperation certificatecredential columnmapping
+  duplicaterecord duplicaterule duplicaterulecondition entity import importentitymapping importfile importjob importlog
+  importmap languagelocale lookupmapping mailboxtrackingfolder managedidentity mobileofflineprofile
+  mobileofflineprofileitem mobileofflineprofileitemassociation ownermapping picklistmapping plugintracelog position post
+  postcomment postfollow postregarding processsession queuemembership sdkmessageprocessingstepsecureconfig
+  serviceendpoint sharepointdocument socialactivity socialprofile solutioncomponentdefinition teamtemplate theme
+  transformationmapping transformationparametermapping workflowlog`.split(/\s+/),
+);
+// Tables with the flag that are not in the reference file.
+const OPTIMISTIC_CONCURRENCY = new Set(
+  `sdkmessagepair sdkmessagerequest sdkmessagerequestfield sdkmessageresponse sdkmessageresponsefield systemuserprofiles
+  systemuserroles teammembership teamprofiles teamroles`.split(/\s+/),
 );
 
 let file = null;
@@ -168,6 +184,13 @@ export const ownerNavigation = (logical) =>
 
 /** The default IsCustomizable value of a table. */
 export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);
+/** IsOptimisticConcurrencyEnabled of a platform table; null for one that was not recorded (a Dynamics 365 app's, for one). */
+export function optimisticConcurrencyOf(logical) {
+  if (NO_OPTIMISTIC_CONCURRENCY.has(logical)) return false;
+  return standardTableDef(logical) || OPTIMISTIC_CONCURRENCY.has(logical) ? true : null;
+}
+/** The standard tables with notes: the targets of a note's regarding column. A table has notes exactly when it is one. */
+export const standardNoteTables = () => standardSchema().targets['annotation/objectid'] ?? [];
 
 /** The parsed standard file (commit, licence, source, tables, relationships, optionSets), read once and frozen. */
 function loadStandard() {
@@ -210,6 +233,18 @@ export function standardSchema() {
     ),
   });
   return schema;
+}
+
+let relationshipIndex = null;
+/** A relationship of the platform's own tables by schema name, in any letter case; undefined when the reference has none. */
+export function standardRelationship(schemaName) {
+  relationshipIndex ??= new Map(
+    Object.values(standardSchema().relationships).map((rel) => [
+      rel.schemaName.toLowerCase(),
+      { ...rel, source: standardReference(rel.referencingEntity ?? rel.entity1) },
+    ]),
+  );
+  return relationshipIndex.get(String(schemaName ?? '').toLowerCase());
 }
 
 /** One standard table (logical name), with isActivity; null when the file does not list it. */

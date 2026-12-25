@@ -29,7 +29,8 @@ the module declares, or startup fails. Remove `dataPacks` if none are needed. So
 form, view and app definitions; packs supply your local data and trusted handlers. To run supported form JavaScript,
 command actions and standard field PCF controls, explicitly enable
 [trusted Solution extensions](model-driven-customizations.md). No `portals`, website record, portal origin or live
-reference is required.
+reference is required. To run several organizations with the same users, use
+[`tenants`](toolkit-integration.md#several-organizations-behind-one-authority) of a catalogue.
 
 ```sh
 npx --no-install paqvilo mirage inspect --project ./mirage.project.yml --json

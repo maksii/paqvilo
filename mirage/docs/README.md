@@ -14,6 +14,8 @@ separate project, with evidence under ignored `.paqvilo/`.
 - [Simulation administration](sim-administration.md): `/_sim/` routes and views, sign-in, administration origins,
   [health feed](sim-administration.md#health-feed), [Monitor](sim-administration.md#monitor),
   [views](sim-administration.md#views-and-host-awareness).
+- [Server time and dates of records](time.md): move or freeze what Mirage takes as now, let time pass, and make old data
+  recent, overdue or spread over a window.
 - [Request tracing](tracing.md): activities and steps, levels, `/_sim/api/trace`, `paqvilo mirage trace`.
 - [Standalone organization](standalone-organization.md): model-driven apps and the Dataverse API without a Power Pages
   export.

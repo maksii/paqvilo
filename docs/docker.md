@@ -71,7 +71,8 @@ Mirage binds only `127.0.0.1` and answers only a `127.0.0.1:<port>` Host header.
 relays each loopback listener to the container's own address on the same port, so `127.0.0.1:P:P` reaches it unchanged
 and every address Mirage prints works on the host.
 
-- **Use `127.0.0.1`**, not `localhost`: other Host headers get 403, in Docker as on the host.
+- **Use `127.0.0.1`**, not `localhost`: other Host headers get 403, in Docker as on the host. Only the Dataverse API can
+  take [public names](#a-gateway-with-public-names) that you list.
 - **The ephemeral range.** The administration (`/_sim/`), apps and sign-in listeners and persona instances take free
   ports. `--sysctl net.ipv4.ip_local_port_range="8800 8899"` keeps them in a range you publish whole; keep it apart
   from your fixed ports and from host programs.
@@ -81,7 +82,60 @@ and every address Mirage prints works on the host.
 - **Host network.** With `--network host` the runtimes listen on the host's own `127.0.0.1`: open them there. A Linux
   host needs no setup; Docker Desktop needs **Settings > Resources > Network > Enable host networking**, which is off at
   first. Nothing is relayed, so Mirage stays unreachable from other machines, and no port needs publishing.
+- **Pages for another container.** List the public name of the site in
+  [`publicOrigins`](../mirage/docs/runtime-identity.md#public-names-of-a-site) and send it to the portal's port through a
+  [gateway](#a-gateway-with-public-names). Set `PAQVILO_CONTAINER_RELAY_PORTS` to the ports of the gateway's names, so that
+  no other container reaches the administration.
+- **Web hooks to another container.** A registered web hook calls loopback only. List the origin of the service in
+  [`webhookOrigins`](../mirage/docs/dataverse-plugins.md#webhookorigins), for example `http://backend:8080`.
 - **Two containers** need different fixed ports and different ranges ([several instances](#several-instances)).
+
+### A gateway with public names
+
+An application that needs `https` addresses, such as `https://org.crm.example.com` and
+`https://login.microsoftonline.com`, reaches the Dataverse API through a TLS gateway in the same Compose project. List
+the names in the configuration, as on the host
+([public names](../mirage/docs/dataverse-api.md#public-names-through-your-gateway)):
+
+```yaml
+dataverse:
+  port: 9001
+  publicOrigins: [https://org.crm.example.com]
+  publicAuthority: https://login.microsoftonline.com
+```
+
+Add the gateway and your application to the compose file (`configs.content` needs Docker Compose 2.23.1 or later). The aliases lead the names to the gateway inside this network
+only:
+
+```yaml
+services:
+  gateway:
+    image: caddy:2
+    configs:
+      - { source: caddyfile, target: /etc/caddy/Caddyfile }
+    volumes: [gateway-data:/data]
+    networks:
+      default:
+        aliases: [org.crm.example.com, login.microsoftonline.com]
+configs:
+  caddyfile:
+    content: |
+      {
+        local_certs
+      }
+      org.crm.example.com, login.microsoftonline.com {
+        reverse_proxy mirage:9001
+      }
+volumes:
+  gateway-data:
+```
+
+The gateway keeps the `Host` header and rewrites nothing. Let the application trust its certificate authority,
+`/data/caddy/pki/authorities/local/root.crt`, for example with `NODE_EXTRA_CA_CERTS`. If you set
+`PAQVILO_CONTAINER_RELAY_PORTS`, include the Dataverse port. Do not publish the gateway's ports: anyone who reaches it can
+sign in as any user of the simulator. For several organizations, give each name the port of its organization and
+`login.microsoftonline.com` the port of the authority
+([several organizations](../mirage/docs/toolkit-integration.md#several-organizations-behind-one-authority)).
 
 ## Operate the container
 
@@ -125,7 +179,8 @@ paqvilo mirage whoami --url http://127.0.0.1:9787
 - **Another machine or a VM.** Forward the instance's fixed ports and its range to the same port numbers on your
   `127.0.0.1`, for example `ssh -L 9787:127.0.0.1:9787 -L 8850:127.0.0.1:8850 … user@vm`, then use the forwarded
   addresses. Mirage refuses any other address, so a forward to other port numbers, a reverse proxy or a public address
-  gets 403; keep the range small (`PAQVILO_CONTAINER_PORT_FIRST`/`LAST`) to forward it whole.
+  gets 403, except the names you list for the Dataverse API ([a gateway](#a-gateway-with-public-names)). Keep the range
+  small (`PAQVILO_CONTAINER_PORT_FIRST`/`LAST`) to forward it whole.
 
 ## Settings
 

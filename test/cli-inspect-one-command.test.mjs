@@ -56,10 +56,11 @@ test(
     const { run, write } = smallPortal(t);
     write('multi.yml', { version: 2, portals: [{ id: 'main', path: './portal' }] });
     const service = { mirage: { runtime: { kind: 'dataverse-api' } } };
-    for (const catalogue of [
-      'sites: [\n',
-      { sites: { contoso: { source: 'portal' } } },
-      { defaultSite: 'service', sites: { ...contosoCatalogue().sites, service } },
+    // Without a given source, a default site that has no portal is inspected itself; the other two cannot be used.
+    for (const [catalogue, status, kind] of [
+      ['sites: [\n', 1],
+      [{ sites: { contoso: { source: 'portal' } } }, 1],
+      [{ defaultSite: 'service', sites: { ...contosoCatalogue().sites, service } }, 0, 'dataverse-api'],
     ]) {
       write('paqvilo.config.yml', catalogue);
       for (const given of [
@@ -67,7 +68,8 @@ test(
         ['--project', 'multi.yml'],
       ])
         assert.equal((await answer(run, ...given, '--json')).status, 0, given.join(' '));
-      assert.equal((await answer(run, '--json')).status, 1);
+      const alone = await answer(run, '--json');
+      assert.deepEqual([alone.status, JSON.parse(alone.stdout).runtime?.kind], [status, kind]);
     }
   },
 );

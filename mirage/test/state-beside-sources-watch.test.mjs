@@ -238,6 +238,7 @@ test('only the files Mirage writes beside a state file are its output', () => {
     'azure-endpoints/keys.json',
     'connector-scripts/build/a.json',
     'mirage-vault.key',
+    'implicit-grant/a1000000-0000-4000-8000-000000000001.pem',
     'dataverse-ca.pem',
     'dataverse-ca.crt',
     'session-12.json',

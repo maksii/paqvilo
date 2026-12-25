@@ -62,6 +62,11 @@ for (const mode of MODES) {
       assert.equal(stored.documentbody, BODY);
       assert.equal(saved.includes(BODY.slice(0, 40)), true);
     }
+    // The raw value is the stored Base64 text (live list-bg-enhanced c-more note.file, 2026-12-25, two runs).
+    const raw = await h.call('GET', `annotations(${NOTE})/documentbody/$value`);
+    assert.equal(raw.status, 200);
+    assert.equal(raw.headers.get('content-type'), 'text/plain');
+    assert.equal(raw.buffer.toString(), `\ufeff${BODY}`, 'after the byte order mark of every raw value');
     let reads = 0;
     if (h.provider) {
       const get = h.provider.get;

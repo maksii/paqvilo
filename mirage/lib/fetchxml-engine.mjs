@@ -42,6 +42,12 @@ import {
   compileColumnComparison,
   compileOperator,
 } from './dataverse-conditions.mjs';
+import {
+  filtersWithJoinedHierarchy,
+  hierarchyInTestError,
+  joinedHierarchyCondition,
+  joinNarrowsFilter,
+} from './hierarchy-query.mjs';
 import { fiscalCalendar } from './fiscal-calendar.mjs';
 import { clusteredRows, emptyAggregate, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import { roundTripDouble } from './dataverse-json-reader.mjs';
@@ -80,6 +86,7 @@ const fileOfName = (name, definition) => {
 // The column a part of an image is named beside: the image's id column, none for the id itself.
 const imageHolder = (image) => (image.part === 'id' ? null : `${image.image}id`);
 export const SEMI_JOIN_TYPES = new Set(['any', 'not any', 'all', 'not all', 'exists', 'in']);
+const testsForRows = (type) => SEMI_JOIN_TYPES.has(type) || type === 'matchfirstrowusingcrossapply';
 export const FETCH_AGGREGATES = new Set(['count', 'countcolumn', 'sum', 'avg', 'min', 'max']);
 export const FETCH_DATE_GROUPINGS = new Set([
   'day',
@@ -1299,6 +1306,9 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     fail('Generic SQL error while evaluating an unfiltered ALL link.', 500, 'FetchXmlExecutionFailure', {
       innerCode: '0x80044150',
     });
+  for (const { attrs, children: parts } of plan.links)
+    if (testsForRows(attrs['link-type']) && joinedHierarchyCondition({ children: parts }))
+      throw hierarchyInTestError(attrs['link-type']);
   const collation = settings.collation ?? 'CI_AI';
   const now = ctx.now ?? Date.now();
   const { root } = plan;
@@ -2173,7 +2183,14 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     }
     if (beforeJoin.length) rows = rows.filter((row) => beforeJoin.every((predicate) => predicate(row)));
   } else {
-    const rootFilter = compileFilters(root, null);
+    const joined = plan.aggregate || ctx.rootHasPermissionLink ? null : joinedHierarchyCondition(root);
+    if (joined && joinNarrowsFilter(root, joined))
+      ctx.reportHierarchyJoin?.({
+        table: rootMapping.logicalName,
+        column: joined.attrs.attribute,
+        operator: joined.attrs.operator,
+      });
+    const rootFilter = compileFilters(joined ? { children: filtersWithJoinedHierarchy(root, joined) } : root, null);
     if (rootFilter) rows = rows.filter(rootFilter);
   }
   const applyJoinedFilters = (joined) =>

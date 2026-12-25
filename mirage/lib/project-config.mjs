@@ -31,7 +31,7 @@ import { jsonErrorPosition, withoutContent } from './path-options.mjs';
 import { nameChoices, expectedKeys } from './close-matches.mjs';
 import './provider-modules.mjs';
 import { codeComponentGuid } from './code-components.mjs';
-import { readSigningKey } from './auth-token.mjs';
+import { assertSigningKeyFiles } from './auth-token.mjs';
 
 const VERSIONS = [1, 2];
 const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
@@ -376,6 +376,14 @@ function applyObservedBasics(value, label, observed) {
       throw new Error(`${label}.webApiTwoDigitYearMax requires an integer from 99 through 9999`);
     observed.webApiTwoDigitYearMax = value.webApiTwoDigitYearMax;
   }
+}
+
+// How long a permission change takes to reach the generated roles of enhanced authorization (portal-authorization.mjs).
+function applyRecordFilterDelay({ recordFilterDelaySeconds: seconds }, label, observed) {
+  if (seconds == null) return;
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 86400)
+    throw new Error(`${label}.recordFilterDelaySeconds requires an integer from 0 through 86400`);
+  observed.recordFilterDelaySeconds = seconds;
 }
 
 const observedObject = (item) => item && typeof item === 'object' && !Array.isArray(item);
@@ -838,6 +846,7 @@ const OBSERVED_KEYS = [
   'tablePermissionGrantOrder',
   'odataPermissionGrantOrder',
   'webApiTwoDigitYearMax',
+  'recordFilterDelaySeconds',
   'webApiFetchXmlTransport',
   'webApiReadCache',
   'webApiSelfNnPermissionErrors',
@@ -879,6 +888,7 @@ export function observedConfig(value, label = 'observed') {
     );
   }
   applyObservedBasics(value, label, observed);
+  applyRecordFilterDelay(value, label, observed);
   applyObservedPermissionOrders(value, label, observed);
   applyObservedFetchSettings(value, label, observed);
   applyObservedPluginSources(value, label, observed);
@@ -928,6 +938,8 @@ function normalizePortal(entry, index) {
     deploymentProfile: entry.deploymentProfile ?? entry.deployment_profile ?? null,
     deploymentProfiles: entry.deploymentProfiles,
     platform: entry.platform,
+    // The public names of this portal; the setting's row checks them (config-keys.mjs publicOrigins).
+    ...(entry.publicOrigins != null && { publicOrigins: entry.publicOrigins }),
     ...contentPolicyDefaults(entry),
     solutionIds: solutions,
     reference: entry.reference == null ? null : String(entry.reference),
@@ -1235,40 +1247,6 @@ function resolveStandaloneSettings(settings, raw, base, inherited) {
   if (inherited.analysisLimits) settings.analysisLimits = inherited.analysisLimits;
 }
 
-const inside = (root, file) => {
-  const relative = path.relative(root, file);
-  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-};
-// Each configured implicit grant signing key file must read as a usable key and stay outside every portal export and
-// Solution folder, so a source checkout or a pac upload never carries it. A failure names the file and the reason only.
-async function validateImplicitGrantKeys(settings, portals, solutions) {
-  const keys = settings.implicitGrant?.signingKeys ?? [];
-  if (!keys.length) return;
-  const roots = await Promise.all(
-    [...portals.map((portal) => portal.sourceDir), ...solutions.map((solution) => solution.root)].map((root) =>
-      fs.realpath(root).catch(() => path.resolve(root)),
-    ),
-  );
-  for (const [index, key] of keys.entries()) {
-    const label = `implicitGrant.signingKeys[${index}].privateKeyFile`;
-    try {
-      readSigningKey(key.privateKeyFile);
-    } catch (error) {
-      throw Object.assign(new Error(`${label}: ${error.message}`), {
-        code: error.code ?? 'IMPLICIT_GRANT_SIGNING_KEY_INVALID',
-      });
-    }
-    const file = await fs.realpath(key.privateKeyFile);
-    if (roots.some((root) => inside(root, file)))
-      throw Object.assign(
-        new Error(
-          `${label}: ${key.privateKeyFile} is inside a portal export or Solution folder; keep signing keys outside the sources.`,
-        ),
-        { code: 'IMPLICIT_GRANT_SIGNING_KEY_INVALID' },
-      );
-  }
-}
-
 function validateModelDrivenTargets(settings, references) {
   const targetOrigins = new Set();
   for (const target of settings.modelDriven?.targets ?? []) {
@@ -1453,7 +1431,11 @@ async function resolveProject(
   const environmentVariables = parseSetting('environmentVariables', raw.environmentVariables ?? {});
   const settings = resolveProjectSettings(raw, runtime, base, diagnostics, inherited);
   validateModelDrivenTargets(settings, references);
-  if (checkSources) await validateImplicitGrantKeys(settings, portals, solutions);
+  if (checkSources)
+    await assertSigningKeyFiles(settings.implicitGrant, [
+      ...portals.map((portal) => portal.sourceDir),
+      ...solutions.map((solution) => solution.root),
+    ]);
   return {
     configFile: absoluteConfig,
     stateNamespace: createHash('sha256')

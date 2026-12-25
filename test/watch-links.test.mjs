@@ -155,9 +155,11 @@ test('a link in a root that is replaced, removed or loses its target is followed
   await edited('two/a/x.yml', 'root/f/link/a/x.yml');
   space.write('one/a/x.yml', 'the earlier target');
   space.write('root/f/z.yml', 'later');
-  await until('change root/f/z.yml');
+  const later = await until('change root/f/z.yml');
   await pause(200);
-  assert.deepEqual(seen, [], 'the earlier target is not watched');
+  // macOS can report one write twice; the earlier target would be named below the link.
+  const others = [...later, ...seen.splice(0)].filter((event) => event !== 'change root/f/z.yml');
+  assert.deepEqual(others, [], 'the earlier target is not watched');
   fs.rmSync(space.at('two'), { recursive: true });
   await until('unlink root/f/link/second.yml');
   space.write('two/again.yml');

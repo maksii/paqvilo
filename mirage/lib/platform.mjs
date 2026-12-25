@@ -604,19 +604,21 @@ export function injectRuntime(
   languages = null,
   // rootTraceId: the page's trace-store trace id; sent: shown the document as it leaves here (the caller's record of
   // what it answers), it changes nothing; injectedScripts: the response's injected-script marker under a nonce policy
-  // (lib/document-injection.mjs scriptMarker)
-  { rootTraceId = null, sent = null, site = {}, injectedScripts = null } = {},
+  // (lib/document-injection.mjs scriptMarker); pageClock: the script of page-clock.mjs, which must run first
+  { rootTraceId = null, sent = null, site = {}, injectedScripts = null, pageClock = '' } = {},
 ) {
   // The trace id travels in the x-sim-trace-id header and the runtime script only: a meta
   // element would shift every head child the platform renders (charset, viewport, links).
   // The $pages client API (lib/pages-client-api.js) runs right after the runtime, before authored scripts.
   // languages: the site's active website language codes (the client object's activeLanguages, $pages.languages.getAll).
-  let runtime = clientRuntime(token, revision, identity, traceId, {
-    ...pageSite(html),
-    ...(languages?.length ? { languages } : {}),
-    ...site,
-    rootTraceId,
-  });
+  let runtime =
+    pageClock +
+    clientRuntime(token, revision, identity, traceId, {
+      ...pageSite(html),
+      ...(languages?.length ? { languages } : {}),
+      ...site,
+      rootTraceId,
+    });
   if (html.includes(LOCAL_POWERBI_ATTRIBUTES)) runtime += `\n;(${installLocalPowerBi})();`;
   const mark = scriptMarker(injectedScripts);
   const script = hasPlatformBundles(html)

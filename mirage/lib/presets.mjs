@@ -14,6 +14,7 @@ import {
   LAZY_PRESET,
   OWNED_PRESET,
   PRESET_BODY,
+  STAMPED_PRESET,
   defineLazyPreset,
   discoverPacks,
   genericPresets,
@@ -42,8 +43,11 @@ export const builtinPresets = presetLibrary({ packs: defaultPacks });
 const lazyMeta = (library, id) =>
   hasOwn(library, id) ? (Object.getOwnPropertyDescriptor(library, id).get?.[LAZY_PRESET] ?? null) : null;
 const instantiatePreset = (library, id, context) => {
-  const create = Object.getOwnPropertyDescriptor(library, id)?.get?.[OWNED_PRESET];
-  return create ? create(context) : cloneStateData(library[id], { forkTables: Boolean(context?.records) });
+  const get = Object.getOwnPropertyDescriptor(library, id)?.get;
+  const stamp = context?.time?.stampOf(get?.[LAZY_PRESET]?.pack ?? null);
+  if (get?.[OWNED_PRESET]) return get[OWNED_PRESET](context && { records: context.records }, stamp);
+  const body = stamp && get?.[STAMPED_PRESET] ? get[STAMPED_PRESET](stamp) : library[id];
+  return cloneStateData(body, { forkTables: Boolean(context?.records) });
 };
 const compactDescriptor = (name, description, configurationPreset) => ({
   builtin: true,
@@ -67,13 +71,23 @@ const bodyKeys = [
 const isCompactDescriptor = (preset) => preset?.builtin === true && !bodyKeys.some((key) => hasOwn(preset, key));
 
 /** Refresh generated library entries; explicitly edited presets and mappings remain authoritative. */
-/* NOSONAR */ export function resolvePreset(
+export function resolvePreset(
   state = requiredArgument('resolvePreset(state, name)', 'a runtime state'),
   name,
   generatedPresets = builtinPresets,
   context,
 ) {
-  assertKnownOptions('resolvePreset(state, name, generatedPresets, context)', context, ['records']);
+  assertKnownOptions('resolvePreset(state, name, generatedPresets, context)', context, ['records', 'time']);
+  const preset = presetOf(state, name, generatedPresets, context);
+  if (!preset || !context?.time) return preset;
+  return context.time.prepare(preset, {
+    pack: lazyMeta(generatedPresets, name)?.pack ?? null,
+    mappings: state.mappings,
+    identify: (table, index) => presetRowId(table, name, index),
+  });
+}
+
+/* NOSONAR */ function presetOf(state, name, generatedPresets, context) {
   const copySaved = (value) => cloneStateData(value, { forkTables: Boolean(context?.records) });
   const saved = hasOwn(state.presets, name) ? state.presets[name] : undefined;
   const generatedHas = hasOwn(generatedPresets, name);
@@ -146,6 +160,7 @@ export function compactBuiltinPresets(presets, library = builtinPresets) {
   );
 }
 
+const presetRowId = (table, name, index) => sourceRecordId(table, `preset:${name}:${index}`);
 /**
  * Gives every row of a resolved preset without an ID one, so it can be opened, changed and deleted. The ID follows from
  * the preset, the table and the position of the row: applying the preset again makes the same row.
@@ -158,7 +173,7 @@ export function identifyPresetRows(name, preset, mappings) {
     if (!Array.isArray(rows) || pagedRecordsOf(rows)) continue;
     for (const [index, row] of rows.entries())
       if (row && !String(row[idColumn] ?? '').trim())
-        rows[index] = { ...row, [idColumn]: sourceRecordId(entity, `preset:${name}:${index}`) };
+        rows[index] = { ...row, [idColumn]: presetRowId(entity, name, index) };
   }
 }
 
@@ -191,16 +206,16 @@ export function presetRegistrations(library, id, { run = false } = {}) {
 }
 
 /** Apply a resolved preset's state sections in place (DataStore transaction body). */
-export function applyPresetSections(state, preset, { owned = false } = {}) {
+export function applyPresetSections(state, preset, { owned = false, stays } = {}) {
   const copy = owned ? (value) => value : clone;
   if (preset.personaCatalog !== undefined)
     state.personaCatalog = validatePersonaCatalog(
       preset.personaCatalog,
       `Preset ${preset.id ?? preset.name ?? 'unnamed'}`,
     );
-  resetDatasetSlices(state, preset);
   if (preset.tables) applyPresetTables(state, preset.tables, copy);
   if (preset.mappings) Object.assign(state.mappings, copy(preset.mappings));
+  resetDatasetSlices(state, preset, stays);
   applyPresetSectionsByKey(state, preset, copy);
   if (preset.settings) Object.assign(state.settings, copy(preset.settings));
   applyPresetSimulator(state, preset, copy);
@@ -264,7 +279,7 @@ export function bootstrapPresetLibrary({
       defineLazyPreset(library, id, entry, {
         pack: pack.id,
         detached: true,
-        finish: (body, { owned = false } = {}) => {
+        finish: (body, { owned = false, stamp } = {}) => {
           // These sections are composed separately; cloning the whole body first
           // temporarily duplicates every generated business row for no purpose.
           const { mappings: bodyMappings, tables: bodyTables, ...rest } = body;
@@ -278,7 +293,7 @@ export function bootstrapPresetLibrary({
               ...(bodyTables ? { tables: { ...clone(importedTables), ...copy(bodyTables) } } : {}),
             },
             metadata?.schema,
-            { owned: true },
+            { owned: true, stamp },
           );
         },
       });

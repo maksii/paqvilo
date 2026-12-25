@@ -128,6 +128,8 @@ export function createModelDrivenWebApi({ organization }) {
           environmentId: runtime.environmentId,
           host: hostname,
           clock: runtime.clock,
+          tokenClock: runtime.tokenClock,
+          elapsedClock: runtime.elapsedClock,
           limits: runtime.limits,
         }),
       );

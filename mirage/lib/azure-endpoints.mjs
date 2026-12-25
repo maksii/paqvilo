@@ -118,6 +118,7 @@ export function createAzureEndpoints({
         service,
         accounts,
         key: keys.storage,
+        clock: store.clock,
         host: HOST,
         port,
         route,

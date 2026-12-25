@@ -58,12 +58,12 @@ function checkNamedCaller(inputs, verdict) {
 
 /**
  * Checks the caller of an HTTP Request trigger. `inputs` are the trigger's resolved inputs; `caller(header)` reads the
- * Authorization header as { ok, reason, claims, email } (dataverse-auth.mjs verifyBearer), or is null in a runtime that issues no
+ * Authorization header as { ok, reason, claims, email } or a promise of it (dataverse-auth.mjs verifyBearer), or is null in a runtime that issues no
  * tokens; `signature` is that of the URL: 'valid', 'invalid' or 'none'. Answers whether the caller was checked, and throws when
  * it may not trigger the flow. The refusals are recorded (hosted flows, 2026-12-23, two runs), except for a runtime without
  * tokens: it does not read the header, and a trigger for named callers needs the signature of its URL there.
  */
-export function checkTriggerCaller(inputs, caller, { authorization, signature }) {
+export async function checkTriggerCaller(inputs, caller, { authorization, signature }) {
   const open = openToAnyone(inputs);
   if (!caller && !open) {
     if (signature !== 'valid')
@@ -74,7 +74,7 @@ export function checkTriggerCaller(inputs, caller, { authorization, signature })
       );
     return false;
   }
-  const verdict = (/^Bearer\b/i.test(authorization ?? '') && caller?.(authorization)) || {
+  const verdict = (/^Bearer\b/i.test(authorization ?? '') && (await caller?.(authorization))) || {
     ok: false,
     reason: 'missing',
   };

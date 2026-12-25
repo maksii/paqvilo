@@ -108,6 +108,7 @@ import { statusFromHttp } from './trace-store.mjs';
 import { decimalCell, xlsxWorkbook } from './xlsx-writer.mjs';
 import { applyPcfGridFilter, pcfGridUpdate } from './pcf-grid-query.mjs';
 import { requestChunks } from './http-body.mjs';
+import { clockFunction, systemClock, tokenNow } from './runtime-clock.mjs';
 
 /*
  * Local equivalents of the native Power Pages grid, lookup, subgrid, notes and
@@ -931,13 +932,13 @@ async function handleCalendarService(req, res, url, context, websiteId) {
     const range = calendarRange(url.searchParams);
     if (range.error && route.kind !== 'icalendar')
       return (sendCalendarJson(res, { success: 0, error: CALENDAR_RANGE_ERRORS[range.error] }), true);
-    const { from, to } = range.error ? downloadRange(context.store?.clock?.now() ?? Date.now()) : range;
+    const { from, to } = range.error ? downloadRange(timeOf(context)) : range;
     const events = await calendarEventRows(model, route, url, context, { from, to });
     if (!events)
       return (sendCalendarJson(res, { success: 0, error: "You don't have permissions to view these records." }), true);
     if (route.kind === 'icalendar') {
       // Captured headers: private caching, no attachment disposition, no pragma or expiry.
-      const body = Buffer.from(calendarIcs(events, { host: url.hostname }));
+      const body = Buffer.from(calendarIcs(events, { host: url.hostname, now: timeOf(context) }));
       res.writeHead(200, {
         'content-type': 'text/calendar; charset=utf-8',
         'cache-control': 'private',
@@ -967,7 +968,7 @@ function sendCalendarFailure(req, res, error, { route, context, url }) {
   context.recordDiagnostic?.({ code: error.code, severity: 'warning', message: error.message, path: url.pathname });
   if (route.kind === 'icalendar') {
     res[HTTP_ERROR] = { code: error.code, message: error.message };
-    return sendPlatformError(req, res, context.portal);
+    return sendPlatformError(req, res, context);
   }
   sendCalendarJson(res, { success: 0, error: 'There was a problem loading data for this calendar.' });
 }
@@ -1020,12 +1021,14 @@ function sendCalendarJson(res, value) {
   res.end(body);
 }
 
+// The time of a request's store, which a person can move (server-clock.mjs).
+const timeOf = (context) => clockFunction(context.store?.clock ?? systemClock)();
 function serveCalendarLanguage(req, res, context, culture) {
   const body = Buffer.from(
     calendarLanguageScript(/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(culture) ? culture : 'en-US'),
   );
   // A day of private caching from the render time; Vary: * on every answer.
-  const now = Date.now();
+  const now = timeOf(context);
   res.writeHead(200, {
     'content-type': 'text/javascript; charset=utf-8',
     'cache-control': 'private, max-age=86400',
@@ -1668,7 +1671,7 @@ const METAFILTER_REFUSED = 'MetaFilterRefused';
  * two runs). The grid answers the text as its 500 body.
  */
 const fixedConditionCheck =
-  (table, { metadata, attributeId }) =>
+  (table, { metadata, attributeId, store }) =>
   ({ attribute, operator }) => {
     if (!CHOICES_OPERATORS.has(operator)) return;
     try {
@@ -1678,6 +1681,7 @@ const fixedConditionCheck =
         attribute,
         table,
         attributeId: attributeId?.(table, attribute) ?? '',
+        now: timeOf({ store }),
       });
     } catch (error) {
       fail(error.message, 500, METAFILTER_REFUSED);
@@ -2824,7 +2828,7 @@ async function serveSolutionWebResource(req, res, url, context) {
           () => 'text/plain; charset=utf-8',
         ),
     );
-    const now = Date.now();
+    const now = timeOf(context);
     // An HTML web resource is served as a page: text/html with the page cache headers; other types
     // keep the private 30-day caching.
     if (/\.html?$/i.test(match[1]))
@@ -2941,6 +2945,7 @@ function verifiedManagedFrameworkResource(bundle, path, context) {
         contentType: equivalent.type,
         frameOptions: siteHeaders(context.portal ?? {})['x-frame-options'],
         modified,
+        now: timeOf(context),
       })
     : { 'content-type': equivalent.type, 'cache-control': 'no-cache' };
   // Script resources registered by a control carry their own type (the RadCaptcha resources are text/javascript).
@@ -3791,12 +3796,12 @@ async function runRecordActionService(key, body, context) {
       runFormMessage: context.runRecordMessage,
       writeProvider: writes,
       hostChange: context.change,
-      now: new Date(),
+      now: new Date(timeOf(context)),
     });
   const stateValues = nativeActionStateValues(entity, key, { metadata: context.metadata, store, row });
   if (!stateValues)
     fail('Record actions require unambiguous state and status metadata', 501, 'FormActionStateUnresolved');
-  const closeActivity = nativeCloseActivity(key, { configured: {}, resolution, now: new Date() });
+  const closeActivity = nativeCloseActivity(key, { configured: {}, resolution, now: new Date(timeOf(context)) });
   await context.change(() =>
     portalWrite(context, async (operations) => {
       assertActionSource(key, store.get(entity, id, { admin: true }));
@@ -4284,7 +4289,7 @@ const fileSizeDisplay = (bytes) =>
     )?.[0];
     const values = {
       notetext: `${notesFilter(context.portal)}${text}`,
-      subject: `Note created on ${noteStamp(new Date())} by ${fullname} [contact:${contact}]${body.isPrivate ? ' *PRIVATE*' : ''}`,
+      subject: `Note created on ${noteStamp(new Date(timeOf(context)))} by ${fullname} [contact:${contact}]${body.isPrivate ? ' *PRIVATE*' : ''}`,
       objecttypecode: parentMapping.logicalName,
       ...(navigation
         ? { [`${navigation}@odata.bind`]: `/${parentMapping.entitySet}(${id})` }
@@ -4803,7 +4808,7 @@ async function handleAnnotation(req, res, id, context) {
   // (attachment;filename*=UTF-8''<name>), cached privately for an hour, last modified when the note was.
   const signedIn = Boolean(context.identity?.contactId || context.identity?.id);
   const modified = Date.parse(note.modifiedon ?? '');
-  const now = context.store?.clock?.now?.() ?? Date.now();
+  const now = timeOf(context);
   res.writeHead(200, {
     'content-type': /;\s*charset=/i.test(type) ? type : `${type}; charset=utf-8`,
     'content-length': bytes.length,
@@ -4893,7 +4898,7 @@ const exportDisposition = ({ type, name }) =>
  */
 function serveExport(req, res, url, context) {
   const key = url.searchParams.get('key');
-  if (!key && /\/download-as-csv\//i.test(url.pathname)) return sendPlatformError(req, res, context.portal);
+  if (!key && /\/download-as-csv\//i.test(url.pathname)) return sendPlatformError(req, res, context);
   const owner = exportOwner(req, context);
   const downloads = downloadsOf(context);
   const stored = key && owner ? downloads.get(key) : null;
@@ -5037,9 +5042,10 @@ export function antiForgeryCookie(csrf) {
       portalId: (context.config?.observed ?? context.portal?.observed)?.portalId,
       signingKeys: context.implicitGrant?.signingKeys,
       tenantId: context.tenantId,
-      keyScope: context.store,
+      generatedKey: context.siteSigningKey,
       onKeyError: context.recordDiagnostic,
-      ...(context.store?.clock ? { clock: () => context.store.clock.now() } : {}),
+      reportRepeated: context.recordPageFinding,
+      ...(context.store?.clock ? { clock: () => tokenNow(context.store.clock) } : {}),
     })
   )
     return true;
@@ -5481,7 +5487,7 @@ export function antiForgeryCookie(csrf) {
     if (error.portalRefusal) sendPortalRefusal(res, url, context, error);
     else if (error.code === NOT_A_SCRIPT_REQUEST) {
       res[HTTP_ERROR] = { code: error.code, message: error.message };
-      sendPlatformError(req, res, context.portal);
+      sendPlatformError(req, res, context);
     } else sendError(res, error);
     return true;
   }

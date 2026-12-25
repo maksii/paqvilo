@@ -43,6 +43,11 @@ export function companionCredentials(service, { dataverse, applications, managed
   if (!service.clientId) return identity;
   const app = applications.find((candidate) => candidate.appId === service.clientId.toLowerCase());
   if (!app || app.publicClient) throw new Error('Companion clientId requires a seeded local confidential application.');
+  // A generated secret is known to this runtime alone, and the authority that has to check it is another one.
+  if (!app.secretEnvironmentVariable && dataverse.trustedAuthority)
+    throw new Error(
+      `Companion clientId ${app.appId} needs secretEnvironmentVariable: its tokens come from the authority of another runtime.`,
+    );
   const secret = app.secretEnvironmentVariable
     ? process.env[app.secretEnvironmentVariable]
     : provision(dataverse.organization, app.appId, revocations);

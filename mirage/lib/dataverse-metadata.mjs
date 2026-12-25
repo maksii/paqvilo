@@ -1,3 +1,4 @@
+import { createRevisionMemo } from './revision-memo.mjs';
 import {
   METADATA_ENTITY_SETS,
   METADATA_ENTITY_TYPE_CSDL,
@@ -37,9 +38,11 @@ import {
   SYSTEM_COLUMNS,
   relationshipsOf,
   selfInverseName,
+  optimisticConcurrencyOf,
   standardEntitySet,
   standardFields,
   standardGlobalOptionSets,
+  standardNoteTables,
   standardRelationshipsFor,
   standardTableDef,
 } from './dataverse-standard.mjs';
@@ -870,10 +873,10 @@ function managedMembers(meta, contracts) {
 
 // attribute-metadata.mjs reports enum members by number (the grid shape: Format, ImeMode); the Web API names them, as the
 // SOAP serializer does through the same table (ENUM_MEMBERS).
+const ENUM_MEMBERS_BY_CONTRACT = Map.groupBy(Object.entries(ENUM_MEMBERS), ([key]) => key.slice(0, key.indexOf('.')));
 function enumMembers(meta, contracts) {
   for (const contract of contracts) {
-    for (const [key, names] of Object.entries(ENUM_MEMBERS)) {
-      if (!key.startsWith(`${contract}.`)) continue;
+    for (const [key, names] of ENUM_MEMBERS_BY_CONTRACT.get(contract) ?? []) {
       const name = key.slice(contract.length + 1);
       if (typeof meta[name] === 'number' && names[meta[name]] !== undefined) meta[name] = names[meta[name]];
     }
@@ -1686,6 +1689,9 @@ function exportedColumnAttribute(src, attribute, byName) {
 // changeLog: the metadataLog array (or a function returning it), see the entry shape above. extraCsdl: CSDL text appended to $metadata
 // (the registry's csdlFragments()). clock: ms epoch; the seeded stamp (seq 0) is dated at creation, and expiry is measured from it.
 // revision: optional key that changes whenever the tables may have changed; with it, $metadata is built once per revision.
+// definitionsRevision: a key that changes with the definitions of tables, columns and relationships, or null inside a
+// transaction; with it, the column definitions and the property order of a table are derived once. settled(): whether no
+// transaction is open, so that what is derived now may be kept.
 export function createMetadataService({
   organizationId,
   schema,
@@ -1700,8 +1706,11 @@ export function createMetadataService({
   extraCsdl,
   clock = () => Date.now(),
   revision,
+  definitionsRevision = () => null,
+  settled = () => true,
   observedMetadataVersion,
 }) {
+  const derived = createRevisionMemo(definitionsRevision, settled);
   const read = (source) => (typeof source === 'function' ? source() : source) ?? null;
   const schemaRoot = () => read(schema);
   const mappingRoot = () => read(mappings) ?? {};
@@ -1909,13 +1918,17 @@ export function createMetadataService({
       ChangeTrackingEnabled: boolOf(
         src.s?.changeTrackingEnabled ?? src.m?.changeTrackingEnabled ?? dm.ChangeTrackingEnabled ?? false,
       ),
-      // Optimistic concurrency is enabled by default for custom tables. System-table support varies;
-      // a supplied Solution/mapping fact wins and an unknown system table is not asserted enabled or disabled.
+      // A supplied Solution or mapping fact wins. Else every custom, virtual and elastic table has it, a custom intersect
+      // table does not, and the platform's tables differ (live list-bg-enhanced c-look entities, 2026-12-25, two runs). An
+      // unknown system table is not asserted enabled or disabled.
       IsOptimisticConcurrencyEnabled:
         src.s?.isOptimisticConcurrencyEnabled ??
         src.m?.isOptimisticConcurrencyEnabled ??
-        (PREFIX.test(src.logical) && !src.isVirtual && !elastic ? true : null),
+        (PREFIX.test(src.logical) || src.isVirtual || elastic
+          ? !(src.s?.isIntersect || src.m?.intersect)
+          : optimisticConcurrencyOf(src.logical)),
       IsAuditEnabled: auditFlag(dm.IsAuditEnabled ?? src.s?.isAuditEnabled ?? false, true, 'canmodifyauditsettings'),
+      ...(src.def ? { HasNotes: src.s?.relatedNotes ?? standardNoteTables().includes(src.logical) } : {}),
     };
     // Elastic tables take no charts or duplicate detection (the CanManyToMany message refuses their N:N relationships;
     // EntityMetadata has no such property).
@@ -2052,6 +2065,22 @@ export function createMetadataService({
   }
 
   // Full AttributeMetadata from exported column facts when present, else the compact shape from the field.
+  // The tables a note can be about: the stated ones and each table whose notes a Solution or the metadata API switched on.
+  // The platform lists exactly the tables with HasNotes (live list-bg-enhanced c-look noteTargets, 2026-12-25, two runs).
+  function addNoteTables(src, name, meta) {
+    if (src.logical !== 'annotation' || name !== 'objectid') return;
+    const created = Object.entries(mappingRoot()).filter(
+      ([, mapping]) => mapping?.dataverseMetadata?.HasNotes === true,
+    );
+    meta.Targets = [
+      ...new Set([
+        ...(meta.Targets ?? []),
+        ...(schemaRoot()?.targets?.['annotation/objectid'] ?? []),
+        ...created.map(([logical]) => logical),
+      ]),
+    ].sort((a, b) => Number(a > b) - Number(a < b));
+  }
+
   function attributeOf(src, name, def) {
     const id = name === src.idColumn;
     // ownerid is the owner lookup whatever type the export or mapping gives it.
@@ -2118,6 +2147,7 @@ export function createMetadataService({
       ...meta.IsAuditEnabled,
       Value: boolOf(mappedAudit ?? dm.IsAuditEnabled ?? meta.IsAuditEnabled?.Value ?? false),
     };
+    addNoteTables(src, name, meta);
     applyAttributeVisibility(src, name, facts, meta);
     bindOptionSet(meta, src, name, type, def);
     const shaped = Object.assign(withOverrides(meta, dm), {
@@ -3321,36 +3351,40 @@ export function createMetadataService({
     httpSelfLookup,
     httpNavigationNames,
     httpPropertyOrder(logical) {
-      const src = source(logical);
-      if (!src) return undefined;
-      const properties = attributesOf(src)
-        .filter((attribute) => attribute.IsValidODataAttribute !== false)
-        .map((attribute) => ({
-          name: stemOf(attribute) === 'Lookup' ? `_${attribute.LogicalName}_value` : attribute.LogicalName,
-        }))
-        .sort(sourcePropertyComparator(src))
-        .map((property) => property.name);
-      // A projected platform lookup can be present without an attribute declaration. Use the full
-      // captured order for ranking only. Field admission still comes from recordFields.
-      const declared = mappedODataPropertyOrder(src.m) ?? mappedODataPropertyOrder(src.s);
-      return declared ? [...new Set([...declared, ...properties])] : properties;
+      return derived(`order|${logical}`, () => {
+        const src = source(logical);
+        if (!src) return undefined;
+        const properties = attributesOf(src)
+          .filter((attribute) => attribute.IsValidODataAttribute !== false)
+          .map((attribute) => ({
+            name: stemOf(attribute) === 'Lookup' ? `_${attribute.LogicalName}_value` : attribute.LogicalName,
+          }))
+          .sort(sourcePropertyComparator(src))
+          .map((property) => property.name);
+        // A projected platform lookup can be present without an attribute declaration. Use the full
+        // captured order for ranking only. Field admission still comes from recordFields.
+        const declared = mappedODataPropertyOrder(src.m) ?? mappedODataPropertyOrder(src.s);
+        return declared ? [...new Set([...declared, ...properties])] : properties;
+      });
     },
 
     // Read admission and JSON projection consume the same derived definitions as $metadata. Write handlers
     // keep their source declarations; recognizing a platform read companion does not make it writable.
     recordFields(logical, { includeNonOData = false } = {}) {
-      const src = source(logical);
-      if (!src) return null;
-      const all = recordFieldsOf(src);
-      return includeNonOData
-        ? all
-        : Object.fromEntries(
-            Object.entries(all).filter(
-              ([, field]) =>
-                (field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) !==
-                false,
-            ),
-          );
+      return derived(`${includeNonOData ? 'all' : 'odata'}|${logical}`, () => {
+        const src = source(logical);
+        if (!src) return null;
+        const all = recordFieldsOf(src);
+        return includeNonOData
+          ? all
+          : Object.fromEntries(
+              Object.entries(all).filter(
+                ([, field]) =>
+                  (field.dataverseMetadata?.IsValidODataAttribute ?? field.columnMetadata?.isValidODataAttribute) !==
+                  false,
+              ),
+            );
+      });
     },
 
     objectTypeCode: (logical) => objectTypeCode(logical),

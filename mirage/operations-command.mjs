@@ -33,7 +33,8 @@ const operationEntry = (item) => ({
   ...(item.kind === 'plugin-step' ? { uploadedAssembly: Boolean(item.uploadedAssemblyId) } : {}),
 });
 
-async function connect({ origin, project, ...selection }) {
+/** The running runtime that --origin, --project or the options of a catalogue site select. */
+export async function connect({ origin, project, ...selection }) {
   if (origin || project) return connectRuntime({ origin, project });
   const { standaloneSiteOrigin } = await import('./lib/site-runtime.mjs');
   const { config, site, env, repo, 'source-profile': sourceProfile } = selection;
@@ -109,8 +110,8 @@ async function run(args, print) {
   for (const line of action === 'list' ? listLines(result) : changeLines(result)) print(printable(line));
 }
 
-/** Runs `paqvilo mirage operations` with these arguments and resolves to its exit code: 0, or 1 for a failure. */
-export async function runOperationsCommand(args, { stdout = process.stdout, stderr = process.stderr } = {}) {
+/** The exit code of a command that asks a running runtime: 0, or 1 for a failure, which is reported. */
+export async function runtimeCommand(run, args, { stdout = process.stdout, stderr = process.stderr } = {}) {
   try {
     await run(args, (line) => stdout.write(`${line}\n`));
     return 0;
@@ -121,3 +122,6 @@ export async function runOperationsCommand(args, { stdout = process.stdout, stde
     return 1;
   }
 }
+
+/** Runs `paqvilo mirage operations` with these arguments and resolves to its exit code: 0, or 1 for a failure. */
+export const runOperationsCommand = (args, streams) => runtimeCommand(run, args, streams);

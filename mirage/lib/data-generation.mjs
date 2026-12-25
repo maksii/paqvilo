@@ -30,6 +30,9 @@ import { guidKey } from './dataverse-values.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { appendStoredRecord, batchRecordEdits, pagedRecordsOf, readRecordValues } from './record-tables.mjs';
 import { compactRecordGraph } from './record-compaction.mjs';
+import { takeSeeds } from './record-date-log.mjs';
+import { stateSeedTime } from './record-date-seeds.mjs';
+import { systemClock } from './runtime-clock.mjs';
 
 const clone = cloneStateData;
 const own = (value, key) => (value != null && Object.hasOwn(value, key) ? value[key] : undefined);
@@ -489,6 +492,11 @@ function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds
   const seeds = captureSeeds?.(result, selected);
   mergeMappings(result.mappings, fragment.mappings);
   mergeRows(result, fragment.tables, report.generated, { patchRows, recorder });
+  if (recorder) {
+    const added = (table) => recorder.keys(table);
+    takeSeeds(result, basePreset, { added });
+    takeSeeds(result, fragment, { added, patched: patchRows === true });
+  }
   assertDatasetAlternateKeys(result.mappings, result.tables, selected, result.settings?.collation, seeds);
   mergeDatasetCatalog(result, fragment, basePreset, packId, groupMetadata);
   const pluginIds = mergeDatasetPlugins(result, fragment.plugins);
@@ -517,10 +525,19 @@ export async function applyStartupDatasets(state, datasets, sources) {
   }
 }
 
+// The dates of a fragment as its rows are stored: `$time` values, and `asOf` (record-date-seeds.mjs).
+const withDates = (fragment, context, options) =>
+  withDatasetCode(() => context?.time?.prepare(fragment, options) ?? fragment);
+
 async function loadDataset(state, item, { packs, library, records, portal, metadata, refuseContradictingRoles }) {
-  const { packId, fragment: supplied, version } = await startupDataset(packs, item, { portal, metadata, ...records });
-  const fragment = finishRecordSources(supplied);
-  withDatasetCode(() => validateDatasetBody(fragment, 'Dataset ' + item.id));
+  const {
+    packId,
+    fragment: supplied,
+    version,
+  } = await startupDataset(packs, item, { portal, metadata, records: records?.records });
+  const finished = finishRecordSources(supplied);
+  withDatasetCode(() => validateDatasetBody(finished, 'Dataset ' + item.id));
+  const fragment = withDates(finished, records, { pack: packId, mappings: state.mappings });
   const basePreset = fragment.base ? resolvePreset(state, fragment.base, library, records) : null;
   if (fragment.base && !basePreset)
     throw datasetError(
@@ -662,7 +679,11 @@ export function mergeDataset(state, fragment, options) {
       'groupMetadata',
     ]);
   });
-  return mergeDatasetState(state, fragment, options);
+  withDatasetCode(() => validateMerge(state, fragment, options ?? {}));
+  const context = { time: stateSeedTime(state, systemClock.now()) };
+  const dated = (body) => withDates(body, context, { mappings: state.mappings });
+  const settings = options?.basePreset ? { ...options, basePreset: dated(options.basePreset) } : options;
+  return mergeDatasetState(state, dated(fragment), settings);
 }
 
 async function withOfflineResources(run) {
@@ -850,12 +871,14 @@ async function generateDataCommand({
       lcid,
       dataModel,
     });
-    const fragment = finishRecordSources(
-      await pack.dataset({ profile, seed, counts, portal, metadata, ...source.recordContext() }),
+    const context = source.recordContext();
+    const supplied = finishRecordSources(
+      await pack.dataset({ profile, seed, counts, portal, metadata, records: context.records }),
     );
-    withDatasetCode(() => validateDatasetBody(fragment, 'Dataset'));
+    withDatasetCode(() => validateDatasetBody(supplied, 'Dataset'));
+    const fragment = withDates(supplied, context, { pack: packId, mappings: input.mappings });
     const library = presetLibrary({ packs: [pack] });
-    const basePreset = fragment.base ? resolvePreset(input, fragment.base, library, source.recordContext()) : null;
+    const basePreset = fragment.base ? resolvePreset(input, fragment.base, library, context) : null;
     if (fragment.base && !basePreset) throw new Error(`Base preset '${fragment.base}' is unavailable`);
     const { state: output, report } = mergeDatasetState(
       input,

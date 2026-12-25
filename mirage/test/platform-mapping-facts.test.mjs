@@ -6,6 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { zipOf } from '../lib/dataverse-solutions.mjs';
 import { SOLUTION_FILES, admin, organization, solutionProject } from './support/solution-project.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const PORTAL = {
   'portal/website.yml': 'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n',
@@ -416,7 +417,7 @@ for (const prefix of Object.keys(MODELS)) {
     const started = mappingsOf(sim);
     await sim.close();
     // An earlier version read the columns back: without a mark, and with their names as labels.
-    const state = JSON.parse(await fs.readFile(site.stateFile, 'utf8'));
+    const state = await readStateFile(site.stateFile);
     for (const [name, field] of Object.entries(state.mappings[role].fields)) {
       delete field.projected;
       if (!field.columnMetadata) Object.assign(field, { label: name, sourceOriginVerified: false });

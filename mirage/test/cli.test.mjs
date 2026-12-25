@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runtimePort } from '../lib/runtime-port.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 import { withProcessSlot } from './process-slots.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { assertRuntimeClosed, mirageInstance } from './support/closed-listener.mjs';
@@ -888,8 +889,7 @@ test('CLI: snippet composition counts the applied pair or its refusal and preser
   assert.equal(report.applied, true);
   assert.equal(report.profile.childName, 'Child');
   const profiles = async () =>
-    JSON.parse(await fs.readFile(path.join(directory, 'capture.json'), 'utf8')).simulator.shellProfile
-      .snippetCompositions;
+    (await readStateFile(path.join(directory, 'capture.json'))).simulator.shellProfile.snippetCompositions;
   assert.deepEqual(await profiles(), [report.profile]);
   const refused = await invoke([...args, 'Missing'], directory);
   assert.equal(refused.code, 1, refused.stdout);

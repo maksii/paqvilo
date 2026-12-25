@@ -120,6 +120,88 @@ Set common options such as `solutionRoots`, `stateFile`, `dataPacks` and `datave
 option that has no effect there. Inspect
 `simulator.additionalPortals` for the other listeners and call `close()` on any handle to close the whole group.
 
+## Several organizations behind one authority
+
+An application can switch between environments: the same people, one sign-in, and an organization with its own data in
+each environment. List such sites as a tenant. Each site keeps its own data packs, presets, Solutions, state file,
+administration and roles; the tenant adds the people, the applications and one authority.
+
+```yaml
+portals: all
+sites:
+  sales:
+    mirage:
+      port: 8787
+      runtime: { kind: dataverse-api }
+      dataPacks: [./packs/sales.mjs]
+      preset: sales
+      dataverse: { port: 9001 }
+  service:
+    mirage:
+      runtime: { kind: dataverse-api }
+      dataPacks: [./packs/service.mjs]
+      preset: service
+      dataverse: { port: 9002 }
+tenants:
+  contoso:
+    sites: [sales, service]
+    users:
+      - domainname: ada@contoso.example
+        fullname: Ada Example
+        objectId: 33333333-3333-3333-3333-333333333333
+        roles: [System Administrator]
+    applications:
+      - appId: 22222222-2222-2222-2222-222222222222
+        displayName: Switcher
+        secretEnvironmentVariable: SIM_SWITCHER_SECRET
+        redirectUris: ['http://localhost:3000/callback']
+        roles: [System Administrator]
+```
+
+```sh
+paqvilo mirage start --config paqvilo.config.yml
+paqvilo mirage status --config paqvilo.config.yml
+paqvilo mirage stop --config paqvilo.config.yml
+```
+
+With `portals: all` one command starts, lists or stops the whole set; without it, add `--portals all` to `start` and
+`stop`. `stop --site service` ends one organization while the others go on. `start` then brings it back and leaves the
+running ones as they are; `start --portals selected --site service` starts only that one.
+
+| Key               | Meaning                                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sites`           | The sites, each with an organization of its own. A site belongs to one tenant at most.                                                              |
+| `authority`       | The site whose runtime signs everybody in. Default: the first of `sites`.                                                                           |
+| `tenantId`        | The tenant in the authority. Default: a GUID derived from the tenant's name.                                                                        |
+| `publicAuthority` | A public name for the sign-in, such as `https://login.microsoftonline.com`. See [public names](dataverse-api.md#public-names-through-your-gateway). |
+| `users`           | The people, as in [`dataverse.users`](dataverse-api.md#users-roles-and-privileges). `objectId` identifies a person in every organization.           |
+| `applications`    | The application registrations, as in `dataverse.applications`.                                                                                      |
+
+- **One process for each organization.** The runtimes share no rows, secrets of providers or plug-in state. A crash or a
+  reset of one leaves the others as they are. They need a fixed `dataverse.port` each (with `tls: true` also a
+  `tlsPort`), because the authority and the organizations know each other's address before the start.
+- **Tokens.** A person signs in once at the authority. The application then asks it for a token for each organization,
+  with the refresh token or on behalf of the person. Each organization takes only a token for its own address, signed by
+  the authority's key, and refuses the token of another one with 401.
+- **People.** An organization finds the person by the object ID. Its user row has an ID of its own. To give somebody
+  other roles in one organization, repeat the user under that site's `dataverse.users` with the other `roles`. A site
+  cannot add a person or an application that the tenant does not have.
+- **Server time.** `mirage time set` without `--site` moves the authority and all organizations together
+  ([several organizations](time.md#several-organizations)).
+- **Public names.** List each organization's own under its site's `dataverse.publicOrigins`.
+- **Ports.** The authority of the first tenant has the default `mirage.port`. Every other site takes a free one unless it
+  names its own.
+- **Restart.** The authority makes a new key at each start, as every runtime does, so people sign in again after its
+  restart. The organizations read the new key by themselves when the first new token arrives; until then they still take
+  tokens of the old key that have not expired. While the authority is not running, a token whose key an
+  organization has not read yet gets 503 with the address of the authority. Tokens with a known key go on working.
+- **Managed identities** belong to one organization and get tokens for it only. An identity of the authority's site
+  can also get tokens for the others.
+- **Limits.** `users` and `applications` of the tenant are the same for all its sites. A site of
+  [`organizations`](#shared-organizations) or one that uses a project file (`mirage.project`) cannot be in a tenant;
+  [link project files by hand](dataverse-api.md#link-runtimes-by-hand). A companion service with a `clientId` needs
+  `secretEnvironmentVariable`, except on the authority's site. Do not change a port with `--dataverse-port`.
+
 ## What status shows
 
 Under each runtime, `status` prints what it runs, and the same facts are in `sessions[].running` of `status --json`:

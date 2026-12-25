@@ -82,11 +82,17 @@ import { attachmentBody as storedAttachmentBody } from './dataverse-storage-rout
 import { ATTACHMENT_COLUMNS, blobKeyOf } from './dataverse-files.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { organizationSetting } from './platform-settings.mjs';
-import { clockFunction, systemClock, systemIds } from './runtime-clock.mjs';
+import { clockFunction, isComputerClock, realNow, systemClock, systemIds } from './runtime-clock.mjs';
+import { movedTimeFindings } from './server-clock.mjs';
 import { packDirectory, presetLibrary } from './preset-registry.mjs';
 import { presetChoices, presetRegistrations } from './presets.mjs';
 import { DataError } from './data-error.mjs';
-import { ASYNC_START_DELAY_MS, dataverseSettings } from './dataverse-settings.mjs';
+import {
+  ASYNC_START_DELAY_MS,
+  dataverseNameFindings,
+  dataverseSettings,
+  readWorkerFindings,
+} from './dataverse-settings.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
 import { readCanvasSources, canvasSourceCoverageGaps } from './canvas-source.mjs';
@@ -96,11 +102,16 @@ import { MODEL_DRIVEN_CAPABILITY_RECORDS } from './model-driven/catalogue.mjs';
 import { customConnectorsOf } from './custom-connector.mjs';
 import { describe as flowTriggersDescribe } from './flow-triggers.mjs';
 import { DataStore, emptyState } from './data.mjs';
-import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
+import {
+  effectiveRewrites,
+  pluginOutboundSettings,
+  webhookOriginFindings,
+  webhookOriginSettings,
+} from './config-keys.mjs';
 import { createTraceStore } from './trace-store.mjs';
 import { buildSourceGraph, canvasRequirementRows } from './source-graph.mjs';
 import { describeCanvasRuntime } from './canvas-runtime.mjs';
-import { hostnameOf, isLoopbackUrl } from './dataverse-webhooks.mjs';
+import { hostnameOf, isWebhookUrl } from './dataverse-webhooks.mjs';
 const originOf = (text) => {
   try {
     return text ? new URL(String(text)).origin : null;
@@ -295,6 +306,7 @@ function buildProviders(
     stateDirectory,
     ids,
     env,
+    clock,
     now,
     store,
     instantiate,
@@ -431,6 +443,7 @@ function storageProviderOf(instances, counters) {
   stateDirectory,
   ids,
   env,
+  clock,
   now,
   store,
   instantiate,
@@ -451,7 +464,7 @@ function storageProviderOf(instances, counters) {
     // Core Blob REST transport (storage-azurite.mjs); its connection string is read from env here, never stored.
     if (entry.kind === 'azurite') {
       // Blob requests are http-out spans of the host trace store (set once the host composes, so read per request).
-      instances[id] = createAzuriteStorage({ id, settings: entry, env, clock: now, traces: () => store?.traces });
+      instances[id] = createAzuriteStorage({ id, settings: entry, env, clock, traces: () => store?.traces });
       created.push({ name: `storage/${id}`, item: instances[id] });
       continue;
     }
@@ -676,6 +689,14 @@ function composeOutbox({ store, packs, config, now, ids, storage, diagnostic, cr
   };
   created.push({ name: 'outbox', item: { settle: outbox.settle } });
   return outbox;
+}
+
+// The operation modes by content: they are part of the state, and a commit can copy them as they are.
+const modesTexts = new WeakMap();
+function modesText(modes) {
+  if (!modes) return '';
+  if (!modesTexts.has(modes)) modesTexts.set(modes, JSON.stringify(modes));
+  return modesTexts.get(modes);
 }
 
 // An instantiated provider is satisfied only when its preflight() answers ready; without preflight() it is declared: status
@@ -1275,20 +1296,30 @@ export async function composeOrganizationHost(options) {
   }
 }
 
+// The dashboard's word for a clock.
+function clockKind(clock) {
+  if (!isComputerClock(clock)) return 'fixed';
+  if (clock.frozen) return 'frozen';
+  return clock.moved ? 'moved' : 'system';
+}
+
 /**
  * The trace store's clock options for a runtime clock: spans are dated by the runtime's clock, as its startedAt is. The
- * system clock keeps the store's own defaults (wall dates, monotonic durations); durations stay on performance.now(),
- * so a frozen or stepped runtime clock still shows the real time a step took (as plug-in trace logs do).
+ * time of the computer, also when a person moved the server time, keeps the store's own defaults (wall dates, monotonic
+ * durations); durations stay on performance.now(), so a frozen or stepped runtime clock still shows the real time a step
+ * took (as plug-in trace logs do).
  */
 function traceClockOptions(clock) {
-  return clock === systemClock ? {} : { now: clockFunction(clock), elapsed: () => performance.now() };
+  return isComputerClock(clock)
+    ? { serverTime: () => (clock.moved ? new Date(clock.now()).toISOString() : null) }
+    : { now: clockFunction(clock), elapsed: () => performance.now() };
 }
 
 // Rewrites belong to the running organization. An ephemeral listener port must never enter a saved checkpoint.
 // The host sends store.pluginOutbound to the CLR process afresh for every invocation, even on a pooled host.
 function applyPluginOutbound(c, policy) {
   c.pluginOutbound = policy;
-  c.store.pluginOutbound = { ...policy, rewrites: effectiveRewrites(policy, c.dataverse?.origin) };
+  c.store.pluginOutbound = { ...policy, rewrites: effectiveRewrites(policy, c.dataverse?.authorityOrigin) };
 }
 
 /** The steps after the providers are composed; composeOrganizationHost closes those providers when one of them throws. */
@@ -1308,6 +1339,7 @@ function assembleOrganizationHost(c, options) {
     });
   const startupPolicy = pluginOutboundSettings(c.config.pluginOutbound ?? {});
   applyPluginOutbound(c, startupPolicy);
+  options.store.webhookOrigins = webhookOriginSettings(c.config.webhookOrigins);
   options.store.traces = c.traces;
   // Findings of a write or a read that succeeds, for the diagnostics list (DataStore onFinding).
   options.store.onFinding = c.diagnostic;
@@ -1316,7 +1348,7 @@ function assembleOrganizationHost(c, options) {
   c.registry = hostRegistry(c);
   const host = {
     // When this organization runtime started (epoch milliseconds on its clock): the dashboard's runtime.startedAt/uptimeMs.
-    startedAt: (options.store.clock ?? systemClock).now(),
+    startedAt: realNow(options.store.clock ?? systemClock),
     pluginOutbound: () => structuredClone(c.pluginOutbound),
     // Validate before saving other settings, then publish only after the whole request succeeds.
     stagePluginOutbound(patch, fail) {
@@ -2010,6 +2042,7 @@ function hostLifecycle(c) {
         metadataSnapshot,
         reloadSources,
         readMetadata: c.sources.readMetadata,
+        sourcesKey: () => [modesText(c.overrides()), c.epoch, ...[c.sourcesKey()].flat()],
         log,
         extensions: c.extensions,
         providers,
@@ -2044,6 +2077,7 @@ function hostLifecycle(c) {
         errorTemplates,
         metadataDocument,
         traces: c.traces,
+        diagnostic,
         host: listenHost,
         tls,
         beforeListen,
@@ -2242,6 +2276,7 @@ function hostReports(c) {
       // A 5-second time bucket refreshes counts that change with time alone (message locks and schedules, overdue waits).
       const key = [
         store.revision,
+        store.clock?.version ?? 0,
         store.counters?.tick ?? 0,
         c.organization,
         c.dataverse,
@@ -2382,7 +2417,15 @@ function hostReports(c) {
         portal,
         scenario,
         strict,
-        diagnostics: [...diagnostics, ...canvas.diagnostics],
+        diagnostics: [
+          ...diagnostics,
+          // A running listener knows its settings; before a start the configuration tells them.
+          ...(c.dataverse?.nameFindings ?? dataverseNameFindings(c.config.dataverse)),
+          ...webhookOriginFindings(c.config.webhookOrigins),
+          ...readWorkerFindings(c.config.dataverse, c.dataverse?.readWorkers?.status()),
+          ...canvas.diagnostics,
+          ...movedTimeFindings(store?.clock),
+        ],
         providers: [
           ...(await providerRequirements({ providers, env })),
           ...powerFxRequirements(store, providers.powerFx),
@@ -2732,7 +2775,7 @@ function organizationTopology(input) {
   return {
     runtime: {
       kind: runtime?.kind ?? null,
-      clock: context.clock === systemClock ? 'system' : 'fixed',
+      clock: clockKind(context.clock),
       storeRevision: store.revision,
     },
     nodes,
@@ -2837,7 +2880,7 @@ function addOrganizationStorePluginNodes({ node, count, store, clock, organizati
     {
       revision: store.revision,
       tables: Object.keys(store.state?.tables ?? {}).length,
-      clock: clock === systemClock ? 'system' : 'fixed',
+      clock: clockKind(clock),
     },
     { link: '#capabilities' },
   );
@@ -3151,7 +3194,7 @@ function addMessagingTopology(providers, config, { messageStats, nameOf }, node,
 }
 
 /**
- * Web hook targets (one node per hostname; listening only when the delivery rule isLoopbackUrl contacts it), connectors and
+ * Web hook targets (one node per hostname; listening only when the delivery rule isWebhookUrl contacts it), connectors and
  * connections (id, provider, principal kind; never settings), secrets (count only), local services, fixtures, Power Fx and apps.
  */
 function externalNodes({
@@ -3316,10 +3359,10 @@ function addCodeAppEdges(codeApps, config, dataverse, edge) {
     edge('app:code', `connection:${key}`, 'reads', code, 'connection reference');
 }
 
-function addWebhookNodes({ rows, nodes, node, edge }) {
+function addWebhookNodes({ rows, nodes, node, edge, config }) {
   const webhooks = rows('serviceendpoint')
     .filter((row) => Number(row.contract) === 8)
-    .map((row) => ({ name: row.name ?? null, host: hostnameOf(row.url), loopback: isLoopbackUrl(row.url) }));
+    .map((row) => ({ name: row.name ?? null, host: hostnameOf(row.url), loopback: isWebhookUrl(config, row.url) }));
   if (webhooks.length) Object.assign(nodes.find((item) => item.id === 'org:plugins').detail, { webhooks });
   for (const host of new Set(webhooks.map((item) => item.host).filter(Boolean))) {
     const targets = webhooks.filter((item) => item.host === host),

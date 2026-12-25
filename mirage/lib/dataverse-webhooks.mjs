@@ -5,9 +5,9 @@ import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 // Webhooks. A plug-in step whose eventhandler is a service endpoint with contract 8 (Webhook) POSTs the
 // RemoteExecutionContext JSON to the endpoint URL, with the documented headers and authentication.
 //
-// LOOPBACK ONLY: Mirage contacts an endpoint only when its URL host is localhost, 127.0.0.0/8, ::1, or a name every address of
-// which resolves to loopback (loopbackFetch). Any other URL is never contacted: the step records WEBHOOK_NOT_CONTACTED and the
-// operation continues. A loopback endpoint that cannot be reached fails the step: a sync step fails the operation ("Endpoint
+// LOOPBACK, OR LISTED: Mirage contacts an endpoint only when its URL host is localhost, 127.0.0.0/8, ::1, a name every address of
+// which resolves to loopback (loopbackFetch), or when the setting webhookOrigins lists its origin exactly. Any other URL is
+// never contacted: the step records WEBHOOK_NOT_CONTACTED and the operation continues. A loopback endpoint that cannot be reached fails the step: a sync step fails the operation ("Endpoint
 // unavailable"), an async step gets a Failed System Job. Redirects are refused: a loopback endpoint that answers 3xx fails the step instead of
 // being re-POSTed to another host (loopbackFetch). Contracts 2 (Queue), 5 (Topic) and 6 (Queue Persistent) are sent to the message
 // bus (message-bus.mjs) when a messaging provider is configured and providers.messaging.endpoints maps the endpoint; without a
@@ -20,6 +20,7 @@ import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
@@ -33,7 +34,7 @@ import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { delegatedPluginParent } from './plugin-delegation.mjs';
 import { bridgeTargetInputs, multipleMessage, writesTarget, writesTargets } from './plugin-single-multiple.mjs';
 import { exactNumeric, parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
-import { CONTENT_REQUEST_HEADER, isLoopbackUrl } from './loopback-url.mjs';
+import { CONTENT_REQUEST_HEADER, isForbiddenAddress, isListedOrigin, isLoopbackUrl } from './loopback-url.mjs';
 import { fetchWithHeaderNames, rememberHeaderNames } from './sent-header-names.mjs';
 
 const WEBHOOK_CONTRACT = 8;
@@ -54,6 +55,19 @@ export const hostnameOf = (text) => {
 // The one loopback guard (loopback-url.mjs): http or https to localhost, *.localhost, 127.0.0.0/8 or ::1.
 export { isLoopbackUrl };
 
+/** Whether a web hook of this store may be called: a loopback URL, or an origin that the setting webhookOrigins lists. */
+export const isWebhookUrl = (store, url) => isLoopbackUrl(url) || isListedOrigin(url, store.webhookOrigins);
+const refusedWebhook = (url) => {
+  const { hostname, origin, protocol, username, password } = URL.parse(String(url)) ?? {};
+  const contacts =
+    'The simulator contacts only loopback webhook endpoints and the origins that the setting webhookOrigins lists.';
+  if (!['http:', 'https:'].includes(protocol)) return contacts;
+  if (username || password) return `${contacts} An address with a user name or password is refused.`;
+  if (isForbiddenAddress(hostname))
+    return `${contacts} ${hostname} is a link-local, cloud metadata or multicast address, which is never called.`;
+  return `${contacts} If ${origin} is a service of yours, add it to webhookOrigins.`;
+};
+
 // A failed synchronous webhook shows the documented "Endpoint unavailable" error; the inner code is a guess.
 const unavailable = () => new DataError('Endpoint unavailable', 400, 'InvalidRequest', { innerCode: '0x80040265' });
 
@@ -68,6 +82,23 @@ export async function loopbackAddresses(text, lookup) {
   return addresses;
 }
 
+// The addresses of a listed origin. One forbidden address among them refuses the call: a name server must not lead a request
+// to the metadata of a cloud machine. An address in the URL itself is checked the same way.
+async function allowedAddresses(text, lookup) {
+  const host = new URL(text).hostname.replace(/^\[|\]$/g, '');
+  const family = isIP(host);
+  const addresses = family ? [{ address: host, family }] : await lookup(host, { all: true });
+  const forbidden = addresses.find(({ address }) => isForbiddenAddress(address));
+  if (forbidden)
+    throw new DataError(
+      `The simulator does not call ${host}: ${forbidden.address} is a link-local, cloud metadata or multicast address.`,
+      400,
+      'WebhookAddressRefused',
+      { innerCode: '0x80040265' },
+    );
+  return addresses;
+}
+
 /** The one outbound helper: throws (synchronously) for a non-loopback URL before any network call, rejects a host name that
  * resolves to any non-loopback address, pins the checked addresses for that connection, and refuses redirects.
  * Every request opens a connection of its own (Connection: close): a request written to a pooled connection that the
@@ -75,13 +106,18 @@ export async function loopbackAddresses(text, lookup) {
  * web hook or connector call would fail although its receiver is up.
  * Every request says that exported content may have caused it, so Mirage's administration refuses it (admin-origin.mjs);
  * `administration: true` is for the toolkit's own calls to a Mirage it started.
+ * `origins` (the setting webhookOrigins, for web hooks only) lists further origins exactly. Such a name is resolved once,
+ * its addresses are checked (allowedAddresses), and the connection goes to those addresses.
  * `lookup` (default dns.promises.lookup) is injectable for tests. */
-export function loopbackFetch(url, { lookup = dns.promises.lookup, administration = false, ...init } = {}) {
-  if (!isLoopbackUrl(url)) throw unavailable();
+export function loopbackFetch(url, { lookup = dns.promises.lookup, administration = false, origins, ...init } = {}) {
+  const loopback = isLoopbackUrl(url);
+  if (!loopback && !isListedOrigin(url, origins)) throw unavailable();
   const headers = new Headers(init.headers);
   headers.set('connection', 'close');
   if (!administration) headers.set(CONTENT_REQUEST_HEADER, '1');
   const request = { ...init, headers };
+  if (!loopback)
+    return allowedAddresses(String(url), lookup).then((addresses) => fetchAtAddresses(url, request, addresses));
   return loopbackAddresses(String(url), lookup).then((addresses) =>
     addresses ? fetchAtAddresses(url, request, addresses) : fetchRefusingRedirects(url, request),
   );
@@ -102,8 +138,9 @@ async function fetchRefusingRedirects(url, init) {
   throw redirectRefusal();
 }
 
-// Native fetch cannot accept a pinned DNS lookup without an external dispatcher. Only DNS-checked *.localhost names use
-// this transport; literal addresses keep fetch. Keep the original URL for HTTP Host and HTTPS certificate/SNI checks.
+// Native fetch cannot accept a pinned DNS lookup without an external dispatcher. Only DNS-checked *.localhost names and
+// the origins of webhookOrigins use this transport; other literal addresses keep fetch. Keep the original URL for HTTP Host
+// and HTTPS certificate/SNI checks.
 function fetchAtAddresses(url, init, addresses) {
   const request = new Request(url, init);
   return new Promise((resolve, reject) => {
@@ -114,6 +151,8 @@ function fetchAtAddresses(url, init, addresses) {
         method: request.method,
         headers: Object.fromEntries(request.headers),
         signal: request.signal,
+        // An agent of its own: the global one can send the request to a proxy, which resolves the name again.
+        agent: false,
         lookup: (_host, options, done) =>
           options.all ? done(null, addresses) : done(null, addresses[0].address, addresses[0].family),
       },
@@ -793,7 +832,7 @@ function requestOf(store, endpoint, facts) {
  * HttpQueryString). The one rule for every drive: the asynchronous pipeline applies it in process; the
  * synchronous I/O bridge worker applies it after resolving the value's env: reference itself (sync-io-worker.mjs), so no
  * authentication value crosses the thread boundary. */
-export function withAuth({ url, headers, body, auth = null, capture = 0 }) {
+export function withAuth({ url, headers, body, auth = null, capture = 0, origins }) {
   const target = new URL(url),
     next = { ...headers },
     values = authPairs(auth?.value);
@@ -808,7 +847,7 @@ export function withAuth({ url, headers, body, auth = null, capture = 0 }) {
       for (const [key, value] of values) target.searchParams.append(key, value);
       break; // HttpQueryString
   }
-  return { url: target.toString(), headers: next, body, capture };
+  return { url: target.toString(), headers: next, body, capture, origins };
 }
 
 // Connection failures that prove nothing was written. Any other failure once the call started (the 60-second abort, a dropped
@@ -819,11 +858,11 @@ const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREAC
 // response body is ignored, so only the status is returned; with capture (a byte count, set by a trace at level full) the
 // answer is { status, body } with the first capture characters of the last response's text. send is loopbackFetch (in
 // process and in the bridge worker).
-export async function deliver({ url, headers, body, capture = 0 }, send) {
+export async function deliver({ url, headers, body, capture = 0, origins }, send) {
   for (let attempt = 1; ; attempt++) {
     let response;
     try {
-      response = await send(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(60_000) });
+      response = await send(url, { method: 'POST', headers, body, origins, signal: AbortSignal.timeout(60_000) });
     } catch (error) {
       if (error instanceof DataError) throw error; // refused before any network call (the loopback guard)
       const code = error?.cause?.code ?? error?.code;
@@ -1047,7 +1086,8 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
         })
       : answered(answer);
   };
-  const notContacted = (facts, reason, host) => {
+  const notContacted = (facts, reason, url) => {
+    const host = hostnameOf(url);
     store.traces?.current()?.event('webhook', {
       message: 'Endpoint not contacted (loopback webhooks only).',
       attributes: { code: 'WEBHOOK_NOT_CONTACTED', reason, host },
@@ -1062,8 +1102,7 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       stage: facts.stage,
       reason,
       host,
-      message:
-        'The simulator contacts only loopback webhook endpoints. The endpoint was not called and nothing was delivered; the operation continues.',
+      message: `${refusedWebhook(url)} The endpoint was not called and nothing was delivered; the operation continues.`,
     });
   };
   const notDelivered = (facts, contract) =>
@@ -1092,12 +1131,12 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
       notContacted(facts, 'missing-endpoint', null);
       return null;
     }
-    if (!isLoopbackUrl(endpoint.url)) {
+    if (!isWebhookUrl(store, endpoint.url)) {
       count(null);
-      notContacted(facts, 'non-loopback', hostnameOf(endpoint.url));
+      notContacted(facts, 'non-loopback', endpoint.url);
       return null;
     }
-    return requestOf(store, endpoint, facts);
+    return { ...requestOf(store, endpoint, facts), origins: store.webhookOrigins };
   };
   const busOf = (endpoint) => serviceEndpointRoute(messaging, endpoint);
   // One message per step run: the RemoteExecutionContext body with the documented listener properties (organization, calling and initiating
@@ -1447,13 +1486,13 @@ export function notifyServiceEndpoint(store, endpointId, body, diagnostic = () =
       501,
       'LocalPluginSdkUnsupported',
     );
-  if (!isLoopbackUrl(endpoint.url)) {
+  if (!isWebhookUrl(store, endpoint.url)) {
     diagnostic({
       code: 'WEBHOOK_NOT_CONTACTED',
       severity: 'warning',
       reason: 'non-loopback',
       host: hostnameOf(endpoint.url),
-      message: 'The simulator contacts only loopback webhook endpoints. The endpoint was not called.',
+      message: `${refusedWebhook(endpoint.url)} The endpoint was not called.`,
     });
     return null;
   }
@@ -1470,6 +1509,7 @@ export function notifyServiceEndpoint(store, endpointId, body, diagnostic = () =
     },
     body,
     auth: { type: Number(endpoint.authtype), value: endpoint.authvalue ?? '' },
+    origins: store.webhookOrigins,
   });
   store.counters?.increment(status >= 200 && status < 300 ? 'webhooks.delivered' : 'webhooks.failed');
   if (!(status >= 200 && status < 300)) throw unavailable();

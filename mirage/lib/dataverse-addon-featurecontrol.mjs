@@ -181,7 +181,7 @@ function operations(api) {
     api.principals.authorize({ user: c.user, entity: logical, operation, row, mapping: store.resolveMapping(logical) });
   // The System Administrator role check of dataverse-security-messages2.mjs; the privilege name in the refusal is a guess.
   const requireSystemAdministrator = (c) => {
-    if (!api.principals.roles(c.user).some((role) => role.name === ADMIN_ROLE))
+    if (!api.principals.holdsRole(c.user, ADMIN_ROLE))
       throw api.principals.deniedError(c.user, 'prvSystemAdministrator', 'organization');
   };
   // Creates a copy of each row through the create rule of the caller; returns the new primary key of each old one.

@@ -40,6 +40,7 @@ const DOCS = Object.freeze({
   bootstrap: 'mirage/docs/bootstrap-and-sources.md',
   runtimePerformance: 'mirage/docs/runtime-performance.md',
   tracing: 'mirage/docs/tracing.md',
+  time: 'mirage/docs/time.md',
 });
 
 const label = (path) =>

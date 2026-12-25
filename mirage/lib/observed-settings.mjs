@@ -52,6 +52,7 @@ const DEFAULTS = {
   powerBiOutput: 'placeholder',
   powerPagesFlowTriggerSchema: 'not-enforced',
   privateSiteAdmissionLifetime: 'application-cookie',
+  recordFilterDelaySeconds: 0,
   redirect301: 'temporary',
   registrationDuplicateMessages: 'generic',
   requestValidation: 'aspnet-query',

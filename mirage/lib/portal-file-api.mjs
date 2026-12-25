@@ -46,6 +46,7 @@ import { validBlobContainer } from './storage-settings.mjs';
 import { BLOB_LINK_HEADER_REFUSED, blobLinkHeader, contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
 import { observedValue } from './observed-settings.mjs';
+import { clockFunction, systemClock } from './runtime-clock.mjs';
 
 const MB = 1024 * 1024;
 // Learn: "Chunk size is greater than 100 mb" (FU00013),
@@ -237,7 +238,7 @@ async function unconfiguredRoute(route, req, res, url, deps) {
 // azure-file-initialize-disabled, demo runs a and b, and r9-spare-azure-ab-1797673826655 enabled.a and .b); the document
 // also the platform default policy with a fresh nonce.
 function disabledInitialize(req, res, deps) {
-  sendPlatformError(req, res, deps.portal);
+  sendPlatformError(req, res, deps);
   return true;
 }
 
@@ -246,7 +247,7 @@ function disabledInitialize(req, res, deps) {
  * an iCalendar address the status, the content type and the page are recorded (2026-12-24, two runs), and they agree with
  * the recording above; the other headers are read there only.
  */
-export function sendPlatformError(req, res, portal) {
+export function sendPlatformError(req, res, { portal, store }) {
   res.writeHead(500, {
     ...siteHeaders(portal ?? {}, { freshNonce: true }),
     ...correlationHeaders(500, { method: req.method }),
@@ -255,7 +256,7 @@ export function sendPlatformError(req, res, portal) {
     pragma: 'no-cache',
     expires: '-1',
   });
-  res.end(platformErrorDocument());
+  res.end(platformErrorDocument(clockFunction(store?.clock ?? systemClock)()));
 }
 
 // The portal Web API's anti-forgery rule (webapi-handler.mjs assertAntiForgeryToken).
@@ -264,7 +265,7 @@ function assertRequestToken(req, expected, refusal) {
 }
 
 function respondError(cause, req, url, res, deps) {
-  if (cause?.details?.blob) return blobError(res, cause, { head: req.method === 'HEAD' });
+  if (cause?.details?.blob) return blobError(res, cause, { head: req.method === 'HEAD', at: now(deps) });
   const headers = apiHeaders(deps.portal);
   if (cause?.code === 'PermissionDenied') {
     permissionDiagnostic(deps, url, cause);
@@ -709,7 +710,7 @@ function assertSameUpload(deps, note, session, file, geometry) {
 async function uploadBlock(req, res, url, deps) {
   const { container, storage } = azureStorage(deps);
   // Checked before the token: an unknown one answers the same (2026-12-24, runs c and g).
-  if (!text(url.searchParams.get('chunkSize'))) return sendPlatformError(req, res, deps.portal);
+  if (!text(url.searchParams.get('chunkSize'))) return sendPlatformError(req, res, deps);
   const token = guid(url.searchParams.get('token'));
   if (!token) throw fu('FU0002');
   const open = openUpload(deps, token);
@@ -985,7 +986,7 @@ const REFUSED_PARAMETERS = new Map(
 
 // Azure's error body: <Error><Code/><Message/></Error> with RequestId and Time lines, and the code in x-ms-error-code.
 // A HEAD answers the same status and headers without the body (the error code is in x-ms-error-code).
-function blobError(res, cause, { head = false } = {}) {
+function blobError(res, cause, { head, at }) {
   const requestId = randomUUID();
   const code = BLOB_MESSAGES.has(cause.code) ? cause.code : 'InternalError';
   const message = BLOB_MESSAGES.get(code) ?? 'Server encountered an internal error. Please try again after some time.';
@@ -993,7 +994,7 @@ function blobError(res, cause, { head = false } = {}) {
   const detail = known
     ? `<AuthenticationErrorDetail>${known}</AuthenticationErrorDetail>`
     : (REFUSED_PARAMETERS.get(cause.details.parameter) ?? '');
-  const body = `<?xml version="1.0" encoding="utf-8"?><Error><Code>${code}</Code><Message>${message}\nRequestId:${requestId}\nTime:${new Date().toISOString()}</Message>${detail}</Error>`;
+  const body = `<?xml version="1.0" encoding="utf-8"?><Error><Code>${code}</Code><Message>${message}\nRequestId:${requestId}\nTime:${new Date(at).toISOString()}</Message>${detail}</Error>`;
   res.writeHead(code === 'InternalError' ? 500 : cause.status, {
     'content-type': 'application/xml',
     'x-content-type-options': 'nosniff',

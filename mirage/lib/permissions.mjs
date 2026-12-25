@@ -7,6 +7,7 @@ import { portalField } from './importer.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
+import { standardRelationship } from './dataverse-standard.mjs';
 import { contactRoleAssignments } from './site-tables.mjs';
 import { grantsRight } from './permission-query.mjs';
 import { accessBelowInactive, besideOthers, missingParentReason } from './inactive-parent.mjs';
@@ -256,6 +257,13 @@ function exportedPermissions(portal, { includeInactive = false } = {}) {
       };
     });
 }
+
+/**
+ * The relationship a permission names: the Solutions' one, else the platform's own (account_parent_account), which every
+ * organization has whether or not a selected Solution contains its tables.
+ */
+export const scopeRelationship = (relationships, name) =>
+  relationships[String(name ?? '').toLowerCase()] ?? standardRelationship(name);
 
 function descriptor(rel, permission, target, mappings) {
   return resolveScopedRelationship(rel, permission, target, mappings)?.descriptor ?? null;
@@ -515,7 +523,7 @@ export function buildPermissionModel(
     const found = belowInactive.get(parent) ?? null;
     // A later check can have closed the parent permission.
     const above = found && { ...found, open: found.open && parent.enabled !== false };
-    const relationship = relationships[String(rule.relationshipName ?? '').toLowerCase()];
+    const relationship = scopeRelationship(relationships, rule.relationshipName);
     const ownRoleIds = ownExportedRoles(rule);
     const switchedOffInExport = above?.inactive ?? parent;
     if (!above) {
@@ -796,7 +804,7 @@ export function buildPermissionModel(
           delete rule.metadataSource;
         }
         const target = parent?.entity ?? (rule.scope === 'account' ? 'account' : 'contact');
-        const rel = relationships[String(rule.relationshipName ?? '').toLowerCase()];
+        const rel = scopeRelationship(relationships, rule.relationshipName);
         let resolved = descriptor(rel, rule, target, state.mappings ?? {});
         if (
           !resolved?.entity ||

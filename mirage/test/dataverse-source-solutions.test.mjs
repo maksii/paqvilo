@@ -11,6 +11,7 @@ import { zipOf } from '../lib/zip-writer.mjs';
 import { descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const MANIFEST = `<ImportExportXml><SolutionManifest><UniqueName>InventedTools</UniqueName>
 <LocalizedNames><LocalizedName description="Invented tools" languagecode="1033" /></LocalizedNames>
@@ -1166,7 +1167,7 @@ test('the first start on the state of an earlier version keeps what the user cha
   await org.sim.close();
   // What an earlier version wrote: the rows, without a record of what the source listed.
   const file = path.join(fixture.root, 'state.json');
-  const state = JSON.parse(await fs.readFile(file, 'utf8'));
+  const state = await readStateFile(file);
   assert.ok(state.dataverse.sourceSolutions);
   delete state.dataverse.sourceSolutions;
   await fs.writeFile(file, JSON.stringify(state));
@@ -1454,6 +1455,38 @@ test('an imported solution is exported again with everything it came with', asyn
   assert.ok(after.includes('description="Low"') && !/description="(?:High|Red)"/.test(after));
 });
 
+// @test-kind contract: the line that the 1.0.0 release note gives for an application that acts for a portal's users
+test('a role of a Solution gives an application the privilege to act for the users of a portal', async (t) => {
+  const role = (id, name, privileges) =>
+    `<Role id="{11111111-1111-4111-8111-1111111111${id}}" name="${name}"><RolePrivileges>${privileges.map((item) => `<RolePrivilege name="${item}" level="Global" />`).join('')}</RolePrivileges></Role>`;
+  const act = 'prvActOnBehalfOfAnotherUser';
+  const solution = {
+    'Other/Solution.xml': manifest({ roots: ['xx_item'] }),
+    'Entities/xx_item/Entity.xml': entity('xx_item', text('xx_Note')),
+    'Roles/Invented agent.xml': role('c1', 'Invented agent', [act]),
+    'Roles/Invented portal agent.xml': role('c2', 'Invented portal agent', [act, 'prvPortalApplication']),
+  };
+  const org = await start(t, await sources(t, { solution }));
+  const visitor = '11111111-1111-4111-8111-1111111111c3';
+  await org.sim.store.transact(() => {
+    org.sim.store.state.tables.systemuser.push({
+      systemuserid: visitor,
+      fullname: 'Invented visitor',
+      systemmanagedusertype: 1,
+      accessmode: 0,
+      isdisabled: false,
+    });
+  });
+  const as = async (name) => {
+    const { json } = await (
+      await clientOf(org.sim, [name])
+    ).call('GET', 'WhoAmI', undefined, { MSCRMCallerID: visitor });
+    return json.UserId ?? json.error.code;
+  };
+  assert.equal(await as('Invented agent'), '0x8004d24b');
+  assert.equal(await as('Invented portal agent'), visitor);
+});
+
 test('the field security profiles of an unpacked solution decide who reads a secured column', async (t) => {
   const ids = {
     'Invented readers': '11111111-1111-4111-8111-1111111111b1',
@@ -1603,4 +1636,129 @@ test('an added text column is exported with its length, and an import keeps its 
     "Attributes(LogicalName='xx_label')/Microsoft.Dynamics.CRM.StringAttributeMetadata?$select=DatabaseLength";
   for (const organization of [source, target])
     assert.equal((await organization.get(`EntityDefinitions(LogicalName='xx_order')/${label}`)).DatabaseLength, 120);
+});
+
+const LOOKUP = (name) =>
+  `<attribute PhysicalName="${name}"><Name>${name}</Name><LogicalName>${name}</LogicalName><Type>lookup</Type><LookupStyle>single</LookupStyle><LookupTypes/></attribute>`;
+const itemWith = (header, columns = '') =>
+  ENTITY.replace('<PrimaryIdAttribute>', `${header}<PrimaryIdAttribute>`).replace(
+    '</attributes>',
+    `${columns}</attributes>`,
+  );
+
+test('functions bound to a user answer when a Solution has a lookup to the user table', async (t) => {
+  const relationship =
+    '<EntityRelationship Name="x_item_agent"><EntityRelationshipType>OneToMany</EntityRelationshipType><IsCustomizable>1</IsCustomizable><ReferencingEntityName>x_item</ReferencingEntityName><ReferencedEntityName>SystemUser</ReferencedEntityName><ReferencingAttributeName>x_agentid</ReferencingAttributeName></EntityRelationship>';
+  const fixture = await sources(t, {
+    solution: {
+      'Other/Solution.xml': MANIFEST,
+      'Other/Relationships/SystemUser.xml': `<EntityRelationships>${relationship}</EntityRelationships>`,
+      'Entities/x_item/Entity.xml': itemWith('', LOOKUP('x_agentid')),
+    },
+  });
+  const { get } = await start(t, fixture);
+  const { UserId: user } = await get('WhoAmI');
+  const { Targets: targets } = await get(
+    "EntityDefinitions(LogicalName='x_item')/Attributes(LogicalName='x_agentid')/Microsoft.Dynamics.CRM.LookupAttributeMetadata?$select=Targets",
+  );
+  assert.deepEqual(targets, ['systemuser']);
+  const { RolePrivileges: held } = await get(`systemusers(${user})/Microsoft.Dynamics.CRM.RetrieveUserPrivileges()`);
+  assert.ok(held.some(({ PrivilegeName }) => PrivilegeName === 'prvReadX_item'));
+  const cast = await get(`systemusers(${user})/Microsoft.Dynamics.CRM.systemuser?$select=systemuserid`);
+  assert.equal(cast.systemuserid, user);
+});
+
+test('bulk writes of organization-owned rows need no privilege on the organization', async (t) => {
+  const role = (names) =>
+    `<Role id="{5b000000-0000-4000-8000-000000000001}" name="Item editor"><RolePrivileges>${names.map((name) => `<RolePrivilege name="${name}" level="Global" />`).join('')}</RolePrivileges></Role>`;
+  const fixture = await sources(t, {
+    solution: {
+      'Other/Solution.xml': MANIFEST,
+      'Entities/x_item/Entity.xml': itemWith('<OwnershipTypeMask>OrgOwned</OwnershipTypeMask>'),
+      'Roles/Item editor.xml': role(['prvReadx_item', 'prvCreatex_item', 'prvWritex_item']),
+    },
+  });
+  const { sim } = await start(t, fixture);
+  const { call, get } = await clientOf(sim, ['Item editor']);
+  const target = { '@odata.type': 'Microsoft.Dynamics.CRM.x_item' };
+  const bulk = async (message, rows) => {
+    const answer = await call('POST', `x_items/Microsoft.Dynamics.CRM.${message}`, {
+      Targets: rows.map((row) => ({ ...target, ...row })),
+    });
+    assert.ok([200, 204].includes(answer.status), answer.text);
+    return answer.json;
+  };
+  const { Ids: rows } = await bulk('CreateMultiple', [{ x_name: 'one' }, { x_name: 'two' }]);
+  for (const message of ['UpdateMultiple', 'UpsertMultiple']) {
+    await bulk(
+      message,
+      rows.map((x_itemid) => ({ x_itemid, x_name: message })),
+    );
+    const { value } = await get('x_items?$select=x_name');
+    assert.deepEqual(
+      value.map((row) => row.x_name),
+      [message, message],
+    );
+  }
+});
+
+// @test-kind observation: live list-bg-enhanced c-look, 2026-12-25, two runs: a note's regarding column targets exactly the tables with HasNotes, and the values of IsOptimisticConcurrencyEnabled.
+test('table definitions name the tables with notes and with optimistic concurrency', async (t) => {
+  const fixture = await sources(t, {
+    solution: {
+      'Other/Solution.xml': MANIFEST,
+      'Entities/x_item/Entity.xml': itemWith('<HasRelatedNotes>True</HasRelatedNotes>'),
+    },
+  });
+  const { get } = await start(t, fixture);
+  const { value: tables } = await get(
+    'EntityDefinitions?$select=LogicalName,HasNotes,IsOptimisticConcurrencyEnabled,TableType',
+  );
+  const { Targets: targets } = await get(
+    "EntityDefinitions(LogicalName='annotation')/Attributes(LogicalName='objectid')/Microsoft.Dynamics.CRM.LookupAttributeMetadata?$select=Targets",
+  );
+  const withNotes = tables.filter((table) => table.HasNotes).map((table) => table.LogicalName);
+  assert.ok(targets.includes('x_item') && targets.includes('account') && !targets.includes('role'));
+  assert.deepEqual(targets, withNotes);
+  const concurrency = Object.fromEntries(
+    tables.map((table) => [table.LogicalName, table.IsOptimisticConcurrencyEnabled]),
+  );
+  for (const name of ['account', 'annotation', 'contact', 'role', 'systemuser', 'x_item'])
+    assert.equal(concurrency[name], true, name);
+  for (const name of ['asyncoperation', 'audit', 'duplicaterule', 'importjob', 'post', 'serviceendpoint'])
+    assert.equal(concurrency[name], false, name);
+});
+
+// @test-kind observation: live list-bg-enhanced c-look and c-roles, 2026-12-25, two runs: the built-in roles name their template by the same id in every organization.
+test('the built-in roles name their role template', async (t) => {
+  const { get } = await start(t, await sources(t, { solution: { 'Other/Solution.xml': MANIFEST } }));
+  const { value: roles } = await get('roles?$select=name,_roletemplateid_value&$orderby=name');
+  assert.deepEqual(
+    roles.map((role) => [role.name, role._roletemplateid_value]),
+    [
+      ['Basic User', '236750cd-45ae-4939-ab12-b24b920ced93'],
+      ['System Administrator', '627090ff-40a3-4053-8790-584edc5be201'],
+      ['System Customizer', '119f245c-3cc8-4b62-b31c-d1a046ced15d'],
+    ],
+  );
+});
+
+test('the account hierarchy works when a Solution contains only a part of the account table', async (t) => {
+  const account =
+    '<Entity><Name>Account</Name><EntityInfo><entity Name="Account"><EntitySetName>accounts</EntitySetName><attributes><attribute PhysicalName="x_extra"><Name>x_extra</Name><LogicalName>x_extra</LogicalName><Type>nvarchar</Type></attribute></attributes></entity></EntityInfo></Entity>';
+  const { get, call } = await start(
+    t,
+    await sources(t, { solution: { 'Other/Solution.xml': MANIFEST, 'Entities/Account/Entity.xml': account } }),
+  );
+  const parent = randomUUID();
+  assert.equal((await call('POST', 'accounts', { accountid: parent, name: 'Parent' })).status, 204);
+  const child = { name: 'Child', 'parentaccountid@odata.bind': `/accounts(${parent})` };
+  assert.equal((await call('POST', 'accounts', child)).status, 204);
+  const { value: below } = await get(
+    `accounts?$select=name&$filter=Microsoft.Dynamics.CRM.Under(PropertyName='accountid',PropertyValue='${parent}')`,
+  );
+  assert.deepEqual(
+    below.map((row) => row.name),
+    ['Child'],
+  );
 });

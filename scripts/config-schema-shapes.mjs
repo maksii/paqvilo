@@ -5,11 +5,17 @@ import { ANALYSIS_LIMITS, ANALYSIS_LIMIT_MAXIMUMS } from '../lense/analysis/limi
 import { ATTACH_CHANNELS, BROWSER_CHANNELS } from '../lense/browser-settings.mjs';
 import { settingsCatalogue } from '../lense/setup/settings-catalogue.mjs';
 import { MIRAGE_SETTINGS, catalogueKeys, portalKeys, projectKeys } from '../mirage/lib/config-keys.mjs';
-import { GRANT_TYPES } from '../mirage/lib/dataverse-settings.mjs';
+import { FAULT_OPERATIONS, GRANT_TYPES } from '../mirage/lib/dataverse-settings.mjs';
+import {
+  FAULT_ANSWERS,
+  FAULT_METHODS,
+  MAX_FAULT_DELAY_MS,
+  MAX_FAULT_RULES,
+  SIMULATION_LEVELS,
+} from '../mirage/lib/simulation-settings.mjs';
 import { PLATFORM_SETTINGS } from '../mirage/lib/platform-setting-definitions.mjs';
 import { OBSERVED_CHOICES } from '../mirage/lib/project-config.mjs';
 import { RUNTIME_KINDS } from '../mirage/lib/runtime-config.mjs';
-import { SIMULATION_LEVELS } from '../mirage/lib/simulation-settings.mjs';
 import { STORAGE_ROUTES } from '../mirage/lib/storage-settings.mjs';
 
 const text = { type: 'string' };
@@ -199,11 +205,22 @@ const startupProfile = closed({
   dataverse: closed({ enabled: flag, port }),
   providers: ref('providers'),
   companionServices: ref('companionServices'),
+  timeSituation: pattern('^[a-z0-9][a-z0-9._-]*$'),
   startupTimeout: ref('startupTimeout'),
   preStart: ref('preStart'),
   nodeHeapMb: ref('nodeHeapMb'),
 });
 
+const calledOrigin = described(
+  'Exact origin that Mirage may call: http or https, lower case, without a path, wildcard or default port.',
+  pattern(String.raw`^https?://(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d+)?$`),
+);
+const exactOrigin = described(
+  'Exact origin: https, or http on a loopback name, without a path, wildcard or default port.',
+  pattern(
+    String.raw`^(?:https://(?:[a-z0-9.-]+|\[[0-9a-f:]+\])|http://(?:localhost|127\.\d+\.\d+\.\d+|\[::1\]))(?::\d+)?$`,
+  ),
+);
 const dataverse = closed({
   enabled: flag,
   port,
@@ -249,6 +266,24 @@ const dataverse = closed({
   serviceProtection: closed(
     same(['requestsPer300s', 'executionMsPer300s', 'executionTimeMsPer300s', 'concurrentRequests'], integer(1)),
   ),
+  faults: list(
+    closed({
+      table: text,
+      operation: anyCase(FAULT_OPERATIONS),
+      method: anyCase(FAULT_METHODS),
+      path: pattern('^/'),
+      share: { type: 'number', minimum: 0, maximum: 1 },
+      seed: integer(0),
+      delayMs: either(
+        integer(0, MAX_FAULT_DELAY_MS),
+        list(integer(0, MAX_FAULT_DELAY_MS), { minItems: 2, maxItems: 2 }),
+      ),
+      answer: choice(...FAULT_ANSWERS),
+      retryAfter: integer(0, 86400),
+      times: integer(1),
+    }),
+    { maxItems: MAX_FAULT_RULES },
+  ),
   managedIdentity: closed({ mode: choice('appservice', 'imds', 'arc'), resourceAliases: list(text) }),
   managedIdentities: list(
     closed({ clientId: guid, principalId: guid, resourceId: text, displayName: text, roles: list(text) }, [
@@ -260,10 +295,16 @@ const dataverse = closed({
   federatedIssuers: list(
     closed({ issuer: text, jwks: closed({ keys: list({ type: 'object' }) }, ['keys']) }, ['issuer', 'jwks']),
   ),
+  publicOrigins: list(exactOrigin),
+  publicAuthority: exactOrigin,
+  authorityFor: closed({ organizations: list(exactOrigin), keysFile: text }, ['organizations']),
+  trustedAuthority: closed({ issuers: list(exactOrigin, { minItems: 1 }), keysUrl: text, keysFile: text }, ['issuers']),
   auditing: flag,
   duplicateDetection: flag,
   pluginTimeoutSeconds: integer(1, 3600),
   asyncStartDelayMs: integer(0, 600_000),
+  readCache: flag,
+  readWorkers: integer(0, 8),
   currencyCode: pattern('^[A-Z]{3}$'),
   currencySymbol: text,
   localeId: integer(1, 65535),
@@ -271,6 +312,7 @@ const dataverse = closed({
   gitRemoteDirectory: text,
   maxUploadSessions: integer(1, 4096),
   maxUploadBytes: integer(1, 8 * 1024 ** 3),
+  graphUsers: flag,
 });
 
 const connection = closed({
@@ -411,6 +453,7 @@ const observedSettings = {
   tablePermissionGrantOrder: permissionOrder,
   odataPermissionGrantOrder: permissionOrder,
   webApiTwoDigitYearMax: integer(99, 9999),
+  recordFilterDelaySeconds: integer(0, 86400),
   webApiFetchXmlTransport: closed({
     encoding: choice('double-rfc3986'),
     ...same(['maxHeaderXmlBytes', 'maxUrlXmlBytes', 'maxConstructedXmlBytes'], integer(1, 4_000_000)),
@@ -499,6 +542,42 @@ const browser = closed({
   bypassCSP: flag,
 });
 
+// The setting `time` (mirage/lib/simulation-settings.mjs timeSettings). The parser reads the texts of times and durations.
+const situationName = pattern('^[a-z0-9][a-z0-9._-]*$');
+const tableName = pattern(String.raw`^[A-Za-z_]\w*$`);
+const columnName = pattern(String.raw`^(?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*$`);
+const serverTime = either(text, closed({ at: text, frozen: flag }));
+const landing = { column: tableName, ago: text, at: text };
+const recordMove = closed({
+  tables: list(tableName, { minItems: 1 }),
+  ids: list(plainGuid, { minItems: 1 }),
+  filter: text,
+  columns: list(columnName, { minItems: 1 }),
+  exclude: list(columnName, { minItems: 1 }),
+  history: either(flag, list(tableName, { minItems: 1 })),
+  shift: text,
+  newest: closed(landing, ['column']),
+  at: closed({ ...landing, keep: flag }, ['column']),
+  spread: closed({
+    last: text,
+    from: text,
+    to: text,
+    column: tableName,
+    mode: choice('even', 'scale'),
+    seed: either(text, { type: 'integer' }),
+  }),
+});
+const time = closed({
+  server: serverTime,
+  zone: text,
+  tokens: choice('server', 'real'),
+  pages: choice('real', 'server'),
+  asOf: either(text, closed({ date: text, apply: choice('start', 'seed', 'never') })),
+  exclude: list(columnName),
+  situations: named(situationName, closed({ server: serverTime, records: list(recordMove, { minItems: 1 }) })),
+  situation: situationName,
+});
+
 /** The value of each row of MIRAGE_SETTINGS. */
 export const SETTING_SHAPES = {
   project: text,
@@ -544,6 +623,7 @@ export const SETTING_SHAPES = {
     payloadBytes: integer(256, 1_048_576),
     persist: flag,
   }),
+  time,
   logs: closed({ retain: integer(0, 50_000) }),
   sourceMaps: flag,
   personaContexts: closed({ maxInstances: integer(0, 32) }),
@@ -571,6 +651,8 @@ export const SETTING_SHAPES = {
     rewrites,
     entraAuthority: choice('local'),
   }),
+  publicOrigins: list(exactOrigin),
+  webhookOrigins: list(calledOrigin),
   uploadedAssemblies: choice('clr', 'placeholder'),
   pluginAssemblyBuilds: text,
   pluginAssemblySources: either(
@@ -749,6 +831,28 @@ export function catalogueSchema() {
             // The sites keep their own project files and ports.
             ...settingReferences(catalogueKeys().filter((key) => !['project', 'port'].includes(key))),
           }),
+        ),
+      ),
+      tenants: described(
+        'Sites with an organization each, whose users sign in at the authority of one of them.',
+        map(
+          closed(
+            {
+              sites: described(
+                'IDs of the sites; each keeps its own rows and data packs.',
+                list(text, { minItems: 1 }),
+              ),
+              authority: described('The site that signs the users in; the first one by default.', text),
+              tenantId: described(
+                'Tenant ID of all organizations; derived from the name of the tenant by default.',
+                guid,
+              ),
+              publicAuthority: exactOrigin,
+              users: described('The people of the tenant, known to every organization.', dataverse.properties.users),
+              applications: described('The applications of the tenant.', dataverse.properties.applications),
+            },
+            ['sites'],
+          ),
         ),
       ),
       defaults: closed(defaults),

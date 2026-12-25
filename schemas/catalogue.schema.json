@@ -58,6 +58,7 @@
           "head": { "$ref": "#/definitions/head" },
           "render": { "$ref": "#/definitions/render" },
           "trace": { "$ref": "#/definitions/trace" },
+          "time": { "$ref": "#/definitions/time" },
           "logs": { "$ref": "#/definitions/logs" },
           "sourceMaps": { "$ref": "#/definitions/sourceMaps" },
           "personaContexts": { "$ref": "#/definitions/personaContexts" },
@@ -65,6 +66,8 @@
           "deploymentProfiles": { "$ref": "#/definitions/deploymentProfiles" },
           "platform": { "$ref": "#/definitions/platform" },
           "pluginOutbound": { "$ref": "#/definitions/pluginOutbound" },
+          "publicOrigins": { "$ref": "#/definitions/publicOrigins" },
+          "webhookOrigins": { "$ref": "#/definitions/webhookOrigins" },
           "uploadedAssemblies": { "$ref": "#/definitions/uploadedAssemblies" },
           "pluginAssemblyBuilds": { "$ref": "#/definitions/pluginAssemblyBuilds" },
           "pluginAssemblySources": { "$ref": "#/definitions/pluginAssemblySources" },
@@ -73,6 +76,7 @@
           "runtime": { "$ref": "#/definitions/runtime" },
           "simulation": { "$ref": "#/definitions/simulation" },
           "modelDriven": { "$ref": "#/definitions/modelDriven" },
+          "implicitGrant": { "$ref": "#/definitions/implicitGrant" },
           "connections": { "$ref": "#/definitions/connections" },
           "secrets": { "$ref": "#/definitions/secrets" },
           "localServices": { "$ref": "#/definitions/localServices" },
@@ -82,6 +86,113 @@
           "codeApps": { "$ref": "#/definitions/codeApps" }
         },
         "additionalProperties": false
+      }
+    },
+    "tenants": {
+      "description": "Sites with an organization each, whose users sign in at the authority of one of them.",
+      "type": ["object", "null"],
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "sites": {
+            "description": "IDs of the sites; each keeps its own rows and data packs.",
+            "type": ["array", "null"],
+            "items": { "type": "string" },
+            "minItems": 1
+          },
+          "authority": {
+            "description": "The site that signs the users in; the first one by default.",
+            "type": ["string", "null"]
+          },
+          "tenantId": {
+            "description": "Tenant ID of all organizations; derived from the name of the tenant by default.",
+            "type": ["string", "null"],
+            "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+          },
+          "publicAuthority": {
+            "description": "Exact origin: https, or http on a loopback name, without a path, wildcard or default port.",
+            "type": ["string", "null"],
+            "pattern": "^(?:https://(?:[a-z0-9.-]+|\\[[0-9a-f:]+\\])|http://(?:localhost|127\\.\\d+\\.\\d+\\.\\d+|\\[::1\\]))(?::\\d+)?$"
+          },
+          "users": {
+            "description": "The people of the tenant, known to every organization.",
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "domainname": { "type": ["string", "null"] },
+                "fullname": { "type": ["string", "null"] },
+                "objectId": {
+                  "type": ["string", "null"],
+                  "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+                },
+                "roles": { "type": ["array", "null"], "items": { "type": "string" } }
+              },
+              "additionalProperties": false,
+              "required": ["domainname", "fullname"]
+            }
+          },
+          "applications": {
+            "description": "The applications of the tenant.",
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "properties": {
+                "appId": {
+                  "type": ["string", "null"],
+                  "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+                },
+                "displayName": { "type": ["string", "null"] },
+                "secretEnvironmentVariable": {
+                  "description": "Name of the environment variable that holds the client secret, never the secret itself.",
+                  "type": ["string", "null"],
+                  "pattern": "^[A-Z_][A-Z0-9_]*$"
+                },
+                "roles": { "type": ["array", "null"], "items": { "type": "string" } },
+                "publicClient": { "type": ["boolean", "null"] },
+                "redirectUris": { "type": ["array", "null"], "items": { "type": "string" } },
+                "spaRedirectUris": { "type": ["array", "null"], "items": { "type": "string" } },
+                "allowedGrants": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "enum": [
+                      "client_credentials",
+                      "authorization_code",
+                      "device_code",
+                      "urn:ietf:params:oauth:grant-type:device_code",
+                      "refresh_token",
+                      "password",
+                      "on_behalf_of",
+                      "urn:ietf:params:oauth:grant-type:jwt-bearer"
+                    ]
+                  }
+                },
+                "federatedCredentials": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "issuer": { "type": ["string", "null"] },
+                      "subject": { "type": ["string", "null"] },
+                      "audiences": {
+                        "type": ["array", "null"],
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "maxItems": 1
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": ["issuer", "subject"]
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": ["appId", "displayName"]
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": ["sites"]
       }
     },
     "defaults": {
@@ -262,6 +373,7 @@
         "head": { "$ref": "#/definitions/head" },
         "render": { "$ref": "#/definitions/render" },
         "trace": { "$ref": "#/definitions/trace" },
+        "time": { "$ref": "#/definitions/time" },
         "logs": { "$ref": "#/definitions/logs" },
         "sourceMaps": { "$ref": "#/definitions/sourceMaps" },
         "personaContexts": { "$ref": "#/definitions/personaContexts" },
@@ -269,6 +381,8 @@
         "deploymentProfiles": { "$ref": "#/definitions/deploymentProfiles" },
         "platform": { "$ref": "#/definitions/platform" },
         "pluginOutbound": { "$ref": "#/definitions/pluginOutbound" },
+        "publicOrigins": { "$ref": "#/definitions/publicOrigins" },
+        "webhookOrigins": { "$ref": "#/definitions/webhookOrigins" },
         "uploadedAssemblies": { "$ref": "#/definitions/uploadedAssemblies" },
         "pluginAssemblyBuilds": { "$ref": "#/definitions/pluginAssemblyBuilds" },
         "pluginAssemblySources": { "$ref": "#/definitions/pluginAssemblySources" },
@@ -277,6 +391,7 @@
         "runtime": { "$ref": "#/definitions/runtime" },
         "simulation": { "$ref": "#/definitions/simulation" },
         "modelDriven": { "$ref": "#/definitions/modelDriven" },
+        "implicitGrant": { "$ref": "#/definitions/implicitGrant" },
         "connections": { "$ref": "#/definitions/connections" },
         "secrets": { "$ref": "#/definitions/secrets" },
         "localServices": { "$ref": "#/definitions/localServices" },
@@ -580,6 +695,7 @@
           },
           "providers": { "$ref": "#/definitions/providers" },
           "companionServices": { "$ref": "#/definitions/companionServices" },
+          "timeSituation": { "type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9._-]*$" },
           "startupTimeout": { "$ref": "#/definitions/startupTimeout" },
           "preStart": { "$ref": "#/definitions/preStart" },
           "nodeHeapMb": { "$ref": "#/definitions/nodeHeapMb" }
@@ -927,6 +1043,7 @@
           "additionalProperties": false
         },
         "webApiTwoDigitYearMax": { "type": ["integer", "null"], "minimum": 99, "maximum": 9999 },
+        "recordFilterDelaySeconds": { "type": ["integer", "null"], "minimum": 0, "maximum": 86400 },
         "webApiFetchXmlTransport": {
           "type": ["object", "null"],
           "properties": {
@@ -1199,6 +1316,142 @@
         "spansPerTrace": { "type": ["integer", "null"], "minimum": 50, "maximum": 20000 },
         "payloadBytes": { "type": ["integer", "null"], "minimum": 256, "maximum": 1048576 },
         "persist": { "type": ["boolean", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "time": {
+      "description": "Server time and record dates: server (the time to start with), zone, tokens, pages, asOf, exclude, situations and the situation to start with.",
+      "type": ["object", "null"],
+      "properties": {
+        "server": {
+          "anyOf": [
+            { "type": "string" },
+            {
+              "type": "object",
+              "properties": { "at": { "type": ["string", "null"] }, "frozen": { "type": ["boolean", "null"] } },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
+        "zone": { "type": ["string", "null"] },
+        "tokens": { "enum": ["server", "real", null] },
+        "pages": { "enum": ["real", "server", null] },
+        "asOf": {
+          "anyOf": [
+            { "type": "string" },
+            {
+              "type": "object",
+              "properties": {
+                "date": { "type": ["string", "null"] },
+                "apply": { "enum": ["start", "seed", "never", null] }
+              },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
+        "exclude": {
+          "type": ["array", "null"],
+          "items": { "type": "string", "pattern": "^(?:[A-Za-z_]\\w*\\.)?[A-Za-z_]\\w*$" }
+        },
+        "situations": {
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "server": {
+                "anyOf": [
+                  { "type": "string" },
+                  {
+                    "type": "object",
+                    "properties": { "at": { "type": ["string", "null"] }, "frozen": { "type": ["boolean", "null"] } },
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "records": {
+                "type": ["array", "null"],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "tables": {
+                      "type": ["array", "null"],
+                      "items": { "type": "string", "pattern": "^[A-Za-z_]\\w*$" },
+                      "minItems": 1
+                    },
+                    "ids": {
+                      "type": ["array", "null"],
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+                      },
+                      "minItems": 1
+                    },
+                    "filter": { "type": ["string", "null"] },
+                    "columns": {
+                      "type": ["array", "null"],
+                      "items": { "type": "string", "pattern": "^(?:[A-Za-z_]\\w*\\.)?[A-Za-z_]\\w*$" },
+                      "minItems": 1
+                    },
+                    "exclude": {
+                      "type": ["array", "null"],
+                      "items": { "type": "string", "pattern": "^(?:[A-Za-z_]\\w*\\.)?[A-Za-z_]\\w*$" },
+                      "minItems": 1
+                    },
+                    "history": {
+                      "anyOf": [
+                        { "type": "boolean" },
+                        { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z_]\\w*$" }, "minItems": 1 },
+                        { "type": "null" }
+                      ]
+                    },
+                    "shift": { "type": ["string", "null"] },
+                    "newest": {
+                      "type": ["object", "null"],
+                      "properties": {
+                        "column": { "type": ["string", "null"], "pattern": "^[A-Za-z_]\\w*$" },
+                        "ago": { "type": ["string", "null"] },
+                        "at": { "type": ["string", "null"] }
+                      },
+                      "additionalProperties": false,
+                      "required": ["column"]
+                    },
+                    "at": {
+                      "type": ["object", "null"],
+                      "properties": {
+                        "column": { "type": ["string", "null"], "pattern": "^[A-Za-z_]\\w*$" },
+                        "ago": { "type": ["string", "null"] },
+                        "at": { "type": ["string", "null"] },
+                        "keep": { "type": ["boolean", "null"] }
+                      },
+                      "additionalProperties": false,
+                      "required": ["column"]
+                    },
+                    "spread": {
+                      "type": ["object", "null"],
+                      "properties": {
+                        "last": { "type": ["string", "null"] },
+                        "from": { "type": ["string", "null"] },
+                        "to": { "type": ["string", "null"] },
+                        "column": { "type": ["string", "null"], "pattern": "^[A-Za-z_]\\w*$" },
+                        "mode": { "enum": ["even", "scale", null] },
+                        "seed": { "anyOf": [{ "type": "string" }, { "type": "integer" }, { "type": "null" }] }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]*$" }
+        },
+        "situation": { "type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9._-]*$" }
       },
       "additionalProperties": false
     },
@@ -1562,6 +1815,24 @@
       },
       "additionalProperties": false
     },
+    "publicOrigins": {
+      "description": "Exact origins besides loopback under which your own gateway reaches the pages of the site, never its administration.",
+      "type": ["array", "null"],
+      "items": {
+        "description": "Exact origin: https, or http on a loopback name, without a path, wildcard or default port.",
+        "type": "string",
+        "pattern": "^(?:https://(?:[a-z0-9.-]+|\\[[0-9a-f:]+\\])|http://(?:localhost|127\\.\\d+\\.\\d+\\.\\d+|\\[::1\\]))(?::\\d+)?$"
+      }
+    },
+    "webhookOrigins": {
+      "description": "Exact origins that registered web hooks may call besides loopback, such as http://backend:8080 of a container.",
+      "type": ["array", "null"],
+      "items": {
+        "description": "Exact origin that Mirage may call: http or https, lower case, without a path, wildcard or default port.",
+        "type": "string",
+        "pattern": "^https?://(?:[a-z0-9.-]+|\\[[0-9a-f:]+\\])(?::\\d+)?$"
+      }
+    },
     "uploadedAssemblies": {
       "description": "clr (default) or placeholder: the default mode of a plug-in step whose type is in an uploaded assembly.",
       "enum": ["clr", "placeholder", null]
@@ -1811,6 +2082,68 @@
               },
               "additionalProperties": false
             },
+            "faults": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "table": { "type": ["string", "null"] },
+                  "operation": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "read",
+                          "create",
+                          "update",
+                          "delete",
+                          "action",
+                          "batch",
+                          "createMultiple",
+                          "updateMultiple",
+                          "upsertMultiple",
+                          "deleteMultiple"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^(?:[Rr][Ee][Aa][Dd]|[Cc][Rr][Ee][Aa][Tt][Ee]|[Uu][Pp][Dd][Aa][Tt][Ee]|[Dd][Ee][Ll][Ee][Tt][Ee]|[Aa][Cc][Tt][Ii][Oo][Nn]|[Bb][Aa][Tt][Cc][Hh]|[Cc][Rr][Ee][Aa][Tt][Ee][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Ee]|[Uu][Pp][Dd][Aa][Tt][Ee][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Ee]|[Uu][Pp][Ss][Ee][Rr][Tt][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Ee]|[Dd][Ee][Ll][Ee][Tt][Ee][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Ee])$"
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "method": {
+                    "anyOf": [
+                      { "enum": ["GET", "POST", "PATCH", "PUT", "DELETE"] },
+                      {
+                        "type": "string",
+                        "pattern": "^(?:[Gg][Ee][Tt]|[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])$"
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "path": { "type": ["string", "null"], "pattern": "^/" },
+                  "share": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+                  "seed": { "type": ["integer", "null"], "minimum": 0 },
+                  "delayMs": {
+                    "anyOf": [
+                      { "type": "integer", "minimum": 0, "maximum": 300000 },
+                      {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0, "maximum": 300000 },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "answer": { "enum": [503, 500, "timeout", "drop", null] },
+                  "retryAfter": { "type": ["integer", "null"], "minimum": 0, "maximum": 86400 },
+                  "times": { "type": ["integer", "null"], "minimum": 1 }
+                },
+                "additionalProperties": false
+              },
+              "maxItems": 50
+            },
             "managedIdentity": {
               "type": ["object", "null"],
               "properties": {
@@ -1857,10 +2190,59 @@
                 "required": ["issuer", "jwks"]
               }
             },
+            "publicOrigins": {
+              "type": ["array", "null"],
+              "items": {
+                "description": "Exact origin: https, or http on a loopback name, without a path, wildcard or default port.",
+                "type": "string",
+                "pattern": "^(?:https://(?:[a-z0-9.-]+|\\[[0-9a-f:]+\\])|http://(?:localhost|127\\.\\d+\\.\\d+\\.\\d+|\\[::1\\]))(?::\\d+)?$"
+              }
+            },
+            "publicAuthority": {
+              "description": "Exact origin: https, or http on a loopback name, without a path, wildcard or default port.",
+              "type": ["string", "null"],
+              "pattern": "^(?:https://(?:[a-z0-9.-]+|\\[[0-9a-f:]+\\])|http://(?:localhost|127\\.\\d+\\.\\d+\\.\\d+|\\[::1\\]))(?::\\d+)?$"
+            },
+            "authorityFor": {
+              "type": ["object", "null"],
+              "properties": {
+                "organizations": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "description": "Exact origin: https, or http on a loopback name, without a path, wildcard or default port.",
+                    "type": "string",
+                    "pattern": "^(?:https://(?:[a-z0-9.-]+|\\[[0-9a-f:]+\\])|http://(?:localhost|127\\.\\d+\\.\\d+\\.\\d+|\\[::1\\]))(?::\\d+)?$"
+                  }
+                },
+                "keysFile": { "type": ["string", "null"] }
+              },
+              "additionalProperties": false,
+              "required": ["organizations"]
+            },
+            "trustedAuthority": {
+              "type": ["object", "null"],
+              "properties": {
+                "issuers": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "description": "Exact origin: https, or http on a loopback name, without a path, wildcard or default port.",
+                    "type": "string",
+                    "pattern": "^(?:https://(?:[a-z0-9.-]+|\\[[0-9a-f:]+\\])|http://(?:localhost|127\\.\\d+\\.\\d+\\.\\d+|\\[::1\\]))(?::\\d+)?$"
+                  },
+                  "minItems": 1
+                },
+                "keysUrl": { "type": ["string", "null"] },
+                "keysFile": { "type": ["string", "null"] }
+              },
+              "additionalProperties": false,
+              "required": ["issuers"]
+            },
             "auditing": { "type": ["boolean", "null"] },
             "duplicateDetection": { "type": ["boolean", "null"] },
             "pluginTimeoutSeconds": { "type": ["integer", "null"], "minimum": 1, "maximum": 3600 },
             "asyncStartDelayMs": { "type": ["integer", "null"], "minimum": 0, "maximum": 600000 },
+            "readCache": { "type": ["boolean", "null"] },
+            "readWorkers": { "type": ["integer", "null"], "minimum": 0, "maximum": 8 },
             "currencyCode": { "type": ["string", "null"], "pattern": "^[A-Z]{3}$" },
             "currencySymbol": { "type": ["string", "null"] },
             "localeId": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
@@ -1874,7 +2256,8 @@
             },
             "gitRemoteDirectory": { "type": ["string", "null"] },
             "maxUploadSessions": { "type": ["integer", "null"], "minimum": 1, "maximum": 4096 },
-            "maxUploadBytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 8589934592 }
+            "maxUploadBytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 8589934592 },
+            "graphUsers": { "type": ["boolean", "null"] }
           },
           "additionalProperties": false
         },
@@ -1921,6 +2304,26 @@
           },
           "minItems": 1,
           "maxItems": 32
+        }
+      },
+      "additionalProperties": false
+    },
+    "implicitGrant": {
+      "description": "Your own implicit grant token signing keys: signingKeys of { privateKeyFile, thumbprint } (PEM RSA files outside the export; a thumbprint applies when CustomCertificates/ImplicitGrantflow names it).",
+      "type": ["object", "null"],
+      "properties": {
+        "signingKeys": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "properties": {
+              "privateKeyFile": { "type": ["string", "null"] },
+              "thumbprint": { "type": ["string", "null"] }
+            },
+            "additionalProperties": false,
+            "required": ["privateKeyFile"]
+          },
+          "minItems": 1
         }
       },
       "additionalProperties": false

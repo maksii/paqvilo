@@ -217,7 +217,8 @@ export function sharedPortalOptions(primary, portal) {
 // Sparse model-driven edits do not contain the website lookup unless the edit changed it. Preserve
 // the website identity independently of edited fields when composing a shared organization.
 export function sharedOverlay(overlay, table, row, previous) {
-  const website = table.kind === 'website' ? row[table.idColumn] : row[table.prefix + 'websiteid'];
+  const website =
+    table.kind === 'website' ? row[table.idColumn] : row[table.websiteColumn ?? table.prefix + 'websiteid'];
   return {
     ...overlay(table, row, previous),
     _website: website?.id ?? website,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { smallPortal } from './helpers/small-portal.mjs';
 import { ownStartedRuntimes } from './helpers/mirage-runtimes.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { readStateFile } from '../mirage/lib/state-storage.mjs';
 
 const environments = { local: 'http://127.0.0.1:8787' };
 const site = (mirage = {}) => ({ source: 'portal', environments, mirage: { port: 0, ...mirage } });
@@ -80,7 +81,7 @@ test(
     }
     assert.equal(fs.readFileSync(stateFile, 'utf8'), before, 'preflight never writes the state');
     // A stored rule that the pack no longer supplies stops the start, so preflight blocks.
-    const state = JSON.parse(before);
+    const state = await readStateFile(stateFile);
     state.plugins = [{ id: 'gone', entity: 'x_item', operations: ['create'], set: { name: { op: 'contosoGone' } } }];
     fs.writeFileSync(stateFile, JSON.stringify(state));
     const refused = await run('mirage', 'preflight', '--profile', 'review');

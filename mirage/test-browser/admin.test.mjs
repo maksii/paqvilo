@@ -11,6 +11,7 @@ import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { refreshWorkspace, warmState } from './shared-browser.mjs';
 import { ownedFixture, makeTemporaryDirectorySync } from '../testing/owned-fixture.mjs';
 import { canvasLocalIdentity, canvasPlayerFixture } from '../test/canvas-player-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 test('admin: record and configuration CRUD, routing, identity, presets, errors, safe diagnostics, responsive layout', async (t) => {
   const workspace = {
@@ -777,7 +778,7 @@ test('admin integrates with the simulator CSRF, persistence, plugin validation, 
   await page.locator('#editor').getByRole('button', { name: 'Save changes' }).click();
   await page.locator('#editor').waitFor({ state: 'hidden' });
   assert.equal(simulator.state().data.contact[0].fullname, 'Ada Lovelace');
-  const onDisk = JSON.parse(fs.readFileSync(path.join(directory, 'state.json'), 'utf8'));
+  const onDisk = await readStateFile(path.join(directory, 'state.json'));
   assert.equal(onDisk.tables.contact[0].fullname, 'Ada Lovelace');
   await page.getByRole('link', { name: 'Portal identity & permissions', exact: true }).click();
   await page.getByText('Advanced: configured identity (sign-in default and scripts)', { exact: true }).click();

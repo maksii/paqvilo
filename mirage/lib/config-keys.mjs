@@ -18,8 +18,8 @@ import {
 } from './startup-profiles.mjs';
 import { unknownProfile, expectedKeys } from './close-matches.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
-import { simulationSettings } from './simulation-settings.mjs';
-import { dataverseSettings } from './dataverse-settings.mjs';
+import { simulationSettings, timeSettings } from './simulation-settings.mjs';
+import { dataverseSettings, originList } from './dataverse-settings.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
 import { platformConfig } from './platform-config.mjs';
 import { keepReplacing, withoutConfigEvidence } from './merge-settings.mjs';
@@ -32,7 +32,7 @@ import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-overrides.mjs';
 import { localResourceSettings } from './local-resources.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
-import { isLoopbackUrl } from './loopback-url.mjs';
+import { isForbiddenAddress, isLoopbackUrl } from './loopback-url.mjs';
 import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
@@ -123,6 +123,42 @@ function outboundDestination(input, label, origin) {
   return origin || destinationAtOrigin(input, UNBOUND_ORIGIN) === input ? url : input;
 }
 
+/** Exact origins that registered web hooks may call besides loopback; undefined when none is listed. */
+export function webhookOriginSettings(value, label = 'webhookOrigins') {
+  if (value == null) return undefined;
+  const origins = originList(value, label, { http: true });
+  origins.forEach((origin, index) => {
+    if (isLoopbackUrl(origin)) throw new Error(`${label}[${index}] is a loopback origin, which needs no entry`);
+    if (isForbiddenAddress(new URL(origin).hostname))
+      throw new Error(`${label}[${index}] is a link-local, cloud metadata or multicast address, which is never called`);
+  });
+  return origins.length ? origins : undefined;
+}
+
+/** What a preflight names about the public origins of a site. */
+export const publicOriginFindings = (origins) =>
+  origins?.length
+    ? [
+        {
+          code: 'PORTAL_PUBLIC_ORIGINS',
+          severity: 'info',
+          message: `The site also answers under ${origins.join(', ')}. Your gateway has to forward these names to the loopback listener. The administration, the setup and the apps do not answer there.`,
+        },
+      ]
+    : [];
+
+/** What a preflight names about the origins that web hooks may call. */
+export const webhookOriginFindings = (origins) =>
+  origins?.length
+    ? [
+        {
+          code: 'WEBHOOK_ORIGINS',
+          severity: 'info',
+          message: `Registered web hooks may also call ${origins.join(', ')}, with the record values and keys of their steps.`,
+        },
+      ]
+    : [];
+
 /** A rule replaces a complete origin and path prefix. The CLR host checks the resulting destination again. */
 export function pluginOutboundSettings(value, label = 'pluginOutbound', { origin } = {}) {
   if (value == null) return undefined;
@@ -150,8 +186,11 @@ export function pluginOutboundSettings(value, label = 'pluginOutbound', { origin
 }
 
 /** The rewrites of a parsed policy, with Entra sent to the local Dataverse API at `origin` when the policy asks for it. */
-export const effectiveRewrites = ({ rewrites, entraAuthority }, origin) =>
-  entraAuthority && origin ? [...rewrites, { from: 'https://login.microsoftonline.com/', to: origin + '/' }] : rewrites;
+/** `authorityOrigin`: where the organization's users sign in; another runtime's address when that is their authority. */
+export const effectiveRewrites = ({ rewrites, entraAuthority }, authorityOrigin) =>
+  entraAuthority && authorityOrigin
+    ? [...rewrites, { from: 'https://login.microsoftonline.com/', to: authorityOrigin + '/' }]
+    : rewrites;
 
 function choice(choices, message) {
   return (value, label) => {
@@ -582,6 +621,16 @@ export const MIRAGE_SETTINGS = Object.freeze({
     doc: 'Local request tracing: level (off, summary or full), retained traces, spans per trace, payload bytes, persist.',
     parse: (value, label) => traceSettings(value, label),
   },
+  // No identity: the server time changes at run time (/_sim/api/time), so a running runtime is reused.
+  time: {
+    scopes: ['catalogue', 'project'],
+    option: 'time',
+    doc: 'Server time and record dates: server (the time to start with), zone, tokens, pages, asOf, exclude, situations and the situation to start with.',
+    parse: (value, label) => {
+      timeSettings(value, label);
+      return value;
+    },
+  },
   // No identity: the history size never changes what a runtime serves.
   logs: {
     scopes: ['catalogue', 'project'],
@@ -635,6 +684,20 @@ export const MIRAGE_SETTINGS = Object.freeze({
     identity: true,
     doc: 'Loopback-only HTTP for CLR plug-ins and optional URL prefix rewrites to loopback.',
     parse: pluginOutboundSettings,
+  },
+  publicOrigins: {
+    scopes: ['catalogue', 'portal', 'project'],
+    option: 'publicOrigins',
+    identity: true,
+    doc: 'Exact origins besides loopback under which your own gateway reaches the pages of the site, never its administration.',
+    parse: (value, label) => (value == null ? undefined : originList(value, label)),
+  },
+  webhookOrigins: {
+    scopes: ['catalogue', 'project'],
+    option: 'webhookOrigins',
+    identity: true,
+    doc: 'Exact origins that registered web hooks may call besides loopback, such as http://backend:8080 of a container.',
+    parse: (value, label) => webhookOriginSettings(value, label),
   },
   uploadedAssemblies: {
     scopes: ['catalogue', 'project'],
@@ -706,10 +769,10 @@ export const MIRAGE_SETTINGS = Object.freeze({
   },
   // Paths only: the key files are read where tokens are signed (auth-token.mjs), never copied into options or state.
   implicitGrant: {
-    scopes: ['project'],
+    scopes: ['catalogue', 'project'],
     option: 'implicitGrant',
     identity: true,
-    doc: 'Stable implicit grant token signing keys: signingKeys of { privateKeyFile, thumbprint } (PEM RSA files outside the export; a thumbprint applies when CustomCertificates/ImplicitGrantflow names it).',
+    doc: 'Your own implicit grant token signing keys: signingKeys of { privateKeyFile, thumbprint } (PEM RSA files outside the export; a thumbprint applies when CustomCertificates/ImplicitGrantflow names it).',
     parse: (value, label, base) => implicitGrantSettings(value, label, base),
   },
   // Contract keys whose validators live in their owning modules (registered when those modules load).

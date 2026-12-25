@@ -320,6 +320,21 @@ test('InitializeFileUpload creates the staged note; without annotation Write the
   }
 });
 
+// @test-kind contract: the staged note is dated with the server time (mirage/docs/time.md), the hour it may wait with the computer's
+test('a staged note names the server time in its subject, as its other dates do', async (t) => {
+  const { app, page, initialize, block, notes } = await fixture(t);
+  await app.time.set('2031-03-05T10:00:00Z', { frozen: true });
+  await page();
+  const started = await initialize();
+  assert.equal(started.status, 200);
+  const [note] = notes();
+  assert.match(note.subject, /^Note created on 3\/5\/2031 10:00:00 AM UTC by /);
+  assert.equal(note.createdon, '2031-03-05T10:00:00Z');
+  // A jump of years does not make an upload under way expire.
+  await app.time.shift('+2y');
+  assert.ok((await block(await started.json())).status < 300);
+});
+
 test('with annotation Create, Append and Write the block writes the file into the staged note and the post saves', async (t) => {
   // Runs k and l, max1-none:one-file: 204 (Update annotation during the upload), the post saves, the note carries the
   // file, and the re-rendered page keeps the posted MaxFile 1 while the hint states 0 files.

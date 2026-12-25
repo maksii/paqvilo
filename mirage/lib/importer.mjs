@@ -534,6 +534,11 @@ function enhancedWebsiteRecord(site) {
     ...JSON.parse(childText(site, 'content') || '{}'),
     id: id(site.attrs.powerpagesiteid),
     name: child(site, 'name')?.text ?? '',
+    // Columns of the site row that are no settings of the site.
+    _siteColumns: {
+      datamodelversion: childText(site, 'datamodelversion') ?? null,
+      primarydomainname: childText(site, 'primarydomainname') ?? null,
+    },
     ...(auth && /^\d+$/.test(auth) ? { enhancedauthorization: Number(auth) } : {}),
   };
 }

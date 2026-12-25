@@ -72,6 +72,7 @@ const observed = {
   odataPermissionGrantOrder: { normalizedGraphHash: HASH, tables: { account: [[GUID]] } },
   webApiDateParsing: 'month-first',
   webApiTwoDigitYearMax: 2049,
+  recordFilterDelaySeconds: 300,
   webApiFetchXmlTransport: {
     encoding: 'double-rfc3986',
     maxHeaderXmlBytes: 1000,
@@ -156,6 +157,20 @@ const dataverse = {
     executionTimeMsPer300s: 1000,
     concurrentRequests: 5,
   },
+  faults: [
+    {
+      table: 'x_sample',
+      operation: 'create',
+      method: 'POST',
+      path: '/api/data/',
+      share: 0.5,
+      seed: 7,
+      delayMs: [10, 20],
+      answer: 503,
+      retryAfter: 5,
+      times: 3,
+    },
+  ],
   managedIdentity: { mode: 'appservice', resourceAliases: ['https://alias.example.test'] },
   managedIdentities: [
     {
@@ -167,10 +182,15 @@ const dataverse = {
     },
   ],
   federatedIssuers: [{ issuer: 'https://issuer.example.test/', jwks: { keys: [{ kty: 'RSA' }] } }],
+  publicOrigins: ['https://org.example.test'],
+  publicAuthority: 'https://login.example.test',
+  authorityFor: { organizations: ['https://other.example.test'], keysFile: './keys.json' },
   auditing: true,
   duplicateDetection: false,
   pluginTimeoutSeconds: 120,
   asyncStartDelayMs: 1000,
+  readCache: true,
+  readWorkers: 2,
   currencyCode: 'EUR',
   currencySymbol: '€',
   localeId: 1033,
@@ -178,6 +198,7 @@ const dataverse = {
   gitRemoteDirectory: './remote',
   maxUploadSessions: 32,
   maxUploadBytes: 1024,
+  graphUsers: true,
 };
 
 const connections = {
@@ -390,6 +411,36 @@ export const SETTING_SAMPLES = {
   render: [{ timeLimitMs: 60_000 }],
   trace: [{ level: 'summary', traces: 500, spansPerTrace: 2000, payloadBytes: 16_384, persist: false }],
   logs: [{ retain: 10 }],
+  time: [
+    {
+      server: { at: '2026-12-31T22:00:00Z', frozen: true },
+      zone: 'Europe/Berlin',
+      tokens: 'real',
+      pages: 'server',
+      asOf: { date: '2026-11-30', apply: 'seed' },
+      exclude: ['birthdate', 'x_task.x_signedon'],
+      situation: 'outage',
+      situations: {
+        outage: {
+          server: { at: '+1d', frozen: false },
+          records: [
+            { tables: ['x_task'], ids: [GUID], columns: ['x_duedate'], shift: '+3d' },
+            { tables: ['x_task'], newest: { column: 'createdon', ago: '10m' }, history: false },
+            {
+              tables: ['x_task'],
+              filter: 'statecode eq 0',
+              at: { column: 'x_duedate', ago: '1d', keep: true },
+              exclude: ['createdon'],
+            },
+            { tables: ['x_task'], newest: { column: 'createdon', at: 'today' }, history: ['annotation'] },
+            { tables: ['x_task'], at: { column: 'x_duedate', at: '-1d' } },
+            { tables: ['x_task'], spread: { from: '-2d', to: 'now', column: 'x_duedate' } },
+            { tables: ['x_task'], spread: { last: '24h', mode: 'even', seed: 'demo' } },
+          ],
+        },
+      },
+    },
+  ],
   sourceMaps: [true],
   personaContexts: [{ maxInstances: 2 }],
   identityProvider: [
@@ -426,6 +477,8 @@ export const SETTING_SAMPLES = {
     },
   ],
   pluginOutbound: [{ allow: 'loopback', mode: 'loopback', rewrites, entraAuthority: 'local' }],
+  publicOrigins: [['https://portal.example.test', 'https://www.example.test:8443'], []],
+  webhookOrigins: [['http://backend:8080', 'https://worker.contoso.test'], []],
   uploadedAssemblies: ['clr', 'placeholder'],
   pluginAssemblyBuilds: ['./build'],
   pluginAssemblySources: [
@@ -434,7 +487,18 @@ export const SETTING_SAMPLES = {
     { folders: ['./plugins'], exclude: { sourceRoot: '../shared/samples' }, compare: 'content' },
   ],
   pluginSandboxAssemblies: ['./sandbox'],
-  dataverse: [true, false, dataverse],
+  dataverse: [
+    true,
+    false,
+    dataverse,
+    {
+      tenantId: GUID,
+      trustedAuthority: {
+        issuers: ['http://127.0.0.1:8790', 'https://login.example.test'],
+        keysUrl: 'http://127.0.0.1:8790/keys',
+      },
+    },
+  ],
   runtime: [{ kind: 'model-driven', defaultApp: GUID }, { kind: 'power-pages' }, { kind: 'dataverse-api' }],
   simulation: [{ level: 'dry-run' }],
   modelDriven: [
@@ -570,5 +634,20 @@ export const CATALOGUE_SAMPLES = [
     defaults: {},
     sites: { web: { source: 'export' } },
     organizations: { shared: { portals: ['web'], stateFile: '.paqvilo/shared/state.json', solutionRoots: ['core'] } },
+  },
+  {
+    ...catalogue,
+    defaults: {},
+    sites: { sales: { mirage: {} }, service: { mirage: {} } },
+    tenants: {
+      contoso: {
+        sites: ['sales', 'service'],
+        authority: 'service',
+        tenantId: GUID,
+        publicAuthority: 'https://login.example.test',
+        users: dataverse.users,
+        applications: dataverse.applications,
+      },
+    },
   },
 ];

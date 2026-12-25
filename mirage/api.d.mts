@@ -43,14 +43,32 @@ export interface Scheduler {
   schedule(
     task: () => unknown,
     delayMs?: number,
-    options?: { name?: string | null; continuation?: boolean },
+    options?: {
+      name?: string | null;
+      continuation?: boolean;
+      /** Waits the computer's time, also while the clock is moved. */
+      real?: boolean;
+      /** Identity of a repeating task: `advanceTo` bounds its occurrences together. */
+      recurrence?: string | null;
+      /** The delay of a repeating task counted from now, asked for when the clock was moved back. */
+      again?: (() => number) | null;
+      /** What a person calls the work, such as the name of a flow, asked for when an answer names it. */
+      label?: (() => string | null | undefined) | null;
+    },
   ): number | null;
   cancel(handle: number): boolean;
   pending(): PendingTask[];
+  /** The tasks due until `target` that follow the clock, by their label. */
+  dueUntil(target: number): { name: string; due: number }[];
   /** Manual mode: runs every due task and resolves to their number. */
   runDue(): Promise<number>;
   /** Manual mode: moves the clock forward, then runs the due tasks. */
   advance(ms: number): Promise<number>;
+  /** Real mode: runs the tasks due until `target` in due order, each at its own time; `move` sets the clock. None starts once `stopped` answers true. */
+  advanceTo(
+    target: number,
+    options: { move: (ms: number) => void; maxRuns?: number; taskMs?: number; stopped?: () => boolean },
+  ): Promise<{ ran: number; skipped: string[] }>;
   drain(): Promise<void>;
   beginClose(): void;
   close(): void;
@@ -74,6 +92,8 @@ export interface DataPack extends JsonObject {
   description: string;
   /** Whether the pack serves this portal. It must return exactly true. */
   matches(context: { portal: Portal }): boolean;
+  /** The dates of the pack's rows (mirage/docs/data-packs.md, Dates that stay fresh). */
+  time?: Pick<TimeSettings, 'asOf' | 'exclude' | 'situations'>;
 }
 /** A module path, a file URL or a loaded pack. */
 export type PackSource = string | URL | DataPack;
@@ -226,18 +246,25 @@ export interface SimulatorOptions extends ConfigurationSelection {
   pluginAssemblyBuilds?: string | JsonObject;
   pluginAssemblySources?: string | string[] | JsonObject;
   pluginOutbound?: JsonObject;
+  /** Exact origins besides loopback under which your own gateway reaches the pages of the site. */
+  publicOrigins?: string[];
+  /** Exact origins that registered web hooks may call besides loopback, such as `http://backend:8080`. */
+  webhookOrigins?: string[];
   pluginSandboxAssemblies?: string;
   uploadedAssemblies?: 'clr' | 'placeholder';
   /** Time limit of one server-logic run. */
   serverLogicTimeoutMs?: number;
   /** Idle time after which `close()` ends a request whose body stopped arriving. */
   shutdownBodyIdleMs?: number;
-  clock?: Clock | (() => number);
+  /** A clock of your own, as an object, a function or epoch milliseconds. `simulator.time` cannot move it. */
+  clock?: Clock | (() => number) | number;
   ids?: IdSource;
   scheduler?: Scheduler;
   /** Receives the log entries of a standalone runtime. */
   log?: (entry: JsonObject) => unknown;
   logs?: { retain?: number };
+  /** Server time and record dates (mirage/docs/time.md). */
+  time?: TimeSettings | null;
   trace?: JsonObject;
   /** Receives every startup phase. Its errors are ignored. */
   onStartup?: (event: { phase: string; elapsedMs: number }) => unknown;
@@ -266,6 +293,7 @@ export type PortalEntryOptions = Pick<
   | 'deploymentProfile'
   | 'deploymentProfiles'
   | 'dataModel'
+  | 'publicOrigins'
   | 'observed'
   | 'operations'
   | 'render'
@@ -383,6 +411,111 @@ export interface TraceMethods {
   flush(): Promise<unknown>;
 }
 
+/**
+ * A time: `now`, a date (`2026-12-31T22:00:00Z`, `2026-12-31`), an anchor (`tomorrow 09:00`, `startOfMonth`, `next monday`),
+ * a signed duration (`+3d`, `-1h`), or an anchor followed by signed durations. See mirage/docs/time.md.
+ */
+export type TimeText = string;
+/** `90s`, `10m`, `2h`, `3d`, `2w`, `1mo`, `1y`, `3bd` (business days), joined as in `1d12h`, or ISO 8601. */
+export type DurationText = string;
+interface TimeMoveChoice {
+  /** May be left out for `shift` only: then every table moves. */
+  tables?: string[];
+  /** Records of the one table in `tables`. */
+  ids?: string[];
+  /** An OData filter or FetchXML, for the one table in `tables`. */
+  filter?: string;
+  /** Only these date columns move. */
+  columns?: string[];
+  /** Columns that stay, as `column` or `table.column`. */
+  exclude?: string[];
+  /** Whether audit rows, notes, activities and process stages move with their record, or which tables do. */
+  history?: boolean | string[];
+}
+type TimeLanding = { column: string } & ({ ago: DurationText; at?: never } | { at: TimeText; ago?: never });
+type TimeWindow = { last: DurationText; from?: never; to?: never } | { from: TimeText; to: TimeText; last?: never };
+/** One move of record dates. */
+export type TimeMove = TimeMoveChoice &
+  (
+    | { shift: DurationText }
+    | { newest: TimeLanding }
+    | { at: TimeLanding & { keep?: boolean } }
+    | { spread: TimeWindow & { column?: string; mode?: 'even' | 'scale'; seed?: string | number } }
+  );
+export type ServerTimeSetting = TimeText | { at?: TimeText; frozen?: boolean };
+/** `mirage.time`. */
+export interface TimeSettings {
+  server?: ServerTimeSetting | null;
+  zone?: string | null;
+  tokens?: 'server' | 'real';
+  /** Whose time `Date` reads in the browser on the pages Mirage serves. */
+  pages?: 'real' | 'server';
+  asOf?: string | { date: string; apply?: 'start' | 'seed' | 'never' } | null;
+  exclude?: string[];
+  situations?: Record<string, { server?: ServerTimeSetting; records?: TimeMove[] }>;
+  /** The situation a new state starts with. */
+  situation?: string | null;
+}
+export interface TimeStatus extends JsonObject {
+  /** False when the caller of `createSimulator` passed a clock of its own. */
+  controlled: boolean;
+  moved: boolean;
+  frozen: boolean;
+  real: string;
+  server: string;
+  offsetMs: number;
+  offset: string;
+  source: 'default' | 'setting' | 'state' | 'caller';
+  zone: string;
+  tokens: 'server' | 'real';
+  pages: 'real' | 'server';
+  situation: string | null;
+  situations: string[];
+  /** The setting `time.asOf`. Without it the dates that packs declare count: `asOfPacks`. */
+  asOf: { date: string; apply: string } | null;
+  asOfPacks: { pack: string; date: string; apply: string }[];
+  records: { active: number; moves: JsonObject[] };
+}
+export interface TimeAnswer {
+  status: TimeStatus;
+  change: JsonObject & { action: string; dryRun: boolean; previous: string; server: string };
+}
+interface TimeDryRun {
+  /** Report the change and make none. */
+  dryRun?: boolean;
+}
+/** The changes of the server time and of record dates. A refused one changes nothing. */
+export interface TimeChanges {
+  set(at: TimeText, options?: TimeDryRun & { frozen?: boolean }): Promise<TimeAnswer>;
+  /** Exactly this distance from the real time, as another runtime has it (`status().offsetMs`). */
+  set(at: undefined, options: TimeDryRun & { offsetMs: number }): Promise<TimeAnswer>;
+  shift(by: DurationText, options?: TimeDryRun): Promise<TimeAnswer>;
+  freeze(options?: TimeDryRun): Promise<TimeAnswer>;
+  resume(options?: TimeDryRun): Promise<TimeAnswer>;
+  /** Lets the time pass at once: due work runs in due order, one recurrence at most `maxRuns` times (default 100). */
+  advance(by: DurationText, options?: TimeDryRun & { maxRuns?: number }): Promise<TimeAnswer>;
+  records(moves: TimeMove | TimeMove[], options?: TimeDryRun & { label?: string }): Promise<TimeAnswer>;
+  /** Without `id` and `all` the last move. */
+  undo(options?: TimeDryRun & { id?: string; all?: boolean }): Promise<TimeAnswer>;
+  apply(situation: string, options?: TimeDryRun): Promise<TimeAnswer>;
+  reset(options?: TimeDryRun & { server?: boolean; records?: boolean }): Promise<TimeAnswer>;
+}
+/** `simulator.time`: the server time and the dates of records (mirage/docs/time.md). */
+export interface TimeMethods extends TimeChanges {
+  status(): TimeStatus;
+  /** Calls `listener` once after each change of the server time; returns the function that ends that. */
+  onChange(
+    listener: (event: {
+      previous: number;
+      current: number;
+      frozen: boolean;
+      moved: boolean;
+      reason: 'set' | 'shift' | 'freeze' | 'resume' | 'advance' | 'reset' | 'restore';
+      version: number;
+    }) => void,
+  ): () => void;
+}
+
 /** The connection data of the local Dataverse API. */
 export interface DataverseListener {
   origin: string;
@@ -437,6 +570,7 @@ export interface RuntimeHandle {
   /** Administration token (header `x-sim-csrf`). A secret of this runtime. */
   readonly csrf: string;
   readonly trace: TraceMethods;
+  readonly time: TimeMethods;
   preflight(request?: PreflightRequest): Promise<PreflightReport>;
   /** Resolves when the queued asynchronous work of the runtime has run. */
   settle(): Promise<unknown>;

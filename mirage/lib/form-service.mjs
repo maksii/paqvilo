@@ -54,6 +54,7 @@ import { isExactNumeric, decimalParts, compareNumeric, parseNumericLiteral } fro
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { writeWebFormSessionRow } from './web-form-session-row.mjs';
 import { postedLookupFetch, recordExistsFetch } from './form-read-messages.mjs';
+import { clockFunction, systemClock } from './runtime-clock.mjs';
 import {
   isPcfHiddenValue,
   nativeFieldAdmission,
@@ -2155,7 +2156,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     identity = {},
     writeProvider = store,
     readProvider = store,
-    now = () => new Date(),
+    now = () => new Date(clockFunction(store.clock ?? systemClock)()),
     requestUrl,
     // The runtime's advanced form sessions and the request's session owner (webFormSessionOwner).
     sessions = librarySessions,

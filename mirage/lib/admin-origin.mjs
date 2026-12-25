@@ -35,6 +35,7 @@ const TOKEN_HEADERS = ['x-sim-csrf', '__requestverificationtoken'];
 const NO_PACK_ENDPOINTS = () => false;
 
 const MESSAGES = {
+  PublicNameRefused: 'This address answers only on the loopback address of the runtime.',
   AdminOriginRequired: 'Open the administration on its own address.',
   AppsOriginRequired: 'Open the apps on their own address.',
   PortalOriginRequired: 'Use the portal address for this request.',
@@ -93,6 +94,49 @@ export function appsPath(pathname) {
   if (path === '/main.aspx' || path.startsWith('/api/data/v9.')) return true;
   if (path === '/_apps' || path.startsWith('/_apps/')) return !PORTAL_DOCUMENTS.test(path);
   return STAFF_SESSION_ROUTE.test(path);
+}
+
+// What a page of the site needs from the simulator, also under a public name: its forms and frames. The persona sign-in is
+// not among them: it lists test persons and can start a runtime.
+const PUBLIC_ROUTES = [
+  pathRoute(new Set(['POST']), FORM_SUBMIT),
+  pathRoute(new Set(['GET', 'HEAD', 'POST']), FRAME_READY),
+  pathRoute(new Set(['POST']), FOOTER_OVERLAP),
+  pathRoute(GET_OR_HEAD, RICH_TEXT_IMAGE),
+  pathRoute(new Set(['GET']), RICH_TEXT_FILE),
+];
+const RUNTIME_FAMILY = /^\/(?:_sim|__sim|_setup|_apps|main\.aspx|api\/data|\.well-known\/paqvilo)(?:\/|$)/i;
+
+// Every spelling that some layer could read as the path: decoded until it stops changing, with single slashes.
+function* spellings(pathname) {
+  let path = pathname;
+  for (let round = 0; round < 4; round++) {
+    path = path.replaceAll('\\', '/').replace(/\/{2,}/g, '/');
+    yield new URL(path, 'http://local.invalid').pathname; // NOSONAR: reserved placeholder host, not a real transport
+    let decoded;
+    try {
+      decoded = decodeURIComponent(path);
+    } catch {
+      return;
+    }
+    if (decoded === path) return;
+    path = decoded;
+  }
+}
+
+/**
+ * The verdict of a request to the portal listener under one of its public names (publicOrigins); null when it is served.
+ * The name opens the pages of the site: never the administration, the setup, the apps or the runtime's identity, whatever the
+ * method or the headers are. `isLive` says that the runtime reads a connected real site, which no other machine may use.
+ */
+export function publicNameVerdict(req, url, { isLive = false, isPackEndpoint = NO_PACK_ENDPOINTS } = {}) {
+  if (isLive || req.headers[CONTENT_REQUEST_HEADER] !== undefined) return refuse(403, 'PublicNameRefused');
+  if (![...spellings(url.pathname)].some((path) => RUNTIME_FAMILY.test(path))) return null;
+  if (PORTAL_DOCUMENTS.test(url.pathname) || PUBLIC_ROUTES.some((route) => routeAllows(req, url, route))) return null;
+  // The server answers a path of a pack before any route of the administration; only the apps have a route ahead of it.
+  const path = canonicalPath(url.pathname);
+  if (isPackEndpoint(path, req.method) && !appsPath(path)) return null;
+  return refuse(403, 'PublicNameRefused');
 }
 
 export function browserRequest(req) {

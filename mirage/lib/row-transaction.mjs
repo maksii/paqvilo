@@ -78,6 +78,9 @@ function restoreMappings(transaction, part, target, restoreSection) {
   Object.defineProperty(target, 'mappings', { value: restored, enumerable: true, configurable: true, writable: true });
 }
 
+// How many rows an operation of the journal adds.
+const ROWS_ADDED = { insert: 1, delete: -1 };
+
 /** Undo entries retain only replaced rows. Metadata is small and captured
  * separately; table arrays and unchanged row bodies are never cloned.
  *
@@ -117,6 +120,7 @@ export class RowTransaction {
         .map((key) => [key, Object.hasOwn(reused, key) ? reused[key] : copies[key]]),
     );
     this.unchanged = new Set();
+    this.changedSections = new Set();
     this.compared = false;
     this.tables = new Set(Object.keys(state.tables));
     this.lengths = new Map(untrackedEntries(state.tables).map(([table, rows]) => [table, rows?.length]));
@@ -231,7 +235,9 @@ export class RowTransaction {
     for (const [key, value] of Object.entries(this.state)) {
       if (key === 'tables') continue;
       if (key === 'mappings' && this.mappingsPart) {
-        if (!partEquals(this.mappingsPart, value, sectionEqual)) yield { op: 'section', key, value: untracked(value) };
+        if (partEquals(this.mappingsPart, value, sectionEqual)) continue;
+        this.changedSections.add(key);
+        yield { op: 'section', key, value: untracked(value) };
         continue;
       }
       // Section copies come from cloneStateData, which never defines symbol keys.
@@ -241,8 +247,30 @@ export class RowTransaction {
         symbolFreeRight: true,
       });
       if (equal) this.unchanged.add(key);
-      else yield { op: 'section', key, value };
+      else {
+        this.changedSections.add(key);
+        yield { op: 'section', key, value };
+      }
     }
+  }
+  /** changes() as a list, without a second comparison once they were read; null when a table changed outside the journal. */
+  async committedChanges() {
+    if (!this.compared) await Array.fromAsync(this.changes());
+    const current = untracked(this.state.tables),
+      named = new Set(this.entries.map((entry) => entry.table)),
+      added = Object.keys(current).filter((table) => !this.tables.has(table));
+    // A new table that was filled beside the journal.
+    const rowsOf = (table) =>
+      this.entries.reduce((sum, entry) => sum + (entry.table === table ? (ROWS_ADDED[entry.op] ?? 0) : 0), 0);
+    if (added.some((table) => current[table].length !== rowsOf(table))) return null;
+    if ([...this.touchedTables()].some((table) => !named.has(table) && !added.includes(table))) return null;
+    const known = this.mappingsPart ? [...Object.keys(this.metadata), 'mappings'] : Object.keys(this.metadata);
+    return [
+      ...added.map((table) => ({ op: 'table', table })),
+      ...this.entries,
+      ...known.filter((key) => !Object.hasOwn(this.state, key)).map((key) => ({ op: 'remove-section', key })),
+      ...[...this.changedSections].map((key) => ({ op: 'section', key, value: untracked(this.state[key]) })),
+    ];
   }
   /** The value section `key` had when the transaction began, to read only; undefined when it had none. */
   sectionBefore(key) {
@@ -251,6 +279,15 @@ export class RowTransaction {
   /** A finished savepoint is never rolled back again: its lazily recorded mappings stop collecting copies. */
   close() {
     this.mappingsPart?.tracked.parts.delete(this.mappingsPart);
+  }
+  /**
+   * Whether the journal of this commit proves that it changed nothing but rows of `isData(table)` tables (and the row
+   * version counter): no mapping, choice, setting or other section.
+   */
+  changedOnlyRows(isData) {
+    if (!this.compared || this.promoted) return false;
+    if (Object.keys(this.metadata).some((key) => !Object.hasOwn(this.state, key))) return false;
+    return [...this.changedSections].every((key) => key === 'rowVersion') && [...this.touchedTables()].every(isData);
   }
   /** After a fully compared commit: the section copies proven equal to the committed sections. */
   reusableSections() {

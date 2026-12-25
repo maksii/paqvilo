@@ -1,9 +1,9 @@
 // @test-kind contract: the rules of a kept state follow the loaded pack, while rules a user added or edited stay (mirage/docs/data-packs.md)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import { createSimulator } from '../api.mjs';
 import { contactId, contoso, mappings, packStateFixture, rule } from './fixtures/pack-state.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const stamp = { op: 'contosoStamp' };
 const operators = { expressionOperators: { contosoStamp: () => 'from pack 1' } };
@@ -27,7 +27,7 @@ for (const presetMode of ['bootstrap', 'always'])
     const row = await app.store.create('contact', { fullname: 'Ada' }, { admin: true });
     assert.equal(row.jobtitle, 'from pack 2');
     await app.close();
-    const saved = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    const saved = await readStateFile(stateFile);
     assert.deepEqual(
       saved.plugins.map(({ id }) => id),
       ['contoso-title'],

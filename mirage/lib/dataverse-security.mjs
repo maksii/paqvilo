@@ -59,10 +59,23 @@ const OPERATION_RIGHT = {
 };
 const ORGANIZATION_EXCLUDED = new Set(['Assign', 'Share']);
 const ROLE_NAMES = ['System Administrator', 'System Customizer', 'Basic User'];
+// The template of each built-in role: the same id in every organization (live list-bg-enhanced c-look roles and roletemplates,
+// 2026-12-25, two runs). A role that no template made has none.
+const ROLE_TEMPLATES = {
+  'System Administrator': '627090ff-40a3-4053-8790-584edc5be201',
+  'System Customizer': '119f245c-3cc8-4b62-b31c-d1a046ced15d',
+  'Basic User': '236750cd-45ae-4939-ab12-b24b920ced93',
+};
 // Miscellaneous privileges (no table). Granted at Global to System Administrator and System Customizer only,
-// except the three System Administrator only privileges: the two bypass privileges and prvBulkDelete (a system
-// administrator has BulkDelete by default; other users, System Customizer included, must be granted it).
-const SYSTEM_ADMINISTRATOR_ONLY = new Set(['prvBypassCustomPlugins', 'prvBypassCustomBusinessLogic', 'prvBulkDelete']);
+// except the System Administrator only privileges: the two bypass privileges, prvBulkDelete (a system administrator has
+// BulkDelete by default; other users, System Customizer included, must be granted it) and prvPortalApplication (recorded
+// 2026-12-25: System Customizer and Basic User lack it).
+const SYSTEM_ADMINISTRATOR_ONLY = new Set([
+  'prvBypassCustomPlugins',
+  'prvBypassCustomBusinessLogic',
+  'prvBulkDelete',
+  'prvPortalApplication',
+]);
 
 // Under a bulk span (one span per bulk message or BulkDelete job; docs/design/tracing.md, D-R3-11) the per-row permission
 // decisions and commits are never one event each: the first of each type is one event (`permission` result 'evaluated',
@@ -140,12 +153,17 @@ function traceAggregatedDecision(span, tally, type, attributes, message) {
 const TALLIED = { commit: 'commits', rule: 'rules', 'business-rule': 'businessRules' };
 const GLOBAL_PRIVILEGES = [
   'prvActOnBehalfOfAnotherUser',
+  'prvPortalApplication',
   'prvBypassCustomPlugins',
   'prvBypassCustomBusinessLogic',
   'prvBulkDelete',
   'prvReadRecordAuditHistory',
   'prvReadAuditSummary',
   'prvDeleteRecordChangeHistory',
+  'prvReadRelationship',
+  'prvReadEntityKey',
+  'prvReadOptionSet',
+  'prvReadCustomization',
   'prvCreateEntity',
   'prvReadEntity',
   'prvWriteEntity',
@@ -164,6 +182,16 @@ const GLOBAL_PRIVILEGES = [
   'prvReadSharePointData',
   'prvWriteSharePointData',
 ];
+// What reads definitions (dataverse-definition-privileges.mjs). They exist at Global only, and Basic User has them too (live
+// list-bg-enhanced c-meta, 2026-12-25, two runs).
+const DEFINITION_READS = new Set([
+  'prvReadEntity',
+  'prvReadAttribute',
+  'prvReadRelationship',
+  'prvReadEntityKey',
+  'prvReadOptionSet',
+  'prvReadCustomization',
+]);
 // The privileges for SharePoint that a role has from the platform (recorded 2026-12-24, two runs): each import puts them into
 // the roles of its ZIP, and ReplacePrivilegesRole leaves them.
 const SHAREPOINT_PRIVILEGES = [
@@ -1472,7 +1500,7 @@ function templateGrants(p) {
     ['System Administrator', DEPTH.Global],
     ['System Customizer', customizer],
   ];
-  if (!p.right) return admins;
+  if (!p.right) return DEFINITION_READS.has(p.name) ? [...admins, ['Basic User', DEPTH.Global]] : admins;
   // Assumed: a table made at run time (metadata API or Solution import) gets the admin and customizer roles only; Basic User needs a grant.
   if (p.created) return admins;
   if (PLATFORM_TABLES.has(p.table)) {
@@ -1628,6 +1656,10 @@ function seedSecurity(store, settings, schema) {
       organizationid: org,
       isinherited: 1,
     });
+    // A state of an earlier version has the role without its template.
+    const row = rowOf(store, 'role', roleIds[role]);
+    if (row.roletemplateid === undefined)
+      row.roletemplateid = { id: ROLE_TEMPLATES[role], logical_name: 'roletemplate' };
   }
   const privileges = GLOBAL_PRIVILEGES.map((name) => ({ right: null, name, own: null }));
   for (const table of tableInfo(store, schema)) privileges.push(...tablePrivilegesOf(table));
@@ -2161,15 +2193,19 @@ function indexBusinessUnitChildren(store, idx, add) {
 
 /** Rights shared with the user directly or through a team membership, as an AccessRights mask. */
 function sharedMask(idx, uid, rowId) {
+  const shares = idx.shares.get(key(rowId));
+  if (!shares) return 0;
   const principals = new Set([uid, ...teamsOf(idx, uid)]);
   let mask = 0;
-  for (const share of idx.shares.get(key(rowId)) ?? []) if (principals.has(share.principal)) mask |= share.mask;
+  for (const share of shares) if (principals.has(share.principal)) mask |= share.mask;
   return mask;
 }
 
 /** Whether a share gives the user `right` on the row, keyed by `idColumn`. */
 function sharedWith(idx, uid, row, idColumn, right) {
-  return row[idColumn] != null && (sharedMask(idx, uid, row[idColumn]) & ACCESS_RIGHTS[right]) !== 0;
+  return (
+    idx.shares.size > 0 && row[idColumn] != null && (sharedMask(idx, uid, row[idColumn]) & ACCESS_RIGHTS[right]) !== 0
+  );
 }
 
 function indexOf(store) {
@@ -2254,6 +2290,8 @@ function addDirectGrants(idx, role, direct, filtered) {
 // none (record-filter.mjs). activitypointer roots the filters of every activity table.
 function recordFilterGrantAdmits(idx, user, filterIds, logical, row) {
   if (!logical) return false;
+  // Its conditions can name the time.
+  idx.store.noteOutsideRead?.();
   const filters = idx.store.tableRows('recordfilter') ?? [];
   const activity = logical !== 'activitypointer' && isActivityMapping(idx.store, logical);
   return [...filterIds].some((filterId) => {
@@ -2439,6 +2477,39 @@ function reachesRow(idx, user, grants, { row, logical, idColumn, right, shares =
     (shares && sharedWith(idx, key(party.user.systemuserid), row, idColumn, right));
   if (!user.impersonator) return reaches({ user, grants });
   return grants.some((grant) => grant.parties.every(reaches));
+}
+
+/**
+ * reachesRow for the many rows of one read. Roles admit a row by its owner and its business unit alone, so they are asked
+ * once for each pair of them; a record filter reads other columns, and a share names the row itself.
+ */
+function rowsReached(idx, user, grants, test) {
+  const each = (row) => reachesRow(idx, user, grants, { row, ...test });
+  const byOwner =
+    !businessOwned(test.logical) &&
+    !grants.some((g) => g.recordFilter || g.parties?.some((party) => party.grants.some((held) => held.recordFilter)));
+  // Under impersonation a share counts for one of the two users only.
+  if (!byOwner || (user.impersonator && idx.shares.size)) return each;
+  const uid = key(user.systemuserid),
+    owners = new Map();
+  const reached = (row) => {
+    const owner = refId(row.ownerid),
+      unit = refId(row.owningbusinessunit);
+    let units = owners.get(owner);
+    if (!units) {
+      units = new Map();
+      owners.set(owner, units);
+    }
+    let admitted = units.get(unit);
+    if (admitted === undefined) {
+      admitted = reachesRow(idx, user, grants, { row, ...test, shares: false });
+      units.set(unit, admitted);
+    }
+    return admitted || sharedWith(idx, uid, row, test.idColumn, test.right);
+  };
+  // What the answers of this filter follow besides the row: a list of rows it admitted is good while this key is.
+  const revision = `${revisionOf(idx.store, CORE_TABLES)}|${revisionOf(idx.store, SHARE_TABLES)}`;
+  return Object.assign(reached, { revision, follows: [...CORE_TABLES, ...SHARE_TABLES] });
 }
 
 function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
@@ -3059,6 +3130,12 @@ export function createPrincipals(store, settings = {}) {
         .map((r) => ({ roleid: r.roleid, name: r.name }));
     },
 
+    /** Whether `user` holds one of the roles named; of an effective principal, both the user and the one acting for it. */
+    holdsRole(user, ...names) {
+      const held = this.roles(user).some(({ name }) => names.includes(name));
+      return held && (!user.impersonator || this.holdsRole(user.impersonator, ...names));
+    },
+
     privileges(user) {
       requireSubject(user);
       const map = privilegeMapOf(idx(), uidOf(user));
@@ -3098,6 +3175,15 @@ export function createPrincipals(store, settings = {}) {
       const index = idx();
       const parties = user.impersonator ? [user, user.impersonator] : [user];
       return grants.filter((grant) => !parties.every((party) => holdsGrant(index, party, grant)));
+    },
+
+    /** The id of a privilege and how many the organization has, as a refusal states them. */
+    privilegeFacts(name) {
+      const index = idx();
+      return {
+        id: privilegeId(settings.organizationId, name, store),
+        total: index.privNames.size - index.localPrivileges.size,
+      };
     },
 
     /** The 403 privilege refusal for `user`, stating the user's own role and privilege counts and the table's object type code. */
@@ -3194,7 +3280,7 @@ export function createPrincipals(store, settings = {}) {
       const index = idx(),
         idColumn = m.idColumn ?? `${m.logicalName}id`;
       const listed = { logical: m.logicalName, idColumn, right: 'Read', listing: !single };
-      return (row) => reachesRow(index, user, grants, { row, ...listed });
+      return rowsReached(index, user, grants, listed);
     },
 
     /**
@@ -3240,6 +3326,32 @@ export function createPrincipals(store, settings = {}) {
     canImpersonate(user) {
       requireSubject(user);
       return grantsOf(idx(), uidOf(user)).direct.has('prvActOnBehalfOfAnotherUser');
+    },
+
+    /**
+     * The refusal of acting as `target`, or null. Recorded 2026-12-25 (list-bg-enhanced caller3, five runs): the user a portal
+     * with enhanced authorization maps a visitor to has no licence, and only an application user whose role holds
+     * prvPortalApplication (System Administrator, Portal Application User) may act as it. That check comes before the one of
+     * prvActOnBehalfOfAnotherUser, which every other user needs alone.
+     */
+    impersonationRefusal(caller, target) {
+      const held = grantsOf(idx(), uidOf(caller)).direct;
+      const portalUser = Number(target.systemmanagedusertype?.value ?? target.systemmanagedusertype) === 1;
+      if (portalUser && !(caller.applicationid && held.has('prvPortalApplication')))
+        return new DataError(
+          `The user(Id = ${target.systemuserid}, accessMode = ${target.accessmode ?? 0}) has not been assigned any License. Please contact your system administrator to assign license to this user for the action to succeed. Additional Details: User IsDisabled=${target.isdisabled === true ? 'True' : 'False'}, IsLicensed=False. ImpersonatingSystemUserId=${caller.systemuserid}. OriginalCaller=00000000-0000-0000-0000-000000000000 is different.`,
+          403,
+          'UserNotAssignedLicense',
+          { innerCode: '0x8004d24b' },
+        );
+      if (held.has('prvActOnBehalfOfAnotherUser')) return null;
+      const id = privilegeId(refId(caller.organizationid), 'prvActOnBehalfOfAnotherUser', store);
+      return new DataError(
+        `contextUserId=${caller.systemuserid} is missing privilege prvActOnBehalfOfAnotherUser(PrivilegeId: ${id}, Parameter'user'=${target.systemuserid}, callerId=${target.systemuserid})`,
+        403,
+        'PrivilegeDenied',
+        { innerCode: '0x8004a110', privilege: 'prvActOnBehalfOfAnotherUser' },
+      );
     },
 
     /**

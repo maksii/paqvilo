@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { childText, descendants } from '../lib/solution-xml.mjs';
 import { IN_CONTOSO, TABLE, id, label, organization, text, withSolution } from './support/solution-organization.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 const importInto = (org, zip, extra = {}) =>
   org.call('POST', 'ImportSolution', {
@@ -94,7 +95,7 @@ test('a state of an earlier version gets the behavior of an imported table from 
   assert.deepEqual(behaviorOf((await first.exported()).xml('solution.xml')), ['1']);
   await first.sim.close();
   const file = path.join(first.dir, 'state/state.json');
-  const state = JSON.parse(await fs.readFile(file, 'utf8'));
+  const state = await readStateFile(file);
   for (const row of state.tables.solutioncomponent) row.rootcomponentbehavior = 0;
   delete state.dataverse.sourceSolutions.importedBehaviors;
   await fs.writeFile(file, JSON.stringify(state));

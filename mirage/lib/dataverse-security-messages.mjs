@@ -128,7 +128,8 @@ const inKeyOrder = (entries) =>
     .sort((a, b) => (a.order < b.order ? -1 : Number(a.order > b.order)))
     .map(({ entry }) => entry);
 // A RolePrivilege without a record filter carries the empty id and name (recorded native RetrieveAadUserPrivileges).
-const NO_RECORD_FILTER = { RecordFilterId: '00000000-0000-0000-0000-000000000000', RecordFilterUniqueName: '' };
+const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
+const NO_RECORD_FILTER = { RecordFilterId: EMPTY_GUID, RecordFilterUniqueName: '' };
 // The wire RolePrivilege of a security-model entry, whose RecordFilterId is null without a filter.
 // The platform lists a user's privileges by PrivilegeId (live gaps ops.retrieve-user-privileges).
 export const byPrivilegeId = (a, b) => {
@@ -175,11 +176,24 @@ function systemuserOf(store, id) {
   return found;
 }
 
-// The Entra ID object id is the lookup key for the AAD functions; the user must already exist in Dataverse.
-function systemuserByAad(store, directoryObjectId, { optional = false } = {}) {
+// The Entra functions read their object id first (live list-bg-enhanced c-look *.zero, 2026-12-25).
+function assertDirectoryObjectId(id) {
+  if (sameId(id, EMPTY_GUID)) throw invalid('Expected non-empty Guid.');
+}
+// The Entra ID object id is the lookup key for the AAD functions. An id that Entra does not know is refused (live
+// list-bg-enhanced c-look *.old and *.random, 2026-12-25). On 2026-12-17 the same request for the same id answered an empty
+// list (operations-functions RetrieveAadUserRoles.absent): the platform changed, not the kind of id. An Entra object without
+// a Dataverse user is not recorded; Mirage knows no such object, so it answers as for an unknown id.
+function systemuserByAad(store, directoryObjectId) {
   const found = tableOf(store, 'systemuser').find((u) => sameId(u.azureactivedirectoryobjectid, directoryObjectId));
-  if (!found && !optional) throw notFound('systemuser', directoryObjectId);
-  return found ?? null;
+  if (!found)
+    throw new DataError(
+      `The User Object Id (${key(directoryObjectId)}) does not exist. Ensure User account exists in AAD or Microsoft Entra ID.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80041d28' },
+    );
+  return found;
 }
 
 // The SYSTEM user (seeded with the System Administrator role, dataverse-security.mjs): the identity of internal reads.
@@ -1179,15 +1193,15 @@ function operations(api) {
       binding: 'unbound',
       // The roles the user holds directly or through a team. No privilege is required (the reference lists none).
       handle: async (c) => {
-        // An object id with no user answers no role (recorded native RetrieveAadUserRoles.absent).
-        const user = systemuserByAad(store, c.params?.DirectoryObjectId, { optional: true });
-        const ids = user ? roleIdsOfUser(store, user.systemuserid) : new Set();
+        assertDirectoryObjectId(c.params?.DirectoryObjectId);
+        const user = systemuserByAad(store, c.params?.DirectoryObjectId);
+        const ids = roleIdsOfUser(store, user.systemuserid);
         // The role rows are read as SYSTEM, so the caller needs no prvReadRole; $select and the row formatting still apply.
         const res = await collectionOf(c, 'role', [...ids], systemUser(store));
         // Each row without its null columns, and the user's id, object id and name as the su link columns before the
         // managed properties (live operations-functions RetrieveAadUserRoles.success). The message needs no privilege, so a
         // caller who may not read the user gets the roles alone.
-        if (user && Array.isArray(res?.body?.value) && mayReadUser(api.principals, c.user, user))
+        if (Array.isArray(res?.body?.value) && mayReadUser(api.principals, c.user, user))
           res.body.value = res.body.value.map((row) => linkedRole(row, user));
         return res;
       },
@@ -1201,8 +1215,9 @@ function operations(api) {
       kind: 'function',
       binding: 'unbound',
       handle: async (c) => {
-        const user = systemuserByAad(store, c.params?.DirectoryObjectId, { optional: true });
-        const ids = user ? roleIdsOfUser(store, user.systemuserid) : new Set();
+        assertDirectoryObjectId(c.params?.DirectoryObjectId);
+        const user = systemuserByAad(store, c.params?.DirectoryObjectId);
+        const ids = roleIdsOfUser(store, user.systemuserid);
         // Listed in the clustered order of the privilege ids (live operations-functions RetrieveAadUserPrivileges.success).
         return respond(c, 'RetrieveAadUserPrivileges', { RolePrivileges: inKeyOrder(entriesOf(store, ids)) });
       },
@@ -1392,6 +1407,7 @@ export {
   assertPrivilegesExist,
   roleIdsOfUser,
   systemuserOf,
+  assertDirectoryObjectId,
   systemuserByAad,
   csdlOf,
 };

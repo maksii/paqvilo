@@ -180,6 +180,15 @@ const ROUTES = [
   ],
   ['/environment/reference', PORTAL, { POST: body('Select the reference origin') }],
 
+  [
+    '/time',
+    BOTH,
+    {
+      GET: op('The server time, its distance from the real time and the moves of record dates'),
+      POST: body('Change the server time or the dates of records: `action` with its members'),
+    },
+  ],
+
   ['/dataverse', BOTH, { GET: op('Organization, applications, users and roles', { query: [flag('summary', '')] }) }],
   [
     '/dataverse/certificate',

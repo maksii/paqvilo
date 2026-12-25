@@ -105,7 +105,8 @@ const ownedUnlessDeclared = new Set([
   INVITE_REDEMPTION,
   ...SITE_MEMBERSHIPS,
 ]);
-const runtimeRows = (table) => runtimeTables.has(table) || ownedUnlessDeclared.has(table);
+/** Whether the runtime writes the rows of a table itself: they are platform data, never the data of a project. */
+export const runtimeRows = (table) => runtimeTables.has(table) || ownedUnlessDeclared.has(table);
 const metadataKeys = Object.freeze([
   'globalOptionSets',
   'deletedChoices',
@@ -246,8 +247,8 @@ function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
   }
 }
 
-function assertWritableTable(table, ownerFor, schemaOwner, schemaTables) {
-  if (!ownerFor(table) && !runtimeRows(table) && !(schemaOwner && schemaTables.includes(table)))
+function assertWritableTable(table, ownerFor, schemaOwner, schemaTables, starting) {
+  if (!starting && !ownerFor(table) && !runtimeRows(table) && !(schemaOwner && schemaTables.includes(table)))
     throw fail(
       `Table ${table} has no declared writable pack DATA file. Declare its owner or use dry run.`,
       'SimulationDataTargetRequired',
@@ -406,6 +407,9 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
   // the level's rule, and its rows are still written to the DATA owners of the tables they change. The store is
   // { active } and turned off when the application ends, so work it scheduled saves under the normal check.
   const presetApplications = new AsyncLocalStorage();
+  // What a start changes in the rows it has loaded. A DATA file gets it for its tables; other tables need no file for it, as
+  // they need none for what their source stored. The store is { active }, as above.
+  const starts = new AsyncLocalStorage();
   const initialRecords = new Map();
   const authoritativeSchemaRecords = new Set();
   /** Whether `file` still has the content this runtime last read or wrote. */
@@ -577,6 +581,15 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
         }
       });
     },
+    /** Runs fn, which changes the rows of a state that has just been loaded. */
+    async starting(fn) {
+      const start = { active: true };
+      try {
+        return await starts.run(start, fn);
+      } finally {
+        start.active = false;
+      }
+    },
     async save(state, { tables } = {}) {
       if (blocked) throw fail(blocked, 'PersistenceRecoveryRequired', 500);
       const sourcePublication = sourcePublications.getStore()?.active === true;
@@ -597,7 +610,8 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
       // dry run, and sections have no row journal); only row hashing is limited to the transaction's tables.
       const rows = rowsForSave(tables, active, sourcePublication, state, baselineRows);
       const changed = changedRows(active, sourcePublication, baselineRows, rows, schemaDiffers);
-      for (const table of changed) assertWritableTable(table, ownerFor, schemaOwner, schemaTables);
+      const starting = starts.getStore()?.active;
+      for (const table of changed) assertWritableTable(table, ownerFor, schemaOwner, schemaTables, starting);
       const documents = new Map();
       const documentOf = (entry) => {
         if (!documents.has(entry)) documents.set(entry, structuredClone(entry.document));

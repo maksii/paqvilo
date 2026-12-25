@@ -624,6 +624,11 @@ export function hydrateResponses(api) {
     const result = await handle.call(records, { ...ctx, [PENDING]: pending });
     if (!pending.loads.size) return result;
     const loaded = new Map(await Promise.all([...pending.loads].map(async ([marker, load]) => [marker, await load()])));
+    // A raw value ($value) is the whole body; a file whose bytes are gone reads as null, which has no content.
+    if (typeof result?.body === 'string' && loaded.has(result.body)) {
+      const text = loaded.get(result.body);
+      return text == null ? { status: 204 } : { ...result, body: text };
+    }
     replaceMarkers(result?.body, loaded);
     return result;
   };
