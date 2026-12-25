@@ -428,6 +428,23 @@ export function isListedLookupJoin(link, root, { listed, joined }) {
   );
 }
 /**
+ * Whether a link joins the table of the link around it, mapped as `near`, to the row of one of its lookups or to its child
+ * rows. `joined` is the mapping of the linked table.
+ */
+export function isRowJoin(link, near, joined) {
+  const { from, to } = link.attrs;
+  const leads = (table, other, column, target) =>
+    target === other.idColumn &&
+    Object.values(table.relationships ?? {}).some(
+      (relationship) =>
+        isLookup(relationship) &&
+        relationship.entity === other.logicalName &&
+        relationship.from === column &&
+        relationship.to === target,
+    );
+  return leads(near, joined, to, from) || leads(joined, near, from, to);
+}
+/**
  * Whether the only table permission row with Read that counts for the visitor on a table (holdsNoPermissionRow) is a Custom
  * Access one that standard authorization ignores, or a Parent one directly below such a one. `permissions` are those of all
  * tables. One that is switched off, or that Mirage closed for another reason too, does not count as such a one.
@@ -469,6 +486,11 @@ export function holdsNoPermissionRow(permissions, table, identity) {
  * The permissions that count for the visitor on a joined table in Liquid. Left out, where every permission of the chain is
  * active: a Parent one whose chain names web roles, none of them the visitor's, and a Global one without a web role (recorded
  * 2026-12-24, two runs, for a parent of the same web role and one without a web role).
+ *
+ * For a visitor who is not signed in, a switched-off permission whose chain names no web role of theirs is left out too, and
+ * so is a Parent one without a web role of its own below it, or one directly below a switched-off Global permission that
+ * names its web roles (recorded 2026-12-25, two runs). `inactiveSourceParent` stands for the inactive permissions of the
+ * export above a permission; they are not in `permissions`.
  */
 export function liquidJoinPermissions(permissions, identity) {
   const byId = new Map(permissions.map((rule) => [key(rule.id), rule]));
@@ -477,6 +499,34 @@ export function liquidJoinPermissions(permissions, identity) {
   // The web roles alone decide: the scope of a Parent permission would count for everybody.
   const isOfOthers = ({ entity, roles, roleIds }) =>
     holdsNoPermissionRow([{ entity, roles, roleIds }], entity, identity);
+  // Switched off by a person, not closed by Mirage.
+  const isSwitchedOff = (rule) => rule.enabled === false && (rule.switchedOff || !rule.disabledCode);
+  const hasNoOwnRole = (rule) => (rule.ownRoleIds ? !rule.ownRoleIds.length : rule.inheritedRoles || !hasRoles(rule));
+  /** The permission and those above it; null where one is missing or they form a cycle. */
+  const chainOf = (rule) => {
+    const chain = new Set();
+    for (let at = rule; at && !chain.has(at); at = byId.get(key(at.parentPermissionId))) {
+      chain.add(at);
+      if (!at.parentPermissionId) return [...chain];
+      if (byId.has(key(at.parentPermissionId))) continue;
+      return at.inactiveSourceParent ? [...chain, { ...at.inactiveSourceParent, enabled: false }] : null;
+    }
+    return null;
+  };
+  const isSwitchedOffForVisitor = (rule) => {
+    const chain = isAnonymous(identity) && chainOf(rule);
+    if (!chain || !chain.filter(hasRoles).every(isOfOthers)) return false;
+    if (isSwitchedOff(rule) || (hasNoOwnRole(rule) && chain.some(isSwitchedOff))) return true;
+    // A web role of its own is recorded only directly below a switched-off Global permission of that role.
+    const above = chain[1];
+    return Boolean(
+      rule.scope === 'parent' &&
+      above &&
+      isSwitchedOff(above) &&
+      (above.scope ?? 'global') === 'global' &&
+      rule.roles?.every((role) => above.roles?.includes(role)),
+    );
+  };
   const counts = (rule) => {
     if (!rule.parentPermissionId) return hasRoles(rule) || !isActive(rule) || (rule.scope ?? 'global') !== 'global';
     const chain = new Set();
@@ -489,7 +539,7 @@ export function liquidJoinPermissions(permissions, identity) {
     const named = [...chain].filter(hasRoles);
     return !named.length || !named.every(isOfOthers);
   };
-  return permissions.filter(counts);
+  return permissions.filter((rule) => !isSwitchedOffForVisitor(rule) && counts(rule));
 }
 /**
  * What the portal does with the rows of a table that the view of a grid joins, by the kind of join: 'unchecked' reads them
@@ -588,7 +638,7 @@ function reportViewJoins(context, grants) {
   for (const [table, links] of Map.groupBy(reported, (link) => tableOf(link.attrs.name))) {
     if (selectPermissionGrants(context, table, 'read').some(opensEveryRow)) continue;
     const reason = links.some((link) => open.get(link))
-      ? 'The portal applies no table permission to a joined table of a list or a subgrid, their Excel downloads, the CSV download and the calendar of a list, an entityview, or a lookup or associate dialog'
+      ? 'The portal applies no table permission to a joined table of a list or a subgrid, their Excel and CSV downloads, the calendar of a list, an entityview, or a lookup or associate dialog'
       : 'With tablePermissionQueryPipeline native-classic, Mirage applies no table permission to this join, and what a hosted site does here is not recorded';
     const who = isAnonymous(context.identity)
       ? 'every visitor of the list, also one who is not signed in,'
@@ -870,8 +920,12 @@ function linkedGrantAncestor(grant, permissions) {
   return ancestor;
 }
 
-/** Whether the path of a grant ends at a contact or account row of the visitor that the data does not hold. */
+/**
+ * Whether local data lacks the contact or account row that the filter of this permission ends at. In the Liquid tag a visitor
+ * who is not signed in needs none: the portal writes the whole filter with the empty id (recorded 2026-12-25, two runs).
+ */
 function principalMissing(context, grant) {
+  if (context.liquidTag && isAnonymous(context.identity)) return false;
   const { scope, identityRelationship, observedOrphanParent } = linkedGrantAncestor(grant, context.permissions) ?? {};
   if (!['contact', 'account'].includes(scope) || identityRelationship || observedOrphanParent) return false;
   const { accountId, contactId, id } = context.identity;

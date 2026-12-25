@@ -3332,7 +3332,7 @@ async function startSimulator(options) {
   const refuseApiPath = (req, res, url) => {
     if (!url.pathname.startsWith('/_api/') || config().mode === 'live') return false;
     const observed = config().observed ?? portal.observed;
-    const refusal = apiPathRefusal(req.method, url, observed, () => headerTokenRefusal(req) === null);
+    const refusal = apiPathRefusal(req.method, url, observed);
     if (refusal) refusePageAddress(req, res, url, refusal, false);
     return Boolean(refusal);
   };
@@ -5053,7 +5053,6 @@ async function startSimulator(options) {
     if (via === 'startup' && storageAdapter)
       preserveDataOwnedTables(organizationSections, state, storageAdapter.dataOwned);
     resetDatasetSlices(state, preset);
-    if (portalGroup && preset.permissions) replaceWebsiteCopies(state);
     applyPresetSections(state, preset, name);
     recordPresetRules(state, name, preset, [generatedPresets, builtinPresets]);
     recordPresetVersion(state, name, preset, [generatedPresets, builtinPresets]);
@@ -5062,6 +5061,13 @@ async function startSimulator(options) {
     if (adjust) await adjust(state);
     const linked = applyConfiguration && preset.configurationPreset;
     if (linked) applyConfigurationPreset(state, linked);
+    // Last, because a scenario or the linked configuration preset can choose the grant source.
+    if (preset.permissions)
+      replaceWebsiteCopies(state, preset, {
+        source: permissionSourceOf(state),
+        portal,
+        shared: Boolean(portalGroup),
+      });
     return { id: name, via, ...(linked ? { configurationPreset: linked } : {}) };
   };
   // Siblings apply against the same store, but role and grant lookups must use their own website.

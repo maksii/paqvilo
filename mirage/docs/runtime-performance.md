@@ -9,9 +9,10 @@ which store indexes keep large writes linear. State file formats and persistence
 - **One composition transaction.** The organization installs its registrations, security and platform extensions in one
   private transaction before its listener opens. A failed installation rolls back and closes what it installed. An
   unchanged, insert-only bootstrap writes no checkpoint.
-- **Bootstrap presets.** With `--preset-mode bootstrap` (`presetMode: 'bootstrap'`) a preset applies only when the state
-  file does not exist yet, so restarts keep local records. The default, `always`, reapplies it on every start.
-  `status.startupPreset` reports the preset, mode and whether it applied.
+- **Bootstrap presets.** With `--preset-mode bootstrap` (`presetMode: 'bootstrap'`) a preset applies only when the
+  state file does not exist yet, so restarts keep local records. The default, `always`, reapplies it on every start;
+  with a [startup profile](data-packs.md#startup-profiles) the default is `bootstrap`. `status.startupPreset` reports
+  the preset, mode and whether it applied.
 - **State restore.** The portal host restores the state file once and checks its identity before adopting it.
 - **Solution reuse.** A site-bound context keeps its Solution scan and schema inputs; a runtime checks file stamps,
   roots, layer order and locale before reusing them, and changed portal content invalidates the portal import.
@@ -47,8 +48,10 @@ snapshots. `startupMs` and `listenerMs` cover the runtime call through listener 
 An embedding caller can pass `onStartup({ phase, elapsedMs })` to observe phase starts and `listener-ready`; the
 observer is not awaited and its errors do not fail startup. `createMirageContext({ onStartup })` also reports
 `context-configuration`, Solution import and portal preparation, and bound runtimes inherit the observer. Module loading
-happens before any event, so measure a cold `import('paqvilo/mirage')` separately. Startup has no built-in deadline;
-supervise the process when you need one. A listening runtime does not mean the browser has loaded the application.
+happens before any event, so measure a cold `import('paqvilo/mirage')` separately. `createSimulator()` and
+`mirage serve` have no start-up deadline; supervise the process when you need one. `mirage start` and `dev` have one
+([`startupTimeout`](../../docs/configuration.md#start-commands-and-limits)). A listening runtime does not mean the
+browser has loaded the application.
 
 ## Table sizes and heap
 
@@ -131,8 +134,9 @@ gzip-compressed when accepted (`gzip;q=0` disables it); read it incrementally fo
 API-only runtimes build no catalogue.
 
 - Grids keep the native 5,000-record count limit for saved views and FetchXML (`5000+`); paging continues past it.
-- Staff grants and field security are evaluated per request and never cached across requests. Within one read, imported
-  metadata is resolved once per table until a read plug-in that may write takes its rollback snapshot.
+- Staff grants and field security are evaluated per request. The index of users, teams, roles and their privileges is
+  kept between requests until one of its tables changes, so a change applies to the next request. Within one read,
+  imported metadata is resolved once per table until a read plug-in that may write takes its rollback snapshot.
 - Catalogue construction yields between tables after about 8 ms of work, so status requests stay responsive;
   disconnecting stops the remaining work.
 
@@ -194,10 +198,11 @@ targets than the rows have columns. Paging behaviour you can observe:
   navigation paths, multi-select choices, untyped columns, polymorphic lookups and lookups whose target is gone resume
   after the cursor row by id, or by offset when it is gone; nested expansion cookies use the offset.
 - **FetchXML paging cookies** carry the last row's order values and primary key (a null sorts first ascending; an empty
-  text, which Dataverse never stores, is marked `lastempty`, also in Web API cookies). Orders
-  on lookup, choice, state and status columns sort by label, which the cookie does not carry, and a join can return the
-  cursor's primary key on several rows: those pages resume at their offset, so a cursor row deleted between pages shifts
-  the next page by one.
+  text, which Dataverse never stores, is marked `lastempty`, also in Web API cookies). Orders on lookup, choice, state
+  and status columns sort by label. The Dataverse Web API's cookie carries it, so the next page resumes after it, also
+  when the cursor row is gone. There a join that returns the cursor's primary key on several rows skips the rest of
+  them, as recorded. Other cookies, such as Liquid's, do not carry the label, and a join can repeat the primary key
+  there too: those pages resume at their offset, so a cursor row deleted between pages shifts the next page by one.
 - **FetchXML joins.** When root ordering determines the result, a final unfiltered leaf join can stop materializing
   rows once the page and required counts are covered. The join limit still accounts for the full matching group.
 - **Computed columns** (calculated and formula) evaluate lazily once per row per query. A query whose text names no

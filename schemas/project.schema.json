@@ -1148,7 +1148,7 @@
           "type": ["boolean", "null"]
         },
         "IsUserAccessAuditEnabled": {
-          "description": "Writes an audit row when a user accesses the environment, with IsAuditEnabled.",
+          "description": "Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.",
           "type": ["boolean", "null"]
         },
         "AuditRetentionPeriodV2": {
@@ -1158,7 +1158,7 @@
           "maximum": 2147483647
         },
         "UserAccessAuditingInterval": {
-          "description": "Hours before the access of the same user is audited again; 4 when not set.",
+          "description": "Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.",
           "type": ["integer", "null"],
           "minimum": 0,
           "maximum": 2147483647

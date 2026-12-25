@@ -511,3 +511,24 @@ test('column security still refuses a value for a secured file column', async (t
   assert.deepEqual([(await patch()).status, (await post()).status], [204, 204]);
   assert.equal(row(FULL).x_file, G(77));
 });
+
+// @test-kind observation: recorded on hosted Power Pages 2026-12-24, two agreeing runs: a PUT of a file column with another Content-Type than application/octet-stream answers 400 9004010D, cdscode 0x80048d19, and stores nothing
+test('a PUT of a file column with another media type is refused and stores nothing', async (t) => {
+  const { app, call } = await site(t, { upload: false });
+  const put = (type) =>
+    call(`x_documents(${EMPTY})/x_file`, {
+      method: 'PUT',
+      body: 'invented bytes',
+      headers: { 'content-type': type, 'x-ms-file-name': 'one.pdf' },
+    });
+  const stored = () => app.store.tableRows('x_document').find((item) => item.x_documentid === EMPTY).x_file ?? null;
+  for (const type of ['application/pdf', 'image/png', 'application/json', 'text/plain', 'application/x-made-up']) {
+    const answer = await put(type);
+    assert.equal(answer.status, 400, `${type} ${answer.raw}`);
+    const { code, message, cdscode } = answer.json.error;
+    assert.deepEqual([code, message, cdscode], ['9004010D', 'Common Data Service error occurred.', '0x80048d19'], type);
+    assert.equal(stored(), null, type);
+  }
+  assert.equal((await put('application/octet-stream')).status, 204);
+  assert.notEqual(stored(), null);
+});

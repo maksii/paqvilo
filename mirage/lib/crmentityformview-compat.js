@@ -433,9 +433,13 @@
     choose: () => resource('Text_For_Choose_File', 'Choose File'),
     change: () => resource('Text_For_Change_File', 'Change File'),
   };
+  // The link of the stored file, which the server renders only when the column has one.
+  const storedFileLink = (id) =>
+    controlOf(byId(`${id}_input_file`), 'break-file-name')?.querySelector('.break-file-name > a');
   // A refused file leaves the column as it is stored: neither the file chosen before it nor a deletion stays pending.
+  // Not so a file over the size on a column that has a file (fileLoad).
   const keepStoredFile = (id) => {
-    const link = controlOf(byId(`${id}_input_file`), 'break-file-name')?.querySelector('.break-file-name > a');
+    const link = storedFileLink(id);
     const name = link?.textContent ?? '';
     setValue(`${id}hidden_file_change`, '');
     setValue(`${id}hidden_filename`, name);
@@ -497,7 +501,10 @@
     );
     if (problem) {
       input.value = '';
-      keepStoredFile(id);
+      // A file over the size on a column that has a file also marks that file for deletion, so the next save removes it
+      // (recorded 2026-12-24, two runs, on a basic edit form). Not recorded: an empty file, a column without a file.
+      if (file.size && storedFileLink(id)) w.deleteFile(input, id);
+      else keepStoredFile(id);
       columnMessage(input, problem);
       return undefined;
     }

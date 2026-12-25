@@ -530,6 +530,10 @@ Forms and grids:
 - `PCF_NATIVE_DATASET_UNSUPPORTED`: a list or subgrid keeps the ordinary grid.
 - `PCF_ENTITY_DEFINITIONS_LOCAL_ACCESS`: `getEntityMetadata` was refused under Mirage's local access rule.
 
+The model-driven host also reports `PCF_UNSUPPORTED` (the exported component cannot run locally),
+`PCF_BINDING_MISMATCH` (a field component on a subgrid, or a data set component on a column) and
+`PCF_DATASET_UNSUPPORTED` (a data set call asks for something the host does not run).
+
 The source graph's `portal:pcf/<control>` row lists every refusal reason of a Solution control, with the
 `pcf.platformLibraries` the runtime serves, and `PCF_DEPENDENCY_NOT_LOADED`. `paqvilo lense audit` reports the tags of
 an export against the same catalogue ([Lense](../../docs/lense.md)).

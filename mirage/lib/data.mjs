@@ -146,6 +146,7 @@ import {
   liquidJoinPermissions,
   isListedLookupJoin,
   isRecordedAnonymousLink,
+  isRowJoin,
   isOuterLink,
   openViewJoins,
   DIRECT_PARENT_OF_READ,
@@ -1374,6 +1375,59 @@ const restoreInPlace = (current, saved) => {
   }
   return clone(saved);
 };
+// A table restored in place: each record goes back into the object that holds it now, never into whichever object stands
+// at its position. A caller that holds a row (a running pipeline, the undo journal) keeps the record it had.
+const restoreRowsInPlace = (current, saved, idColumn) => {
+  if (!Array.isArray(current) || !Array.isArray(saved) || pagedRecordsOf(current))
+    return restoreInPlace(current, saved);
+  const same = (row, other) => row?.[idColumn] === other?.[idColumn] && row?.partitionid === other?.partitionid;
+  if (current.length === saved.length && saved.every((row, i) => same(row, current[i])))
+    return restoreInPlace(current, saved);
+  const held = new Map(),
+    keyOf = (row) => (row?.[idColumn] == null ? null : `${row[idColumn]}\u0000${row.partitionid ?? ''}`);
+  for (const row of current) {
+    const key = keyOf(row);
+    if (key === null) continue;
+    if (held.has(key)) held.get(key).push(row);
+    else held.set(key, [row]);
+  }
+  const rows = saved.map((row) => {
+    const holder = held.get(keyOf(row))?.shift();
+    return holder ? restoreInPlace(holder, row) : clone(row);
+  });
+  for (let i = 0; i < rows.length; i++) current[i] = rows[i];
+  current.length = rows.length;
+  return current;
+};
+const restoreTableInPlace = (state) => (current, saved, table) =>
+  restoreRowsInPlace(current, saved, untrackedMember(state.mappings ?? {}, table)?.idColumn ?? `${table}id`);
+// A section of the state restored in place; `tables` restores row by row (restoreRowsInPlace).
+const restoreSectionInPlace = (state, key, saved) => {
+  const tables = state[key];
+  if (key !== 'tables' || !tables) return restoreInPlace(tables, saved);
+  const restoreTable = restoreTableInPlace(state);
+  for (const table of Object.keys(tables)) if (!own(saved, table)) delete tables[table];
+  for (const [table, rows] of Object.entries(saved)) tables[table] = restoreTable(tables[table], rows, table);
+  return tables;
+};
+// Every section of `saved` restored in place; a section that is not in it is removed.
+const restoreSectionsInPlace = (state, saved) => {
+  for (const key of Object.keys(state)) if (!own(saved, key)) delete state[key];
+  for (const [key, value] of Object.entries(saved)) state[key] = restoreSectionInPlace(state, key, value);
+  return state;
+};
+// One section of a LazyBackup.
+const restoreLazySection = (state, backup, key) => {
+  const part = backup.parts.get(key);
+  if (!part) return restoreSectionInPlace(state, key, backup.sections[key]);
+  const current = state[key];
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return backup.restore()[key];
+  restorePartInPlace(part, current, {
+    fresh: cloneInternal,
+    restoreMember: key === 'tables' ? restoreTableInPlace(state) : restoreInPlace,
+  });
+  return current;
+};
 // restoreInPlace from either kind of rollback backup. A LazyBackup restores the tables and mappings it copied; the
 // others were never handed out, so they are as the backup recorded them.
 const restoreBackupInPlace = (state, backup) => {
@@ -1382,16 +1436,9 @@ const restoreBackupInPlace = (state, backup) => {
     backup.transaction.rollback(state, restoreInPlace);
     return state;
   }
-  if (!(backup instanceof LazyBackup)) return restoreInPlace(state, backup);
+  if (!(backup instanceof LazyBackup)) return restoreSectionsInPlace(state, backup);
   for (const key of Object.keys(state)) if (!backup.order.includes(key)) delete state[key];
-  for (const key of backup.order) {
-    const part = backup.parts.get(key),
-      current = state[key];
-    if (!part) state[key] = restoreInPlace(current, backup.sections[key]);
-    else if (current && typeof current === 'object' && !Array.isArray(current))
-      restorePartInPlace(part, current, { fresh: cloneInternal, restoreMember: restoreInPlace });
-    else state[key] = backup.restore()[key];
-  }
+  for (const key of backup.order) state[key] = restoreLazySection(state, backup, key);
   return state;
 };
 /**
@@ -2030,6 +2077,15 @@ const RIGHT_NAMES = {
   appendTo: 'Append To',
 };
 const EVERY_RIGHT = Object.keys(RIGHT_NAMES);
+// The rights of the two permissions of the recorded moves by a PUT of a lookup's $ref that leave the named row unchecked,
+// parent then child (setsReferenceUnchecked): every right on both, or only those below (recorded 2026-12-24, two runs each).
+const UNCHECKED_MOVE_RIGHTS = [
+  [EVERY_RIGHT, EVERY_RIGHT],
+  [
+    ['read', 'append'],
+    ['read', 'update', 'appendTo'],
+  ],
+];
 // The creates without the contact or the account of the visitor that are recorded, two runs each: the scope and the exact
 // rights of the permission, and whether the visitor is signed in. By default the create is a Web API request that names no
 // other row; `binds` admits a row of another lookup, `form` a basic form on a page. The signed-in visitors held a Self permission on
@@ -4882,6 +4938,10 @@ export class DataStore {
       },
       close: () => {
         savepoint.close();
+        // The call is over, so nothing goes back to its rollback point. Left open, it would copy every table the rest of
+        // the transaction reaches and keep those copies until the end.
+        closeBackup(boundary.backup);
+        closeBackup(boundary.persistenceBackup);
         this.pluginRollbackBoundary = previousBoundary;
         this.rowTransaction = previousRows;
       },
@@ -5786,16 +5846,20 @@ export class DataStore {
     else if (identity.id || identity.contactId) implicitRoles = ['Authenticated Users'];
     const roles = new Set([...(identity.roles ?? []), ...implicitRoles]);
     const anonymous = isAnonymous(identity);
-    const granted = (this.portalPermissions ?? this.state.permissions).filter(
+    const permissions = this.portalPermissions ?? this.state.permissions;
+    const onTable = (p) => p.enabled !== false && (p.entity === entity || p.entity === '*');
+    const held = (p) =>
+      identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
+        ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
+        : !p.roles?.length || p.roles.some((r) => roles.has(r));
+    const alone = (rule) => () => !permissions.some((other) => other !== rule && onTable(other) && held(other));
+    const granted = permissions.filter(
       (p) =>
-        p.enabled !== false &&
+        onTable(p) &&
         (p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
-        (p.entity === entity || p.entity === '*') &&
         grantsRight(p, operation) &&
-        recordedRequest(p, operation, identity) &&
-        (identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
-          ? (p.roleIds ?? []).some((id) => roleIds.has(String(id).toLowerCase()))
-          : !p.roles?.length || p.roles.some((r) => roles.has(r))),
+        recordedRequest(p, operation, identity, alone(p)) &&
+        held(p),
     );
     // Enhanced authorization: a grant also needs the Dataverse privilege of its mapped security role (portal-authorization.mjs).
     const usable = this.portalAuthorization
@@ -8965,23 +9029,24 @@ export class DataStore {
   /**
    * Whether a PUT of the `$ref` of the lookup `relationship` leaves the row that it names unchecked, where a bind of the same
    * lookup is checked (option `lookupReference`). Recorded 2026-12-24 under standard authorization for a signed-in visitor
-   * and a `row` in reach through a Parent permission of this lookup, directly below a Contact permission, both with every
-   * right.
+   * and a `row` in reach through a Parent permission of this lookup, directly below a Contact permission, with the two sets
+   * of rights of UNCHECKED_MOVE_RIGHTS (two runs each). Other sets were not recorded.
    */
   setsReferenceUnchecked(mapping, row, relationship, identity) {
     if (!row || !identity?.contactId || !this.associationEnforced() || this.enhancedAuthorization()) return false;
-    const holdsAll = (rule) => PERMISSION_OPERATIONS.every((right) => grantsRight(rule, right));
-    const parents = this.rules(relationship.entity, 'append', identity).filter(
-      (rule) => rule.scope === 'contact' && holdsAll(rule),
-    );
-    return this.rules(mapping.logicalName, 'update', identity).some(
-      (rule) =>
-        rule.scope === 'parent' &&
-        holdsAll(rule) &&
-        equal(rule.relationship?.from, relationship.from) &&
-        parents.some(({ id }) => equal(id, rule.parentPermissionId)) &&
-        this.allowed(mapping.logicalName, 'update', row, identity, new Set(), rule.id),
-    );
+    return UNCHECKED_MOVE_RIGHTS.some(([parentRights, childRights]) => {
+      const parents = this.rules(relationship.entity, 'append', identity).filter(
+        (rule) => rule.scope === 'contact' && exactRights(rule, parentRights),
+      );
+      return this.rules(mapping.logicalName, 'update', identity).some(
+        (rule) =>
+          rule.scope === 'parent' &&
+          exactRights(rule, childRights) &&
+          equal(rule.relationship?.from, relationship.from) &&
+          parents.some(({ id }) => equal(id, rule.parentPermissionId)) &&
+          this.allowed(mapping.logicalName, 'update', row, identity, new Set(), rule.id),
+      );
+    });
   }
   /**
    * Power Pages table permissions define Append as attaching another record to the specified record and Append To as
@@ -10665,6 +10730,34 @@ export class DataStore {
     );
   }
   /**
+   * The same for a create below an Account permission. Recorded 2026-12-24 and 2026-12-25, two runs each, under standard
+   * authorization, for a signed-in contact: Create is asked on neither table, with every other right on the parent table
+   * and on the child table in a Parent permission below it, each the visitor's only permission on its table.
+   * With no Parent permission on the child table a 204 was recorded only beside another permission of the visitor on that
+   * table, so the rights on both rows are asked there.
+   */
+  createsBelowAccountParent(mapping, relationship, row, identity) {
+    if (!row || !identity?.contactId || this.enhancedAuthorization()) return false;
+    const rights = PERMISSION_OPERATIONS.filter((right) => right !== 'create');
+    // The one permission of the visitor on a table, with the scope and the rights of the recording.
+    const only = (table, scope) => {
+      const own = (this.portalPermissions ?? this.state.permissions).filter(
+        (rule) => !holdsNoPermissionRow([rule], table, identity),
+      );
+      const recorded =
+        own.length === 1 && own[0].scope === scope && rights.every((right) => grantsRight(own[0], right));
+      return recorded && this.rules(table, 'read', identity).includes(own[0]) ? own[0] : null;
+    };
+    const [parent, child] = [only(mapping.logicalName, 'account'), only(relationship.entity, 'parent')];
+    return Boolean(
+      parent &&
+      child &&
+      equal(child.relationship?.from, relationship.to) &&
+      equal(parent.id, child.parentPermissionId) &&
+      this.allowed(mapping.logicalName, 'update', row, identity, new Set(), parent.id),
+    );
+  }
+  /**
    * Whether a write creates a row through the collection of a parent that decides it: with Write on the parent, and without
    * Read, Append and Append To on it or a right on the new row's table.
    */
@@ -10970,8 +11063,8 @@ export class DataStore {
    * Whether a Liquid query reads the table of `link` without a permission. Recorded for a signed-in contact without a
    * permission on the table, or without Read on it (2026-12-23, two runs). Recorded below a Global permission on the listed
    * table (2026-12-24, two runs): an ignored Custom Access permission on the table of a lookup, and for a visitor who is not
-   * signed in a table without a permission of their web role (liquidJoinPermissions), also of an outer lookup join inside such
-   * a join.
+   * signed in a table without a permission of their web role (liquidJoinPermissions), also of every join inside such a join
+   * (isInOpenJoin, 2026-12-25, two runs).
    */
   opensLiquidLink(link, root, identity, options) {
     if (options.liquidTag !== true || !this.readsByStandardModel(options)) return false;
@@ -10988,18 +11081,34 @@ export class DataStore {
     return (
       byLookup ||
       isRecordedAnonymousLink(link, root, { listed, joined }) ||
-      root.children.some((near) => this.isInOpenLookupJoin(link, near, root, identity, options))
+      root.children.some(
+        (near) =>
+          near.name === 'link-entity' &&
+          this.isInOpenJoin(link, near, permissions, identity) &&
+          this.opensLiquidLink(near, root, identity, options),
+      )
     );
   }
-  /** Whether `link` is an outer lookup join directly inside `near`, an outer lookup join of the listed table that is open. */
-  isInOpenLookupJoin(link, near, root, identity, options) {
-    if (near.name !== 'link-entity' || !near.children.includes(link) || !isOuterLink(near) || !isOuterLink(link))
-      return false;
-    const [listed, between, joined] = [root, near, link].map(({ attrs }) => this.resolveMapping(attrs.name));
+  /**
+   * Whether `link` stands inside the join `near`, at any depth, and it and every join between them is an outer or inner join,
+   * by a lookup or to child rows, of a table without a permission for the visitor (recorded 2026-12-25, two runs; an inner
+   * lookup inside child rows was not). `near` itself has to be open too.
+   */
+  isInOpenJoin(link, near, permissions, identity) {
+    const isPlainJoin = ({ attrs }) => /^(?:inner|outer)$/i.test(attrs['link-type'] ?? 'inner');
+    const opens = (child) => {
+      if (child.name !== 'link-entity' || !isPlainJoin(child)) return false;
+      const [from, to] = [near, child].map(({ attrs }) => this.resolveMapping(attrs.name));
+      // The rows of a many-to-many pair are not child rows: such a join was not recorded here.
+      return (
+        !to.isIntersect && isRowJoin(child, from, to) && holdsNoPermissionRow(permissions, to.logicalName, identity)
+      );
+    };
     return (
-      isListedLookupJoin(near, root, { listed, joined: between }) &&
-      isListedLookupJoin(link, near, { listed: between, joined }) &&
-      this.opensLiquidLink(near, root, identity, options)
+      isPlainJoin(near) &&
+      near.children.some(
+        (child) => opens(child) && (child === link || this.isInOpenJoin(link, child, permissions, identity)),
+      )
     );
   }
   /** Whether a query is a portal read under the standard permission model. Enhanced authorization was not recorded. */
@@ -11033,6 +11142,9 @@ export class DataStore {
     if (isAnonymous(identity)) return kind === 'direct' && this.recordedForAnonymous(reads, link, direct, identity);
     if (nested) return this.recordedViewChain(reads, path, outerChain, identity);
     let states = reads[direct];
+    // With a join below it or a filter in it, such an inner join is left to a Global permission.
+    const plain = !link.children.some(({ name }) => name === 'link-entity' || name === 'filter');
+    if (direct === 'inner' && reads.innerAlone && !plain) states = [];
     // These kinds of join are recorded for fewer grids, under their own names.
     if (kind === 'listedTable' || kind === 'manyToMany') states = reads[kind]?.[direct];
     if (kind === 'anyFilter') states = reads.anyFilter;
@@ -11041,8 +11153,8 @@ export class DataStore {
   /**
    * Whether the last join of a chain, `path` from the listed table on, is recorded as open for a signed-in visitor. A chain of
    * outer joins is, for the CSV download of a subgrid only behind a table that is read whole (chainFromGlobal). A chain with an
-   * inner join is recorded two joins deep and without a filter in a join, to a second table under Contact scope. The first one
-   * was under Contact scope too, and for the CSV download of a list under a Global permission (innerChainFromGlobal).
+   * inner join is recorded two joins deep and without a filter in a join, to a second table under Contact scope. `innerChain`
+   * names what the first one may be (JOINED_TABLE_READS).
    */
   recordedViewChain(reads, path, outerChain, identity) {
     const first = this.resolveMapping(path[0].attrs.name).logicalName;
@@ -11051,20 +11163,27 @@ export class DataStore {
       if (reads.chainFromGlobal && !fromGlobal) return false;
       return this.holdsViewState(reads.chain, path.at(-1), identity);
     }
-    if (path.length !== 2 || fromGlobal !== Boolean(reads.innerChainFromGlobal)) return false;
-    if (path.some((link) => link.children.some(({ name }) => name === 'filter'))) return false;
-    return path.every((link) => this.holdsViewState(reads.innerChain, link, identity));
+    if (path.length !== 2 || path.some((link) => link.children.some(({ name }) => name === 'filter'))) return false;
+    let forms = ['behindContact'];
+    if (fromGlobal) {
+      const endsThere = !path[1].children.some(({ name }) => name === 'link-entity');
+      forms = endsThere ? ['behindGlobal', 'pairBehindGlobal'] : ['behindGlobal'];
+    }
+    if (!forms.some((form) => reads.innerChain?.includes(form))) return false;
+    return path.every((link) => this.holdsViewState(['contact'], link, identity));
   }
   /**
    * Whether a join of the listed table is recorded as open for a visitor who is not signed in: an outer join of the lookup
-   * dialog to a table that no permission of theirs covers, and in a plain view a join, outer or inner, without links or a
-   * filter of its own, to a table without a permission of any web role.
+   * dialog to a table that no permission of theirs covers, and in a plain view a join without links or a filter of its own,
+   * to a table without a permission of any web role: outer or inner in a grid, outer in the downloads of a list.
    */
   recordedForAnonymous(reads, link, direct, identity) {
     if (direct === 'outer' && this.holdsViewState(reads.anonymousOuter, link, identity)) return true;
     const plain = !link.children.some((child) => child.name === 'filter' || child.name === 'link-entity');
     return (
-      Boolean(reads.anonymousUnheld) && plain && !this.holdsAnyRow(this.resolveMapping(link.attrs.name).logicalName)
+      Boolean(reads.anonymousUnheld?.includes(direct)) &&
+      plain &&
+      !this.holdsAnyRow(this.resolveMapping(link.attrs.name).logicalName)
     );
   }
   /** Whether any web role has a table permission row for a table. */
@@ -11101,7 +11220,8 @@ export class DataStore {
   /**
    * Whether the rows of a table are checked for a visitor who is not signed in, in every pipeline, unless they hold a Global
    * permission on it. A condition of theirs compares with the empty id, and a row that really holds that id stays closed (what
-   * a hosted site does with such a row is not recorded). Without a permission, no open join was recorded for them.
+   * a hosted site does with such a row is not recorded). Without a permission, only the joins of opensLiquidLink and
+   * recordedForAnonymous are open.
    */
   checksForAnonymous(node, identity) {
     if (!isAnonymous(identity)) return false;

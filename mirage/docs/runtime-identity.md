@@ -2,9 +2,9 @@
 
 Every Mirage runtime says which Mirage it is at `GET /.well-known/paqvilo`, on each of its own listeners: the portal,
 the administration and the apps of a Power Pages runtime, and both listeners of a
-[standalone organization](standalone-organization.md). Use it when several runtimes run at once, such as one container
-per branch for a regression run, a runtime on a shared VM, or one on a colleague's machine: the answer names the
-toolkit version, the instance, what it runs and where.
+[standalone organization](standalone-organization.md). The Dataverse API listener does not answer it. Use it when
+several runtimes run at once, such as one container per branch for a regression run, a runtime on a shared VM, or one on
+a colleague's machine: the answer names the toolkit version, the instance, what it runs and where.
 
 ```sh
 curl http://127.0.0.1:8787/.well-known/paqvilo
@@ -61,8 +61,9 @@ another value refuses the start.
 
 ## Reach a runtime on another machine
 
-Mirage listens and answers only on `127.0.0.1`, also in Docker ([Docker](../../docs/docker.md#ports-and-addresses)).
-To use one on a VM, a server or a colleague's machine, forward its ports to the same port numbers on your
-`127.0.0.1`, for example with SSH, then ask and open the forwarded addresses as if the runtime were local. A forward
-that changes the address or port, a reverse proxy or a public address is refused with 403: the runtime's sign-in,
-redirects and tokens carry its own origin. `mirage whoami` refuses to ask an address that is not on loopback.
+Mirage listens only on loopback, also in Docker ([Docker](../../docs/docker.md#ports-and-addresses)): on `127.0.0.1`,
+unless an embedding caller passes `localhost` or `::1` as `host`. To use one on a VM, a server or a colleague's machine,
+forward its ports to the same port numbers on your `127.0.0.1`, for example with SSH, then ask and open the forwarded
+addresses as if the runtime were local. The portal, administration and apps listeners refuse with 403 a forward that
+changes the address or port, a reverse proxy or a public address: the runtime's sign-in, redirects and tokens carry its
+own origin. `mirage whoami` refuses to ask an address that is not on loopback.

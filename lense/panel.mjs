@@ -18,7 +18,7 @@ import { diffLines } from './line-diff.mjs';
 import { pageKey, INLINE_PREFIX } from './html-rewriter.mjs';
 import { redactSnapshotElement, redactText, redactUrl } from './agent-server.mjs';
 import { piercedElementAt } from './dom-pierce.mjs';
-import { urlKey, sourceText } from './portal-model.mjs';
+import { isPageSource, urlKey, sourceText } from './portal-model.mjs';
 import { portalResourceUrl, withoutSourceMapComments } from './online.mjs';
 import { filesForPage } from './browser.mjs';
 import { browserProfileInfo } from './browser-profile.mjs';
@@ -129,6 +129,7 @@ const SOURCE_LABEL = {
   'page-css': 'CSS',
   'page-copy': 'Page copy',
   'page-summary': 'Page summary',
+  'metadata-markup': 'Page title', // the only metadata text among the sources of a page
   'basic-form-js': 'Form JavaScript',
   'advanced-form-step-js': 'Form step JavaScript',
   'list-js': 'List JavaScript',
@@ -1072,11 +1073,11 @@ export function enablePanel(context, session, opts = {}) {
       const pageSources = index.sourcesByPage.get(key) ?? [];
       const layerOf = (s) =>
         s.pageLayer ?? /\/content-pages\/[^/]*?\.([a-z]{2}(?:-[a-z0-9]+)*)\./i.exec(s.rel)?.[1] ?? 'root';
-      const layers = new Set(pageSources.filter((s) => s.kind.startsWith('page-')).map(layerOf));
+      const layers = new Set(pageSources.filter(isPageSource).map(layerOf));
       const sources = pageSources.map((s) => {
         const lang = /\/content-pages\/[^/]*?\.([a-z]{2}(?:-[a-z0-9]+)*)\./i.exec(s.rel)?.[1];
         const text = sourceText(s);
-        const layer = layers.size > 1 && s.kind.startsWith('page-') ? layerOf(s) : lang;
+        const layer = layers.size > 1 && isPageSource(s) ? layerOf(s) : lang;
         return {
           rel: s.rel,
           kind: s.kind,

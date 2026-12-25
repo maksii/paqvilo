@@ -212,6 +212,8 @@ test('the attach-file control uploads through the file API and posts the annotat
   await page
     .locator('#AttachFile')
     .setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('attached text') });
+  // Submit does not wait for the upload.
+  await page.waitForFunction(() => Boolean(document.getElementById('AttachFile_HiddenField_AnnotationIds')?.value));
   const response = postback();
   await page.locator('#InsertButton').click();
   assert.equal((await response).status(), 200);

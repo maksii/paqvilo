@@ -9,7 +9,8 @@
  * an empty file input; the form service saves the staged files as annotations.
  * What a refused file does was recorded on 2026-12-24, two runs: a file over the form's size or outside its accepted types
  * sends no request; every refused file leaves the list with a message that names it, and the others go on. A file whose
- * block is refused keeps its staged note and leaves Submit disabled.
+ * block is refused keeps its staged note and leaves Submit disabled. A request that fails without an answer the page can
+ * read shows nothing: the file stays in the list with a cancel icon (recorded 2026-12-24, two runs).
  * One block per file stays within the local 8 MiB request and file bounds.
  */
 (() => {
@@ -28,7 +29,13 @@
     return Number.isInteger(count) && count >= 0 ? count : 1;
   };
   const chosen = [];
+  // The note ids of the post, in the order of the choice; a file has an empty place until it is complete.
   const uploaded = [];
+  const writeIds = () => {
+    const ids = byId('AttachFile_HiddenField_AnnotationIds');
+    const complete = uploaded.filter(Boolean);
+    if (ids) ids.value = complete.length ? JSON.stringify(complete) : '';
+  };
   let retainedCount = 0,
     restored = false;
   const restore = () => {
@@ -107,7 +114,10 @@
         null,
       );
     opening = opening.then(begin, begin);
-    const started = await opening;
+    // No JSON answers the request to open the file: an empty 500, a network error or an HTML 403 were recorded.
+    const started = await opening.catch((error) => {
+      throw readable(error) ? error : { silent: true }; // NOSONAR: the failure, read by settle
+    });
     const { AnnotationId, FileContinuationToken } = JSON.parse(started.responseText);
     unfinished += 1;
     holdSubmit();
@@ -116,31 +126,41 @@
       `/_api/file/UploadFileBlock/note?${new URLSearchParams({ chunkSize: String(file.size), fileSize: String(file.size), ...common, noteId: AnnotationId, offset: '0' })}`,
       { ...headers, 'x-ms-file-continuation-token': FileContinuationToken },
       file,
-    );
+    ).catch((error) => {
+      // Recorded for the block: an empty 500 and a network error.
+      const silent = !error.status || (error.status === 500 && !error.responseText);
+      throw silent ? { silent, noteId: AnnotationId } : error; // NOSONAR: the failure, read by settle
+    });
     unfinished -= 1;
     holdSubmit();
     return AnnotationId;
   };
-  // Pending uploads; a postback started meanwhile waits for them (window.__ppAttachUploads).
-  let pending = 0,
-    failedSelections = 0;
+  const readable = (request) => {
+    try {
+      JSON.parse(request.responseText);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Settled once every chosen file has its answer, for page scripts and tests. A form post does not wait for it: Submit
+  // before an answer saves without the file, or with an empty note when only the answer is late (recorded 2026-12-24,
+  // two runs).
   globalThis.__ppAttachUploads = Promise.resolve();
-  for (const name of ['WebForm_DoPostBackWithOptions', '__doPostBack']) {
-    const original = window[name];
-    if (typeof original !== 'function' || original.__ppAttachWait) continue;
-    /* NOSONAR: captures variables of the enclosing function */ const wrapped = function (...args) {
-      if (!pending) return original.apply(this, args);
-      const failedBefore = failedSelections;
-      globalThis.__ppAttachUploads.finally(() => {
-        // Another selection can start while this one is waited for, so the wait is checked again.
-        if (failedSelections === failedBefore) return wrapped.apply(this, args);
-        // A file that failed meanwhile is not left out silently: the visitor reads the message and submits again.
-        globalThis.__ppRestoreButtons?.();
-        holdSubmit();
-      });
+  // Files whose upload has no answer yet. A save that leaves them out says so in the console, for the developer only:
+  // the page, the post and the saved data stay as on the hosted site.
+  let unanswered = 0;
+  const postBack = globalThis.__doPostBack;
+  if (typeof postBack === 'function' && !postBack.__ppAttachReport) {
+    const reporting = function (...args) {
+      if (unanswered && /(?:^|\$)(?:InsertButton|UpdateButton|NextButton)$/.test(String(args[0])))
+        console.warn(
+          `FORM_ATTACHMENT_UPLOAD_PENDING: Submit was pressed before the upload of ${unanswered} file(s) had an answer; the form is saved without them, as on the hosted site.`,
+        );
+      return postBack.apply(this, args);
     };
-    wrapped.__ppAttachWait = true;
-    window[name] = wrapped;
+    reporting.__ppAttachReport = true;
+    globalThis.__doPostBack = reporting;
   }
   globalThis.selectAttachment = function () {
     byId('AttachFile')?.click();
@@ -263,16 +283,55 @@
     if (limit > 0 && file.size > limit) refusals.push('size');
     if (!accepts(file)) refusals.push('type');
     if (refusals.length) throw refusals; // NOSONAR: the refusals, read by refusalsOf
-    return upload(file);
+    unanswered += 1;
+    return upload(file).finally(() => {
+      unanswered -= 1;
+    });
   };
-  // Uploads the files of a selection; a refusal shows with its answer, so the red line grows.
-  const uploadAll = (files) => {
+  // The cancel icon of a file whose request failed silently. A file that the server has opened is deleted first, which
+  // frees Submit; one that was never opened only leaves the list.
+  const offerCancel = (file, item, noteId) => {
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'cancelIconDiv btn btn-default btn-without-border';
+    cancel.setAttribute('aria-label', `Cancel ${file.name}`);
+    cancel.textContent = '×';
+    cancel.addEventListener('click', async () => {
+      cancel.disabled = true;
+      if (noteId) {
+        try {
+          await send('DELETE', `/_api/file/delete/note?noteId=${encodeURIComponent(noteId)}`, {
+            __RequestVerificationToken: await token(),
+            'X-Requested-With': 'XMLHttpRequest',
+          });
+        } catch {
+          // Not recorded: a delete that fails. The file stays and can be cancelled again.
+          cancel.disabled = false;
+          return;
+        }
+        unfinished -= 1;
+        holdSubmit();
+      }
+      chosen.splice(chosen.indexOf(file), 1);
+      item.remove();
+      updateButton();
+    });
+    item.append(cancel);
+  };
+  // Uploads the files of a selection; a refusal shows with its answer, so the red line grows. A silent failure gets its
+  // cancel icon at once, without waiting for the other files.
+  const uploadAll = (files, items, place) => {
     const failures = [];
     return Promise.allSettled(
-      files.map(async (file) => {
+      files.map(async (file, index) => {
         try {
-          return await checkedUpload(file);
+          uploaded[place + index] = await checkedUpload(file);
+          writeIds();
         } catch (error) {
+          if (error.silent) {
+            offerCancel(file, items[index], error.noteId);
+            throw error;
+          }
           const refusals = refusalsOf(error);
           if (refusals.includes('limit')) limitReached = true;
           failures.push({ name: file.name, refusals });
@@ -282,25 +341,19 @@
       }),
     );
   };
-  // Each file of a selection succeeds or fails for itself: a stored one is in the postback, a failed one leaves the list
+  // Each file of a selection succeeds or fails for itself: a stored one is in the postback, a refused one leaves the list
   // and gives its place back.
   const settle = (files, items, results) => {
     let failed = false;
     for (const [index, result] of results.entries()) {
-      if (result.status === 'fulfilled') {
-        uploaded.push(result.value);
-        continue;
-      }
+      if (result.status === 'fulfilled') continue;
+      // A silently failed file stays listed with its cancel icon.
+      if (result.reason?.silent) continue;
       failed = true;
       chosen.splice(chosen.indexOf(files[index]), 1);
       items[index].remove?.();
     }
-    const ids = byId('AttachFile_HiddenField_AnnotationIds');
-    if (ids) ids.value = uploaded.length ? JSON.stringify(uploaded) : '';
-    if (failed) {
-      failedSelections += 1;
-      updateButton();
-    }
+    if (failed) updateButton();
   };
   globalThis.chooseAttachment = function () {
     restore();
@@ -326,12 +379,11 @@
     // required validator reads the annotation ids the uploads return.
     input.value = '';
     updateButton();
-    pending += 1;
-    globalThis.__ppAttachUploads = Promise.all([globalThis.__ppAttachUploads, uploadAll(offered)])
-      .then(([, results]) => settle(offered, items, results))
-      .finally(() => {
-        pending -= 1;
-      });
+    const place = uploaded.length;
+    uploaded.push(...offered.map(() => ''));
+    globalThis.__ppAttachUploads = Promise.all([globalThis.__ppAttachUploads, uploadAll(offered, items, place)]).then(
+      ([, results]) => settle(offered, items, results),
+    );
   };
   // Platform scripts can load before the form's controls exist.
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restore, { once: true });

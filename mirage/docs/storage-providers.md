@@ -150,8 +150,9 @@ install option, else `api.providers.storage`; both hosts pass one.
   `<container>/<guid>/<name>`, is recognised whatever the note's file name.
 - **Staged uploads.** `/_api/file/InitializeFileUpload/note` and `/_api/file/UploadFileBlock/note` stage blocks on route
   `annotations` under `staged/<id>`; the form save reads and deletes the object. The pending-upload list is
-  process-local: at most 50 uploads, each for one hour, and a restart discards it. Blocks of an abandoned upload stay in
-  the provider's staging area.
+  process-local: at most 50 uploads, each for one hour, and a restart discards it. The next upload request after that
+  hour deletes the key of an abandoned upload, which discards its blocks ([Azurite](#azurite) keeps them). Blocks of
+  uploads that a restart cuts off stay in the provider's staging area.
 - **Azure file Web API.** See [below](#azure-file-web-api).
 
 ## Web file CDN
@@ -273,10 +274,10 @@ Requests and permissions:
   updates the note (Write). A note that already has content changes only with the last chunk, so an upload left halfway
   keeps the earlier file.
 - From its first chunk to its last, an upload is bound to the visitor session and identity, the `x-ms-file-name` and the
-  `fileSize`; anything else answers `FU00010` ("Requested file is not available for uploadblock"). A new upload is bound to
-  the visitor from `InitializeUpload` on. This binding is Mirage-own. Unfinished uploads are process-local: at most 50,
-  each ending one hour after its last chunk (the staged chunks are discarded; the note stays and takes the file again from
-  its first chunk). A restart ends them.
+  `fileSize`; anything else answers `FU00010` ("Requested file is not available for uploadblock"). A new upload is bound
+  to the visitor from `InitializeUpload` on. This binding is Mirage-own. Unfinished uploads are process-local: at most
+  50, each ending one hour after its last chunk (the staged chunks are discarded, except that [Azurite](#azurite) keeps
+  them; the note stays and takes the file again from its first chunk). A restart ends them.
 - Download needs Read on the note, delete needs Read and Delete. Both accept only a note whose name ends in `.azure.txt`,
   whose note text starts with `*WEB*` and whose placeholder `Url` is stored under that note's own ID (`FU00010`
   otherwise). A plain note that `UploadBlock` turned into a file note is therefore refused until its note text has the

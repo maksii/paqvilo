@@ -1,10 +1,15 @@
+// @test-kind contract: the setup workspace lists every configuration key its validators accept, with the saved value.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import YAML from 'yaml';
 import { settingsCatalogue } from '../lense/setup/settings-catalogue.mjs';
 import { MIRAGE_SETTINGS, parseSetting } from '../mirage/lib/config-keys.mjs';
 import { catalogueRoot } from '../lense/config.mjs';
 import { resolveProjectConfig } from '../mirage/lib/project-config.mjs';
+import { ANALYSIS_LIMITS } from '../lense/analysis/limits.mjs';
+import { SetupStore } from '../lense/setup/store.mjs';
+import { organizationWorkspace } from './helpers/setup-organization.mjs';
 
 const kinds = { catalogue: settingsCatalogue('catalogue'), project: settingsCatalogue('project') };
 const all = [...kinds.catalogue, ...kinds.project];
@@ -45,6 +50,79 @@ test('Lense and Mirage source-map controls retain distinct scopes and descriptio
   assert.equal(kinds.project.find((item) => item.key === 'sourceMaps').doc, MIRAGE_SETTINGS.sourceMaps.doc);
 });
 
+// A key the workspace does not list as a setting of its own, and why. A new key in a schema needs a row in
+// lense/setup/settings-catalogue.mjs or a reason here.
+const UNLISTED = {
+  catalogue: {},
+  site: { mirage: 'its settings are the Mirage rows' },
+  project: {
+    default_portal: 'other spelling of defaultPortal',
+    referenceEnvironments: 'other spelling of references',
+    state_directory: 'other spelling of stateDirectory',
+  },
+};
+const schema = (name) => JSON.parse(fs.readFileSync(new URL(`../schemas/${name}.schema.json`, import.meta.url)));
+const listed = (entries, key) => entries.some((item) => item.key === key || item.key.startsWith(`${key}.`));
+
+test('every catalogue, site and project key of the schemas has a row or a listed reason', () => {
+  const catalogue = schema('catalogue');
+  const rows = (...scopes) => kinds.catalogue.filter((item) => scopes.includes(item.scope));
+  const sections = {
+    catalogue: [Object.keys(catalogue.properties), rows('catalogue')],
+    site: [Object.keys(catalogue.definitions.site.properties), rows('site')],
+    project: [Object.keys(schema('project').properties), kinds.project],
+  };
+  for (const [name, [keys, entries]] of Object.entries(sections)) {
+    assert.deepEqual(
+      keys.filter((key) => !listed(entries, key) && !Object.hasOwn(UNLISTED[name], key)),
+      [],
+      `${name} keys without a row`,
+    );
+    for (const key of Object.keys(UNLISTED[name]))
+      assert.ok(keys.includes(key) && !listed(entries, key), `${name}.${key} no longer needs its reason`);
+  }
+  // The other direction: a row that is not a Mirage setting names a key the schema still has.
+  for (const [name, [keys, entries]] of Object.entries(sections))
+    assert.deepEqual(
+      entries.map((item) => item.key.split('.')[0]).filter((key) => !MIRAGE_SETTINGS[key] && !keys.includes(key)),
+      [],
+      `${name} rows without a key`,
+    );
+  const browser = Object.keys(catalogue.properties.browser.properties);
+  assert.deepEqual(
+    browser.filter((key) => !listed(rows('catalogue'), `browser.${key}`)),
+    [],
+  );
+});
+
+test('the help of a setting with keys inside names them', () => {
+  const doc = (key) => kinds.catalogue.find((item) => item.key === key && item.scope === 'site').doc;
+  const named = (key, words) => {
+    for (const word of words) assert.match(doc(key), new RegExp(`\\b${word}\\b`), `${key}: ${word}`);
+  };
+  named('environments', ['url', 'caution', 'baseline', 'scope', 'startPath', 'deploymentProfile', 'sourceProfile']);
+  named('webFiles', ['enabled', 'exclude']);
+  named('inline', ['enabled', 'kinds', 'minSimilarity', 'injectMissingPageBlocks']);
+  named('markup', ['enabled', 'kinds', 'baseline']);
+  named('analysis', Object.keys(ANALYSIS_LIMITS));
+});
+
+test('the snapshot carries shared organizations and source profiles, secrets as references only', async (t) => {
+  const { directory } = await organizationWorkspace(t);
+  const state = await new SetupStore({ directory, processEnv: {} }).snapshot();
+  const { organizations, sites } = state.layers.shared.values;
+  assert.deepEqual(organizations.workshop.portals, ['writers', 'readers']);
+  assert.deepEqual(organizations.workshop.secrets, { 'invented-vault/api-key': { kind: 'variable' } });
+  assert.equal(sites.writers.sourceProfile, 'default');
+  assert.deepEqual(sites.writers.sourceProfiles, { next: { portal: { repo: '../portal-next' } } });
+  assert.deepEqual(sites.writers.analysis, { limits: { files: 100000 } });
+  assert.deepEqual(
+    state.sites.map((site) => site.organization),
+    ['workshop', 'workshop'],
+  );
+  assert.doesNotMatch(JSON.stringify([state.settings, state.layers.shared.values]), /INVENTED_API_KEY/);
+});
+
 test('every example parses as YAML, passes its validator and holds no literal secret', async () => {
   for (const entry of all) {
     const value = YAML.parse(entry.example);
@@ -57,11 +135,16 @@ test('every example parses as YAML, passes its validator and holds no literal se
     );
     const top = entry.key.split('.')[0];
     if (MIRAGE_SETTINGS[top] && entry.scope !== 'catalogue') parseSetting(top, value[top], { base: process.cwd() });
+    else if (top === 'organizations')
+      catalogueRoot({ sites: { 'invented-portal': { source: '.' }, 'invented-partner': { source: '.' } }, ...value });
     else if (entry.scope === 'catalogue') catalogueRoot(value);
     else if (entry.scope === 'site')
       catalogueRoot({
         sites: { invented: top === 'source' || top === 'environments' ? value : { source: '.', ...value } },
       });
+    else if (['catalogue', 'extends', 'site'].includes(top))
+      // Names a settings file that the project reads; the value is a path or a site id.
+      assert.equal(typeof value[top], 'string', top);
     else
       await resolveProjectConfig(
         { version: 2, portals: [{ id: 'invented-portal', path: '.' }], ...value },

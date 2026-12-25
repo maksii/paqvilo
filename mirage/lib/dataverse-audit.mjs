@@ -1,8 +1,8 @@
 import { organizationRecord } from './organization-context.mjs';
 import { organizationSetting } from './platform-settings.mjs';
 // Simulated Dataverse auditing: the read-only audit table, enablement from the organization,
-// table and column flags, the change history functions, the audit-only delete action, and the writers
-// other modules call: writeAudit (shares, role privileges and role assignments) and recordUserAccess.
+// table and column flags, the change history functions, the audit-only delete action, writeAudit for the
+// modules that change shares, role privileges and role assignments, and recordUserAccess.
 // Writes come from the store's committed events (portal and /_sim/ writes too) and from the
 // afterWrite hook for N:N association.
 import { stampMs, systemIds } from './runtime-clock.mjs';
@@ -268,8 +268,9 @@ export async function writeAudit(
   }
 }
 
-// User access auditing: Organization.IsUserAccessAuditEnabled (with IsAuditEnabled) writes an Access row per user and
-// channel at most once per UserAccessAuditingInterval hours. channel: 'web' (64) or 'webServices' (65).
+// User access auditing: with Organization.IsUserAccessAuditEnabled and IsAuditEnabled, this writes an Access row per user
+// and channel at most once per UserAccessAuditingInterval hours. channel: 'web' (64) or 'webServices' (65).
+// No request calls it: a running Mirage writes no user access rows, so both settings are catalogue only.
 // Assumption: the object of a user access row is the user's systemuser record (the reference does not say).
 const lastAccess = new WeakMap();
 export async function recordUserAccess(api, identity = {}, channel = 'web') {

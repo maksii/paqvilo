@@ -24,10 +24,11 @@ paqvilo dataverse verify --connection .paqvilo/dataverse/connection.json
 `inspect` prints a connection, or the recovery file of a registration that did not finish, without its secret; a file
 without an `environmentUrl` is refused.
 
-`register` runs `pac admin create-service-principal` against the active PAC environment (or `--environment`). PAC
-creates the Entra application and service principal and attempts the Power Platform/Dataverse registration; this
-wrapper's default role is System Customizer instead of PAC's System Administrator. Tenant permissions are separate from
-Dataverse roles. PAC can fail after creating the Entra app, including with exit code zero
+`register` runs `pac admin create-service-principal` against the active PAC environment; `--environment`, when you give
+it, must name that environment. PAC creates the Entra application and service principal and attempts the Power
+Platform/Dataverse registration; this wrapper's default role is System Customizer instead of PAC's System Administrator.
+Tenant permissions are separate from Dataverse roles. PAC can fail after creating the Entra app, including with exit
+code zero
 ([PAC contract](https://learn.microsoft.com/en-us/power-platform/developer/cli/reference/admin#pac-admin-create-service-principal)).
 
 Duplicate protection, before any application is created:
@@ -42,22 +43,22 @@ Duplicate protection, before any application is created:
    page of 50 that may hide more) refuses registration.
 
 `--allow-additional-application` skips steps 2 and 3 when a second application is intended. PAC output is captured
-privately (recovery evidence is encrypted before parsing) and never printed. When PAC fails or its outcome is
-uncertain, the message names the application (and its ID when PAC reported one) that may exist in the tenant and the
-encrypted `<connection>.registration.json` recovery file. Either remove that application before registering again, or
-complete its user/role assignment and obtain a credential for the same application with `connect`; the toolkit never
-creates another app or escalates roles.
+privately (recovery evidence is encrypted before parsing) and never printed. When PAC fails or its outcome is uncertain,
+the message names the application (and its ID when PAC reported one) that may exist in the tenant and the encrypted
+`<connection>.registration.json` recovery file. Either remove that application and delete the recovery file before
+registering again, or complete its user/role assignment and obtain a credential for the same application with `connect`;
+the toolkit never creates another app or escalates roles.
 
 ```sh
 paqvilo dataverse connect --registration .paqvilo/dataverse/connection.json.registration.json --secret-file .paqvilo/dataverse/credential.txt --connection .paqvilo/dataverse/connection.json --role "System Customizer" --consume-secret-file
 ```
 
 The secret file holds the value alone, a JSON object (`clientId`, `tenantId`, `value`, `secretId`, optional
-`expiration`), labelled lines, or a two-line CSV with those headers. Identity fields are validated and must match the
-registration; when the registration lacks the tenant ID, as after a partial PAC run, supply `tenantId` in the file.
-`connect` authenticates, verifies the organization, records the application user's roles, saves the protected secret
-and, with `--consume-secret-file`, deletes the plaintext file after saving. `secretId` is metadata; credential expiry is
-unknown unless supplied.
+`expiration`), labelled lines, or a two-line CSV with those headers. Identity fields are validated. The recovery file of
+`register` holds no tenant ID, so with it the secret file needs `tenantId` beside `value`. A given `clientId` must match
+the recovery file. In a CSV, put `clientId` first. `connect` authenticates, verifies the organization, records the
+application user's roles, saves the protected secret and, with `--consume-secret-file`, deletes the plaintext file after
+saving. `secretId` is metadata; credential expiry is unknown unless supplied.
 
 `register` and `connect` refuse connection, registration and secret files outside an ignored `.paqvilo/` directory. A
 stored secret works only for the user and machine that wrote it: DPAPI on Windows, on macOS a key in your default
@@ -124,7 +125,8 @@ AddSolutionComponent, `subcomponents: "all"` widens the root of an `includeAllSu
 (undeclared IncludeAll roots), summarized in
 `summary.membershipAdd`, `summary.rootScoping` and `summary.blocked`. Membership of solutions apply will create, and
 roots apply narrows on tables it creates, cannot be listed. Drifted actions list `differences` (`property`,
-`declared`, `actual`), and the summary's `drift` list names each component with its differing properties. A declared
+`declared`, `actual`). `summary.drift` counts them, and the short output printed with `--out` lists each component with
+its differing properties in `drift`. A declared
 table or column whose only differences are display labels or descriptions is marked `labelsOnly` and counted in
 `summary.labelDrift`. Plan never writes to Dataverse. It prints the full plan;
 with `--out` it saves the plan to that file and prints only a summary, unless `--json` is also set.
@@ -144,9 +146,9 @@ explicitly.
 Apply is otherwise additive: no deletes, no overwrites, no general update migration. Metadata updates would need a PUT
 with every property preserved and labels merged, which ordinary PATCH logic cannot do
 ([update semantics](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/webapi/create-update-entity-definitions-using-web-api#update-table-definitions)).
-Forms and views come from project-owned XML; default views are not edited. The one completion step: Dataverse can ignore
-lookup auditing in relationship deep insert, so apply verifies each new lookup and, if needed, enables only its audit
-flag with a full typed PUT using `MSCRM.MergeLabels`. `audit-lookups` repeats that after an interruption without
+Forms and views come from project-owned XML; default views are not edited. A second completion step: Dataverse can
+ignore lookup auditing in relationship deep insert, so apply verifies each new lookup and, if needed, enables only its
+audit flag with a full typed PUT using `MSCRM.MergeLabels`. `audit-lookups` repeats that after an interruption without
 touching targets, cascades or other columns.
 
 **scope-solutions** (also run by apply): table creation can add an Include Subcomponents root even when later components
@@ -185,8 +187,8 @@ Microsoft Entra ID.
   platform columns export with it; its columns, relationships, keys, forms and views are members through that root.
 - **Columns**: string, memo, integer, decimal, double, money, Boolean, DateTime with explicit behaviour (DateOnly uses
   DateOnly behaviour), global choice and multi-select choice; `maxLength`, numeric min/max/precision, required level,
-  audit flag and optional defaults. `column.solution` assigns an extension to another solution; keys inherit table
-  ownership unless overridden.
+  audit flag and, for Boolean and single-choice columns, an optional default. `column.solution` assigns an extension to
+  another solution; keys inherit table ownership unless overridden.
 - **Choices**: explicit integer values and labels. Columns bind `GlobalOptionSet@odata.bind` with the server's
   MetadataId (name-key bindings fail with a GUID parsing error)
   ([choice API](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/webapi/create-update-optionsets)).
@@ -221,7 +223,8 @@ seeded catalogues, forms and views, portal security and plug-ins).
 missing rows, fills deferred links and adds missing associations; it never deletes or repairs drift. Its output `state`
 is `Created` when a row was created, `Linked` when only links or associations were written, and `Unchanged` when
 everything already existed. Compare and query
-exit 2 when a check fails. `--out FILE` writes ignored reports and exclusive apply journals.
+exit 2 when a check fails. `--out FILE` saves a report, or an apply journal that must not exist yet; keep it
+under `.paqvilo/`.
 
 A schemaVersion 1 catalogue declares datasetId, version and fixed clock; tables (logical, entity-set and primary-key
 names, alternate-key columns); records with stable GUIDs, scalar `fields`, lookup `refs` to other record aliases (or

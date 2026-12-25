@@ -138,13 +138,14 @@ other definition runs as a placeholder that ends a background job Canceled. `ctx
 `trace(text)`. The handler runs in one store transaction: a throw fails the job (or rejects a real-time request) and
 rolls its writes back. Duplicate keys across packs are an error.
 
-In local Power Pages invitation redemption, the `adx_redemptionworkflow` lookup can run an active, on-demand
-classic workflow targeting a Contact when the trusted pack registers the handler by exact workflow GUID. Mirage uses its
-local portal application user as the caller and supplies the redeemed contact as the target with empty inputs. The
-workflow starts after the redemption has committed, as on a hosted site: a background workflow
-becomes a system job owned by the application user, a real-time one runs in its own transaction. A failure rolls back
-the workflow's own writes and keeps its log, and the redemption, the account and the sign-in stay
-(`INVITATION_WORKFLOW_FAILED`, a warning). Other workflow configurations still emit `INVITATION_WORKFLOW_NOT_RUN`.
+In local Power Pages invitation redemption, the `adx_redemptionworkflow` lookup can run an active, on-demand classic
+workflow targeting a Contact when the trusted pack registers the handler by exact workflow GUID. Mirage uses its local
+portal application user as the caller and supplies the redeemed contact as the target with empty inputs. The workflow
+starts after the redemption has committed, as on a hosted site: a background workflow becomes a system job owned by the
+application user, a real-time one runs in its own transaction. A failure rolls back the workflow's own writes and keeps
+its log, and the redemption, the account and the sign-in stay. A failing real-time workflow also raises the warning
+`INVITATION_WORKFLOW_FAILED`; a failing background one ends its system job as Failed. Other workflow configurations
+still emit `INVITATION_WORKFLOW_NOT_RUN`.
 
 A handler registered for the id of a Power Pages invitation process (UpdateInvitationCode or Send Invitation) replaces
 Mirage's built-in process; see [sign-in and sessions](../mirage/docs/sim-administration.md#sign-in-and-sessions).
@@ -213,8 +214,9 @@ object:
 - `PreEntityImages` and `PostEntityImages`: the registered images, keyed by alias, limited to their attributes.
 - `SharedVariables`: the same object as the `sharedVariables` argument.
 
-`context` is a copy, except `SharedVariables`: changing the rest does not change the write. Return `{ target }` to
-change a PreOperation Create or Update, or throw.
+`context` is a copy, except `SharedVariables`. Changes to `context.InputParameters` are applied to the operation: a
+`Target` that you change before the write is what gets saved. You can also return `{ target }` to change a PreOperation
+Create or Update, or throw.
 
 - `sharedVariables` is the operation's shared variables collection as a plain object, the one argument that is not a
   copy. What a handler sets there is what later steps and stages of the same operation receive, JavaScript or CLR
@@ -233,16 +235,19 @@ change a PreOperation Create or Update, or throw.
 
 ## Dataverse message handlers
 
-A trusted pack can answer a Dataverse message that the simulator registers, including the add-on messages. Export
+A trusted pack can answer an add-on message or an internal message of Dataverse that the simulator registers. Export
 `dataverseMessages: { '<MessageName>': async (ctx) => body }`. The key is the exact message name, matched
-case-sensitively. A handler replaces the simulator's own behaviour for that message. Without one, the message runs its
-simulated behaviour where it has one; otherwise it answers its documented default error.
+case-sensitively. A handler replaces the simulator's own behaviour for that message. A handler for another registered
+message, such as `RetrieveTimestamp`, is never called. Without one, the message runs its simulated
+behaviour where it has one; otherwise it answers its documented default error.
 
 `ctx` has `name`, `args` (the request body merged with the URL parameters), `target` (`{ logicalName, id, row }` for a
 bound call, `null` otherwise), `caller`, `user`, `origin`, `version` and `api`. Return an object to set the response
 body (the `@odata.context` is added); return `undefined` for 204 No Content. Two packs naming the same message is an
 error. A key that no simulated message registers fails the start:
-`Data pack <id>: dataverseMessages names unknown message <Name>`.
+`Data pack <id>: dataverseMessages names unknown message <Name>`. Other registered messages, such as `Merge` or
+`SendEmail`, call no pack handler and keep their own behaviour. The start reports such a handler with the warning
+`PACK_MESSAGE_HANDLER_UNUSED`.
 
 Some messages are marked "For internal use only" in Microsoft Learn. The simulator registers them with their native
 signature, so they appear in `$metadata`. Without a pack handler they answer 501 `NotImplemented` with inner code

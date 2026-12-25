@@ -111,8 +111,9 @@ and serves one version of each library to every control
   subgrid view, narrowed to the parent record: `records`, `sortedRecordIds`, `columns`, `getFormattedValue`, paging
   (`setPageSize` up to 100, `loadNextPage`, `loadPreviousPage`, `loadExactPage`, `reset`), one sort column (`sorting`,
   then `refresh()`), one AND group of filter conditions, `linking.addLinkedEntity` with `addColumn(name, alias)`,
-  selection and `openDatasetItem`. Other filter shapes, several sort columns and `In` conditions set `error` with a
-  reason. Table home grids keep the standard grid. After `context.mode.trackContainerResize(true)` in `init`,
+  selection and `openDatasetItem`. Other filter shapes and `In` conditions make `setFilter` throw; several sort
+  columns set `error`. Both give a reason. Table home grids keep the standard grid. After
+  `context.mode.trackContainerResize(true)` in `init`,
   `allocatedWidth` is the container width from the first `updateView` (height stays `-1`), and width changes call
   `updateView` with `layout` in `updatedProperties`; disabling tracking, destruction or a failed render restores `-1`
   and stops observing (see the documented [sizing

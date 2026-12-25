@@ -37,9 +37,21 @@ export function addWebsiteCopies(state, portals) {
   return { ...state, permissions: rules, simulator: { ...state.simulator, permissionWebsites: [...copied] } };
 }
 
-/** A preset replaced every permission of the organization, also those of a website that starts later. */
-export function replaceWebsiteCopies(state) {
-  state.simulator.permissionWebsites = [EVERY_WEBSITE];
+/**
+ * A preset replaced every permission of the organization, also those of a website that starts later. Its list is the whole
+ * configured one when it holds copies of the export, or when it and the state use `configured`. With another grant source
+ * it holds local rules only: then each website keeps copies of its export, so `configured` still finds them.
+ * `source`: the grant source in force. `shared`: a group of websites, which gets the copies with addWebsiteCopies().
+ */
+export function replaceWebsiteCopies(state, preset, { source, portal, shared }) {
+  const localRulesOnly =
+    !preset.permissions.some((rule) => rule.imported) &&
+    [preset.permissionSource, source].some((name) => name && name !== 'configured');
+  if (shared) state.simulator.permissionWebsites = localRulesOnly ? [] : [EVERY_WEBSITE];
+  else if (localRulesOnly) {
+    const present = new Set(state.permissions.map((rule) => rule.id));
+    state.permissions.push(...importedPermissions(portal).filter((rule) => !present.has(rule.id)));
+  }
 }
 
 /** The configured rules that count on the website of `portal`. `shared`: several websites use the state now. */

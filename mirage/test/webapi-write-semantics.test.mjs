@@ -558,8 +558,8 @@ test('a keyed collection member uses the parent all-columns refusal without reve
   }
 });
 
-// @test-kind security+observation: 2026-12-15 hosted collection DELETE cleared a listed lookup even though POST was refused. Check both endpoints.
-test('observed one-to-many unlink checks both listed columns and preserves the association if denied', async (t) => {
+// @test-kind security+observation: 2026-12-15 hosted collection DELETE cleared a lookup even though POST was refused; recorded 2026-12-24, two runs: that DELETE asks Webapi/<table>/fields for no name. Without table permissions it stays refused.
+test('observed one-to-many unlink clears the lookup while POST stays refused', async (t) => {
   const settings = { ...SETTINGS, 'Webapi/account/fields': 'accountid,name' };
   const observed = {
     webApiCollectionUnlink: 'lookup',
@@ -570,16 +570,9 @@ test('observed one-to-many unlink checks both listed columns and preserves the a
   const keyed = `${base}(${G(11)})/$ref`;
   const remove = (sim, path) => sim.json(path, { method: 'DELETE' });
   const parent = (sim) => sim.rows('contact').find((row) => row.contactid === G(11)).parentcustomerid;
-  for (const options of [
-    { settings },
-    { settings: { ...settings, 'Webapi/account/fields': 'name' }, observed },
-    { settings: { ...settings, 'Webapi/contact/fields': 'fullname' }, observed },
-    { settings, observed, state: enforced([]) },
-  ]) {
-    const denied = await start(t, options);
-    assert.equal((await remove(denied, keyed)).status, 403);
-    assert.equal(parent(denied).id, G(1));
-  }
+  const denied = await start(t, { settings, observed, state: enforced([]) });
+  assert.equal((await remove(denied, keyed)).status, 403);
+  assert.equal(parent(denied).id, G(1));
   for (const byId of [false, true]) {
     const sim = await start(t, { settings, observed });
     const id = sim.app.url + `/_api/contacts(${G(11)})`;
@@ -591,6 +584,48 @@ test('observed one-to-many unlink checks both listed columns and preserves the a
     assert.equal(create.status, 403);
     assert.equal(parent(sim), null);
   }
+});
+
+// @test-kind security+observation: recorded 2026-12-24, two runs: DELETE of the $ref of a lookup or of a one-to-many link answers 204 with neither the lookup nor the navigation in Webapi/<table>/fields, from either side; an encoded $id answers 400; POST and PUT of $ref still ask for their names. A many-to-many link was not recorded and keeps the check.
+test('a DELETE of a lookup or one-to-many $ref asks for no field name', async (t) => {
+  const settings = { ...SETTINGS, 'Webapi/account/fields': 'name', 'Webapi/contact/fields': 'fullname' };
+  const fromParent = `/_api/accounts(${G(1)})/contact_customer_accounts`;
+  const fromChild = `/_api/contacts(${G(11)})/parentcustomerid/$ref`;
+  const refusal = ({ status, body }) => [status, body?.error?.code];
+  const parent = (sim) => sim.rows('contact').find((row) => row.contactid === G(11)).parentcustomerid;
+  for (const observed of [undefined, { webApiCollectionUnlink: 'lookup', evidence: 'Invented portal' }]) {
+    for (const route of [`${fromParent}(${G(11)})/$ref`, fromChild]) {
+      const sim = await start(t, { settings, observed });
+      const removed = await sim.json(route, { method: 'DELETE' });
+      assert.equal(removed.status, 204, `${route} ${JSON.stringify(removed.body)}`);
+      assert.equal(parent(sim), null, route);
+    }
+    const sim = await start(t, { settings, observed });
+    const body = { '@odata.id': `${sim.app.url}/_api/contacts(${G(12)})` };
+    const post = await sim.json(`${fromParent}/$ref`, { method: 'POST', body });
+    assert.deepEqual(refusal(post), [403, '90040101']);
+    const put = await sim.json(fromChild, {
+      method: 'PUT',
+      body: { '@odata.id': `${sim.app.url}/_api/accounts(${G(1)})` },
+    });
+    assert.deepEqual(refusal(put), [403, '90040101']);
+    const many = await sim.json(`/_api/accounts(${G(1)})/account_tags(${G(21)})/$ref`, { method: 'DELETE' });
+    assert.deepEqual(refusal(many), [403, '90040101']);
+    assert.equal(sim.rows('account_tag').length, 1);
+  }
+  // Not recorded, so still asked: tables whose list is missing.
+  const unlisted = await start(t, {
+    settings: Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => !name.endsWith('/fields'))),
+  });
+  for (const route of [`${fromParent}(${G(11)})/$ref`, fromChild])
+    assert.deepEqual(refusal(await unlisted.json(route, { method: 'DELETE' })), [403, '90040101'], route);
+  assert.equal(parent(unlisted).id, G(1));
+  const encoded = await start(t, { settings });
+  const id = encodeURIComponent(`${encoded.app.url}/_api/contacts(${G(11)})`);
+  const answer = await encoded.json(`${fromParent}/$ref?$id=${id}`, { method: 'DELETE' });
+  assert.deepEqual(refusal(answer), [400, '9004010D']);
+  assert.equal(answer.body.error.innererror.code, '0x80060888');
+  assert.equal(parent(encoded).id, G(1));
 });
 
 // @test-kind observation+security: 2026-12-15 portal recorded a new child ETag for DELETE $ref?$id after a prior unlink and denied relink.

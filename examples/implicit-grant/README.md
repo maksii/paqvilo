@@ -161,7 +161,7 @@ retries the read within the same request budget.
 ### Verify
 
 Run these checks from the root of a prepared Paqvilo source checkout after installing the Function dependencies.
-The npm package includes the demo and launcher. The launcher and browser tests are available in the source checkout.
+The npm package includes the demo and launcher. Only the source checkout has the tests of the launcher and the browser.
 The browser test launches Microsoft Edge on every platform, including Linux. Install Edge before running it.
 
 ```sh

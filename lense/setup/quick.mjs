@@ -730,7 +730,7 @@ export function otherOwner({ site = null, configuration }, target) {
 function operationFailure(operation, target, esc) {
   const reason = String(operation?.message ?? '')
     .replace(/\{[^{}]*\}/g, ' ')
-    .replace(/See startup log:\s*\S+/, ' ')
+    .replace(/See startup log:.*/, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (operation?.state !== 'failed' || otherOwner(operation, target)) return '';

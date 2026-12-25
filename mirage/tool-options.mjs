@@ -285,7 +285,8 @@ export const TOOL_SCHEMAS = {
 
 // Kept here with node:fs, node:url and the Solution root rule only: help loads this file (test/cli-help-guard.mjs) and never calls the check.
 // pathToFileURL resolves a relative path against the working directory, as path.resolve does.
-const resolvePath = (value) => fileURLToPath(pathToFileURL(value));
+// A file URL drops the host `localhost`, which leaves \\localhost\D$\… without one: such a UNC path is kept as given.
+const resolvePath = (value) => (/^[\\/]{2}localhost[\\/]/i.test(value) ? value : fileURLToPath(pathToFileURL(value)));
 const ABSOLUTE = /^(?:[a-z]:)?[\\/]/i;
 const NOUN = {
   file: 'file',

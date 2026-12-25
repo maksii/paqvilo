@@ -84,12 +84,13 @@ Send `isolationmode` 2 when you create an assembly: without the column Dataverse
 runs. A later change to another mode is refused, too (recorded on 2026-12-24 in two runs): 1 with 403 `0x80040256`
 "Action failed for assembly …", 3 with 400 `0x8004417d`, and `null` with 400 `0x80040203`.
 
-A step without a stage is accepted. Images on SetState, SetStateDynamicEntity (EntityMoniker), GrantAccess (Target)
-and DeleteMultiple (Targets) are refused, as are asynchronous-stage, filtering-attribute and image-type combinations the
-message does not allow. The table's platform columns (`createdon`, `modifiedon`, `ownerid`, `statecode`, ...) and its
-primary key are valid filtering and image attributes. An administrator's step whose `impersonatinguserid` names a
-missing systemuser is accepted and keeps the unresolved id. Secure configuration on a non-server step, the impersonation
-privilege, required-column and web hook step checks and the custom API step policies are local models.
+A step without a stage is accepted, and so are images on SetState and SetStateDynamicEntity (`EntityMoniker`),
+GrantAccess (`Target`) and DeleteMultiple (`Targets`). Asynchronous-stage, filtering-attribute and image-type
+combinations the message does not allow are refused. The table's platform columns (`createdon`, `modifiedon`, `ownerid`,
+`statecode`, ...) and its primary key are valid filtering and image attributes. An administrator's step whose
+`impersonatinguserid` names a missing systemuser is accepted and keeps the unresolved id. Secure configuration on a
+non-server step, the impersonation privilege, required-column and web hook step checks and the custom API step policies
+are local models.
 
 **Packages.** A `pluginpackage`'s content is read as a NuGet package: each `lib/` assembly that declares an `IPlugin`
 type becomes a package-owned `pluginassembly` (source type 4, sandbox isolation, public key token `null` when unsigned)
@@ -217,8 +218,9 @@ runtime gets, replaces or loses its `sdkmessage` row and filter at once.
 - Custom tables: the data, state, retention and archive messages (`IsValidStateTransition` takes no custom step),
   `DeleteMultiple` and the legacy bulk messages, plus Assign and the sharing messages when user- or team-owned.
 - Recorded native sets: `account` (26 filters, all allow steps), `transactioncurrency` (8; refuses Retrieve and
-  RetrieveMultiple steps; its Create, Update and Delete run every stage), `team` (12; AddMembers and RemoveMembers allow steps), `task` (17; Handle and Route allow
-  steps), `systemuser` (18; refuses Retrieve and RetrieveMultiple), `contact` (the 17 platform filters of its 20).
+  RetrieveMultiple steps; its Create, Update and Delete run every stage), `team` (12; AddMembers and RemoveMembers allow
+  steps), `task` (17; Handle and Route allow steps), `systemuser` (18; only Create, Delete, Update, SetState and
+  SetStateDynamicEntity allow steps), `contact` (the 17 platform filters of its 20).
 - Other standard tables reuse the custom-table template (`lead` and `incident` add Merge), which may differ from native.
 - N:N intersect tables take custom steps on RetrieveMultiple only. Elastic tables have data, bulk, Upsert,
   change-tracking, retention and archive filters. Virtual tables have data filters plus `OnExternalCreated`,
@@ -286,10 +288,9 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   Mirage asks for both rights in a bulk request, after stage 10 and after stage 20, and for neither in the other cases.
 - **Transactions.** Top-level PreValidation runs outside the transaction (`IsInTransaction` false), and its SDK writes
   commit independently and survive a later rejection. Nested PreValidation and stages 20 and 40 join the caller's
-  transaction. An SDK write that fails inside a synchronous plug-in invalidates the enclosing transaction; catching the
-  fault cannot make it commit (`0x8009000c`). A handled missing-record Retrieve and a caught local limitation (501,
-  delivered as `NotSupportedException`) do not invalidate it. A caught refused Create still fails the operation with
-  `0x8009000c`.
+  transaction. A caught fault of a failed SDK call inside a synchronous plug-in cannot make the enclosing transaction
+  commit (`0x8009000c`), a refused Create included. The transaction stays usable after a missing row, an unknown column,
+  a refused Update or Delete, and a local limitation (501, delivered as `NotSupportedException`).
 - **Depth.** JavaScript handlers, CLR steps and classic workflow runs share one `Depth` counter. The cap is 12, as recorded natively for
   synchronous and asynchronous chains, and 16 inside the job of a background classic workflow, its synchronous steps
   included: a plug-in runs at that Depth, and its next request fails with 400 `0x80044182` ("This workflow job was canceled
@@ -359,7 +360,7 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
 | Merge                                                                                                    | SDK and Web API Merge on a mergeable table run the Merge pipeline around its Updates in one transaction: the subordinate is deactivated, then marked merged, and the target is written only when it gains values. On a table without a Merge filter SDK Merge fails with `0x80040800`.                                                                                                                                                                                                                            |
 | DeleteMultiple (elastic table)                                                                           | The bulk step once and the Delete steps of each row in every stage ([elastic tables](#bulk-messages-of-an-elastic-table)).                                                                                                                                                                                                                                                                                                                                                                                        |
 | DeleteMultiple (standard table)                                                                          | PreValidation of the bulk step and of each target's Delete, then 405 `0x8004023b`.                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Create or Update writing money                                                                           | Runs `RetrieveExchangeRate` at internal stage 25 as SYSTEM (PreOperation, PostOperation and asynchronous steps, never PreValidation), between the Create's PreOperation and main operation. Natively a CreateMultiple runs it once; locally each target's Create does. Currency-only writes run none.                                                                                                                                                                                                             |
+| Create or Update writing money                                                                           | Runs `RetrieveExchangeRate` at internal stage 25 as SYSTEM (PreOperation, PostOperation and asynchronous steps, never PreValidation), between the Create's PreOperation and main operation. A CreateMultiple runs it once for each currency of its rows. Currency-only writes run none.                                                                                                                                                                                                                           |
 | Custom APIs, custom process actions                                                                      | Stages 10/20/40 around the main operation, subject to the API's processing-step policy (None, Async Only, Sync and Async).                                                                                                                                                                                                                                                                                                                                                                                        |
 | Other Web API actions and functions (and SOAP requests relayed to them)                                  | A generic pipeline: the Target row (else bound table, else `none`) as primary entity, inputs converted without parameter metadata (GUID text as Guid, typed objects as EntityReference or Entity), response properties as outputs. A local model. PublishXml and PublishAllXml (Web API and SDK) run the steps registered on their sdkmessages, `Publish` and `PublishAll`.                                                                                                                                       |
 | SOAP WhoAmI, RetrieveVersion, RetrieveCurrentOrganization, ExecuteMultiple, ExecuteTransaction, metadata | No pipeline. An enabled step on them (an unfiltered step, or one from a Solution) stops the request before any effect with `LocalPluginUnsupported`, a SOAP fault naming the step.                                                                                                                                                                                                                                                                                                                                |
@@ -660,7 +661,7 @@ Faults: a missing row is `0x80040217` ("Entity '<table>' With Id = <id> Does Not
 `0x80041103`; organization failures arrive as `FaultException<OrganizationServiceFault>` with the Web API's code for the
 same failure. `NotSupportedException` (`LocalPluginSdkUnsupported`) marks a local gap, never a native fault:
 asynchronous handlers, metadata writes, RetrieveMetadataChanges with a query, `SubQueryExpression`,
-`AttributeExpressions`, `ForceSeek`, multidimensional arrays and non-SDK value types. A nil Retrieve ColumnSet fails
+multidimensional arrays and non-SDK value types. A nil Retrieve ColumnSet fails
 with the argument fault; a nil QueryExpression ColumnSet selects only the primary key.
 
 **Record pipeline.** SDK Create, Update, Delete and Retrieve (and the flow Dataverse connector) run the organization
@@ -1195,11 +1196,11 @@ guard (`0x8004419a`) is a separate local contract and not ownership proof.
   children); `customapi.xml` names it with `<fxexpressionid>` as id text, a nested id, or a nested `<uniquename>`. An
   expression without an id gets a stable one from its unique name. Changing the folder refreshes the running simulator.
 - **Delegation.** Formula table queries delegate to the store when every predicate is delegable: column comparisons
-  (also through `Upper`, `Lower`, `Left`, `Mid`, `Replace` of a text column), `And`/`Or`/`Not`, `IsBlank`, `StartsWith`,
-  `in`, `Sort`/`SortByColumns`, `First`, `LookUp`, `CountRows`, `CountIf`, and `Sum`/`Min`/`Max`/`Average` of a number
-  column. `Now()`/`Today()` comparisons, currency columns and `Right`/`Substitute` are not delegated. Other predicates
-  read the first 500 rows (`host.dataRowLimit`) and report `POWERFX_DELEGATION` naming the table, operation, limit and
-  whether rows were cut.
+  (also through `Upper`, `Lower`, `Left`, `Mid`, `Right`, `Replace`, `Substitute` of a text column), `And`/`Or`/`Not`,
+  `IsBlank`, `StartsWith`, `in`, `Sort`/`SortByColumns`, `First`, `LookUp`, `CountRows`, `CountIf`, and
+  `Sum`/`Min`/`Max`/`Average` of a number column. `Now()`/`Today()` comparisons and currency columns are not delegated.
+  Other predicates read the first 500 rows (`host.dataRowLimit`) and report `POWERFX_DELEGATION` naming the table,
+  operation, limit and whether rows were cut.
 
 ## Trace log
 

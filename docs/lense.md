@@ -64,19 +64,20 @@ reload alone does not mean an edit was applied.
   local failure page). Other tabs, drafts, watchers and agent endpoints keep working; open a fresh tab to retry. Losing
   the shared browser connection ends the session.
 - Interactive dev leaves `alert`, `confirm`, `prompt` and before-unload dialogs to the user. Owned headless dev
-  dismisses alerts, confirms and prompts and accepts before-unload so navigation completes. Each dialog's type, redacted
-  message and disposition appear in Activity and agent events. Attached browsers keep control of their dialogs.
+  dismisses alerts, confirms and prompts and accepts before-unload so navigation completes. Headless dev records each
+  dialog that it answers, with its type, redacted message and disposition, in Activity and agent events. Attached
+  browsers keep control of their dialogs.
 - The panel stays usable while the page shows a modal. It moves into the page's topmost modal `<dialog>` and back, and
   focus in it is hidden from the page, so a focus trap (Bootstrap) does not take it. A listener that a page adds to
   `window` before Lense, or a trap that polls the focused element, can still take focus.
 - A visible browser that Lense opens saves downloads to your Downloads folder and prints where. A file that cannot be
   written there is reported as `download not saved` with the reason.
-- The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one
-  is selected. Target selection in the panel commits only on Go or Enter. Leaving a local runtime for a live target, or
-  opening a `caution` environment, needs an in-panel confirmation. Check the destination before confirming.
-  Choosing another target or collapsing the panel cancels the prompt. Cancel or a failed switch restores the current
-  target. UI state is per browser profile (in memory for a CDP attachment without a known profile). Automated headless
-  sessions start collapsed.
+- The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one is
+  selected. Target selection in the panel commits only on Go or Enter. Under `mirage dev`, leaving for a live target
+  needs an in-panel confirmation. Opening a `caution` environment always needs one. Check the destination before
+  confirming. Choosing another target or collapsing the panel cancels the prompt. Cancel or a failed switch restores the
+  current target. UI state is per browser profile (in memory for a CDP attachment without a known profile). Automated
+  headless sessions start collapsed.
 
 ### Which browser profile
 
@@ -267,7 +268,7 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
 ### JSON envelope
 
 Lense `--json` output is `{ schemaVersion, command, ok, offline, writesFiles, errors }`, where `writesFiles` lists files
-actually written and `errors` holds `{ code, message }` objects; a failure also carries its primary error as `error`.
+actually written and `errors` holds `{ code, message }` objects; a command that could not run also sets `error`.
 Generic codes are `invalid_argument`, `unsupported_option`, `unknown_command`, `configuration_error`, `command_failed`
 and `check_failed`; strict inventory failures use `strict_failed` with blocked/gap counts. `status` and Mirage
 `status`/`start`/`stop` set `offline: false`; `status --json` fails when a comparison is incomplete. `verify --json`
@@ -288,9 +289,10 @@ A page title is compared as text. The hosted `<title>` holds a dash or a Greek o
 `&#8212;`, and a heading holds the letter itself. Lense finds the title in both and writes the new one as that place does.
 Markup in a title shows as text. A web link name or snippet in such a form, for example in a tooltip, is found as well.
 
-A title of one or two characters is changed in `<title>` only. A heading that encodes the title, as the standard page
-header does, changes too. A heading that prints a title with `&`, `<`, `>`, `"` or `'` as it is (`{{ page.title }}`)
-keeps its old text until you deploy: the hosted page writes these characters there unencoded, as markup.
+A title of one or two characters is changed in `<title>` only. A longer title also changes in a heading that encodes it,
+as the standard page header does. A heading that prints a title with `&`, `<`, `>`, `"` or `'` as it is
+(`{{ page.title }}`) keeps its old text until you deploy: the hosted page writes these characters there unencoded, as
+markup.
 
 HEAD is pinned as the baseline when a target activates, so a later commit does not erase it; an explicit `--baseline`
 ref stays explicit. The panel reports Git drift and can pin a fresh HEAD. Create the initial source commit before
@@ -621,12 +623,12 @@ Rules that decide attribution:
   Matching uses static IDs, classes and component attributes, not positional DOM paths. Classes are weighted by rarity,
   so common framework classes stay candidates. Static Liquid matching cannot prove which branch rendered.
 
-The open button of a row (its accessible name is "Open <row> in editor") rechecks the selected node, source identity and
-revisions before opening; outdated, conflicting and missing files cannot open, and the button's tooltip says why.
+The open button of a row (its accessible name is "Open <row> in the editor") rechecks the selected node, source identity
+and revisions before opening; outdated, conflicting and missing files cannot open, and the button's tooltip says why.
 Saving the file while the browser check is pending makes the action outdated: refresh inspection and select again. The
 copy button copies the displayed reference; **Markup matches** and its **Open in editor** buttons are suggestions, not
-attribution. The inspector never reads input values or page text, and
-notifications use opaque document, frame and anchor identifiers.
+attribution. The inspector never reads input values or page text, and notifications use opaque document, frame and
+anchor identifiers.
 
 The picker keeps the selected node while X-ray is hidden; if the node is replaced, its frame navigates or its shadow
 host disappears, the selection clears instead of moving to another element. **Clear selection** removes it explicitly.
@@ -726,9 +728,9 @@ the service refuses appears as `{ available: false, reason, status }`. `reason` 
 ## Agent API reference
 
 `paqvilo lense agent <action> --json` (the action defaults to `sessions`; output is always JSON). Every action except
-`sessions` needs `--session <discovery file>`; `state`, `snapshot`, `screenshot`, `viewport`, `navigate` and `reload`
-also need `--page-id` from `agent pages`. The API is confined to the session's portal origin and has no evaluation,
-form-action or proxy endpoint. Agent envelopes add `action` to the [JSON envelope](#json-envelope).
+`sessions` needs `--session <discovery file>`; `state`, `snapshot`, `screenshot`, `viewport`, `coverage`, `navigate` and
+`reload` also need `--page-id` from `agent pages`. The API is confined to the session's portal origin and has no
+evaluation, form-action or proxy endpoint. Agent envelopes add `action` to the [JSON envelope](#json-envelope).
 
 `--timeout` (2000–120000 ms, default 35000) is the action deadline sent to the server; the client waits 30000 ms longer
 before reporting `request_timeout`. The server bounds snapshot, screenshot and viewport by the same value (default 60000
@@ -808,9 +810,9 @@ PNG. Paths are forward-slash and relative to the catalogue directory (or working
 `--limit` (1–50000 elements, default 20000), `--samples` (0–200, default 40). Asks every element of the page, of its
 accessible same-origin frames and of open shadow roots what a selection is asked, and returns `page` and `coverage`:
 `total`, `truncated`, `counts` (`direct`: the element itself is identified; `contained`: it stands inside an identified
-element; `likely`; `conflict`; `none`), `kinds` (how many elements each kind of answer names) and `unidentified` (the
-tag and tag path of up to `--samples` elements that are not identified). Tags only: no text and no attribute values. A
-session without the dev panel answers `coverage_unavailable` (409).
+element; `likely`; `conflict`; `none`; `failed`: identification threw for the element), `kinds` (how many elements each
+kind of answer names) and `unidentified` (the tag and tag path of up to `--samples` elements that are not identified).
+Tags only: no text and no attribute values. A session without the dev panel answers `coverage_unavailable` (409).
 
 ### agent navigate
 

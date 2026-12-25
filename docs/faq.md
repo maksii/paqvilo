@@ -19,7 +19,8 @@ DevTools and Fiddler remain useful for general browser and HTTP debugging.
 ## Do I need .NET or PAC to run the demo?
 
 No. The demo needs Node.js and Edge or Chrome; it ships compiled plug-ins and deployment archives. Install the .NET SDK
-only to rebuild its C# plug-ins, and PAC only to deploy or export a site.
+only to rebuild its C# plug-ins or, on macOS and Linux, to run the compiled assembly, and PAC only to deploy or export a
+site.
 
 ## Does saving a file deploy it or change Dataverse?
 

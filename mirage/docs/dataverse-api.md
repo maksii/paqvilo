@@ -4,19 +4,21 @@ Mirage serves a simulated Dataverse organization on its own loopback origin, sep
 [without Power Pages](standalone-organization.md), beside model-driven apps or beside a portal; every surface shares one
 organization record pipeline and store. A portal reaches Dataverse tables only through its own `Webapi/<table>/enabled`,
 `Webapi/<table>/fields` and table permissions, and its visitor identity and error contracts stay separate from staff
-users and application tokens. Security roles never apply to the portal, and portal table permissions and web roles never
-apply to this API, so a test of one says nothing about the other.
+users and application tokens. In the standard model security roles never apply to the portal; under
+[enhanced authorization](dataverse-parity.md#enhanced-authorization) they do, through the roles that the web roles map
+to. Portal table permissions and web roles do not apply to the staff users and applications of this API.
 
 The reasons behind the separate listeners, token handling and principals-as-rows model are in the
 [design decisions](../../docs/design/dataverse-api.md).
 
 This page describes local behaviour. Status codes, error codes and messages come from Microsoft's documentation, private
 captures or local choices, and the tests that check them are local contracts, not proof that Dataverse answers the same
-way. The only recorded parity cases for these surfaces (`mirage/test/parity/cases/dataverse-webapi`, `dataverse-soap`
-and `tds-sql`) cover the 400 answer to unknown query options, reads of the `sharepointdocument` table, the
-`Microsoft.Xrm.Sdk` serialization of SOAP values and TDS scalar expression results compared with Microsoft SQL Server
-(not with the Dataverse SQL endpoint). Classic workflows ([workflows](#workflows)) and calculated columns, rollups and
-cascades ([contract modules](dataverse-contract-modules.md)) have replay cases of their own.
+way. The recorded parity cases for these surfaces (`mirage/test/parity/cases/dataverse-webapi`, `dataverse-soap` and
+`tds-sql`) replay only the requests they name, such as unknown query options, `sharepointdocument` reads, bound lookups,
+owner and lookup privileges, hidden columns, bulk and queue messages, the `Microsoft.Xrm.Sdk` serialization of SOAP
+values, and TDS scalar expression results compared with Microsoft SQL Server (not with the Dataverse SQL endpoint).
+Classic workflows ([workflows](#workflows)) and calculated columns, rollups and cascades
+([contract modules](dataverse-contract-modules.md)) have replay cases of their own.
 
 | Surface                    | Path or listener                                                                                                                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -77,6 +79,7 @@ Unknown keys are refused.
 | `tenantId`                                                       | Tenant in the authority. Defaults to a GUID derived from `uniqueName`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `organizationId`, `uniqueName`, `friendlyName`                   | Organization identity returned by `WhoAmI` and `RetrieveCurrentOrganization`. `uniqueName` defaults to `orgsim`, `friendlyName` to `Simulated environment`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `organizationUniqueName`, `environmentId`, `datacenterId`, `geo` | Facts `RetrieveCurrentOrganization` reports: `UniqueName` (defaults to `uniqueName`), `EnvironmentId` (`Default-<tenantId>`), `DatacenterId` (the empty GUID) and `Geo` (`NA`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `clusterCategory`                                                | Service cluster that feature-control settings and `RetrieveConnectorSettings` name: `dev`, `test`, `preprod`, `prod`, `gov`, `high`, `dod`, `mooncake`, `local`, `exp`, `prv`, `firstrelease`, `ex` or `rx`. Default `prod`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `version`                                                        | Four-part version reported by `RetrieveVersion` and the SOAP organization detail. Default `9.2.25041.00000`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `managedIdentity`                                                | `{ mode, resourceAliases? }`: `appservice` (default), `imds` or `arc`, and other URLs of this organization. See [managed identity](#managed-identity-and-federated-credentials).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `managedIdentities`                                              | `{ clientId, principalId?, resourceId?, displayName, roles }`; `roles` defaults to `Basic User`. Each becomes an application user.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -588,8 +591,9 @@ this is recorded for a filtered list.
 | Case                                                                                   | Answer                                                                                              |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Token from before a restart or reset, trimmed from the log, or not issued by this host | 400 `0x80044352` (ExpiredVersionStamp), "Please perform a full sync."                               |
-| Malformed `$deltatoken`                                                                | 400 `0x80060888`, "The $deltatoken is not valid."                                                   |
-| `$filter`, `$orderby`, `$expand`, `$top`, `fetchXml` or `$apply` with tracking         | 400 `0x80060888`, "isn't supported when Change Tracking is enabled."                                |
+| Malformed `$deltatoken`                                                                | 400 `0x80040203`, "Unable to parse the data token: <token>"                                         |
+| `$filter`, `$orderby`, `$expand`, `$top` or `fetchXml` with tracking                   | 501 `0x8006088a`, "isn't supported when Change Tracking is enabled."                                |
+| `$apply` with tracking                                                                 | 400 `0x80060888`, the same text                                                                     |
 | A table whose metadata sets `ChangeTrackingEnabled` false                              | 400 `0x80072491`, "Entity … isn't enabled for change tracking."                                     |
 | Caller without Global read on the table                                                | 403 `0x80040220` for `prvRead<Table>`, because the delta lists deleted ids of rows it might not see |
 
@@ -619,8 +623,8 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
   A keyed row read accepted sixteen. Split a wider query. The limit is `QueryLinkEntityLimit` under `platform`, as for
   FetchXML: 15 by default. Only the default is recorded. `observed.dataverseExpandLimit: root`, the
   default of earlier versions, counts only the lookups at the root.
-- `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (a many-to-many navigation in a
-  predefined query answers 501).
+- `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (also on a collection-valued
+  navigation, many-to-many included).
 - Collation: grouping and distinct compare under the organization collation (`settings.collation`, default `CI_AI`, as
   `$filter` equality): OData `groupby`, FetchXML `distinct`, `groupby` and `countcolumn` with `distinct`, and TDS
   `DISTINCT`, `GROUP BY`, `UNION` and string comparisons fold case and accents; an `_AS` collation keeps accented
@@ -661,7 +665,8 @@ An unknown action, or an operation called with the wrong verb, answers 404 "No H
 empty error code; an unknown function call (`Name()`) answers 404 `0x80060888` ("Resource not found for the segment
 ..."). Operations declared with platform signatures but not implemented answer 501 unless a project handler
 supplies one: synchronous `UninstallSolution` and `ImportSolutions`, `_Downloademailasattachment`,
-`_InvokeHideReserveEntities`, `_SyncKnowledgeManagementSettings` and `cascadeAsync_SuccessAPI`.
+`_InvokeHideReserveEntities` and `cascadeAsync_SuccessAPI`. `_SyncKnowledgeManagementSettings` answers 204 and changes
+nothing.
 
 A standard operation Mirage has no handler for, such as `CloseIncident`, answers 501 "The standard operation
 'CloseIncident' is not simulated by Mirage.", at the service root or bound to a row or a table. These are the actions
@@ -1086,11 +1091,15 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
   came with a deleted view. A DELETE does not check the solution name in its header.
 - Each part has a `solutioncomponent` row of its own, with `rootcomponentbehavior` 0. An app module also adds one of type
   `AppSetting`; Mirage has no setting row behind it. A form has no `rootcomponentbehavior`. The Default solution lists all
-  parts but views and the forms of a table.
+  parts but the columns, views and forms of a table.
 - A column of a table that is not in the solution brings that table with only this column (behavior 1). A view brings its
-  table too, with behavior 1. When the table is then added with all its parts, it has behavior 0, the row of the view goes,
-  and the export has all views of the table. Rows of its forms and columns stay; what Dataverse does with them is not
-  recorded.
+  table too, with behavior 1.
+- A table that is in the solution with all its parts (behavior 0) has the only row: the rows of its columns, views and forms
+  go when it is added, and a later column, view or form of it gets none. The export has one root component for the table and
+  holds all of them. This is recorded for `AddSolutionComponent`; an import follows the same rule. `RemoveSolutionComponent`
+  of the table takes its parts along. An uninstall and an upgrade remove the parts that the managed solution brought.
+  Relationships and keys keep rows of their own. These are not recorded, and neither is `AddSolutionComponent` of a single
+  column of such a table: Mirage answers with the id of the table's row.
 - `<RootComponents>` in `solution.xml` names a web resource (61), a site map (62) and an app (80) by `schemaName`, a
   plug-in assembly by its id and full name, and roles (20), column security profiles (70), forms, flows and steps by `id`.
   A view, an environment variable definition or value, a custom API and its parts, a connection reference, a masking rule
@@ -1336,7 +1345,8 @@ These rules are local choices, because the platform's answers are not recorded:
 - `CreateException` for an occurrence that the job has not reached yet makes the instance first. It also takes the
   `activityid` of an instance in the `Target` instead of `seriesid`.
 - A message changes only rows its caller could change directly. One refused instance leaves the whole series unchanged.
-- A plug-in cannot send these messages through `IOrganizationService.Execute`; the call fails with an explicit error.
+- A plug-in cannot send the messages that write (`Book`, `Reschedule`, `AddRecurrence`, `CreateInstance`,
+  `CreateException`, `DeleteOpenInstances`) through `IOrganizationService.Execute`; the call answers 501.
 - Calendar rules repeat daily or weekly. Their hours follow the clock of the rule's time zone, and a night shift that
   began before the requested window is included.
 
@@ -1392,7 +1402,7 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
 
 - `RetrieveRecordChangeHistory(Target=@t)?@t={"@odata.id":"<set>(<id>)"}` answers `AuditDetailCollection`, newest
   first; `RetrieveAttributeChangeHistory(Target=@t,AttributeLogicalName='<column>')` keeps the entries that changed
-  that column (an unknown column answers 400 "`<column>` is not a valid attribute of `<table>`.");
+  that column (an unknown column answers 400 `0x80041103` "Invalid Attribute Specified");
   `audits(<id>)/Microsoft.Dynamics.CRM.RetrieveAuditDetails()` answers one `AuditDetail` with `OldValue` and
   `NewValue`. They need `prvReadRecordAuditHistory` and `prvReadAuditSummary`.
 - `DeleteRecordChangeHistory` (needs `prvDeleteRecordChangeHistory`) takes `Target` as `{ "@odata.id": "<set>(<id>)" }`
@@ -1400,7 +1410,7 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   `DeletedEntriesCount`; any other `Target` answers 400 "Target must be an entity reference.". `DeleteAuditData`
   (`EndDate` required) deletes the rows created before it.
 - `GetAuditStorageDetails` answers synthetic sizes (the JSON length of the rows per table, `ObjectTypeCode` 0) and
-  `RetrieveAuditPartitionList()` one placeholder partition.
+  `RetrieveAuditPartitionList()` one placeholder partition, or none while there are no audit rows.
 
 ### Async operations
 
@@ -2050,7 +2060,8 @@ Real clients from `mirage/test-sdk/` run against a local organization. `toolkit-
 lane of `npm run validate`. `npm run ci:sdk:prepare` prepares the other clients (a pinned Python environment and a clone
 of Microsoft's samples under `.paqvilo/sdk-gates/`), and `npm run ci:sdk` runs all gates and fails when a client is
 missing; full validation runs it. It also runs the [Azure Functions](azure-functions.md) gate, `functions-worker`.
-`npm run test:sdk` runs the gates directly and skips one whose client is not prepared.
+`npm run test:sdk` runs the gates directly. Without `dotnet` it skips the C# gates, and without its Python environment
+`python-dataverse`. Other gates that are not prepared, such as the npm ones, fail.
 
 | Gate               | Client                                                                                                   | Exercises                                                                                                                       |
 | ------------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |

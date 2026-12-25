@@ -81,6 +81,9 @@ the `<svg>`, so a record that prints `<select><svg>` turns the authored script a
 HTML namespace a script's content is raw text, where `&quot;` stays as written, so an authored script there that
 interpolates a value with `| escape` keeps its nonce.
 
+One page response carries at most 256 different inline handler hashes, with either `scriptNonceScope`. Handlers past
+that stay blocked, and `PORTAL_CSP_NONCE_WITHHELD` counts them.
+
 An inline event handler gets a hash only when its own start tag writes it. The parser moves the attributes of a later
 `<html>` or `<body>` tag, which a record value can print, onto the document's first such tag. Mirage withholds the hash
 from those handlers even when the first tag is source text.

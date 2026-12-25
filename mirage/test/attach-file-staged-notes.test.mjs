@@ -36,6 +36,8 @@ async function fixture(
     formExtra = '',
     sizeKb = 1024,
     maxFiles = 1,
+    // The visitor's rights on the case: without AppendTo the form has no Attach File control.
+    record = ['read', 'update', 'appendTo'],
   } = {},
 ) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'attach-staged-'));
@@ -92,7 +94,7 @@ adx_hideformonsuccess: false${attach(false)}`,
         annotation: notes,
       },
       permissions: [
-        { id: 'persona-sample', entity: 'sample', scope: 'global', roles: ['Persona'], operations: ['read', 'update'] },
+        { id: 'persona-sample', entity: 'sample', scope: 'global', roles: ['Persona'], operations: record },
         ...(annotation ? [annotationGrant(annotation)] : []),
       ],
       settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
@@ -506,6 +508,21 @@ test('without annotation Create the form renders no attach-file control and save
     assert.doesNotMatch(savedHtml, /Case file is a required field./);
     assert.equal(rows().length, notes.length);
   }
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, on a basic edit form with Attach File: without AppendTo on the record there is no file control and the form saves with no note; without Append on the record there is one. Required was not set in the recording and follows the control here
+test('the Attach File control needs AppendTo on the record, not Append', async (t) => {
+  const without = await fixture(t, { record: ['read', 'update', 'append'] });
+  const hidden = await without.page();
+  assert.doesNotMatch(hidden, /id="AttachFile"/);
+  assert.doesNotMatch(hidden, /RequiredFieldValidatorAttachFile_HiddenField_AnnotationIds/);
+  const saved = await without.post();
+  assert.equal(saved.status, 200);
+  assert.match(await saved.text(), /Saved/);
+  assert.equal(without.notes().length, 0);
+
+  const shown = await (await fixture(t, { record: ['read', 'update', 'appendTo'] })).page();
+  assert.match(shown, /id="AttachFile"/);
 });
 
 // @test-kind security: the staged note is created only with annotation Create on the record (the hosted visitors whose uploads created it held Read, Create and Append: attachdel runs a2/b2 and h/p2); an upload request sent without the control by a visitor with Read only creates no note and its block is refused

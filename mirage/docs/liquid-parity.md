@@ -361,12 +361,14 @@ sends the headers of the page, with its length, and no body.
 - A read (recorded 2026-12-22, two runs): `/_api/x_items/a%26b` and `/_api/x_items(x_code='a%26b')`. Read a row with such a
   key by its ID or with `$filter`.
 - Every method with an HTML entity after the table name (recorded, two runs): `&lt;`, `&gt;` and `&amp;`, as
-  written or percent-encoded, on a table, a row or a column. The writes were signed in and had a valid token.
+  written or percent-encoded, on a table, a row or a column.
+- A write is refused before the request token is read, and also with the character before the table name (`<` recorded
+  2026-12-24, two runs).
 
-Not recorded, so handled as before: a write without a token, an entity in the query string, and an entity before the table
-name in a write (a `HEAD` there answers 406, as for any name). A write with `<`, `>` or `&` that is not part of an entity was not recorded either; Mirage applies the same
-rule to it. The query and the body are not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. The local
-routes under `/_sim/` do not apply the rule.
+A `HEAD` with an entity before the table name was not recorded: it answers 406, as for any name. The query and the body are
+not checked: `$filter=x_name eq '<b>'` works, and a row can hold markup. A write with a query parameter that the Web API
+does not read is [refused for another reason](dataverse-parity.md), with 400 `9004010B`. The local routes under `/_sim/` do
+not apply the rule.
 
 The page has the recorded title, heading, error ID and time. It does not have the hosted script block: that is the
 platform's telemetry script, with identifiers of the hosted site and request. Mirage has no telemetry service and no such

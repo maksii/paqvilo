@@ -53,6 +53,7 @@ const FIELDS = {
   observedOrphanParent: object,
   observedOrphanAncestor: object,
   observedUnlinkedParent: object,
+  inactiveSourceParent: object,
 };
 const refusal = (message, parameter) => Object.assign(new DataError(message), { parameter });
 

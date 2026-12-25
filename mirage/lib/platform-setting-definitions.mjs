@@ -25,14 +25,6 @@ const item = (key, { type, defaultValue, access, coverage, source, description, 
 // Organization settings that a local service reads: what they change there. The others are catalogue only.
 const SIMULATED = {
   IsAuditEnabled: ['Audit rows of the local Dataverse API', 'Turns auditing on; a table and a column also need it on.'],
-  IsUserAccessAuditEnabled: [
-    'User access rows of the local Dataverse API',
-    'Writes an audit row when a user accesses the environment, with IsAuditEnabled.',
-  ],
-  UserAccessAuditingInterval: [
-    'User access rows of the local Dataverse API',
-    'Hours before the access of the same user is audited again; 4 when not set.',
-  ],
   PluginTraceLogSetting: [
     'Plug-in trace log rows',
     'Plug-in runs that write a trace log row: 0 none, 1 failed runs, 2 all runs.',

@@ -1090,3 +1090,19 @@ code {
     content: none;
   }
 }
+/* The settings editor on a phone: a setting's name sits above its value. Side by side, the name broke between letters
+   and the value box was cut off. */
+@media (max-width: 759px) {
+  .ui-table[data-table^='settings-'],
+  .ui-table[data-table^='settings-'] :is(tbody, tr, td) {
+    display: block;
+    width: 100%;
+  }
+  .ui-table[data-table^='settings-'] thead {
+    display: none;
+  }
+  .ui-table[data-table^='settings-'] td:first-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+}

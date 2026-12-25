@@ -30,12 +30,13 @@ transaction fails with HTTP 409.
 | `send(entity, body, { messageId, properties, scheduledEnqueueTime })` | JSON `body`, plain-value `properties`. A `messageId` already in the entity or its dead-letter queue returns that message with `duplicate: true`.                                                 |
 | `receive(entity, { mode, maxMessages, waitMs })`                      | Due messages by `sequenceNumber`. `peekLock` locks each until `lockedUntil` (`lockDurationMs`, default 60 s); `receiveAndDelete` removes it. `waitMs` polls; a nested receive cannot wait (400). |
 | `complete(lockToken)`                                                 | Removes the message; an expired or unknown lock fails `MessageLockLost` (410).                                                                                                                   |
-| `abandon(lockToken, { reason })`                                      | Releases the lock; the message reappears after that attempt's `retry.backoffMs`.                                                                                                                 |
+| `abandon(lockToken, { reason })`                                      | Releases the lock; the message reappears after `retry.backoffMs`, or at once when declared.                                                                                                      |
 | `deadLetter(lockToken, { reason, description })`                      | Moves the message to `<entity>/$deadletterqueue`.                                                                                                                                                |
 | `peek(entity, { max })`, `stats(entity)`                              | Lists or counts messages by state: `active`, `locked`, `scheduled`, `deadLettered`.                                                                                                              |
 
 - FIFO within one entity; entities are independent. An expired lock is released by the next `receive` on its entity and
-  counts as an abandoned delivery: the message reappears after that attempt's `retry.backoffMs`.
+  counts as an abandoned delivery: the message reappears after that attempt's `retry.backoffMs`. A declared queue or
+  subscription has no redelivery backoff: its message reappears at once.
 - `retry` is `{ maxAttempts, backoffMs, deadLetter }`, default `{ maxAttempts: 1, backoffMs: [], deadLetter: true }`. A
   message released after `maxAttempts` deliveries is dead-lettered with `MaxDeliveryCountExceeded`, or dropped with
   `deadLetter: false`.

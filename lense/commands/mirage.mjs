@@ -49,7 +49,7 @@ import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
 import { ownedRuntimeEnvironment } from '../launcher-link.mjs';
 import { announceStoppingRuntimes, announceWaiting, stopNotice } from '../stop-progress.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
-import { canonicalPath, readLocalFile, samePath } from '../local-file.mjs';
+import { assertProcessFolder, canonicalPath, readLocalFile, samePath } from '../local-file.mjs';
 export { samePath } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
@@ -1568,7 +1568,7 @@ export async function mirageStatus(
       );
     return reads.get(key);
   };
-  const ownerOf = (pid, file) => owned.find((item) => item.pid === pid && item.discovery === file);
+  const ownerOf = (pid, file) => owned.find((item) => item.pid === pid && samePath(item.discovery, file));
   const found = await discoveries(paths, {
     signal,
     probeTimeout,
@@ -2922,9 +2922,16 @@ async function launchIdentity(cfg, args, projectInfo = null) {
   };
 }
 
+// A Windows path names the same file in any letter case (`c:\` from an editor, a folder typed in lower case), so the
+// recorded and the asked drive paths are compared without it.
+const spelled = (value) =>
+  JSON.stringify(value, (_key, item) =>
+    typeof item === 'string' && /^[a-z]:[\\/]/i.test(item) ? item.toLowerCase() : item,
+  );
+
 // Identities record runtimeIdentity() as settings; one written before that compares its per-key fields.
 function settingsMatch(left, right) {
-  if (left.settings && right.settings) return JSON.stringify(left.settings) === JSON.stringify(right.settings);
+  if (left.settings && right.settings) return spelled(left.settings) === spelled(right.settings);
   return (
     JSON.stringify(left.runtime ?? { kind: 'power-pages' }) ===
       JSON.stringify(right.runtime ?? { kind: 'power-pages' }) &&
@@ -2944,7 +2951,7 @@ function sameLaunchSite(left, right) {
   if (left.settings?.groupStartupProfile && right.settings?.groupStartupProfile)
     return Boolean(
       left.scope?.configFile &&
-      left.scope.configFile === right.scope?.configFile &&
+      samePath(left.scope.configFile, right.scope?.configFile) &&
       left.scope.version === right.scope.version &&
       left.organization?.portals.includes(right.scope.siteName) &&
       right.organization?.portals.includes(left.scope.siteName) &&
@@ -2952,7 +2959,7 @@ function sameLaunchSite(left, right) {
     );
   return (
     (left.sourceDir || right.sourceDir ? samePath(left.sourceDir, right.sourceDir) : true) &&
-    JSON.stringify(left.scope ?? null) === JSON.stringify(right.scope ?? null)
+    spelled(left.scope ?? null) === spelled(right.scope ?? null)
   );
 }
 
@@ -2972,7 +2979,7 @@ function identityMatches(left, right) {
     (left.presetMode ?? 'always') === (right.presetMode ?? 'always') &&
     Boolean(left.allowLiveWrites) === Boolean(right.allowLiveWrites) &&
     left.solutionOrder === right.solutionOrder &&
-    JSON.stringify(left.solutionRoots ?? []) === JSON.stringify(right.solutionRoots ?? []) &&
+    spelled(left.solutionRoots ?? []) === spelled(right.solutionRoots ?? []) &&
     String(left.requestedPort ?? '') === String(right.requestedPort ?? '') &&
     (left.nodeHeapMb ?? null) === (right.nodeHeapMb ?? null),
   );
@@ -3134,7 +3141,7 @@ export async function start(
     const owner = local.find(
       (item) =>
         item.pid === session.pid &&
-        item.discovery === session.discovery &&
+        samePath(item.discovery, session.discovery) &&
         item.processIdentity &&
         identityMatches(item.identity, identity),
     );
@@ -3219,6 +3226,7 @@ export async function start(
       ...(args['source-profile'] ? { explicitSourceProfile: args['source-profile'] } : {}),
       ...(cfg.configFile && !startsWithoutSite(cfg, args) ? { site: cfg.catalogueSite ?? cfg.siteName } : {}),
     });
+    assertProcessFolder(cfg.configDir ?? process.cwd());
     // On the command line, where it wins over NODE_OPTIONS.
     const heap = identity.nodeHeapMb ? [`--max-old-space-size=${identity.nodeHeapMb}`] : [];
     child = startup.spawnRuntime(process.execPath, [...heap, cli, ...values], {
@@ -3592,7 +3600,9 @@ function isReusableRuntimeCandidate(session, owned, identity) {
   if (identity.sourceDir ? !samePath(session.sourceDir, identity.sourceDir) : Boolean(session.sourceDir)) return false;
   return owned.some(
     (item) =>
-      item.pid === session.pid && item.discovery === session.discovery && identityMatches(item.identity, identity),
+      item.pid === session.pid &&
+      samePath(item.discovery, session.discovery) &&
+      identityMatches(item.identity, identity),
   );
 }
 

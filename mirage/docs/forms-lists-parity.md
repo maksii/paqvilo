@@ -7,11 +7,11 @@ adapters supply platform-shaped form events, validators, date and picklist contr
 actions, notes and attachments, and session-sensitive requests; permissions are checked by the local data layer.
 Generated fields and unsupported controls keep diagnostics.
 
-Only form postback replay cases ([test kinds](../../docs/test-kinds.md#replay-cases)) record native forms; the rules
-below are local models of Microsoft's documentation and site observations. A locally passing flow shows that the
-simulated scenario works. Compare the reference DOM and network behaviour before calling it platform parity
-([reference parity evidence](parity-evidence.md)); project tests should assert their own labels, relationships,
-actions and saved results against an explicitly registered dataset.
+Replay cases ([test kinds](../../docs/test-kinds.md#replay-cases)) record some native form behaviour: form postbacks
+and forms with code components. The other rules below rest on Microsoft's documentation and site observations. A locally
+passing flow shows that the simulated scenario works. Compare the reference DOM and network behaviour before calling it
+platform parity ([reference parity evidence](parity-evidence.md)); project tests should assert their own labels,
+relationships, actions and saved results against an explicitly registered dataset.
 
 ## Form selection and metadata
 
@@ -90,6 +90,13 @@ takes its marks from the locale data (uncaptured).
   record is created. Other file inputs of the page, and those of a read-only column, are ignored. One form post takes at
   most 128 MiB with all its files.
 
+  **A file over the column's size limit removes the stored file** (recorded 2026-12-24, two runs, on a basic edit form
+  whose column has a file). The page shows the size message and `No file selected`, hides the link and Delete, and sets
+  `<column>hidden_file_change` to `delete`. Submit then saves the form and removes the file that the column had. Mirage's
+  page does the same. The visitor gets no second warning. A post that sends such a file anyway answers a message at the
+  form in Mirage and changes nothing; the hosted site answers its error page. Not recorded: an empty file, a column
+  without a file, an image column. There Mirage keeps what is stored.
+
   **The file is stored before the record** (recorded 2026-12-24, two runs, on a basic edit form with a file column). The
   file comes with the one post of the form. A step on the row's `Update` can so read the new file, but its `Target` has no
   file column. An unchanged name is not in that `Target` either. Mirage leaves out every unchanged single line of text and
@@ -159,12 +166,20 @@ takes its marks from the locale data (uncaptured).
   - A basic form renders `AttachFile_HiddenField_InstanceId` without a value, so `x-ms-form-session-id` is empty.
     The note's content type is `x-ms-file-type`. For a file whose type the browser does not know, the page sends
     `application/octet-stream` there (recorded 2026-12-24, two runs).
+  - **The control needs AppendTo on the record** (recorded 2026-12-24, two runs, on a basic edit form). Without it there
+    is no file control and the form saves with no note; no refusal text shows. Append on the record is not needed.
   - Without annotation Create on the record (Read only, observed on the standard data model) the edit form renders no
     attach-file control, Required does not apply and the form saves with no file. An upload request sent anyway creates
-    no staged note. The hosted observations do not separate Create from Append.
+    no staged note. A recording of 2026-12-24 kept the control, and stored the note, when the note permission had every
+    other right but not Create. Which right then shows the control is not known, so Mirage asks for Create.
   - An upload without a resolvable form or regarding record, such as on an insert form, stays staged in memory until
     the form saves it as a new note.
-  - Files go up when they are chosen; Submit posts only the ids of their notes. A refused file leaves the list with a
+  - Files go up when they are chosen; Submit posts only the ids of their notes. **Submit does not wait for an upload**
+    (recorded 2026-12-24, two runs, on a basic edit form). Pressed before the answer of `InitializeFileUpload`, it saves
+    the form without the file: with no note when the request has not reached the server, with one empty note when only
+    the answer is late. A browser test must wait for the upload before it submits, for example until
+    `AttachFile_HiddenField_AnnotationIds` holds the id. A save that leaves such a file out writes
+    `FORM_ATTACHMENT_UPLOAD_PENDING` as a warning to the browser console. A refused file leaves the list with a
     message that names it, its place is free again, and the other files go on. These cases were recorded 2026-12-24, two
     runs, on an edit form with several files:
 
@@ -179,8 +194,18 @@ takes its marks from the locale data (uncaptured).
     | Block with another upload token   | `UploadFileBlock` 400 `AU00036`, message null                                                           | red line `<file> could not be uploaded because it doesn’t match the file storage configuration.` |
 
     For the rows with `AU0005` and `AU00039` the recording answered the page's request in the browser. They show what the
-    page does with the answer, not when a hosted site sends it. Not recorded: another answer with `AU00039`, a 500 without a
-    code and a request that breaks off. Mirage shows the red line for the last two.
+    page does with the answer, not when a hosted site sends it. Not recorded: another answer with `AU00039`.
+
+  - **A request that fails without an answer shows nothing** (recorded 2026-12-24, on the same kind of form; the answers
+    were made in the browser). The file stays in the list with a cancel icon:
+
+    | Failed request                                                     | Submit         | Cancel icon                                                           |
+    | ------------------------------------------------------------------ | -------------- | --------------------------------------------------------------------- |
+    | `InitializeFileUpload`: an empty 500, a network error, an HTML 403 | stays free     | removes the file without a request                                    |
+    | `UploadFileBlock`: an empty 500, a network error                   | stays disabled | sends `DELETE /_api/file/delete/note`, removes the file, frees Submit |
+
+    The cancel after a network error of a block was read in one run only. Not recorded: an HTML 403 for a block, a
+    request that is never answered, a failed `DELETE`. The markup of Mirage's cancel icon is its own.
 
   - **Restrict Files To Accept acts on the server only.** The page always refuses a type outside the form's. Without the
     setting, the server takes such a file when a request is sent without the page's check, so set it when the type matters.
@@ -215,8 +240,8 @@ takes its marks from the locale data (uncaptured).
     stored. A note that is written through Dataverse [has other rules](dataverse-api.md#files-and-images).
 
   - More files than the remaining count upload none. `observed.nativeFormTransport: json` saves the same uploaded files.
-  - Not recorded, and local choices: other failures of an upload show the text of the refused block; several failures of other kinds share one red line; a Submit pressed before the first file is opened waits,
-    and is given back when that file is refused. An upload of another visitor answers 404 like an unknown one.
+  - Not recorded, and local choices: other failures of an upload show the text of the refused block; several failures of
+    other kinds share one red line. An upload of another visitor answers 404 like an unknown one.
 - **Required columns.** The page's own validators check every required column, and a form that fails them sends no post.
   When page script hides a column and removes its entries from `Page_Validators`, the server decides, by column kind, as
   captured on a hosted site (basic form and multistep form):
@@ -526,8 +551,8 @@ takes its marks from the locale data (uncaptured).
   Multistep steps answer the simulator's request error page with the error's status, and lists keep their grid error
   message, even though Microsoft documents the setting for them.
 - **Other write failures**, including an ordinary plug-in exception (0x80040224), show "An error occurred while
-  processing your request. Please try again." unless the site sets `observed.formSubmissionErrorMessage` with
-  `evidence`; that setting never changes a plug-in refusal. A permission failure inside the write uses the portal
+  processing your request. Please try again." unless the site sets `observed.formSubmissionErrorMessage`; that
+  setting never changes a plug-in refusal. A permission failure inside the write uses the portal
   access-denied wording unless that setting is set, which replaces it too.
 
 ## Actions, lookups and modals
@@ -550,13 +575,13 @@ takes its marks from the locale data (uncaptured).
   Case for example, is not recorded: it is drawn only when its request would accept the record (see below), and a criterion
   that cannot be evaluated hides it with that finding.
 - **A row action of a list or subgrid with a `FilterCriteria` is on a row only when the criterion finds that row**
-  (recorded 2026-12-24, one run, for Delete and Deactivate; other row actions are taken to follow them). The criterion is
+  (recorded 2026-12-24, two runs, for Delete and Deactivate; other row actions are taken to follow them). The criterion is
   asked once for all rows of the page, with their ids as the last filter and without a permission filter; two actions
   with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on another table are
-  not asked. For these, and for a query that fails, **no row has the action**, with the finding
-  `GRID_ACTION_FILTER_UNRESOLVED`; the grid itself answers. One run on a hosted list showed the action on every row
-  instead. Mirage does not follow one run here. Unlike on a form, a criterion with `aggregate="true"` takes the action from
-  every row (one run). The grid data answer names the rows without an action in `DisabledItemActionLinks`. It also holds one entry with
+  not asked. For these, and for a query that fails, **every row has Delete and Deactivate** (two runs; plain text was
+  recorded on a list), with the finding `GRID_ACTION_FILTER_UNRESOLVED`. No other row action was recorded with such a
+  criterion: Mirage puts it on no row. Unlike on a form, a criterion with `aggregate="true"` takes the action from
+  every row (two runs). The grid data answer names the rows without an action in `DisabledItemActionLinks`. It also holds one entry with
   the id of the signed-in contact for the Deactivate action. A delete from a subgrid asks no criterion either: the
   Delete right of the table permission decides, with the answers of the delete service below (recorded for the buttons of
   a form, not from a subgrid).
@@ -785,6 +810,7 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
 - A calendar shows columns of the listed table only. When a calendar field of the list names a joined column, such as
   `a_case.x_name`, the feed answers `{"success": 0, "error": "There was a problem loading data for this calendar."}` and the
   iCalendar address the site's error page with status 500 (recorded 2026-12-24, two runs). The finding `CALENDAR_JOINED_COLUMN` names the column.
+  The iCalendar file has a `LOCATION` line with the location of the event, markup included (recorded 2026-12-24, two runs).
 - **CSV downloads.** `POST /_services/download-as-csv/<website id>` takes the body of the Excel
   download and answers a `sessionKey`; `GET` with `?key=` answers the file as `text/csv` with the name of the view, and
   without a key the site's error page with status 500 (recorded 2026-12-24, two runs, for a list). Every field is quoted and
@@ -841,30 +867,30 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
 
 Every action type of the legacy portal's JSON configuration (Adxstudio `ActionSerializationBinder.cs`: the form actions
 of `FormActionMetadata.cs` and the grid item and view actions of `GridMetadata.cs`, with the `LinkActionType` codes of
-`IViewActionLink.cs`), and where Mirage handles it. Line numbers are those of this release's sources; every row's test
-is a local model (`unproven` or `contract`) unless it names a hosted capture.
+`IViewActionLink.cs`), and where Mirage handles it. Every row's test is a local model (`unproven` or `contract`) unless
+it names a hosted capture.
 
-| Legacy type (link code)                                                                                                                            | Where it applies                                     | Mirage handling                                                                                                          | Test                                                                                                                        |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `SubmitAction` (26)                                                                                                                                | form                                                 | `lib/platform.mjs:5164` (button), `lib/form-service.mjs:2038` (refused when not configured)                              | `test/native-form-actions.test.mjs` "native action requests re-resolve …" (`FormSubmitNotEnabled`)                          |
-| `NextAction` (27), `PreviousAction` (28)                                                                                                           | multistep step; form with auto-generated steps       | `lib/platform.mjs:5193` (step buttons), `lib/platform.mjs:5564` (an action's label and class on auto-generated steps)    | `test/multistep-markup.test.mjs`, `test/auto-steps-http.test.mjs`, `test/form-step-actions.test.mjs`                        |
-| `DeleteAction` (4)                                                                                                                                 | form, grid item                                      | `lib/platform.mjs:5263` (form), `lib/native-services.mjs:236` and `:4186` (grid)                                         | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
-| `ActivateAction` (18), `DeactivateAction` (17)                                                                                                     | form, grid item                                      | `lib/native-form-actions.mjs:135`, `lib/platform.mjs:5283`, `lib/native-services.mjs:4230`                               | `test/native-form-actions.test.mjs`                                                                                         |
-| `WorkflowAction` (7)                                                                                                                               | form, grid item                                      | `lib/platform.mjs:5337` (form), `lib/native-services.mjs:4330` (execute-workflow); row link on Bootstrap 5 lists         | `test/basic-form-workflow.test.mjs`, `test/list-workflow-link.test.mjs` (observation)                                       |
-| `CreateRelatedRecordAction` (29)                                                                                                                   | form, grid item                                      | `lib/platform.mjs:5356`, `lib/native-services.mjs:249`                                                                   | `test-browser/form-create-related.test.mjs`                                                                                 |
-| `CloseIncidentAction` (9), `ResolveCaseAction` (14), `ReopenCaseAction` (15), `CancelCaseAction` (16)                                              | form, grid item                                      | `lib/native-form-actions.mjs:137-177`, `lib/native-services.mjs:254-261`                                                 | `test/native-form-table-actions.test.mjs`, `test/grid-record-actions.test.mjs`                                              |
-| `QualifyLeadAction` (10)                                                                                                                           | form, grid item                                      | `lib/native-form-actions.mjs:282` (`QualifyLead` message, `lib/dataverse-addon-d365.mjs`), `lib/native-services.mjs:255` | `test/native-form-message-actions.test.mjs`, `test/grid-sales-actions.test.mjs`, `test-browser/grid-sales-actions.test.mjs` |
-| `ConvertQuoteToOrderAction` (11), `ConvertOrderToInvoiceAction` (12), `CalculateOpportunityAction` (13), `GenerateQuoteFromOpportunityAction` (23) | form, grid item                                      | `lib/native-form-actions.mjs:235-281`, `:324`, `lib/native-services.mjs:256-258`, `:266`                                 | `test/native-form-message-actions.test.mjs`                                                                                 |
-| `ActivateQuoteAction` (19), `ReopenOpportunityAction` (25)                                                                                         | form, grid item                                      | `lib/native-form-actions.mjs:190`, `:223`, `lib/native-services.mjs:262`, `:268`                                         | `test/native-form-table-actions.test.mjs`, `test/grid-sales-actions.test.mjs`                                               |
-| `SetOpportunityOnHoldAction` (20), `WinOpportunityAction` (21), `LoseOpportunityAction` (22)                                                       | form, grid item                                      | `lib/native-form-actions.mjs:178`, `:200`, `:211`, `lib/native-services.mjs:263-265`                                     | `test/native-form-table-actions.test.mjs`                                                                                   |
-| `UpdatePipelinePhaseAction` (24)                                                                                                                   | form only (the legacy grid draws no row link for 24) | `lib/native-form-actions.mjs:315`, `lib/platform.mjs` `pipelinePhaseDialog`                                              | `test/native-form-message-actions.test.mjs`, `test/native-form-table-actions.test.mjs`                                      |
-| `DetailsAction` (1), `EditAction` (2)                                                                                                              | grid item                                            | `lib/native-services.mjs:236` (link types), `lib/platform.mjs` grid modals                                               | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
-| `CreateAction` (3)                                                                                                                                 | grid view                                            | `lib/native-services.mjs:434` (view action links)                                                                        | `test/platform.test.mjs`, `test/list-bootstrap5-markup.test.mjs`                                                            |
-| `AssociateAction` (5)                                                                                                                              | subgrid view                                         | `lib/native-services.mjs:1059`, `:4252`                                                                                  | `test/form-dialogs-notes.test.mjs`, `test/portal-host-surfaces.test.mjs`                                                    |
-| `DisassociateAction` (6)                                                                                                                           | subgrid item                                         | `lib/native-services.mjs:242`, `:4252`                                                                                   | `test/platform-services.test.mjs`                                                                                           |
-| `DownloadAction` (8)                                                                                                                               | grid view                                            | `lib/native-services.mjs:246`, `:4292`                                                                                   | `test-browser/grid-download.test.mjs`                                                                                       |
-| `SearchAction`                                                                                                                                     | grid view                                            | `lib/platform.mjs:1817` (its tooltip, button label and placeholder replace the search box texts)                         | `test/grid-view-search.test.mjs`                                                                                            |
-| `NotSupportedAction` and any other type                                                                                                            | —                                                    | `lib/platform.mjs:5421` (`FORM_ACTION_UNSUPPORTED` diagnostic, no button)                                                | `test/native-form-actions.test.mjs` "native rendering keeps state action-only forms …"                                      |
+| Legacy type (link code)                                                                                                                            | Where it applies                                     | Mirage handling                                                                                                  | Test                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `SubmitAction` (26)                                                                                                                                | form                                                 | `lib/platform.mjs` (button), `lib/form-service.mjs` (refused when not configured)                                | `test/native-form-actions.test.mjs` "native action requests re-resolve …" (`FormSubmitNotEnabled`)                          |
+| `NextAction` (27), `PreviousAction` (28)                                                                                                           | multistep step; form with auto-generated steps       | `lib/platform.mjs` (step buttons), `lib/platform.mjs` (an action's label and class on auto-generated steps)      | `test/multistep-markup.test.mjs`, `test/auto-steps-http.test.mjs`, `test/form-step-actions.test.mjs`                        |
+| `DeleteAction` (4)                                                                                                                                 | form, grid item                                      | `lib/platform.mjs` (form), `lib/native-services.mjs` (grid)                                                      | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
+| `ActivateAction` (18), `DeactivateAction` (17)                                                                                                     | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/platform.mjs`, `lib/native-services.mjs`                                     | `test/native-form-actions.test.mjs`                                                                                         |
+| `WorkflowAction` (7)                                                                                                                               | form, grid item                                      | `lib/platform.mjs` (form), `lib/native-services.mjs` (execute-workflow); row link on Bootstrap 5 lists           | `test/basic-form-workflow.test.mjs`, `test/list-workflow-link.test.mjs` (observation)                                       |
+| `CreateRelatedRecordAction` (29)                                                                                                                   | form, grid item                                      | `lib/platform.mjs`, `lib/native-services.mjs`                                                                    | `test-browser/form-create-related.test.mjs`                                                                                 |
+| `CloseIncidentAction` (9), `ResolveCaseAction` (14), `ReopenCaseAction` (15), `CancelCaseAction` (16)                                              | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-table-actions.test.mjs`, `test/grid-record-actions.test.mjs`                                              |
+| `QualifyLeadAction` (10)                                                                                                                           | form, grid item                                      | `lib/native-form-actions.mjs` (`QualifyLead` message, `lib/dataverse-addon-d365.mjs`), `lib/native-services.mjs` | `test/native-form-message-actions.test.mjs`, `test/grid-sales-actions.test.mjs`, `test-browser/grid-sales-actions.test.mjs` |
+| `ConvertQuoteToOrderAction` (11), `ConvertOrderToInvoiceAction` (12), `CalculateOpportunityAction` (13), `GenerateQuoteFromOpportunityAction` (23) | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-message-actions.test.mjs`                                                                                 |
+| `ActivateQuoteAction` (19), `ReopenOpportunityAction` (25)                                                                                         | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-table-actions.test.mjs`, `test/grid-sales-actions.test.mjs`                                               |
+| `SetOpportunityOnHoldAction` (20), `WinOpportunityAction` (21), `LoseOpportunityAction` (22)                                                       | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-table-actions.test.mjs`                                                                                   |
+| `UpdatePipelinePhaseAction` (24)                                                                                                                   | form only (the legacy grid draws no row link for 24) | `lib/native-form-actions.mjs`, `lib/platform.mjs` `pipelinePhaseDialog`                                          | `test/native-form-message-actions.test.mjs`, `test/native-form-table-actions.test.mjs`                                      |
+| `DetailsAction` (1), `EditAction` (2)                                                                                                              | grid item                                            | `lib/native-services.mjs` (link types), `lib/platform.mjs` grid modals                                           | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
+| `CreateAction` (3)                                                                                                                                 | grid view                                            | `lib/native-services.mjs` (view action links)                                                                    | `test/platform.test.mjs`, `test/list-bootstrap5-markup.test.mjs`                                                            |
+| `AssociateAction` (5)                                                                                                                              | subgrid view                                         | `lib/native-services.mjs`                                                                                        | `test/form-dialogs-notes.test.mjs`, `test/portal-host-surfaces.test.mjs`                                                    |
+| `DisassociateAction` (6)                                                                                                                           | subgrid item                                         | `lib/native-services.mjs`                                                                                        | `test/platform-services.test.mjs`                                                                                           |
+| `DownloadAction` (8)                                                                                                                               | grid view                                            | `lib/native-services.mjs`                                                                                        | `test-browser/grid-download.test.mjs`                                                                                       |
+| `SearchAction`                                                                                                                                     | grid view                                            | `lib/platform.mjs` (its tooltip, button label and placeholder replace the search box texts)                      | `test/grid-view-search.test.mjs`                                                                                            |
+| `NotSupportedAction` and any other type                                                                                                            | —                                                    | `lib/platform.mjs` (`FORM_ACTION_UNSUPPORTED` diagnostic, no button)                                             | `test/native-form-actions.test.mjs` "native rendering keeps state action-only forms …"                                      |
 
 ## Notes and the activity timeline
 
@@ -877,8 +903,9 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   one record (the rows are held to order and count them): a record with more answers 503 `NotesRowLimitExceeded` with a
   diagnostic (the activity timeline likewise, `TimelineRowLimitExceeded`). The portal Web API applies no notes filter:
   `$expand` of a record's notes and a single read return plain and `*PRIVATE*` notes alike. A note download
-  (`/_entity/annotation/<id>`) names the file as `attachment;filename*=UTF-8''<name>`. A signed-in reader's download is
-  cached with `private, max-age=3600` and carries the note's `Last-Modified`.
+  (`/_entity/annotation/<id>`) names the file as `attachment;filename*=UTF-8''<name>`, and `inline` for an image. A
+  space of the name is `%20`, and the note's type ends with `; charset=utf-8` (recorded 2026-12-24, two runs). A
+  signed-in reader's download is cached with `private, max-age=3600` and carries the note's `Last-Modified`.
 - **Rich text notes.** With the site setting `Timeline/RTEEnabled` set to `true`
   ([Learn](https://learn.microsoft.com/power-pages/configure/configure-notes#enable-rich-text-editor)), the add and
   edit note dialogs use the rich text editor that rich text columns use (native CKEditor, or the compatibility editor).

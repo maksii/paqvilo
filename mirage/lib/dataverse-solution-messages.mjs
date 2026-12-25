@@ -49,6 +49,7 @@ import { isPrimary, keptFromSource } from './managed-takeover.mjs';
 import { removeSolutionAssetLayers, reassignSolutionAssetLayers } from './dataverse-solution-assets.mjs';
 import { releaseCustomApiMessages } from './dataverse-plugin-registration.mjs';
 import { isStateColumn } from './column-options.mjs';
+import { isWholeTable, wholeTableOf } from './solution-whole-tables.mjs';
 import { ownsChange } from './dataverse-transaction-context.mjs';
 import { uninstalledSources } from './solution-schema.mjs';
 import { standardTable } from './solution-standard.mjs';
@@ -213,6 +214,44 @@ const requireText = (value, name) => {
 // The component ids, types and names a solution contains, from its solutioncomponent rows.
 const membersOf = (store, solutionid) =>
   store.state.tables.solutioncomponent?.filter((r) => lower(r.solutionid) === lower(solutionid)) ?? [];
+/**
+ * The members of the solutions of `state` with the columns, views and forms that a whole table stands for. A managed solution
+ * holds the parts it brought (a layer, or it introduced them), an unmanaged one the parts that no managed solution brought.
+ */
+export function membersWithParts(state, components) {
+  const rows = state.tables.solutioncomponent ?? [];
+  const whole = rows.filter(isWholeTable);
+  if (!whole.length) return rows;
+  const managed = managedSolutionIds(state);
+  const parts = partsByTable(state, components ?? componentsOf(state));
+  const held = whole.flatMap(({ objectid, solutionid }) =>
+    (parts.get(lower(objectid)) ?? [])
+      .filter(({ owners }) => {
+        if (owners.has(lower(solutionid))) return true;
+        return !managed.has(lower(solutionid)) && ![...owners].some((owner) => managed.has(owner));
+      })
+      .map(({ component }) => ({ solutionid, objectid: component.id, componenttype: component.type })),
+  );
+  return [...rows, ...held];
+}
+// The columns, views and forms by the id of their table, each with the solutions that have a layer of it or introduced it.
+function partsByTable({ dataverse }, components) {
+  const tables = new Map(components.filter(({ kind }) => kind === 'entity').map((c) => [lower(c.logical), []]));
+  for (const component of components) {
+    const table = component.kind === 'attribute' ? component.logical : component.entity;
+    if (!['attribute', 'savedquery', 'systemform'].includes(component.kind)) continue;
+    const id = lower(component.id);
+    const owners = [
+      ...layerStack(dataverse?.managedLayers?.[id]).map((layer) => layer.solutionid),
+      ...(dataverse?.solutionPayloads?.[id]?.layers ?? []).map((layer) => layer.solutionId),
+      dataverse?.componentOrigin?.[id],
+    ];
+    tables.get(lower(table))?.push({ component, owners: new Set(owners.filter(Boolean).map(lower)) });
+  }
+  return new Map(
+    components.filter(({ kind }) => kind === 'entity').map((c) => [lower(c.id), tables.get(lower(c.logical))]),
+  );
+}
 function solutionOrThrow(store, uniquename) {
   const row = solutionRowOf(store, uniquename);
   if (!row) throw notFound(`Solution with UniqueName '${uniquename}' does not exist.`, 'NotFound');
@@ -222,7 +261,7 @@ function solutionOrThrow(store, uniquename) {
 function solutionComponents(store, components, uniquename) {
   const row = solutionRowOf(store, uniquename);
   if (!row) throw notFound(`The given solution unique name (${uniquename}) is not valid`, 'NotFound');
-  const ids = new Set(membersOf(store, row.solutionid).map((r) => lower(r.objectid)));
+  const ids = heldBy(store, row.solutionid, components);
   return components.filter((c) => ids.has(c.id));
 }
 // The transitive closure of required components of a set of components (AddRequiredComponents).
@@ -542,16 +581,21 @@ function promotable(store, uniquename) {
   requireManagedUpgrade(base.ismanaged, holding.ismanaged);
   return { base, holding };
 }
-// The objectids a solution holds (its solutioncomponent rows), lower-cased.
-const heldBy = (store, solutionid) => new Set(membersOf(store, solutionid).map((r) => lower(r.objectid)));
+// The objectids a solution holds (membersWithParts), lower-cased.
+const heldBy = (store, solutionid, components) =>
+  new Set(
+    membersWithParts(store.state, components)
+      .filter((r) => lower(r.solutionid) === lower(solutionid))
+      .map((r) => lower(r.objectid)),
+  );
 // Metadata id of a table or column: the id the metadata reader gives it (dataverse-metadata.mjs metadataIdOf). Managed layers are keyed by it.
 
 // The components a managed solution outside the removed ones, or keptIds, holds. An unmanaged one keeps none (recorded
 // 2026-12-24, two runs: managed-takeover.mjs).
-function heldOutside(store, removing, keptIds) {
+function heldOutside(store, members, removing, keptIds) {
   const managed = managedSolutionIds(store.state);
   const held = new Set(keptIds);
-  for (const r of rowsOf(store, 'solutioncomponent'))
+  for (const r of members)
     if (!removing.has(lower(r.solutionid)) && managed.has(lower(r.solutionid))) held.add(lower(r.objectid));
   return held;
 }
@@ -579,11 +623,12 @@ function planRemoval(
   sourced = () => false,
   components = componentsOf(store.state),
 ) {
-  const held = heldOutside(store, removing, keptIds);
+  const members = membersWithParts(store.state, components);
+  const held = heldOutside(store, members, removing, keptIds);
   const origin = store.state.dataverse?.componentOrigin ?? {};
   const byId = new Map(components.map((c) => [lower(c.id), c]));
   const removedIds = new Set();
-  for (const r of rowsOf(store, 'solutioncomponent')) {
+  for (const r of members) {
     const id = lower(r.objectid);
     if (removing.has(lower(r.solutionid)) && !held.has(id) && removing.has(lower(origin[id] ?? ''))) removedIds.add(id);
   }
@@ -1828,10 +1873,12 @@ export function installSolutionMessages(api, tools = {}) {
         await write(() => {
           addSolutionComponents(api, solution, withViewTables(api, chosen), { defaultSolution: false });
           const row = solutionRowOf(store, solution);
-          id =
+          // A part of a whole table has no row: the answer names the row of the table (not recorded).
+          const member =
             store.state.tables.solutioncomponent.find(
               (r) => lower(r.solutionid) === lower(row.solutionid) && lower(r.objectid) === lower(component.id),
-            )?.solutioncomponentid ?? null;
+            ) ?? wholeTableOf(store.state, api.settings.organizationId, row.solutionid, component);
+          id = member?.solutioncomponentid ?? null;
           // Never a false success: a component that wrote no solutioncomponent row is refused and the write rolls back.
           if (id == null)
             throw invalid(

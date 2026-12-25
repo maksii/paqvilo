@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
 import { argsOf, registerAddon } from './dataverse-addon-common.mjs';
-import { componentsOf } from './dataverse-solution-messages.mjs';
+import { componentsOf, membersWithParts } from './dataverse-solution-messages.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
 
 const CONNECTED = 0,
@@ -380,7 +380,7 @@ function installGit(api) {
         : undefined;
       const localChanged = (await exportZips(c, api, solution.uniquename)).unmanaged !== syncedZips?.unmanaged;
       const members = new Set(
-        rowsOf(api, 'solutioncomponent')
+        membersWithParts(api.store.state)
           .filter((r) => lower(r.solutionid) === lower(solution.solutionid))
           .map((r) => lower(r.objectid)),
       );

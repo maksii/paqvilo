@@ -284,8 +284,8 @@ compiled in `mirage/lib/dataverse-conditions.mjs`. The organization runtime sets
 which asks that resolver first. Every other caller (portal FetchXML, Liquid and the portal Web API) resolves them
 through the runtime's query scope (`runWithQueryResolvers`), which the organization host enters per request. `not-under`
 selects the rows outside the `under` set. On a table that is not hierarchical the query is refused with 400, inner code
-`0x80040203` and reason `HIERARCHY_NOT_HIERARCHICAL`; the Web API body reads "The entity does not have a hierarchical
-relationship.". Outside any query scope the operators keep the
+`0x80047020` and reason `HIERARCHY_NOT_HIERARCHICAL`; the message reads "This query uses a hierarchical operator, but the
+<table> entity doesn't have a hierarchical relationship.". Outside any query scope the operators keep the
 unsupported-operator refusal.
 
 **Diagnostics.**

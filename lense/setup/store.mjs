@@ -16,7 +16,7 @@ import {
   releaseHeld,
 } from '../commands/mirage.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitAnswered, gitMissing } from '../git.mjs';
-import { readLocalFile } from '../local-file.mjs';
+import { assertProcessFolder, readLocalFile } from '../local-file.mjs';
 import { detectFormat, portalSourceDir } from '../portal-model.mjs';
 import {
   defaultedSetting,
@@ -38,6 +38,7 @@ import { docsLinks } from '../../mirage/lib/docs-links.mjs';
 import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { renderTemplate } from './templates.mjs';
 import { runtimeSources, setupSources, sourceChoiceEdit } from './source-profiles.mjs';
+import { personalCopies } from './layers.mjs';
 import {
   blankConfiguration,
   configDocument as document,
@@ -104,6 +105,26 @@ const redactDefaults = (defaults) =>
   plain(defaults)
     ? { ...defaults, ...(plain(defaults.mirage) ? { mirage: redactSettings(defaults.mirage) } : {}) }
     : defaults;
+
+/** What one catalogue file says, for the setting editor of its layer: secrets as references only. */
+function redactDocument(root) {
+  const each = (map, change) => Object.fromEntries(Object.entries(map).map(([key, value]) => [key, change(value)]));
+  return {
+    ...root,
+    ...(plain(root.defaults) ? { defaults: redactDefaults(root.defaults) } : {}),
+    ...(plain(root.organizations) ? { organizations: each(root.organizations, redactSettings) } : {}),
+    ...(plain(root.sites) ? { sites: each(root.sites, redactDefaults) } : {}),
+  };
+}
+/** The settings of a project's local file, to name what it overrides; none when it cannot be read. */
+function localValues(local) {
+  if (!local) return {};
+  try {
+    return { localValues: redactSettings(document(local.source, 'Project configuration').raw) };
+  } catch {
+    return {};
+  }
+}
 
 /** The section of /_setup/ that fixes a finding. */
 function sectionOf(finding) {
@@ -595,6 +616,7 @@ async function inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues 
   const failure = (error) => (error.killed || error.code === 'ETIMEDOUT' ? 'timeout' : 'unavailable');
   let repository, commit;
   try {
+    assertProcessFolder(directory);
     repository = (await git(['rev-parse', '--show-toplevel'])).stdout.trim();
   } catch (error) {
     status.gitState =
@@ -841,6 +863,7 @@ export class SetupStore {
               exists: item.text !== null,
               text: item.text ?? '',
               ...(item.local ? { localFile: item.local.file } : {}),
+              ...localValues(item.local),
               site,
               values: redactSettings(item.raw ?? {}),
             },
@@ -866,6 +889,7 @@ export class SetupStore {
       if (this.kind === 'project') {
         const authored = document(result.layers.shared.text, 'Project configuration').raw;
         result.layers.shared.values = redactSettings(authored);
+        Object.assign(result.layers.shared, localValues(files.own.local));
         result.settings = {
           defaultSite: valid.defaultPortal,
           sourceRoot: this.directory,
@@ -918,8 +942,11 @@ export class SetupStore {
         );
       } else {
         const catalogue = loadCatalogue({ config: this.file }, this.processEnv);
-        const shared = files.personal === null ? catalogue.root : document(files.shared, 'Shared configuration').raw;
-        const personal = files.personal === null ? {} : document(files.personal, 'Personal configuration').raw;
+        // Each file as it is written: nothing of the personal file or the environment counts as shared.
+        const shared = document(files.shared, 'Shared configuration').raw;
+        const personal = document(files.personal, 'Personal configuration').raw;
+        result.layers.shared.values = redactDocument(shared);
+        result.layers.personal.values = redactDocument(personal);
         const { values, origin } = catalogue.settings;
         const rootVariable = sourceRootVariable(catalogue.settings);
         result.settings = {
@@ -964,6 +991,9 @@ export class SetupStore {
                 .map((key) => [key, true]),
             );
             const own = catalogue.root.sites?.[id] ?? {};
+            const organization = Object.entries(catalogue.root.organizations ?? {}).find(([, item]) =>
+              item.portals.includes(id),
+            )?.[0];
             return {
               id,
               source: site.source ?? '',
@@ -975,6 +1005,7 @@ export class SetupStore {
               webFiles: own.webFiles,
               inline: own.inline,
               markup: own.markup,
+              ...(organization ? { organization } : {}),
               mirage: redactSettings(site.mirage ?? {}),
               authoredMirage: redactSettings(authored),
               rowNames: {
@@ -1045,6 +1076,52 @@ export class SetupStore {
     result.ready = configured(files.shared) && result.findings.length === 0;
     return result;
   }
+  /**
+   * The personal settings that reach the shared document `file`: the file that holds them, the settings, and the shared
+   * settings of a catalogue that reach the same place.
+   */
+  async personalSettings(before, file, raw, linkedSite) {
+    const read = (text) => (text ? document(text, 'Personal configuration').raw : {});
+    if (this.kind === 'catalogue' && !linkedSite) return [[this.localFile, read(before.personal)]];
+    const local = linkedSite ? before.projects[linkedSite]?.local : before.own.local;
+    const found = local ? [[local.file, read(local.source)]] : [];
+    // A project that extends a catalogue also shows what that catalogue's personal file sets for the site.
+    const catalogue = raw.catalogue ?? raw.extends;
+    if (typeof catalogue !== 'string') return found;
+    const personalFile = path.join(
+      path.dirname(path.resolve(path.dirname(file), catalogue)),
+      'paqvilo.config.local.yml',
+    );
+    const reaching = (catalogueRaw) =>
+      [
+        catalogueRaw.defaults,
+        ...(raw.site ? [catalogueRaw.sites?.[raw.site]] : Object.values(catalogueRaw.sites ?? {})),
+      ]
+        // A project file calls the Solution folders `solutions`.
+        .flatMap((site) => (site?.mirage ? [{ ...site.mirage, solutions: site.mirage.solutionRoots }] : []));
+    const folder = path.dirname(personalFile);
+    // A catalogue that cannot be read has its own finding; here it only knows no shared value.
+    const shared = await textFile(path.resolve(path.dirname(file), catalogue))
+      .then(read)
+      .catch(() => ({}));
+    const known = reaching(shared).map((value) => ({ value, folder }));
+    for (const value of reaching(read(await textFile(personalFile)))) found.push([personalFile, value, known]);
+    return found;
+  }
+  /** Refuses a guided edit of a shared file that would write a value of a personal file into it. */
+  async keepPersonalOut(operations, before, file, original, text, linkedSite) {
+    const parse = (value) => (value ? document(value, 'Configuration').raw : {});
+    const folder = path.dirname(file);
+    const [old, after] = [parse(original), parse(text)].map((value) => ({ value, folder }));
+    for (const [source, value, known] of await this.personalSettings(before, file, after.value, linkedSite)) {
+      const personal = { value, folder: path.dirname(source) };
+      const [copy] = personalCopies({ before: old, after, personal, known, operations });
+      if (copy)
+        throw setupError(
+          `${copy} would copy a value of your personal file ${path.basename(source)} into ${path.basename(file)}, which the team shares. Save it under personal instead, or change ${path.basename(file)} in the Settings file.`,
+        );
+    }
+  }
   /* NOSONAR: preserve configuration validation, revision and atomic-rename await ordering */ async save(input) {
     const linkedSite = typeof input?.layer === 'string' ? LINKED.exec(input.layer)?.[1] : undefined;
     assertSaveInput(input, linkedSite, this.localFile);
@@ -1068,6 +1145,7 @@ export class SetupStore {
     // Whether Git tracks the file depends on the index, not on the configuration the lock guards, so it is asked
     // before the lock is taken and a slow Git never holds the lock.
     if (input.layer === 'personal') {
+      assertProcessFolder(this.directory);
       // Exit 0: tracked; 1: not tracked; 128: no repository. Without an answer from Git the save cannot be safe.
       const tracked = await this.runGit('git', ['ls-files', '--error-unmatch', '--', path.basename(file)], {
         cwd: this.directory,
@@ -1106,6 +1184,8 @@ export class SetupStore {
       const created = createSaveText(this, input, before, file, linkedSite, layerText(before));
       const { text } = created;
       ({ sharedChanges } = created);
+      if (input.operations && input.layer !== 'personal')
+        await this.keepPersonalOut(input.operations, before, file, layerText(before), text, linkedSite);
       if (Buffer.byteLength(text) > LIMIT) throw setupError('Configuration exceeds 256 KiB', 413);
 
       if (linkedSite) {

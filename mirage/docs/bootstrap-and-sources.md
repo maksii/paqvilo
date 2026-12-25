@@ -73,9 +73,9 @@ metadata and packs supply project behaviour. State writes follow the
   rows of the last save. What a visitor changes in these tables is saved by that change and stays.
 - A content reload looks at the files the watcher reported. It compares every file of the export after an added,
   removed or renamed file, after more than 50 changes at once, and for the first reload after a start.
-  `POST /_sim/api/reload` always does. The watcher does not report files in `bin`, `obj` and `node_modules` folders of
-  the export, page folders with such a name excepted: a reload compares the ones it knows each time, and finds such a
-  folder that is new when it compares every file.
+  `POST /_sim/api/reload` always does. The watcher does not report files in `node_modules` folders of the export, nor
+  files in `bin` and `obj` folders other than YAML, HTML, CSS and JavaScript (a page folder can have such a name): a
+  reload compares the ones it knows each time, and finds such a folder that is new when it compares every file.
 - When the operating system reports that file events were lost, the watcher compares the watched files and reloads what
   changed. A notice about files that did not change starts no reload. Until the comparison is done every reload is full.
 - **New tables.** At a start on a kept state and at a full reload Mirage adds what the state lacks of the tables that
@@ -96,6 +96,11 @@ metadata and packs supply project behaviour. State writes follow the
   portal starts first and also when it starts alone; a portal that joins later gets its copies then. The source only
   decides which permissions count: the local copies and rules stay in the state (`configuredPermissions`) with all your
   changes, and count again when you choose `configured`. To copy the export anew, reset the state.
+- A preset with a `permissions` list replaces the local copies and rules. When it names `exported` or `combined`, or the
+  state uses one of them, and its list holds no copy of an exported permission, the list adds local rules only: the state
+  also gets copies of the export, and `configured` has both. With `configured` the list is all there is. If `configured`
+  leaves no permission at all, the `PERMISSION_COPIES_DIFFER` warning says so. Reset the state to copy the export again;
+  a reset also drops your local data changes.
 - A local copy that you switch off in `/_sim/` stays off after a restart, a reload, a variable change, a preset without
   permissions, another grant source and an import of the state, until you switch it on. A reset and a preset with
   permissions replace the copies. A copy that Mirage closes itself has a `disabledReason`, for example a relationship that no Solution
@@ -327,8 +332,9 @@ lists for repeated elements) and hands the schema parser the classic shape: tabl
 `optionsets/` and `entityrelationships/` files become global choices and relationships; environment variable definitions
 and values are imported. A YAML file that yields no component is `SOLUTION_YAML_COMPONENT_NOT_IMPORTED` and an
 unparsable one `SOLUTION_YAML_INVALID`; a solution that loads nothing is `SOLUTION_YAML_EMPTY`. All three block strict
-preflight. Modern flows (`modernflows/`), canvas apps, connectors and connection references are listed as inventory;
-Learn does not describe the `modernflows/` file layout, so cloud flows from a YAML repository are not run.
+preflight. Modern flows (`modernflows/`), canvas apps, connectors and connection references are also in the inventory,
+at the levels above. Learn does not describe the `modernflows/` file layout: Mirage runs a flow from a YAML repository
+only when its files carry the workflow id and the definition.
 
 **A component in several layers.** It is one component, and the later layer's definition is in effect. This holds for
 tables and their columns, forms and views as well as for workflows and custom process actions, plug-in assemblies, types,

@@ -269,6 +269,13 @@ const ROOT = [
   ['editor', 'string', 10, 'Editor command used by "open in editor".', 'editor: code\n'],
   ['sourceMaps', 'boolean', 10, 'Map overlaid resources back to source files.', 'sourceMaps: true\n'],
   [
+    'organizations',
+    'object',
+    2,
+    'Websites that share one simulated Dataverse and one preview: portals lists them; stateFile and the shared Solutions, data packs, simulation and services sit here, not under a member site.',
+    'organizations:\n  invented-org:\n    portals: [invented-portal, invented-partner]\n    solutionRoots:\n      - ./solutions/x_core\n',
+  ],
+  [
     'defaults',
     'object',
     2,
@@ -281,16 +288,42 @@ const SITE = [
   ['source', 'string', 3, 'Portal export folder, relative to sourceRoot.', 'source: ./portal-export\n'],
   ['defaultEnv', 'string', 4, 'Environment used when a command names none.', 'defaultEnv: dev\n'],
   [
+    'sourceProfiles',
+    'object',
+    3,
+    'Other checkouts of this site by name: portal, solutions and plugins, each a repo, worktree or branch.',
+    'sourceProfiles:\n  next:\n    portal: { repo: ../portal-next }\n',
+  ],
+  [
+    'sourceProfile',
+    'string',
+    3,
+    'The source profile used when a command and environment name none.',
+    'sourceProfile: default\n',
+  ],
+  [
     'environments',
     'object',
     4,
-    'Live origins by name; caution marks real data.',
+    'Live origins by name, each a URL or url with caution (real data), baseline, scope, startPath, deploymentProfile and sourceProfile.',
     'environments:\n  dev:\n    url: https://invented-portal.example.test\n    caution: false\n',
   ],
   ['startPath', 'string', 4, 'First page Lense opens.', 'startPath: /\n'],
-  ['webFiles', 'object', 4, 'Web file overlay switches.', 'webFiles:\n  enabled: true\n'],
-  ['inline', 'object', 4, 'Inline block overlay switches.', 'inline:\n  enabled: true\n'],
-  ['markup', 'object', 4, 'Markup overlay switches.', 'markup:\n  enabled: true\n'],
+  [
+    'webFiles',
+    'object',
+    4,
+    'Web file overlay: enabled, and exclude (URL globs left online).',
+    'webFiles:\n  enabled: true\n',
+  ],
+  [
+    'inline',
+    'object',
+    4,
+    'Inline block overlay: enabled, kinds, minSimilarity and injectMissingPageBlocks.',
+    'inline:\n  enabled: true\n',
+  ],
+  ['markup', 'object', 4, 'Markup overlay: enabled, kinds and baseline (a Git ref).', 'markup:\n  enabled: true\n'],
   [
     'scope',
     'choice',
@@ -306,9 +339,25 @@ const SITE = [
     'Route rules mapping URL paths to local files or folders.',
     'routes:\n  - url: /assets/**\n    dir: web-files\n',
   ],
+  [
+    'analysis',
+    'object',
+    10,
+    'Static analysis limits of this site (limits: files, directories, entries, fileBytes, archiveBytes, totalBytes, roots).',
+    'analysis:\n  limits:\n    files: 100000\n',
+  ],
 ];
 const PROJECT = [
   ['version', 'number', 1, 'Project file version (2 accepts every current key).', 'version: 2\n'],
+  [
+    'catalogue',
+    'string',
+    1,
+    'Settings file whose site this dataverse-api or model-driven project inherits. Use catalogue or extends, not both.',
+    'catalogue: ../paqvilo.config.yml\n',
+  ],
+  ['extends', 'string', 1, 'Another name of catalogue. Use one of the two.', 'extends: ../paqvilo.config.yml\n'],
+  ['site', 'string', 1, 'The site of the catalogue to inherit; without it, its default site.', 'site: invented-api\n'],
   ['defaultPortal', 'string', 3, 'Portal used when a command names none.', 'defaultPortal: invented-portal\n'],
   [
     'portals',
@@ -337,6 +386,20 @@ const PROJECT = [
   ['stateDirectory', 'string', 10, 'Folder for local runtime state.', 'stateDirectory: .paqvilo/state\n'],
 ];
 
+// The page that documents the keys inside a value, linked beside the setting.
+const GUIDES = {
+  organizations: 'mirage/docs/toolkit-integration.md#shared-organizations',
+  sourceProfiles: 'docs/configuration.md#choose-an-existing-checkout-for-each-environment',
+  sourceProfile: 'docs/configuration.md#choose-an-existing-checkout-for-each-environment',
+  environments: 'docs/configuration.md#lense-catalogue-settings',
+  webFiles: 'docs/configuration.md#lense-catalogue-settings',
+  inline: 'docs/configuration.md#lense-catalogue-settings',
+  markup: 'docs/configuration.md#lense-catalogue-settings',
+  analysis: 'docs/static-analysis.md#bounded-local-inventory',
+  observed: 'docs/configuration.md#observed-platform-behaviour',
+};
+const guide = (key) => (GUIDES[key] ? { guide: GUIDES[key] } : {});
+
 const row = ([key, kind, stage, doc, example, choices], scope) => ({
   key,
   scope,
@@ -348,6 +411,7 @@ const row = ([key, kind, stage, doc, example, choices], scope) => ({
   ...(choices ? { choices } : {}),
   example,
   stage,
+  ...guide(key),
 });
 function mirageEntry(key, scope) {
   const setting = MIRAGE_SETTINGS[key],
@@ -364,6 +428,7 @@ function mirageEntry(key, scope) {
     ...(meta.choices ? { choices: meta.choices } : {}),
     example: meta.example,
     stage: meta.stage,
+    ...guide(key),
   };
 }
 

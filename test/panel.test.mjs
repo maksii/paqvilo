@@ -289,21 +289,31 @@ test('page source buttons distinguish root and language layers without changing 
   const own = createFixture();
   try {
     fs.writeFileSync(own.file('web-pages/about/About.webpage.custom_javascript.js'), 'console.log("root");');
+    const root = own.file('web-pages/about/About.webpage.yml');
+    const rootId = /adx_webpageid: (\S+)/.exec(fs.readFileSync(root, 'utf8'))[1];
+    fs.appendFileSync(root, '\nadx_title: About Contoso\n');
+    fs.writeFileSync(
+      own.file('web-pages/about/content-pages/About.en-US.webpage.yml'),
+      `adx_webpageid: about-en\nadx_name: About\nadx_rootwebpageid: ${rootId}\nadx_title: About Contoso\n`,
+    );
     const b = fakeBrowser(),
       tab = b.openTab(ORIGIN + '/about-us/');
     const session = new OverlaySession({
       origin: ORIGIN,
       sourceDir: own.dir,
-      site: structuredClone(SITE),
+      site: { ...SITE, markup: { ...SITE.markup, kinds: [...SITE.markup.kinds, 'metadata-markup'] } },
       sourceMaps: false,
     });
     const panel = enablePanel(b.context, session);
     panels.push(panel);
-    const labels = panel
-      .stateFor(tab.page)
-      .page.sources.filter((row) => row.rel.endsWith('.js'))
-      .map((row) => row.label);
-    assert.deepEqual(labels.sort(), ['JavaScript (en-US)', 'JavaScript (root)']);
+    const labels = (named) =>
+      panel
+        .stateFor(tab.page)
+        .page.sources.filter((row) => row.rel.endsWith(named))
+        .map((row) => row.label)
+        .sort();
+    assert.deepEqual(labels('.js'), ['JavaScript (en-US)', 'JavaScript (root)']);
+    assert.deepEqual(labels('#adx_title'), ['Page title (en-US)', 'Page title (root)']);
     const home = b.openTab(ORIGIN + '/');
     assert.ok(panel.stateFor(home.page).page.sources.some((row) => row.label === 'CSS (en-US)'));
     await panel.dispose();

@@ -79,16 +79,17 @@ application-cookie lifetime. Once `Authentication/ApplicationCookie/SecurityStam
 that is inactive or missing is already anonymous at once. A passed validation issues no cookie: a sliding renewal
 carries the new validation time, and until then the session is validated on each request. Local account sessions keep
 their own credential stamp, checked on every request. A programmatic session from `signIn()` and the testing session
-helpers (`testing/session.mjs`) is a tool identity: it carries no stamp and no lifetime. With the option
-`browserSession: true`, `signIn()` issues a browser session instead and returns its `Set-Cookie` header as `setCookie`.
+helpers (`testing/session.mjs`) is a tool identity: it carries no stamp, and a lifetime only when `SlidingExpiration` is
+`false`, as said above. With the option `browserSession: true`, `signIn()` issues a browser session instead and returns
+its `Set-Cookie` header as `setCookie`.
 
 ### OAuth 2.0, SAML 2.0 and WS-Federation providers
 
 Each exported provider signs in through the runtime's local identity provider with its own protocol. The local
 identity provider answers under its local authority (`GET /_sim/api/session` lists it as
 `identityProvider.providers[].localAuthority`), never at the exported `MetadataAddress` or online endpoints, and uses
-invented local keys only. It answers 403 to a host name other than `localhost`, `127.0.0.1` or `[::1]`, so a tunnel must
-send `localhost` as the host name.
+invented local keys only. It answers 403 to a host name other than `localhost`, a `127.x` address or `[::1]`, so a
+tunnel must send `localhost` as the host name.
 
 - **OAuth 2.0** (`Authentication/OpenAuth/<Name>/ClientId`, `ConsumerKey` or `AppId`): the portal redirects to the
   authorize page with `response_type=code` and `Scope` (comma-separated in the setting, space-separated in the
@@ -894,7 +895,7 @@ listener. Every listener refuses a `Host` header that is not its own address.
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
 | Portal (`url`)                          | The portal. Browsers reach administration and apps paths only through the [allow-list](#portal-address-allow-list) or a redirect; programmatic clients reach all of `/_sim/api` here | `portalToken` |
 | Administration (`adminUrl`, `setupUrl`) | `/_sim/` (page, assets, `/_sim/api`, `/_sim/events`, evidence) and `/_setup/`                                                                                                        | `csrf`        |
-| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*` (except the rich text image read on the allow-list), and `/__sim/api/dataverse/session`   | `appsToken`   |
+| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*` (except the rich text reads on the allow-list), and `/__sim/api/dataverse/session`        | `appsToken`   |
 
 On the standalone host the main listener carries `appsToken`, which is also its page token, and the administration
 listener carries `csrf`. The standalone host has no `portalToken`.
@@ -951,7 +952,8 @@ and apps path is refused to browsers as described above.
 | any             | `/__sim/api/flow-triggers/<id>/triggers/<name>/paths/invoke`                                                            | Authenticated by the signed callback URL or, unless the trigger is open to anyone, by a bearer token, as on the platform                                  |
 | any             | Registered pack endpoint paths                                                                                          | Trusted pack routes for visitors; the handler requires sign-in and the portal token for writes                                                            |
 | GET, HEAD       | `/__sim/session-token/<ticket>`                                                                                         | Ticket consumption; a browser GET that is not a navigation is refused with `TicketInvalid` and a HEAD answers 405 `Allow: GET`; neither spends the ticket |
-| GET, HEAD       | `/api/data/v9.<n>/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value`                                                     | The rich text editor's inserted image, answered as the portal `/_api` read of the same image; every other `/api/data` path stays on the apps address      |
+| GET, HEAD       | `/api/data/v9.<n>/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value`                                                     | The rich text editor's inserted image, answered as the portal `/_api` read of the same image                                                              |
+| GET             | `/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_fileblob/$value`                                                        | The editor's link to an attached file, answered the same way; every other `/api/data` path stays on the apps address                                      |
 
 The table is the `PORTAL_ROUTES` list of `mirage/lib/admin-origin.mjs`, with the pack endpoints checked by the runtime.
 Two administration paths are not on the list: `/__sim/api/dataverse/session` is served on the apps and administration

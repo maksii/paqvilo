@@ -123,6 +123,12 @@ export class RowTransaction {
     this.snapshots = new Map();
     this.comparison = { visited: 0, pauses: 0 };
   }
+  /** The array an undo writes to. Once promoted, the backup restores the state first and may have put another array
+   * in the table's place; the journal's own is good only until then. */
+  #undoRows(target, table, rows) {
+    if (target !== this.state) return tableRows(target, table);
+    return (this.promoted && target.tables[table]) || rows;
+  }
   /** One private snapshot per paged table and transaction. Its single undo entry
    * restores every later operation on that table; row facades restore separately. */
   snapshot(table, rows) {
@@ -131,9 +137,12 @@ export class RowTransaction {
     if (!this.snapshots.has(paged)) {
       const snapshot = paged.fork();
       this.snapshots.set(paged, snapshot);
-      this.undo.push((target) =>
-        pagedRecordsOf(target === this.state ? rows : tableRows(target, table)).restore(snapshot),
-      );
+      this.undo.push((target) => {
+        if (target !== this.state) return pagedRecordsOf(tableRows(target, table)).restore(snapshot);
+        // The snapshot returns this paged array, also when a later write put another one in the table's place.
+        if (Object.hasOwn(target.tables, table) && target.tables[table] !== rows) target.tables[table] = rows;
+        pagedRecordsOf(rows).restore(snapshot);
+      });
     }
     return true;
   }
@@ -143,7 +152,7 @@ export class RowTransaction {
     if (!this.snapshot(table, rows))
       this.undo.push((target) =>
         replaceRow(
-          target === this.state ? rows : tableRows(target, table),
+          this.#undoRows(target, table, rows),
           index,
           target === this.state ? previous : materializeRecord(previous),
         ),
@@ -163,7 +172,9 @@ export class RowTransaction {
       });
     } else
       this.undo.push((target) => {
-        const destination = target === this.state ? row : tableRows(target, table).at(index);
+        // A promoted journal undoes on the restored table, where a row removed since is a new object: address the place.
+        const destination =
+          target === this.state && !this.promoted ? row : this.#undoRows(target, table, rows).at(index);
         for (const key of Object.keys(destination)) delete destination[key];
         assignRowValues(destination, target === this.state ? previous : materializeRecord(previous));
       });
@@ -172,8 +183,7 @@ export class RowTransaction {
   }
   insert(table, rows, index, row) {
     validateRowIndex(rows, index, true);
-    if (!this.snapshot(table, rows))
-      this.undo.push((target) => (target === this.state ? rows : tableRows(target, table)).splice(index, 1));
+    if (!this.snapshot(table, rows)) this.undo.push((target) => this.#undoRows(target, table, rows).splice(index, 1));
     rows.splice(index, 0, row);
     this.entries.push({ op: 'insert', table, index, row });
   }
@@ -182,7 +192,7 @@ export class RowTransaction {
     const previous = rows.at(index);
     if (!this.snapshot(table, rows))
       this.undo.push((target) =>
-        (target === this.state ? rows : tableRows(target, table)).splice(
+        this.#undoRows(target, table, rows).splice(
           index,
           0,
           target === this.state ? previous : materializeRecord(previous),

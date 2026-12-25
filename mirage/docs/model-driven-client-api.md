@@ -153,7 +153,8 @@ Every client object is bounded: reading a member that is not listed below throws
   table. `maxPageSize` is 1–5000. Records keep lookup properties such as `_parentid_value`.
 - Writes accept scalar values, comma-separated multiselect values and `@odata.bind` lookups to imported single-valued
   relationships with exact entity-set names (`/entityset(guid)` or `null`). Unknown relationships, conflicting values
-  and external URLs fail before any request. Many-to-many associations and deep inserts are unsupported.
+  and external URLs fail before any request. These record methods do not do many-to-many associations or deep inserts;
+  `execute` sends `Associate` and `Disassociate`.
 - `Xrm.WebApi.offline` reads and writes the staff session's offline copy of the app's mobile offline profile
   (capability record `model-driven:offline`); the server refuses its CRUD while online. While offline, `Xrm.WebApi`'s
   record methods use that copy.

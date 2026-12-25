@@ -306,7 +306,7 @@ export async function sourceOrganizationExtensions({
     diagnostic,
     portalOrigin,
   });
-  const list = [...base, customApiExtension, plugin, workflow, addonHandlerExtension(addonHandlers)];
+  const list = [...base, customApiExtension, plugin, workflow, addonHandlerExtension(addonHandlers, { diagnostic })];
   // Refuses custom API and duplicate rule sources that refresh() could not read; registers nothing.
   Object.defineProperty(list, 'check', {
     enumerable: false,

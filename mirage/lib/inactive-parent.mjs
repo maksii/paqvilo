@@ -16,7 +16,9 @@
  *
  * Recorded chains: the inactive permission has the Account scope, or it has the Parent scope directly below an active one with
  * the Account scope; at most three permissions, and the lowest one has a web role of its own. Without a sign-in only the
- * second chain, directly below the inactive permission, through /_api and Liquid. Below an inactive Contact permission only
+ * second chain, directly below the inactive permission: through /_api and Liquid, and, with no other permission of the
+ * visitor on the table, through a list, a subgrid, a basic form and the Delete and Deactivate of the two grids
+ * (2026-12-24, two runs). Below an inactive Contact permission only
  * the create of an insert form. Below an inactive Global permission only its direct child, with and without a sign-in, through
  * /_api and Liquid: reads, changes, deletes and creates.
  *
@@ -130,6 +132,14 @@ const FORM = 'form',
 export const throughForm = (identity) => ({ ...identity, requestPart: FORM });
 /** The identity of a visitor who reaches rows through a list, a form that is shown, or another service. */
 export const throughService = (identity) => ({ ...identity, requestPart: SERVICE });
+const isSignedIn = (identity) => Boolean(identity?.contactId || identity?.id);
+/**
+ * Marks the request of a visitor who is not signed in through a list, a subgrid, a basic form or the Delete and Deactivate
+ * of a grid: the parts of the portal that are recorded without a sign-in. `table` is the table of that list or form, the
+ * only one that the mark opens. The request still names its part (throughService, throughForm).
+ */
+export const throughGridOrBasicForm = (identity, table) =>
+  isSignedIn(identity) ? identity : { ...identity, gridOrBasicFormTable: table };
 const SERVICE_PATHS = [
   // Every path of the portal's own services, without /_api and the administration.
   /^\/_(?!api\/|_?sim(?:\/|$))/i,
@@ -154,17 +164,21 @@ function recordedFor({ above, inactive, setting }, formOnly) {
   if (isGlobal(inactive)) return API_AND_LIQUID;
   return above || inactive.scope !== 'parent' ? SIGNED_IN : EVERYONE;
 }
-/** Whether a permission below an inactive one is recorded for this right, visitor and part of the portal. */
-export function recordedRequest(grant, operation, identity) {
+/**
+ * Whether a permission below an inactive one is recorded for this right, visitor and part of the portal. `alone` tells
+ * whether the visitor holds no other permission on the table.
+ */
+export function recordedRequest(grant, operation, identity, alone = () => false) {
   const recorded = grant.observedOrphanParent?.recorded ?? grant.observedOrphanAncestor?.recorded;
   if (!recorded || identity.admin) return true;
-  const signedIn = Boolean(identity.contactId || identity.id);
+  const signedIn = isSignedIn(identity);
   if (grant.observedOrphanParent && grant.relationship?.intersect && [FORM, SERVICE].includes(identity.requestPart))
     return false;
   if (recorded === INSERT_FORM) return signedIn && operation === 'create' && identity.requestPart === FORM;
   const direct = ![FORM, SERVICE].includes(identity.requestPart);
   if (recorded === API_AND_LIQUID) return direct && GLOBAL_CHILD_RIGHTS.has(operation);
-  return signedIn || (recorded === EVERYONE && direct);
+  if (signedIn) return true;
+  return recorded === EVERYONE && (direct || (identity.gridOrBasicFormTable === grant.entity && alone()));
 }
 
 /** What the live site does: 'none', 'unknown', 'all' rows or the rows with a 'filled' lookup to the parent table. */

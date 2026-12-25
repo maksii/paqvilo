@@ -32,6 +32,7 @@ import {
   FORM_TYPE,
   VIEW_TYPE,
 } from './solution-component-types.mjs';
+import { dropWholeTableParts, tableOfRow, wholeTableOf } from './solution-whole-tables.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
@@ -253,9 +254,6 @@ export function joinSolution(api, c, table, id) {
   const solution = name && solutionRowOf(api.store, name);
   if (!solution || solution.ismanaged === true) return;
   const entries = [{ kind: table, logical: table, name: id, id, type: RECORD_COMPONENT_TYPE[table] }];
-  // A view of a table that is in the solution with all its parts is there already: the note tells the export to write it anew.
-  if (table === 'savedquery' && wholeTables(api, solution).has(viewTable(api.store, id)))
-    return noteComponents(api, name, entries);
   if (table === 'appmodule') entries.push(appSettingOf(id));
   addSolutionComponents(api, name, withViewTables(api, entries));
 }
@@ -278,29 +276,11 @@ function appSettingOf(app) {
   return { kind: 'appsetting', logical: 'appsetting', name: id, id, type: APP_SETTING_TYPE };
 }
 
-const viewTable = (store, id) =>
-  lower(store.state.tables.savedquery?.find((row) => lower(row.savedqueryid) === lower(id))?.returnedtypecode);
-/** The tables that `solution` holds with all their parts, by logical name. */
-function wholeTables(api, solution) {
-  const held = new Set(
-    (api.store.state.tables.solutioncomponent ?? [])
-      .filter(
-        (row) =>
-          lower(row.solutionid) === lower(solution.solutionid) &&
-          row.componenttype === SOLUTION_COMPONENT_TYPE.entity &&
-          !row.rootcomponentbehavior,
-      )
-      .map((row) => lower(row.objectid)),
-  );
-  if (!held.size) return new Set();
-  const idOf = (logical) => componentObjectId({ kind: 'entity', logical, name: null }, orgId(api), mappings(api));
-  return new Set(Object.keys(mappings(api) ?? {}).filter((logical) => held.has(idOf(logical))));
-}
 /** The entries with the table of each view, without its other parts (recorded 2026-12-24, two runs). */
 export function withViewTables(api, entries) {
   const tables = entries
     .filter((entry) => entry.type === VIEW_TYPE)
-    .map((entry) => viewTable(api.store, entry.id))
+    .map((entry) => tableOfRow(api.store.state, VIEW_TYPE, entry.id))
     .filter((logical) => mappings(api)?.[logical]);
   return [...entries, ...tables.map((logical) => ({ kind: 'entity', logical, name: null, behavior: 1 }))];
 }
@@ -353,10 +333,10 @@ function addSolutionComponentRows(api, solution, entries, { defaultSolution = tr
       if (name !== DEFAULT_SOLUTION || !isTablePart(store, entry)) addSolutionComponentRow(api, rows, row, entry);
   }
 }
-// The Default solution lists the table of a view or form, not the view or form (recorded 2026-12-24, two runs). A dashboard is
+// The Default solution lists the table of a column, view or form, not the part (recorded 2026-12-24, two runs). A dashboard is
 // a form without a table.
-function isTablePart(store, { type, id }) {
-  if (type === VIEW_TYPE) return true;
+function isTablePart(store, { kind, type, id }) {
+  if (kind === 'attribute' || type === VIEW_TYPE) return true;
   const form = type === FORM_TYPE && store.state.tables.systemform?.find((row) => lower(row.formid) === lower(id));
   return Boolean(form?.objecttypecode) && lower(form.objecttypecode) !== 'none';
 }
@@ -366,6 +346,8 @@ function addSolutionComponentRow(api, rows, solution, entry) {
   const metadata = SOLUTION_COMPONENT_TYPE[entry.kind] !== undefined;
   const componenttype = metadata ? SOLUTION_COMPONENT_TYPE[entry.kind] : entry.type;
   if (componenttype === undefined) return;
+  // The table stands for it. The note of the component tells the export that a request wrote it.
+  if (wholeTableOf(api.store.state, orgId(api), solution.solutionid, { ...entry, type: componenttype })) return;
   const objectid = metadata ? componentObjectId(entry, orgId(api), mappings(api)) : lower(entry.id);
   const behavior = entry.behavior ?? 0;
   const known = rows.find(
@@ -386,15 +368,7 @@ function addSolutionComponentRow(api, rows, solution, entry) {
       rootcomponentbehavior: componenttype === FORM_TYPE ? null : behavior,
       ismetadata: metadata,
     });
-  if (entry.kind === 'entity' && behavior === 0) dropViewMembers(api, rows, solution, entry.logical);
-}
-// The views of a table that joins with all its parts are no members of their own any more (recorded 2026-12-24, two runs).
-function dropViewMembers(api, rows, solution, logical) {
-  for (let at = rows.length - 1; at >= 0; at -= 1) {
-    const row = rows[at];
-    if (row.componenttype !== VIEW_TYPE || lower(row.solutionid) !== lower(solution.solutionid)) continue;
-    if (viewTable(api.store, row.objectid) === lower(logical)) rows.splice(at, 1);
-  }
+  if (entry.kind === 'entity' && behavior === 0) dropWholeTableParts(api.store.state, orgId(api), solution.solutionid);
 }
 // Patch lock: a base solution that has patches is locked, so it cannot be changed or exported.
 // Throws 0x80048538 when the row has patches. The caller passes the base solution row. The text names a patch by its id

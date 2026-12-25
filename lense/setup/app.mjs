@@ -1119,6 +1119,9 @@ const SITE_FIELDS = new Set([
   'markup',
   'scope',
   'routes',
+  'sourceProfile',
+  'sourceProfiles',
+  'analysis',
 ]);
 const FINDING_STEPS = {
   'missing-source': 'select the portal export folder',
@@ -1281,52 +1284,81 @@ const railHtml = () =>
 // ---- Setting editor: every catalogue key without a dedicated form, saved to the layer its badge names.
 // Every row carries the current authored value (the status exposes each document's keys, secrets as references only);
 // known is false only when that document could not be read, and such a row offers no blind replace or delete.
+const valueAt = (source, path) => path.reduce((value, key) => value?.[key], source);
+// The keys a value sets, so a note can name them without showing them.
+const setKeys = (value, prefix = '') =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.entries(value).flatMap(([key, item]) => setKeys(item, prefix ? prefix + '.' + key : key))
+    : [prefix];
+// What another file says about the same setting: the row never shows or saves it.
+function otherFile(file, value, wins) {
+  if (value === undefined) return undefined;
+  const keys = setKeys(value).filter(Boolean);
+  const sets = keys.length ? 'sets ' + keys.join(', ') : 'also sets this';
+  return `${file} ${sets}${wins ? '; its value wins on this computer' : ''}. It is not shown or saved here.`;
+}
+// A row of a catalogue session edits one file: the shared or the personal one, as chosen under Save to.
+function layerTarget(path, extra = {}) {
+  const other = layer === 'shared' ? 'personal' : 'shared',
+    values = state.layers[layer]?.values;
+  return {
+    ...extra,
+    path,
+    layer,
+    value: valueAt(values, path),
+    known: Boolean(values),
+    other: otherFile(
+      fileName(state.layers[other]?.file ?? ''),
+      valueAt(state.layers[other]?.values, path),
+      other === 'personal',
+    ),
+  };
+}
+// A row of a project file, which its local file overrides.
+function projectTarget(name, path, extra = {}) {
+  const source = state.layers[name];
+  return {
+    ...extra,
+    path,
+    layer: name,
+    value: valueAt(source?.values, path),
+    known: Boolean(source?.values),
+    other: otherFile(fileName(source?.localFile ?? ''), valueAt(source?.localValues, path), true),
+  };
+}
+function siteTarget(site, path, key) {
+  const own = !SITE_FIELDS.has(key);
+  const target = layerTarget(['sites', site.id, ...(own ? ['mirage'] : []), ...path], { site });
+  if (!own || target.value !== undefined) return target;
+  // What defaults.mirage gives the site; a personal default shows in the personal view only.
+  const inherited = [layer, 'shared']
+    .map((name) => valueAt(state.layers[name]?.values, ['defaults', 'mirage', ...path]))
+    .find((value) => value !== undefined);
+  return { ...target, inherited };
+}
 function settingTargets(item) {
-  const path = item.key.split('.'),
-    at = (source) => path.reduce((value, key) => value?.[key], source);
-  if (item.scope === 'catalogue') return [{ path, layer, value: at(state.settings), known: true }];
-  if (item.scope === 'site')
-    return state.sites.map((site) =>
-      SITE_FIELDS.has(item.key)
-        ? { site, path: ['sites', site.id, ...path], layer, value: site[item.key], known: true }
-        : {
-            site,
-            path: ['sites', site.id, 'mirage', ...path],
-            layer,
-            value: (site.authoredMirage ?? site.mirage)?.[item.key],
-            known: true,
-            inherited: site.inherited?.[item.key] ? (site.effectiveMirage ?? site.mirage)?.[item.key] : undefined,
-          },
-    );
-  const values = state.layers.shared.values;
+  const path = item.key.split('.');
+  if (item.scope === 'catalogue') return [layerTarget(path)];
+  if (item.scope === 'site') return state.sites.map((site) => siteTarget(site, path, item.key));
   if (item.scope === 'portal')
-    return state.sites.map((site, index) => ({
-      site,
-      path: ['portals', index, ...path],
-      layer: 'shared',
-      value: at(values?.portals?.[index]),
-      known: Boolean(values),
-    }));
-  if (state.kind === 'project') return [{ path, layer: 'shared', value: at(values), known: Boolean(values) }];
+    return state.sites.map((site, index) => projectTarget('shared', ['portals', index, ...path], { site }));
+  if (state.kind === 'project') return [projectTarget('shared', path)];
   return state.sites.map((site) => {
-    const linked = state.layers[`project:${site.id}`];
-    return linked
-      ? {
-          site,
-          path,
-          layer: `project:${site.id}`,
-          file: linked.file,
-          value: at(linked.values),
-          known: Boolean(linked.values),
-        }
-      : { site, missing: true };
+    const name = `project:${site.id}`,
+      linked = state.layers[name];
+    return linked ? projectTarget(name, path, { site, file: linked.file }) : { site, missing: true };
   });
 }
-// A value the status reduced to references (secrets, connection settings, or defaults holding them) is never replaced from this page.
+// The mappings inside a value of a key that holds whole Mirage settings.
+const nestedSettings = (item, value) => {
+  if (item.key === 'defaults') return value?.mirage ? [value.mirage] : [];
+  return item.key === 'organizations' ? Object.values(value ?? {}) : [];
+};
+// A value the status reduced to references (secrets, connection settings, or a mapping holding them) is never replaced from this page.
 const referencesOnly = (item, value) =>
   value !== undefined &&
   (item.redact ||
-    (item.key === 'defaults' && ['secrets', 'connections'].some((key) => value?.mirage?.[key] !== undefined)));
+    nestedSettings(item, value).some((mirage) => ['secrets', 'connections'].some((key) => mirage[key] !== undefined)));
 // A saved value shown as block YAML, as it is typed; strings that YAML would read differently are quoted (JSON strings are YAML).
 const yamlScalar = (value) =>
   typeof value === 'string' &&
@@ -1353,7 +1385,8 @@ function yamlText(value, pad = '') {
 const shownValue = (value) => (value === undefined ? '' : yamlText(value));
 function referenceSummary(item, value) {
   let entries;
-  if (item.key === 'defaults') entries = Object.entries({ ...value.mirage?.secrets, ...value.mirage?.connections });
+  const nested = nestedSettings(item, value);
+  if (nested.length) entries = nested.flatMap((mirage) => Object.entries({ ...mirage.secrets, ...mirage.connections }));
   else if (Array.isArray(value)) entries = value.map((entry, index) => [entry?.appId ?? index, entry]);
   else entries = Object.entries(value ?? {});
   const kindSummary = (entry) => {
@@ -1407,10 +1440,11 @@ function settingInfo(row) {
       "Inherited from defaults.mirage (shown as the placeholder); saving sets this target's own value.",
   ].filter(Boolean);
   return (
-    `<span class="title-row"><code class="setting-key">${esc(item.key)}</code>${kit.info({ id: id + '-help', label: 'About ' + item.key, text: notes.join(' '), example: item.example, docs: item.contract ? [kit.docLink(item.contract, state.docs)] : [] })}</span>${target.site ? ' <span class="muted">· ' + esc(target.site.id) + '</span>' : ''}` +
+    `<span class="title-row"><code class="setting-key">${esc(item.key)}</code>${kit.info({ id: id + '-help', label: 'About ' + item.key, text: notes.join(' '), example: item.example, docs: [item.contract, item.guide].filter(Boolean).map((doc) => kit.docLink(doc, state.docs)) })}</span>${target.site ? ' <span class="muted">· ' + esc(target.site.id) + '</span>' : ''}` +
     `<div class="setting-badges">${kit.badge(scope, String(target.layer).startsWith('project:') ? 'info' : 'neutral')}${item.pending ? ' ' + kit.badge('parser pending', 'warn') : ''}${item.redact ? ' ' + kit.badge('references only', 'warn') : ''}</div>`
   );
 }
+const otherNote = (target) => (target.other ? `<p class="muted small" data-other-layer>${esc(target.other)}</p>` : '');
 function settingControl(row) {
   const { item, target } = row,
     id = settingId(row);
@@ -1420,7 +1454,7 @@ function settingControl(row) {
   if (!target.known)
     return `<p class="muted">The current value of ${esc(item.key)} is not available because its document did not validate. Edit it in ${advanced}.</p>`;
   if (referencesOnly(item, target.value))
-    return `${referenceSummary(item, target.value)}<p class="muted">Shown as references only. Add, change or remove these entries in the verbatim document in ${advanced}${target.file ? ' (' + esc(fileName(target.file)) + ')' : ''}; this page never replaces them.</p>`;
+    return `${otherNote(target)}${referenceSummary(item, target.value)}<p class="muted">Shown as references only. Add, change or remove these entries in the verbatim document in ${advanced}${target.file ? ' (' + esc(fileName(target.file)) + ')' : ''}; this page never replaces them.</p>`;
   specs.set(id, row);
   const value = target.value,
     described = `aria-describedby="${esc(id)}-help"`;
@@ -1430,7 +1464,7 @@ function settingControl(row) {
       typeof target.inherited === 'object' ? JSON.stringify(target.inherited, null, 2) : String(target.inherited);
   const control = settingControlMarkup(item, id, value, inherited, described);
   return (
-    `<form data-form="setting" data-key="${esc(item.key)}" data-site="${esc(target.site?.id ?? '')}" data-spec="${esc(id)}" class="setting-form"><label class="ui-sr-only" for="${esc(id)}">${esc(item.key)} value${target.site ? ' for ' + esc(target.site.id) : ''}</label>${control}` +
+    `<form data-form="setting" data-key="${esc(item.key)}" data-site="${esc(target.site?.id ?? '')}" data-spec="${esc(id)}" class="setting-form"><label class="ui-sr-only" for="${esc(id)}">${esc(item.key)} value${target.site ? ' for ' + esc(target.site.id) : ''}</label>${control}${otherNote(target)}` +
     `<div class="toolbar"><button type="submit" class="button">Save setting ${esc(item.key)}</button>${['list', 'object'].includes(item.kind) ? yamlSettingHelp(target) : ''}</div></form>`
   );
 }
@@ -1621,9 +1655,11 @@ function handlePreviewTransition(before, now) {
   dashboard = null;
   return 'load-runtime';
 }
+// A refused action stays until the next one; only the report of an unreadable status ends with the next reading.
+const PREVIEW_UNREADABLE = 'Setup cannot read the preview status right now; it keeps trying.';
 function handlePreviewReadFailure() {
   if (preview?.operation?.state !== 'running') {
-    previewError = 'Setup cannot read the preview status right now; it keeps trying.';
+    previewError = PREVIEW_UNREADABLE;
     preview ??= { sessions: [], operation: null };
   }
 }
@@ -1650,7 +1686,7 @@ async function pollPreview(silent = false) {
     const data = await response.json();
     if (version !== previewActionVersion) return;
     preview = data;
-    previewError = '';
+    if (previewError === PREVIEW_UNREADABLE) previewError = '';
   } catch {
     // While the preview that serves this page restarts, nothing answers: keep the last state and try again.
     if (version !== previewActionVersion) return;
@@ -2428,7 +2464,7 @@ function runtimeBody() {
       : state.sites
           .map(
             (site) =>
-              `<details class="disclosure" data-section-key="runtime-${esc(site.id)}"${state.sites.length === 1 ? ' open' : ''}><summary>${esc(site.id)} · ${esc(partsName(site.id))}</summary>${runtimeEditor(site.effectiveMirage ?? site.mirage, site)}</details>`,
+              `<details class="disclosure" data-section-key="runtime-${esc(site.id)}"${state.sites.length === 1 ? ' open' : ''}><summary>${esc(site.id)} · ${esc(partsName(site.id))}</summary>${organizationNote(site)}${runtimeEditor(site.effectiveMirage ?? site.mirage, site)}</details>`,
           )
           .join('');
   return editors + settingEditor('runtime-configuration');
@@ -2552,7 +2588,7 @@ function portalsBody() {
         sourcePicker(site, state.runtime, preview?.sessions) +
         `${(!site.runtime?.kind || site.runtime.kind === 'power-pages') && site.sourceStatus ? source(site) : ''}` +
         `${solutionSummary(site)}` +
-        `<details class="disclosure" data-section-key="files-${esc(site.id)}"${sites.length === 1 ? ' open' : ''}><summary>Folders and files of ${esc(site.id)}</summary>${siteEditor(site)}</details></section>`,
+        `<details class="disclosure" data-section-key="files-${esc(site.id)}"${sites.length === 1 ? ' open' : ''}><summary>Folders and files of ${esc(site.id)}</summary>${organizationNote(site)}${siteEditor(site)}</details></section>`,
     )
     .join('');
   const used = new Set(state.sites.map((site) => quickUi.normalPath(site.source)));
@@ -2592,7 +2628,7 @@ function packsBody() {
       : state.sites
           .map(
             (site) =>
-              `<details class="disclosure" data-section-key="data-${esc(site.id)}"${state.sites.length === 1 ? ' open' : ''}><summary>${esc(site.id)} · ${site.packs?.length ? site.packs.length + ' module(s)' : 'no sample data'}</summary>${dataEditor(site)}</details>`,
+              `<details class="disclosure" data-section-key="data-${esc(site.id)}"${state.sites.length === 1 ? ' open' : ''}><summary>${esc(site.id)} · ${site.packs?.length ? site.packs.length + ' module(s)' : 'no sample data'}</summary>${organizationNote(site)}${dataEditor(site)}</details>`,
           )
           .join('');
   return (
@@ -2664,6 +2700,14 @@ const SERVICE_ADDRESS_HELP =
   'Enter a loopback URL, such as http://127.0.0.1:7071 for Azure Functions or http://127.0.0.1:10000/devstoreaccount1 for Azurite.';
 const SERVICE_BUS_HELP =
   'Enter the environment variable name, such as SERVICE_BUS_CONNECTION. Keep the connection string in your environment.';
+// A member of a shared organization keeps these settings in organizations.<name>; the catalogue refuses them on the site.
+const organizationNote = (site) =>
+  site?.organization
+    ? kit.notice(
+        `${site.id} belongs to the shared organization ${site.organization}. Solutions, data modules, simulation, Web API and outside services are set under organizations.${site.organization}, not here: edit organizations in More settings under What to run, or in the Settings file.`,
+        'neutral',
+      )
+    : '';
 function serviceRow(id = '', entry = {}) {
   const bus = entry.kind === 'service-bus';
   const address = bus ? (entry.connectionStringVariable ?? '') : (entry.baseUrl ?? entry.blob ?? '');
@@ -2681,6 +2725,7 @@ function servicesForm(site) {
     services =
       (project ? state.layers.shared.values?.localServices : (site.authoredMirage ?? site.mirage)?.localServices) ?? {};
   return (
+    organizationNote(site) +
     `<form class="form-grid" data-form="services" ${site ? 'data-site="' + esc(site.id) + '"' : ''} id="services-${esc(slug(site?.id ?? 'project'))}"><div data-services>${Object.entries(
       services,
     )
@@ -2696,7 +2741,7 @@ function providersBody() {
       : state.sites
           .map(
             (site) =>
-              `<details class="disclosure" data-section-key="services-${esc(site.id)}"${state.sites.length === 1 ? ' open' : ''}><summary>${esc(site.id)} · ${Object.keys((site.authoredMirage ?? site.mirage)?.localServices ?? {}).length} service(s) you run yourself</summary>${servicesForm(site)}</details>`,
+              `<details class="disclosure" data-section-key="services-${esc(site.id)}"${state.sites.length === 1 ? ' open' : ''}><summary>${esc(site.id)} · ${site.organization ? 'services of organization ' + esc(site.organization) : Object.keys((site.authoredMirage ?? site.mirage)?.localServices ?? {}).length + ' service(s) you run yourself'}</summary>${servicesForm(site)}</details>`,
           )
           .join('');
   return (
@@ -2735,6 +2780,7 @@ function identityForm(settings, site) {
     .map(([word, items]) => `${(items ?? []).length} ${word}${(items ?? []).length === 1 ? '' : 's'}`)
     .join(' and ');
   return (
+    organizationNote(site) +
     `<form class="form-grid" data-form="identity" id="identity-${key}" ${site ? 'data-site="' + esc(site.id) + '"' : ''}>` +
     `<div class="inline-fields">${check('Also serve the Web API over a secure (https) address', 'tls', dataverse.tls === true, id('tls'), 'For clients that refuse plain http. Turn the Web API itself on under What to run.')}${field('Secure port', 'tlsPort', dataverse.tlsPort ?? '', '0 picks a free port at every start.', 'number', { id: id('tls-port') })}</div>` +
     field(

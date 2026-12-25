@@ -45,8 +45,8 @@ separate project, with evidence under ignored `.paqvilo/`.
   snippet observations.
 - [Content Security Policy](content-security-policy.md): the site's `HTTP/Content-Security-Policy` headers, script
   nonces and the loopback transport adaptation.
-- [HTTP transport and CORS](http-headers.md): the observed HSTS header, CORS for observed authored pages and the edge
-  controls that Mirage does not emulate.
+- [HTTP transport and CORS](http-headers.md): the observed HSTS header, CORS for observed authored pages and the hosted
+  edge controls (which ones Mirage applies).
 - [Code components](code-components.md): standard and virtual PCF field and dataset controls on the Power Pages hosts.
 - [SharePoint documents](sharepoint.md): document integration and Graph fixtures.
 
@@ -64,6 +64,8 @@ separate project, with evidence under ignored `.paqvilo/`.
 - [Dataverse contract modules](dataverse-contract-modules.md): calculated, rollup and formula columns, business rules,
   hierarchy, transitions, cascades, virtual providers, business process flows.
 - [Operations](operations.md): exported server logic, cloud flow triggers and actions, connectors and local mocks.
+- Flow connectors on local storage: [Azure Blob Storage](azure-blob-connector.md), [Azure Queues](azure-queues.md),
+  [Azure Table Storage](azure-tables-connector.md).
 - [Azure Functions](azure-functions.md): run a built .NET isolated-worker project with its HTTP, timer and Service Bus
   triggers.
 - [Messaging and outbox](messaging-and-outbox.md): local queues, dead-letter, email and Teams outbox.

@@ -3,6 +3,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { jsonErrorLocation } from './json-diagnostics.mjs';
 
+// Windows starts no program in a folder whose path is longer than 258 characters, also with long paths enabled. Node
+// reports it as a missing program and, for piped output, raises an unhandled stream error that ends the process.
+const WINDOWS_FOLDER_LIMIT = 258;
+
+/** Refuses `folder` as the working folder of a child process where Windows could not start one in it. */
+export function assertProcessFolder(folder, platform = process.platform) {
+  if (platform !== 'win32' || path.resolve(folder).length <= WINDOWS_FOLDER_LIMIT) return;
+  throw Object.assign(
+    new Error(
+      `Windows cannot start a program in a folder whose path is longer than ${WINDOWS_FOLDER_LIMIT} characters: ${path.resolve(folder)}. Move it to a shorter path.`,
+    ),
+    { code: 'ENAMETOOLONG' },
+  );
+}
+
 // The legacy Windows resolver walks every path component with synchronous lstat.
 // Native resolution keeps the same canonical-path boundary without that walk.
 export function realLocalPath(file) {

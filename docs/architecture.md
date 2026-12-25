@@ -56,8 +56,8 @@ browser's requests. The Actions tab uses the current form and session. A live se
    under `/_apps/`; administration under `/_sim/`.
 4. **Connectors.** `connector-runtime.mjs` resolves each flow action through its connection reference to a declared
    connection, principal and provider. The flow interpreter journals runs so waiting runs can resume.
-5. **Providers.** The host builds `api.providers` once (storage, messaging, outbox, connectors, secrets, service
-   fixtures, Power Fx, local services); an unconfigured provider is `null`.
+5. **Providers.** The host builds `api.providers` once (storage, messaging, Azure endpoints, outbox, connectors,
+   secrets, service fixtures, Power Fx, local services); an unconfigured provider is `null`.
 
 Cross-cutting rules: one request context per call carries the initiator, principal and correlation id; one clock, id
 source and scheduler per runtime drive every timer, so tests can fix time and ids; one settings table
@@ -68,7 +68,7 @@ connected browser identity instead.
 
 Each module reports a capability level (`inventory`, `contract`, `behaviour` or `native-qualified`) to the host's
 capability registry. Runtime status, `paqvilo mirage preflight` and `GET /_sim/api/preflight` expose these levels and
-what blocks a scenario; a placeholder never reports success. See
+what blocks a scenario. See
 [capabilities and preflight](../mirage/docs/capabilities-and-preflight.md) and
 [platform stack coverage](../mirage/docs/platform-stack.md) for each area's module and level.
 
@@ -87,6 +87,6 @@ Lense browser with the same panel, and Lense's lifecycle wrapper starts and stop
 - Synthetic datasets and business rules are pack extensions; they do not claim to reproduce a particular Dataverse
   implementation.
 - Core CI never discovers or runs a project's tests. The publication allowlist excludes private packs, exports, state
-  and captures, and the project-boundary check scans reusable source, tests, docs and examples for business
-  dependencies. Project tests consume the public package exports and explicitly registered packs; see
-  [project extensions](project-extensions.md).
+  and captures, and the project-boundary check fails when reusable runtime code imports a project pack, an example or a
+  file outside the checkout, or when an empty template holds the identity of a project. Project tests consume the public
+  package exports and explicitly registered packs; see [project extensions](project-extensions.md).

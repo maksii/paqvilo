@@ -1,5 +1,6 @@
 // @test-kind contract: how Mirage reports a permission below an inactive parent permission and what observed.tablePermissionOrphans, local copies and mirage inspect do with it; documented in mirage/docs/dataverse-parity.md#inactive-parents
 import { recordedRequest, throughForm, throughService } from '../lib/inactive-parent.mjs';
+import { nativeFormControlIds } from '../lib/native-postback.mjs';
 import { permissionOrderGraphFingerprint } from '../lib/permission-query.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1320,10 +1321,10 @@ for (const second of [false, true])
       }
     });
 
-    // @test-kind security+unproven: without a sign-in Mirage opens only the portal Web API and Liquid below an inactive permission; the services of lists and forms and an insert form stay closed, although a hosted site opens them for one permission alone (recorded 2026-12-24, two runs), and only observed.tablePermissionOrphans unrestricted opens them
-    test(`the services of lists and forms stay closed without a sign-in (${beside}, ${pipeline})`, async (t) => {
+    // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: without a sign-in the Delete and Deactivate of a list and of a subgrid and an insert form work directly below an inactive Parent permission when it is the visitor's only one on the table. Beside a second permission nothing is recorded, so they stay closed, and only observed.tablePermissionOrphans unrestricted opens them
+    test(`the services of lists and forms without a sign-in (${beside}, ${pipeline})`, async (t) => {
       for (const setting of [{}, UNRESTRICTED]) {
-        const unrestricted = setting === UNRESTRICTED;
+        const reaches = setting === UNRESTRICTED || !second;
         const form = yaml({ adx_entityformid: 'new', adx_name: 'New', adx_entityname: 'x_part', adx_mode: 100000000 });
         const { app, api, rows, stored } = await open(t, {
           setting,
@@ -1360,7 +1361,7 @@ for (const second of [false, true])
             await service('entity-grid-delete', reference),
             Boolean(stored(row)),
           ];
-          if (unrestricted) assert.deepEqual(answers, [[204, ''], 1, [204, ''], false], row);
+          if (reaches) assert.deepEqual(answers, [[204, ''], 1, [204, ''], false], row);
           else {
             // Without a sign-in a hosted site answers this refusal with 200 and its text.
             assert.match(answers[0][1], /You don\\u0027t have the appropriate permissions/, row);
@@ -1371,17 +1372,243 @@ for (const second of [false, true])
         const [status, text] = await post('/__sim/forms/entityform/new/submit', app.csrf, {
           values: { x_name: 'by form' },
         });
-        assert.equal(status, unrestricted ? 201 : 403, text);
+        assert.equal(status, reaches ? 201 : 403, text);
         assert.deepEqual(
           rows().map((row) => row.x_name),
-          unrestricted ? ['by form'] : PAIR_ROWS,
+          reaches ? ['by form'] : PAIR_ROWS,
         );
-        if (unrestricted) continue;
+        if (reaches) continue;
         // The portal Web API keeps the recorded answer for the same rows.
         assert.deepEqual(names(await api('x_parts?$select=x_name')), second ? [] : PAIR_ROWS.toSorted());
       }
     });
   }
+
+const VIEW = 'a0000000-0000-4000-8000-000000000001';
+const GRID_ACTIONS = JSON.stringify({
+  ItemActions: [{ Type: 'CrmEntityFormView-DeleteAction' }, { Type: 'DeactivateAction' }],
+});
+const oneColumn = (cell) => [{ name: 'tab', columns: [{ sections: [{ name: 'section', rows: [[cell]] }] }] }];
+const liquidPage = (name, source) => ({
+  [`portal/web-pages/${name}/${name}.webpage.yml`]: yaml({
+    adx_webpageid: name,
+    adx_name: name,
+    adx_partialurl: name,
+    adx_parentpageid: id('02'),
+    adx_pagetemplateid: name,
+  }),
+  [`portal/page-templates/${name}.pagetemplate.yml`]: yaml({
+    adx_pagetemplateid: name,
+    adx_name: name,
+    adx_webtemplateid: name,
+    adx_usewebsiteheaderandfooter: false,
+  }),
+  [`portal/web-templates/${name}/${name}.webtemplate.yml`]: yaml({ adx_webtemplateid: name, adx_name: name }),
+  [`portal/web-templates/${name}/${name}.webtemplate.source.html`]: source,
+});
+/** A list of x_part, a form of x_item with its subgrid, and an edit and a read form of x_part, each on a page. */
+const GRID_SITE = {
+  ...liquidPage('list', "{% assign key = 'Parts' %}{% entitylist key: key %}{% endentitylist %}"),
+  ...liquidPage('order', "{% entityform name: 'Order' %}"),
+  ...liquidPage('edit', "{% entityform name: 'Edit' %}"),
+  ...liquidPage('view', "{% entityform name: 'View' %}"),
+  'portal/lists/Parts.list.yml': `adx_entitylistid: ${id('90')}\nadx_name: Parts\nadx_entityname: x_part\nadx_view: ${VIEW}\nadx_settings: |-\n  ${GRID_ACTIONS}\n`,
+  'portal/basic-forms/order/Order.basicform.yml': yaml({
+    adx_entityformid: 'order',
+    adx_name: 'Order',
+    adx_entityname: 'x_item',
+    adx_mode: 100000001,
+    adx_entitysourcetype: 756150001,
+    adx_recordidquerystringparametername: 'id',
+  }),
+  'portal/basic-forms/order/Order.Parts.basicform.basicformmetadata.yml': `adx_entityform: order\nadx_subgrid_name: Parts\nadx_subgrid_settings: ${JSON.stringify(GRID_ACTIONS)}\n`,
+  ...Object.fromEntries(
+    [
+      ['Edit', 100000001],
+      ['View', 100000002],
+    ].map(([name, mode]) => [
+      `portal/basic-forms/${name.toLowerCase()}/${name}.basicform.yml`,
+      yaml({
+        adx_entityformid: name.toLowerCase(),
+        adx_name: name,
+        adx_entityname: 'x_part',
+        adx_mode: mode,
+        adx_entitysourcetype: 756150001,
+        adx_recordidquerystringparametername: 'id',
+      }),
+    ]),
+  ),
+  'solution/Entities/x_part/Entity.xml':
+    '<Entity><Name>x_part</Name><EntityInfo><entity><attributes><attribute PhysicalName="x_name"><Name>x_name</Name><LogicalName>x_name</LogicalName><Type>nvarchar</Type></attribute></attributes></entity></EntityInfo></Entity>',
+  [`solution/Entities/x_part/SavedQueries/${VIEW}.xml`]: `<savedquery><savedqueryid>${VIEW}</savedqueryid><querytype>0</querytype><LocalizedNames><LocalizedName description="Parts" languagecode="1033"/></LocalizedNames><fetchxml><fetch><entity name="x_part"><attribute name="x_partid"/><attribute name="x_name"/><order attribute="x_name"/></entity></fetch></fetchxml><layoutxml><grid><row><cell name="x_name" width="100"/></row></grid></layoutxml></savedquery>`,
+};
+/** The visitor who is not signed in on GRID_SITE, directly below an inactive Parent permission with `open` roles. */
+async function anonymousGrids(t, { second = false, observed, files, change } = {}) {
+  const records = anonymousRecords(middleInactive, [...CHAIN, 'own', 'items'], second);
+  const initial = anonymousState();
+  initial.mappings.x_item.relationships = {
+    x_item_parts: { entity: 'x_part', from: 'x_itemid', to: 'x_item', many: true },
+  };
+  Object.assign(initial.mappings.x_part.fields, {
+    statecode: { dataverseType: 'state' },
+    statuscode: { dataverseType: 'status' },
+  });
+  for (const row of initial.tables.x_part)
+    Object.assign(row, { x_item: ref('55', 'x_item'), statecode: 0, statuscode: 1 });
+  const fields = [{ name: 'x_name', label: 'Name' }];
+  const part = { entity: 'x_part', fields, layout: oneColumn({ name: 'x_name' }) };
+  const subgrid = {
+    id: 'Parts',
+    type: 'subgrid',
+    relationship: 'x_item_parts',
+    entity: 'x_part',
+    fields: [{ name: 'x_name' }],
+    fetchXml: '<fetch><entity name="x_part"><attribute name="x_partid"/><attribute name="x_name"/></entity></fetch>',
+  };
+  initial.simulator.componentSchemas = {
+    edit: { ...part, mode: 100000001 },
+    view: { ...part, mode: 100000002 },
+    order: { entity: 'x_item', mode: 100000001, fields, layout: oneColumn(subgrid) },
+  };
+  change?.(records, initial);
+  const directory = await writeExport(t, records, RELATIONSHIPS, { ...anonymousRole, ...GRID_SITE, ...files });
+  const site = await start(t, directory, { initial, observed, anonymous: true });
+  const page = async (route) => (await fetch(site.app.url + route)).text();
+  const layout = async (route) =>
+    JSON.parse(Buffer.from(/data-view-layouts="([^"]*)"/.exec(await page(route))[1], 'base64').toString('utf8'))[0];
+  const post = (service, body) =>
+    fetch(`${site.app.url}/_services/${service}/${id('01')}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: site.app.portalToken },
+      body: JSON.stringify(body),
+    });
+  const data = async (service, route) => {
+    const { Base64SecureConfiguration } = await layout(route);
+    const response = await post(service, {
+      base64SecureConfiguration: Base64SecureConfiguration,
+      page: 1,
+      pageSize: 10,
+    });
+    return { configuration: Base64SecureConfiguration, ...(await response.json()) };
+  };
+  const stored = (row) => site.app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId(row));
+  return {
+    ...site,
+    page,
+    post,
+    stored,
+    list: () => data('entity-grid-data.json', '/list/'),
+    subgrid: () => data('entity-subgrid-data.json', `/order/?id=${id('55')}`),
+    items: () => data('entity-grid-data.json', '/items/'),
+  };
+}
+
+const ITEMS_VIEW = 'a0000000-0000-4000-8000-000000000002';
+/** A list of x_item whose view joins x_part, and an insert form of x_item with a dropdown lookup of x_part. */
+const OTHER_TABLE_SITE = {
+  ...liquidPage('items', "{% assign key = 'Items' %}{% entitylist key: key %}{% endentitylist %}"),
+  ...liquidPage('add', "{% entityform name: 'Add' %}"),
+  'portal/lists/Items.list.yml': `adx_entitylistid: ${id('91')}\nadx_name: Items\nadx_entityname: x_item\nadx_view: ${ITEMS_VIEW}\n`,
+  'portal/basic-forms/add/Add.basicform.yml': yaml({
+    adx_entityformid: 'add',
+    adx_name: 'Add',
+    adx_entityname: 'x_item',
+    adx_mode: 100000000,
+  }),
+  'solution/Entities/x_item/Entity.xml':
+    '<Entity><Name>x_item</Name><EntityInfo><entity><attributes><attribute PhysicalName="x_name"><Name>x_name</Name><LogicalName>x_name</LogicalName><Type>nvarchar</Type></attribute></attributes></entity></EntityInfo></Entity>',
+  [`solution/Entities/x_item/SavedQueries/${ITEMS_VIEW}.xml`]: `<savedquery><savedqueryid>${ITEMS_VIEW}</savedqueryid><querytype>0</querytype><LocalizedNames><LocalizedName description="Items" languagecode="1033"/></LocalizedNames><fetchxml><fetch><entity name="x_item"><attribute name="x_itemid"/><attribute name="x_name"/><link-entity name="x_part" from="x_item" to="x_itemid" alias="p" link-type="outer"><attribute name="x_name"/></link-entity></entity></fetch></fetchxml><layoutxml><grid><row><cell name="x_name" width="100"/><cell name="p.x_name" width="100"/></row></grid></layoutxml></savedquery>`,
+};
+const addPartLookup = (records, initial) => {
+  records.items.adx_create = true;
+  initial.mappings.x_item.fields.x_part = lookup('x_part');
+  initial.mappings.x_item.relationships.x_part = toOne('x_part', 'x_part');
+  initial.simulator.componentSchemas.add = {
+    entity: 'x_item',
+    mode: 100000000,
+    fields: [{ name: 'x_part', type: 'lookup', lookupStyle: 'dropdown', label: 'Part' }],
+    layout: oneColumn({ name: 'x_part' }),
+  };
+};
+const gridNames = ({ Records = [] }) =>
+  Records.map((record) => record.Attributes.find((entry) => entry.Name === 'x_name').DisplayValue).toSorted();
+const DENIED_FORM = /You don't have the appropriate permissions\./;
+const reference = (row) => ({ LogicalName: 'x_part', Id: pairId(row) });
+
+for (const [pipeline, observed] of Object.entries(PIPELINES)) {
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: for a visitor who is not signed in, a list, a subgrid and an edit and a read form show every row directly below an inactive Parent permission
+  test(`lists and basic forms show every row to a visitor who is not signed in (${pipeline})`, async (t) => {
+    const { app, list, subgrid, page, stored } = await anonymousGrids(t, { observed });
+    for (const grid of [await list(), await subgrid()]) {
+      assert.deepEqual(gridNames(grid), PAIR_ROWS.toSorted());
+      for (const right of ['CanRead', 'CanWrite', 'CanDelete', 'CanAppend', 'CanAppendTo'])
+        assert.ok(
+          grid.Records.every((record) => record[right] === true),
+          right,
+        );
+    }
+    for (const form of ['edit', 'view']) {
+      const html = await page(`/${form}/?id=${pairId('own')}`);
+      assert.doesNotMatch(html, DENIED_FORM, form);
+      assert.match(html, /value="own"|>own</, form);
+    }
+    const ids = nativeFormControlIds('entityform', 'edit');
+    const saved = await fetch(`${app.url}/edit/?id=${pairId('own')}`, {
+      method: 'POST',
+      redirect: 'manual',
+      body: new URLSearchParams([
+        ['__EVENTTARGET', `${ids.buttons}UpdateButton`],
+        ['__EVENTARGUMENT', ''],
+        ['__RequestVerificationToken', app.portalToken],
+        [`${ids.names}x_name`, 'changed'],
+      ]),
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(stored('own').x_name, 'changed');
+  });
+
+  // @test-kind security+unproven: the recordings are of a list, a subgrid and forms of the table below the inactive permission; without a sign-in a list of another table that joins it and a dropdown lookup of another table's form are not recorded, so it stays closed there
+  test(`a list and a form of another table do not open the rows without a sign-in (${pipeline})`, async (t) => {
+    const site = await anonymousGrids(t, { observed, files: OTHER_TABLE_SITE, change: addPartLookup });
+    // With native-classic, Mirage applies no table permission to a join of a view in any case (another rule).
+    if (!observed) {
+      const items = await site.items();
+      assert.deepEqual(
+        items.Records.map((record) => record.Attributes.find((entry) => entry.Name === 'x_name').DisplayValue),
+        ['I1'],
+      );
+      assert.doesNotMatch(JSON.stringify(items.Records), new RegExp(`"(${PAIR_ROWS.join('|')})"`));
+    }
+    const form = await site.page('/add/');
+    assert.match(form, /<select/);
+    for (const row of PAIR_ROWS) assert.ok(!form.includes(pairId(row)), row);
+    // The list of the table itself, on the same site, shows its rows.
+    assert.deepEqual(gridNames(await site.list()), PAIR_ROWS.toSorted());
+  });
+
+  // @test-kind security+unproven: beside a second permission, the downloads, the Activate action and the lists and forms are not recorded without a sign-in, so they stay closed
+  test(`lists and forms beside an unrecorded case stay closed without a sign-in (${pipeline})`, async (t) => {
+    const alone = await anonymousGrids(t, { observed });
+    const listed = await alone.list();
+    const download = await alone.post('download-as-csv', {
+      base64SecureConfiguration: listed.configuration,
+      columns: [{ LogicalName: 'x_name', Name: 'Name', Type: 0 }],
+      viewName: 'Parts',
+    });
+    assert.doesNotMatch(await download.text(), /sessionKey":"/);
+    Object.assign(alone.stored('own'), { statecode: 1, statuscode: 2 });
+    await alone.post('action-activate', { entityReference: reference('own') });
+    assert.equal(alone.stored('own').statecode, 1);
+
+    const beside = await anonymousGrids(t, { observed, second: true });
+    assert.deepEqual(gridNames(await beside.list()), []);
+    assert.deepEqual(gridNames(await beside.subgrid()), []);
+    assert.match(await beside.page(`/edit/?id=${pairId('own')}`), DENIED_FORM);
+    await beside.post('entity-grid-delete', reference('own'));
+    await beside.post('action-deactivate', { entityReference: reference('own') });
+    assert.equal(beside.stored('own').statecode, 0);
+  });
+}
 
 /** The writes of a visitor who is not signed in, beside a second Contact permission with these rights; both without Append. */
 async function besideAnonymously(t, { observed, given, answers }) {

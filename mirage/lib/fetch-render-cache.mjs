@@ -46,6 +46,7 @@ export class FetchRenderCache {
       [...(identity.roleIds ?? [])],
       identity.roleSource,
       identity.requestPart,
+      identity.gridOrBasicFormTable,
     ]);
     let entry = this.stores.get(store);
     if (

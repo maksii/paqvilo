@@ -13,7 +13,7 @@ import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
 import YAML from 'yaml';
 import { readLocalFileSync, readPackageManifest } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
-import { discoverSolutionTrees, hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
+import { hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
 import { solutionRootKind, SOLUTION_ROOT_KINDS } from '../mirage/solution-root-path.mjs';
 import {
   cataloguePortalSites,
@@ -551,17 +551,14 @@ async function checkUnlinkedProjects(target, checked, add) {
 }
 
 async function checkSolutionRoots(name, roots, add) {
+  // The rule of setup: a root with no unpacked tree may hold loose metadata files. A partial scan is inconclusive (null).
   for (const root of roots)
-    if (
-      solutionRootKind(root) === 'file'
-        ? !(await hasSolutionMetadata(root))
-        : !(await discoverSolutionTrees(root)).length
-    )
+    if ((await hasSolutionMetadata(root)) === false)
       add(
         name,
         'SOLUTION_LAYOUT_MISSING',
         root,
-        'Select a Solution ZIP, or an unpacked Solution root containing Other/Solution.xml, directly or one directory below.',
+        'Select a Solution ZIP, an unpacked Solution root (Other/Solution.xml, directly or one directory below) or a folder of Solution metadata files.',
       );
 }
 

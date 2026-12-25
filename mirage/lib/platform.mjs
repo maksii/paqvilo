@@ -1,4 +1,4 @@
-import { throughService } from './inactive-parent.mjs';
+import { throughGridOrBasicForm, throughService } from './inactive-parent.mjs';
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { isAnonymous } from './permission-query.mjs';
 import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
@@ -3321,7 +3321,11 @@ function prepopulateValue(row, identity, now) {
       ...schema,
       ...schemaFromFormXml(schema.formXml, { ...schema, entity: schema.entity ?? definition?.entityName }),
     };
-  const identity = componentIdentity(context);
+  // A basic form, not a step of a multistep form, is recorded without a sign-in below an inactive parent permission.
+  const identity =
+    kind === 'entityform'
+      ? throughGridOrBasicForm(componentIdentity(context), schema.entity ?? definition?.entityName)
+      : componentIdentity(context);
   const params = context.request?.params ?? {};
   let postback =
     options.nativePostbackState?.kind === kind && options.nativePostbackState?.formId === definition?.id
@@ -5336,7 +5340,7 @@ function prepopulateValue(row, identity, now) {
   // Attach file (adx_attachfile*): the platform's file upload control. Its files are saved as
   // annotations by the form service (JSON transport: data files; postback: multipart parts).
   let attachHtml = '';
-  // Without annotation Create on the record the control is not rendered (formAttachmentAllowed).
+  // Without the rights to add a note to the record the control is not rendered (formAttachmentAllowed).
   if (
     !readOnly &&
     truthy(fieldOf(componentMetadata, 'attachfile')) &&

@@ -142,7 +142,7 @@ omit it to use the available default. The Mirage Site Manager provider is availa
 its records from the selected export.
 
 Standalone projects accept a root `platform` block, for example
-`{ QueryLinkEntityLimit: 50, evidence: "Invented approved organization setting" }`. Settings and evidence are validated
+`{ QueryLinkEntityLimit: 50 }`. The settings are validated
 before startup and compose the same organization store as programmatic `platform` options.
 `GET /_sim/api/platform-settings`, runtime status and configuration expose effective values and origins. Local instance
 overrides use `PATCH /_sim/api/platform-settings`; delete a named override to return to the project value. The

@@ -161,6 +161,18 @@ test('standalone sites in a mixed catalogue require their Solutions and packs bu
   assert.equal(broken.doctor.sites[1].ready, false);
 });
 
+test('readiness accepts a Solution root of loose metadata, as setup and Mirage do', async (t) => {
+  const { directory } = await fixture(t);
+  await fs.rm(path.join(directory, 'sources/solution/Other'), { recursive: true });
+  await write(
+    directory,
+    'sources/solution/Entities/sample_item/Entity.xml',
+    '<Entity><Name>sample_item</Name><EntityInfo><entity Name="sample_item"/></EntityInfo></Entity>',
+  );
+  const ready = await readyProject(directory, { config: configFile, processEnv: {} });
+  assert.equal(ready.ok, true, JSON.stringify(ready.paths.diagnostics));
+});
+
 test('the project check warns about a local resource file that does not exist', async (t) => {
   const { directory, config, save } = await fixture(t);
   const site = Object.keys(config.sites)[0];

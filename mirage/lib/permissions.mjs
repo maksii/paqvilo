@@ -518,6 +518,14 @@ export function buildPermissionModel(
     const relationship = relationships[String(rule.relationshipName ?? '').toLowerCase()];
     const ownRoleIds = ownExportedRoles(rule);
     const switchedOffInExport = above?.inactive ?? parent;
+    if (!above) {
+      // Kept with the permission: the inactive ones are not in the list (liquidJoinPermissions).
+      const roleIds = union(...[parent, ...exportedAncestors(parent)].map((other) => other.roleIds)).filter((roleId) =>
+        identityModel.roles.has(roleId),
+      );
+      const roles = roleIds.map((roleId) => identityModel.roles.get(roleId).name);
+      rule.inactiveSourceParent = { scope: parent.scope, roleIds, roles };
+    }
     const access = accessBelowInactive({
       rule,
       parent,
@@ -594,6 +602,7 @@ export function buildPermissionModel(
     rule.id = key;
     delete rule.observedOrphanParent;
     delete rule.observedOrphanAncestor;
+    delete rule.inactiveSourceParent;
     // A recompile starts from the exported Parent scope again.
     if (rule.observedUnlinkedParent) {
       rule.scope = 'parent';

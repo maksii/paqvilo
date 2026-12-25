@@ -215,6 +215,19 @@ test('a reset copies the export of each site anew, a preset with permissions rep
   assert.deepEqual(await runtime.open(), { contoso: 'x_a1', fabrikam: 'x_a1' });
 });
 
+test('a preset of local rules under the exported grants leaves each site its copies', async (t) => {
+  const { start } = await fixture(t);
+  let runtime = await start('contoso');
+  const rule = { id: 'local', entity: 'x_b1', operations: ['read'], scope: 'global', roles: ['Member'] };
+  await runtime.admin('contoso', 'POST', '/presets', { id: 'own', permissionSource: 'exported', permissions: [rule] });
+  await runtime.admin('contoso', 'POST', '/presets/own/apply', {});
+  await runtime.app.close();
+  // The second site starts after the preset.
+  runtime = await start('contoso', 'fabrikam');
+  await runtime.admin('contoso', 'PATCH', '/config', { permissionSource: 'configured' });
+  assert.deepEqual(await runtime.open(), { contoso: 'x_a1 x_a2 x_b1', fabrikam: 'x_b1 x_b2' });
+});
+
 test('a site without copies in a state of an earlier release gets them once', async (t) => {
   const { start, stateFile } = await fixture(t);
   let runtime = await start('contoso');

@@ -699,7 +699,8 @@ Selecting or merging a dataset fails before any data changes. `error.code` ident
 
 ## Dataset permissions
 
-A preset with `permissionSource: exported` normally uses only the portal's exported grants. To add the local
+A preset with `permissionSource: exported` normally uses only the portal's exported grants. The local rules that it
+lists count when you switch the grant source to `configured`, together with copies of the exported grants. To add the local
 rules declared by a particular fragment, set `additivePermissions: true` on its startup profile entry.
 
 ```yaml
@@ -864,9 +865,10 @@ cloudFlows: {
 - `runExportedServerLogic()` runs the trusted exported JavaScript in a worker with time and memory limits, with
   invocation context, site settings, user information and permission-scoped local Dataverse helpers. Writes need a
   verified HTTP write request; Liquid `serverlogic` calls are read-only and return `success`, `status_code`, `data` and
-  `raw_result`. External HTTP, connectors and custom APIs need a project handler. The worker limits resources; it is not
-  a sandbox for untrusted code. It has 32 MB of memory. It does not load the preloads of the process (`--import`,
-  `--require` or `NODE_OPTIONS`), except under the Node.js permission model.
+  `raw_result`. It reaches custom APIs, cloud flows and loopback HTTP services through the
+  [server logic bridges](operations.md#execution-boundary); any other host or connector needs a project handler. The
+  worker limits resources; it is not a sandbox for untrusted code. It has 32 MB of memory. It does not load the preloads
+  of the process (`--import`, `--require` or `NODE_OPTIONS`), except under the Node.js permission model.
 - `runExportedCloudFlow()` interprets supported request flows and activated Dataverse row triggers. Unsupported
   connectors, expressions and settings need project handlers or per-action mocks; see [operations](operations.md).
 
@@ -1229,7 +1231,9 @@ collision warning until you delete it.
   without snippet values. A manual override edit clears it.
 - Lazy data presets declare `configurationPreset` on the descriptor so listings and preflight stay inexpensive.
 - `configurationPresetDiagnostics(packOrPacks, { portal, metadata, options })` from `paqvilo/mirage/packs` checks packs
-  in project tests without generating lazy data; diagnostics carry IDs and messages, never override values.
+  in project tests without generating lazy data; diagnostics carry IDs and messages, never override values. Their codes
+  are `PACK_CONFIGURATION_PRESET_DUPLICATE`, `PACK_CONFIGURATION_PRESET_LINK_INVALID` and
+  `PACK_CONFIGURATION_PRESET_LINK_UNKNOWN`.
 
 ## Schema-directed pack datasets
 
