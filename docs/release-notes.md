@@ -953,6 +953,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - The web role memberships are `powerpagecomponent_mspp_webrole_contactset`, as online, and by the same naming rule
   `adx_webrole_contactset` for a standard site. Before, the names ended in `contacts`. Correct the address in clients. In an
   organization with several sites the sets hold the memberships of all of them. Rows of a data pack need no mapping for it.
+- On an enhanced site, web roles that a supplied state assigns in `simulator.contactRoles` count too when a Solution has the
+  contact table or the site names the membership table. Before, an empty table hid them and the contact had no role.
 - **A many-to-many link needs Append and Append To on both tables**, as recorded, over the Dataverse Web API and for a plug-in
   that runs as a user, also to remove the link. Before, one right on each side was enough. Without the others the answer is
   403 `0x80040220`. Add the missing privileges to the security role in your Solution; Dataverse needs them too.

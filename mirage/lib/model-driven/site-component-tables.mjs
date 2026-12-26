@@ -123,12 +123,10 @@ const MAPPING_RELATIONSHIPS = {
   ),
   Contact: mappingLookup('contact', 'contact', 'contactid', 'powerpagesusermapping_Contact_contact'),
   SystemUser: mappingLookup('systemuser', 'systemuser', 'systemuserid', 'powerpagesusermapping_SystemUser_systemuser'),
-  ParentCustomerId: mappingLookup(
-    'parentcustomerid',
-    'account',
-    'accountid',
-    'powerpagesusermapping_customer_accounts',
-  ),
+  ParentCustomerId: {
+    ...mappingLookup('parentcustomerid', 'account', 'accountid', 'powerpagesusermapping_customer_accounts'),
+    shared: [{ entity: 'contact', to: 'contactid', schemaName: 'powerpagesusermapping_customer_contacts' }],
+  },
 };
 // Live list-bh-notelinks facts, 2026-12-25; the lengths were not read.
 const RECORD_FILTER_COLUMNS = {

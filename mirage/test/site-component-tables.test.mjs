@@ -59,7 +59,12 @@ const STANDARD = {
   'Home.webpage.yml': `adx_webpageid: ${PAGE}\nadx_name: Home\nadx_partialurl: /\n`,
 };
 
-async function start(t, files, { permissions, own = {}, second } = {}) {
+// A Solution that has the contact table: it brings the platform's relationship to the web roles along.
+const CONTACT_SOLUTION = `<ImportExportXml><Entities><Entity><Name>contact</Name><EntityInfo><entity Name="contact"><attributes>
+<attribute PhysicalName="x_note"><Type>nvarchar</Type><Name>x_note</Name><LogicalName>x_note</LogicalName></attribute>
+</attributes></entity></EntityInfo></Entity></Entities></ImportExportXml>`;
+
+async function start(t, files, { permissions, own = {}, second, solution } = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-site-components-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   for (const [folder, contents] of Object.entries({ site: files, second: second ?? {} }))
@@ -68,6 +73,8 @@ async function start(t, files, { permissions, own = {}, second } = {}) {
       await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.writeFile(file, content);
     }
+  const solutionFile = path.join(root, 'solution.xml');
+  if (solution) await fs.writeFile(solutionFile, solution);
   const contact = { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' };
   const account = { entitySet: 'accounts', idColumn: 'accountid', nameColumn: 'name' };
   const accounts = [
@@ -85,6 +92,7 @@ async function start(t, files, { permissions, own = {}, second } = {}) {
       stateFile: path.join(root, 'state.json'),
       projectRoot: root,
       watch: false,
+      ...(solution ? { solutionRoots: [solutionFile] } : {}),
       ...(second ? { additionalPortals: [{ sourceDir: path.join(root, 'second'), port: 0 }] } : {}),
       dataverse: { enabled: true, tls: false, port: 0, tds: { enabled: false } },
       ...(initial ? { initial } : {}),
@@ -119,7 +127,7 @@ async function start(t, files, { permissions, own = {}, second } = {}) {
         ...(value ? { body: JSON.stringify(value) } : {}),
       });
       const text = await response.text();
-      return { status: response.status, body: text ? JSON.parse(text) : null };
+      return { status: response.status, body: text && !text.startsWith('<') ? JSON.parse(text) : text || null };
     };
     const portal = async (route, options) => {
       const response = await fetch(sim.url + route, options);
@@ -151,6 +159,7 @@ async function start(t, files, { permissions, own = {}, second } = {}) {
       identity: { id: ME, contactId: ME, accountId: PARENT, roles: ['Authenticated Users'] },
       live: {},
       endpoints: [],
+      ...own.simulator,
     },
   };
   return { ...(await run(initial)), again: () => run() };
@@ -560,9 +569,13 @@ test('the lookups of a user mapping have the names that the organization gives t
       ['powerpagesite_powerpagesusermapping', 'siteid_powerpagesite', 'powerpagesite'],
       ['powerpagesusermapping_Contact_contact', 'Contact', 'contact'],
       ['powerpagesusermapping_customer_accounts', 'ParentCustomerId', 'account'],
+      ['powerpagesusermapping_customer_contacts', 'ParentCustomerId', 'contact'],
       ['powerpagesusermapping_SystemUser_systemuser', 'SystemUser', 'systemuser'],
     ],
   );
+  // The two relationships of ParentCustomerId are one navigation property.
+  const { body: metadata } = await organization('GET', '$metadata', undefined, { accept: 'application/xml' });
+  assert.equal(metadata.match(/<NavigationProperty Name="ParentCustomerId"/g).length, 1);
 });
 
 // @test-kind contract: a state of an earlier version declares the user mappings without their relationships
@@ -587,28 +600,72 @@ test('web role memberships of a data pack without a mapping have the platform na
   for (const [files, table, role] of [
     [enabled(enhancedSite()), MEMBERSHIPS.slice(0, -3), 'powerpagecomponentid'],
     [STANDARD, 'adx_webrole_contact', 'adx_webroleid'],
-  ])
-    for (const mapping of [
-      undefined,
-      { entitySet: `${table}s`, idColumn: `${table}id`, relationships: {}, inferred: true },
-    ]) {
-      const row = { [`${table}id`]: guid(77), contactid: ME, [role]: ROLE };
-      const own = { tables: { [table]: [row] }, ...(mapping ? { mappings: { [table]: mapping } } : {}) };
-      const { sim, organization } = await start(t, files, { own });
-      const { status, body } = await organization('GET', `${table}set`);
-      assert.equal(status, 200, JSON.stringify(body));
-      assert.deepEqual(
-        body.value.map((entry) => [entry[`${table}id`], entry.contactid, entry[role]]),
-        [[guid(77), ME, ROLE]],
-      );
-      assert.equal((await organization('GET', `${table}s`)).status, 404);
-      const definition = await organization(
-        'GET',
-        `EntityDefinitions(LogicalName='${table}')?$select=EntitySetName,IsIntersect`,
-      );
-      assert.deepEqual([definition.body.EntitySetName, definition.body.IsIntersect], [`${table}set`, true]);
-      assert.equal(sim.store.siteMembership(table), true);
-    }
+  ]) {
+    const inferred = { entitySet: `${table}s`, idColumn: `${table}id`, relationships: {}, inferred: true };
+    // An earlier version stored this one for a Solution with the contact table.
+    const named = { ...inferred, entitySetSource: 'pluralized', intersect: true, metadataSources: [] };
+    for (const mapping of [undefined, inferred, named])
+      for (const solution of [undefined, CONTACT_SOLUTION]) {
+        const row = { [`${table}id`]: guid(77), contactid: ME, [role]: ROLE };
+        const own = { tables: { [table]: [row] }, ...(mapping ? { mappings: { [table]: mapping } } : {}) };
+        const { sim, organization, again } = await start(t, files, { own, solution });
+        const check = async (site, read, when) => {
+          const label = `${table} ${when} ${JSON.stringify(mapping)} ${Boolean(solution)}`;
+          const { status, body } = await read('GET', `${table}set`);
+          assert.equal(status, 200, label);
+          assert.deepEqual(
+            body.value.map((entry) => [entry[`${table}id`], entry.contactid, entry[role]]),
+            [[guid(77), ME, ROLE]],
+          );
+          assert.equal((await read('GET', `${table}s`)).status, 404, label);
+          const definition = await read(
+            'GET',
+            `EntityDefinitions(LogicalName='${table}')?$select=EntitySetName,IsIntersect`,
+          );
+          assert.deepEqual([definition.body.EntitySetName, definition.body.IsIntersect], [`${table}set`, true], label);
+          assert.equal(site.store.siteMembership(table), true, label);
+        };
+        await check(sim, organization, 'start');
+        await sim.reload();
+        await check(sim, organization, 'reload');
+        await sim.close();
+        const next = await again();
+        await check(next.sim, next.organization, 'restart');
+        await next.sim.close();
+      }
+  }
+});
+
+// @test-kind contract: the roles that a state assigns to a contact count until a membership is stored
+test('naming the membership table hides no assigned web role', async (t) => {
+  const table = MEMBERSHIPS.slice(0, -3);
+  const reviewer = guid(70);
+  const site = {
+    ...enabled(enhancedSite()),
+    ...Object.fromEntries([component(reviewer, 11, 'Reviewer', { authenticatedusersrole: false })]),
+  };
+  const setting = Object.fromEntries([component(guid(71), 9, `Webapi/${table}/enabled`, { value: 'true' })]);
+  const own = { simulator: { contactRoles: [{ contactId: ME, roleId: reviewer }] } };
+  for (const [files, solution] of [
+    [site],
+    [site, CONTACT_SOLUTION],
+    [{ ...site, ...setting }],
+    [{ ...site, ...setting }, CONTACT_SOLUTION],
+  ]) {
+    const { sim, organization } = await start(t, files, { own, solution });
+    const roles = async () =>
+      (await organization('GET', MEMBERSHIPS)).body.value
+        .filter((row) => row.contactid === ME)
+        .map((row) => row.powerpagecomponentid)
+        .sort((a, b) => a.localeCompare(b));
+    // The other role is the one of the configured persona.
+    assert.deepEqual(await roles(), [ROLE, reviewer]);
+    const link = `contacts(${ME})/${table}(${reviewer})/$ref`;
+    assert.equal((await organization('DELETE', link)).status, 204);
+    assert.deepEqual(await roles(), [ROLE]);
+    assert.equal(sim.store.siteMembership(table), true);
+    await sim.close();
+  }
 });
 
 // @test-kind contract: a mapping that the project declares stays as it is

@@ -5845,8 +5845,13 @@ export class DataStore {
    * transaction. Local mode only: with live data the memberships stay read-only (assertWritable).
    */
   storeSiteMembership(logical) {
+    if (own(this.state.tables, logical) || this.liveData() || !this.siteMembership(logical)) return;
     const derived = this.virtualTable(logical);
-    if (!derived?.mapping?.siteMembership || own(this.state.tables, logical) || this.liveData()) return;
+    // No site with this data model derives it: the Solutions or the sources only name it.
+    if (!derived) {
+      this.state.tables[logical] = [];
+      return;
+    }
     this.#addPlatformMapping(logical, clone(derived.mapping));
     // Row by row: a journaled state file takes the rows of a new table from the row operations only.
     const rows = [];
