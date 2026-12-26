@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import net from 'node:net';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createServer, build } from 'vite';
 import { createSimulator } from '../api.mjs';
 import { codeApps } from '../lib/code-apps-vite.mjs';
+import { holdLoopbackPort } from '../lib/loopback-port.mjs';
 import { sharedBrowser } from './shared-browser.mjs';
 import { ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 
@@ -88,9 +88,8 @@ test('two ordinary SDK Vite apps load, switch, edit and debug through the local 
   const servers = {},
     vites = {};
   for (const name of ['alpha', 'beta']) {
-    // Vite treats port 0 as its default port; reserve an OS-selected port before starting it.
-    const reservation = net.createServer();
-    await new Promise((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+    // Vite treats port 0 as its default port; reserve a port before starting it.
+    const reservation = await holdLoopbackPort();
     const port = reservation.address().port;
     await new Promise((resolve) => reservation.close(resolve));
     const vite = await createServer({
