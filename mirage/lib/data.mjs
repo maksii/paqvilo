@@ -155,6 +155,7 @@ import {
   openViewJoins,
   DIRECT_PARENT_OF_READ,
   isParentOfRead,
+  PARENT_OF_READ,
   parentRight,
   opensEveryRow,
   permissionPathTables,
@@ -2101,6 +2102,12 @@ const UNCHECKED_MOVE_RIGHTS = [
     ['read', 'append'],
     ['read', 'update', 'appendTo'],
   ],
+];
+// The same with enhanced authorization, where Dataverse then refuses a row outside the mapped user's scope (recorded 2026-12-26,
+// two runs each).
+const ENHANCED_MOVE_RIGHTS = [
+  [EVERY_RIGHT, EVERY_RIGHT],
+  [EVERY_RIGHT.filter((right) => right !== 'read'), EVERY_RIGHT],
 ];
 // The creates without the contact or the account of the visitor that are recorded, two runs each: the scope and the exact
 // rights of the permission, and whether the visitor is signed in. By default the create is a Web API request that names no
@@ -5991,8 +5998,10 @@ export class DataStore {
    * `ownerless` adds the recorded permissions that let a visitor without a contact create a row (createRules).
    */
   rules(entity, operation, identity = {}, { ownerless = false } = {}) {
-    // Recorded under standard authorization only: a mapped security role still needs Read on the parent table.
-    if (isParentOfRead(operation) && this.enhancedAuthorization()) return this.rules(entity, 'read', identity);
+    const enhanced = isParentOfRead(operation) && this.enhancedAuthorization();
+    // The chains that are not recorded without Read also need it in the mapped security role. In the recorded ones the role is
+    // not asked: a generated role without Read on the parent table answered as one with it (2026-12-26, two runs).
+    if (enhanced && operation === PARENT_OF_READ) return this.rules(entity, 'read', identity);
     // "Disable anonymous access", a tenant governance
     // control that the export can't show: observed.anonymousDataAccess "blocked" keeps
     // anonymous visitors from reading Dataverse data even when a table permission grants
@@ -6022,7 +6031,7 @@ export class DataStore {
       (p) =>
         onTable(p) &&
         (p.scope !== 'custom' || this.portalAuthorization?.customAccessEnabled?.()) &&
-        grantsRight(p, operation) &&
+        grantsRight(p, operation, { enhanced }) &&
         recordedRequest(p, operation, identity, alone(p)) &&
         held(p),
     );
@@ -9109,6 +9118,7 @@ export class DataStore {
         ],
         identity,
       );
+    this.assertMappedUserReads(mapping, previous, row, identity);
   }
   /**
    * The relationships to validate. A polymorphic lookup has one single-valued relationship per target table, all with the
@@ -9175,10 +9185,11 @@ export class DataStore {
       return;
     if (!target && uncheckedLookup(mapping.logicalName, relationship.from, targetMapping.logicalName)) return;
     if (!target) throw new DataError('Lookup target does not exist', 400, 'InvalidLookup');
-    if (lookupReference)
-      return this.assertAssociationPermissions(mapping, previous, targetMapping, target, identity, {
-        sourceOnly: true,
-      });
+    if (lookupReference) {
+      this.assertAssociationPermissions(mapping, previous, targetMapping, target, identity, { sourceOnly: true });
+      links.push({ targetMapping, target, emptied: false });
+      return;
+    }
     // A configured form's server-owned current-contact stamp is not an
     // explicit visitor lookup. Target existence, other fields and plugin
     // changes still follow the same validation path.
@@ -9204,8 +9215,35 @@ export class DataStore {
    */
   assertMappedUserLink(rights, identity) {
     if (!this.associationEnforced() || !this.enhancedAuthorization() || identity?.dataverse) return;
+    if (!this.enforcesPermissions()) return;
     for (const [mapping, operation, row] of rights)
       this.portalAuthorization.assertPrivilege(identity, mapping, operation, row);
+  }
+  /**
+   * What Dataverse asks of the visitor's mapped user for a create or an update, signed in or not: Read on the written table,
+   * whatever the scope of its permission. An update that a Parent scope gives and that changes the lookup to the parent row
+   * also needs Read on the row as it is now, so a visitor cannot empty that lookup, which takes the row away from them. A
+   * delete asks neither. Recorded 2026-12-26, two runs each, through the portal's Web API with enhanced authorization, the
+   * first also in a basic form; under standard authorization these writes are accepted. That another permission only reads the
+   * changed row is not recorded: the visitor also needs Write on it, as it is now.
+   */
+  assertMappedUserReads(mapping, previous, row, identity) {
+    if (!this.enhancedAuthorization() || identity?.dataverse || identity?.admin) return;
+    if (!this.enforcesPermissions()) return;
+    this.portalAuthorization.assertWriterReads(identity, mapping, { create: !previous });
+    if (!previous || !this.associationEnforced() || !this.leavesParentRow(mapping, previous, row, identity)) return;
+    if (!this.updatesThroughParent(mapping, previous, row, identity)) return;
+    this.portalAuthorization.assertPrivilege(identity, mapping, 'read', row);
+    this.assertAllowed(mapping.logicalName, 'update', row, identity);
+  }
+  /** Whether an update changes the lookup to the parent row of a Parent scope that gives the visitor the right to it. */
+  leavesParentRow(mapping, previous, row, identity) {
+    return this.rules(mapping.logicalName, 'update', identity).some(
+      ({ scope, relationship }) =>
+        scope === 'parent' &&
+        relationship?.from &&
+        !equal(scalar(field(row, relationship.from)), scalar(field(previous, relationship.from))),
+    );
   }
   /** The same for a many-to-many link; not for a caller that asks for the portal's own checks only (option `portalChecks`). */
   assertMappedUserPair({ mapping, row, targetMapping, target, options, identity }) {
@@ -9243,23 +9281,26 @@ export class DataStore {
    * Whether a PUT of the `$ref` of the lookup `relationship` leaves the row that it names unchecked, where a bind of the same
    * lookup is checked (option `lookupReference`). Recorded 2026-12-24 under standard authorization for a signed-in visitor
    * and a `row` in reach through a Parent permission of this lookup, directly below a Contact permission, with the two sets
-   * of rights of UNCHECKED_MOVE_RIGHTS (two runs each). Other sets were not recorded.
+   * of rights of UNCHECKED_MOVE_RIGHTS (two runs each), and with enhanced authorization ENHANCED_MOVE_RIGHTS, where Dataverse
+   * checks the row (validateBindings). Other sets were not recorded.
    */
   setsReferenceUnchecked(mapping, row, relationship, identity) {
-    if (!row || !identity?.contactId || !this.associationEnforced() || this.enhancedAuthorization()) return false;
-    return UNCHECKED_MOVE_RIGHTS.some(([parentRights, childRights]) => {
-      const parents = this.rules(relationship.entity, 'append', identity).filter(
-        (rule) => rule.scope === 'contact' && exactRights(rule, parentRights),
-      );
-      return this.rules(mapping.logicalName, 'update', identity).some(
-        (rule) =>
-          rule.scope === 'parent' &&
-          exactRights(rule, childRights) &&
-          equal(rule.relationship?.from, relationship.from) &&
-          parents.some(({ id }) => equal(id, rule.parentPermissionId)) &&
-          this.allowed(mapping.logicalName, 'update', row, identity, new Set(), rule.id),
-      );
-    });
+    if (!row || !identity?.contactId || !this.associationEnforced()) return false;
+    return (this.enhancedAuthorization() ? ENHANCED_MOVE_RIGHTS : UNCHECKED_MOVE_RIGHTS).some(
+      ([parentRights, childRights]) => {
+        const parents = this.rules(relationship.entity, 'append', identity).filter(
+          (rule) => rule.scope === 'contact' && exactRights(rule, parentRights),
+        );
+        return this.rules(mapping.logicalName, 'update', identity).some(
+          (rule) =>
+            rule.scope === 'parent' &&
+            exactRights(rule, childRights) &&
+            equal(rule.relationship?.from, relationship.from) &&
+            parents.some(({ id }) => equal(id, rule.parentPermissionId)) &&
+            this.allowed(mapping.logicalName, 'update', row, identity, new Set(), rule.id),
+        );
+      },
+    );
   }
   /**
    * Power Pages table permissions define Append as attaching another record to the specified record and Append To as
@@ -9297,12 +9338,7 @@ export class DataStore {
    * runs: a visitor may empty the lookup of an own row and loses it); the association rights guard a new parent row.
    */
   assertUpdatedRow(mapping, previous, row, identity) {
-    if (
-      this.associationEnforced() &&
-      !this.enhancedAuthorization() &&
-      this.updatesThroughParent(mapping, previous, row, identity)
-    )
-      return;
+    if (this.associationEnforced() && this.updatesThroughParent(mapping, previous, row, identity)) return;
     this.assertAllowed(mapping.logicalName, 'update', row, identity);
   }
   updatesThroughParent(mapping, previous, row, identity) {
@@ -9325,13 +9361,31 @@ export class DataStore {
     );
   }
   /**
+   * What Dataverse asks for a list of notes, also as fetchXml, with enhanced authorization: Read on the parent table of the
+   * note in the mapped user's security role, although a single note and the rows of another child table do without it. Below
+   * a Global permission it asks nothing, nor beside a Global permission on notes. Recorded 2026-12-26, two runs, below a
+   * Contact and a Global permission; every other scope is refused as the Contact one. A Liquid page lists them (recorded).
+   */
+  assertNotesListed(logical, identity = {}) {
+    if (logical !== 'annotation' || !this.enhancedAuthorization()) return;
+    if (identity.admin || this.state.settings?.permissionMode === 'permissive') return;
+    if (this.rules('annotation', 'read', identity).some(opensEveryRow)) return;
+    for (const { parent } of this.portalPermissionSteps(identity, [['annotation', 'read']])) {
+      if (!parent) continue;
+      const [table, right, permissionId] = parent;
+      const permission = this.rules(table, right, identity).find(({ id }) => equal(id, permissionId));
+      if (permission && !opensEveryRow(permission))
+        this.portalAuthorization.assertPrivilege(identity, this.resolveMapping(table), 'read');
+    }
+  }
+  /**
    * The refusal of a new row whose lookup names a parent row that a Parent scope does not reach: the portal refuses the
    * association, not the create (recorded 2026-12-24, two runs). Null when the association is allowed.
    */
   parentAssociationDenial(mapping, row, identity) {
     if (!this.associationEnforced()) return null;
     for (const rule of this.createRules(mapping, row, identity)) {
-      const { scope, relationship, parentPermissionId } = rule;
+      const { scope, relationship } = rule;
       if (this.webApiCreatedRows.has(row) && recordedUnboundCreate(rule, identity)) {
         // Recorded with these creates: another contact or account than the visitor's is refused as an association.
         const link = { entity: scope, from: permissionGrantColumn(rule, mapping.idColumn) };
@@ -9339,15 +9393,21 @@ export class DataStore {
         if (refused) return refused;
       }
       if (scope !== 'parent' || relationship?.intersect || !relationship?.from) continue;
-      // A parent permission without Read was not recorded: that create keeps its own refusal.
-      const readable = this.rules(relationship.entity, 'read', identity).some(({ id }) =>
-        equal(id, parentPermissionId),
-      );
-      if (!readable) continue;
+      if (!this.parentOpensCreate(rule, identity)) continue;
       const denial = this.associationDenial(mapping, row, relationship, identity);
       if (denial) return denial;
     }
     return null;
+  }
+  /**
+   * Whether the parent permission of `rule` lets a create reach the check of its lookup. Without Read that was recorded with
+   * enhanced authorization only (2026-12-26, two runs): elsewhere such a create keeps its own refusal.
+   */
+  parentOpensCreate(rule, identity) {
+    const right = this.enhancedAuthorization()
+      ? parentRight('create', rule, { direct: true, signedIn: !isAnonymous(identity) })
+      : 'read';
+    return this.rules(rule.relationship.entity, right, identity).some(({ id }) => equal(id, rule.parentPermissionId));
   }
   /** The refusal of the association of `row` with the row that its lookup names now, or null. */
   associationDenial(mapping, row, relationship, identity) {
@@ -9701,13 +9761,7 @@ export class DataStore {
     // privilege: Create 10 and 20 run, then 412 0x80040237); assertUniqueIdentity runs again before the row is stored.
     const throughParent = this.createsThroughParent(options);
     if (options.webApiCreate === true) this.webApiCreatedRows.add(row);
-    if (
-      !throughParent &&
-      !identity.admin &&
-      this.state.settings.permissionMode !== 'permissive' &&
-      !this.createRules(m, row, identity).length
-    )
-      this.assertAllowed(m.logicalName, 'create', row, identity);
+    if (!throughParent) this.assertCreateOffered(m, row, identity);
     row.createdon ??= this.recordStamp();
     row.modifiedon ??= row.createdon;
     const derivedTargetColumns = new Set(
@@ -10973,6 +11027,16 @@ export class DataStore {
       this.allowed(mapping.logicalName, 'update', row, identity, new Set(), parent.id),
     );
   }
+  /** Whether table permissions and the roles of mapped users decide; the permissive mode lets every local identity write. */
+  enforcesPermissions() {
+    return this.state.settings?.permissionMode !== 'permissive';
+  }
+  /** Refuses a create on a table where no table permission gives the visitor Create, before anything else looks at the row. */
+  assertCreateOffered(mapping, row, identity) {
+    if (identity.admin || !this.enforcesPermissions()) return;
+    if (!this.createRules(mapping, row, identity).length)
+      this.assertAllowed(mapping.logicalName, 'create', row, identity);
+  }
   /**
    * Whether a write creates a row through the collection of a parent that decides it: with Write on the parent, and without
    * Read, Append and Append To on it or a right on the new row's table.
@@ -11131,6 +11195,7 @@ export class DataStore {
     const input = { ...target, [relationship.to]: value };
     const next = this.touchRow(target, input, this.systemColumnsFor(options.systemColumns, targetMapping, input));
     if (!throughParent) this.assertUpdatedRow(targetMapping, context.target, next, identity);
+    if (!throughParent) this.assertMappedUserReads(targetMapping, context.target, next, identity);
     const relinkTarget = {
       [relationship.to]: clone(value),
       [targetMapping.idColumn]: target[targetMapping.idColumn],
@@ -12092,6 +12157,8 @@ export class DataStore {
           totalRecordCountLimit: 500,
         }
       : validated;
+    // The portal does not send a Liquid query of a table that the visitor may not read: its count is 0, not -1 (recorded).
+    if (plan.liquid && !identity.admin && options.permissionQuery?.permissionGranted === false) plan.returnTotal = true;
     // Native Liquid keeps an omitted returntotalrecordcount omitted in its
     // exposed query and returns -1; no count is injected.
     if (

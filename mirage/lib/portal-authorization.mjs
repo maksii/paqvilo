@@ -421,6 +421,7 @@ export function createPortalAuthorization({
     for (const role of roles) out.set(securityRoleId(role.id), { name: role.name, grants: new Map() });
     for (const rule of permissions)
       addDerivedRule({
+        store,
         out,
         roles,
         byId,
@@ -791,6 +792,32 @@ export function createPortalAuthorization({
           operation: operation.toLowerCase(),
           ...(row ? { row } : {}),
         });
+    },
+    /**
+     * Refuses a create or an update of a visitor whose mapped user has no Read on the written table. For a create Dataverse
+     * asks it of the owner of the new row, who is the mapped user: with the text of that check, but the code of a missing
+     * privilege (recorded). `writerReads` lets a basic form show the text (recorded).
+     */
+    assertWriterReads(identity, mapping, { create = false } = {}) {
+      const { user } = this.principal(identity);
+      if (!user) return;
+      const { logicalName } = mapping;
+      try {
+        if (create)
+          principals.assertOwnerReads({
+            owner: { id: user.systemuserid, logical_name: 'systemuser' },
+            mapping,
+            caller: user,
+            create,
+            objectTypeCode: store.objectTypeCode?.(logicalName),
+            displayName: store.recordPipeline?.organizationApi?.metadata?.displayName?.(logicalName),
+          });
+        else this.assertPrivilege(identity, mapping, 'read');
+      } catch (error) {
+        error.writerReads = true;
+        if (error.code === 'PrivilegeDenied') error.details.innerCode = '0x80040220';
+        throw error;
+      }
     },
     /** Refuses a column the visitor's mapped user may not write, for a value the portal write itself leaves out. */
     assertColumnWrite(identity, logical, column, operation, id) {

@@ -14,9 +14,9 @@ FetchXML queries that cannot produce a paging cookie, such as the local linked-c
 Mirage ends the series at that boundary. The total count and cookie-capable query paths retain their own limits.
 
 Power Pages Liquid `{% fetchxml %}` accepts `count="0"` and uses the default page size. The executed XML retains the
-authored zero. Other FetchXML endpoints use their own count validation. The default local Liquid profile supplies a
-total for ordinary paging when `returntotalrecordcount` is omitted. The `native-classic` permission profile returns
-`-1` for that omission on admitted Liquid queries.
+authored zero. Other FetchXML endpoints use their own count validation. `results.total_record_count` is the number of
+matching rows only when the query has `returntotalrecordcount="true"`. Without it the value is `-1`, and `0` for a table
+that the visitor may not read, as recorded on hosted sites.
 
 Local identities come from request sessions. Exported table permissions, web roles and parent, contact, account and self
 relationships control queries and writes when enforcement is on. Page access and table access are separate; metadata
@@ -861,7 +861,8 @@ without it. The hosted site may show the rows, so do not rely on a missing Read 
   writes through the [collection of the parent row](#parent-scope-create) have their own recorded rules.
 - A many-to-many relationship between two tables of the chain, or a chain or a write over a lookup to the same table.
 - A visitor who is not signed in.
-- [Enhanced authorization](#enhanced-authorization).
+
+A site with enhanced authorization has [rules of its own](#rows-below-a-parent-permission-under-enhanced-authorization).
 
 Also not recorded: the Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor
 has no Read on the parent table through another permission. With such a permission, that one decides.
@@ -1402,7 +1403,8 @@ Without Append on the parent the `PUT` answers 403 `90040106`.
   the parent table does not keep these rows away from its other rows: check which web roles have Write and Append To on the
   child table.
 - A `POST` of the same `$ref` checks the named row. Everything else is not recorded, and Mirage checks the named row there:
-  other sets of rights, another scope of the parent, a visitor who is not signed in and enhanced authorization.
+  other sets of rights, another scope of the parent and a visitor who is not signed in.
+- With [enhanced authorization](#rows-below-a-parent-permission-under-enhanced-authorization) Dataverse refuses such a move.
 
 A `DELETE` of the `$ref` of a lookup or of a one-to-many link asks `Webapi/<table>/fields` for no name, from the parent or
 from the child (recorded 2026-12-24, two runs). A `PUT` asks for the lookup in the fields of the child, and a `POST` for the
@@ -1446,8 +1448,9 @@ Writes through the one-to-many collection of a row, with a Parent scope on the c
   the rights on both tables there.
 - The rest is not recorded: a Self or Parent scope of the parent, fewer rights under a Global or an Account permission, and
   enhanced authorization. There Mirage asks for more: the `POST` needs Read, Write and Append To on the parent and Create, Write and
-  Append on the child, and the `DELETE` the same without Create. The new row gets its parent after the create, so a Parent
-  permission must also admit [a create without a parent](#parent-scope-create).
+  Append on the child, and the `DELETE` the same without Create. With enhanced authorization
+  [Dataverse refuses the `DELETE`](#rows-below-a-parent-permission-under-enhanced-authorization) also with every right. The
+  new row gets its parent after the create, so a Parent permission must also admit [a create without a parent](#parent-scope-create).
 
 #### OData permission queries
 
@@ -1590,6 +1593,50 @@ The Dataverse refusal says `Common Data Service error occurred.`; its inner erro
 example `prvAppendNote`. Nothing is written. Recorded 2026-12-25 through the Web API of a site with enhanced authorization off
 and on, each right taken away alone. Basic forms, subgrids and server logic follow the same rule in Mirage, which is not
 recorded. A link through the collection of a one-to-many relationship asks both checks for one and the same pair.
+
+### Rows below a parent permission under enhanced authorization
+
+Read on a parent permission is not needed here either (recorded 2026-12-26, two runs each, through the Web API, a signed-in
+visitor, lookups). Its scope still decides which rows the visitor reaches: every request on a row of another contact is
+refused and changes nothing.
+
+| Parent permission                                       | Rows below it                                                                                                |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Contact, Account or Global, every right except Read     | As with Read: list, by id, `fetchXml`, create, update, move, add with the parent's collection `$ref`, delete |
+| Contact with Write only, Create only or no right at all | Read, update and delete. A link needs Append and Append To: 403 `90040106` without them                      |
+| A chain of three from a Contact one, all but Read       | As with Read, with Read missing on the first, the middle one or both                                         |
+
+Dataverse then checks the mapped user, and refuses these requests with 403 `9004010D`. Nothing is written. Standard
+authorization accepts all of them:
+
+| Request                                                                                  | Inner error                                                             |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| List of notes, also as `fetchXml`, without Read on the Contact permission above them     | `0x80040220`, the missing `prvRead` of the parent table                 |
+| Create or update of a row whose own table permission lacks Read                          | `0x80040220`, the missing `prvRead` of the table                        |
+| Take a row from its parent: `DELETE` of the `$ref`, from either side, or an empty lookup | `0x80048306`, no `ReadAccess`: the visitor could not read it afterwards |
+| `PUT` of the lookup's `$ref` that names a parent row of another contact                  | `0x80048306`, no `AppendToAccess` to that row                           |
+
+So a permission with Create only, as many contact forms have it, saves nothing on such a site, also for a visitor who is
+not signed in: add Read to it. An insert form shows itself again with the text of Dataverse, "Read Privilege Check For Owner
+failed with exception: …". A delete does not need Read. Recorded with a Global and a Parent permission on the table; Mirage
+follows the same rule for the other scopes and for updates by a form.
+
+One note by its id is read without Read on the parent permission. The list is read too when the parent permission or a
+second permission on notes is Global, and always by a Liquid `fetchxml`.
+
+The read of the row after an update is asked only when the update changes the lookup to the parent row. Activity tables,
+custom ones included, are checked with the activity privileges (`prvReadActivity`). The permissive mode of Mirage asks a
+mapped user for nothing.
+
+Not recorded, so Mirage asks for Read on the parent permission or refuses: the Self scope, a many-to-many relationship
+in the chain, more than three permissions, a `fetchXml` read of another table that joins notes, a Global or Account
+permission or one in a chain that lacks more than Read, a list of notes below an Account permission, and rows below a
+parent permission for a visitor who is not signed in. When Read is added by hand to the security role that the site
+generated, the hosted site also opens the parent table. Mirage keeps it closed: give the table permission Read.
+
+When the only permission of a table was switched off, the hosted site left its privileges in the generated role, and
+visitors, signed in or not, kept every right of it. That was measured for up to 12 minutes. Mirage takes it away at once.
+Check on the hosted site that it is gone.
 
 ## Column security on portal reads
 

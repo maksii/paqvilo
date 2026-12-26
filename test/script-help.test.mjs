@@ -209,6 +209,7 @@ const MODULES = new Map([
   ['code-review.config.mjs', 'configuration imported by code-review.mjs'],
   ['consumer-tool-smoke.mjs', 'installed-tool checks imported by package-smoke.mjs'],
   ['dependency-risk-acceptance.mjs', 'risk acceptance data imported by audit-dependencies.mjs'],
+  ['exit-code-reporter.mjs', 'test reporter that the test scripts of both packages load'],
   ['npm-cli.mjs', 'npm CLI path helper imported by other scripts'],
   ['npm-pack.mjs', 'npm pack result reader imported by other scripts'],
   ['package-dependency-evidence.mjs', 'lockfile comparison imported by package-smoke.mjs'],

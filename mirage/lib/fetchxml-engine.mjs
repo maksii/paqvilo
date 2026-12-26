@@ -827,7 +827,9 @@ function nameLinks(links, generated) {
  * through its own object model, which drops unmodelled attributes; they are
  * ignored and reported in plan.diagnostics. The documented Liquid `xml`
  * output shows count="5000" page="1" returntotalrecordcount="true" added
- * when absent, so the portal profile reports total_record_count by default.
+ * when absent, so the portal profile reports total_record_count by default,
+ * except to the Liquid tag: without the attribute the hosted sites answered -1
+ * there (recorded on three sites, last 2026-12-26).
  */
 /**
  * The link-entity an entityname names among the joined `links`, or null for the root itself: by its exact alias, else by a
@@ -979,7 +981,8 @@ export function planFetch(
     );
   const datasource = fetch.attrs.datasource;
   assertDatasource(datasource, { dataverseIdentity, dataverseWebApi });
-  const injectedTotal = profile === 'portal' && top == null && !aggregate && fetch.attrs.returntotalrecordcount == null;
+  const injectedTotal =
+    profile === 'portal' && !liquid && top == null && !aggregate && fetch.attrs.returntotalrecordcount == null;
   return {
     limits,
     fetch,

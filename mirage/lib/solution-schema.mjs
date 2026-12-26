@@ -1,4 +1,5 @@
 import { throwIfAborted } from './start-signal.mjs';
+import { standardTableDef } from './dataverse-standard.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -733,6 +734,13 @@ function tableGridFacts(node) {
     });
   }
 }
+/**
+ * The SchemaName of a table: the entity Name of the export, also when it is in lower case (compared 2026-12-26 with the
+ * definitions of an organization: 465 of its 661 custom tables have one in lower case, and a privilege is named after it, as
+ * prvReadx_order). An export can write a standard table in lower case too, whose SchemaName the standard catalogue knows.
+ */
+const tableSchemaName = (name, logical) =>
+  /[A-Z]/.test(name) || (name.includes('_') && !standardTableDef(logical)) ? name : undefined;
 function entityFacts(node, info) {
   const entityInfo = child(node, 'EntityInfo');
   const header = child(entityInfo, 'entity') ?? entityInfo;
@@ -769,9 +777,7 @@ function entityFacts(node, info) {
   return compact({
     logicalName: logical,
     grid: tableGridFacts(node),
-    // A mixed-case entity Name is the table's SchemaName (bp_DefaultApplication). A lowercase Name is the logical name, and its
-    // SchemaName is not in the export, so the privilege noun stays the capitalised logical name.
-    schemaName: /[A-Z]/.test(String(header?.attrs?.Name ?? '')) ? String(header.attrs.Name).trim() : undefined,
+    schemaName: tableSchemaName(String(header?.attrs?.Name ?? '').trim(), logical),
     entitySetName: valid(h('EntitySetName')) ? h('EntitySetName') : undefined,
     logicalCollectionName: valid(h('LogicalCollectionName') ?? h('CollectionName'))
       ? (h('LogicalCollectionName') ?? h('CollectionName'))

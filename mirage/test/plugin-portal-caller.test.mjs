@@ -34,6 +34,8 @@ function fixture({ enhanced = true } = {}) {
     },
   });
   store.portalAuthorization = {
+    describe: () => ({ model: enhanced ? 'enhanced' : 'standard' }),
+    assertWriterReads: () => {},
     principalId: () => (enhanced ? MAPPED_USER : null),
     readerUser: () => (enhanced ? { systemuserid: MAPPED_USER } : { systemuserid: APP_USER }),
     applicationUserId: () => APP_USER,

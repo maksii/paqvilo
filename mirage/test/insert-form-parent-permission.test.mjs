@@ -50,11 +50,11 @@ const permission = (id, table, scope, rights, extra = {}) =>
 
 /**
  * The insert form of x_ticket, whose Parent permission is below the permission that `root` describes: Self on contact, or on
- * x_customer. With `own` it is a Contact permission of its own with these rights instead.
+ * x_customer. With `own` it is a Contact permission of its own (or one with the scope `ownScope`) with these rights instead.
  */
 async function insertSite(
   t,
-  { scope, inactive = false, own = null, form = '', files = {}, rights = [], extend = () => {} },
+  { scope, inactive = false, own = null, ownScope = 'contact', form = '', files = {}, rights = [], extend = () => {} },
 ) {
   const [table, above] = scope === 'self' ? ['contact', 'x_contact_tickets'] : ['x_customer', 'x_customer_tickets'];
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'insert-form-solution-'));
@@ -75,10 +75,10 @@ async function insertSite(
       'tickets.tablepermission.yml': permission(
         LEAF,
         'x_ticket',
-        own ? 'contact' : 'parent',
+        own ? ownScope : 'parent',
         own ?? ['read', 'create', 'write', 'delete', 'append', 'appendto'],
         own
-          ? { adx_contactrelationship: above }
+          ? ownScope === 'contact' && { adx_contactrelationship: above }
           : { adx_parententitypermission: PARENT, adx_parentrelationship: above },
       ),
     },
@@ -711,6 +711,33 @@ test('the create dialog of a subgrid sends no Associate where that is not record
         ['create'],
       );
     });
+});
+
+// @test-kind observation: online-behaviour-parity list-bk-enhancedread (2026-12-26, a site with enhanced authorization, two runs): an insert form of a table with a Global permission saves with every right, and without Read it shows itself again with the text of Dataverse
+test('an insert form shows why Dataverse refuses a visitor without Read on the table', async (t) => {
+  const rights = ['read', 'create', 'write', 'delete', 'append', 'appendto'];
+  for (const [own, files, saved] of [
+    [rights, ENHANCED, true],
+    [rights.slice(1), ENHANCED, false],
+    [['create', 'write'], ENHANCED, false],
+    [['create'], ENHANCED, false],
+    [['create'], {}, true],
+  ]) {
+    const site = await insertSite(t, { scope: 'contact', own, ownScope: 'global', files });
+    const label = `${Object.keys(files)} ${own}`;
+    const answer = await site.submit('new', 'InsertButton', { x_name: 'new', ...posted(null) });
+    assert.equal(answer.status, 200, label);
+    assert.equal(Boolean(site.ticket('new')), saved, label);
+    if (saved) assertSaved(answer, 'posted on a page');
+    else {
+      assert.match(answer.html, /class="entity-form/, label);
+      assert.match(
+        answer.html,
+        /id="MessagePanel"[^]*Read Privilege Check For Owner failed with exception: Principal user \(Id=[^,]+, type=8, [^)]*\), is missing prvReadx_ticket privilege/i,
+        label,
+      );
+    }
+  }
 });
 
 // @test-kind unproven: Set Entity Reference over a many-to-many relationship beside the one-to-many parent of the address is not recorded; Mirage links that parent through the Create alone and sends no Associate for it

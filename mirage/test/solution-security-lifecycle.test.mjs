@@ -626,7 +626,7 @@ test('a reset forgets the layers of the imports it removes', async (t) => {
     return RolePrivileges.map(({ PrivilegeName }) => PrivilegeName).sort();
   };
   const started = { role: { Read: 'Basic' }, update: 0, rule: '[0-9]' };
-  assert.deepEqual([await given(org), await viewName(), await privileges()], [started, 'Source', ['prvReadXx_box']]);
+  assert.deepEqual([await given(org), await viewName(), await privileges()], [started, 'Source', ['prvReadxx_box']]);
   const wide = { role: { Read: 'Global', Write: 'Global' }, managed: 1, files: { ...MASKING, ...digitsRule('7') } };
   await importZip(zip('Top', wide));
   const viewZip = zipOf(
@@ -641,7 +641,7 @@ test('a reset forgets the layers of the imports it removes', async (t) => {
   const reset = await fetch(`${url}/_sim/api/reset`, { method: 'POST', headers: { 'x-sim-csrf': csrf } });
   assert.equal(reset.status, 200, await reset.text());
   const isStarted = async () =>
-    assert.deepEqual([await given(org), await viewName(), await privileges()], [started, 'Source', ['prvReadXx_box']]);
+    assert.deepEqual([await given(org), await viewName(), await privileges()], [started, 'Source', ['prvReadxx_box']]);
   await isStarted();
   // The uninstall of a later import does not bring back what the reset removed.
   await importZip(zip('Other', { role: { Read: 'Local' }, managed: 1 }));
@@ -713,7 +713,7 @@ test('a reload applies the changed roles, profiles and masking rules of a source
       (await call('GET', `RetrieveRolePrivilegesRole(RoleId=${roleid})`)).RolePrivileges;
     assert.deepEqual(
       (await granted(id('b7'))).map(({ PrivilegeName, Depth }) => [PrivilegeName, Depth]),
-      [['prvReadXx_van', 'Local']],
+      [['prvReadxx_van', 'Local']],
     );
     assert.ok(!(await granted(basic.roleid)).some((item) => item.PrivilegeId === privilegeid));
     // A change of a person stays, as at a start.

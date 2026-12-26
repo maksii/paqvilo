@@ -20,6 +20,7 @@ import { refreshUrl } from '../lense/navigation.mjs';
 import { defaultEdgeDataDirs, openAttachedProfilePage, validateBrowserProfile } from '../lense/browser-profile.mjs';
 import { openCookies, sealCookies } from '../lense/session-protection.mjs';
 import { tempDirSync } from './fixture.mjs';
+import { holdLoopbackPort } from '../mirage/lib/loopback-port.mjs';
 import { calledFrom } from '../mirage/test/support/timer-origin.mjs';
 
 const origin = 'https://portal.example.com';
@@ -1022,8 +1023,7 @@ test('a session restore the open gave up on keeps nothing', async (t) => {
 });
 
 async function freeLoopbackPort() {
-  const server = net.createServer();
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const server = await holdLoopbackPort();
   const { port } = server.address();
   await new Promise((resolve) => server.close(resolve));
   return port;

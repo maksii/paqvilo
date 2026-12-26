@@ -13,7 +13,7 @@ const node = (name, attrs = {}, children = []) => ({ name, attrs, children, text
  * What a request asks of each permission above a Parent scope. Rule callbacks receive these names in place of an operation. In
  * every case the parent permission must be enabled and held by the visitor, and its scope filters the child rows.
  */
-const PARENT_OF_READ = 'parent-of-read'; // Read.
+export const PARENT_OF_READ = 'parent-of-read'; // Read.
 // The first permission above the one of the table: for a read, for another right, for a write through the parent's collection.
 export const DIRECT_PARENT_OF_READ = 'direct-parent-of-read';
 const DIRECT_PARENT_OF_WRITE = 'direct-parent-of-write';
@@ -64,20 +64,32 @@ const SCOPES_WITHOUT_READ = {
   [TOP_OF_CHAIN]: ['contact'],
   [TOP_ABOVE_NO_READ]: ['contact'],
 };
+// The same on a site with enhanced authorization (recorded 2026-12-26, two runs): writes also below a Global or Account one,
+// and directly below a Contact one with any rights. The other rights of a request are asked by themselves (Append for a link).
+const ENHANCED_SCOPES_WITHOUT_READ = {
+  ...SCOPES_WITHOUT_READ,
+  [DIRECT_PARENT_OF_WRITE]: ['global', 'account', 'parent'],
+  [PARENT_OF_COLLECTION_WRITE]: ['global', 'account'],
+};
 /** Whether a parent permission without Read is recorded to let the rows below it be read or written. */
-function passesWithoutRead(grant, right) {
+function passesWithoutRead(grant, right, enhanced) {
   const { scope = 'global', operations = ['read'] } = grant;
   if (scope === 'contact' && (right === DIRECT_PARENT_OF_READ || right === PARENT_OF_COLLECTION_WRITE)) return true;
+  if (enhanced && scope === 'contact' && right === DIRECT_PARENT_OF_WRITE) return true;
+  const scopes = enhanced ? ENHANCED_SCOPES_WITHOUT_READ : SCOPES_WITHOUT_READ;
   return (
-    SCOPES_WITHOUT_READ[right]?.includes(scope) === true &&
+    scopes[right]?.includes(scope) === true &&
     !belowInactiveParent(grant) &&
     !filledLookup(grant) &&
     RIGHTS_WITHOUT_READ.every((other) => operations.includes(other))
   );
 }
-/** Whether the rights of a permission answer an operation, or what a read asks of a parent permission. */
-export function grantsRight(grant, right) {
-  if (passesWithoutRead(grant, right)) return true;
+/**
+ * Whether the rights of a permission answer an operation, or what a read asks of a parent permission. `enhanced`: the site
+ * uses enhanced authorization.
+ */
+export function grantsRight(grant, right, { enhanced = false } = {}) {
+  if (passesWithoutRead(grant, right, enhanced)) return true;
   if (right === NOT_RECORDED || (right === TOP_ABOVE_NO_READ && grant.scope !== 'contact')) return false;
   return isParentOfRead(right) ? hasRead(grant) : (grant.operations ?? ['read']).includes(right);
 }
