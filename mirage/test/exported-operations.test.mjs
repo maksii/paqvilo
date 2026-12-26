@@ -24,6 +24,7 @@ import { createSimulator } from '../server.mjs';
 import { calledFrom } from './support/timer-origin.mjs';
 import { isExactNumeric, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { permissionOption } from './support/permission-option.mjs';
 
 // @test-kind security: a flow file that grows during import is refused, so an oversized file is never imported
 test('modern flow imports bound the opened file and reject growth during its read', async (t) => {
@@ -94,6 +95,36 @@ test('a flow definition that is not valid JSON or XML is refused by its file nam
   assert.equal(invalidXml.message, `Flow definition ${data} is not valid XML: One complete XML root is required`);
 });
 
+// @test-kind contract: a flow file an editor saved with a byte order mark imports as without it; UTF-16 is refused by name
+test('a flow definition with a byte order mark imports as without it, and one saved as UTF-16 is refused by name', async (t) => {
+  const { dir } = await source(t, '');
+  await fs.mkdir(path.join(dir, 'Workflows'));
+  await fs.mkdir(path.join(dir, 'modernflows', 'invented'), { recursive: true });
+  const classic = path.join(dir, 'Workflows', 'Invented.json'),
+    relative = 'modernflows/invented/flow.json',
+    modern = path.join(dir, relative);
+  await fs.writeFile(classic + '.data.xml', `<Workflow WorkflowId="{${role}}"/>`);
+  const text = JSON.stringify({
+    workflowid: role,
+    properties: { definition: { triggers: { manual: { type: 'Request' } }, actions: {} } },
+  });
+  for (const [file, layer] of [
+    [classic, { dir }],
+    [modern, { dir, format: 'yaml', files: [{ path: modern, relative }] }],
+  ]) {
+    await fs.writeFile(file, text);
+    const plain = await importOperationWorkflows([layer]);
+    assert.equal(plain.size, 1);
+    await fs.writeFile(file, '\uFEFF' + text);
+    assert.deepEqual(await importOperationWorkflows([layer]), plain, relative);
+    await fs.rm(file);
+  }
+  await fs.writeFile(classic, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]));
+  await assert.rejects(importOperationWorkflows([{ dir }]), {
+    message: `${classic} is saved as UTF-16. Save it as UTF-8.`,
+  });
+});
+
 test('exported server connector writes exact raw literals and returns raw-number JSON without internal tags', async (t) => {
   const { record } = await source(
     t,
@@ -118,7 +149,13 @@ test('exported server connector writes exact raw literals and returns raw-number
       plugins: [],
     },
   });
-  const context = { record, portal: {}, store: data, identity: { id: 'local', roles: ['Editor'] } };
+  // Only the local response mode answers a create with the row.
+  const context = {
+    record,
+    portal: { observed: { serverLogicResponse: 'local' } },
+    store: data,
+    identity: { id: 'local', roles: ['Editor'] },
+  };
   const created = JSON.parse(
     await runExportedServerLogic({
       ...context,
@@ -149,6 +186,28 @@ test('exported server connector writes exact raw literals and returns raw-number
 });
 
 const role = 'd0000000-0000-4000-8000-000000000001';
+// @test-kind security: a page can show what server logic answers, so an error's stack names no file of this computer
+test('the stack of an error in server logic names lines of the logic only', async (t) => {
+  const { record } = await source(
+    t,
+    `function get() {
+      const stacks = [new Error('own').stack];
+      try { Server.Logger.Log({ value: 1n }); } catch (error) { stacks.push(error.stack); }
+      return JSON.stringify(stacks);
+    }`,
+  );
+  const answer = await runExportedServerLogic({
+    record,
+    portal: { observed: { serverLogicResponse: 'local' } },
+    store: store(),
+    identity: { roles: ['Reader'], roleIds: [role] },
+    method: 'GET',
+  });
+  const [own, bridge] = JSON.parse(answer);
+  assert.match(own, /^Error: own\n {4}at get \(exported-server-logic\.js:2:\d+\)$/);
+  assert.match(bridge, /exported-server-logic\.js:3:/);
+  for (const stack of [own, bridge]) assert.doesNotMatch(stack, /file:|worker\.mjs|node:/);
+});
 async function source(t, code) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-operation-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -208,7 +267,7 @@ function terminateLeftRunning(t, call) {
 test('server-logic exported code uses invocation context, local role-scoped reads and connector envelope', async (t) => {
   const { record } = await source(
     t,
-    `function post(){ const response=JSON.parse(Server.Connector.Dataverse.RetrieveMultipleRecords('widgets','$select=widgetid,title')); return JSON.stringify({input:JSON.parse(Server.Context.Body),ok:response.IsSuccessStatusCode,rows:JSON.parse(response.Body).value,site:Server.SiteSetting.Get('Sample')}); }`,
+    `function post(){ const response=JSON.parse(Server.Connector.Dataverse.RetrieveMultipleRecords('widgets','$select=widgetid,title')); return JSON.stringify({input:JSON.parse(Server.Context.Body),ok:response.IsSuccessStatusCode,rows:JSON.parse(response.Body??'{}').value,site:Server.SiteSetting.Get('Sample')}); }`,
   );
   const context = {
     record,
@@ -218,14 +277,16 @@ test('server-logic exported code uses invocation context, local role-scoped read
     method: 'POST',
     body: '{"count":2}',
   };
-  const data = JSON.parse(await runExportedServerLogic(context));
-  assert.equal(data.rows[0].title, 'Synthetic');
-  assert.equal(data.site, 'setting');
-  assert.equal(data.input.count, 2);
-  assert.equal(data.ok, true);
-  const denied = JSON.parse(await runExportedServerLogic({ ...context, identity: { roles: [] } }));
-  assert.equal(denied.ok, false);
-  assert.equal(denied.rows, undefined);
+  for (const hosted of [true, false]) {
+    const data = JSON.parse(await runExportedServerLogic({ ...context, hosted }));
+    assert.equal(data.rows[0].title, 'Synthetic');
+    assert.equal(data.site, 'setting');
+    assert.equal(data.input.count, 2);
+    assert.equal(data.ok, true);
+    const denied = JSON.parse(await runExportedServerLogic({ ...context, hosted, identity: { roles: [] } }));
+    assert.equal(denied.ok, false);
+    assert.equal(denied.rows, undefined);
+  }
   assert.throws(() => assertOperationRole(record, { roleIds: [] }), /web roles/);
   assert.doesNotThrow(() => assertOperationRole(record, { roleIds: [role.toUpperCase()] }));
   assert.throws(() => assertOperationRole({ roleIds: [] }, { roleIds: [role] }), /web roles/);
@@ -250,8 +311,11 @@ test('cold server-logic worker startup does not consume the exported-code execut
   const program = path.join(dir, 'invoke.mjs');
   await fs.writeFile(
     program,
-    `import {Worker} from 'node:worker_threads';
+    `import workerThreads,{Worker} from 'node:worker_threads';
+import {syncBuiltinESMExports} from 'node:module';
 import {runExportedServerLogic} from ${JSON.stringify(new URL('../lib/exported-operations.mjs', import.meta.url).href)};
+workerThreads.Worker=class extends Worker{constructor(file,options){super(file,{...options,execArgv:['--import',${JSON.stringify(pathToFileURL(preload).href)}]});}};
+syncBuiltinESMExports();
 let ready=false;const limits=[];
 const emit=Worker.prototype.emit;
 Worker.prototype.emit=function(name,...args){if(name==='message'&&args[0]?.kind==='ready')ready=true;return emit.call(this,name,...args);};
@@ -261,8 +325,8 @@ const started=performance.now();
 const value=await runExportedServerLogic({record:${JSON.stringify(record)},portal:{},store:{state:{}},timeout:1000});
 console.log(JSON.stringify({value,elapsed:performance.now()-started,limits}));`,
   );
-  // The preload is inherited by the real Worker: its bootstrap alone exceeds the execution limit.
-  const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, program], {
+  // The program gives the real Worker this preload: its bootstrap alone exceeds the execution limit.
+  const result = spawnSync(process.execPath, [program], {
     encoding: 'utf8',
     windowsHide: true,
     timeout: CLI_HANG_GUARD_MS,
@@ -274,6 +338,74 @@ console.log(JSON.stringify({value,elapsed:performance.now()-started,limits}));`,
   assert.equal(answer.limits[0].ready, true, 'the execution limit is armed only when the worker is ready');
   assert.ok(answer.limits[0].at >= BOOTSTRAP_DELAY_MS, 'the worker bootstrap is not charged to the execution limit');
   assert.ok(answer.elapsed >= BOOTSTRAP_DELAY_MS, 'the execution completed after the delayed worker bootstrap');
+});
+
+// More memory than the server-logic worker has, taken in every thread that loads it.
+const HEAVY_PRELOAD = 'globalThis.held = Array.from({ length: 6_000_000 }, (_, index) => index + 0.5);';
+import { readStateFile } from '../lib/state-storage.mjs';
+test('a preload of the process does not take the memory of a large server-logic call', async (t) => {
+  const { dir, record } = await source(
+    t,
+    'function post(){return String(JSON.parse(Server.Context.Body).text.length);}',
+  );
+  const preload = path.join(dir, 'heavy.mjs'),
+    program = path.join(dir, 'large.mjs');
+  await fs.writeFile(preload, HEAVY_PRELOAD);
+  await fs.writeFile(
+    program,
+    `import {runExportedServerLogic} from ${JSON.stringify(new URL('../lib/exported-operations.mjs', import.meta.url).href)};
+const body=JSON.stringify({text:'a'.repeat(2_200_000)});
+console.log(await runExportedServerLogic({record:${JSON.stringify(record)},portal:{},store:{state:{}},method:'POST',body}));`,
+  );
+  const option = `--import=${pathToFileURL(preload).href}`,
+    given = process.env.NODE_OPTIONS ?? '';
+  for (const [label, argv, nodeOptions] of [
+    ['none', [], given],
+    ['--import', [option], given],
+    ['NODE_OPTIONS', [], `${given} ${option}`.trim()],
+  ]) {
+    const result = spawnSync(process.execPath, [...argv, program], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: CLI_HANG_GUARD_MS,
+      env: { ...process.env, NODE_OPTIONS: nodeOptions },
+    });
+    assert.equal(result.stdout.trim(), '2200000', `${label}: ${result.stderr || result.error?.message}`);
+  }
+});
+
+// @test-kind security: a process under the Node.js permission model does not start its server logic without it
+test('the server-logic worker keeps the permission model of the process', async (t) => {
+  const { dir, record } = await source(
+    t,
+    // Reads the worker's own process: trusted code can, the worker is no sandbox.
+    "function get(){return String(Boolean(Server.Logger.Log.constructor('return process')().permission));}",
+  );
+  const program = path.join(dir, 'permission.mjs');
+  await fs.writeFile(
+    program,
+    `import {runExportedServerLogic} from ${JSON.stringify(new URL('../lib/exported-operations.mjs', import.meta.url).href)};
+console.log(await runExportedServerLogic({record:${JSON.stringify(record)},portal:{},store:{state:{}}}));`,
+  );
+  for (const [options, expected] of [
+    [[], 'false'],
+    [[permissionOption, '--allow-worker', '--allow-fs-read=*'], 'true'],
+  ]) {
+    const result = spawnSync(process.execPath, [...options, program], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: CLI_HANG_GUARD_MS,
+    });
+    assert.equal(result.stdout.trim(), expected, result.stderr || result.error?.message);
+  }
+});
+
+test('server logic that fills its memory names the operation and the limit', async (t) => {
+  const { record } = await source(t, 'function get(){const held=[];for(;;)held.push(new Array(100000).fill(1.5));}');
+  await assert.rejects(runExportedServerLogic({ record, portal: {}, store: store(), timeout: 60_000 }), {
+    code: 'ServerLogicFailed',
+    message: `Server logic ${record.name} (get) reached its memory limit of 32 MB.`,
+  });
 });
 
 test('a local run is bounded at 5 s by default, and an explicit timeout sets the bound up to the site limit', async (t) => {
@@ -323,6 +455,7 @@ test('an explicit timeout above the site limit is capped at ServerLogic/TimeoutI
     portal: { settings: { 'ServerLogic/TimeoutInSeconds': '1' } },
     store: store(),
     timeout: 600_000,
+    hosted: false,
   }).then(
     () => 'answered',
     (error) => error,
@@ -513,7 +646,7 @@ test('a worker that never answers is stopped and terminated at its limit', async
   const ready = workerReady(t, call);
   // The continuation after the await runs outside the script's own time limit, so the worker never answers.
   const { record } = await source(t, 'async function get(){ await null; for(;;){} }');
-  const run = runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100 });
+  const run = runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100, hosted: false });
   await ready;
   t.mock.timers.tick(400); // the execution limit: the 100 ms bound and its 300 ms grace
   await assert.rejects(run, {
@@ -531,7 +664,7 @@ test('a server logic that runs past its limit is stopped by its own worker and n
   const { exited } = recordWorkerExit(t);
   const terminate = t.mock.method(Worker.prototype, 'terminate');
   const { record } = await source(t, 'function get(){ for(;;){} }');
-  await assert.rejects(runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100 }), {
+  await assert.rejects(runExportedServerLogic({ record, portal: {}, store: store(), timeout: 100, hosted: false }), {
     code: 'ServerLogicTimeout',
     status: 500,
     message:
@@ -547,41 +680,51 @@ test('exported server CRUD uses local permissions, projection and the DELETE del
     t,
     `function post(){return Server.Connector.Dataverse.CreateRecord('widgets',Server.Context.Body);}function put(){return Server.Connector.Dataverse.UpdateRecord('widgets',Server.Context.QueryParameters.id,Server.Context.Body);}function del(){return Server.Connector.Dataverse.DeleteRecord('widgets',Server.Context.QueryParameters.id);}function get(){return Server.Connector.Dataverse.RetrieveRecord('widgets','one','$select=title');}`,
   );
-  const data = store();
-  const state = data.snapshot();
-  state.permissions.push({
-    entity: 'widget',
-    scope: 'global',
-    operations: ['create', 'update', 'delete', 'read'],
-    roles: ['Editor'],
-  });
-  await data.replaceState(state);
-  const context = { record: fixture.record, portal: {}, store: data, identity: { id: 'local', roles: ['Editor'] } };
-  const created = JSON.parse(await runExportedServerLogic({ ...context, method: 'POST', body: '{"title":"Created"}' }));
-  assert.equal(created.StatusCode, 201);
-  const id = JSON.parse(created.Body).widgetid;
-  assert.ok(id);
-  const updated = JSON.parse(
-    await runExportedServerLogic({ ...context, method: 'PUT', query: { id }, body: '{"title":"Updated"}' }),
-  );
-  assert.equal(updated.StatusCode, 204);
-  assert.equal(data.get('widgets', id, context.identity).title, 'Updated');
-  const selected = JSON.parse(await runExportedServerLogic(context));
-  assert.equal(selected.StatusCode, 200);
-  assert.equal(JSON.parse(selected.Body).title, 'Synthetic');
-  const removed = JSON.parse(await runExportedServerLogic({ ...context, method: 'DELETE', query: { id } }));
-  assert.equal(removed.StatusCode, 204);
-  assert.equal(data.get('widgets', id, context.identity), null);
-  const denied = JSON.parse(
-    await runExportedServerLogic({
-      ...context,
-      identity: { roles: ['Reader'] },
-      method: 'POST',
-      body: '{"title":"Forbidden"}',
-    }),
-  );
-  assert.equal(denied.StatusCode, 403);
-  assert.equal(data.rows('widget', context.identity).length, 1);
+  for (const hosted of [true, false]) {
+    const data = store();
+    const state = data.snapshot();
+    state.permissions.push({
+      entity: 'widget',
+      scope: 'global',
+      operations: ['create', 'update', 'delete', 'read'],
+      roles: ['Editor'],
+    });
+    await data.replaceState(state);
+    const context = {
+      record: fixture.record,
+      portal: {},
+      store: data,
+      identity: { id: 'local', roles: ['Editor'] },
+      hosted,
+    };
+    const created = JSON.parse(
+      await runExportedServerLogic({ ...context, method: 'POST', body: '{"title":"Created"}' }),
+    );
+    assert.equal(created.StatusCode, hosted ? 204 : 201);
+    const id = hosted ? created.Headers.entityId : JSON.parse(created.Body).widgetid;
+    assert.ok(id);
+    const updated = JSON.parse(
+      await runExportedServerLogic({ ...context, method: 'PUT', query: { id }, body: '{"title":"Updated"}' }),
+    );
+    assert.equal(updated.StatusCode, 204);
+    assert.equal(data.get('widgets', id, context.identity).title, 'Updated');
+    const selected = JSON.parse(await runExportedServerLogic(context));
+    assert.equal(selected.StatusCode, 200);
+    assert.equal(JSON.parse(selected.Body).title, 'Synthetic');
+    const removed = JSON.parse(await runExportedServerLogic({ ...context, method: 'DELETE', query: { id } }));
+    assert.equal(removed.StatusCode, 204);
+    assert.equal(data.get('widgets', id, context.identity), null);
+    const denied = JSON.parse(
+      await runExportedServerLogic({
+        ...context,
+        identity: { roles: ['Reader'] },
+        method: 'POST',
+        body: '{"title":"Forbidden"}',
+      }),
+    );
+    assert.equal(denied.StatusCode, 403);
+    assert.equal(data.rows('widget', context.identity).length, 1);
+  }
 });
 
 test('operation registrations are explicit, validated and ambiguous names fail closed', () => {
@@ -605,7 +748,7 @@ test('operation registrations are explicit, validated and ambiguous names fail c
   assert.throws(() => validatePack(pack), /map exported names to functions/);
 });
 
-// @test-kind contract+observation: a flow is selected by its exported process id and an unknown connector needs an explicit action choice, and a Power Pages trigger's declared schema is enforced by default with a warning diagnostic (Paqvilo design); observed.powerPagesFlowTriggerSchema not-enforced runs it with what was sent (hosted session F8 envelope group, paqvilo-developer hosted-f8 summary-F8.md section 3)
+// @test-kind contract+observation: a flow is selected by its exported process id and an unknown connector needs an explicit action choice, and a Power Pages trigger runs by default with what was sent, whatever its declared schema says (hosted session F8 envelope group, paqvilo-developer hosted-f8 summary-F8.md section 3); observed.powerPagesFlowTriggerSchema enforced refuses such input with a warning diagnostic (Paqvilo design)
 test('flow definition is selected by exported process id and unknown connectors require an explicit action choice', async (t) => {
   const { dir } = await source(t, '');
   await fs.mkdir(path.join(dir, 'Workflows'));
@@ -634,11 +777,13 @@ test('flow definition is selected by exported process id and unknown connectors 
   const workflows = await importOperationWorkflows([{ dir }]);
   const context = { record: { processId: role }, workflows, input: { City: 'London' } };
   assert.deepEqual(runExportedCloudFlow(context), { status: 200, body: { City: 'London' } });
-  // A Power Pages trigger's declared schema is enforced by default; each refusal reports that a hosted site runs the flow.
+  // A site can record that a Power Pages trigger's declared schema is enforced; each refusal reports that a hosted site
+  // runs the flow.
   const diagnostics = [];
   const enforced = {
     ...context,
-    diagnostic: (entry) => entry.code === 'FLOW_TRIGGER_SCHEMA_ENFORCED' && diagnostics.push(entry),
+    observed: { powerPagesFlowTriggerSchema: 'enforced' },
+    diagnostic: (entry) => entry.code.startsWith('FLOW_TRIGGER_SCHEMA_') && diagnostics.push(entry),
   };
   assert.throws(() => runExportedCloudFlow({ ...enforced, input: {} }), { status: 400, message: /required/ });
   assert.throws(() => runExportedCloudFlow({ ...enforced, input: { City: 42 } }), {
@@ -655,19 +800,22 @@ test('flow definition is selected by exported process id and unknown connectors 
   assert.match(diagnostics[1].message, /invalid type.*observed\.powerPagesFlowTriggerSchema/s);
   assert.deepEqual(runExportedCloudFlow({ ...enforced, input: { City: 'Paris' } }).body, { City: 'Paris' });
   assert.equal(diagnostics.length, 2, 'an accepted input reports nothing');
-  // The observation reproduces the hosted site, which ran the flow with what was sent (hosted session F8, envelope group).
-  const hosted = {
-    ...enforced,
-    observed: { powerPagesFlowTriggerSchema: 'not-enforced', evidence: 'invented site observation' },
-  };
+  // By default the flow runs with what was sent, as on the hosted site (hosted session F8, envelope group).
+  const hosted = { ...enforced, observed: null };
   assert.deepEqual(runExportedCloudFlow({ ...hosted, input: { City: 42 } }), { status: 200, body: { City: 42 } });
   assert.deepEqual(runExportedCloudFlow({ ...hosted, input: {} }), { status: 200, body: { City: null } });
-  assert.equal(diagnostics.length, 2, 'the observed site reports nothing');
+  assert.deepEqual(
+    diagnostics.slice(2).map(({ code, message }) => [code, /invalid type|required/.exec(message)?.[0]]),
+    [
+      ['FLOW_TRIGGER_SCHEMA_MISMATCH', 'invalid type'],
+      ['FLOW_TRIGGER_SCHEMA_MISMATCH', 'required'],
+    ],
+  );
   // A Button trigger's schema is enforced whatever the observation says.
   definition.properties.definition.triggers.manual.kind = 'Button';
   workflows.get(role).definition = definition;
   assert.throws(() => runExportedCloudFlow({ ...hosted, input: { City: 42 } }), /invalid type/);
-  assert.equal(diagnostics.length, 2, 'a Button trigger refusal is no Power Pages report');
+  assert.equal(diagnostics.length, 4, 'a Button trigger refusal is no Power Pages report');
   assert.throws(() => runExportedCloudFlow({ ...context, input: {} }), /required/);
   assert.throws(() => runExportedCloudFlow({ ...context, input: { City: 42 } }), /invalid type/);
   definition.properties.definition.triggers.manual.inputs.schema = {
@@ -709,6 +857,14 @@ test('flow definition is selected by exported process id and unknown connectors 
 // @test-kind security: HTTP operations refuse callers without the exported role or CSRF token
 // and never reach the live bridge
 test('registered HTTP operations enforce exported roles and CSRF and server logic never uses a live bridge', async (t) => {
+  for (const [serverLogicResponse, refusedToken] of [
+    ['hosted', 401],
+    ['local', 403],
+  ])
+    await assertOperationRefusals(t, serverLogicResponse, refusedToken);
+});
+
+async function assertOperationRefusals(t, serverLogicResponse, refusedToken) {
   const { dir } = await source(t, '');
   const flow = 'd0000000-0000-4000-8000-000000000002';
   const files = {
@@ -721,7 +877,7 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
     'sample.serverlogic.yml': `adx_serverlogicid: logic\nadx_name: sample\nadx_serverlogic_adx_webrole:\n- ${role}`,
     'sample.js': `function post(){const c=Server.Context;return JSON.stringify({seen:JSON.parse(c.Body).value,url:c.Url,mode:c.QueryParameters.mode,fixture:c.Headers['x-fixture'],auth:c.Headers.authorization,cookie:c.Headers.cookie,token:c.Headers.__requestverificationtoken});}function get(){return 'ok';}`,
     'Request.cloudflowconsumer.yml': `adx_cloudflowconsumerid: consumer\nadx_name: Sample request\nadx_processid: ${flow}\nadx_flowapiurl: /_api/cloudflow/v1.0/trigger/${flow}\nadx_cloudflowconsumer_adx_webrole:\n- ${role}`,
-    'pack.mjs': `export default{id:'synthetic-operations',name:'Synthetic',description:'Invented fixture',matches:()=>true,presets:()=>({}),serverLogics:{sample:({runExportedServerLogic})=>runExportedServerLogic()},cloudFlows:{'Sample request':({input})=>{globalThis.__inventedSampleRequestRuns=(globalThis.__inventedSampleRequestRuns??0)+1;return{status:200,body:input};}}};`,
+    'pack.mjs': `export default{id:'synthetic-operations',name:'Synthetic',description:'Invented fixture',matches:()=>true,presets:()=>({}),serverLogics:{sample:({runExportedServerLogic})=>{globalThis.__inventedSampleLogicRuns=(globalThis.__inventedSampleLogicRuns??0)+1;return runExportedServerLogic();}},cloudFlows:{'Sample request':({input})=>{globalThis.__inventedSampleRequestRuns=(globalThis.__inventedSampleRequestRuns??0)+1;return{status:200,body:input};}}};`,
   };
   for (const [name, body] of Object.entries(files)) await fs.writeFile(path.join(dir, name), body);
   const calls = [],
@@ -741,6 +897,7 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
     watch: false,
     dataPacks: [{ module: path.join(dir, 'pack.mjs') }],
     liveBridge,
+    observed: { serverLogicResponse },
     initial: {
       version: 1,
       tables: {},
@@ -768,14 +925,16 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
     });
   const logic = '/_api/serverlogics/sample?mode=fixture',
     cloud = '/_api/cloudflow/v1.0/trigger/' + flow;
-  assert.equal((await post(logic)).status, 403);
+  delete globalThis.__inventedSampleLogicRuns;
+  assert.equal((await post(logic)).status, refusedToken);
+  assert.equal(globalThis.__inventedSampleLogicRuns, undefined, 'the refused request did not run the server logic');
   // Without the token the flow API answers the platform's 500 error page (hosted session F8, envelope group): refused, and
   // the flow's handler never ran.
   delete globalThis.__inventedSampleRequestRuns;
   const refusedFlow = await post(cloud);
   assert.equal(refusedFlow.status, 500);
   assert.equal(refusedFlow.headers.get('content-type'), 'text/html; charset=utf-8');
-  assert.match(await refusedFlow.text(), /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(await refusedFlow.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/);
   assert.equal(globalThis.__inventedSampleRequestRuns, undefined, 'the refused request did not run the flow');
   const authorized = { __RequestVerificationToken: token };
   const result = await post(logic, {
@@ -807,11 +966,12 @@ test('registered HTTP operations enforce exported roles and CSRF and server logi
   const switchIdentity = await configure({ identity: { id: 'person', roles: [], roleSource: 'override' } });
   assert.equal(switchIdentity.status, 200, await switchIdentity.text());
   assert.equal((await post(logic, authorized)).status, 403);
+  assert.equal(globalThis.__inventedSampleLogicRuns, 1, 'only the authorized request ran the server logic');
   assert.equal((await post(cloud, authorized)).status, 403);
   assert.equal((await configure({ mode: 'live', live: { origin: 'https://invalid.example' } })).status, 200);
   assert.equal((await fetch(app.url + logic)).status, 501);
   assert.deepEqual(calls, []);
-});
+}
 
 // @test-kind observation: hosted session F8 outcomes group (paqvilo-developer hosted-f8 summary-F8.md, two runs): a Power Pages flow without a Response completes its actions (run Succeeded) and the caller gets 202 {"ErrorCode":"0000000B","Message":"Default"}
 test('an imported Power Pages flow with no Response completes and returns 202 Default', async (t) => {
@@ -969,7 +1129,7 @@ test('Imported flow HTTP failure retains completed connector commits; a Response
   assert.equal(rejected.status, 400);
   assert.equal((await rejected.json()).ErrorCode, 'IncorrectPayload');
   assert.equal(app.state().data.widget.length, 1);
-  assert.equal(JSON.parse(await fs.readFile(stateFile, 'utf8')).tables.widget.length, 1);
+  assert.equal((await readStateFile(stateFile)).tables.widget.length, 1);
   const accepted = await send(true);
   assert.equal(accepted.status, 200);
   assert.equal(accepted.headers.get('x-invented-flow'), null);
@@ -983,5 +1143,111 @@ test('an exception thrown by exported server code answers 500 ServerLogicFailed 
     code: 'ServerLogicFailed',
     status: 500,
     message: 'invented failure',
+  });
+});
+
+// @test-kind observation: 2026-12-21 demo Server Logic CRUD through a dedicated synthetic table, sl-dec21 headers and write captures.
+test('hosted Server Logic returns the row reference on create and update and a connector error after delete', async (t) => {
+  const { record } = await source(
+    t,
+    `function post(){
+   const dv=Server.Connector.Dataverse;
+   const create=JSON.parse(dv.CreateRecord('widgets',Server.Context.Body));
+   const id=create.Headers.entityId;
+   if(!id)return JSON.stringify({create});
+   const read=JSON.parse(dv.RetrieveRecord('widgets',id,'$select=title'));
+   const update=JSON.parse(dv.UpdateRecord('widgets',id,JSON.stringify({title:'Updated'})));
+   const list=JSON.parse(dv.RetrieveMultipleRecords('widgets',"$select=title&$filter=widgetid eq "+id));
+   const remove=JSON.parse(dv.DeleteRecord('widgets',id));
+   const missing=JSON.parse(dv.RetrieveRecord('widgets',id,'$select=title'));
+   return JSON.stringify({create,read,update,list,remove,missing});
+ }`,
+  );
+  const data = store();
+  const state = data.snapshot();
+  state.permissions.push({
+    entity: 'widget',
+    scope: 'global',
+    operations: ['create', 'update', 'delete', 'read'],
+    roles: ['Editor'],
+  });
+  await data.replaceState(state);
+  const siteUrl = 'https://portal.example';
+  const context = {
+    hosted: true,
+    record,
+    portal: {},
+    store: data,
+    identity: { id: 'local', roles: ['Editor'] },
+    method: 'POST',
+    siteUrl,
+    body: '{"title":"First"}',
+  };
+  const { create, read, update, list, remove, missing } = JSON.parse(await runExportedServerLogic(context));
+  assert.equal(create.StatusCode, 204);
+  const id = create.Headers.entityId;
+  assert.ok(id);
+  for (const reply of [create, update, remove]) {
+    assert.equal(reply.StatusCode, 204);
+    assert.equal(reply.IsSuccessStatusCode, true);
+    assert.equal(reply.Body, '');
+    assert.equal(reply.ReasonPhrase, 'No Content');
+  }
+  for (const reply of [create, update]) {
+    assert.equal(reply.Headers.entityId, id);
+    assert.equal(reply.Headers.Location, siteUrl + '/_api/widgets(' + id + ')');
+    assert.equal(reply.Headers['OData-EntityId'], siteUrl + '/api/data/v9.1/widgets(' + id + ')');
+  }
+  assert.equal(remove.Headers.entityId, undefined);
+  assert.equal(JSON.parse(read.Body).title, 'First');
+  assert.equal(JSON.parse(read.Body).widgetid, id);
+  assert.equal(JSON.parse(list.Body).value[0].title, 'Updated');
+  assert.equal(JSON.parse(list.Body).value[0].widgetid, id);
+  assert.equal(list.Headers['Content-Length'], String(Buffer.byteLength(list.Body)));
+  assert.equal(data.get('widgets', id, context.identity), null);
+  assert.equal(missing.StatusCode, 404);
+  assert.equal(missing.Body, null);
+  assert.equal(missing.ServerError, true);
+  assert.equal(JSON.parse(missing.ReasonPhrase).error.code, '9004010D');
+  assert.equal(
+    missing.ServerErrorMessage,
+    "Error executing GET request to 'widgets(" + id + ")': " + missing.ReasonPhrase,
+  );
+});
+
+// @test-kind observation: sl-dec21 demo, missing Custom API and TriggerAsync, December 2026.
+test('hosted Server Logic distinguishes successful and unknown cloud flows', async (t) => {
+  const { record } = await source(
+    t,
+    `async function post(){
+   const success=JSON.parse(await Server.Connector.CloudFlow.TriggerAsync('66666666-6666-4666-8666-666666666667','{}'));
+   const flow=JSON.parse(await Server.Connector.CloudFlow.TriggerAsync('66666666-6666-4666-8666-666666666666','{}'));
+   return JSON.stringify({success,flow});
+ }`,
+  );
+  const services = {
+    triggerFlow: async ({ flowId }) =>
+      flowId.endsWith('7')
+        ? { status: 200, body: { Total: 2, Active: true } }
+        : { status: 404, body: JSON.stringify({ ErrorCode: '00000005', Message: 'IncorrectFlowId' }) },
+  };
+  const { success, flow } = JSON.parse(
+    await runExportedServerLogic({ hosted: true, record, portal: {}, store: store(), method: 'POST', services }),
+  );
+  assert.deepEqual(success, {
+    StatusCode: 200,
+    Body: '{"Total":2,"Active":true}',
+    IsSuccessStatusCode: true,
+    ReasonPhrase: 'OK',
+    ServerError: false,
+    ServerErrorMessage: null,
+  });
+  assert.deepEqual(flow, {
+    StatusCode: 404,
+    Body: null,
+    IsSuccessStatusCode: false,
+    ReasonPhrase: 'IncorrectFlowId',
+    ServerError: true,
+    ServerErrorMessage: 'Cloud flow trigger validation failed: IncorrectFlowId',
   });
 });

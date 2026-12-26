@@ -85,17 +85,29 @@ async function runOperationMessage(store, op, context) {
   return response;
 }
 
+// A row's operations list its actions before its functions, each kind in registration order.
+const actionsFirst = (a, b) => {
+  if (a.kind === b.kind) return 0;
+  return a.kind === 'action' ? -1 : 1;
+};
+
+// A trusted static registration fails loudly when it is incomplete.
+function assertRegistration(op) {
+  if (!NAME.test(op?.name ?? '')) throw new Error(`Operation name must be a Dataverse identifier: ${op?.name}`);
+  if (!KINDS.has(op.kind)) throw new Error(`Operation ${op.name} kind must be function or action.`);
+  if (!BINDINGS.has(op.binding)) throw new Error(`Operation ${op.name} binding must be unbound, entity or collection.`);
+  if (op.binding !== 'unbound' && typeof op.entity !== 'string')
+    throw new Error(`Operation ${op.name} needs an entity logical name or '*'.`);
+  if (typeof op.handle !== 'function') throw new Error(`Operation ${op.name} needs a handle(ctx) function.`);
+}
+
 export function createOperationRegistry({ store } = {}) {
   const operations = [];
+  // The names no provider can take: those of the platform and of the registered operations.
+  const fixedNames = new Set(platformNames);
   const providers = new Map();
   const normalize = (op) => {
-    if (!NAME.test(op?.name ?? '')) throw new Error(`Operation name must be a Dataverse identifier: ${op?.name}`);
-    if (!KINDS.has(op.kind)) throw new Error(`Operation ${op.name} kind must be function or action.`);
-    if (!BINDINGS.has(op.binding))
-      throw new Error(`Operation ${op.name} binding must be unbound, entity or collection.`);
-    if (op.binding !== 'unbound' && typeof op.entity !== 'string')
-      throw new Error(`Operation ${op.name} needs an entity logical name or '*'.`);
-    if (typeof op.handle !== 'function') throw new Error(`Operation ${op.name} needs a handle(ctx) function.`);
+    assertRegistration(op);
     const entity = op.binding === 'unbound' ? undefined : op.entity;
     const csdl = platformOperationCsdl(
       op.csdl == null ? declarationOf({ ...op, entity, binding: op.binding }) : op.csdl,
@@ -119,16 +131,21 @@ export function createOperationRegistry({ store } = {}) {
       csdl,
       ...(op.soapResult ? { soapResult: op.soapResult } : {}),
       ...(op.ownPipeline ? { ownPipeline: true } : {}),
+      ...(op.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
+      ...(op.absent ? { absent: op.absent } : {}),
+      // Validates a call before it is queued in the background (dataverse-customapi.mjs operationOf).
+      ...(op.prepare ? { prepare: op.prepare } : {}),
     };
   };
   const current = () => {
-    const names = new Set([...platformNames, ...operations.map((op) => op.name.toLowerCase())]),
+    const names = new Set(),
+      taken = (name) => fixedNames.has(name) || names.has(name),
       dynamic = [];
     for (const provider of providers.values())
       for (const definition of provider()) {
         // Authored providers cannot replace platform registrations or declare a
         // second mutable operation under the same name.
-        if (names.has(String(definition?.name).toLowerCase())) continue;
+        if (taken(String(definition?.name).toLowerCase())) continue;
         // Row-authored metadata may be temporarily incomplete. It must remain
         // repairable through the record API instead of breaking every lookup in
         // the registry. Trusted static registrations still fail loudly in normalize.
@@ -146,6 +163,9 @@ export function createOperationRegistry({ store } = {}) {
       }
     return [...operations, ...dynamic];
   };
+  // The operations of the organization's model ($metadata and the operations of a row or a table). One without a declaration
+  // of its own is in another fragment; an absent one is not in the model, as its request finds no resource.
+  const declared = () => current().filter((op) => op.csdl && !op.absent?.());
   return {
     register(op) {
       const normalized = normalize(op);
@@ -163,6 +183,7 @@ export function createOperationRegistry({ store } = {}) {
       // No csdl text (undefined or null): the declaration comes from the signature, so $metadata lists the operation. An empty
       // string means the CSDL is declared by another fragment (no second declaration).
       operations.push(normalized);
+      fixedNames.add(normalized.name.toLowerCase());
     },
     // Only explicitly installed trusted modules supply providers. Replacing a
     // provider on reseed leaves one live source of mutable operation metadata.
@@ -177,15 +198,30 @@ export function createOperationRegistry({ store } = {}) {
       if (binding === 'unbound') return matches[0] ?? null;
       return matches.find((op) => op.entity === entity) ?? matches.find((op) => op.entity === '*') ?? null;
     },
+    // Read the live registry so edited and private custom APIs follow their CSDL visibility.
+    collectionActions: (entity) =>
+      declared()
+        .filter((op) => op.kind === 'action' && op.binding === 'collection' && op.entity === entity)
+        .map((op) => op.name),
+    collectionFunctions: (entity) =>
+      declared()
+        .filter((op) => op.kind === 'function' && op.binding === 'collection' && op.entity === entity)
+        .map((op) => op.name),
+    rowOperations: (entity) =>
+      declared()
+        .filter((op) => op.binding === 'entity' && op.entity === entity)
+        .map((op) => ({ name: op.name, parameters: [], shared: false, kind: op.kind }))
+        .sort(actionsFirst),
     // True for a name registered under any kind, binding or entity.
     has: (name) => current().some((op) => op.name === name),
+    // True for a registered name the organization does not have now: an application's message without its tables.
+    absent: (name) => current().some((op) => op.name === name && op.absent?.()),
     // Every distinct registered name (plug-in registration seeds one sdkmessage row per name).
     names: () => [...new Set(current().map((op) => op.name))],
     csdlFragments: () =>
       platformCsdl(
-        current()
+        declared()
           .map((op) => op.csdl)
-          .filter(Boolean)
           .join('\n'),
       ),
   };

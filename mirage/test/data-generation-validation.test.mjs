@@ -345,6 +345,10 @@ test('additive merge into a paged table answers existing keys from its primary k
     original = { raw: proto.raw, primaryPositions: proto.primaryPositions },
     calls = { raw: 0, primaryPositions: 0 };
   owner.add(() => Object.assign(proto, original));
+  // The whole stack: with the default limit the merge falls off it as soon as a caller in between is added.
+  const { stackTraceLimit } = Error;
+  owner.add(() => (Error.stackTraceLimit = stackTraceLimit));
+  Error.stackTraceLimit = Infinity;
   proto.raw = function (...args) {
     // The command also reads the table to digest its output after the merge returns; only merge reads count.
     if (new Error().stack.includes('mergeDatasetState')) calls.raw++;

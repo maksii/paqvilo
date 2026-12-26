@@ -11,6 +11,7 @@ import {
   PLATFORM_RESOURCES,
   bootstrapVariant,
   nativePageRegions,
+  localizePlatformBundles,
   platformBundleFor,
   platformShell,
   pageKind,
@@ -24,6 +25,23 @@ const SITE = '5a1d9b2a-7c3e-4a5b-9d6e-1a2b3c4d5e6f';
 const CONTACT = 'c0000000-0000-4000-8000-000000000011';
 const VALIDATED =
   'var Page_Validators = (window.Page_Validators || []).concat([document.getElementById("RequiredFieldValidatorname")].filter(Boolean));';
+
+// @test-kind security: only identified platform assets become same-origin script or stylesheet resources under confinement.
+test('the CDN mapping ignores lookalike origins, unknown bundles, unrelated attributes and tag-shaped data', () => {
+  const cdn = 'https://content.powerapps.com';
+  const path = '/resource/powerappsportal/dist/pcf.bundle-123abc.js';
+  const unchanged = `<script src="${cdn}.invalid${path}"></script>
+    <script src="https://other.invalid/?url=${cdn}${path}"></script>
+    <script src="${cdn}${path.replace('pcf.', 'custom.')}"></script>
+    <script src="${cdn}/other/pcf.bundle-123abc.js"></script>
+    <script data-src="${cdn}${path}">const url = '${cdn}${path}'</script>
+    <link rel="canonical" href="${cdn}${path}">
+    <a href="${cdn}${path}" title='<script src="${cdn}${path}"></script>'>Example</a>`;
+  const markup = (origin) => `<script SRC = '${origin}${path}?a=1&amp;b=2#tag'></script>
+    <link rel="preload" as="script" href=${origin}${path}>`;
+  assert.equal(localizePlatformBundles(unchanged + markup(cdn)), unchanged + markup(''));
+  assert.equal(localizePlatformBundles(markup(cdn.toUpperCase())), markup(''));
+});
 
 // @test-kind contract: Paqvilo's runtime injection keeps authored markup and saved form state
 test('runtime ViewState keys preserve authored markup and entity-like text inside the saved form state', () => {
@@ -771,6 +789,25 @@ test('platform bundles follow the live order per Bootstrap build; a captured she
   assert.equal(platformBundleFor('/distribution/app.bundle-1e948af604.js'), null);
 });
 
+test('a qualified editor profile leaves parent PCF bundle order to its managed loader', () => {
+  const asset = (name) => `/resource/powerappsportal/dist/${name}.js`;
+  const unrelated = asset('pcf-dependency.bundle-222');
+  const scripts = [asset('pcf-dependency.bundle-111'), asset('pcf.bundle-111'), asset('pcf-extended.bundle-111')];
+  const profile = {
+    richTextReadiness: { nativeReady: true, origin: 'https://example.test' },
+    managedControls: { example: { scripts } },
+    bodyScripts: ['/custom.js', unrelated],
+  };
+  const shell = platformShell({ profile });
+  assert.doesNotMatch(shell.bodyStart, /\/pcf\.bundle-|\/pcf-extended\.bundle-/);
+  assert.ok(shell.bodyStart.includes(unrelated));
+  assert.deepEqual(shell.remaining.bodyScripts, ['/custom.js']);
+  assert.match(shell.bodyOpen, /pcf-style\.bundle-/);
+
+  const ordinary = platformShell({ profile: { ...profile, richTextReadiness: { nativeReady: false } } });
+  assert.match(ordinary.bodyStart, /\/pcf\.bundle-[^>]+>.*\/pcf-extended\.bundle-/);
+});
+
 test('pages load the platform bundles in live order per Bootstrap build; bundle paths serve local equivalents or placeholders', async (t) => {
   const markers = {
     preform: [/jQuery v3/, /moment/, /datetimepicker/, /dialog/],
@@ -795,7 +832,7 @@ test('pages load the platform bundles in live order per Bootstrap build; bundle 
       resources,
       [
         `/_portal/${SITE}/Resources/ResourceManager`,
-        '/css/bootstrap.min.css',
+        variant === 'BootstrapV5' ? '/css/BootstrapV5/bootstrap.min.css' : '/css/bootstrap.min.css',
         ...expected.filter((bundle) => bundle.slot !== 'controls-style').map((bundle) => bundle.path),
       ],
       variant,
@@ -1161,7 +1198,7 @@ test("a direct post to the map list search URL answers the platform's 500 error 
   assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(response.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
   assert.equal(response.headers.get('x-sim-route'), 'entitylist-map-search-local');
-  assert.match(await response.text(), /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(await response.text(), /<title>We're sorry, but something went wrong \(500\)<\/title>/);
 });
 
 test("the captcha challenge image and audio answer as the platform's resource handler does", async (t) => {

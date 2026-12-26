@@ -199,15 +199,28 @@ test('create related record opens the target form dialog; the record state hides
 const LOOKUP_LAYOUT = {
   Id: 'view-1',
   ViewName: 'First',
-  Configuration: { ViewDisplayName: 'First' },
+  Configuration: { ViewDisplayName: 'First', InsertActionLink: { Enabled: true } },
   Columns: [{ LogicalName: 'name', Name: 'Name', Width: 100, WidthAsPercent: 100 }],
   Base64SecureConfiguration: 'secure-1',
   SortExpression: 'name ASC',
 };
-const LOOKUP_PAGE = `<!doctype html><html lang="en"><head><title>Lookup</title></head><body>
+const READ_ONLY_LOOKUP_LAYOUT = {
+  ...LOOKUP_LAYOUT,
+  Id: 'view-2',
+  ViewName: 'Second',
+  Configuration: { ViewDisplayName: 'Second', InsertActionLink: { Enabled: false } },
+};
+const NO_INSERT_LOOKUP_LAYOUT = {
+  ...LOOKUP_LAYOUT,
+  Id: 'view-3',
+  ViewName: 'Third',
+  Configuration: { ViewDisplayName: 'Third' },
+};
+const LOOKUP_PAGE = `<!doctype html><html lang="en"><head><title>Lookup</title>
+<style>[hidden]{display:none}.btn{display:inline-block}</style></head><body>
 <div id="antiforgerytoken"><input type="hidden" name="__RequestVerificationToken" value="token"></div>
-<div class="entity-lookup" data-lookup-datafieldname="owner">
-  <section class="modal-lookup"><div class="entity-grid" data-get-url="/grid-data" data-defer-loading="true" data-select-mode="Single" data-view-layouts='${JSON.stringify([LOOKUP_LAYOUT])}'><div class="view-grid"></div><div class="view-pagination"></div></div><div class="modal-footer"><button class="new-value">Create owner</button></div></section>
+<div class="entity-lookup" data-lookup-datafieldname="owner" data-lookup-reference_entityformid="owner-create">
+  <section class="modal-lookup"><div class="entity-grid" data-get-url="/grid-data" data-defer-loading="true" data-select-mode="Single" data-view-layouts='${JSON.stringify([LOOKUP_LAYOUT, READ_ONLY_LOOKUP_LAYOUT, NO_INSERT_LOOKUP_LAYOUT])}'><div class="view-grid"></div><div class="view-pagination"></div></div><div class="modal-footer"><button class="btn btn-default new-value">Create owner</button></div></section>
   <section class="modal modal-lookup-create-form" aria-hidden="true" style="display:none"><div class="form-loading">Loading form</div><iframe data-page="/form"></iframe><button data-dismiss="modal">Cancel</button></section>
 </div>
 <script src="/jquery.js"></script><script src="/grid.js"></script></body></html>`;
@@ -268,11 +281,44 @@ test('a cancelled lookup create dialog leaves no success listener behind, so one
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/grid-data') refreshes.push(request.url());
   });
   await openPortalPage(page, `http://127.0.0.1:${server.address().port}/`);
+  const selectLookupView = async (label) => {
+    const response = page.waitForResponse((response) => new URL(response.url()).pathname === '/grid-data');
+    await page.locator(`.view-select [role=menuitem][aria-label="${label}"]`).evaluate((link) => link.click());
+    await response;
+  };
+  const assertCreateBlocked = async () => {
+    const button = page.locator('.new-value');
+    await button.evaluate((node) => node.click());
+    assert.equal(await page.locator('.modal-lookup-create-form').isVisible(), false);
+    assert.equal(await button.isVisible(), false);
+  };
+  await selectLookupView('Second');
+  await assertCreateBlocked();
+  // A generic section.modal also hosts a lookup grid. Its footer must follow subsequent view changes.
+  await page.locator('.modal-lookup').evaluate((node) => node.classList.replace('modal-lookup', 'modal'));
+  await selectLookupView('First');
+  assert.equal(await page.locator('.new-value').isVisible(), true);
+  await selectLookupView('Third');
+  await assertCreateBlocked();
+  const lookup = page.locator('.entity-lookup');
+  await lookup.evaluate((node) => node.removeAttribute('data-lookup-reference_entityformid'));
+  await selectLookupView('First');
+  await assertCreateBlocked();
+  await lookup.evaluate((node) => node.setAttribute('data-lookup-reference_entityformid', 'owner-create'));
+  await selectLookupView('First');
+  assert.equal(await page.locator('.new-value').isVisible(), true);
+  await page.evaluate(() => {
+    window.__gridPosts = 0;
+  });
+  refreshes.length = 0;
+
   await openAndCancelCreate(page);
   await openAndCancelCreate(page);
   // The create form reports success to the page; the listener of the open dialog runs once.
   await page.locator('.new-value').click();
   await page.locator('.modal-lookup-create-form').waitFor({ state: 'visible' });
+  const source = await page.locator('.modal-lookup-create-form iframe').getAttribute('src');
+  assert.equal(new URL(source, page.url()).searchParams.get('entityformid'), 'owner-create');
   const refreshed = page.waitForRequest(
     (request) => request.method() === 'POST' && new URL(request.url()).pathname === '/grid-data',
   );

@@ -24,19 +24,43 @@ function exportTable(markdown) {
 test('every import and export listed in docs/public-api.md resolves through package.json exports', async () => {
   const rows = exportTable(fs.readFileSync(new URL('../docs/public-api.md', import.meta.url), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const { surfaces } = JSON.parse(fs.readFileSync(new URL('./fixtures/public-api.json', import.meta.url), 'utf8'));
   assert.ok(rows.length > 0, 'the export table has no rows');
+  const entries = Object.keys(pkg.exports)
+    .filter((entry) => entry !== './package.json' && !entry.includes('*'))
+    .map((entry) => pkg.name + entry.slice(1));
+  assert.deepEqual(
+    rows.map(({ specifier }) => specifier).sort(),
+    entries.sort(),
+    'document each public entry point once',
+  );
   const missing = [];
   for (const { line, specifier, names } of rows) {
     assert.ok(specifier.startsWith(`${pkg.name}/`) || specifier === pkg.name, `docs/public-api.md:${line}`);
     const subpath = `.${specifier.slice(pkg.name.length)}`;
     assert.ok(Object.hasOwn(pkg.exports, subpath), `docs/public-api.md:${line}: ${subpath} is not in package exports`);
     assert.ok(names.length > 0, `docs/public-api.md:${line}: ${specifier} lists no exports`);
+    assert.deepEqual(
+      [...names].sort(),
+      [...surfaces[specifier]].sort(),
+      `${specifier} must list every pinned export once`,
+    );
     // Self-reference resolves through the package's own exports map, as an installed consumer's import does.
     const actual = await import(specifier);
     for (const name of names)
       if (!Object.hasOwn(actual, name)) missing.push(`docs/public-api.md:${line}: ${specifier} has no export ${name}`);
   }
   assert.deepEqual(missing, []);
+});
+
+// @test-kind tooling: every name a public entry point exports has its place in the export table.
+test('the export table in docs/public-api.md lists every name the public entry points export', async () => {
+  const rows = exportTable(fs.readFileSync(new URL('../docs/public-api.md', import.meta.url), 'utf8'));
+  const unlisted = [];
+  for (const { specifier, names } of rows)
+    for (const name of Object.keys(await import(specifier)))
+      if (!names.includes(name)) unlisted.push(`${specifier}: ${name}`);
+  assert.deepEqual(unlisted, []);
 });
 
 // Exported functions that legitimately take no required argument: called bare they succeed, or fail for a reason
@@ -82,11 +106,15 @@ const NO_REQUIRED_ARGUMENT = new Set([
   'decodePagingCookie',
   'escapeXmlAttribute',
   'observedEvidence',
+  // Ignores the failure of a request the caller keeps no record of.
+  'recordCdpFailure',
   'simulatorBackgroundRequest',
   'validateNativeNetworkBaseline',
   'evaluateFlowTriggerConditions',
   'inspectFlowExpression',
   'fieldIndexFromMappings',
+  'extractManagedRichTextControls',
+  'findRichTextResource',
   'formatMockRecord',
   'schemaFieldIndex',
   'diffParityOutput',
@@ -238,15 +266,20 @@ test('createSimulator() and preflight() refuse options that select no sources an
       message: `${call} requires an options object with the portal sources (sourceDir or project).`,
     });
     await assert.rejects(fn({}), { name: 'TypeError', message: `${call} requires ${wanted}; got no options.` });
-    await assert.rejects(fn({ source: './portal', strict: true }), {
+    await assert.rejects(fn({ port: 0, watch: false }), {
       name: 'TypeError',
-      message: `${call} requires ${wanted}; got source, strict.`,
+      message: `${call} requires ${wanted}; got port, watch.`,
+    });
+    // A misspelt name is refused by itself, before the sources are looked at.
+    await assert.rejects(fn({ source: './portal', port: 0 }), {
+      name: 'TypeError',
+      message: new RegExp(`^${RegExp.escape(call)} does not know the option 'source'`),
     });
   }
   await assert.rejects(preflight({ runtime: { kind: 'dataverse-api' }, solutionRoots: [] }), {
     name: 'TypeError',
     message:
-      'preflight(options) requires sourceDir (the exported portal directory) or solutionRoots; got runtime, solutionRoots.',
+      'preflight(options) requires solutionRoots for the dataverse-api runtime (the Solution folders under solutions: in a project file, or --solution-root DIR); got runtime, solutionRoots.',
   });
 });
 
@@ -272,4 +305,24 @@ test('trace.subscribe(), signIn() and the Code Apps configure() name the call th
   });
   assert.deepEqual(sent, []);
   assert.throws(() => configure(), { name: 'TypeError', message: 'configure({ app }) requires a non-empty app name.' });
+});
+
+// @test-kind contract: attaching a policy observer requires both a browser page and an origin before touching CDP.
+test('browser policy observation names the missing input before attaching', async () => {
+  const { observeBrowserPolicyDiagnostics } = await import('paqvilo/mirage/acceptance');
+  const page = { context: () => assert.fail('should refuse before attaching') };
+  const call = 'observeBrowserPolicyDiagnostics(page, options)';
+  await assert.rejects(observeBrowserPolicyDiagnostics(), {
+    name: 'TypeError',
+    message: `${call} requires a Playwright page.`,
+  });
+  for (const options of [undefined, null, {}])
+    await assert.rejects(observeBrowserPolicyDiagnostics(page, options), {
+      name: 'TypeError',
+      message: `${call} requires options.origin.`,
+    });
+  await assert.rejects(
+    observeBrowserPolicyDiagnostics(page, { origin: 'http://outside.invalid' }),
+    /credential-free HTTPS or loopback/,
+  );
 });

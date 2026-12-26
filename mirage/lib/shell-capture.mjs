@@ -8,6 +8,7 @@ import { footerLogoClasses } from './extensions.mjs';
 import { observedFooterLogos, observedFooterLayout } from './footer-capture.mjs';
 import { observedHeaderNotifications } from './header-notification-capture.mjs';
 import { observedPageCopyLayout } from './observed-pagecopy-layout.mjs';
+import { hasWebFileSource, webFileBytes } from './web-file-source.mjs';
 
 const cdn = 'https://content.powerapps.com';
 const fail = (message, status = 400, code = 'SHELL_CAPTURE') => Object.assign(new Error(message), { status, code });
@@ -344,7 +345,8 @@ export async function capturePortalShell(cache, live, options = {}) {
           const exported = owned.get(resource.path.split('?')[0]);
           if (resource.sourceOrigin !== origin || !exported || !resource.path.split('?')[0].endsWith('.js')) continue;
           let available = false;
-          if (exported.file)
+          if (exported.content) available = true;
+          else if (exported.file)
             try {
               await fs.access(exported.file);
               available = true;
@@ -366,10 +368,10 @@ export async function capturePortalShell(cache, live, options = {}) {
       // This one intrinsic graphics rule is bound to the editable mapped CSS;
       // shell capture never replaces a stylesheet with deployed source bytes.
       for (const stylesheet of portal?.webFiles ?? []) {
-        if (!stylesheet.file || !stylesheet.url.endsWith('.css')) continue;
+        if (!hasWebFileSource(stylesheet) || !stylesheet.url.endsWith('.css')) continue;
         let sourceCss;
         try {
-          sourceCss = await fs.readFile(stylesheet.file, 'utf8');
+          sourceCss = (await webFileBytes(stylesheet)).toString('utf8');
         } catch {
           continue;
         }
@@ -601,8 +603,8 @@ export async function capturePortalShell(cache, live, options = {}) {
     // cannot supply bytes; capture the observed static URL in that case.
     if (local) {
       try {
-        if (!local.file) local = null;
-        else await fs.access(local.file);
+        if (!hasWebFileSource(local)) local = null;
+        else if (local.file) await fs.access(local.file);
       } catch {
         local = null;
       }
@@ -610,16 +612,16 @@ export async function capturePortalShell(cache, live, options = {}) {
     if (local) {
       if (/\.m?js$/i.test(new URL(resource.url).pathname)) {
         try {
-          const bytes = await fs.readFile(local.file);
+          const bytes = await webFileBytes(local);
           script = bytes.toString('utf8');
           scriptSha256 = createHash('sha256').update(bytes).digest('hex');
         } catch {
           issue(resource.path, fail('Local exported script could not be read.', 404, 'SHELL_LOCAL_FILE_MISSING'));
         }
       }
-      if (/\.css$/i.test(new URL(resource.url).pathname) && local.file)
+      if (/\.css$/i.test(new URL(resource.url).pathname))
         try {
-          css = cssText(await fs.readFile(local.file));
+          css = cssText(await webFileBytes(local));
         } catch {
           issue(resource.path, fail('Local exported stylesheet could not be read.', 404, 'SHELL_LOCAL_FILE_MISSING'));
         }

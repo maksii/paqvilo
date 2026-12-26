@@ -36,7 +36,9 @@ function mergeSeededOrganizationTable(previous, next, name, ids) {
       byId.delete(id);
       return [replaced];
     }
-    return seeded.has(id) ? [copyPlainGraph(row)] : [];
+    // The activation row of a Solution workflow belongs to its definition and has an id of its own.
+    const kept = seeded.has(id) || (name === 'workflow' && seeded.has(key(row.parentworkflowid)));
+    return kept ? [copyPlainGraph(row)] : [];
   });
   next.tables[name] = [...merged, ...byId.values()];
 }
@@ -49,8 +51,10 @@ function preserveSeededOrganizationRows(previous, preset, next) {
       seededByTable[table] ??= [];
       seededByTable[table].push(...ids);
     }
+  // A table the preset leaves out is absent here when the Solution maps it (a lookup names `workflow`), so it counts as data.
   for (const [name, ids] of Object.entries(seededByTable))
-    if (own(preset.tables, name) && ids.length) mergeSeededOrganizationTable(previous, next, name, ids);
+    if (ids.length && (own(preset.tables, name) || !own(next.tables, name)))
+      mergeSeededOrganizationTable(previous, next, name, ids);
 }
 
 function retainOrganizationRow(next, table, idColumn, row) {
@@ -76,6 +80,36 @@ function preserveSystemOrganizationRows(previous, next) {
   }
 }
 
+// A row of powerpagesusermapping that the runtime wrote for a visitor (portal-authorization.mjs syncUserMapping).
+const isDerivedMapping = (row) =>
+  key(row.powerpagesusermappingid) === uuidV5(key(row.systemuser), 'powerpagesusermapping');
+
+/**
+ * Adds to `next` the rows that enhanced authorization derived in `previous`: the security role of each web role with its
+ * grants and record filters, and the user mappings of the visitors. They are no data of a preset, and
+ * dataverse.portalAuthorization, which names them, stays in the state: without them a grant points to a filter that is gone, and
+ * the mapped users read nothing until a permission changes. A row of `next` with the same id wins.
+ */
+export function keepDerivedAuthorization(previous, next) {
+  const marks = Object.entries(previous.dataverse?.portalAuthorization?.roles ?? {});
+  if (!marks.length) return;
+  const roles = new Set(marks.map(([id]) => key(id))),
+    filters = new Set(marks.flatMap(([, mark]) => mark?.filters ?? []).map(key));
+  const derived = {
+    role: ['roleid', (row) => roles.has(key(row.roleid))],
+    roleprivileges: ['roleprivilegeid', (row) => roles.has(key(row.roleid))],
+    recordfilter: ['recordfilterid', (row) => filters.has(key(row.recordfilterid))],
+    powerpagesusermapping: ['powerpagesusermappingid', isDerivedMapping],
+  };
+  for (const [table, [idColumn, isDerived]] of Object.entries(derived)) {
+    const present = new Set((next.tables[table] ?? []).map((row) => key(row[idColumn])));
+    const missing = (previous.tables?.[table] ?? []).filter(
+      (row) => isDerived(row) && !present.has(key(row[idColumn])),
+    );
+    if (missing.length) next.tables[table] = [...(next.tables[table] ?? []), ...copyPlainGraph(missing)];
+  }
+}
+
 /** Data presets own only their explicit organization sections. The core table
  * catalogue and bootstrap flags identify platform/source rows; no project names are inferred here.
  * Explicit preset entries retain their existing replacement semantics. */
@@ -83,14 +117,15 @@ export function preserveOrganizationPresetSections(previous, preset, next) {
   next.mappings ??= {};
   next.tables ??= {};
   preserveOwnedOrganizationSections(previous, preset, next);
-  // Rows the Solution sources seeded (previous.dataverse.sourceSeeded) stay when a preset replaces their table, as the next
-  // source refresh re-seeds them: the preset's rows win by id and keep their place; the Solution's other rows keep theirs.
+  // Rows the Solution sources seeded (previous.dataverse.sourceSeeded) stay when a preset replaces or drops their table, as
+  // the next source refresh re-seeds them: the preset's rows win by id and keep their place; the Solution's other rows keep theirs.
   // The plug-in seeder records its ids under `plugin:<table>` (dataverse-plugin-registration.mjs); both keys name the table.
   preserveSeededOrganizationRows(previous, preset, next);
   // SYSTEM is the runtime's internal record-pipeline principal, not a persona.
   // A preset may replace staff rows and revoke their grants, but cannot remove the
   // already-seeded internal identity needed by standard portal writes and hooks.
   preserveSystemOrganizationRows(previous, next);
+  keepDerivedAuthorization(previous, next);
   return next;
 }
 

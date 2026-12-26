@@ -6,7 +6,7 @@ import { ownedFixture } from '../testing/owned-fixture.mjs';
 const role = 'f0000000-0000-4000-8000-000000000001';
 const flow = 'f0000000-0000-4000-8000-000000000002';
 const standalone = 'f0000000-0000-4000-8000-000000000003';
-export async function operationFixture(t, { solutionComponents = false } = {}) {
+export async function operationFixture(t, { solutionComponents = false, ...options } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-catalogue-')));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const definition = {
@@ -63,16 +63,17 @@ export async function operationFixture(t, { solutionComponents = false } = {}) {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, body);
   }
-  return { dir, app: await operationSimulator(t, dir) };
+  return { dir, app: await operationSimulator(t, dir, options) };
 }
 
 /** A local simulator over <dir>/portal and the Solution <dir>/solution, whose configured identity holds the Runner role. */
-export async function operationSimulator(t, dir) {
+export async function operationSimulator(t, dir, options = {}) {
   const app = await createSimulator({
     sourceDir: path.join(dir, 'portal'),
     solutionRoots: [path.join(dir, 'solution')],
     port: 0,
     watch: false,
+    ...options,
     initial: {
       version: 1,
       tables: {},

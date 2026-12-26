@@ -3,18 +3,21 @@
 `/_sim/` is the loopback administration workspace of a running Mirage runtime. It is served on its own port, printed as
 `adminUrl`; `/_sim/` on the portal address redirects there. It manages local tables and records, portal and organization
 identities, roles and permissions, presets and scenarios, settings and snippet overrides, the runtime environment,
-providers, backend operations and what the runtime did. Every change affects only local state and rendering. `/_sim/`
-and [`/_setup/`](../../docs/setup.md) share one shell with an **Areas** switch: `/_sim/` for daily work, `/_setup/` for
-project configuration (applied on restart).
+providers, backend operations and what the runtime did. Use the **Areas** switch to move between `/_sim/` for daily
+work and [`/_setup/`](../../docs/setup.md) for project configuration, which takes effect on restart.
+
+On Power Pages, check **Live connection > Request routing** before testing. The default uses local data and pages.
+Live routing can send requests to a real portal through the connected browser. Capturing a page shell or static
+assets also reads from the portal. Use these features only with authorization for the selected site and identity.
 
 `/_sim` and `/__sim` are the same path family. The page calls `/__sim/api/...`; this guide writes `/_sim/api/...`.
 
 ## Sign-in and sessions
 
-Portal requests start anonymous. Local sign-in selects an active synthetic contact (or an explicit role override) and
-sets a per-runtime `paqvilo-mirage-auth-<port>` cookie. The portal sign-in page, `/_sim/` and Lense **Tweaks** all act
-on the browser's own session: signing one browser in does not sign another in, and the saved simulator identity is not a
-substitute for a request cookie. Sign-out clears only the local session. Persona selection, grouped pickers and isolated
+By default, portal requests start anonymous. Local sign-in selects an active synthetic contact or an explicit role
+override and sets a per-runtime `paqvilo-mirage-auth-<port>` cookie. The portal sign-in page, `/_sim/` and Lense
+**Tweaks** all act on the browser's own session. Signing one browser in leaves other browsers unchanged. Sign-out
+clears only the local session. Persona selection, grouped pickers and isolated
 setups are described in [persona catalogues](persona-catalog.md); `/_sim/#access` selects this browser's persona.
 
 `simulator.identityScope` is `"sessions"` (the default) or `"configured"` (`"all-requests"` is an alias). With
@@ -76,15 +79,17 @@ application-cookie lifetime. Once `Authentication/ApplicationCookie/SecurityStam
 that is inactive or missing is already anonymous at once. A passed validation issues no cookie: a sliding renewal
 carries the new validation time, and until then the session is validated on each request. Local account sessions keep
 their own credential stamp, checked on every request. A programmatic session from `signIn()` and the testing session
-helpers (`testing/session.mjs`) is a tool identity: it carries no stamp and no lifetime. With the option
-`browserSession: true`, `signIn()` issues a browser session instead and returns its `Set-Cookie` header as `setCookie`.
+helpers (`testing/session.mjs`) is a tool identity: it carries no stamp, and a lifetime only when `SlidingExpiration` is
+`false`, as said above. With the option `browserSession: true`, `signIn()` issues a browser session instead and returns
+its `Set-Cookie` header as `setCookie`.
 
 ### OAuth 2.0, SAML 2.0 and WS-Federation providers
 
 Each exported provider signs in through the runtime's local identity provider with its own protocol. The local
 identity provider answers under its local authority (`GET /_sim/api/session` lists it as
 `identityProvider.providers[].localAuthority`), never at the exported `MetadataAddress` or online endpoints, and uses
-invented local keys only.
+invented local keys only. It answers 403 to a host name other than `localhost`, a `127.x` address or `[::1]`, so a
+tunnel must send `localhost` as the host name.
 
 - **OAuth 2.0** (`Authentication/OpenAuth/<Name>/ClientId`, `ConsumerKey` or `AppId`): the portal redirects to the
   authorize page with `response_type=code` and `Scope` (comma-separated in the setting, space-separated in the
@@ -143,19 +148,66 @@ WS-Federation provider with `ExternalLogoutEnabled` signs out with `wa=wsignout1
 These flows follow the Microsoft Learn setup pages and the SAML 2.0 FAQ. The platform's exact requests, claim types,
 default for `ValidateAudience`, refusal pages and logout routing are not verified against a hosted site.
 
-For a private-site fixture, set `observed.siteVisibility` to `private` with evidence and set
-`identityProvider.privateSiteContactIds` to the approved local contact IDs. Browser navigation redirects through the
-local Microsoft Entra provider. The admission session grants access to portal routes, where portal contact sign-in and
+For a private-site fixture, set `observed.siteVisibility` to `private` and set
+`identityProvider.privateSiteContactIds` to the approved local contact IDs. A visitor is admitted through the local
+Microsoft Entra provider. The admission session grants access to portal routes, where portal contact sign-in and
 web roles still apply independently. An empty list refuses all fixture identities. A private visibility observation
-without the fixture list renders the private banner and reports `PRIVATE_SITE_ADMISSION_UNCONFIGURED`. Admission is
-a browser-session cookie of its own (`<auth cookie>-site-access`, `HttpOnly`, `SameSite=Lax`). It does not sign the
-browser in to the portal, and LogOff keeps it. It ends at a fixed deadline, the
+without the fixture list renders the private banner and reports `PRIVATE_SITE_ADMISSION_UNCONFIGURED`. A site whose
+Microsoft Entra sign-in is off admits nobody, as a hosted private site does not work without it: every portal request
+answers 401 `PRIVATE_SITE_ACCESS_REQUIRED`, and the warning `PRIVATE_SITE_ADMISSION_NO_PROVIDER` names the settings to
+change. Admission is a browser-session cookie of its own (`<auth cookie>-site-access`, `HttpOnly`, `SameSite=Lax`). It
+does not sign the browser in to the portal, and LogOff keeps it. It ends at a fixed deadline, the
 `Authentication/ApplicationCookie/ExpireTimeSpan` after admission (24 hours without the setting), and is never renewed.
-After it, portal routes answer 401 `PRIVATE_SITE_ACCESS_REQUIRED` and a navigation starts admission again. A hosted
-site showed only a lower bound: an admission stayed valid through LogOff and for at least 59 minutes with a
-6-minute application cookie lifetime, without being issued again. A deadline shorter than 24 hours reports the warning
-`PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day`, with evidence, keeps
+After it, the visitor is one without admission again. A hosted site showed only a lower bound: an admission stayed
+valid through LogOff and for at least 59 minutes with a 6-minute application cookie lifetime, without being issued
+again. A deadline shorter than 24 hours reports the warning `PRIVATE_SITE_ADMISSION_HOSTED_LIFETIME`; `observed.privateSiteAdmissionLifetime: fixed-day` keeps
 admission 24 hours whatever the cookie lifetime. Those 24 hours are inferred, not observed.
+
+A visitor without admission, also with an unknown or ended admission cookie or only a portal sign-in, gets nothing of
+the site and no session cookie:
+
+| `X-Requested-With`       | Path starts with `/_api/` | Any other path                 |
+| ------------------------ | ------------------------- | ------------------------------ |
+| Exactly `XMLHttpRequest` | 401, empty                | 200, empty, `X-Responded-JSON` |
+| Another value, or none   | 302 to the sign-in, empty | 302 to the sign-in, empty      |
+
+- The method and `Accept` do not matter. The header value and `/_api/` are case-sensitive, and the path is
+  percent-decoded first: `/%5fapi/contacts` is the Web API, `/_API/contacts` is not.
+- `/_services/`, `/_portal/`, `/_resources/`, `/resource/`, `/robots.txt` and `/SignIn` are refused like a page.
+- The answers have no content type and are not to be cached. `X-Responded-JSON` names the status 401 and the site's
+  `/SignIn?ReturnUrl=...`.
+
+Three requests are answered without admission to the visitors below. They hold nothing of the site:
+
+| Request                          | Answer                                                                             |
+| -------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /_services/about`           | 200, the platform's fixed status page, also when an endpoint mock has this address |
+| `GET /_layout/tokenhtml`         | 200, an anti-forgery token and its cookie; no write is accepted without admission  |
+| `GET /favicon.ico`, no such file | 404, a short text                                                                  |
+
+This was recorded on two hosted private sites (2026-12-24) for these visitors. Every other address, `/` too, stays refused
+for all of them:
+
+- a visitor without any cookie, who also gets `HEAD /_services/about` without `XMLHttpRequest`;
+- a visitor who was never admitted and has only the cookies that the site itself sets;
+- a visitor whose admission cookie is cut short;
+- a contact with the web role Administrators who is signed in to the portal and has no admission. A hosted site shows this
+  visitor, admitted or not, more on the status page: details of the site and buttons to clear the cache. Mirage sends the
+  page without them.
+
+Where something was not recorded, the address stays closed: an admission that expired or whose cookie was changed, any
+other signed-in contact, a remembered or local-account sign-in, a portal sign-in beside an ended admission, a cookie
+that the site does not set, a `favicon.ico` that the site has, any other method, and other spellings of the three. A
+site with `observed.servicesAbout: not-served` refuses the status page too. A hosted site sometimes answers the missing
+`favicon.ico` with a longer page; Mirage always sends the text.
+
+`/_sim/`, `/_setup/` and `/.well-known/paqvilo` are Mirage's own and keep their answers. Mirage's own origin check also
+stays: it refuses a request that another origin sends with 403, where a hosted site answers 302 to an `OPTIONS` request
+with an `Origin`.
+
+A refused address (500) and a request that another origin sends (403) get no cookie either.
+
+A test client must not follow the 302 (`redirect: 'manual'`): the sign-in page answers 200.
 
 A stored contact web-role intersection supplies effective memberships in its corresponding standard or enhanced data
 model, including an explicitly empty table. Other portal fixtures use the configured simulator memberships.
@@ -189,7 +241,7 @@ the status a hosted site answered after a lockout.
 A hosted site answers a registration with a taken user name or address with `The username "<name>" is already taken.`
 or `The email "<address>" is already taken.`, which reveals which accounts exist. Mirage answers 409 "These details
 cannot be used for local registration." for both, naming neither, and reports the warning
-`LOCAL_ACCOUNT_DUPLICATE_HOSTED_MESSAGES`; `observed.registrationDuplicateMessages: named`, with evidence, answers the
+`LOCAL_ACCOUNT_DUPLICATE_HOSTED_MESSAGES`; `observed.registrationDuplicateMessages: named` answers the
 hosted messages with 200.
 
 These answers are local choices that were not observed on a hosted site:
@@ -234,7 +286,7 @@ token. Each item has `to`, `kind` (`confirm`, `reset` or `mfa`), the platform's 
 A confirmation link redirects to the profile page with `?Message=ConfirmEmailSuccess` and is used once: a second use
 answers 403 "Invalid token." and reports the warning `LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE`. A hosted site lets the
 link be used again until the account's stamp or address changes;
-`observed.confirmationLinkReuse: reusable`, with evidence, reproduces that. A reset link is used once.
+`observed.confirmationLinkReuse: reusable` reproduces that. A reset link is used once.
 
 Five wrong passwords (`MaxFailedAccessAttemptsBeforeLockout`) lock the account for a day
 (`DefaultAccountLockoutTimeSpan`), and wrong two-factor codes count toward the same lockout. With
@@ -301,8 +353,8 @@ itself or extends the application session.
 signed-in contact holds the **Preview Unpublished Entities** website access permission through a web role, and whether
 preview applies. `POST /_sim/api/session/preview` with `x-sim-csrf` and `{ "enabled": true }`, `false` or `null` sets
 the cookie to `true` or `false` (`Path=/`, readable by scripts, as classic `PreviewPermission` sets it), or clears it.
-Without the cookie, preview is on for an eligible contact. An anonymous browser answers 409 `SESSION_NOT_SIGNED_IN`, and
-a contact without the permission answers 403 `PREVIEW_NOT_PERMITTED`; neither gets a cookie. A cookie set by hand gives
+Without the cookie, preview is on for an eligible contact. An anonymous browser answers 409 `SessionNotSignedIn`, and
+a contact without the permission answers 403 `PreviewNotPermitted`; neither gets a cookie. A cookie set by hand gives
 such a contact no preview. The cookie is the platform's name, so every runtime on the same host name reads it.
 In `/_sim/`, **Identity & permissions** shows a **Publishing preview** panel to an eligible signed-in contact, with
 **Turn preview off** or **Turn preview on** and, once the cookie is set, **Use the default**. In Lense, **Tweaks** shows a
@@ -313,8 +365,49 @@ Neither appears for an anonymous browser or a contact without the permission.
 
 ### Implicit grant tokens
 
-`POST /_services/auth/token` and `GET /_services/auth/publickey` follow the
-[implicit grant flow](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow). A refusal is 400
+The [Azure Functions contact access demo](../../examples/implicit-grant/README.md) exercises this flow locally in a
+browser with Azure Functions Core Tools and Mirage's Dataverse API. It also documents publishing the consumer to Azure.
+
+`POST /_services/auth/token` and `GET /_services/auth/publickey` implement the Power Pages
+[implicit grant flow](https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow). A successful POST
+returns the RS256 token as `application/jwt`, with `expires_in` and the supplied `state` in response headers. The
+protected JWT header carries `nonce`, including an empty string when omitted. The payload carries the contact subject
+and profile, `aud` and `appid` (both empty without a client ID), and the observed Power Pages `scp` and
+`lp_sdes` claims. On a live site `scp` is the portal ID, which differs from the website ID and is not in an export. Set
+[`observed.portalId`](../../docs/configuration.md#observed-platform-behaviour) to the portal ID from the admin center when
+an API checks `scp`. Without it the claim is the website ID, and the finding `IMPLICIT_GRANT_SCOPE_WEBSITE_ID` (severity
+`info`) says so. The public key endpoint returns the PEM-encoded RSA public key.
+
+`POST /_services/auth/portalusertoken` is a second address, used by the site agent script. For a signed-in contact it
+answers 200 `application/jwt` without an anti-forgery token, as recorded; `GET` answers 404 without a body. The two tokens
+are signed with the same key, but have different claims:
+
+| Claim                                                | `/_services/auth/token`                                        | `/_services/auth/portalusertoken`                                                               |
+| ---------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `sub`                                                | Contact ID                                                     | Contact ID, also in `oid`                                                                       |
+| `given_name`, `family_name`, `email`, `phone_number` | From the contact                                               | From the contact, and `name` with both names. A contact with a telephone number is not recorded |
+| `preferred_username`                                 | Username, email or name                                        | A GUID that is not the contact ID: local value                                                  |
+| `aud`, `appid`                                       | The `client_id` of the request, empty without one              | One GUID for both: local value                                                                  |
+| `scp`                                                | Portal ID, the website ID without `observed.portalId`          | A GUID: local value                                                                             |
+| `userid`                                             | None                                                           | A text: local value                                                                             |
+| `tid`                                                | None                                                           | The tenant ID of the local Dataverse, else a local value                                        |
+| `lp_sdes`                                            | Yes                                                            | None                                                                                            |
+| `exp`                                                | `ImplicitGrantFlow/TokenExpirationTime`, 15 minutes without it | One hour                                                                                        |
+| `nonce` in the JWT header                            | The `nonce` of the request                                     | Empty                                                                                           |
+
+Mirage cannot know a _local value_ of the hosted site. It invents one that stays the same for the website. Do not compare it
+in a check, and do not copy it into the settings of an API. An API that checks `aud` needs the token of
+`/_services/auth/token` with a registered `client_id`. What the second address does with `client_id`, `nonce` or
+`ImplicitGrantFlow/TokenExpirationTime` is not recorded; Mirage ignores them. The token of a signed-out visitor is not recorded either; Mirage gives it `iat`, `nbf`, `exp`
+and `iss` only. Mirage refuses a request that comes from another site with 403.
+
+Parameter names, registered client matching and the `token` response type are case-insensitive. Form values take
+precedence over query values. The first occurrence in each source wins when a key repeats. The token preserves the
+supplied client ID's case. Power Pages sends Unicode state as UTF-8 bytes in the HTTP response header and browsers
+trim leading and trailing spaces and tabs from the value. Use URL-safe ASCII for a state that can be compared directly
+with the browser's header value.
+
+A refusal is 400
 with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts, checked in this order:
 
 | Check                                                               | `ErrorId`       |
@@ -326,19 +419,33 @@ with `{ ErrorId, ErrorMessage, Timestamp, CorrelationId }` and the hosted texts,
 | `response_type` other than `token`                                  | `PortalSTS0007` |
 | `state` with a control character                                    | `PortalSTS0018` |
 
-A missing `client_id` or `response_type` passes. The hosted site, which had no implicit grant certificate, answered
+A missing `client_id` or `response_type` passes. The hosted site used for the refusal observations answered
 every request that passed these checks with `PortalSTS0018` ("The Implicit Grant certificate was not found. …"). That
 includes a `state` with control characters or spaces. Mirage signs with its key instead, except for a `state` with a
-control character, which cannot be returned as the `state` header and is refused with `PortalSTS0018`. A `state` with
-spaces is returned. A body over 64 KiB is refused with 413 `PortalSTS0003`. Every answer is `Cache-Control: no-cache,
+control character, which is refused with `PortalSTS0018`. A body over 64 KiB is refused with 413 `PortalSTS0003`.
+Refusals send `Cache-Control: no-cache,
 no-store, must-revalidate`, and `Timestamp` is written as `11/27/2026 5:59:29 AM` (UTC). `GET /_services/auth/token`
 answers 404 without a body, and `/_services/auth/authorize` is the site's 404 page. Anonymous, a POST is redirected to
 sign-in. An `X-Requested-With: XMLHttpRequest` call gets 200 without a body and `X-Responded-JSON:
 {"status":401,"headers":{"location":"…"}}` with `/` written as `\/`.
 
-Without a configured key, each runtime process signs with a key pair it generates. On the platform, an uploaded custom
-certificate signs when `CustomCertificates/ImplicitGrantflow` names its thumbprint. To get stable tokens locally, list
-PEM RSA private key files (unencrypted, at least 2048 bits) in the project file:
+Implicit grant errors use the active website language from the `ContextLanguageCode` cookie. When that cookie is
+absent, the endpoint uses the site default. In paired captures on an English and German site, the cookie took
+precedence over the contact's preference, the page's language and `Accept-Language`. Mirage reproduces the five
+captured German validation messages and the German UTC timestamp format (`11.12.2026 10:05:24`). Uncaptured
+messages use the English text. The demo translates its user-facing guidance separately through the page language.
+
+Every site signs with its own key, also when several sites share an [organization](toolkit-integration.md#shared-organizations).
+Without a configured key, Mirage generates one with the first token or public key request and keeps it as
+`implicit-grant/<website id>.pem` in the folder of the state file, readable by your account only. A restart, a reset and a
+state import keep the key. A copy of the state gets a new one. To get a new key, stop Mirage and delete the file. Without a
+state file (in a dry run, for example) the key lasts until Mirage stops. A damaged key file is not replaced: requests that
+need it answer 400 `PortalSTS0018`, and the finding `IMPLICIT_GRANT_SIGNING_KEY_INVALID` names the file. Delete it, and
+the next request creates a new key.
+
+On the platform, an uploaded custom certificate signs when `CustomCertificates/ImplicitGrantflow` names its thumbprint. To
+choose the keys yourself, list PEM RSA private key files (unencrypted, at least 2048 bits) in the project file, or under
+`mirage` of a catalogue site:
 
 ```yaml
 implicitGrant:
@@ -348,12 +455,28 @@ implicitGrant:
       thumbprint: 0123456789ABCDEF0123456789ABCDEF01234567
 ```
 
-Paths resolve against the project file's folder. An entry with a thumbprint signs when the site setting names that
-thumbprint; otherwise the entry without a thumbprint signs, and otherwise the per-process key. The public key endpoint
-serves the public key of the signing key. Project load refuses a key file that is missing, unreadable, encrypted, not
+```yaml
+sites:
+  writers:
+    source: ./portals/writers
+    environments: { dev: https://writers.example.invalid }
+    mirage:
+      implicitGrant: { signingKeys: [{ privateKeyFile: ./keys/writers.pem }] }
+  readers:
+    source: ./portals/readers
+    environments: { dev: https://readers.example.invalid }
+    mirage:
+      implicitGrant: { signingKeys: [{ privateKeyFile: ./keys/readers.pem }] }
+```
+
+Set under `defaults.mirage` or on an organization, one key signs for all its sites.
+
+Paths resolve against the folder of the project file or catalogue. An entry with a thumbprint signs when the site setting names that
+thumbprint; otherwise the entry without a thumbprint signs, and otherwise the site's generated key. The public key endpoint
+serves the public key of the signing key. Loading a project, and starting a catalogue site, refuses a key file that is missing, unreadable, encrypted, not
 RSA, shorter than 2048 bits or inside a portal export or Solution folder, with `IMPLICIT_GRANT_SIGNING_KEY_INVALID`
 naming the file and the reason. A key file that becomes unusable while the runtime runs answers 400 `PortalSTS0018` and is
-reported in `/_sim/api/diagnostics`. The key content never appears in settings, state, responses or logs. A replaced
+reported in `/_sim/api/diagnostics`. The private key content never appears in settings, state, responses or logs. A replaced
 file is read again on the next request.
 
 ### Verification witness
@@ -373,16 +496,63 @@ not native parity.
 ## Routes
 
 `GET /_sim/api/status` lists the prefixes a host answers in `routes`; anything else under `/_sim/api` answers 404
-`Admin endpoint not found.`. Writes (any method other than GET, HEAD and OPTIONS) need the administration token in
+`NotFound` (`Admin endpoint not found.`). A known route answers a method it does not have with 405 `MethodNotAllowed` and
+an `Allow` header, before it looks at the token (only `/dataverse/session` checks the token first).
+`GET /_sim/api/openapi.json` (also `/_sim/openapi.json`) describes every route of the host as an OpenAPI 3.1 document;
+[every route](#every-route) lists them here. Writes (any method other than GET, HEAD and OPTIONS) need the administration token in
 `x-sim-csrf` ([tokens](#tokens)); without it they answer 403 `Missing simulator CSRF token.`. Both hosts answer HEAD on
 every GET route like the GET, without a body and without side effects: a HEAD never reveals or spends the one-time
 managed identity header of `GET /_sim/api/dataverse`.
 
-Errors are `{ "error": { "code", "message", "parameter"? } }`. An administration 400 for a refused query parameter or
+Request bodies are JSON: a body whose content type is not `application/json` answers 415 `UnsupportedMediaType`, text that
+is not a JSON object answers 400 `InvalidRequest`, and a missing body reads as `{}`. A route that takes no body, such as
+`POST /reset` or a `DELETE`, ignores a JSON object and refuses any other body in the same way, before it acts; the limit
+of such a body is 8 MiB (413 `PayloadTooLarge`).
+
+Errors are `{ "error": { "code", "message", "parameter"? } }`. Codes are PascalCase on both hosts. A refusal without a
+more specific code has the code of its status: `InvalidRequest` (400), `Forbidden` (403), `NotFound` (404),
+`MethodNotAllowed` (405), `Conflict` (409), `PayloadTooLarge` (413), `UnsupportedMediaType` (415), `NotImplemented` (501),
+`ServiceUnavailable` (503) or `InternalError` (500). An administration 400 for a refused query parameter or
 body field names it in `parameter` (for example `/logs`, `/audit`, `/render-sources`, `/activity/export`,
 `/verification-witness` without `tables`, and a non-boolean `applyConfiguration` of a preset apply). The boolean query
-parameters `?strict` (`/preflight`) and `?summary` (`/state`) take `true` or `1` and `false` or `0` (empty or absent is
-false); any other value answers 400 `InvalidQueryParameter`. On the portal address, refusals of `/__sim/api`, native
+parameters `?strict` (`/preflight`), `?summary` (`/state`, `/status`), and `?full` and `?summary` of a write take `true` or `1` and
+`false` or `0` (empty or absent is false); any other value answers 400 `InvalidQueryParameter`, a write before it
+changes anything. `/outbox?summary` and `/messages?max` (an integer from 1) are checked in the same way.
+
+Every route refuses a query parameter that [its row](#every-route) and the OpenAPI document do not list (`?pagesize=5`)
+with 400 `InvalidQueryParameter`; an OData parameter alias (`@name`) is accepted on `/records/<table>`. The record,
+permission, audit and trace routes also refuse these with 400 and the `parameter`:
+
+- A number that is not an integer in range: `page` from 1, `pageSize` 1 to 100 (1 to 200 for traces), `$top` and `$skip`
+  from 0. A page past the end still answers the last one. The exports check `page` and `pageSize` too, but always write
+  every match.
+- A column the table does not have, in a row body, in an OData option (`$filter`, `$select`, `$orderby`, `$expand`,
+  `$apply`), in FetchXML or in `sort`: `UnknownColumn`. This applies to platform tables and to tables whose columns are
+  declared or imported. Columns of a declared mapping, imported metadata, a relationship or a stored row are known, and
+  `adx_` and `mspp_` columns are always accepted. So are the owner columns (`ownerid`, `owningbusinessunit`, `owningteam`,
+  `owninguser`) of a table whose mapping declares no `ownership`. To use another column, add it to the `fields` of the
+  table mapping. This is also the way for a custom table that a Solution exports only in part: a column outside that part
+  is refused. A custom table without any column metadata accepts every column.
+- A table permission whose `entity` is neither a table of the runtime nor `*`: `UnknownEntity`.
+- A table permission with a field of another shape (`"operations": "read"`, `"enabled": "false"`), an unknown operation or
+  an unknown scope. A state import, a preset and a dataset with such a permission are refused too; nothing is written.
+- The web roles of an exported permission's local copy, in `roles` (names) or `roleIds`: a name that no active web role of
+  the website has, a name that two have, and two lists that differ. Send one list and Mirage fills the other. Whole
+  definitions can be sent back: the list that changed counts.
+- The web roles of a local permission that has `roleIds`, in the same cases, and an ID that is no active web role of the
+  organization's websites. Without any web role a local permission is open to every visitor: Mirage refuses an edit that
+  empties one list, and takes `"roles": [], "roleIds": []`. A local permission with `roles` only can name any web role.
+- Two lists that name different web roles in a local permission of a state import, a preset or a dataset. A state that
+  already holds such a permission starts: the permission grants only the web roles that both lists name, and the finding
+  `PERMISSION_ROLES_CONTRADICT` names it until you set its web roles.
+- An option that a record list cannot apply: `InvalidQueryParameter`. `sort` and `order` (`asc` or `desc`) order the
+  complete list (`value`) as they order the paged one (`items`, with `page`, `pageSize` or `search`). `order` needs
+  `sort`; `focus` and `partitionid` need `search`. None of these options goes together with an OData option or FetchXML:
+  use `$orderby`, `$top` and `$skip` there.
+
+A record that does not exist answers 404 `NotFound`.
+
+On the portal address, refusals of `/__sim/api`, native
 form posts, pack endpoints and any request whose `Accept` names JSON but not HTML use this envelope; a missing
 `/_sim/<asset>` answers plain text, and other portal paths an HTML page.
 
@@ -390,7 +560,7 @@ form posts, pack endpoints and any request whose `Accept` names JSON but not HTM
 | ------------------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/status`                                                                       | both        | [Status payload](#status-payload)                                                                                    |
 | `/state`, `/simulation`, `/diagnostics`                                         | both        | Runtime state; [simulation level](simulation-levels.md#inspect-and-change-a-level) report; findings                  |
-| `/config`                                                                       | both        | Power Pages: `PATCH` only. Standalone: `GET`, and `PATCH` of `operations` (else 409 `RuntimeRestartRequired`)        |
+| `/config`                                                                       | both        | Power Pages `PATCH`. Standalone `GET` and `PATCH` for `operations` and `pluginOutbound` (else 409).                  |
 | `/platform-settings`                                                            | both        | Platform rules: `GET`, `PATCH`, `DELETE /platform-settings/<key>` ([experiments](configuration-experiments.md))      |
 | `/dataverse`                                                                    | both        | Organization identity and API, one shape on both hosts ([Dataverse API](dataverse-api.md#administration))            |
 | `/records/<table>[/<id>]`                                                       | both        | Local record administration                                                                                          |
@@ -408,34 +578,329 @@ form posts, pack endpoints and any request whose `Accept` names JSON but not HTM
 | `/personas`, `/persona-catalog`, `/persona-runtimes`, `/scenarios`              | Power Pages | [Persona catalogues](persona-catalog.md#api-and-testing) and scenarios                                               |
 | `/presets`, `/experiments`                                                      | Power Pages | [Data presets](#data-presets) and [configuration presets](configuration-experiments.md#automation)                   |
 | `/portal-settings`, `/portal-snippets`, `/portal-roles`, `/portal-access-rules` | Power Pages | Portal configuration and overrides                                                                                   |
-| `/mappings`, `/plugins`, `/permissions`, `/endpoints`                           | Power Pages | Entity mappings, declarative plug-in rules, permissions, pack endpoints                                              |
+| `/mappings`, `/plugins`                                                         | both        | Entity mappings and declarative plug-in rules; a standalone runtime lists both and switches rules, and edits neither |
+| `/permissions`, `/endpoints`                                                    | Power Pages | Permissions and pack endpoints                                                                                       |
 | `/page-resources`, `/page-provenance`, `/verification-witness`                  | Power Pages | Source inspection and the [verification witness](#verification-witness)                                              |
 | `/audit`, `/logs`, `/render-sources`                                            | Power Pages | [Activity reads](#activity-and-trace-routes)                                                                         |
 | `/reference`, `/assets`, `/live`                                                | Power Pages | Reference enrichment, asset capture, live connection (`/live/connect`, `/live/disconnect`)                           |
 | `/reset`, `/reload`                                                             | Power Pages | `POST`: reset state, reload sources                                                                                  |
 | `/shutdown`                                                                     | both        | `POST`: stop the runtime (202)                                                                                       |
 
-Configuration changes and background writes: `PATCH /config` and `PATCH`/`DELETE /operations/<key>` apply their
-change to the state as it is when they commit, in the queue that asynchronous plug-in jobs and SDK writes commit
-through. A job that commits while the change prepares keeps its rows, and the change answers 200. A replacement of the
-whole state from a snapshot answers 409 `StateConflict` (`Local state changed before replacement; no imported state
-was applied`) when another write committed after that snapshot, and applies nothing; wait for pending jobs
-(`backend.settle()`, see [asynchronous steps](dataverse-plugins.md)) and send it again.
+### Every route
+
+Paths are below `/_sim/api`. The last column names the query parameters a route reads.
+
+<!-- BEGIN generated administration routes -->
+
+| Route                                                              | Host        | Purpose                                                                                                      | Query                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /openapi.json`                                                | both        | This API as an OpenAPI document                                                                              |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /status`                                                      | both        | Runtime status, with the administration token (`csrf`)                                                       | `summary`                                                                                                                                                                                                                                                                                                                                |
+| `GET /state`                                                       | both        | Runtime state                                                                                                | `summary`                                                                                                                                                                                                                                                                                                                                |
+| `GET /state/export`                                                | Power Pages | The complete state with its file and note bytes as JSON, for `/state/import`                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /state/import`                                               | Power Pages | Replace the state with an exported one (at most 256 MiB)                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /config`                                                      | Standalone  | Runtime configuration                                                                                        |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /config`                                                    | both        | Change the runtime configuration                                                                             | `full`, `summary`                                                                                                                                                                                                                                                                                                                        |
+| `GET /simulation`                                                  | both        | Simulation level report                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /diagnostics`                                                 | both        | Findings of the runtime and its sources                                                                      | `traceId`                                                                                                                                                                                                                                                                                                                                |
+| `GET /activity/export`                                             | both        | Activity bundle (NDJSON)                                                                                     | `traceId`, `result`, `kind`, `module`, `operation`, `entity`, `table`, `recordId`, `status`, `host`, `actorKind`, `actorId`, `sessionKey`, `visitorId`, `portal`, `auditId`, `search`, `from`, `to`, `parentSpanId`, `order`, `sort`, `depth`, `minDurationMs`, `hasErrors`, `page`, `pageSize`, `limit`, `bucketMs`, `format`, `traces` |
+| `GET /platform-settings`                                           | both        | Platform rules                                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /platform-settings`                                         | both        | Override platform rules                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /platform-settings/<key>`                                  | both        | Reset one platform rule                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /preflight`                                                   | both        | Capabilities and preflight report                                                                            | `strict`, `scenario`, `requires`                                                                                                                                                                                                                                                                                                         |
+| `GET /operations`                                                  | both        | Backend operation inventory                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /operations`                                                | both        | Override several operations                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /operations/<key>`                                          | both        | Override one operation                                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /operations/<key>`                                         | both        | Reset the override of one operation                                                                          |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /model-driven/offline`                                        | both        | Mobile offline summary of every staff session                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /dashboard`                                                   | both        | Health feed                                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /packs`                                                       | both        | Data pack inventory                                                                                          |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /records/<table>`                                             | both        | Rows of a table                                                                                              | `page`, `pageSize`, `search`, `focus`, `partitionid`, `sort`, `order`, `$filter`, `$select`, `$expand`, `$orderby`, `$top`, `$skip`, `$count`, `$apply`, `fetchXml`, `fetchxml`                                                                                                                                                          |
+| `POST /records/<table>`                                            | both        | Create a row                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /records/<table>/<id>`                                        | both        | One row                                                                                                      | `partitionid`                                                                                                                                                                                                                                                                                                                            |
+| `PATCH /records/<table>/<id>`                                      | both        | Change a row                                                                                                 | `partitionid`                                                                                                                                                                                                                                                                                                                            |
+| `DELETE /records/<table>/<id>`                                     | both        | Delete a row                                                                                                 | `partitionid`                                                                                                                                                                                                                                                                                                                            |
+| `GET /environment`                                                 | both        | Environment variables and the deployment profile                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `PUT /environment/profiles`                                        | both        | Select the deployment profile                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /environment/variables`                                     | both        | Override several environment variables                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `PUT /environment/variables/<schemaName>`                          | both        | Override one environment variable                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /environment/variables/<schemaName>`                       | both        | Reset one environment variable                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /environment/reference`                                      | Power Pages | Select the reference origin                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /time`                                                        | both        | The server time, its distance from the real time and the moves of record dates                               |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /time`                                                       | both        | Change the server time or the dates of records: `action` with its members                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /dataverse`                                                   | both        | Organization, applications, users and roles                                                                  | `summary`                                                                                                                                                                                                                                                                                                                                |
+| `GET /dataverse/certificate`                                       | both        | CA certificate of the https listener (PEM)                                                                   |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /dataverse/requests`                                          | both        | Newest Web API requests                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/token`                                            | both        | Not available: create a secret and use the token endpoint                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /dataverse/session`                                           | both        | Staff principal of this browser                                                                              |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/session`                                          | both        | Select a staff principal                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /dataverse/session`                                        | both        | Return to the local administrator                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/applications`                                     | both        | Register an application                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /dataverse/applications/<appId>`                            | both        | Change an application                                                                                        |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /dataverse/applications/<appId>`                           | both        | Remove an application                                                                                        |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/applications/<appId>/secrets`                     | both        | Create a client secret                                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /dataverse/applications/<appId>/secrets/<id>`              | both        | Remove a client secret                                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/applications/<appId>/certificates`                | both        | Register a certificate                                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /dataverse/applications/<appId>/certificates/<thumbprint>` | both        | Remove a certificate                                                                                         |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/applications/<appId>/federated-credentials`       | both        | Add a federated credential                                                                                   |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /dataverse/applications/<appId>/federated-credentials`     | both        | Remove the federated credential the body names                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/users`                                            | both        | Create a user                                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /dataverse/users/<id>`                                      | both        | Change a user                                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /dataverse/managed-identities`                               | both        | Add a managed identity                                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /dataverse/managed-identities/<clientId>`                  | both        | Remove a managed identity                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /dataverse/workflows/<id>`                                  | both        | Choose how a classic workflow runs                                                                           |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /dataverse/environment`                                     | both        | Change the environment settings                                                                              |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /messages`                                                    | both        | Message queues, or the messages of one                                                                       | `entity`, `max`                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /messages/<entity>`                                        | both        | Purge a queue                                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /outbox`                                                      | both        | Captured outbound messages                                                                                   | `correlationId`, `channel`, `since`, `summary`                                                                                                                                                                                                                                                                                           |
+| `GET /outbox/<id>`                                                 | both        | One captured message                                                                                         |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /flow-runs`                                                   | both        | Flow runs                                                                                                    | `processId`, `status`                                                                                                                                                                                                                                                                                                                    |
+| `POST /flow-runs`                                                  | both        | Start a flow (`processId`, `input`)                                                                          |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /flow-runs/<runId>`                                           | both        | One flow run                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /flow-waits`                                                  | both        | Waiting flow runs                                                                                            | `state`                                                                                                                                                                                                                                                                                                                                  |
+| `POST /flow-waits/<waitId>`                                        | both        | Answer a wait                                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /flow-triggers`                                               | both        | Hosted flow triggers                                                                                         |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /flow-triggers/<flowId>`                                     | both        | Call an HTTP Request trigger; the flow chooses the answer, waited for up to 120 seconds                      |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /flow-triggers/<flowId>/callback-url`                        | both        | Create the callback URL of a trigger                                                                         |                                                                                                                                                                                                                                                                                                                                          |
+| `any /flow-triggers/<flowId>/triggers/<trigger>/paths/invoke`      | both        | Callback URL of an HTTP Request trigger: signed, or with a bearer token                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /connections`                                                 | both        | Connections that sign in with OAuth                                                                          |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /connections/<id>/authorize`                                 | both        | Start the sign-in of a connection                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /connections/<id>/authorization`                              | both        | Sign-in state of a connection                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /trace`                                                       | both        | Traces                                                                                                       | `traceId`, `result`, `kind`, `module`, `operation`, `entity`, `table`, `recordId`, `status`, `host`, `actorKind`, `actorId`, `sessionKey`, `visitorId`, `portal`, `auditId`, `search`, `from`, `to`, `parentSpanId`, `order`, `sort`, `depth`, `minDurationMs`, `hasErrors`, `page`, `pageSize`, `limit`, `bucketMs`                     |
+| `GET /trace/spans`                                                 | both        | Spans                                                                                                        | `traceId`, `result`, `kind`, `module`, `operation`, `entity`, `table`, `recordId`, `status`, `host`, `actorKind`, `actorId`, `sessionKey`, `visitorId`, `portal`, `auditId`, `search`, `from`, `to`, `parentSpanId`, `order`, `sort`, `depth`, `minDurationMs`, `hasErrors`, `page`, `pageSize`, `limit`, `bucketMs`                     |
+| `GET /trace/stats`                                                 | both        | Trace statistics                                                                                             | `traceId`, `result`, `kind`, `module`, `operation`, `entity`, `table`, `recordId`, `status`, `host`, `actorKind`, `actorId`, `sessionKey`, `visitorId`, `portal`, `auditId`, `search`, `from`, `to`, `parentSpanId`, `order`, `sort`, `depth`, `minDurationMs`, `hasErrors`, `page`, `pageSize`, `limit`, `bucketMs`                     |
+| `GET /trace/export`                                                | both        | Trace export                                                                                                 | `traceId`, `result`, `kind`, `module`, `operation`, `entity`, `table`, `recordId`, `status`, `host`, `actorKind`, `actorId`, `sessionKey`, `visitorId`, `portal`, `auditId`, `search`, `from`, `to`, `parentSpanId`, `order`, `sort`, `depth`, `minDurationMs`, `hasErrors`, `page`, `pageSize`, `limit`, `bucketMs`, `format`           |
+| `GET /trace/settings`                                              | both        | Trace settings                                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `PUT /trace/settings`                                              | both        | Change them                                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /trace/clear`                                                | both        | Drop the retained traces                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /trace/flush`                                                | both        | Write pending traces                                                                                         |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /trace/span/<spanId>`                                         | both        | One span                                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /trace/id/<traceId>`                                          | both        | The span tree of one trace                                                                                   | `format`                                                                                                                                                                                                                                                                                                                                 |
+| `GET /trace/<traceId>`                                             | both        | The span tree of one trace                                                                                   | `format`                                                                                                                                                                                                                                                                                                                                 |
+| `GET /audit`                                                       | Power Pages | Audit log                                                                                                    | `kind`, `provider`, `outcome`, `status`, `method`, `correlationId`, `traceId`, `visitorId`, `sessionKey`, `contactId`, `path`, `entity`, `table`, `search`, `from`, `to`, `afterSequence`, `throughSequence`, `page`, `pageSize`                                                                                                         |
+| `GET /audit/export`                                                | Power Pages | Audit log as one JSON document                                                                               | `kind`, `provider`, `outcome`, `status`, `method`, `correlationId`, `traceId`, `visitorId`, `sessionKey`, `contactId`, `path`, `entity`, `table`, `search`, `from`, `to`, `afterSequence`, `throughSequence`, `page`, `pageSize`                                                                                                         |
+| `POST /audit/clear`                                                | Power Pages | Clear the audit log                                                                                          |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /logs`                                                        | Power Pages | Runtime log lines                                                                                            | `since`, `before`, `limit`, `type`, `traceId`                                                                                                                                                                                                                                                                                            |
+| `GET /render-sources`                                              | Power Pages | Source files of render steps                                                                                 | `refs`                                                                                                                                                                                                                                                                                                                                   |
+| `GET /session`                                                     | Power Pages | Session of this browser                                                                                      | `returnUrl`, `ReturnUrl`                                                                                                                                                                                                                                                                                                                 |
+| `GET /session/identities`                                          | Power Pages | Recorded external identities                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /session/sign-in`                                            | Power Pages | Sign this browser in as a contact                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /session/sign-out`                                           | Power Pages | Sign this browser out                                                                                        |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /session/roles`                                              | Power Pages | Override the web roles of this session                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /session/portal-ticket`                                      | Power Pages | Create a sign-in link for the portal address                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /session/preview`                                             | Power Pages | Publishing preview state                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /session/preview`                                            | Power Pages | Switch the publishing preview                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /personas`                                                    | Power Pages | Personas                                                                                                     | `personaGroups`                                                                                                                                                                                                                                                                                                                          |
+| `POST /personas`                                                   | Power Pages | Create a contact persona                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /personas/launch`                                            | Power Pages | Open a persona in its context                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /personas/select`                                            | Power Pages | Select the configured persona                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `PUT /persona-catalog`                                             | Power Pages | Replace the persona catalogue                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /persona-catalog`                                          | Power Pages | Remove the local persona catalogue                                                                           |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /persona-runtimes`                                            | Power Pages | Running persona contexts                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /persona-runtimes/<id>`                                    | Power Pages | Stop a persona context                                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /scenarios`                                                   | Power Pages | Saved scenarios                                                                                              |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /scenarios`                                                  | Power Pages | Save a scenario                                                                                              |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /scenarios/<id>`                                            | Power Pages | Change a scenario                                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /scenarios/<id>`                                           | Power Pages | Remove a scenario                                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /scenarios/<id>/apply`                                       | Power Pages | Apply a scenario                                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /experiments`                                                 | Power Pages | Configuration presets                                                                                        |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /experiments`                                                | Power Pages | Save a configuration preset                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /experiments/<id>`                                            | Power Pages | One configuration preset                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /experiments/<id>`                                         | Power Pages | Remove a configuration preset                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /experiments/<id>/apply`                                     | Power Pages | Apply a configuration preset                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-settings`                                             | Power Pages | Effective site settings                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-settings`                                            | Power Pages | Add a local value                                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-settings`                                           | Power Pages | Change by name                                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-settings/<name>`                                      | Power Pages | One value                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-settings/<name>`                                     | Power Pages | Add a local value with this name                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-settings/<name>`                                    | Power Pages | Override the value                                                                                           |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /portal-settings/<name>`                                   | Power Pages | Reset the local override                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-snippets`                                             | Power Pages | Effective content snippets                                                                                   |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-snippets`                                            | Power Pages | Add a local value                                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-snippets`                                           | Power Pages | Change by name                                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-snippets/<name>`                                      | Power Pages | One value                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-snippets/<name>`                                     | Power Pages | Add a local value with this name                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-snippets/<name>`                                    | Power Pages | Override the value                                                                                           |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /portal-snippets/<name>`                                   | Power Pages | Reset the local override                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-roles`                                                | Power Pages | Effective web roles                                                                                          |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-roles`                                               | Power Pages | Add a local value                                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-roles`                                              | Power Pages | Change by name                                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-roles/<name>`                                         | Power Pages | One value                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-roles/<name>`                                        | Power Pages | Add a local value with this name                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-roles/<name>`                                       | Power Pages | Override the value                                                                                           |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /portal-roles/<name>`                                      | Power Pages | Reset the local override                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-access-rules`                                         | Power Pages | Effective page access rules                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-access-rules`                                        | Power Pages | Add a local value                                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-access-rules`                                       | Power Pages | Change by name                                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /portal-access-rules/<name>`                                  | Power Pages | One value                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /portal-access-rules/<name>`                                 | Power Pages | Add a local value with this name                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /portal-access-rules/<name>`                                | Power Pages | Override the value                                                                                           |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /portal-access-rules/<name>`                               | Power Pages | Reset the local override                                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /mappings`                                                    | both        | Table mappings                                                                                               |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /mappings`                                                   | Power Pages | Add an entry                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /mappings`                                                  | Power Pages | Change the entry `id` names                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /mappings/<id>`                                               | Power Pages | One entry                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /mappings/<id>`                                              | Power Pages | Add an entry with this id                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /mappings/<id>`                                             | Power Pages | Change the entry; `$remove` lists the properties to take away                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /mappings/<id>`                                            | Power Pages | Remove the entry                                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /plugins`                                                     | both        | Declarative plug-in rules                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /plugins`                                                    | Power Pages | Add an entry                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /plugins`                                                   | both        | Switch several rules (`rules`), undo that (`undo`), or, on a Power Pages runtime, change the rule `id` names |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /plugins/<id>`                                                | both        | One entry                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /plugins/<id>`                                               | Power Pages | Add an entry with this id                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /plugins/<id>`                                              | Power Pages | Change the entry; `$remove` lists the properties to take away                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /plugins/<id>`                                             | Power Pages | Remove the entry                                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /permissions`                                                 | Power Pages | Table permissions                                                                                            |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /permissions`                                                | Power Pages | Add an entry                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /permissions`                                               | Power Pages | Change the entry `id` names                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /permissions/<id>`                                            | Power Pages | One entry                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /permissions/<id>`                                           | Power Pages | Add an entry with this id                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /permissions/<id>`                                          | Power Pages | Change the entry; `$remove` lists the properties to take away                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /permissions/<id>`                                         | Power Pages | Remove the entry                                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /endpoints`                                                   | Power Pages | Local endpoints                                                                                              |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /endpoints`                                                  | Power Pages | Add an entry                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /endpoints`                                                 | Power Pages | Change the entry `id` names                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /endpoints/<id>`                                              | Power Pages | One entry                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /endpoints/<id>`                                             | Power Pages | Add an entry with this id                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /endpoints/<id>`                                            | Power Pages | Change the entry; `$remove` lists the properties to take away                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /endpoints/<id>`                                           | Power Pages | Remove the entry                                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /datasets`                                                    | both        | Startup datasets in the state, preset rules and open drift findings                                          |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /datasets/<id>/refresh`                                      | both        | Replace what differs from the current version of a dataset                                                   |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /pack-rules`                                                  | both        | Preset rules in the state and their drift findings                                                           |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /pack-rules/refresh`                                         | both        | Replace the preset rules that differ from the loaded packs                                                   |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /presets`                                                     | Power Pages | Data presets                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /presets`                                                    | Power Pages | Add an entry                                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /presets`                                                   | Power Pages | Change the entry `id` names                                                                                  |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /presets/<id>`                                                | Power Pages | One entry                                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /presets/<id>`                                               | Power Pages | Add an entry with this id                                                                                    |                                                                                                                                                                                                                                                                                                                                          |
+| `PATCH /presets/<id>`                                              | Power Pages | Change the entry; `$remove` lists the properties to take away                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `DELETE /presets/<id>`                                             | Power Pages | Remove the entry                                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /presets/<id>/apply`                                         | Power Pages | Apply a data preset                                                                                          | `full`, `summary`, `receipt`                                                                                                                                                                                                                                                                                                             |
+| `GET /page-resources`                                              | Power Pages | Sources of a portal page                                                                                     | `path`, `view`                                                                                                                                                                                                                                                                                                                           |
+| `GET /page-provenance`                                             | Power Pages | Provenance of a rendered document                                                                            | `proof`                                                                                                                                                                                                                                                                                                                                  |
+| `GET /verification-witness`                                        | Power Pages | Verification witness of the named tables                                                                     | `tables`                                                                                                                                                                                                                                                                                                                                 |
+| `POST /reference/enrich`                                           | Power Pages | Copy reference rows into the local state                                                                     |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /reference/enrich/validate`                                  | Power Pages | Check an enrichment plan without a read                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /assets/capture`                                             | Power Pages | Capture platform assets                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /assets/capture-shell`                                       | Power Pages | Capture the page shell                                                                                       |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /assets/capture-stylesheets`                                 | Power Pages | Capture observed stylesheets                                                                                 |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /assets/capture-snippet-composition`                         | Power Pages | Capture a snippet composition                                                                                |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /live/connect`                                               | Power Pages | Connect the live bridge                                                                                      |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /live/disconnect`                                            | Power Pages | Disconnect the live bridge                                                                                   |                                                                                                                                                                                                                                                                                                                                          |
+| `POST /reset`                                                      | Power Pages | Reset the state                                                                                              | `full`, `summary`                                                                                                                                                                                                                                                                                                                        |
+| `POST /reload`                                                     | Power Pages | Reload the sources                                                                                           | `full`, `summary`                                                                                                                                                                                                                                                                                                                        |
+| `POST /shutdown`                                                   | both        | Stop the runtime                                                                                             |                                                                                                                                                                                                                                                                                                                                          |
+| `GET /local-accounts/messages`                                     | Power Pages | Mailbox of the local accounts (administration address and token only)                                        |                                                                                                                                                                                                                                                                                                                                          |
+
+<!-- END generated administration routes -->
+
+Both hosts accept [live CLR HTTP policy updates](dataverse-plugins.md#clr-plug-in-http) through
+`PATCH /config`. Only the running organization retains the policy. Standalone returns `RuntimeRestartRequired`
+for settings that require restarting the runtime.
+
+Changes and background writes: a request body is read before its change takes its turn, so a slow or stalled upload holds
+up no other write. A change of one item (`PATCH /config`, `/operations`, portal settings, snippets, roles and access
+rules, scenarios, experiments, personas, the reference environment, definitions and captured assets) applies to the state
+as it is when it commits. A plug-in job or SDK write that commits meanwhile keeps its rows, and the change succeeds.
+
+Applying a preset (also through a scenario), importing a state and applying an enrichment plan replace whole sections
+instead. When another write commits while they prepare, they apply nothing and answer 409 `StateConflict`, for example
+`Records of x_item changed while this change was prepared; nothing was applied. Repeat the action to use the current records.`
+The message names the changed tables, or none when a change of the whole state was among them. Wait for pending jobs
+(`backend.settle()`, see [asynchronous steps](dataverse-plugins.md)) and send the request again.
+
+A `PATCH` of a mapping, rule, permission, endpoint or preset keeps the properties it does not name. To remove properties,
+list them in `$remove`: `{ "$remove": ["validate"] }`. A required property cannot be removed.
 
 Outside `/_sim/api`: `/_sim/events` (server-sent `logs` and `trace` channels), `/__sim/sign-in`,
 `/__sim/session-token/<ticket>` and the other portal paths in the [allow-list](#portal-address-allow-list).
 
+### State and receipts
+
+`PATCH /config`, `POST /reset`, `POST /reload` and `POST /presets/<id>/apply` answer a receipt, not the state. On Power
+Pages it is `{ ok, revision, mode, pageMode, permissionMode, sourceFingerprint }`; `PATCH /config` adds the changed keys
+in `applied`, a preset apply adds its new `presetRevision` and `lastAppliedPreset`. The standalone `PATCH /config` answers
+`{ ok, revision, applied }`. Add `?full=1` for the whole state after the change or `?summary=1` for its summary.
+
+`GET /state` answers the whole state, on Power Pages with every stored row. `GET /state?summary=1` answers the
+configuration, status and row counts. It leaves out the lists whose size follows the project and names them in `listed`:
+
+```json
+{ "listed": { "mappings": { "count": 512, "route": "/_sim/api/mappings" } } }
+```
+
+`listed` has `mappings` and `operations`, and `portalSnippets` on Power Pages. Read a list from its `route`. The summary
+carries `capabilityReport` once, beside `status`.
+
+`status.permissionModel.visibleCounts` checks the table permissions of every row, so the rows are counted when the counts
+are read, not at a start. `simulator.state()` counts them when you first read the property and keeps that answer.
+
+`GET /status?summary=1` answers only `csrf`, `runtime`, `sourceDir`, `mode` and `pageMode` (the modes on Power Pages), for
+a client that needs the token.
+
+To sign a browser in from a script, read the token from there once and keep it. Read it again after a 403: a
+restarted runtime has another token. `GET /session` answers `configuredIdentity` (`contactId`, `roles`, `roleSource`), the
+persona the runtime is configured with.
+
+### Switch declarative rules together
+
+Use `PATCH /_sim/api/plugins` with the usual `x-sim-csrf` header and a nonempty map of rule IDs to booleans.
+For example, `{"rules":{"a":false,"b":true}}` disables rule `a` and enables rule `b`. The response is
+`{"batchId":"<id>"}` (200). An invalid flag (400) or unknown ID (404) leaves every rule unchanged.
+Mirage applies the batch and records the previous flags in one transaction, a single commit on [journaled stores](state-storage.md).
+
+To restore the latest batch, send `{"undo":"<id>"}` to the same PATCH route with the returned batch ID. This also restores omitted flags.
+With persisted state you can undo after a restart. In dry-run mode, undo before stopping Mirage.
+A successful undo returns `{"undone":"<id>"}` (200) and consumes
+the undo record. A later batch replaces the record. A stale ID or a changed or missing target rule returns 409
+without overwriting any changes. Use `GET /_sim/api/plugins` to read the rule list.
+
 ### Data presets
+
+In **Setup → Quick → Data**, choose the **startup** preset and when to load it. Save the settings, then restart
+the local preview. Saving in Setup leaves the running records alone. If the preview is offline, a manually entered
+ID cannot be verified. Once the matching preview is running, refresh its status and check the preset ID, source
+and description. Register only trusted pack modules. A missing or failed pack needs to be corrected before retrying.
+If personal settings override a shared choice, edit the personal file under **All settings**. If a linked project
+requires linked settings, change its `presetConfiguration` to `data-only` before choosing data alone in the catalogue.
+
+- **Bootstrap** loads the preset only when there is no saved state file. An existing file with zero rows still
+  counts. A dry run ignores saved state, so a bootstrap preset can run again on every dry run.
+- **Every start** (`always`) reapplies the preset even with saved state. This is also the runtime default when a
+  preset is configured without a mode. Both startup modes keep rows owned by project DATA files in `simulation`
+  and `deep`.
+- **Apply now** in [Lense Tweaks](../../docs/lense.md) changes the running Power Pages preview, including
+  DATA-backed rows where permitted. It does not edit the launch configuration. In standalone runtimes, use startup
+  presets. Manual switches and optional linked configuration require a Power Pages preview.
+- The datasets of the startup profile are added again after every preset you apply, as a restart would add them. A dataset
+  that does not fit the preset refuses the switch (422) and leaves the data as it was.
+- **Reset** rebuilds the imported sources, the startup preset and the datasets of the startup profile. It replaces local
+  changes and a preset you applied by hand, and keeps saved scenarios. In a shared organization it rebuilds the data of all
+  sites, with the preset of the first one.
+
+To review a switch programmatically, read `GET /_sim/api/status`. The `presets` list provides descriptions, sources
+and availability without loading table contents. `startupPreset.applied` reports whether startup used the configured
+preset. `lastAppliedPreset` reports the last successful application in this process (startup, manual, scenario or
+reset), or `null` if none. Subsequent edits may have changed the contents. Applying data does not select another browser
+persona. If a preset removes the signed-in contact, the session can become anonymous. If it keeps that contact ID,
+the session uses the new record.
+
+On Power Pages, pass the returned `presetRevision` in the JSON body of
+`POST /_sim/api/presets/<id>/apply?summary=1&receipt=1` with the usual admin CSRF header. This returns only the new
+revision and last application. A stale revision returns 409 `PresetChanged`. Read the choices again and review the
+target before retrying. Only set `applyConfiguration` to `true` to apply the named linked configuration too. Check
+the local records if a response is lost. Older runtimes may only offer the full response and no revision guard.
 
 `GET /_sim/api/presets` lists the runtime's data presets (built-in, pack and saved); `GET /presets/<id>` answers one,
 `POST`, `PATCH` and `DELETE` manage saved ones. `POST /presets/<id>/apply` takes `{ "applyConfiguration": true }`
-(optional boolean; also apply the preset's linked [configuration preset](configuration-experiments.md)) and answers the
-runtime state. An apply of an unknown id answers 404
+(optional boolean; also apply the preset's linked [configuration preset](configuration-experiments.md)) and answers a
+[receipt](#state-and-receipts). An apply of an unknown id answers 404
 `Preset '<id>' not found; GET /_sim/api/presets lists this runtime's presets and paqvilo mirage --help the registry presets.`;
 `GET`, `PATCH` and `DELETE` of an unknown id answer 404 `Configuration item not found.`.
 
 A preset replaces each business section it carries (`mappings`, `tables`, `permissions`, `plugins`, `settings`) and
-keeps the rest. Its table mappings are declared schema and are accepted at every
+keeps the rest. It can also supply identity, role assignments or endpoints independently of the optional linked
+configuration. Its table mappings are declared schema and are accepted at every
 [simulation level](simulation-levels.md#private-runtime-and-identity-state); any other schema it carries (custom API
 definitions, request parameters, response properties) is refused below `deep` (403 `SimulationSchemaDisabled`, nothing
 applied). `POST /_sim/api/mappings` at `dry-run` or `simulation` is still a schema change (403
@@ -459,7 +924,7 @@ listener. Every listener refuses a `Host` header that is not its own address.
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
 | Portal (`url`)                          | The portal. Browsers reach administration and apps paths only through the [allow-list](#portal-address-allow-list) or a redirect; programmatic clients reach all of `/_sim/api` here | `portalToken` |
 | Administration (`adminUrl`, `setupUrl`) | `/_sim/` (page, assets, `/_sim/api`, `/_sim/events`, evidence) and `/_setup/`                                                                                                        | `csrf`        |
-| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*` (except the rich text image read on the allow-list), and `/__sim/api/dataverse/session`   | `appsToken`   |
+| Apps (`appsUrl`, Power Pages host only) | `/main.aspx`, `/_apps` and `/_apps/*` except `/_apps/portal-documents/*`, `/api/data/v9.*` (except the rich text reads on the allow-list), and `/__sim/api/dataverse/session`        | `appsToken`   |
 
 On the standalone host the main listener carries `appsToken`, which is also its page token, and the administration
 listener carries `csrf`. The standalone host has no `portalToken`.
@@ -473,7 +938,7 @@ the Lense node process. Programmatic requests get the complete behaviour of the 
 
 The exception is a request Mirage sends for exported content: a flow's `Http` action, a web hook, a connector, a callback
 or server logic. Administration, apps and setup paths answer it 403 on every listener (`ContentRequestRefused`),
-except a flow's signed callback URL and a pack endpoint on the portal address. Portal pages, the Dataverse API and other
+except a flow's callback URL and a pack endpoint on the portal address. Portal pages, the Dataverse API and other
 loopback services answer it as usual.
 
 ### Portal address
@@ -510,12 +975,14 @@ and apps path is refused to browsers as described above.
 | POST            | `/__sim/forms/(entityform\|webform)/<id>/submit`                                                                        | Native form submission; needs the portal token and the visitor's identity                                                                                 |
 | GET, HEAD, POST | `/__sim/sign-in`                                                                                                        | `GET ?persona=<key>` shows one catalogue persona (400 without it); POST needs the portal token and sets only this browser's session                       |
 | GET, HEAD, POST | `/__sim/frame-ready/<id>`                                                                                               | Frame ordering: the image is held until the page's POST reports that the DOM or jQuery is ready                                                           |
+| POST            | `/__sim/footer-overlap`                                                                                                 | A page's report of content that its footer covers; needs the portal token and only adds a finding                                                         |
 | GET, HEAD       | `/__sim/persona-picker.css`, `/__sim/persona-picker.mjs`, `/__sim/persona-search.mjs`, `/__sim/persona-picker-view.mjs` | Static code of the sign-in page's picker                                                                                                                  |
 | GET, HEAD       | `/__sim/api/personas` (exact path)                                                                                      | The persona catalogue the sign-in page shows; the writes of this catalogue are administration-only                                                        |
-| any             | `/__sim/api/flow-triggers/<id>/triggers/<name>/paths/invoke`                                                            | Authenticated by the signed callback URL, as on the platform                                                                                              |
+| any             | `/__sim/api/flow-triggers/<id>/triggers/<name>/paths/invoke`                                                            | Authenticated by the signed callback URL or, unless the trigger is open to anyone, by a bearer token, as on the platform                                  |
 | any             | Registered pack endpoint paths                                                                                          | Trusted pack routes for visitors; the handler requires sign-in and the portal token for writes                                                            |
 | GET, HEAD       | `/__sim/session-token/<ticket>`                                                                                         | Ticket consumption; a browser GET that is not a navigation is refused with `TicketInvalid` and a HEAD answers 405 `Allow: GET`; neither spends the ticket |
-| GET, HEAD       | `/api/data/v9.<n>/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value`                                                     | The rich text editor's inserted image, answered as the portal `/_api` read of the same image; every other `/api/data` path stays on the apps address      |
+| GET, HEAD       | `/api/data/v9.<n>/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value`                                                     | The rich text editor's inserted image, answered as the portal `/_api` read of the same image                                                              |
+| GET             | `/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_fileblob/$value`                                                        | The editor's link to an attached file, answered the same way; every other `/api/data` path stays on the apps address                                      |
 
 The table is the `PORTAL_ROUTES` list of `mirage/lib/admin-origin.mjs`, with the pack endpoints checked by the runtime.
 Two administration paths are not on the list: `/__sim/api/dataverse/session` is served on the apps and administration
@@ -541,7 +1008,7 @@ and it sets the binding cookie `paqvilo-mirage-ticket-<portal port>` (`HttpOnly`
   portal session cookie and returns to `/_sim/<returnHash>` (default `#access`). A provider starts external sign-in with
   the contact as login hint. A sign-out ends a signed-in session through the portal's log-off, and otherwise returns to
   the administration.
-- Minting refuses an inactive or unknown contact (404 `PERSONA_CONTACT_UNAVAILABLE`), an unknown `action` or provider or
+- Minting refuses an inactive or unknown contact (404 `PersonaContactUnavailable`), an unknown `action` or provider or
   a malformed `returnHash` (400 `InvalidTicketRequest`), and local sign-in while it is turned off and providers exist
   (409 `LocalSignInDisabled`). A mint with the portal token (403 `Missing simulator CSRF token.`), or a browser-shaped
   mint from the portal address (403 `AdminOriginRequired`), is refused.
@@ -610,11 +1077,32 @@ colour scheme; `/_setup/` stays light.
 | `#dataverse`                                                   | both        | Organization identity: staff users and roles, application registrations, secrets (shown once), certificates, federated credentials ([Dataverse API](dataverse-api.md#administration)) |
 | `#runtime`; `#connection`                                      | both; PP    | Surface, simulation level, persistence, workspace export and import, fingerprints; the live connection                                                                                |
 
-The `/_sim/` record editor is explicit local administration; model-driven requests use the selected staff principal with
-its row and field security. Backend operation rows link to
+The `/_sim/` record editor changes local data. Keep the record ID, partition and existing field names in the JSON.
+Set a value to `null` to clear it. Numbers show and keep every digit. The editor sends only changed fields. If another
+tab changed one of them, compare the saved values with your draft. **Use saved values** accepts the conflicting saved
+fields. **Keep my values** retains your edits. Both keep unrelated changes and let you review the draft before saving
+again. A link to another record waits for you to finish the open edit. For elastic tables, include
+`partitionid` in the record link or single-record API query to address a named partition.
+
+The record search looks in the values of every column, not in column names. Sorting orders numbers by value, a lookup by
+its name (its ID when it has none) and puts empty values last. A new record with an empty ID, and a preset row without
+one, get a generated ID; a preset row gets the same ID each time the preset is applied.
+
+In the editor of a mapping, rule, permission, endpoint or preset, a property that you delete is removed. The `id` or
+`name` of an existing entry cannot be changed there: add a new entry instead. In a list of web roles, put a name that
+contains a comma in double quotes.
+
+Model-driven requests use the selected staff principal with its row and field security. Backend operation rows link to
 `#activity?kind=plugin-step&actorKind=plugin&actorId=<step id>`,
 `#activity?kind=flow-run&actorKind=flow&actorId=<process id>`, `#activity?kind=server-logic&q=<name>` or
 `#activity?kind=workflow&q=<name>`.
+
+### Compare a local override with the export
+
+In **Portal configuration** or **Settings & snippet overrides**, search by name or by text anywhere in the
+value, including the part beyond the preview. Select **View** to compare the full effective and source values
+without opening an editor. Markup appears as text. Badges distinguish a missing or removed value from an empty
+string or whitespace. **Escape** closes the comparison. **Reset** removes the local override.
 
 ## Monitor
 
@@ -642,9 +1130,9 @@ Providers & services panel.
 
 ### Activity
 
-`#activity` lists every activity (trace) with its request audit entry, log lines and findings. Results, failed
-activities, browser probes and what joins a trace are defined in [request tracing](tracing.md#reading-a-trace). The
-address is the whole view state, so a view is a shareable link:
+`#activity` lists retained activities (traces) with their available request audit entries, log lines and findings.
+[Request tracing](tracing.md#reading-a-trace) explains activity results, failed steps, browser probes and how to
+compare two activities. Copy the address to share the current filters and selected activity.
 
 ```text
 #activity?range=15m&result=error,denied&who=contact:<id>&table=contact&recordId=<id>&host=power-pages&q=<text>&live=1
@@ -665,17 +1153,30 @@ address is the whole view state, so a view is a shareable link:
   Log stream (retained server-side, `mirage.logs.retain`), Findings (one row per code), Pages & render (route, render
   time, template files and lines, rendering evidence) and Stats. Each tab is shown only when the host serves its route
   or channel.
-- **Live** follows `/_sim/events?channels=trace&events=trace-end`, or the audit through the `logs` channel when tracing
-  is off. **⚙ Settings** changes the trace level, persistence and retention without a restart and has **Clear
-  activities** (audit, log lines and findings stay). **Export** (current filters, at most 200 activities) downloads the
-  [activity bundle](tracing.md#activity-bundle), optionally with `traces=otlp`, or the activities alone from
-  `/trace/export`.
-- **Tracing off:** the request audit keeps recording and Activities lists it; any audit key (`path`, `provider`,
-  `auditKind`, `httpStatus`) also lists the audit. A standalone host has no request audit, log stream or portal: no Log
-  stream or Pages & render tab, and Export offers activities only.
+- **Live** follows `/_sim/events?channels=trace&events=trace-end`, or the request audit through the `logs` channel
+  on Power Pages when tracing is off.
+- **Tools > Tracing settings** changes the trace level, persistence and retention without a restart. **Clear
+  activities** keeps the audit, log lines and findings.
+- Under **Tools**, choose an **Export format** and select **Download export** to save the
+  [activity bundle](tracing.md#activity-bundle) or the activities alone. A standalone runtime has no request audit,
+  log stream or portal. Its bundle omits audit, log and verification evidence. The **Log stream** and
+  **Pages & render** tabs are unavailable.
+- With tracing off on Power Pages, **Activities** lists the request audit. Filtering by `path`, `provider`,
+  `auditKind` or `httpStatus` also displays the audit. Use **Tools > Download request audit (JSON)** to save it.
 
-The request audit stays its own ledger: it records at level `off`, keeps its sequence windows and backs
-`connectRuntime().audit`; each entry names its activity by `traceId`.
+The request audit keeps its own sequence windows and backs `connectRuntime().audit`. Each entry names its activity
+by `traceId`. The search of the audit, of the log lines and of the findings looks in values as they are written, such as
+`<entity name="account">`, not in property names.
+
+#### Find the source of a rendered page
+
+On Power Pages, open an activity and select **Rendered** to see its render and template steps. Mirage resolves
+sources in batches of up to 100 distinct references. In long lists, search across pages by step name or source path.
+If a batch fails, the resolved paths stay visible. Choose **Tools > Refresh** to retry **Source unavailable** rows.
+**No source file found** means the lookup completed without a matching file.
+
+The **Pages & render** tab looks for a route in the latest 200 render activities. If the route has no match in
+that window, search the retained activities before concluding that the page never rendered.
 
 ### Old addresses
 
@@ -703,12 +1204,24 @@ Earlier hashes are replaced in place (`history.replaceState`), so bookmarks and 
   (`/_apps/api/webapi` and `/_apps/api/offline`; see [model-driven apps](model-driven-apps.md#routes)), listed only when
   the model-driven surface is enabled (empty on an API-only runtime).
 - `traceHosts`: the values the trace `host` filter accepts; the Activity view's host filter lists them.
-- `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `powerPages`, `dataverseApi` and
-  `dataverseAuthority` addresses, each `null` when the runtime does not serve it.
+- `links`: `administration`, `setup`, and the `modelDriven`, `canvas`, `codeApps`, `powerPages`, `dataverseApi` and
+  `dataverseAuthority` addresses, each `null` when the runtime does not serve it, and `dataversePublicOrigins` when
+  [public names](dataverse-api.md#public-names-through-your-gateway) are set.
 - `modelDrivenApps`: the imported model-driven apps as `{ id, uniqueName, name }`.
+- `running`: `version`, `startedAt`, `uptimeSeconds`, `profile`, `persona` (`key`, `contactId`, `name`; `null` on the
+  standalone host), `plugins` (`uploadedAssemblies`, and `steps` counted by mode), `companions` (`state`, `services`, or
+  `null`), `stateFile` and `configuration` (`changed`, the changed `settings` names, `loadable: false` when the files
+  cannot be loaded; `null` when the runtime was not started by the command line from a configuration file). It lists
+  `emptySolutionRoots` when a selected Solution root holds no Solution, and `warnings` when the secret of a Dataverse
+  application is not set. While the [server time](time.md) is moved, `time` has `server`, `frozen`, `offset` and `source`.
+  `?summary=1` leaves `running` out.
 - `docs`: documentation keys mapped to `{ href, path, label }`; `href` points at the release tag of the installed
   version (`main` for a prerelease). The Power Pages `GET /_sim/api/state` carries it too.
 - `csrf` (see [tokens](#tokens)), `adminUrl` (`<adminOrigin>/_sim/`) and, on the Power Pages host only, `appsUrl`.
+
+The Organization identity & API view reads `GET /_sim/api/dataverse?summary=1`. It returns retained and failed request
+counts in `requestCounts` and omits the requests array. This read also leaves the one-time managed identity header
+available for an explicit `GET /_sim/api/dataverse`.
 
 ## Capabilities and preflight
 
@@ -742,10 +1255,11 @@ The Power Pages host also serves the reads that join other facts to an activity.
 `/logs`, `/render-sources` and `/audit`; its `/activity/export` answers the bundle without audit or log documents.
 `GET /_sim/api/diagnostics` answers on both hosts.
 
-- `GET /_sim/api/logs?since=<sequence>&limit=<n>&type=<type,…>&traceId=<id>` answers the retained lines of the runtime
+- `GET /_sim/api/logs?since=<sequence>&before=<sequence>&limit=<n>&type=<type,…>&traceId=<id>` answers the retained lines of the runtime
   log stream (`mirage.logs.retain`, default 2000) as
   `{ items, latestSequence, oldestSequence, retained, dropped, retain, more }`, oldest first. With `since`, the lines
-  after that sequence; without it, the newest `limit` lines (default 500, 1 to 50000). A line is
+  after that sequence; without it, the newest `limit` lines (default 500, 1 to 50000). With `before`, only lines
+  before that sequence are eligible. Activity's **Older log window** reads up to 500 older lines at a time. A line is
   `{ sequence, type, time, level, traceId, spanId, … }`, with `traceId` and `spanId` `null` outside any activity; its
   `type` is `startup` (one per startup step, with `phase`, `elapsedMs` and `message`), `request`, `liquid` or `data`
   (the finished audit `entry`), `plugin` (one declarative plug-in rule evaluated: `entity`, `operation`, `rule`,
@@ -753,13 +1267,65 @@ The Power Pages host also serves the reads that join other facts to an activity.
   outside 1 to 50000, or a `type` other than these seven answers 400 `InvalidLogFilter` with `parameter`
   (`type must be one of startup, request, liquid, data, plugin, diagnostic, reload (got "bogus").`). The
   `/_sim/events?channels=logs` stream carries the same lines; its `connected` frame names the latest retained sequence.
+- Every diagnostic has a `severity`: `info` (progress, a skipped or completed run, plug-in output), `warning` or `error`;
+  its log line has the same `level`. Lines a CLR plug-in writes through `ITracingService` (`PLUGIN_CLR_TRACE`) or
+  `ILogger` (`PLUGIN_CLR_TELEMETRY`) are `info`.
+- Output is kept in a bounded buffer of its own, so much of it never pushes a finding out of the list: those plug-in
+  lines, the lines of server logic (`SERVER_LOGIC_LOG`) and of the Liquid `log` tag (`liquid-log`), and the records of
+  runs that went as they should (`FLOW_ACTION`, `CONNECTOR_INVOKE`, `FLOW_TRIGGER_COMPLETED`,
+  `FLOW_TRIGGER_SKIPPED`, `PLUGIN_ASYNC_COMPLETED`, `RULE_FOLLOW_UP_COMPLETED`, `RULE_FOLLOW_UP_SKIPPED` with severity
+  `info`). The Power Pages host keeps the last 300 findings and the last 300 output entries, the standalone host 500 of
+  each; the answer lists both in the order they were last recorded.
+- A finding about the project that a request repeats is one entry for each cause, so a page or a grid in use never pushes
+  the other findings out. `count` says how often it occurred, `time` when it did first and `lastTime` when it did last. The
+  other fields, `traceId` and `spanId` included, are those of the latest occurrence. `status.diagnostics` (`total`,
+  `byCode`) counts these entries. A reload of the sources removes the entries, and their counts start again.
+  - `PERMISSION_JOIN_WITHOUT_READ`, `PERMISSION_JOIN_NOT_RECORDED`, `PERMISSION_ANY_LINK_UNCHECKED`,
+    `PERMISSION_LAMBDA_UNCHECKED`, `PERMISSION_LAMBDA_OWN_TABLE`, `PERMISSION_VIEW_JOIN_UNCHECKED`, `PORTAL_VIEW_LINK_REFUSED`,
+    `PERMISSION_LINK_BUDGET_EXCEEDED`, `PERMISSION_LIST_LIMIT_UNCHECKED`, `PERMISSION_QUERY_DISTINCT_FORCED`,
+    `ODATA_PERMISSION_QUERY_MODELED`, `MASKING_STORED_VALUE_TESTED`, `WEBAPI_LINK_TYPE_IGNORED`, `LIQUID_FETCH_CREATE_OPENS_TABLE`, `LIQUID_FETCH_RIGHT_UNRECORDED` and `FETCH_JOIN_LIMIT_EXCEEDED` have one entry for
+    each code, `table`, `readTable`, `view` and `path`. So has `WEBAPI_COLLECTION_ADDRESS_REFUSED`, whose `path` has
+    `<id>` for the ID of the row, so it is listed once for each relationship, `WEBAPI_COLLECTION_CREATE_UNCHECKED`, once
+    for each relationship too, `WEBAPI_NESTED_EXPAND_EMPTY`, once for each `$expand`, `WEBAPI_REFERENCE_TARGET_UNCHECKED`, once for each lookup, and `WEBAPI_ADDRESS_TOO_LONG`,
+    whose `path` has `<id>` too. So have `WEBAPI_WRITE_HEADER_IGNORED`,
+    `WEBAPI_APPLY_VALUES_DROPPED`, `WEBAPI_CREATED_ROW_HIDDEN` and `REDIRECT_SITE_MARKER_NULL_REFERENCE`. So have
+    `CALENDAR_JOINED_COLUMN`, once for each calendar address, and
+    `CSV_DOWNLOAD_COLUMNS_MOVED`, once for each view. `PAGE_FOOTER_OVERLAP` is listed once for each page (`path`) and
+    covered element (`selector`), at most 50 in all ([what it
+    means](../../docs/configuration.md#footer-over-the-page-content)). Two pages or two tables give two entries. So have `EXTERNAL_LOGIN_PARAMETER_IGNORED`, `EXTERNAL_LOGIN_PROVIDER_UNKNOWN` and `EXTERNAL_LOGIN_PROVIDER_ERROR`, once for each sign-in address. `FORM_SECURED_COLUMN_REFUSED`, `FORM_CONSTANT_SUM_NOT_CHECKED` and `FORM_COMPONENT_VALUE_MALFORMED` have one entry for each form and column. Details
+    that depend on the visitor or the request, such as `grantPaths` or the number of rows in the message, are those of
+    the latest occurrence. The `path` of these findings has `<id>` for each key in a Web API or OData address, so the
+    reads of all rows by ID are one entry. The request of `traceId` holds the address as it was asked.
+  - `liquid-fetchxml-error`, a [Liquid query that failed](dataverse-parity.md#when-a-liquid-query-runs), has one entry for
+    each `table`, `variable`, `reason`, `template`, `file` and `line`, whichever page shows the template. A tag without a known
+    template has one for each `path`.
+  - The other findings of a page while it renders (Liquid, components, search, form styles, local overrides) and
+    `PORTAL_HTTP_HEADER_INVALID` are one entry when all their fields and the text are the same. So are those of the search
+    summary, the chart builder, knowledge content access levels, an observed stylesheet or rich-text configuration that
+    its source left behind, and `FILE_API_SETTING_INVALID`. So is `FLOW_TRIGGER_SCHEMA_MISMATCH`, once for each flow and reason.
+  - `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED` and `HEADER_NOTIFICATION_QUERY_INVALID` count pages and rows in `count`.
+    They are listed once too, with the time of the latest occurrence and without `lastTime`.
+  - A failed read of a native service (the data of a list, subgrid, lookup dialog or calendar, a download, a timeline) is a
+    finding with the code and the text of the error, one entry when both are the same for a `path`. A refusal of the table
+    permissions (403) and a missing record (404) are answers and no findings.
+  - A refused or failed request, a run (plug-in, flow, connector) and a finding of the sources keep an entry each, without
+    `lastTime`.
+- A finding can quote what a request holds, so each of its texts (`message`, `path` and the others) is cut after 4,000
+  characters and ends with `… [cut, <length> characters]`. A sign-in finding quotes a name or a value of the request up to
+  100 characters, ten names, and the error description of an identity provider up to 500. Output is not cut.
+- To follow new findings, read `/logs?type=diagnostic&since=<sequence>`: the log has a line for each occurrence, with its
+  own `time`, `traceId` and details. In `/diagnostics`, compare `lastTime`, or `time` where there is none.
 - `GET /_sim/api/diagnostics?traceId=<id>` narrows the findings and the portal request ring to one activity. A finding
-  raised during a request carries `traceId` and `spanId`; one raised while loading sources carries neither. Plug-in step
+  raised during a request carries `traceId` and `spanId`; one raised while loading sources carries neither. An activity
+  also finds an entry that a later one repeated, as it was then (the last 300). Plug-in step
   and flow trigger completions (`PLUGIN_ASYNC_COMPLETED`, `PLUGIN_ASYNC_FAILED`, `FLOW_TRIGGER_COMPLETED`,
   `FLOW_TRIGGER_SKIPPED`), connector calls (`CONNECTOR_INVOKE`) and flow actions (`FLOW_ACTION`) also carry `name`,
   `entity` (when there is one) and, for plug-in steps, `message`.
+- A test visitor's `json()` (`createPortalSession`, `runtime.createSession`) returns both ids of its request: `traceId` for
+  `/trace/id/<traceId>`, `/audit?traceId=` and `/diagnostics?traceId=`, and `auditId`, the id of its audit entry.
 - `GET /_sim/api/audit?traceId=<id>[,<id>…]` and `/audit/export` select the audit entries of up to 200 activities (more
-  answers 400 `InvalidAuditFilter`).
+  answers 400 `InvalidAuditFilter`). `outcome` accepts a comma-separated list of outcomes. `from` and `to` are
+  inclusive bounds on the request start time. These filters apply before pagination or export.
 - `GET /_sim/api/render-sources?refs=<id>[,<id>…]` resolves the `sourceRefId` of up to 100 render template steps to
   `{ sourceDir, items: [{ id, path, file, line, column, kind, name, recordId, field, languageId }], missing }`; `line`
   and `column` are `null` when the file no longer holds the loaded text; unresolved ids are listed in `missing`. Without
@@ -845,20 +1411,47 @@ reports `matched: null` with `matchReason: "no portal context"`. `library` lists
 `null`) and `source`; `failed` lists modules that did not load. The route is read-only: `HEAD` answers like `GET`
 without a body, other methods answer 405 with `Allow: GET, HEAD`. Register or change packs in `/_setup/` and restart.
 
+`GET /_sim/api/datasets` lists the startup datasets in the state (`id`, `pack`, `version`, `drift`), the receipt of the
+preset `rules` and every open `drift` finding. `GET /_sim/api/pack-rules` returns only the rules part.
+`POST /_sim/api/datasets/<id>/refresh` and `POST /_sim/api/pack-rules/refresh` replace what differs, need the
+`x-sim-csrf` header and return `refreshed` with the same lists. See
+[changed packs and kept state](data-packs.md#changed-packs-and-kept-state).
+
 ## Environment administration on both hosts
 
 `GET /_sim/api/environment`, `PUT /_sim/api/environment/variables/<schemaName>` (`{ "value": "text" }`, or `null` to
 remove the local value) and `DELETE /_sim/api/environment/variables/<schemaName>` are served by both hosts. Writes need
 the administration token in `x-sim-csrf` (`csrf` of `/_sim/api/status`, or `simulator.csrf`). A local value is kept as
 an override, so a Solution reload keeps it. A Secret definition accepts a Key Vault secret reference only and never
-shows a value. `PUT /_sim/api/environment/profiles` selects a deployment profile on the Power Pages host. The standalone
+shows a value. `PUT /_sim/api/environment/profiles` selects a deployment profile on the Power Pages host; a body of `null`
+removes the pinned profile. The standalone
 host loads `deploymentProfiles` too (see [standalone organization](standalone-organization.md#shared-composition)): its
 `profileSelection` summarizes the active profile, or answers `{ "supported": false, "reason": "…" }` when none is
-configured; its `PUT /environment/profiles` answers 501 `{ "supported": false, "reason": "…" }`. With profiles
-configured the reason names where to set the default profile (the catalogue site's `mirage.deploymentProfiles.default`,
-or the project file's `deploymentProfiles.default`) before a restart; without them it is
-`No deploymentProfiles are configured for this runtime.`. Its `live` field says the live bridge belongs to the Power
+configured. Its `PUT /environment/profiles` answers 501 `NotImplemented` with the reason as the `message`: with profiles
+configured, where to set the default profile (the catalogue site's `mirage.deploymentProfiles.default`, or the project
+file's `deploymentProfiles.default`) before a restart; without them
+`No deploymentProfiles are configured for this runtime.`, which the Power Pages host answers in the same way. Its `live` field says the live bridge belongs to the Power
 Pages host. The standalone `GET /_sim/api/diagnostics` and `status.diagnostics` carry `byCode`.
+
+Use `PATCH /_sim/api/environment/variables` with the same `x-sim-csrf` header to set and clear several overrides together
+on either host. Send one non-empty `values` object using exact schema names. Strings set local values, including the
+empty string, and `null` clears an override to expose the underlying configured, Solution or default value immediately.
+Omitted variables keep their values.
+
+```json
+{
+  "values": {
+    "sample_ServiceUrl": "http://127.0.0.1:8080",
+    "sample_Enabled": "true",
+    "sample_OldUrl": null
+  }
+}
+```
+
+The host validates the entire batch before writing. An unknown schema name returns 404. Invalid values, including
+plain text for a Secret, return 400. Neither failure changes any overrides. A successful batch commits once, reloads
+the Power Pages runtime once and returns 200 with the same `environmentVariables` summary as `GET /_sim/api/environment`.
+The standalone host publishes the changes in one store revision.
 
 ## Security headers
 

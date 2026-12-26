@@ -5,10 +5,12 @@
 // (pqf7_case) and no SharePoint storage (the session's integration was off), as an application user with
 // Prefer: odata.include-annotations="*"; `{record}` names one invented case and the answer is projected as the converter
 // (capture-dataverse-webapi.mjs hostedDataverseOutput) projected the recorded one.
+// The upstream-* suites run on their own invented site (upstream-replay.mjs describes their lanes and projections).
 import { specimenApi } from '../../support/specimen-api.mjs';
 import { contractModuleFixture } from '../../contract-module-fixture.mjs';
 import { EXTENSION as SHAREPOINT_DOCUMENTS } from '../../../lib/sharepoint-documents.mjs';
 import { hostedDataverseOutput } from '../capture-dataverse-webapi.mjs';
+import { openUpstreamReplay } from '../upstream-replay.mjs';
 
 const F7_RECORD = 'f7f7f7f7-0000-4000-8000-000000001001';
 
@@ -58,6 +60,7 @@ async function openHostedF7() {
  */
 export async function open(context) {
   if (context?.suite?.startsWith('hosted-f7-')) return openHostedF7();
+  if (context?.suite?.startsWith('upstream-')) return openUpstreamReplay();
   const cleanups = [];
   const { request } = await specimenApi({ after: (fn) => cleanups.push(fn) });
   return {

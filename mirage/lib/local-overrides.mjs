@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const COMPAT_ADAPTERS = Object.freeze({
   footerSpacing: 'footer-spacing-compat.js',
   dateFormat: 'date-format-compat.js',
   dateTimePicker: 'datetimepicker-compat.js',
+  jqueryReadyBeforeLoad: null, // An opt-in inline marker, independent of bundled adapter files.
   bootstrapPlugins: 'bootstrap-plugins-compat.js',
   jqueryUiDialog: 'jqueryui-dialog-compat.js',
   jqueryUiWidgets: 'jqueryui-widgets-compat.js',
@@ -15,6 +17,11 @@ const COMPAT_ADAPTERS = Object.freeze({
   platformApp: 'platform-app-compat.js',
   webForms: 'webforms-compat.js',
 });
+
+/** mirage.compat when nothing states it: every bundled adapter applies, the inline marker does not. */
+export const COMPAT_DEFAULTS = Object.freeze(
+  Object.fromEntries(Object.entries(COMPAT_ADAPTERS).map(([name, file]) => [name, file !== null])),
+);
 
 export function validateLocalOverrides({ compat = {}, head = {} } = {}) {
   for (const [label, value] of [
@@ -25,13 +32,13 @@ export function validateLocalOverrides({ compat = {}, head = {} } = {}) {
       throw new Error(`mirage.${label} must be an object`); // NOSONAR: stringification is intentional here
   for (const [name, value] of Object.entries(compat))
     if (!Object.hasOwn(COMPAT_ADAPTERS, name) || typeof value !== 'boolean')
-      throw new Error(`Unknown adapter or non-boolean mirage.compat.${name}`);
+      throw new Error(
+        `Unknown adapter or non-boolean mirage.compat.${name}${expectedKeys(Object.keys(COMPAT_ADAPTERS))}`,
+      );
+  const headKeys = ['stylesheets', 'scripts'];
   for (const [name, entries] of Object.entries(head)) {
-    if (
-      !['stylesheets', 'scripts'].includes(name) ||
-      !Array.isArray(entries) ||
-      entries.some((entry) => typeof entry !== 'string' || !entry.trim())
-    )
+    if (!headKeys.includes(name)) throw new Error(`Unknown setting mirage.head.${name}${expectedKeys(headKeys)}`);
+    if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== 'string' || !entry.trim()))
       throw new Error(`mirage.head.${name} must be an array of project file paths`);
   }
   return { compat: { ...compat }, head };
@@ -65,10 +72,18 @@ export function resolveLocalOverrides(options = {}, projectRoot = process.cwd())
   return { compat, assets };
 }
 
+// The scripts of the footer switch. Unset, the page keeps the layout of its sources and covered content is a finding; on,
+// the footer is moved out of the way; off, neither.
+const FOOTER_SCRIPTS = Object.freeze({
+  'footer-overlap-check.js': undefined,
+  [COMPAT_ADAPTERS.footerSpacing]: true,
+});
+
+/** Whether a local page loads this script. Every adapter stands in for a script of the platform and is on by default. */
 export function adapterEnabled(file, compat = {}) {
-  return !Object.entries(COMPAT_ADAPTERS).some(
-    ([name, source]) => compat[name] === false && source === file.split('#')[0],
-  );
+  const script = file.split('#')[0];
+  if (Object.hasOwn(FOOTER_SCRIPTS, script)) return compat.footerSpacing === FOOTER_SCRIPTS[script];
+  return !Object.entries(COMPAT_ADAPTERS).some(([name, source]) => compat[name] === false && source === script);
 }
 
 /**

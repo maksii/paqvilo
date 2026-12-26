@@ -12,7 +12,7 @@ const ENDPOINT = '77777777-7777-4777-8777-777777777791';
 const STEP = '77777777-7777-4777-8777-777777777792';
 const WIDGET = '77777777-7777-4777-8777-777777777793';
 
-async function solutionFixture(t) {
+async function solutionFixture(t, messaging = { endpoints: { [ENDPOINT]: 'local/x-queue' } }) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'standalone-messaging-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const solution = path.join(root, 'solution');
@@ -35,7 +35,7 @@ async function solutionFixture(t) {
     watch: false,
     simulation: { level: 'dry-run' },
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
-    providers: { messaging: { endpoints: { [ENDPOINT]: 'local/x-queue' } } },
+    providers: { messaging },
   });
   ownedFixture(t).add(() => sim.close());
   return sim;
@@ -91,4 +91,15 @@ test('a contract 2 step reaches /_sim/api/messages through a dry-run standalone 
   assert.deepEqual(listing.endpoints, { [ENDPOINT]: 'local/x-queue' });
   const outbox = await (await fetch(`${sim.url}/_sim/api/outbox`)).json();
   assert.equal(outbox.configured, true);
+});
+
+test('the dashboard counts the messages of a declared queue for an endpoint that spells its name in another case', async (t) => {
+  const sim = await solutionFixture(t, {
+    local: { kind: 'local-queue', queues: { orders: {} } },
+    endpoints: { [ENDPOINT]: 'local/Orders' },
+  });
+  await sim.organization.api.providers.messaging.bus.send('Orders', { n: 1 });
+  const { nodes, activity } = await (await fetch(`${sim.url}/_sim/api/dashboard`)).json();
+  const { detail } = nodes.find(({ id }) => id === 'provider:messaging-endpoint:Orders');
+  assert.deepEqual([detail.active, activity.messages.active, activity.messages.entities], [1, 1, 1]);
 });

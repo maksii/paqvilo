@@ -1,9 +1,13 @@
 // A bounded client API for explicitly trusted, locally exported Solution scripts.
 // Scripts execute through ordinary same-origin script elements; no expressions are evaluated.
+import { clientDate, storedDate } from '../date-only-format.mjs';
 import { ANONYMOUS_STAFF_CONTEXT, staffFormatting } from './pcf-runtime.mjs';
 
 const loadedLibraries = new Map();
 export const normalizeClientLibrary = (value) => String(value ?? '').replace(/^\$webresource:/i, '');
+// Xrm.WebApi writes the columns a script gives to whatever version is stored, as the platform does; only an open form
+// refuses a row that somebody changed meanwhile. The header still keeps an update from creating a missing row.
+const ANY_VERSION = '*';
 const blockedNames = new Set(['__proto__', 'prototype', 'constructor']);
 const unsupported = (name) => {
   throw new Error(`Mirage client API does not support ${name}.`);
@@ -81,6 +85,93 @@ const collection = (items, matches = (item, key) => item.getName() === key, miss
     'collection',
   );
 
+function clientFieldValue(field, name, value, source) {
+  if (value == null) return null;
+  if (field.type === 'date') return clientDate(value, field);
+  if (field.type === 'multiselect')
+    return Array.isArray(value)
+      ? [...value]
+      : String(value)
+          .split(',')
+          .filter((part) => part.trim())
+          .map(Number);
+  if (field.type === 'lookup')
+    return [
+      {
+        id: `{${String(value.id ?? value).replace(/[{}]/g, '')}}`,
+        name: value.name ?? '',
+        entityType:
+          value.entity ??
+          value.logicalName ??
+          source?.[`${name}@Microsoft.Dynamics.CRM.lookuplogicalname`] ??
+          field.targets?.[0],
+      },
+    ];
+  return value;
+}
+
+function gridAttributes(table, columns, row) {
+  // A list result also includes keys and supporting values that are not columns in this view.
+  const attributes = columns
+    .filter((name) => Object.hasOwn(table.fields, name))
+    .map((name) => {
+      const field = table.fields[name];
+      const cell = bounded({ getName: () => name, getDisabled: () => true }, 'GridCell');
+      return bounded(
+        {
+          getName: () => name,
+          getValue: () => clientFieldValue(field, name, row[name], row),
+          getRequiredLevel: () => {
+            if (field.required) return 'required';
+            return field.requiredLevel === 'recommended' ? 'recommended' : 'none';
+          },
+          controls: collection([cell]),
+        },
+        'GridAttribute',
+      );
+    });
+  return collection(attributes, undefined, null);
+}
+
+// A page is a snapshot, while selection changes in place. Keep one GridRow per visible
+// record so scripts can compare the entries in getRows and getSelectedRows by identity.
+function createGrid({ table, columns = [], rows = [], selected = new Set(), total = rows.length }) {
+  const items = rows.map((row) => {
+    const id = '{' + String(row[table.idColumn]).replace(/[{}]/g, '') + '}';
+    const name = row[table.nameColumn] ?? null;
+    let attributes;
+    const entity = bounded(
+      {
+        get attributes() {
+          attributes ??= gridAttributes(table, columns, row);
+          return attributes;
+        },
+        getId: () => id,
+        getEntityName: () => table.entity,
+        getPrimaryAttributeValue: () => name,
+        getEntityReference: () => ({ id, name, entityType: table.entity }),
+      },
+      'GridEntity',
+    );
+    const data = bounded({ entity, getEntity: () => entity }, 'GridRowData');
+    return bounded({ data, getData: () => data }, 'GridRow');
+  });
+  const byId = (row, key) => bareId(row.data.entity.getId()) === bareId(key);
+  return bounded(
+    {
+      getRows: () => collection([...items], byId, null),
+      getSelectedRows: () =>
+        collection(
+          items.filter((_, index) => selected.has(String(rows[index][table.idColumn]))),
+          byId,
+          null,
+        ),
+      getTotalRecordCount: () => total,
+    },
+    'Grid',
+  );
+}
+
 export function resolveClientFunction(scope, name) {
   const parts = String(name ?? '').split('.');
   if (!parts.length || parts.some((part) => !/^[A-Za-z_$][\w$]*$/.test(part) || blockedNames.has(part)))
@@ -123,6 +214,7 @@ export function loadClientLibrary(
   name,
   extensions,
   { document = globalThis.document, location = globalThis.location } = {},
+  { parallel = false } = {},
 ) {
   if (extensions?.trusted !== true)
     return Promise.reject(
@@ -144,7 +236,7 @@ export function loadClientLibrary(
       new Promise((resolve, reject) => {
         const script = document.createElement('script');
         script.src = url.href;
-        script.async = false;
+        script.async = parallel;
         script.onload = () => resolve();
         script.onerror = () => {
           loadedLibraries.delete(url.href);
@@ -521,11 +613,11 @@ function validateCustomPage(type, pageInput) {
   if (typeof pageInput.name !== 'string' || !pageInput.name.trim())
     throw new Error('navigateTo needs the logical name of the custom page in name.');
   // Documented for custom pages: "The recordId parameter must be a GUID".
-  if (
-    pageInput.recordId !== undefined &&
-    !/^{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}}?$/i.test(String(pageInput.recordId))
-  )
-    throw new Error('navigateTo: the custom page recordId must be a GUID.');
+  if (pageInput.recordId !== undefined) {
+    const id = String(pageInput.recordId).replace(/^\{(.+)\}$/, '$1');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+      throw new Error('navigateTo: the custom page recordId must be a GUID.');
+  }
 }
 
 function validatePageType(type) {
@@ -614,7 +706,95 @@ function validatePageViews(type, pageInput, tables) {
   return input;
 }
 
+function ribbonArguments(handler, { formContext, selectedControl, host, selection }) {
+  const { table } = host;
+  const rows = host.ribbonGrid?.()?.rows ?? [];
+  const ids = () => rows.map((row) => String(row[table.idColumn]));
+  const primary = () => (host.record[table.idColumn] ? [host.record[table.idColumn]] : ids());
+  const itemList = (group) => {
+    if (group === 'Selected') return [...selection];
+    if (group === 'All') return ids();
+    const selected = new Set(selection);
+    return ids().filter((id) => !selected.has(id));
+  };
+  const items = (name) => {
+    const match = /^SelectedControl(Selected|All|Unselected)Item(Ids|Count|References)$/.exec(name);
+    if (!match) return unsupported(`CrmParameter.${name}`);
+    const values = itemList(match[1]);
+    if (match[2] === 'Count') return values.length;
+    if (match[2] === 'Ids') return values;
+    const names = new Map(rows.map((row) => [String(row[table.idColumn]), row[table.nameColumn]]));
+    return values.map((id) => ({
+      Id: id,
+      Name: names.get(id) ?? '',
+      TypeName: table.entity,
+      ...(table.dataverseMetadata?.ObjectTypeCode == null ? {} : { TypeCode: table.dataverseMetadata.ObjectTypeCode }),
+    }));
+  };
+  return handler.parameters.map(({ kind, value }) => {
+    if (kind === 'number') return Number(value);
+    if (kind === 'boolean') return value === 'true' || value === '1';
+    if (kind !== 'crm') return value;
+    if (value === 'PrimaryControl') return formContext;
+    if (value === 'SelectedControl') return selectedControl;
+    if (value === 'SelectedEntityTypeName' || value === 'PrimaryEntityTypeName') return table.entity;
+    if (value === 'FirstPrimaryItemId') return primary()[0] ?? '';
+    if (value === 'PrimaryItemIds') return primary();
+    return items(value);
+  });
+}
+
+// Unified Interface gives a returned Promise ten seconds (Microsoft Learn, Define ribbon enable rules).
+// A failed evaluation cannot enable an inverted command. Observe late rejections even after a refresh.
+function ribbonResult(result, clause, signal) {
+  const enabled = (value) => {
+    if (typeof value !== 'boolean') return { reason: 'The exported enable rule did not return a Boolean.' };
+    return { enabled: value !== ['true', '1'].includes(clause.InvertResult) };
+  };
+  if (typeof result?.then !== 'function') return Promise.resolve(enabled(result));
+  return new Promise((resolve) => {
+    const cancel = () => finish({ enabled: false });
+    const finish = (value) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish({ enabled: false, reason: 'The exported enable rule timed out.' }), 10_000);
+    signal.addEventListener('abort', cancel, { once: true });
+    Promise.resolve(result).then(
+      (value) => finish(enabled(value)),
+      () => finish({ reason: 'The exported enable rule rejected its promise.' }),
+    );
+  });
+}
+
 export function createFormClientRuntime(hostInput) {
+  // Each eligible button owns its result, including a promise still pending when OnLoad finishes.
+  const ribbonRuns = new Map();
+  const cancelRibbon = (keep = new Set()) => {
+    for (const [key, run] of ribbonRuns) {
+      if (keep.has(key)) continue;
+      run.abort();
+      ribbonRuns.delete(key);
+    }
+  };
+  const startRibbon = (entries, preserve) => {
+    cancelRibbon(preserve ? new Set(entries.map((entry) => entry.key ?? entry)) : undefined);
+    const pending = [];
+    for (const entry of entries) {
+      const key = entry.key ?? entry;
+      if (ribbonRuns.has(key)) continue;
+      const run = new AbortController();
+      ribbonRuns.set(key, run);
+      entry.begin?.();
+      pending.push({ ...entry, signal: run.signal });
+    }
+    return pending;
+  };
+  let evaluatingRibbon = false;
+  const refreshRibbon = (all = false) => {
+    if (!evaluatingRibbon) host.refreshRibbon?.(all);
+  };
   let host = hostInput,
     live = true,
     depth = 0,
@@ -800,6 +980,7 @@ export function createFormClientRuntime(hostInput) {
       throw new Error(DETACHED);
     };
   const detach = () => {
+    cancelRibbon();
     const saved = structuredClone(host.record),
       formType = host.getFormType?.() ?? (saved[host.table.idColumn] ? 2 : 1),
       guarded = Object.fromEntries(
@@ -906,31 +1087,8 @@ export function createFormClientRuntime(hostInput) {
     layoutLabels.set(item, label);
     host.setLayoutLabel?.(item, label, parent);
   };
-  const clientValue = (name, value, source = host.record) => {
-    if (value == null) return null;
-    const field = host.table.fields[name];
-    if (field.type === 'date') return new Date(value);
-    if (field.type === 'multiselect')
-      return Array.isArray(value)
-        ? [...value]
-        : String(value)
-            .split(',')
-            .filter((part) => part.trim())
-            .map(Number);
-    if (field.type === 'lookup')
-      return [
-        {
-          id: `{${String(value.id ?? value).replace(/[{}]/g, '')}}`,
-          name: value.name ?? '',
-          entityType:
-            value.entity ??
-            value.logicalName ??
-            source?.[`${name}@Microsoft.Dynamics.CRM.lookuplogicalname`] ??
-            field.targets?.[0],
-        },
-      ];
-    return value;
-  };
+  const clientValue = (name, value, source = host.record) =>
+    clientFieldValue(host.table.fields[name], name, value, source);
   const sameAttributeValue = (name, left, right) => {
     const a = clientValue(name, left),
       b = clientValue(name, right, baseline());
@@ -965,7 +1123,7 @@ export function createFormClientRuntime(hostInput) {
     }
   };
   const assignedValue = (field, name, value) => {
-    if (field.type === 'date' && value instanceof Date) return value.toISOString();
+    if (field.type === 'date' && value instanceof Date) return storedDate(value, field);
     if (field.type === 'lookup' && Array.isArray(value))
       return value.length
         ? { id: String(value[0].id).replace(/[{}]/g, ''), entity: value[0].entityType, name: value[0].name }
@@ -1199,6 +1357,33 @@ export function createFormClientRuntime(hostInput) {
     );
   }
   const controls = host.controlNames().map((name) => makeControl(name));
+  // Form scripts register on a subgrid before its tab is opened. The control and its
+  // handlers live with the form, while the rendered page lives with the current tab.
+  const subgrids = new Map();
+  for (const tab of host.form?.tabs ?? []) {
+    for (const cell of (tab.sections ?? []).flatMap((section) => section.fields ?? [])) {
+      const name = cell.sourceControl?.id;
+      if (!name || !cell.subgrid || cell.pcf || subgrids.has(name)) continue;
+      const event = 'gridload:' + name;
+      const state = { event, grid: createGrid({}) };
+      state.control = client(
+        {
+          getName: () => name,
+          getControlType: () => 'subgrid',
+          getEntityName: () => cell.subgrid.entity,
+          getGridType: () => 2,
+          getGrid: () => state.grid,
+          getLabel: () => cell.label,
+          addOnLoad: (handler) => add(event, handler),
+          removeOnLoad: (handler) => remove(event, handler),
+          refresh: () => state.refresh?.(),
+        },
+        'GridControl',
+      );
+      subgrids.set(name, state);
+      controls.push(state.control);
+    }
+  }
   const formItem = client(
     {
       getId: () => {
@@ -1249,6 +1434,7 @@ export function createFormClientRuntime(hostInput) {
       ui: client(
         {
           controls: collection(controls),
+          refreshRibbon,
           getFormType: () => host.getFormType?.() ?? (host.record[host.table.idColumn] ? 2 : 1),
           // formContext.ui.formSelector: the open form; switching forms from a script is not supported locally.
           formSelector: client(
@@ -1309,6 +1495,25 @@ export function createFormClientRuntime(hostInput) {
     },
     'formContext',
   );
+  const selectedControl = client(
+    {
+      getGrid: () => createGrid({ table: host.table, ...host.ribbonGrid?.() }),
+      getEntityName: () => host.table.entity,
+      refreshRibbon,
+    },
+    'SelectedControl',
+  );
+  const invokeRule = (clause, selection, signal) => {
+    const { owner, fn } = resolveClientFunction(host.scope ?? globalThis, clause.functionName);
+    const args = ribbonArguments(clause, { formContext, selectedControl, host, selection });
+    // Suppress a synchronous self-refresh. A later async completion can still request a fresh evaluation.
+    evaluatingRibbon = true;
+    try {
+      return ribbonResult(fn.apply(owner, args), clause, signal);
+    } finally {
+      evaluatingRibbon = false;
+    }
+  };
   const call = async (handler, args) => {
     assertLive();
     if (++depth > 10) {
@@ -1391,8 +1596,8 @@ export function createFormClientRuntime(hostInput) {
     }
   }
   // Recheck after each asynchronous boundary: a form or staff identity may have
-  // changed while a read was in flight. In particular, never send a follow-up
-  // PATCH/DELETE from a context revoked during its ETag preflight.
+  // changed while a read was in flight. In particular, never send a write from a
+  // context revoked while its table metadata loaded.
   const prepareTable = async (entity) => {
     await host.metadata(entity);
     assertLive();
@@ -1445,13 +1650,11 @@ export function createFormClientRuntime(hostInput) {
         }
         if (host.metadata) await prepareTable(entity);
         const values = writeData(data, host.tables[entity], host.tables);
-        const current = await request(entity, id);
-        await request(entity, id, { method: 'PATCH', data: values, etag: current.etag });
+        await request(entity, id, { method: 'PATCH', data: values, etag: ANY_VERSION });
         return { id, entityType: entity };
       },
       deleteRecord: async (entity, id) => {
-        const current = await request(entity, id);
-        await request(entity, id, { method: 'DELETE', etag: current.etag });
+        await request(entity, id, { method: 'DELETE', etag: ANY_VERSION });
         return { id, entityType: entity };
       },
     },
@@ -1609,35 +1812,89 @@ export function createFormClientRuntime(hostInput) {
     formContext,
     Xrm,
     dispatch,
-    async prepare() {
-      if (host.extensions?.trusted === true)
-        for (const library of host.form.libraries ?? []) {
-          assertLive();
-          await loadClientLibrary(library, host.extensions, host.environment);
+    bindSubgrid(name, { refresh, signal }) {
+      assertLive();
+      const state = subgrids.get(name);
+      if (!state || signal.aborted) return;
+      state.refresh = refresh;
+      signal.addEventListener(
+        'abort',
+        () => {
+          state.grid = createGrid({});
+          state.refresh = undefined;
+        },
+        { once: true },
+      );
+      return async (page) => {
+        if (!live || signal.aborted) return;
+        const grid = createGrid(page);
+        state.grid = grid;
+        // Handlers registered while a page is loading belong to the next grid load.
+        const handlers = events.get(state.event)?.slice() ?? [];
+        for (const { callback, ordinal } of handlers) {
+          if (!live || signal.aborted || state.grid !== grid) return;
+          await call(callback, [
+            client(
+              {
+                getFormContext: () => formContext,
+                getEventSource: () => state.control,
+                getEventArgs: () => undefined,
+                getDepth: () => ordinal,
+              },
+              'executionContext',
+            ),
+          ]);
         }
+      };
+    },
+    async prepare() {
+      if (host.extensions?.trusted !== true) return;
+      assertLive();
+      // Form libraries may execute in any order. OnLoad waits for the entire set.
+      await Promise.all(
+        (host.form.libraries ?? []).map((library) =>
+          loadClientLibrary(library, host.extensions, host.environment, { parallel: true }),
+        ),
+      );
+    },
+    // Start callbacks in export order. A slow Promise must not block another command or the form OnLoad.
+    async evaluateRibbon(entries, selection = [], { preserve = false } = {}) {
+      assertLive();
+      for (const { clauses, update, signal } of startRibbon(entries, preserve)) {
+        if (signal.aborted) continue;
+        const results = [];
+        for (const clause of clauses) {
+          try {
+            await loadClientLibrary(clause.library, host.extensions, host.environment);
+            if (signal.aborted) break;
+            results.push(invokeRule(clause, selection, signal));
+          } catch {
+            results.push(Promise.resolve({ reason: 'The exported enable rule could not run.' }));
+            break;
+          }
+        }
+        void Promise.all(results).then((values) => {
+          if (!signal.aborted)
+            update(
+              values.every((value) => value.enabled === true),
+              values.find((value) => value.reason)?.reason,
+              values.some((value) => value.enabled === false),
+            );
+        });
+      }
     },
     async command(command, selection = []) {
       assertLive();
       if (!command.supported) throw new Error(command.reason ?? 'Unsupported exported ribbon command.');
-      for (const action of command.actions) {
-        const args = action.parameters.map((parameter) => {
-          if (parameter.kind === 'crm') {
-            if (parameter.value === 'PrimaryControl') return formContext;
-            if (parameter.value === 'SelectedControlSelectedItemIds') return selection;
-            return host.table.entity;
-          }
-          if (parameter.kind === 'number') return Number(parameter.value);
-          if (parameter.kind === 'boolean') return parameter.value === 'true';
-          return parameter.value;
-        });
-        await call(action, args);
-      }
+      for (const action of command.actions)
+        await call(action, ribbonArguments(action, { formContext, selectedControl, host, selection }));
     },
     // Resolves when every save-and-new chain the runtime started has ended; rejects when one ended in a failure.
     async settled() {
       await Promise.all(savedChains);
     },
     destroy() {
+      cancelRibbon();
       live = false;
       events.clear();
       eventOrdinals.clear();
@@ -1651,9 +1908,14 @@ export function createFormClientRuntime(hostInput) {
 export function evaluateRibbonRules(
   rules = [],
   { mode, entity, selection = [], read = () => null, existing = false, formType } = {},
+  customRules,
 ) {
   return rules.every((rule) =>
     rule.clauses.every((clause) => {
+      if (clause.type === 'CustomRule' && customRules) {
+        customRules.push(clause);
+        return true;
+      }
       let value;
       if (clause.type === 'FormStateRule')
         value =
@@ -1669,7 +1931,7 @@ export function evaluateRibbonRules(
           selection.length >= Number(clause.Minimum ?? 0) &&
           selection.length <= Number(clause.Maximum ?? Infinity);
       else return false;
-      return clause.InvertResult === 'true' ? !value : value;
+      return ['true', '1'].includes(clause.InvertResult) ? !value : value;
     }),
   );
 }

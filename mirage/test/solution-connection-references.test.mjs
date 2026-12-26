@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { connectionReferenceFacts, inventoryEntry } from '../lib/solution-inventory.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,13 +42,16 @@ test('Solution connection references are seeded as unbound rows with a diagnosti
   assert.equal(state.mappings.connectionreference.idColumn, 'connectionreferenceid');
   assert.equal(state.tables.connectionreference.length, 2);
   assert.deepEqual(
-    { ...row(state, 'x_unboundref'), connectionreferenceid: undefined },
+    // __simSource, which holds what the source said last, is no column of the table.
+    { ...row(state, 'x_unboundref'), connectionreferenceid: undefined, __simSource: undefined },
     {
+      __simSource: undefined,
       connectionreferenceid: undefined,
       connectionreferencelogicalname: 'x_unboundref',
       connectionreferencedisplayname: 'Unbound reference',
       connectionid: null,
       connectorid: '/providers/Microsoft.PowerApps/apis/shared_fxother',
+      ismanaged: false,
       statecode: 0,
       statuscode: 1,
     },
@@ -101,4 +105,17 @@ test('profile-only references keep their seeded shape', () => {
     ).connectionreference.map((item) => [item.connectionid, item.connectorid]),
     [['c', 'k']],
   );
+});
+
+test('the description of a connection reference is read from a YAML file, and an empty one is none', () => {
+  const described = (description) =>
+    connectionReferenceFacts(
+      inventoryEntry('connectionreferences/x_mail/connectionreference.yml', {
+        component: 'connectionreference',
+        text: `connectionreferencelogicalname: x_mail\n${description}`,
+      }),
+    );
+  assert.deepEqual(described('description: Mail words\n'), [{ logicalName: 'x_mail', description: 'Mail words' }]);
+  assert.deepEqual(described('description: ""\n'), [{ logicalName: 'x_mail', description: null }]);
+  assert.deepEqual(described(''), [{ logicalName: 'x_mail' }]);
 });

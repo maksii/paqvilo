@@ -46,8 +46,8 @@ PAC is a console host. Canvas apps, Dataverse formula columns and other hosts en
 rules, so a matching pure corpus is evidence for those formulas only, not Canvas, Dataverse or full Power Fx parity.
 Known limits of the local interpreter that this check exposes: `IfError` coerces a replacement only when the failing
 expression's type can be inferred (otherwise `POWER_FX_IFERROR_TYPE_UNKNOWN`), and numeric `Text` does not support
-custom-format language markers, multiple format sections or culture-specific grouping beyond the tested cases. The
-runner targets Windows PAC output; other platforms, PAC versions and localized console messages are not supported.
+multiple format sections (`;`) or culture-specific grouping beyond the tested cases. The runner targets Windows PAC
+output; other platforms, PAC versions and localized console messages are not supported.
 
 See the [PAC Power Fx command reference](https://learn.microsoft.com/power-platform/developer/cli/reference/power-fx)
 and [IfError type compatibility](https://learn.microsoft.com/power-platform/power-fx/reference/function-iferror#type-compatibility).

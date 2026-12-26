@@ -7,6 +7,7 @@ import path from 'node:path';
 import { isLoopbackUrl } from './loopback-url.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { codeAppLocalUrl, codeAppSettings } from './code-app-settings.mjs';
+import { OUTBOX_OPERATIONS, SEND_ONLY_CONNECTORS } from './connector-outbox.mjs';
 
 /*
  * Project `codeApps` setting and read-only `power.config.json` parsing for Power Apps code apps.
@@ -117,15 +118,21 @@ function connectionReference(key, item) {
 }
 function diagnoseConnectionBinding(key, reference, bindings, result) {
   const connectorId = reference.apiId ?? reference.key;
-  let binding;
-  if (Object.hasOwn(bindings, key)) binding = bindings[key];
-  else if (Object.hasOwn(bindings, connectorId)) binding = bindings[connectorId];
-  if (!isObject(binding) || (binding.connector && binding.connector !== connectorId))
-    result.diagnostics.push({
-      code: 'CODEAPP_CONNECTION_UNBOUND',
-      message: `Connection reference '${key}'${reference.apiId ? ' (' + reference.apiId + ')' : ''} has no local binding.`,
-      source: result.source,
-    });
+  const entry = [key, connectorId].find((id) => Object.hasOwn(bindings, id));
+  const binding = entry === undefined ? null : bindings[entry];
+  if (isObject(binding) && (!binding.connector || binding.connector === connectorId)) return;
+  // Without any entry the outbox takes the actions that only send; an entry that does not fit refuses them too.
+  const captured = entry === undefined && Object.hasOwn(OUTBOX_OPERATIONS, connectorId);
+  if (captured && SEND_ONLY_CONNECTORS.has(connectorId)) return;
+  const named = `Connection reference '${key}'${reference.apiId ? ' (' + reference.apiId + ')' : ''} has no local binding.`;
+  result.diagnostics.push({
+    code: 'CODEAPP_CONNECTION_UNBOUND',
+    // The file does not say which actions the app calls.
+    message: captured
+      ? `${named} Only its actions that just send work without one, and Mirage captures them in the outbox; the others need a binding.`
+      : named,
+    source: result.source,
+  });
 }
 function validateConnectionReference(key, item, bindings, result, invalid) {
   if (!isObject(item)) {
@@ -252,7 +259,7 @@ function buildEntitySets(result, diagnostic) {
 /**
  * Read `<dir>/<file>` READ-ONLY. Returns the fields Mirage uses plus `raw` (the parsed document, never written back)
  * and diagnostics: CODEAPP_CONFIG_MISSING, CODEAPP_CONFIG_INVALID, CODEAPP_CONNECTION_UNBOUND (a connection reference
- * absent from `bindings`, a map of reference key to local connection binding).
+ * absent from `bindings`, a map of reference key to local connection binding, unless all its actions work without one).
  */
 export function readCodeAppConfig(dir, file = 'power.config.json', { bindings = {} } = {}) {
   const source = path.join(dir, file);

@@ -1,5 +1,6 @@
 // Pure, project-directed generation. Allocate identities before resolving any
 // lookups so a local dataset can contain required cycles without write ordering.
+import { assertKnownOptions } from './known-options.mjs';
 import { assertDatasetAlternateKeys } from './alternate-key-values.mjs';
 import { createHash } from 'node:crypto';
 import { tableFields } from './solution-schema.mjs';
@@ -236,11 +237,24 @@ function lookupRuleValue(rule, definition, index, key, candidates, label) {
  * existing supplies lookup candidates and alternate-key collision checks. No inputs mutate.
  */
 export function generateDataset(
-  { schema, counts = {}, rules = {}, seed = 'dataset-v1', existing = {}, collation = 'CI_AI' } = requiredArgument(
-    'generateDataset({ schema, counts })',
-    'an options object with schema and counts',
-  ),
+  {
+    schema,
+    counts = {},
+    rules = {},
+    seed = 'dataset-v1',
+    existing = {},
+    collation = 'CI_AI',
+    ...unknown
+  } = requiredArgument('generateDataset({ schema, counts })', 'an options object with schema and counts'),
 ) {
+  assertKnownOptions('generateDataset(options)', unknown, [
+    'schema',
+    'counts',
+    'rules',
+    'seed',
+    'existing',
+    'collation',
+  ]);
   const selected = validateDatasetRequest(schema, counts, rules, existing, seed);
   const { fields, tables } = createDatasetTables(schema, selected, counts, seed);
   const pool = collectDatasetCandidates(schema, tables, existing);

@@ -9,7 +9,8 @@ Every host of one runtime shares one trace store: the Power Pages host, the stan
 canvas and code apps, the Dataverse Web API listener (with SOAP and TDS), the local identity provider and a SharePoint
 contract fixture server started with the store. A portal request, the Dataverse request it makes and the job it stages
 are one trace. Nothing leaves the machine. The request audit stays a separate ledger: each audit entry carries the
-`traceId` and `spanId` of its request, and the root span names its entry in the attribute `auditId`.
+`traceId` and `spanId` of its request, and the root span names its entry in the attribute `auditId`. Times are those of the
+computer; while the [server time](time.md) is moved, a root span and a log line also have `serverTime`.
 
 ## Levels
 
@@ -59,8 +60,11 @@ In `/_sim/#activity` a trace is an **activity** and a span a **step**;
 - **Browser probes.** A browser's own `GET` or `HEAD` for `/favicon.ico`, `/apple-touch-icon[-WxH][-precomposed].png` or
   `/.well-known/appspecific/com.chrome.devtools.json` has the root attribute `browserProbe: true`. A 404 to one is not a
   failure: it reads `ok` (`browser probe`), and its root keeps `error` with the 404.
-- **Compare.** `#activity?compare=<traceId1>,<traceId2>` matches steps by kind and name path and shows each step's
-  duration delta.
+- **Compare.** In **Activities**, check **Compare** on two rows and choose **Compare selected**. The link
+  `#activity?compare=<traceId1>,<traceId2>` opens the pair. Mirage matches steps by kind and name along their
+  parent path, pairing repeated steps in order. Page through the duration changes from A to B, largest absolute
+  change first. A match enters the table once both steps have ended. The summary counts steps found on just one
+  side. In longer trees, search for `only in A` or `only in B` on the corresponding side to find those steps.
 
 A span is dated by the wall clock and timed on a monotonic clock in 0.01 ms steps, so a clock change never gives a
 negative duration. `durationMs` of a trace is the root's; `totalDurationMs` runs from the first span start to the last
@@ -230,7 +234,8 @@ routes open no root.
   and `requestIndex`. A fault records its code, message, `errorCode` and `faultedRequestIndex` on the root.
 - **TDS.** Each statement is an `http` root (operation `query`) named by its text with literals as `?`, with `sql`,
   `statementType`, `line`, `rowCount` and `resultSets`; entity reads are children. At `full` it keeps the raw text,
-  parameters and result shapes. An unparsable batch is one `SQL batch` root with the SQL error number.
+  parameters and result shapes. An unparsable batch is one `SQL batch` root. A failed statement or batch has the answered error
+  number (40000 or 40001) and its plain text.
 
 ### Plug-ins
 
@@ -285,9 +290,9 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
 ### Flows and connectors
 
 - **Run-starting routes.** `POST /_sim/api/flow-runs`, an HTTP Request trigger's `POST /_sim/api/flow-triggers/<id>` and
-  its signed callback URL open an `http` root (module `flows`, `route` `flow-run`, `flow-trigger` or `flow-callback`)
+  its callback URL open an `http` root (module `flows`, `route` `flow-run`, `flow-trigger` or `flow-callback`)
   that joins the caller through the [headers](#headers), answers with `X-Trace-Id` and `X-Sim-Span-Id`, and parents the
-  `flow-run` span. The actor is the administrator, or an anonymous `caller` on the signed URL (`signed: true`).
+  `flow-run` span. The actor is the administrator, or an anonymous `caller` on the callback URL (`signed: true` when it has a `sig`).
 - **Row triggers.** The job span (`kind: 'flow'`, `processType: 'cloud-flow'`, `processId`, `processName`) and its
   `flow-run` name the trigger's table and row; a resumed run keeps them.
 - **Loops.** Each "Apply to each" or "Do until" iteration keeps its `flow-action` spans with `iteration` (0-based, the
@@ -305,8 +310,8 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
   real upsert), `connector: 'commondataserviceforapps'`, `statusCode`, `rowCount`, `message` for an action and the
   created `recordId`; at `full` the parameters (written values as `item`) and
   `{ statusCode, id, rowCount, moreRecords }`. The write happens inside it, with no second `dataverse` span.
-- **Sealed runs.** A run with a `Secret` parameter or any `secureData` action marks its `flow-run`, `flow-action` and
-  `connector` spans `secure: true` and records no input or output on them at any level; its child flows and resumes are
+- **Sealed runs.** A run with a `Secret` parameter or a `secureData` trigger or action marks its `flow-run`, `flow-action`
+  and `connector` spans `secure: true` and records no input or output on them at any level; its child flows and resumes are
   sealed too.
 
 ### Model-driven, canvas and code apps
@@ -350,9 +355,9 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
 | `X-Sim-Parent-Trace`   | inbound   | The span the request belongs under: a span id or an earlier request's audit id.                                             |
 | `X-Sim-Trace-Id`       | inbound   | An audit id: without `X-Sim-Parent-Trace`, the request joins under the span that names that audit entry.                    |
 | `X-Sim-Parent-Request` | inbound   | The span (or audit id) of the request a new activity follows; the root keeps its own trace and links with `parent-request`. |
-| `X-Trace-Id`           | response  | The request's trace id, on every host (none at level `off`).                                                                |
+| `X-Trace-Id`           | response  | The request's trace id, on every host (none at level `off`); a visitor's `json()` returns it as `traceId`.                  |
 | `X-Sim-Span-Id`        | response  | The request's root span id.                                                                                                 |
-| `X-Sim-Trace-Id`       | response  | The request's audit entry id on the Power Pages host (`connectRuntime` sessions read it as `traceId`).                      |
+| `X-Sim-Trace-Id`       | response  | The request's audit entry id on the Power Pages host (a visitor's `json()` returns it as `auditId`).                        |
 
 Only UUID-shaped values count; anything else is ignored and the request starts a new trace. A retained parent decides
 the trace over a different `X-Trace-Id`. An unknown parent with a retained `X-Trace-Id` joins one level under that
@@ -468,6 +473,47 @@ SERVER, `http-out` and `connector` CLIENT, `webhook` PRODUCER, `job` CONSUMER, t
 relation as `mirage.relation`. Status is OK for `ok`, ERROR (with the message) for `error` and `denied`, UNSET for
 `running` and `cancelled`.
 
+### Power Pages server diagnostics
+
+Use `GET /_sim/api/trace/id/<traceId>?format=appinsights` to inspect the local equivalent of selected
+[Power Pages server diagnostics](https://learn.microsoft.com/en-us/power-pages/go-live/monitor-server-diagnostics-application-insights).
+The response has `localOnly: true` and a `tables` object. Mirage reads retained spans only. It never contacts
+Application Insights or verifies Azure resource access.
+
+1. Set tracing to `summary` or `full`. For a local fixture, use an invented site setting
+   `AppInsights/ConnectionString` such as
+   `InstrumentationKey=11111111-1111-4111-8111-111111111111;IngestionEndpoint=https://ingest.invalid/`.
+2. Set `AppInsights/EnabledTelemetryTypes` on that site to `All` or a comma-separated selection like
+   `Requests,Traces,Exceptions`. Each portal request retains the effective category list. Missing settings and
+   a bare key leave the tables empty. Category selection does not disable ordinary Mirage tracing.
+3. Open a local page or run a portal operation. Use the response's `X-Trace-Id` to read the projection.
+
+| Category     | Table          | Local observations                                                                                                                                                                                          |
+| ------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Requests     | `requests`     | Completed traced portal requests, path only, HTTP status and duration in milliseconds. Responses below 400 count as successful.                                                                             |
+| Traces       | `traces`       | Server logic logger messages and Liquid `log` events, with source and severity.                                                                                                                             |
+| Exceptions   | `exceptions`   | Failed page renders and server logic runs. Messages are single-line, capped at 1,024 characters, with no stack field.                                                                                       |
+| Dependencies | `dependencies` | Instrumented Dataverse and Liquid reads, SharePoint document calls, Blob reads and storage requests, flow runs, connector and server logic HTTP calls. Nested service activity stays in the original trace. |
+| AuthEvents   | `customEvents` | `PortalAuthenticationEvent` for completed portal sign-in and sign-out.                                                                                                                                      |
+
+`cloud_RoleInstance` and `cloud_RoleName` use `PowerPages Data Export` so the documented role filter matches.
+`operation_Name` uses the portal method and path. The local `PortalId` comes from the website record.
+Hosted exports use the provisioned portal ID, which can differ from the Dataverse website ID.
+For server logic endpoints, the local `PowerPagesWebApi` dependency uses the enclosing request's status.
+When the only direct Dataverse operation is a store `RetrieveMultiple` read, the dependency uses that read's
+start time and duration. Otherwise the request's timing remains an approximation. Internal read
+and plug-in spans remain in the trace. Blob dependencies use the hosted type `Azure Blob` and local storage operation names.
+Successful Dataverse dependencies use result code `0`. The local authentication events use the observed
+Power Pages action names `logIn` and `logOut`. A private site can emit `logIn` when it grants access to the site.
+The subsequent contact sign-in may have no separate native event. Mirage records completed local session changes.
+Join hosted requests by portal and correlation ID. Several requests can share one `operation_Id`.
+
+`customDimensions.CorrelationId` uses the local audit correlation when present. `operation_Id` follows the
+[OTLP mapping](#export). The projection omits request query strings, bodies, headers, user identifiers from auth
+events and connection settings. Paths and free-form log and error text may still contain identifying data.
+Keep sensitive values out of logs. The model covers recorded local operations only. Browser telemetry, Dataverse
+environment exports, Azure ingestion and hosted service-specific dimensions require separate verification.
+
 ### Activity bundle
 
 `GET /_sim/api/activity/export?<filters>&format=bundle[&traces=ndjson|otlp][&limit=N]` takes the export filters and
@@ -575,6 +621,7 @@ answer. A failure prints `{ schemaVersion: 1, ok: false, command, error: { code,
 | `RuntimeUnreachable`    | 1    | `No Mirage runtime answers at <origin>, the given origin; …`, `No Mirage runtime answers at <origin>; start one or pass --origin.`, or no running runtime is discovered for the `--project` file.                                                                             |
 | `RuntimeNotMirage`      | 1    | Something other than a Mirage runtime answers at the origin; select the runtime with `--origin`, `--project` or `--config FILE --site ID`.                                                                                                                                    |
 | `RuntimeConnectionLost` | 1    | The runtime closed the connection before the response completed.                                                                                                                                                                                                              |
+| `RuntimeTimeout`        | 1    | The runtime did not answer within the client deadline.                                                                                                                                                                                                                        |
 | `TraceNotFound`         | 1    | `No retained trace has the id <id>. …` or `No retained trace matches the filters.`; traces live in memory, so ids from before a restart or `clear` are gone.                                                                                                                  |
 | `AmbiguousTraceId`      | 1    | `<prefix> begins <n> retained trace ids; give more characters.`                                                                                                                                                                                                               |
 | `InvalidTraceFilter`    | 2    | A filter, sort, format or limit is refused; `parameter` names it.                                                                                                                                                                                                             |
@@ -605,15 +652,24 @@ link) writes that span again. Lines are built after the response, never fail a r
 runtime without a state folder (memory-only, `--simulation dry-run`) accepts `persist: true`, writes nothing and reports
 `lastError: 'NoStateDirectory'`. Files are never read back on restart.
 
+On macOS and Linux only the account that runs Mirage can read the folder and its files (modes `0700` and `0600`). The first
+write after an update also sets these modes on an existing `traces/` folder and on the file of that day; files of earlier
+days keep their mode inside the private folder.
+
 ## Privacy and redaction
 
 - Inputs and outputs are captured only at `full`, always redacted. Values under credential-named keys (password, secret,
   token, authorization, authentication, cookie, credential, API key, signature, connection string, SAS, account,
   subscription, private and function keys, invitation codes) and the `value` of a `{ key, value }` pair with such a key
   become `[redacted]`. `secretName` names a Key Vault secret, never its value, and stays readable.
-- In text, `Bearer`, `Basic`, `Digest` and `SharedAccessSignature` credentials, `name=value` credentials, `code`, `sig`
-  and invitation query parameters and secret-named FetchXML conditions are masked, at every level (attribute strings and
-  event messages included).
+- In text, `Bearer`, `Basic`, `Digest` and `SharedAccessSignature` credentials, `name=value` and JSON credentials
+  (`{ key, value }` and `{ name, value }` pairs included), the user name and password of a URL, `code`, `sig` and
+  invitation query parameters (also of a URL inside a query value) and secret-named FetchXML conditions are masked, at
+  every level (attribute strings and event messages included).
+- In XML and HTML text, SOAP bodies included, the tags stay and these values are masked: the content of an element whose
+  name ends with a credential name (`<ClientSecret>`), the `<value>` after a `<key>` or `<name>` element that holds such a
+  name or inside a tag with such a `key` or `name` (`<setting name="Password"><value>`), and the `value` attribute of a
+  tag with such a name, `key` or `name`. The labels of a resource file (`<data name="Password"><value>`) stay readable.
 - File and binary columns are summarized as `{ bytes, mimetype, filename, sha256 }`: a `documentbody`, binary data, a
   data URL or base64 under `body` or an image key, and any data URL or base64 longer than 1 KB.
 - Secret values, bearer tokens, cookies, a sign-in's token request and sealed flow payloads are never stored. Live

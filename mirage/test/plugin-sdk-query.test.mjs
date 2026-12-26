@@ -86,6 +86,13 @@ const query = () => ({
 const run = (store, q, p = profile) =>
   dispatchSdkCall({ store, profile: p, message: { method: 'RetrieveMultiple', userId: user, arguments: [q] } });
 
+test('the SDK uses the executed FetchXML root with XML whitespace around the attribute separator', () => {
+  const query = '<fetch><entity name = "root"><attribute name="title"/></entity></fetch>';
+  const sdk = run(data(), { $type: 'FetchExpression', query });
+  assert.equal(sdk.entityName, 'root');
+  assert.equal(sdk.entities[0].id, rootId);
+});
+
 test('SDK Fetch XML boolean spellings retain distinct and aggregate results with native ordinary identity columns', () => {
   const store = data();
   store.state.tables.root.push({ rootid: childId, title: 'Parent' });
@@ -689,10 +696,14 @@ test('Original linked QueryBase reaches source observers and collection metadata
   assert.equal(answer.pagingCookie, '<cookie page="2"/>');
 });
 
+// @test-kind observation: a plug-in QueryExpression with DoesNotContain and a value answers 0x80041120 without the reason (recorded live 2026-12-22, two runs); Contains keeps it (live open11 qe.operator.Contains, 2026-12-17)
 test('Full-text SDK Contains cannot be silently executed as substring LIKE', () => {
   const store = data(),
     q = query();
-  for (const operatorName of ['Contains', 'DoesNotContain']) {
+  for (const [operatorName, reason] of [
+    ['Contains', '. FetchXml does not support it'],
+    ['DoesNotContain', ''],
+  ]) {
     q.linkEntities[0].linkCriteria.conditions = [{ attributeName: 'amount', operatorName, values: ['12'] }];
     assert.throws(
       () => run(store, q),
@@ -700,7 +711,7 @@ test('Full-text SDK Contains cannot be silently executed as substring LIKE', () 
       (error) =>
         error.status === 400 &&
         error.details?.innerCode === '0x80041120' &&
-        error.message === `Unknown Condition Operator: ${operatorName}. FetchXml does not support it`,
+        error.message === `Unknown Condition Operator: ${operatorName}${reason}`,
     );
   }
   q.linkEntities[0].linkCriteria.conditions = [{ attributeName: 'amount', operatorName: 'GreaterThan', values: [10] }];
@@ -909,7 +920,9 @@ test('SDK Mask, NotMask and MasksSelect filter on the bits of an integer column,
       .sort();
   for (const topCount of [null, 5]) {
     assert.deepEqual(titles('Mask', topCount), ['Five']);
-    assert.deepEqual(titles('NotMask', topCount), ['Four', 'Two']);
+    // NotMask keeps the rows that share no bit with the mask (FetchXML not-mask, live cov6-fetchxml
+    // mask-operators.integer.not-mask.single: 1 is no match of 3).
+    assert.deepEqual(titles('NotMask', topCount), ['Two']);
     assert.deepEqual(titles('MasksSelect', topCount), ['Five', 'Four']);
   }
 });

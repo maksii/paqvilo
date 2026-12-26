@@ -41,6 +41,30 @@ function enqueueGraphChildren(item, pending) {
     }
 }
 
+/**
+ * The keys of an ordinary object whose values are objects, or null when it holds something else than plain data. Such an
+ * object is copied in one step, and its objects are replaced then: the copy has the compact object form. One of more than a
+ * dozen columns that is filled key by key takes several times the memory.
+ */
+export function objectKeys(source, keys) {
+  if (Array.isArray(source) || Object.getOwnPropertySymbols(source).length) return null;
+  let plain = true;
+  const objects = keys.filter((key) => {
+    const descriptor = Object.getOwnPropertyDescriptor(source, key),
+      value = descriptor?.value;
+    if (!descriptor || !Object.hasOwn(descriptor, 'value') || ['function', 'symbol'].includes(typeof value))
+      plain = false;
+    return value !== null && typeof value === 'object';
+  });
+  return plain ? objects : null;
+}
+
+/** What the copy of `source` starts as; `objects` is the answer of objectKeys. */
+export function copyTarget(source, objects) {
+  if (Array.isArray(source)) return new Array(source.length);
+  return objects ? { ...source } : {};
+}
+
 // Internal state copies fork immutable pages. Public values remain ordinary
 // structured-clone data, including array holes, aliases, cycles and native types.
 export function cloneRecordGraph(value, { forkTables = false, recordVersions = false } = {}) {
@@ -56,9 +80,12 @@ export function cloneRecordGraph(value, { forkTables = false, recordVersions = f
     if (table.handled) return table.value;
     const native = cloneNativeValue(source, { memo, frames, make });
     if (native.handled) return native.value;
-    const target = Array.isArray(source) ? new Array(source.length) : {};
+    const names = Object.keys(source),
+      objects = objectKeys(source, names),
+      keys = objects ?? names;
+    const target = copyTarget(source, objects);
     memo.set(source, target);
-    const keys = Object.keys(source);
+    if (!keys.length) return target;
     frames.push({
       next: 0,
       run() {

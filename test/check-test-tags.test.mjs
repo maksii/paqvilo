@@ -6,6 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { parseTestKinds, check, kindsAt, diffFacts } from '../scripts/check-test-tags.mjs';
+import { buildParityCases } from '../mirage/testing/parity-cases.mjs';
+import { createFixture } from './fixture.mjs';
 
 const parityFile = [
   '// @test-kind parity: native dev-environment recording, reproduced twice (invented example)',
@@ -22,6 +24,7 @@ const parityFile = [
 const CASE = 'mirage/test/parity/cases/power-fx/root.json';
 const GAP = 'mirage/test/parity/known-gaps/power-fx.json';
 const LEDGER = 'scripts/parity-retirements.json';
+const LEGACY_FILES = 'scripts/test-kinds-legacy.json';
 const REASON = 'invented reason long enough for the ledger rule';
 const AUTHORITY = 'user request 2026-11-11: checker test';
 
@@ -163,6 +166,91 @@ test('a listed legacy file is skipped while untagged and checked in full once it
   const perTest =
     "import test from 'node:test';\n// @test-kind contract: one test tagged\ntest('old', () => {});\ntest('older', () => {});";
   assert.match(run({ 'old.test.mjs': perTest })[0], /old\.test\.mjs: line 4: test has no @test-kind/);
+});
+
+test('legacy test paths can only shrink, even when a replacement keeps the list the same size', () => {
+  const existing = 'old.test.mjs';
+  const added = 'new.test.mjs';
+  const run = (before, after) =>
+    check({
+      files: [LEGACY_FILES],
+      oldText: byPath({ [LEGACY_FILES]: JSON.stringify(before) }),
+      newText: byPath({ [LEGACY_FILES]: JSON.stringify(after) }),
+    });
+  assert.match(run([existing], [added])[0], /adds new\.test\.mjs.*only shrinks/);
+  assert.match(run([existing], [existing, added])[0], /adds new\.test\.mjs.*only shrinks/);
+  assert.deepEqual(run([existing, added], [existing]), []);
+});
+
+test('legacy paths reject malformed lists, invalid paths and duplicates while allowing deletion', () => {
+  const run = (text) =>
+    check({
+      files: [LEGACY_FILES],
+      newText: byPath({ [LEGACY_FILES]: text }),
+      oldText: byPath({ [LEGACY_FILES]: '["a.test.mjs"]' }),
+    });
+  assert.match(run('[')[0], /not valid JSON/);
+  for (const text of ['{}', '[null]', '["../a.test.mjs"]'])
+    assert.match(run(text)[0], /array of repository-relative test paths/);
+  assert.match(run('["a.test.mjs", "a.test.mjs"]')[0], /duplicate test paths/);
+  assert.deepEqual(run(null), []);
+  assert.deepEqual(check({ files: [LEGACY_FILES], newText: byPath({ [LEGACY_FILES]: '["a.test.mjs"]' }) }), []);
+});
+
+function checkFixture(fixture, ...args) {
+  const script = fileURLToPath(new URL('../scripts/check-test-tags.mjs', import.meta.url));
+  return spawnSync(process.execPath, [script, ...args], {
+    env: { ...process.env, GIT_DIR: fixture.file('.git'), GIT_WORK_TREE: fixture.dir },
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+}
+
+test('an unchanged malformed legacy list still blocks the CLI with an actionable error', (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  fixture.write(LEGACY_FILES, '[');
+  fixture.commit();
+  const result = checkFixture(fixture, '--staged');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /test-kinds-legacy\.json: not valid JSON/);
+});
+
+test('staging a new test with a legacy exemption fails even if the working copy removes the entry', (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  const file = 'new.test.mjs';
+  fixture.write(file, "test('untagged', () => {});\n");
+  fixture.write(LEGACY_FILES, JSON.stringify([file]));
+  fixture.git('add', file, LEGACY_FILES);
+  fixture.write(LEGACY_FILES, '[]');
+  const result = checkFixture(fixture, '--staged');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /test-kinds-legacy\.json: adds new\.test\.mjs.*only shrinks/);
+  assert.match(result.stderr, /new\.test\.mjs: line 1: test has no @test-kind/);
+});
+
+test('a Git type change cannot silently replace recorded cases with a symlink', (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  fixture.write(CASE, caseFile());
+  fixture.commit();
+  // Create the index entry directly so the test also runs without Windows symlink privileges.
+  const link = spawnSync('git', ['hash-object', '-w', '--stdin'], {
+    cwd: fixture.dir,
+    input: 'other.json',
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(link.status, 0, link.stderr);
+  fixture.git('update-index', '--cacheinfo', '120000', link.stdout.trim(), CASE);
+  const staged = checkFixture(fixture, '--staged');
+  fixture.git('-c', 'user.name=test', '-c', 'user.email=test@localhost', 'commit', '-q', '-m', 'replace');
+  const committed = checkFixture(fixture, '--base', 'HEAD~1');
+  for (const result of [staged, committed]) {
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.ok(result.stderr.includes(`${CASE}: not valid JSON`), result.stderr);
+  }
 });
 
 test('deleting a parity file or stripping a legacy parity tag still requires new proof', () => {
@@ -328,6 +416,56 @@ test('an added recorded case needs no history entry', () => {
     }),
     [],
   );
+});
+
+const revision = { date: '2026-11-11', change: 'corrected expected value', evidence: 'third native capture' };
+const recorded = JSON.parse(caseFile({ cases: [caseOf('kept'), caseOf('second')], history: [revision] }));
+const checkRevision = (next, retirements = []) =>
+  check({
+    files: [CASE, LEDGER],
+    oldText: byPath({ [CASE]: JSON.stringify(recorded), [LEDGER]: ledger() }),
+    newText: byPath({ [CASE]: JSON.stringify(next), [LEDGER]: ledger(retirements) }),
+  });
+
+test('appended history and whole-file retirement cannot hide a missing recorded case id', () => {
+  const next = { ...recorded, cases: [caseOf('kept')], history: [revision, revision] };
+  assert.match(checkRevision(next)[0], /removes recorded parity cases \(second\)/);
+  assert.match(
+    checkRevision({ ...next, cases: [...next.cases, caseOf('replacement')] }, [retirement(CASE)])[0],
+    /removes recorded parity cases \(second\)/,
+  );
+});
+
+test('recorded history cannot be dropped or overwritten even when more entries follow', () => {
+  assert.match(checkRevision({ ...recorded, history: [] })[0], /preserve existing history/);
+  const history = [{ ...revision, evidence: 'replacement' }, revision];
+  assert.match(checkRevision({ ...recorded, history })[0], /preserve existing history/);
+});
+
+test('recorded captures keep their original hashes and order', () => {
+  const [first, second] = recorded.captures;
+  const captures = [{ ...first, sha256: 'f'.repeat(64) }, second];
+  assert.match(checkRevision({ ...recorded, captures })[0], /preserve existing captures/);
+  assert.match(checkRevision({ ...recorded, captures: [second, first] })[0], /preserve existing captures/);
+});
+
+test('a builder revision appending captures, history and a case preserves prior evidence', () => {
+  const next = buildParityCases({
+    surface: recorded.surface,
+    suite: recorded.suite,
+    oracle: recorded.oracle,
+    existing: recorded,
+    revise: { ...revision, evidence: 'two new synthetic runs' },
+    captures: ['c', 'd'].map((id) => ({
+      capture: { id, capturedAt: revision.date },
+      sha256: id.repeat(64),
+      results: [caseOf('second', { kind: 'number', value: 8 }), caseOf('added')],
+    })),
+  });
+  assert.equal(next.history.length, 2);
+  assert.equal(next.captures.length, 4);
+  assert.equal(next.cases.length, 3);
+  assert.deepEqual(checkRevision(next), []);
 });
 
 test('a changed oracle without a history entry fails', () => {

@@ -1,3 +1,4 @@
+// @test-kind contract: the rows that the scaffold generates from an invented Solution and portal
 // Schema-driven scaffold (lib/scaffold-data.mjs).
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { scaffoldDataCommand } from '../lib/data-generation.mjs';
 import { importSolutionData } from '../lib/solution-data.mjs';
 import { referencedTables, scaffoldData, scaffoldId } from '../lib/scaffold-data.mjs';
 import { schemaFieldIndex, schemaViolations, formatViolations } from '../lib/schema-validation.mjs';
@@ -400,4 +402,27 @@ test("personas get web role memberships as contactRoles and as the data model's 
     const other = format === 'enhanced' ? 'adx_webrole_contact' : 'powerpagecomponent_mspp_webrole_contact';
     assert.equal(result.tables[other], undefined);
   }
+});
+
+test('generated web role memberships have the mapping of the platform table', async (t) => {
+  const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-scaffold-memberships-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const solution = path.join(dir, 'solution.xml');
+  const source = path.join(dir, 'portal');
+  const state = path.join(dir, 'state.json');
+  await fs.mkdir(source);
+  await fs.writeFile(solution, solutionXml);
+  await fs.writeFile(path.join(source, 'website.yml'), 'adx_websiteid: site\nadx_name: Generated fixture');
+  await fs.writeFile(
+    path.join(source, 'webrole.yml'),
+    '- adx_webroleid: 22222222-2222-4222-8222-222222222222\n  adx_name: Reviewer',
+  );
+  await scaffoldDataCommand({ state, source, solutionRoots: [solution] });
+  const { mappings, tables } = JSON.parse(await fs.readFile(state, 'utf8'));
+  assert.equal(tables.adx_webrole_contact.length, 1);
+  const { entitySet, idColumn, intersect, siteMembership } = mappings.adx_webrole_contact;
+  assert.deepEqual(
+    { entitySet, idColumn, intersect, siteMembership },
+    { entitySet: 'adx_webrole_contactset', idColumn: 'adx_webrole_contactid', intersect: true, siteMembership: true },
+  );
 });

@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { EXTENSION } from '../lib/sharepoint-documents.mjs';
 import { createLocalDiskStorage } from '../lib/storage-local-disk.mjs';
+import { createAzuriteStorage } from '../lib/storage-azurite.mjs';
+import { startAzuriteFake } from '../testing/azurite-fake.mjs';
 import { createStorageRouter, storageSettings } from '../lib/storage-provider.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -386,4 +388,107 @@ test('a long upload keeps its name claim: another runtime cannot take it over an
   );
   // The renewals stop with the upload.
   assert.equal(scheduler.status().scheduled, 0);
+});
+
+for (const backend of ['local disk', 'azurite'])
+  test(`names outside a-z, long ones included, work in every document operation (${backend})`, async (t) => {
+    let shared = null;
+    if (backend === 'azurite') {
+      const fake = await startAzuriteFake();
+      ownedFixture(t).add(() => fake.close());
+      shared = createAzuriteStorage({
+        id: 'local',
+        settings: { connectionString: 'env:FX_AZURITE', container: 'documents' },
+        env: { FX_AZURITE: fake.connectionString() },
+      });
+      ownedFixture(t).add(() => shared.close?.());
+    }
+    const { sp, store } = await setup(t, { shared });
+    await store.transact(() => {
+      store.state.tables.x_case[0].x_name = 'Дуже довга назва справи '.repeat(9).trim();
+    });
+    const location = await sp.ensureLocation({ logicalName: 'x_case', id: CASE }, {}, ADMIN);
+    const id = location.sharepointdocumentlocationid;
+    assert.equal(
+      (await sp.ensureLocation({ logicalName: 'x_case', id: CASE }, {}, ADMIN)).relativeurl,
+      location.relativeurl,
+    );
+    const listed = async (path = []) =>
+      (await sp.listDocuments(id, ADMIN, { path })).map((item) => [item.name, Boolean(item.folder)]);
+    const folder = 'Папка з довгою назвою документів '.repeat(4).trim();
+    const path = [];
+    for (let level = 0; level < 3; level += 1) {
+      const name = `${folder} ${level}`;
+      await sp.createFolder(id, { path, name }, ADMIN);
+      assert.deepEqual(await listed(path), [[name, true]]);
+      path.push(name);
+      await assert.rejects(sp.createFolder(id, { path: path.slice(0, -1), name: name.toUpperCase() }, ADMIN), {
+        code: 'SharePointFolderExists',
+      });
+    }
+    const files = ['Звіт.docx', `${'д'.repeat(200)}.txt`, `${'д'.repeat(201)}.txt`];
+    for (const name of files) await sp.upload(id, { path, name, bytes: Buffer.from(name) }, ADMIN);
+    assert.deepEqual((await listed(path)).toSorted(), files.map((name) => [name, false]).toSorted());
+    for (const name of files) {
+      const found = await sp.download(id, name.toUpperCase(), ADMIN, { path });
+      assert.deepEqual([found.name, found.bytes.toString()], [name, name]);
+      await assert.rejects(sp.createFolder(id, { path, name }, ADMIN), { code: 'SharePointNameExists' });
+    }
+    await assert.rejects(sp.upload(id, { path: path.slice(0, 2), name: path[2], bytes: Buffer.from('x') }, ADMIN), {
+      code: 'SharePointNameExists',
+    });
+    for (const name of files) await sp.delete(id, name, { path }, ADMIN);
+    assert.deepEqual(await listed(path), []);
+    await assert.rejects(sp.download(id, files[1], ADMIN, { path }), { status: 404 });
+    await sp.deleteFolder(id, path.slice(0, 1), ADMIN);
+    assert.deepEqual(await listed(), []);
+    await assert.rejects(sp.upload(id, { name: 'x\ud800.txt', bytes: Buffer.from('x') }, ADMIN), {
+      code: 'SharePointInvalidName',
+    });
+  });
+
+test('a key that fits keeps its form, and a folder that leaves no room for a name refuses it', async (t) => {
+  const keys = [];
+  const { sp, store } = await setup(t, {
+    wrapStorage: (storage) => ({
+      ...storage,
+      put: (key, ...rest) => {
+        keys.push(key);
+        return storage.put(key, ...rest);
+      },
+    }),
+  });
+  const { sharepointdocumentlocationid: id } = await sp.ensureLocation(
+    { logicalName: 'x_case', id: CASE },
+    { relativeUrl: 'r' },
+    ADMIN,
+  );
+  const base = `sharepoint/${SITE}/x_5f_case/r`;
+  assert.deepEqual(keys.splice(0), [`${base}/_folder`]);
+  // The longest key: 1024 characters with the folder marker.
+  const room = 1024 - `${base}//_folder`.length;
+  const row = store.state.tables.sharepointdocumentlocation.find((entry) => entry.sharepointdocumentlocationid === id);
+  const path = [];
+  for (let left = room; left > 0;) {
+    const name = 'a'.repeat(left > 402 ? 400 : left);
+    await sp.createFolder(id, { path, name }, ADMIN);
+    path.push(name);
+    left -= name.length + 1;
+  }
+  assert.equal(keys.at(-1), `${base}/${path.join('/')}/_folder`);
+  assert.equal(keys.at(-1).length, 1024);
+  for (const attempt of [
+    () => sp.upload(id, { path, name: 'b', bytes: Buffer.from('x') }, ADMIN),
+    () => sp.createFolder(id, { path, name: 'b' }, ADMIN),
+  ])
+    await assert.rejects(attempt(), {
+      status: 400,
+      code: 'SharePointInvalidName',
+      message: 'The document name or folder path is too long.',
+    });
+  assert.deepEqual(await sp.listDocuments(id, ADMIN, { path }), []);
+  await store.transact(() => {
+    row.relativeurl = Array(16).fill('д'.repeat(100)).join('/');
+  });
+  await assert.rejects(sp.listDocuments(id, ADMIN), { code: 'SharePointInvalidName' });
 });

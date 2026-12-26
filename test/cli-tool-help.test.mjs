@@ -13,16 +13,15 @@ import { tempDirSync } from './fixture.mjs';
 const bin = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
 const guard = new URL('./cli-help-guard.mjs', import.meta.url).href;
 // Derive argument types independently from public help, rather than importing private parser tables: [name, takes a
-// value, repeatable (help marks it `...`)].
+// value, repeatable].
 const documentedOptions = (name) =>
   [
-    ...new Map(
-      [...MIRAGE_TOOLS[name].matchAll(/--([\w-]+)(?: ([^\s\]]+))?( \.\.\.|\]\.\.\.)?/g)].map((match) => [
-        match[1],
-        [/^[\w/]/.test(match[2] ?? ''), Boolean(match[3])],
-      ]),
-    ).entries(),
-  ].map(([key, [string, repeatable]]) => [key, string, repeatable]);
+    ...mirageToolHelp(name)
+      .replaceAll(helpOnly, '')
+      .matchAll(/^ {2}--([\w-]+)( \S+)? {2}(.+)$/gm),
+  ].map(([, key, value, text]) => [key, Boolean(value), /\brepeatable\)/.test(text)]);
+// The --json line of a tool without a JSON result: the option belongs to its help only.
+const helpOnly = / {2}--json {2}print this help as JSON \(with --help\)$/gm;
 const examples = {
   'bootstrap-report': ['--config', 'missing.yml', '--solution-root', 'one', '--solution-root', 'two', '--all-fields'],
   'render-sweep': ['--source', 'missing', '--solution-root', 'one', '--solution-root', 'two', '--strict'],
@@ -54,10 +53,13 @@ const examples = {
     '--local-configured-persona',
   ],
   'query-inventory': ['--portal', 'missing'],
+  'functions-host': ['--app', 'missing', '--timer', 'one=1s', '--timer', 'two=1s', '--to', 'orders/billing=billing'],
   verify: ['--local', 'http://127.0.0.1:1', '--origin', 'https://example.test', '--output', 'missing'],
   'verify-storage': ['--json'],
   'capture-shell': ['--config', 'missing.yml', '--no-rich-text', '--strict'],
   trace: ['show', 'invented-id', '--config', 'missing.yml'],
+  operations: ['set', 'plugin-step:invented', '--mode', 'placeholder', '--config', 'missing.yml'],
+  time: ['records', 'shift', '-3d', '--table', 'x_item', '--config', 'missing.yml'],
 };
 
 const helpFlags = (name, args) => [
@@ -114,7 +116,7 @@ test('shared parsing preserves operational defaults, repeated values, empty-valu
   assert.equal(parseToolArgs('acceptance', []).output, '.paqvilo/simulator/acceptance/evidence');
   assert.equal(parseToolArgs('acceptance', []).strict, false);
   assert.deepEqual(parseToolArgs('parity-suite', ['--pack', 'one', '--pack', 'two']).pack, ['one', 'two']);
-  assert.equal(parseToolArgs('parity-suite', ['--label', '']).label, '');
+  assert.throws(() => parseToolArgs('parity-suite', ['--label', '']), /nonempty/);
   assert.throws(() => parseToolArgs('liquid-inventory', ['--portal=']), /nonempty/);
   assert.throws(() => parseToolArgs('capture-shell', ['--', '--help']), /Unexpected argument/);
   assert.throws(() => parseToolHelp('trace', ['--', '--help']), /Unexpected positional/);
@@ -135,7 +137,14 @@ test(
         for (const flags of helpFlags(name, args)) {
           const result = await run(name, flags);
           assert.equal(result.status, 0, `${name} ${flags.join(' ')}: ${result.stderr}`);
-          assert.equal(result.stdout, mirageToolHelp(name) + '\n');
+          if (flags.includes('--json'))
+            assert.deepEqual(JSON.parse(result.stdout), {
+              schemaVersion: 1,
+              command: 'help',
+              ok: true,
+              usage: mirageToolHelp(name),
+            });
+          else assert.equal(result.stdout, mirageToolHelp(name) + '\n');
           assert.equal(result.stderr, '');
         }
       }),

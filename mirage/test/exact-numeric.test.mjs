@@ -240,6 +240,10 @@ test('Loopback API reads and writes numeric JSON literals without rounding their
   const app = await createSimulator({
     sourceDir: root,
     watch: false,
+    observed: {
+      webApiReadResponse: 'local',
+      webApiWriteHeaders: 'local',
+    },
     initial: {
       ...initial,
       simulator: {

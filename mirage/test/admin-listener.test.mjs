@@ -119,7 +119,7 @@ test('a request whose Host is the portal host is refused on the admin origin', a
     headers: { host: new URL(app.url).host },
   });
   assert.equal(response.status, 403);
-  assert.equal(codeOf(response), 'INVALID_REQUEST');
+  assert.equal(codeOf(response), 'Forbidden');
   assert.equal(response.json?.error?.message, 'Invalid Host header.');
 });
 
@@ -142,7 +142,7 @@ test('a foreign Host with a foreign Origin is refused with the Host answer on th
     headers: { host: 'evil.invalid', origin: 'http://evil.invalid', 'sec-fetch-site': 'cross-site' },
   });
   assert.equal(response.status, 403);
-  assert.equal(codeOf(response), 'INVALID_REQUEST');
+  assert.equal(codeOf(response), 'Forbidden');
   assert.equal(response.json?.error?.message, 'Invalid Host header.');
 });
 

@@ -153,6 +153,18 @@ test('a listener started by a body that outlived its timeout is closed and the t
   assert.doesNotMatch(output, /UNEXPECTED_BODY_CONTINUED/);
 });
 
+function watchHeldFixture(t, child, directory) {
+  const closed = once(child, 'close');
+  const lines = readline.createInterface({ input: child.stdout });
+  ownedFixture(t).add(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+    lines.close();
+    await removeFixtureDirectory(directory);
+  });
+  return { closed, lines };
+}
+
 test(
   'fixture removal permits a scheduled Windows exclusive log-handle release',
   {
@@ -174,14 +186,7 @@ test(
         windowsHide: true,
       },
     );
-    const closed = once(child, 'close');
-    const lines = readline.createInterface({ input: child.stdout });
-    ownedFixture(t).add(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await closed;
-      lines.close();
-      await removeFixtureDirectory(directory);
-    });
+    const { closed, lines } = watchHeldFixture(t, child, directory);
     assert.equal((await once(lines, 'line', { signal: t.signal }))[0], 'holding-log');
     await assert.rejects(fs.rm(directory, { recursive: true, force: true }), (error) =>
       ['EBUSY', 'EPERM'].includes(error.code),
@@ -210,14 +215,7 @@ test(
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    const closed = once(child, 'close');
-    const lines = readline.createInterface({ input: child.stdout });
-    ownedFixture(t).add(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await closed;
-      lines.close();
-      await removeFixtureDirectory(directory);
-    });
+    const { closed, lines } = watchHeldFixture(t, child, directory);
     assert.equal((await once(lines, 'line', { signal: t.signal }))[0], 'holding-directory');
     await assert.rejects(fs.rm(directory, { recursive: true, force: true }), (error) =>
       ['EBUSY', 'EPERM', 'EACCES'].includes(error.code),

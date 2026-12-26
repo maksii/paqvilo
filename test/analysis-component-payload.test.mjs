@@ -42,3 +42,29 @@ test('enhanced component diagnostics distinguish XML syntax from absent and inva
   fs.writeFileSync(file, envelope('').replace('</powerpagecomponent>', '</wrong>'));
   assert.ok(analyzeProject(root).findings.some((finding) => finding.ruleId === 'PAQ-SOURCE-001'));
 });
+
+test('empty enhanced export envelopes are counted without accepting malformed XML or JSON', async (t) => {
+  const { PortalModel } = await import('../lense/portal-model.mjs');
+  const { importPortal } = await import('../mirage/lib/importer.mjs');
+  const root = tempDirSync('paq-component-placeholder-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = '11111111-1111-4111-8111-111111111111';
+  const file = path.join(root, 'powerpagecomponents', id, 'powerpagecomponent.xml');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const envelope = (content) =>
+    `<powerpagecomponent powerpagecomponentid="${id}"><name>Placeholder</name><powerpagecomponenttype>8</powerpagecomponenttype><content>${content}</content></powerpagecomponent>`;
+  fs.writeFileSync(file, envelope(''));
+  const report = analyzeProject(root);
+  assert.equal(report.complete, true, JSON.stringify(report.coverage.skipped));
+  assert.equal(report.coverage.emptyComponents, 1);
+  assert.deepEqual(new PortalModel(root).warnings, []);
+  assert.ok(!(await importPortal(root)).diagnostics.some((d) => d.code === 'invalid-enhanced-content'));
+  for (const bad of ['{broken', '<bad>']) {
+    fs.writeFileSync(file, envelope(bad));
+    const malformed = analyzeProject(root);
+    assert.equal(malformed.complete, false);
+    assert.ok(malformed.findings.some((f) => f.ruleId === 'PAQ-SOURCE-001'));
+    assert.ok(new PortalModel(root).warnings.length > 0);
+    assert.ok((await importPortal(root)).diagnostics.some((d) => d.code === 'invalid-enhanced-content'));
+  }
+});

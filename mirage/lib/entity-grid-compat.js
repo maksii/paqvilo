@@ -2,7 +2,7 @@
  * Local compatibility runtime for the managed Power Pages entity grid, lookup
  * modal, subgrid, associate dialog, notes and SharePoint document controls. It binds the
  * server-rendered native markup (div.entity-grid[data-view-layouts], .entity-lookup,
- * .entity-associate, .entity-notes, .sharepoint-grid) and uses the native JSON services under
+ * .entity-associate, .entity-notes, .entity-timeline, .sharepoint-grid) and uses the native JSON services under
  * /_services/... with the __RequestVerificationToken header. Requests are sent
  * through jQuery.ajax/XMLHttpRequest because authored scripts observe them there.
  * Events: "loaded" (bubbling, after rows render), "refresh" and "metafilter".
@@ -299,6 +299,20 @@
     error.status = xhr?.status;
     return error;
   }
+  // A visitor who is not signed in gets a refusal as 200, with the real status and the sign-in address in
+  // X-Responded-JSON. The page leaves for that address and shows no message (recorded 2026-12-24, two runs), so the
+  // promise of the request stays open.
+  function leavesForSignIn(xhr) {
+    let responded;
+    try {
+      responded = JSON.parse(xhr.getResponseHeader('x-responded-json') || '{}');
+    } catch {
+      return false;
+    }
+    if (![401, 403].includes(responded.status)) return false;
+    location.assign(responded.headers?.location || '/SignIn');
+    return true;
+  }
   function sendJQueryPost($, url, body, value, { json, form, jsonType, multipart, global }) {
     return new Promise((resolve, reject) => {
       if (form) body.append('__RequestVerificationToken', value);
@@ -320,7 +334,9 @@
         cache: false,
         global,
       })
-        .done((data) => resolve(data))
+        .done((data, _status, xhr) => {
+          if (!leavesForSignIn(xhr)) resolve(data);
+        })
         .fail((xhr, _status, thrown) => reject(errorOf(xhr, thrown)));
     });
   }
@@ -330,6 +346,7 @@
     if (!form) xhr.setRequestHeader('__RequestVerificationToken', value);
   }
   function completeXhrPost(xhr, resolve, reject, json) {
+    if (leavesForSignIn(xhr)) return;
     if (xhr.status >= 200 && xhr.status < 300) {
       if (!json || !xhr.responseText) return resolve(null);
       try {
@@ -351,6 +368,38 @@
   }
   function confirmFormWorkflow(row, button, body) {
     confirmFormDialog(row, button, body, '.modal-form-workflow', () => ({ workflowId: button.dataset.ppWorkflowId }));
+  }
+  /**
+   * The workflow button of a basic form posts the request of a list's link and loads the page again (recorded 2026-12-24,
+   * two runs). A button with a question asks it first. The question is HTML: it comes from the metadata of the site and
+   * never from a visitor.
+   */
+  function runFormWorkflow(row, button, reference) {
+    const run = async () => {
+      try {
+        await post(
+          button.dataset.url,
+          { workflow: { LogicalName: 'workflow', Id: button.dataset.workflowid }, entity: reference },
+          { json: false },
+        );
+        location.reload();
+      } catch (error) {
+        notify(row, error.message);
+      }
+    };
+    const question = button.dataset.modalConfirmation;
+    const modal = question ? row.querySelector('.modal-run-workflow') : null;
+    if (!modal) return run();
+    modal.querySelector('.modal-body').innerHTML = richNoteHtml(question);
+    const primary = modal.querySelector('.modal-footer button.primary');
+    primary.onclick = async () => {
+      if (primary.disabled) return;
+      primary.disabled = true;
+      await run();
+      hideModal(modal);
+      primary.disabled = false;
+    };
+    return showModal(modal);
   }
   // Resolve Case asks for the resolution subject and description in its dialog, then posts them with the action.
   function confirmResolveCase(row, button, body) {
@@ -401,6 +450,7 @@
       Id: (control.querySelector('input[id$="_EntityFormView_EntityID"]')?.value ?? '').replace(/[{}]/g, ''),
     };
     const formAction = button.dataset.ppFormAction;
+    if (!formAction && button.classList.contains('workflow-link')) return runFormWorkflow(row, button, reference);
     const body = formAction
       ? {
           action: formAction,
@@ -435,23 +485,30 @@
         // NOSONAR: read actual attributes, not inherited dataset properties
         // NOSONAR: actual attributes exclude inherited dataset values
         () => location.reload(),
-        () => location.reload(),
+        // A refusal closes the dialog and shows the message; the page stays (recorded 2026-12-24, two runs).
+        (error) => {
+          const dialog = row.querySelector('.modal-delete.in, .modal-delete.show');
+          if (dialog) hideModal(dialog);
+          notify(row, error.message);
+        },
       );
     if (!button.classList.contains('delete-link')) return submit();
     const modal = row.querySelector('section.modal-delete, div.modal-delete');
     if (!modal) return submit();
     const primary = modal.querySelector('.modal-footer button.primary');
-    if (primary)
+    if (primary) {
+      primary.disabled = false;
       primary.onclick = () => {
         primary.disabled = true;
         void submit();
       };
+    }
     showModal(modal);
   }
   document.addEventListener('click', (event) => {
     if (
       event.target.closest(
-        '.form-custom-actions button.delete-link, .form-custom-actions button.activate-link, .form-custom-actions button.deactivate-link, .form-custom-actions button.create-related-record-link, .form-custom-actions button.form-workflow-link, .form-custom-actions button[data-pp-form-action]',
+        '.form-custom-actions button.delete-link, .form-custom-actions button.activate-link, .form-custom-actions button.deactivate-link, .form-custom-actions button.create-related-record-link, .form-custom-actions button.form-workflow-link, .form-custom-actions button.workflow-link, .form-custom-actions button[data-pp-form-action]',
       )
     )
       void formActionClick(event);
@@ -648,7 +705,7 @@
     .join('');
 
   class EntityGrid {
-    constructor(element) {
+    constructor(element, { prepare = false } = {}) {
       this.element = element;
       element.__ppEntityGrid = this;
       // A lookup dialog grid announces its count under the lookup field's name.
@@ -706,7 +763,8 @@
         this.layout?.Configuration?.FilterSettings?.FilterQueryStringParameterName || 'mf',
       );
       if (initialFilter) this.state.metaFilter = initialFilter;
-      this.render(!this.deferLoading);
+      this.initialLoadPending = prepare && !this.deferLoading && !this.pcfHost;
+      this.render(!prepare && !this.deferLoading);
     }
 
     get layout() {
@@ -727,12 +785,25 @@
     get config() {
       return this.layout?.Configuration ?? {};
     }
+    lookupCreateFormId() {
+      if (this.config.InsertActionLink?.Enabled !== true) return null;
+      const lookup = this.element.closest('.entity-lookup');
+      return lookup?.getAttribute('data-lookup-reference_entityformid')?.trim(); // NOSONAR: actual attributes exclude inherited dataset values
+    }
     child(selector) {
       return [...this.element.children].find((node) => node.matches(selector));
     }
 
     render(load) {
       const layout = this.layout;
+      if (this.isLookup) {
+        const create = this.element.closest('.modal-lookup, section.modal')?.querySelector('.modal-footer .new-value');
+        if (create) {
+          create.hidden = !this.lookupCreateFormId();
+          // Bootstrap 3's .btn display rule can override [hidden].
+          create.style.display = create.hidden ? 'none' : '';
+        }
+      }
       if (!layout) {
         this.showMessage('.view-error');
         return;
@@ -965,7 +1036,7 @@
       if (href !== '#' && window.parent !== globalThis) link.target = '_top'; // NOSONAR: window and globalThis are compared deliberately
       if (action.Target === 0 && action.EntityForm) {
         const modal = this.child('.modal-form-insert');
-        if (modal) this.bindFormModal(modal, link);
+        if (modal) this.bindFormModal(modal, link, { empties: true });
         onClick(link, (event) => {
           event.preventDefault();
           if (!modal) return;
@@ -1009,14 +1080,16 @@
       return withQuery(url, { refentity: entity, refid: id, refrel: rel, refrelrole: role || undefined });
     }
 
-    bindFormModal(modal, focusTarget) {
+    // Only the create dialog empties the address of its frame when it is hidden; details and edit keep theirs, and their
+    // title (recorded 2026-12-24, two runs, on a list).
+    bindFormModal(modal, focusTarget, { empties = false } = {}) {
       const $ = jq();
       const reset = () => {
         focusTarget?.parentElement?.querySelector('#notificationDiv')?.remove();
         modal.setAttribute('aria-hidden', 'true');
-        const frame = modal.querySelector('iframe');
-        if (frame) frame.setAttribute('src', '');
-        if (focusTarget?.isConnected) focusTarget.focus();
+        if (empties) modal.querySelector('iframe')?.setAttribute('src', '');
+        // A fading form can finish closing after focus has moved into the next dialog's iframe.
+        if (focusTarget?.isConnected && !document.activeElement?.closest('.modal.in, .modal.show')) focusTarget.focus();
       };
       if ($) $(modal).off('hidden.bs.modal.entitygrid').on('hidden.bs.modal.entitygrid', reset);
       else modal.addEventListener('hidden.bs.modal', reset);
@@ -1034,7 +1107,8 @@
       }
     }
 
-    openFormModal(modal, src) {
+    /** Opens a form dialog with the page's own path as its frame's address. `title` is the link's text of a row's dialog. */
+    openFormModal(modal, src, title = null) {
       const frame = modal?.querySelector('iframe');
       if (!frame || typeof src !== 'string' || !src) return false;
       let address;
@@ -1044,6 +1118,9 @@
         return false;
       }
       if (address.origin !== location.origin || !['http:', 'https:'].includes(address.protocol)) return false;
+      // The frame's address is written without the origin, so a path that names another host is refused.
+      const local = address.href.slice(address.origin.length);
+      if (!local.startsWith('/') || local.startsWith('//')) return false;
       const loading = modal.querySelector('.form-loading');
       const complete = () => {
         if (loading) loading.style.display = 'none';
@@ -1053,6 +1130,8 @@
       frame.onerror = complete;
       frame.onload = () => {
         complete();
+        // Only the details frame has aria-hidden. The load of its form turns it to "false", and nothing turns it back.
+        if (frame.hasAttribute('aria-hidden')) frame.setAttribute('aria-hidden', 'false');
         try {
           const form = frame.contentDocument?.getElementById('EntityFormControl');
           if (form) form.style.display = '';
@@ -1060,7 +1139,8 @@
           /* cross-origin frames are not inspected */
         }
       };
-      frame.setAttribute('src', address.href);
+      if (title != null) frame.setAttribute('title', title);
+      frame.setAttribute('src', local);
       modal.setAttribute('aria-hidden', 'false');
       showModal(modal);
       return true;
@@ -1092,21 +1172,18 @@
       for (const column of layout.Columns ?? []) row.append(this.renderColumnHeader(column, row, sortParts, layout));
       head.append(row);
       table.append(head, document.createElement('tbody'));
-      if (this.bs5) {
-        // A Bootstrap 5 dialog grid is responsive and, for a single selection, states the task first.
-        container.classList.add('table-responsive');
-        const hint =
-          this.selectMode === 'Single'
-            ? resource('Lookup_Modal_Single_Select_Hint', 'Choose one record and click Select to continue')
-            : '';
-        if (hint) {
-          const label = document.createElement('span');
-          label.setAttribute('aria-label', hint);
-          label.setAttribute('tabindex', '0');
-          label.textContent = hint;
-          container.replaceChildren(label, table);
-          return;
-        }
+      if (this.bs5) container.classList.add('table-responsive');
+      const hint =
+        this.selectMode === 'Single'
+          ? resource('Lookup_Modal_Single_Select_Hint', 'Choose one record and click Select to continue')
+          : '';
+      if (hint) {
+        const label = document.createElement('span');
+        label.setAttribute('aria-label', hint);
+        label.setAttribute('tabindex', '0');
+        label.textContent = hint;
+        container.replaceChildren(label, table);
+        return;
       }
       container.replaceChildren(table);
     }
@@ -1114,6 +1191,7 @@
     renderColumnHeader(column, row, sortParts, layout) {
       const th = document.createElement('th');
       th.setAttribute('scope', 'col');
+      if (column.LogicalName?.includes('.')) th.dataset.logicalname = column.LogicalName;
       // The platform writes the unrounded width (style="width:15.686274509803921%;").
       th.setAttribute(
         'style',
@@ -1255,6 +1333,7 @@
     }
 
     load(page = 1) {
+      this.initialLoadPending = false;
       if (!this.layout || this.pcfHost) return Promise.resolve();
       if (!this.layout.Base64SecureConfiguration) {
         this.showMessage('.view-error');
@@ -1297,12 +1376,16 @@
       // A denied grid announces no record count and hides its pager.
       if (data?.AccessDenied) {
         this.child("[id^='SearchCountText']")?.remove();
-        const pager = this.child('.view-pagination');
-        if (pager) pager.style.display = 'none';
+        this.hidePager();
       }
       if (!data?.AccessDenied) this.child('.view-empty').style.display = 'block';
       this.renderRows({ Records: [] });
       trigger(this.element, 'loaded');
+    }
+
+    hidePager() {
+      const pager = this.child('.view-pagination');
+      if (pager) pager.style.display = 'none';
     }
 
     bindDisabledCreateActions(data) {
@@ -1336,6 +1419,10 @@
       this.showMessage('.view-error');
       const details = this.child('.view-error')?.querySelector('.details');
       if (details) details.textContent = error.message;
+      // Recorded 2026-12-24, two runs, a list whose chosen filter was refused: the message shows, the head stays without
+      // rows, and the pager is hidden with its old pages inside.
+      this.renderRows({ Records: [] });
+      this.hidePager();
       console.error(error);
     }
 
@@ -1574,8 +1661,24 @@
           if (window.parent !== globalThis) link.target = '_top'; // NOSONAR: window and globalThis are compared deliberately
         }
       }
+      if (action.Type === ACTION.Workflow) this.describeWorkflowLink(link, action);
       link.__ppAction = action;
       return link;
+    }
+
+    describeWorkflowLink(link, action) {
+      link.dataset.workflowid = String(action.Workflow.Id);
+      link.dataset.url = String(action.URL?.Path ?? '');
+      if (action.CustomizeModal) {
+        const shown = shownDialogTexts(action);
+        link.dataset.modal = String(action.ShowModal);
+        if (shown) link.dataset.modalTitle = shown.Title;
+        link.dataset.modalConfirmation = action.Confirmation;
+        if (shown) {
+          link.dataset.modalPrimaryAction = shown.PrimaryButtonText;
+          link.dataset.modalCancelAction = shown.CloseButtonText;
+        }
+      }
     }
 
     itemActionClass(action, record, formTarget) {
@@ -1589,7 +1692,7 @@
         case ACTION.Delete:
           return record.CanDelete ? 'delete-link' : null;
         case ACTION.Workflow:
-          return record.CanWrite && action.Workflow?.Id ? 'workflow-link' : null;
+          return this.workflowActionClass(action, record);
         case ACTION.Disassociate:
           return this.disassociateActionClass(record);
         case ACTION.Deactivate:
@@ -1599,6 +1702,13 @@
         default:
           return this.recordActionClass(action, record);
       }
+    }
+
+    // The link of a list needs no Write (recorded 2026-12-24 for a Global read permission, two runs); on a subgrid Read
+    // alone is not recorded.
+    workflowActionClass(action, record) {
+      const allowed = record.CanWrite || !this.element.classList.contains('subgrid');
+      return allowed && action.Workflow?.Id ? 'workflow-link' : null;
     }
 
     recordActionClass(action, record) {
@@ -1626,7 +1736,7 @@
       // once so a saved modal cannot make the next toggle open and immediately close.
       if (tbody.__ppRowActionsBound) return;
       tbody.__ppRowActionsBound = true;
-      tbody.addEventListener('click', (event) => this.handleRowActionClick(event, tbody));
+      onClick(tbody, (event) => this.handleRowActionClick(event, tbody));
     }
 
     handleRowActionClick(event, tbody) {
@@ -1666,7 +1776,7 @@
       if (!action) return;
       if ((action.Type === ACTION.Details || action.Type === ACTION.Edit) && !link.classList.contains('launch-modal'))
         return;
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isDefaultPrevented?.()) return;
       event.preventDefault();
       this.runAction(action, record, link);
     }
@@ -1685,7 +1795,7 @@
           });
           if (!source) return;
           this.bindFormModal(modal, link);
-          this.openFormModal(modal, this.withReference(source));
+          this.openFormModal(modal, this.withReference(source), link.textContent.trim());
           return;
         }
         case ACTION.Delete:
@@ -1746,12 +1856,11 @@
                 {
                   workflow: { LogicalName: 'workflow', Id: action.Workflow?.Id },
                   entity: { LogicalName: record.EntityName, Id: record.Id },
-                  base64SecureConfiguration: this.layout.Base64SecureConfiguration,
-                  filter: this.state.filter ?? this.userFilter(),
                 },
                 { json: false },
               ),
-            { force: action.ShowModal === 1 },
+            // ShowModal 1 opens the dialog only with an own title or button text (recorded 2026-12-24, two runs).
+            { force: Boolean((action.ShowModal === 1 && action.CustomizeModal) || action.LocalDialog) },
           );
         default:
           if (RECORD_ACTIONS[action.Type]) return this.runRecordAction(action, record);
@@ -1820,7 +1929,13 @@
       };
       if (!modal || !force) return run();
       const body = modal.querySelector('.modal-body');
-      if (body && action.Confirmation) body.innerHTML = action.Confirmation;
+      // Markup in the Confirmation of a workflow is markup in the dialog (recorded 2026-12-24, two runs). A script in it
+      // is not recorded and never runs. Without a Confirmation the body stays as the last action left it (recorded for a
+      // list with a WorkflowDialog, two runs).
+      if (body && action.Confirmation)
+        body.innerHTML = action.Type === ACTION.Workflow ? richNoteHtml(action.Confirmation) : action.Confirmation;
+      const shown = shownDialogTexts(action);
+      if (shown) drawDialogTexts(modal, shown);
       const primary = modal.querySelector('.modal-footer button.primary');
       if (primary) {
         const replacement = primary.cloneNode(true);
@@ -2181,9 +2296,11 @@
       on(createModal, 'hidden.bs.modal', detachCreateListener);
       createButton.addEventListener('click', (event) => {
         event.preventDefault();
+        const entityformid = grid.lookupCreateFormId();
+        if (!entityformid) return;
         const source = grid.formModalSource(createModal, {
           lookup: 'true',
-          entityformid: container.getAttribute('data-lookup-reference_entityformid') ?? null, // NOSONAR: actual attributes exclude inherited dataset values
+          entityformid,
           languagecode: container.getAttribute('data-languagecode') || 1033, // NOSONAR: actual attributes exclude inherited dataset values
         });
         if (!source) return;
@@ -2345,6 +2462,29 @@
       if ((tag === 'td' || tag === 'th') && /^\d{1,3}$/.test(span)) element.setAttribute(name, span);
     }
     return element;
+  }
+  // The title and button texts that the dialog of a workflow action shows. The server puts them into Modal for a list with a
+  // WorkflowDialog, whose texts fill the gaps of the action (recorded 2026-12-24, two runs).
+  function shownDialogTexts(action) {
+    if (action.Type !== ACTION.Workflow || !action.CustomizeModal) return null;
+    const { Title, PrimaryButtonText, CloseButtonText } = action.Modal ?? {};
+    if (!Title && !PrimaryButtonText && !CloseButtonText) return null;
+    return {
+      Title: Title ?? '',
+      PrimaryButtonText: PrimaryButtonText ?? '',
+      CloseButtonText: CloseButtonText ?? '',
+    };
+  }
+  // Their markup is markup in the dialog. The size, classes and dismiss text of the list's dialog are not drawn.
+  function drawDialogTexts(modal, { Title, PrimaryButtonText, CloseButtonText }) {
+    const primary = modal.querySelector('.modal-footer button.primary');
+    if (Title) modal.querySelector('.modal-title').innerHTML = richNoteHtml(Title);
+    if (PrimaryButtonText) {
+      primary.innerHTML = richNoteHtml(PrimaryButtonText);
+      primary.title = PrimaryButtonText;
+      primary.setAttribute('aria-label', PrimaryButtonText);
+    }
+    if (CloseButtonText) modal.querySelector('.modal-footer button.cancel').innerHTML = richNoteHtml(CloseButtonText);
   }
   function richNoteHtml(html, images = true) {
     const source = new DOMParser().parseFromString(String(html ?? ''), 'text/html').body;
@@ -2534,38 +2674,50 @@
         isPrivate: String(modal.querySelector('input[name="isPrivate"]')?.checked ?? false),
         attachmentSettings: container.getAttribute('data-attachmentsettings') ?? '', // NOSONAR: actual attributes exclude inherited dataset values
       };
-      const body = input?.files?.[0] ? new FormData() : new URLSearchParams();
+      const files = [...(input?.files ?? [])];
+      const body = files.length ? new FormData() : new URLSearchParams();
       for (const [name, value] of Object.entries(fields)) body.append(name, value);
-      body.append('file', input?.files?.[0] ?? '');
+      // A comment takes several files, and its request names no file field without one (recorded 2026-12-24, two runs).
+      if (timeline) for (const file of files) body.append('file', file);
+      else body.append('file', files[0] ?? '');
       return body;
     };
-    const submit = (modal, url, extra) =>
-      (bs5
-        ? post(url, formBody(modal, extra), { json: false, form: true })
-        : readFile(modal.querySelector('input[type="file"]')).then((file) =>
-            post(
-              url,
-              {
-                ...extra,
-                text: noteField(modal).get(),
-                isPrivate: modal.querySelector('input[name="isPrivate"]')?.checked ?? false,
-                file,
-              },
-              { json: true },
-            ),
-          )
+    // The timeline disables the button that was pressed while its request runs (recorded 2026-12-24, two runs).
+    const busy = (modal, disabled) => {
+      const primary = timeline && modal.querySelector('.modal-footer .primary');
+      if (primary) primary.disabled = disabled;
+    };
+    const submit = (modal, url, extra) => {
+      busy(modal, true);
+      return (
+        bs5 || timeline
+          ? post(url, formBody(modal, extra), { json: false, form: true })
+          : readFile(modal.querySelector('input[type="file"]')).then((file) =>
+              post(
+                url,
+                {
+                  ...extra,
+                  text: noteField(modal).get(),
+                  isPrivate: modal.querySelector('input[name="isPrivate"]')?.checked ?? false,
+                  file,
+                },
+                { json: true },
+              ),
+            )
       )
+        .finally(() => busy(modal, false))
         .then(() => {
           hideModal(modal);
           // The Bootstrap 5 add dialog is reset: an empty note and a fresh file input without
           // the label and tab stop the dialog markup gave the first one.
-          if (bs5 && modal.matches('.modal-addnote')) {
+          if ((bs5 || timeline) && modal.matches('.modal-addnote')) {
             noteField(modal).set('');
             const input = modal.querySelector('input[type="file"]');
             if (input) {
               const fresh = document.createElement('input');
               fresh.type = 'file';
               fresh.name = input.name;
+              fresh.multiple = input.multiple;
               if (input.hasAttribute('accept')) fresh.setAttribute('accept', input.getAttribute('accept'));
               input.replaceWith(fresh);
             }
@@ -2578,9 +2730,10 @@
             .querySelector('.modal-body')
             .insertAdjacentHTML(
               'afterbegin',
-              `<div class="alert alert-block alert-danger error">${esc(error.message)}</div>`,
+              `<div class="alert alert-block alert-danger error${timeline ? ' clearfix' : ''}">${esc(error.message)}</div>`,
             );
         });
+    };
     container.querySelector('.addnote')?.addEventListener('click', (event) => {
       event.preventDefault();
       const modal = dialog('.modal-addnote');
@@ -2663,7 +2816,8 @@
   // ---- metadata filter apply (serialized-query)
   document.addEventListener('click', (event) => {
     const button = event.target.closest('[data-serialized-query]');
-    if (!button) return;
+    // The modern list handles its own Apply click and refreshes in place.
+    if (!button || button.closest('[data-pp-modern-list-filter]')) return;
     const list = button.closest('.entitylist');
     const target = document.querySelector(button.getAttribute('data-target') ?? null); // NOSONAR: actual attributes exclude inherited dataset values
     if (!target) return;
@@ -2954,15 +3108,23 @@
   });
 
   // ---- initialisation
+  function initialisePageGrids(root, { prepare = false } = {}) {
+    for (const element of root.querySelectorAll('.entity-grid')) {
+      if (element.closest('.entity-lookup, .entity-associate')) continue;
+      const grid = element.__ppEntityGrid;
+      if (grid) {
+        if (!prepare && grid.initialLoadPending) void grid.load(1);
+      } else if (!prepare || element.dataset.deferLoading !== 'true') {
+        new EntityGrid(element, { prepare });
+      }
+    }
+  }
+
   function initialise(root = document) {
     // Notes load before the grids: the notes POST precedes the subgrid POST.
-    for (const notes of root.querySelectorAll('.entity-notes')) initNotes(notes);
+    for (const notes of root.querySelectorAll('.entity-notes, .entity-timeline')) initNotes(notes);
     for (const documents of root.querySelectorAll('.sharepoint-grid')) initSharePoint(documents);
-    for (const element of root.querySelectorAll('.entity-grid')) {
-      if (element.__ppEntityGrid) continue;
-      if (element.closest('.entity-lookup, .entity-associate')) continue;
-      new EntityGrid(element);
-    }
+    initialisePageGrids(root);
     for (const lookup of root.querySelectorAll('.entity-lookup')) initLookup(lookup);
     for (const associate of root.querySelectorAll('.entity-associate')) initAssociate(associate);
   }
@@ -2970,9 +3132,12 @@
   globalThis.__portalSimulation.nativeGrid = { initialise, EntityGrid };
   const start = () => {
     const $ = jq();
-    if ($) $(() => initialise());
-    else initialise();
+    if (!$) return initialise();
+    // Authored ready handlers can tag the grid's table and subscribe before the first row request.
+    initialisePageGrids(document, { prepare: true });
+    $(() => initialise());
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', start, { capture: true, once: true });
   else start();
 })();

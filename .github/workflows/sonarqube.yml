@@ -5,10 +5,12 @@ on:
       - main
       # Release line: analysed so pull requests into it have a base to compare with.
       - 0.9.9
+      - 1.0.0
   pull_request:
     branches:
       - main
       - 0.9.9
+      - 1.0.0
     types:
       - opened
       - synchronize
@@ -22,8 +24,29 @@ concurrency:
   group: sonarqube-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: false
 jobs:
-  coverage:
+  changes:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    name: Sonar analysis scope
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      sonar: ${{ steps.scope.outputs.sonar }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Classify changes
+        id: scope
+        run: node .github/scripts/change-scope.mjs
+  coverage:
+    needs: changes
+    if: needs.changes.outputs.sonar == 'true'
     name: Coverage (${{ matrix.suite }}, ${{ matrix.lane }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -31,7 +54,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: lense, lane: unit, shard: '', artifact: lense-unit }
+          - { suite: lense, lane: unit, shard: '1/2', artifact: lense-unit-1-of-2 }
+          - { suite: lense, lane: unit, shard: '2/2', artifact: lense-unit-2-of-2 }
           - { suite: lense, lane: browser, shard: '', artifact: lense-browser }
           - { suite: mirage, lane: unit, shard: '1/3', artifact: mirage-unit-1-of-3 }
           - { suite: mirage, lane: unit, shard: '2/3', artifact: mirage-unit-2-of-3 }
@@ -45,17 +69,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install the pinned npm version
         working-directory: ${{ runner.temp }}
         run: |
-          npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
-          test "$(npm --version)" = "12.2.2"
+          npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = "12.2.3"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: |
@@ -94,7 +118,9 @@ jobs:
           mkdir -p "$NODE_V8_COVERAGE"
           npm run ci:verify -- --suite ${{ matrix.suite }} --${{ matrix.lane }} --prepared ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
       - name: Convert the collected process coverage to LCOV
-        run: node node_modules/c8/bin/c8.js report --temp-directory "$RUNNER_TEMP/paqvilo-v8-coverage" --report-dir coverage --reporter lcov
+        # The unit reports exceed Node's default heap when parsed together. Keep c8's single merge for
+        # stable branch counts, give only the reporter extra headroom, and split a lane that needs more.
+        run: node --max-old-space-size=8192 node_modules/c8/bin/c8.js report --temp-directory "$RUNNER_TEMP/paqvilo-v8-coverage" --report-dir coverage --reporter lcov
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: sonar-coverage-${{ matrix.artifact }}
@@ -103,8 +129,8 @@ jobs:
           retention-days: 1
   analysis:
     # Fork and Dependabot pull requests receive no repository secrets.
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
-    needs: coverage
+    if: needs.changes.outputs.sonar == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    needs: [changes, coverage]
     name: SonarQube analysis and quality gate
     runs-on: ubuntu-26.04
     # Two sequential analyses use the same checked-out head and coverage.
@@ -123,23 +149,23 @@ jobs:
       - name: Verify every coverage shard produced a report
         run: |-
           for report in \
-            lense-unit lense-browser \
+            lense-unit-1-of-2 lense-unit-2-of-2 lense-browser \
             mirage-unit-1-of-3 mirage-unit-2-of-3 mirage-unit-3-of-3 \
             mirage-browser-1-of-2 mirage-browser-2-of-2 \
             examples-unit examples-browser; do
             test -s "coverage/sonar-coverage-$report/lcov.info"
           done
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install the pinned npm version
         working-directory: ${{ runner.temp }}
         run: |
-          npm install --global npm@12.2.2 --ignore-scripts --no-audit --no-fund
-          test "$(npm --version)" = "12.2.2"
+          npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = "12.2.3"
       - name: Restore npm cache with the pinned npm version
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           cache: npm
           cache-dependency-path: paqvilo-lock.json
@@ -174,7 +200,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
       - name: Analyze full source branch
         if: github.event_name == 'pull_request'
-        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -182,7 +208,7 @@ jobs:
           args: >-
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=600
-            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-3/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
+            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit-1-of-2/lcov.info,coverage/sonar-coverage-lense-unit-2-of-2/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-3/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
             -Dsonar.typescript.tsconfigPaths=.github/tsconfig.sonar.json
             -Dsonar.branch.name=${{ github.head_ref }}
             -Dsonar.scm.revision=${{ github.event.pull_request.head.sha }}
@@ -194,7 +220,7 @@ jobs:
           SONAR_FULL_BRANCH: ${{ github.head_ref }}
           SONAR_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
         run: node scripts/verify-sonar-branch.mjs
-      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -202,7 +228,7 @@ jobs:
           args: >-
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=600
-            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-3/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
+            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit-1-of-2/lcov.info,coverage/sonar-coverage-lense-unit-2-of-2/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-3/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
             -Dsonar.typescript.tsconfigPaths=.github/tsconfig.sonar.json
             ${{ steps.target.outputs.args }}
       - name: Report why the quality gate failed
@@ -212,3 +238,20 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
         run: node scripts/sonar-gate-report.mjs
+  gate:
+    if: always() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    needs: [changes, coverage, analysis]
+    name: Sonar gate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the applicable Sonar checks
+        env:
+          SCOPE_RESULT: ${{ needs.changes.result }}
+          SONAR: ${{ needs.changes.outputs.sonar }}
+          COVERAGE: ${{ needs.coverage.result }}
+          ANALYSIS: ${{ needs.analysis.result }}
+        run: >-
+          node -e "const e = process.env; const expected = { true: 'success', false: 'skipped' }[e.SONAR];
+          if (e.SCOPE_RESULT !== 'success' || !expected || e.COVERAGE !== expected || e.ANALYSIS !== expected) {
+          console.error('Sonar scope, coverage, or analysis did not produce the required result.'); process.exitCode = 1; }"

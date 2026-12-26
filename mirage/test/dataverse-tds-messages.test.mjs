@@ -5,7 +5,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const {
-  READ_ONLY_ERROR,
   TdsProtocolError,
   attentionAck,
   decodeRpc,
@@ -14,7 +13,6 @@ const {
   doneProc,
   doneToken,
   errorToken,
-  readOnlyError,
   returnStatus,
   rpcToQuery,
 } = await import('../lib/dataverse-tds-messages.mjs');
@@ -110,15 +108,11 @@ test('RETURNSTATUS and ATTENTION acknowledgement', () => {
   assert.equal(attentionAck().toString('hex'), 'fd' + '2000' + '0000' + '0000000000000000');
 });
 
-test('ERROR token length and read-only error', () => {
+test('ERROR token length', () => {
   const error = errorToken({ number: 18456, message: 'Login failed.' });
   assert.equal(error[0], 0xaa);
   assert.equal(error.readUInt16LE(1), error.length - 3);
   assert.equal(error.readInt32LE(3), 18456);
-  const sequence = readOnlyError();
-  assert.equal(sequence[0], 0xaa);
-  assert.equal(sequence.readInt32LE(3), READ_ONLY_ERROR.number);
-  assert.equal(sequence.subarray(sequence.length - 13).toString('hex'), 'fd0200' + '0000' + '0000000000000000');
 });
 
 // VARCHAR(10) TYPE_INFO (0xA7), not implemented by the endpoint.

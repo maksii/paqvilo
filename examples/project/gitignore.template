@@ -3,6 +3,9 @@ node_modules/
 .env*
 !.env.example
 paqvilo.config.local.yml
+*.local.yml
+*.local.yaml
+*.local.json
 coverage/
 components/**/out/
 components/**/obj/

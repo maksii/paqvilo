@@ -1,5 +1,6 @@
 // CI publishes only known synthetic outputs, never the complete development state directory.
 import { isEntryPoint } from '../lense/entry-point.mjs';
+import { isAlive } from '../lense/process-identity.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,15 +21,6 @@ const OUTPUTS = {
   'multi-portal-round': new RegExp(String.raw`^(?:acceptance|cli-smoke)${RUN}\.json$`),
 };
 
-const processRunning = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
 /**
  * The path a browser test writes the round evidence `name` (for example `multipart.json`) to: `<stateDir>/<round>/`,
  * with this run in the file name. A name the collector would not publish is refused, so a test cannot write evidence
@@ -46,8 +38,7 @@ export function syntheticEvidencePath(stateDir, round, name, pid = process.pid) 
   const earlier = new RegExp(String.raw`^${RegExp.escape(stem)}\.run-(\d+)${RegExp.escape(extension)}$`);
   for (const entry of fs.readdirSync(folder)) {
     const run = earlier.exec(entry)?.[1];
-    if (run && Number(run) !== pid && !processRunning(Number(run)))
-      fs.rmSync(path.join(folder, entry), { force: true });
+    if (run && Number(run) !== pid && !isAlive(Number(run))) fs.rmSync(path.join(folder, entry), { force: true });
   }
   return path.join(folder, file);
 }

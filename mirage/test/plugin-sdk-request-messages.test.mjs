@@ -96,6 +96,12 @@ test('SDK PublishXml, RetrieveTeamPrivileges and InitializeFrom run synchronousl
   assert.deepEqual(f.seen, ['Publish/20:ParameterXml']);
   const privileges = execute(f, 'RetrieveTeamPrivileges', { TeamId: { $type: 'Guid', value: team } });
   assert.ok(Object.hasOwn(privileges.results, 'RolePrivileges'));
+  // InitializeFrom needs an entity map between the two tables (live cov-operations initialize-from-unmapped-target).
+  (f.store.state.tables.entitymap ??= []).push({
+    entitymapid: '50000000-0000-4000-8000-0000000000a3',
+    sourceentityname: 'team',
+    targetentityname: 'team',
+  });
   const initialized = execute(f, 'InitializeFrom', {
     EntityMoniker: { $type: 'EntityReference', logicalName: 'team', id: team, name: null },
     TargetEntityName: 'team',
@@ -113,4 +119,32 @@ test('Web API PublishXml and PublishAllXml run the steps registered on Publish a
   const all = await f.request('POST', '/PublishAllXml', {});
   assert.equal(all.status, 204, await all.text());
   assert.deepEqual(f.seen, ['Publish/20:ParameterXml', 'PublishAll/40:']);
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs: every AddToQueue moves the one queue item of a record and a wrong source moves nothing; here as a plug-in's request
+test('SDK AddToQueue (DestinationQueueId, SourceQueueId, Target) moves the queue item inside its pipeline', async (t) => {
+  const f = await fixture(t, [step(1, 'AddToQueue', 20, 'queue')]);
+  const id = (n) => `50000000-0000-4000-8000-0000000000b${n}`;
+  const [first, second, third, email] = [1, 2, 3, 4].map(id);
+  f.store.state.tables.queue.push(...[first, second, third].map((queueid) => ({ queueid, name: queueid })));
+  (f.store.state.tables.email ??= []).push({ activityid: email, subject: 'Queued', statecode: 0, statuscode: 1 });
+  const guid = (value) => ({ $type: 'Guid', value });
+  const add = (to, from) =>
+    execute(f, 'AddToQueue', {
+      DestinationQueueId: guid(to),
+      ...(from ? { SourceQueueId: guid(from) } : {}),
+      Target: { $type: 'EntityReference', logicalName: 'email', id: email, name: null },
+    }).results.QueueItemId.value;
+  const items = () =>
+    f.store.tableRows('queueitem').map((row) => [row.queueitemid, row.queueid?.id ?? row.queueid, row.objectid?.id]);
+  const item = add(first);
+  assert.deepEqual(items(), [[item, first, email]]);
+  assert.equal(add(second), item);
+  assert.equal(add(first, second), item);
+  assert.throws(() => add(second, third), {
+    status: 400,
+    message: `Could not find any queue item associated with the Target with id: ${email} in the specified SourceQueueId: ${third}. Either the SourceQueueId or Target is invalid or the queue item does not exist.`,
+  });
+  assert.deepEqual(items(), [[item, first, email]]);
+  assert.equal(f.seen[0], 'AddToQueue/20:DestinationQueueId,Target');
 });

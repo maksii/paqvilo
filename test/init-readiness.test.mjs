@@ -124,6 +124,79 @@ async function fixture(t) {
 }
 const check = (directory, ...args) => run(directory, '--ready', '--config', configFile, '--json', ...args);
 
+test('standalone sites in a mixed catalogue require their Solutions and packs but no portal export', async (t) => {
+  const { directory, config, save } = await fixture(t);
+  config.sites.enhanced = {
+    mirage: {
+      runtime: { kind: 'model-driven' },
+      dataPacks: [{ id: 'throwing', module: './pack.mjs' }],
+    },
+  };
+  await save();
+  const options = { config: configFile, processEnv: {} };
+  const ready = await readyProject(directory, options);
+  assert.equal(ready.ok, true, JSON.stringify(ready));
+  assert.deepEqual(
+    ready.paths.sites.map((site) => site.runtime ?? site.dialect),
+    ['standard-yaml', 'model-driven'],
+  );
+  assert.equal(ready.doctor.sites[1].sourcesReady, true);
+  config.sites.enhanced.mirage.solutionRoots = ['missing'];
+  config.sites.enhanced.mirage.dataPacks[0].module = './missing.mjs';
+  await save();
+  assert.deepEqual(
+    checkProject(directory, options).todo.map((item) => item.kind),
+    ['missing-source', 'missing-pack'],
+  );
+  const broken = await readyProject(directory, options);
+  assert.equal(broken.ok, false);
+  assert.deepEqual(
+    broken.paths.diagnostics.map((item) => [item.site, item.code]),
+    [
+      ['enhanced', 'SOLUTION_LAYOUT_MISSING'],
+      ['enhanced', 'PACK_MODULE_MISSING'],
+    ],
+  );
+  assert.equal(broken.doctor.sites[0].ready, true);
+  assert.equal(broken.doctor.sites[1].ready, false);
+});
+
+test('readiness accepts a Solution root of loose metadata, as setup and Mirage do', async (t) => {
+  const { directory } = await fixture(t);
+  await fs.rm(path.join(directory, 'sources/solution/Other'), { recursive: true });
+  await write(
+    directory,
+    'sources/solution/Entities/sample_item/Entity.xml',
+    '<Entity><Name>sample_item</Name><EntityInfo><entity Name="sample_item"/></EntityInfo></Entity>',
+  );
+  const ready = await readyProject(directory, { config: configFile, processEnv: {} });
+  assert.equal(ready.ok, true, JSON.stringify(ready.paths.diagnostics));
+});
+
+test('the project check warns about a local resource file that does not exist', async (t) => {
+  const { directory, config, save } = await fixture(t);
+  const site = Object.keys(config.sites)[0];
+  await fs.writeFile(path.join(directory, 'present.js'), 'window.present = 1;');
+  config.sites[site].mirage = {
+    ...config.sites[site].mirage,
+    localResources: [
+      { url: 'https://cdn.contoso.test/present.js', file: './present.js' },
+      { url: 'https://cdn.contoso.test/absent.js', file: './absent.js' },
+      { standIn: 'telemetry' },
+    ],
+  };
+  await save();
+  const options = { config: configFile, processEnv: {} };
+  const checked = checkProject(directory, options);
+  const found = checked.todo.filter((item) => item.kind === 'missing-local-resource');
+  assert.equal(found.length, 1, JSON.stringify(checked.todo));
+  assert.equal(found[0].line > 0, true, 'the finding names its line');
+  assert.equal(found[0].severity, 'warning');
+  assert.match(found[0].text, /^sites\.classic\.mirage\.localResources: .*absent\.js$/);
+  await write(directory, 'absent.js', '');
+  assert.ok(checkProject(directory, options).todo.every((item) => item.kind !== 'missing-local-resource'));
+});
+
 test('public init --ready composes all sites and classic/enhanced layouts without executing packs or disclosing profile values', async (t) => {
   const { directory } = await fixture(t);
   const result = await check(directory);
@@ -256,6 +329,19 @@ test('adoption diagnoses missing wiring read-only and leaves unrelated existing 
   }
   for (const [index, file] of files.entries())
     assert.deepEqual(await fs.readFile(path.join(directory, file)), before[index], file);
+});
+
+test('a package.json with a byte order mark gives the same adoption report as without', async (t) => {
+  const { directory } = await fixture(t);
+  const body = JSON.stringify({ name: 'invented', private: true, scripts: { build: 'echo keep' } });
+  await write(directory, 'package.json', body);
+  const plain = inspectProjectAdoption(directory, { config: configFile, processEnv: {} });
+  assert.equal(
+    plain.diagnostics.some((item) => item.code === 'PACKAGE_MANIFEST_INVALID'),
+    false,
+  );
+  await write(directory, 'package.json', '\uFEFF' + body);
+  assert.deepEqual(inspectProjectAdoption(directory, { config: configFile, processEnv: {} }), plain);
 });
 
 test('custom development scripts remain advisory when required wiring is present', async (t) => {

@@ -256,22 +256,22 @@ test('custom API registration respects None, AsyncOnly and SyncAndAsync policies
   );
 });
 
-// @test-kind unproven: assumed global friendly-name uniqueness and error code; no native capture cited
-test('plug-in type friendly names are globally unique on create and update', async (t) => {
+const createPluginType = (f, typename, friendlyname) =>
+  f.request('POST', '/plugintypes', {
+    typename,
+    friendlyname,
+    'pluginassemblyid@odata.bind': `/pluginassemblies(${assembly})`,
+  });
+
+// @test-kind observation: a Dataverse developer environment, recorded 2026-12-23, four attempts in one session: a second plug-in type with the friendly name of another one is refused with 412 0x80040237, also in another assembly
+test('plug-in type friendly names are globally unique on create', async (t) => {
   const f = await fixture(t);
-  const create = (typename, friendlyname) =>
-    f.request('POST', '/plugintypes', {
-      typename,
-      friendlyname,
-      'pluginassemblyid@odata.bind': `/pluginassemblies(${assembly})`,
-    });
+  const create = (typename, friendlyname) => createPluginType(f, typename, friendlyname);
   const first = await create('Invented.Policy.First', 'Same display name');
   assert.equal(first.status, 201);
   const duplicate = await create('Invented.Policy.Second', 'Same display name');
   assert.equal(duplicate.status, 412);
   assert.equal((await duplicate.json()).error.code, '0x80040237');
-  const differentCase = await create('Invented.Policy.Third', 'SAME DISPLAY NAME');
-  assert.equal(differentCase.status, 412);
   const secondAssembly = '40000000-0000-0000-0000-000000000002';
   f.store.state.tables.pluginassembly.push({
     pluginassemblyid: secondAssembly,
@@ -288,6 +288,15 @@ test('plug-in type friendly names are globally unique on create and update', asy
     ).status,
     412,
   );
+});
+
+// @test-kind unproven: the uniqueness is recorded for a create with the identical name; a name in other letter case and an update were not recorded
+test('plug-in type friendly names are unique without regard to case and on update', async (t) => {
+  const f = await fixture(t);
+  const create = (typename, friendlyname) => createPluginType(f, typename, friendlyname);
+  assert.equal((await create('Invented.Policy.First', 'Same display name')).status, 201);
+  const differentCase = await create('Invented.Policy.Third', 'SAME DISPLAY NAME');
+  assert.equal(differentCase.status, 412);
   const second = await create('Invented.Policy.Second', 'Second display name');
   assert.equal(second.status, 201);
   const row = await second.json();

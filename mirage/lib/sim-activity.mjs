@@ -3,7 +3,7 @@
 // (GET /_sim/api/activity/export?format=bundle). Refused input is an Error { status: 400, code, parameter } that the host
 // answers as its error envelope.
 import path from 'node:path';
-import { sourceEditorTarget } from './portal-source-index.mjs';
+import { sourceEditorTargets } from './portal-source-index.mjs';
 import { exportedTraceIds, otlpSpan, writeChunk } from './sim-trace-routes.mjs';
 
 const LOG_LIMIT = 500;
@@ -25,12 +25,14 @@ const integer = (query, key, min, max, code) => {
 };
 
 /**
- * One page of log lines (the lines array, oldest first) for query (URLSearchParams): `since` (exclusive sequence; then
- * the oldest `limit` lines after it, else the newest `limit`), `limit` (default 500), `type` (comma list) and `traceId`.
+ * One page of log lines (the lines array, oldest first) for query (URLSearchParams): `since` and `before` (exclusive
+ * sequence bounds), `limit` (default 500), `type` (comma list) and `traceId`. Without `since`, return newest first
+ * as a window in the retained history (the rows within each window run oldest to newest).
  * Returns { items, latestSequence, oldestSequence, retained, dropped, retain, more }.
  */
 export function logPage(lines, query, { retain, latest, dropped }) {
   const since = integer(query, 'since', 0, Number.MAX_SAFE_INTEGER, 'InvalidLogFilter');
+  const before = integer(query, 'before', 1, Number.MAX_SAFE_INTEGER, 'InvalidLogFilter');
   const limit = integer(query, 'limit', 1, LOG_LIMIT_MAX, 'InvalidLogFilter') ?? LOG_LIMIT;
   const types = (query.get('type') ?? '')
     .split(',')
@@ -45,20 +47,31 @@ export function logPage(lines, query, { retain, latest, dropped }) {
       'type',
     );
   const traceId = query.get('traceId')?.trim() || null;
-  const matching = lines.filter(
-    (line) =>
+  const matching = [];
+  let count = 0;
+  // Work backwards for the newest window; neither the result nor the intermediate allocation grows with retention.
+  for (let offset = 0; offset < lines.length; offset++) {
+    const line = lines[since === null ? lines.length - offset - 1 : offset];
+    if (
       (since === null || line.sequence > since) &&
+      (before === null || line.sequence < before) &&
       (!types.length || types.includes(line.type)) &&
-      (!traceId || line.traceId === traceId),
-  );
+      (!traceId || line.traceId === traceId)
+    ) {
+      count++;
+      if (count > limit) break;
+      matching.push(line);
+    }
+  }
+  if (since === null) matching.reverse();
   return {
-    items: since === null ? matching.slice(-limit) : matching.slice(0, limit),
+    items: matching,
     latestSequence: latest,
     oldestSequence: lines[0]?.sequence ?? null,
     retained: lines.length,
     dropped,
     retain,
-    more: matching.length > limit,
+    more: count > limit,
   };
 }
 
@@ -87,17 +100,18 @@ export function resolveRenderSources(index, refs, sourceDir = null) {
       `refs holds an invalid source id (got ${JSON.stringify(bad)}).`,
       'refs',
     );
-  const cache = new Map(),
-    items = [],
+  const sources = ids.map((id) => (index?.sourceById ? index.sourceById(id) : index?.sources?.get(id)));
+  const targets = sourceEditorTargets(sources);
+  const items = [],
     missing = [];
-  for (const id of ids) {
-    const source = index?.sources?.get(id);
+  for (const [i, id] of ids.entries()) {
+    const source = sources[i];
     if (!source?.file) {
       missing.push(id);
       continue;
     }
     const root = source.sourceDir ?? sourceDir;
-    const target = sourceEditorTarget(source, source.region, cache);
+    const target = targets.get(source);
     items.push({
       id,
       path: (root ? path.relative(root, source.file) : path.basename(source.file)).split(path.sep).join('/'),
@@ -169,13 +183,15 @@ async function writeOtlpSpans(res, spans, noSpans) {
   const timeOnly = filterKeys.every((key) => key === 'from' || key === 'to');
   const from = query.get('from') ? instant(query.get('from')) : null,
     to = query.get('to') ? instant(query.get('to')) : null;
-  const inRange = (time) => {
+  // `lastTime`: the latest occurrence of a finding that is listed once.
+  const inRange = ({ time, lastTime = time }) => {
     if (from === null && to === null) return true;
-    const at = Date.parse(time);
-    return Number.isFinite(at) && (from === null || at >= from) && (to === null || at <= to);
+    const first = Date.parse(time),
+      last = Date.parse(lastTime);
+    return Number.isFinite(first) && (from === null || last >= from) && (to === null || first <= to);
   };
   // An item belongs to the bundle when its trace matched, or (time-only filter) it has no trace and falls in the range.
-  const belongs = (item) => (item.traceId ? matched.has(item.traceId) : timeOnly && inRange(item.time));
+  const belongs = (item) => (item.traceId ? matched.has(item.traceId) : timeOnly && inRange(item));
   res.writeHead(200, {
     'content-type': 'application/x-ndjson; charset=utf-8',
     'cache-control': 'no-store',

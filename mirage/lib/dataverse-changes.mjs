@@ -7,6 +7,7 @@
 // ponytail: in-memory ring, so a token outlives the process only as an "expired" answer; persist the log if that matters.
 // ponytail: epochs are whole seconds, made distinct per store; a new store in the same clock second as the old log aliases its tokens.
 import { DataError } from './data-error.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 
 /** The org-wide row version: the persisted counter every Dataverse create, update and delete takes the next value of. */
 const rowVersionOf = (store) => store.state?.rowVersion ?? 0;
@@ -38,10 +39,20 @@ export function expiredVersionStamp() {
   return new DataError(EXPIRED_MESSAGE, 400, 'InvalidRequest', { innerCode: '0x80044352' });
 }
 
+// The version a committed row carries; null for a row without one (written by the portal and never by the pipeline).
+const storedVersion = (row) => {
+  const version = Number(row?.versionnumber ?? Number.NaN);
+  return Number.isSafeInteger(version) ? version : null;
+};
+
 // Each log takes an epoch later than any earlier log of the same store, from its own clock (no process-wide state, so a
 // fixed clock gives the same tokens in every run).
 const nextEpoch = (store, clock) =>
   (store.changeLogEpoch = Math.max(Math.floor(clock() / 1000), (store.changeLogEpoch ?? 0) + 1));
+
+/** What a change is tracked by: the row's id, and in an elastic table, whose entries name one, its partition too. */
+export const changeKey = ({ id, partition }) =>
+  partition === undefined ? lower(id) : `${lower(id)} ${JSON.stringify(partition)}`;
 
 export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Date.now() } = {}) {
   const entries = [];
@@ -52,29 +63,85 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
   let expiredBelow = rowVersionOf(store);
   let epoch = nextEpoch(store, clock);
   const epochStamp = () => stamp(epoch * 1000);
-  const idOf = (entity, row) => {
+  // The id of a row and, in an elastic table, the partition that holds it.
+  const rowNamed = (entity, row) => {
     try {
-      return lower(row?.[store.resolveMapping(entity).idColumn]);
+      const mapping = store.resolveMapping(entity);
+      return {
+        id: lower(row?.[mapping.idColumn]),
+        ...(isElastic(mapping) ? { partition: row?.partitionid ?? null } : {}),
+      };
     } catch {
-      return '';
+      return { id: '' };
     }
+  };
+  const trim = () => {
+    if (entries.length <= limit) return;
+    const dropped = entries.splice(0, entries.length - limit);
+    expiredBelow = Math.max(expiredBelow, dropped.at(-1).revision);
   };
   const unsubscribe = store.addCommittedEvents((events) => {
     if (rowVersionOf(store) === lastStamp) nextRowVersion(store);
     const revision = (lastStamp = rowVersionOf(store));
     for (const event of events) {
-      const id = idOf(event.entity, event.row);
-      if (id) entries.push({ revision, entity: lower(event.entity), id, deleted: event.operation === 'delete' });
+      const named = rowNamed(event.entity, event.row);
+      const deleted = event.operation === 'delete';
+      if (named.id)
+        entries.push({ revision, entity: lower(event.entity), ...named, deleted, version: storedVersion(event.row) });
     }
-    if (entries.length > limit) {
-      const dropped = entries.splice(0, entries.length - limit);
-      expiredBelow = Math.max(expiredBelow, dropped.at(-1).revision);
-    }
+    trim();
   });
 
-  return {
+  // A move of record dates (record-dates.mjs) writes rows without a record operation. More rows than the log holds expire
+  // the tokens, as too many record writes do.
+  const unsubscribeRestamped = store.onRestamped?.((entity) => {
+    const named = [];
+    let count = 0;
+    store.onCommit(() => {
+      if (count > limit) return api.reset();
+      if (!count) return;
+      if (rowVersionOf(store) === lastStamp) nextRowVersion(store);
+      lastStamp = rowVersionOf(store);
+      for (const entry of named) entries.push({ revision: lastStamp, entity: lower(entity), ...entry, deleted: false });
+      trim();
+    });
+    return (before, after) => {
+      count += 1;
+      if (count > limit) return;
+      const name = rowNamed(entity, after);
+      if (name.id) named.push({ ...name, version: storedVersion(after) });
+    };
+  });
+
+  // The last entry of each row of `entity` logged after `revision` and up to `until`, in log order.
+  async function latest(entity, revision, until) {
+    await store.flushCommittedEvents?.();
+    if (revision < expiredBelow) throw expiredVersionStamp();
+    const found = new Map();
+    for (const entry of entries) {
+      if (entry.revision <= revision || entry.revision > until || entry.entity !== lower(entity)) continue;
+      const key = changeKey(entry);
+      found.delete(key);
+      found.set(key, entry);
+    }
+    return [...found.values()];
+  }
+
+  const api = {
     /** Token for the current row version and this log's epoch. */
-    token: () => `${rowVersionOf(store)}!${epochStamp()}`,
+    token: (revision = rowVersionOf(store)) => `${revision}!${epochStamp()}`,
+
+    /** Logs a row whose version advanced outside a record write: a file or image column's own route. */
+    note(entity, row) {
+      lastStamp = rowVersionOf(store);
+      entries.push({
+        revision: lastStamp,
+        entity: lower(entity),
+        ...rowNamed(entity, row),
+        deleted: false,
+        version: lastStamp,
+      });
+    },
 
     /** The current row version: a changeset takes it before it runs, and rewinds to it on rollback. */
     current: () => rowVersionOf(store),
@@ -93,23 +160,29 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
       return { revision };
     },
 
-    /** Changed and deleted row ids for `entity` after `revision`; a deleted row never appears in both. */
-    async since(entity, revision) {
-      await store.flushCommittedEvents?.();
-      if (revision < expiredBelow) throw expiredVersionStamp();
-      const changed = new Set(),
-        deleted = new Set();
-      for (const entry of entries) {
-        if (entry.revision <= revision || entry.entity !== lower(entity)) continue;
-        if (entry.deleted) {
-          changed.delete(entry.id);
-          deleted.add(entry.id);
-        } else {
-          deleted.delete(entry.id);
-          changed.add(entry.id);
-        }
-      }
-      return { changed: [...changed], deleted: [...deleted] };
+    /**
+     * Changed and deleted row ids for `entity` after `revision` (and up to `until` when given), in change order; a deleted
+     * row never appears in both. Each partition's row of an elastic table is a row of its own.
+     */
+    async since(entity, revision, until = Infinity) {
+      const found = await latest(entity, revision, until);
+      const ids = (deleted) => found.filter((entry) => entry.deleted === deleted).map((entry) => entry.id);
+      return { changed: ids(false), deleted: ids(true) };
+    },
+
+    /**
+     * What a delta read from `revision` to `until` pages: `entries`, one { id, deleted, version } per row, the changed rows
+     * in version order and then the deleted ones; an elastic table's changed and deleted rows, each with its `partition`,
+     * stay in the order they happened (recorded 2026-12-22, two runs). Later commits leave that list as it is, so a page
+     * resumes at a place in it. `newer` holds the keys (changeKey) logged after `until`, which the next delta delivers.
+     */
+    async window(entity, revision, until) {
+      const newer = new Set((await latest(entity, until, Infinity)).map(changeKey));
+      const found = await latest(entity, revision, until);
+      if (found.some((entry) => entry.partition !== undefined)) return { entries: found, newer };
+      const changed = found.filter((entry) => !entry.deleted);
+      changed.sort((a, b) => a.revision - b.revision || (a.version ?? 0) - (b.version ?? 0));
+      return { entries: [...changed, ...found.filter((entry) => entry.deleted)], newer };
     },
 
     /** Drops the entries logged after `revision`, for a changeset rolled back to it. Flush committed events first. */
@@ -127,6 +200,10 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
       epoch = nextEpoch(store, clock);
     },
 
-    close: unsubscribe,
+    close() {
+      unsubscribe();
+      unsubscribeRestamped?.();
+    },
   };
+  return api;
 }

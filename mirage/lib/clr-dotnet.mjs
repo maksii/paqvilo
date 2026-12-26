@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { runSync } from '../../lense/child-output.mjs';
+import { buildFailure } from './clr-toolchain.mjs';
 import { compileCached, compileCacheKey } from './compile-cache.mjs';
 
 /** The framework the host and fixtures target: .NET 10, the current long-term support release. */
@@ -24,7 +25,7 @@ const WCF_VERSION = '10.1.0';
 // modern .NET) and System.Security.Permissions (the code access security types, such as ReflectionPermission, that
 // mscorlib defines on the .NET Framework and its facade forwards to; .NET Framework libraries demand them) are released
 // with them.
-const FRAMEWORK_PACKAGES_VERSION = '10.0.15';
+const FRAMEWORK_PACKAGES_VERSION = '10.0.16';
 // System.Data.SqlClient (SqlConnection, SqlConnectionStringBuilder, SqlException, which the framework's System.Data facade
 // forwards to): the last release of the package, which Microsoft.Data.SqlClient succeeds.
 const SQLCLIENT_VERSION = '4.9.1';
@@ -54,6 +55,12 @@ const PROBE = `<Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
 ${PACKAGES.map(([name, version]) => `    <PackageReference Include="${name}" Version="[${version}]" />`).join('\n')}
   </ItemGroup>
+  <!-- NuGet lists its folder as a source root, split at a semicolon, and the build refuses the parts. -->
+  <Target Name="PaqviloNoSourceRoots" BeforeTargets="InitializeSourceRootMappedPaths">
+    <ItemGroup>
+      <SourceRoot Remove="@(SourceRoot)" />
+    </ItemGroup>
+  </Target>
   <Target Name="PaqviloBuildInputs" AfterTargets="ResolveAssemblyReferences">
     <WriteLinesToFile File="$(PaqviloOut)/compile.txt" Lines="@(ReferencePath)" Overwrite="true" />
     <WriteLinesToFile File="$(PaqviloOut)/runtime.txt" Lines="@(ReferenceCopyLocalPaths->WithMetadataValue('Extension','.dll'))" Overwrite="true" />
@@ -62,9 +69,11 @@ ${PACKAGES.map(([name, version]) => `    <PackageReference Include="${name}" Ver
 </Project>
 `;
 
-/** The environment of a dotnet build: no telemetry, banner or first-run setup output. */
-const buildEnvironment = (env = process.env) => ({
-  ...env,
+/** Keep plug-in startup hooks and HTTP interception out of the SDK, NuGet and compiler processes. */
+export const buildEnvironment = (env = process.env) => ({
+  ...Object.fromEntries(
+    Object.entries(env).filter(([key]) => !/^(?:DOTNET_STARTUP_HOOKS|(?:HTTP|HTTPS|ALL)_PROXY)$/i.test(key)),
+  ),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1',
@@ -127,17 +136,15 @@ function probe(toolchain, run, timeout, platform) {
       { shell: false, cwd: work, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout, env: buildEnvironment() },
     );
     if (build.error || build.status !== 0) {
-      const detail = String(build.error?.message ?? build.stdout + build.stderr)
-        .trim()
-        .split(/\r?\n/)
-        .slice(-12)
-        .join('\n');
+      const { text, cause } = buildFailure(build, toolchain.dotnet);
+      const detail = text.trim().split(/\r?\n/).slice(-12).join('\n');
       throw new Error(
         `The .NET plug-in host needs the ${DOTNET_TARGET} reference pack and ` +
           PACKAGES.slice(0, -1)
             .map(([name, version]) => `${name} ${version}, `)
             .join('') +
           `and ${PACKAGES.at(-1).join(' ')} from NuGet (restored once, then used offline); dotnet build failed:\n${detail}`,
+        { cause },
       );
     }
     const roslyn = lines(path.join(work, 'roslyn.txt'))[0];
@@ -162,7 +169,7 @@ const resolvedInputs = new WeakMap();
  */
 export function dotnetBuildInputs(
   toolchain,
-  { run = spawnSync, cacheRoot, timeout = RESTORE_GUARD_MS, platform = process.platform } = {},
+  { run = runSync, cacheRoot, timeout = RESTORE_GUARD_MS, platform = process.platform } = {},
 ) {
   const usable = (inputs) =>
     inputs && [inputs.csc, ...inputs.compile, ...inputs.runtime].every((file) => fs.existsSync(file));
@@ -189,6 +196,15 @@ export function dotnetBuildInputs(
   return inputs;
 }
 
+// The compiler splits an unquoted value at a comma or a semicolon and reads `name=` as an alias. The SDK reference lies
+// below the project folder and the packages below the NuGet folder: both can have them in a name. An alias of its own
+// (`{ alias, path }`) stays outside the quotes.
+function referenceArgument(reference) {
+  const { alias, path: file } = typeof reference === 'string' ? { path: reference } : reference;
+  const value = /[,;=]/.test(file) ? `"${file}"` : file;
+  return `/reference:${alias ? alias + '=' : ''}${value}`;
+}
+
 /** The dotnet arguments that start the SDK's C# compiler against the .NET reference assemblies (csc options follow). */
 const dotnetCompilerArguments = (inputs) => [
   'exec',
@@ -197,12 +213,12 @@ const dotnetCompilerArguments = (inputs) => [
   '/nostdlib+',
   '/nologo',
   '/deterministic+',
-  ...inputs.compile.map((reference) => '/reference:' + reference),
+  ...inputs.compile.map(referenceArgument),
 ];
 
 /**
  * Runs the SDK's C# compiler: `target` (exe or library) into `out` from `sources`, against the .NET reference assemblies
- * and `references` (paths), with `defines`.
+ * (`inputs.compile`) and `references`, with `defines`. A reference is a path, or `{ alias, path }`.
  */
 export function dotnetCompile(
   toolchain,
@@ -216,7 +232,7 @@ export function dotnetCompile(
       '/target:' + target,
       ...defines.map((name) => '/define:' + name),
       '/out:' + out,
-      ...references.map((reference) => '/reference:' + reference),
+      ...references.map(referenceArgument),
       ...sources,
     ],
     {

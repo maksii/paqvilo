@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HtmlRewriter } from '../lense/html-rewriter.mjs';
 import { buildPortalSourceIndex } from '../mirage/lib/portal-source-index.mjs';
+import { finalizePortalProvenance, platformFragment } from '../mirage/lib/render-provenance.mjs';
 import { SITE } from './fixture.mjs';
 import { createHash } from 'node:crypto';
 
@@ -176,4 +177,33 @@ test('replaced inline code with sourceMaps disabled retains script implementatio
     result.provenance.sourceRefs.some((ref) => ref.fieldPath[0] === 'customjavascript' && ref.ref.endsWith('.js')),
   );
   assert.doesNotMatch(result.html, /sourceMappingURL|sourceURL/);
+});
+
+test('the source marks of a local Mirage answer hide no tag from the export: names and local changes stay', (t) => {
+  const base = '<section><h2>Invented heading</h2>\n<p class="lead">Old invented text</p></section>\n<script></script>';
+  const current = base.replace('Old invented', 'New invented');
+  const { rewriter, index } = fixture(t, base, current);
+  // The document as a local Mirage answers it: its own mark on every element, and a second one on a script.
+  const marked = finalizePortalProvenance({
+    fragment: platformFragment(document(base), { component: { kind: 'platform-shell', key: 'page' } }),
+    index,
+  }).html.replace('<script ', '<script data-paqvilo-script="invented" ');
+  assert.match(marked, /<h2 data-paqvilo-source="[\w-]+">/);
+  assert.match(marked, /<script data-paqvilo-script="invented" data-paqvilo-source=/);
+
+  const result = rewriter.rewrite(marked, '/', { sourceIndex: index, isDocument: true });
+  assert.match(result.html, /New invented text/);
+  const heading = result.provenance.bindings.find((binding) => binding.tag === 'h2');
+  assert.equal(heading.mapping, 'literal');
+  assert.equal(current.slice(heading.region.start, heading.region.end), '<h2>');
+  // Only the overlay's own marks are left, one for each element it names.
+  const marks = [...result.html.matchAll(/ data-paqvilo-(?:source|script)="([\w-]+)"/g)].map((match) => match[1]);
+  const named = new Set([...result.provenance.bindings, ...result.provenance.scriptProofs].map((row) => row.id));
+  assert.deepEqual(
+    marks.filter((mark) => !named.has(mark)),
+    [],
+  );
+  // The served version of a file is read through the same marks.
+  const [sourceId] = [...index.sources.keys()];
+  assert.equal(rewriter.servedFits(marked, '/', index, sourceId, base).fits, true);
 });

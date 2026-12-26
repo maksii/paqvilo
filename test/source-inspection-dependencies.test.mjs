@@ -40,6 +40,18 @@ test('C1: a codecomponent tag whose arguments contain % is still found', async (
   );
 });
 
+test('C1: an open quote in a codecomponent tag hides none of the tags after it', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const second = `{% codecomponent name:fx_Example.Second %}`;
+  copy(fx, `{% codecomponent name:fx_Example.First label:'open %}${second}<p>it's</p>{% assign x = 1 %}`);
+  const { report } = await inspect(fx);
+  assert.deepEqual(
+    report.codeComponents.map((row) => row.name),
+    ['fx_Example.First', 'fx_Example.Second'],
+  );
+});
+
 test('C1: server logic tags with a % argument were already found (start-anchored pattern)', async (t) => {
   const fx = inspectionFixture();
   t.after(fx.cleanup);

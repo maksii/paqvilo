@@ -1,6 +1,21 @@
 // Validate configuration before it can become a browser URL, path, or routing rule.
-import { catalogueKeys, parseSetting } from '../mirage/lib/config-keys.mjs';
+import { nameChoices } from '../mirage/lib/close-matches.mjs';
+import { catalogueKeys, parseSetting, solutionRootPath } from '../mirage/lib/config-keys.mjs';
+import { GRAPH_ORIGIN, dataverseSettings } from '../mirage/lib/dataverse-settings.mjs';
+import { ownProfiles } from '../mirage/lib/startup-profiles.mjs';
+import { uuidV5 } from '../mirage/lib/uuid-v5.mjs';
 import { parseAnalysisLimits } from './analysis/limits.mjs';
+import { boolean, httpUrl, keys, object, string, validateBrowser } from './browser-settings.mjs';
+export {
+  ATTACH_CHANNELS,
+  browserProfile,
+  browserProfileDirectory,
+  browserUserDataDir,
+  debugPort,
+  httpUrl,
+  validateCdpUrl,
+} from './browser-settings.mjs';
+
 const BLOCK_KINDS = ['page-js', 'page-css', 'basic-form-js', 'advanced-form-step-js', 'list-js'];
 const MARKUP_KINDS = ['web-template', 'content-snippet', 'page-copy', 'page-summary', 'metadata-markup'];
 const chooseLazily = (condition, yes, no) => {
@@ -9,6 +24,8 @@ const chooseLazily = (condition, yes, no) => {
 };
 const SITE_KEYS = [
   'source',
+  'sourceProfile',
+  'sourceProfiles',
   'defaultEnv',
   'environments',
   'startPath',
@@ -23,25 +40,6 @@ const SITE_KEYS = [
 // Every catalogue mirage key is a row of mirage/lib/config-keys.mjs (the one registration point).
 const MIRAGE_KEYS = catalogueKeys();
 
-function object(value, name) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${name} must be a mapping`);
-}
-
-function keys(value, allowed, name) {
-  object(value, name);
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`Unknown setting ${name}.${key}`);
-}
-
-function string(value, name) {
-  // eslint-disable-next-line no-control-regex -- Control-character matching is deliberate validation or redaction at this boundary.
-  if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f]/.test(value))
-    throw new Error(`${name} must be a non-empty string without control characters`);
-}
-
-function boolean(value, name) {
-  if (typeof value !== 'boolean') throw new Error(`${name} must be true or false`);
-}
-
 export function identifier(value, name) {
   if (
     typeof value !== 'string' ||
@@ -54,60 +52,10 @@ export function identifier(value, name) {
   }
 }
 
-const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
-
-export function browserProfile(value, name = 'browser.profile') {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(value) || WINDOWS_DEVICE.test(value)) {
-    throw new Error(
-      `${name} must contain 1 to 64 letters, numbers, underscores or hyphens and cannot be a Windows device name`,
-    );
-  }
-}
-
-export function browserProfileDirectory(value, name = 'browser.profileDirectory') {
-  string(value, name);
-  if (
-    value.length > 255 ||
-    /[\\/<>:"|?*]/.test(value) ||
-    /[. ]$/.test(value) ||
-    value === '.' ||
-    value === '..' ||
-    WINDOWS_DEVICE.test(value)
-  ) {
-    throw new Error(
-      `${name} must be one safe directory name, such as Default or Profile 1, without paths or Windows device names`,
-    );
-  }
-}
-
-export function browserUserDataDir(value, name = 'browser.userDataDir') {
-  string(value, name);
-}
-
-export function httpUrl(value, name, protocols = ['http:', 'https:']) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error(`${name} is not a URL`);
-  }
-  if (!protocols.includes(url.protocol) || !url.hostname || url.username || url.password || /[\s\\]/.test(value)) {
-    throw new Error(`${name} must be an ${protocols.join('/')} URL without credentials or whitespace`);
-  }
-  return url;
-}
-
 export function startPath(value, name = 'startPath') {
   string(value, name);
   if (!value.startsWith('/') || value.startsWith('//') || /[\\\r\n]/.test(value))
     throw new Error(`${name} must be a same-origin path starting with a single /`);
-}
-
-export function debugPort(value) {
-  if (value === null || value === 0) return null;
-  if (!Number.isInteger(value) || value < 1 || value > 65535)
-    throw new Error('browser.debugPort must be an integer from 0 to 65535 (0 or null = off)');
-  return value;
 }
 
 function array(value, name, allowed) {
@@ -121,12 +69,16 @@ function array(value, name, allowed) {
  * resolves `project` and `dataPacks` modules from the catalogue folder and `solutionRoots` from the
  * portal checkout root. `null` clears an inherited project, port or preset in a personal override.
  * Each key is validated by its row in mirage/lib/config-keys.mjs; observed values are validated in full
- * by the Mirage's observedConfig (mirage/lib/project-config.mjs).
+ * by the Mirage's observedConfig (mirage/lib/project-config.mjs). What a profile `extends` is looked up once the parts of
+ * the catalogue are merged (catalogueRoot in config.mjs).
  */
 export function mirageSettings(value, name) {
   keys(value, MIRAGE_KEYS, name);
-  for (const key of MIRAGE_KEYS)
-    if (value[key] !== undefined) parseSetting(key, value[key], { label: `${name}.${key}` });
+  for (const key of MIRAGE_KEYS) {
+    if (value[key] === undefined) continue;
+    const label = `${name}.${key}`;
+    parseSetting(key, key === 'profiles' ? ownProfiles(value.profiles, label) : value[key], { label });
+  }
 }
 
 function siteSettings(site, name) {
@@ -190,56 +142,9 @@ function validateRoute(rule, at) {
   for (const field of ['file', 'dir']) if (rule[field] !== undefined) string(rule[field], `${at}.${field}`);
 }
 
-/**
- * A running everyday browser can be named instead of its endpoint: the browser writes the endpoint of its remote
- * debugging switch (edge://inspect or chrome://inspect, "Allow remote debugging for this browser instance") to the
- * DevToolsActivePort file of its normal user-data directory, and the attachment reads it from there.
- */
-export const ATTACH_CHANNELS = [
-  'msedge',
-  'msedge-beta',
-  'msedge-dev',
-  'msedge-canary',
-  'chrome',
-  'chrome-beta',
-  'chrome-dev',
-  'chrome-canary',
-];
-
-/** browser.cdpUrl is a debugging endpoint URL or the channel name of a running everyday browser. */
-export function validateCdpUrl(value, name = 'browser.cdpUrl') {
-  if (!ATTACH_CHANNELS.includes(value)) httpUrl(value, name, ['http:', 'https:', 'ws:', 'wss:']);
-}
-
-function validateBrowser(browser) {
-  keys(
-    browser,
-    [
-      'channel',
-      'headless',
-      'profileDir',
-      'profile',
-      'userDataDir',
-      'profileDirectory',
-      'cdpUrl',
-      'debugPort',
-      'bypassCSP',
-    ],
-    'browser',
-  );
-  string(browser.channel, 'browser.channel');
-  boolean(browser.headless, 'browser.headless');
-  boolean(browser.bypassCSP, 'browser.bypassCSP');
-  string(browser.profileDir, 'browser.profileDir');
-  if (browser.profile !== null) browserProfile(browser.profile);
-  if (browser.userDataDir !== null) browserUserDataDir(browser.userDataDir);
-  if (browser.profileDirectory !== null) browserProfileDirectory(browser.profileDirectory);
-  debugPort(browser.debugPort);
-  if (browser.cdpUrl !== null) validateCdpUrl(browser.cdpUrl);
-}
-
 function validateEnvironment(env, at) {
-  keys(env, ['url', 'baseline', 'scope', 'startPath', 'caution', 'deploymentProfile'], at);
+  keys(env, ['url', 'baseline', 'scope', 'startPath', 'caution', 'deploymentProfile', 'sourceProfile'], at);
+  if (env.sourceProfile !== undefined) identifier(env.sourceProfile, `${at}.sourceProfile`);
   httpUrl(env.url, `${at}.url`);
   if (env.caution !== undefined) boolean(env.caution, `${at}.caution`);
   if (env.deploymentProfile !== undefined) {
@@ -251,6 +156,23 @@ function validateEnvironment(env, at) {
   siteSettings({ scope: env.scope, startPath: env.startPath }, at);
 }
 
+function validateSourceProfiles(profiles, at) {
+  object(profiles, at);
+  for (const [id, profile] of Object.entries(profiles)) {
+    identifier(id, 'source profile name');
+    if (id.toLowerCase() === 'default') throw new Error(`${at}: default is reserved for the original paths`);
+    const label = `${at}.${id}`;
+    keys(profile, ['portal', 'solutions', 'plugins'], label);
+    if (!Object.keys(profile).length) throw new Error(`${label} requires a portal, solutions or plugins selection`);
+    for (const [component, spec] of Object.entries(profile)) {
+      const part = `${label}.${component}`;
+      keys(spec, ['repo', 'worktree', 'branch'], part);
+      if (!Object.keys(spec).length) throw new Error(`${part} requires repo, worktree or branch`);
+      for (const [field, value] of Object.entries(spec)) string(value, `${part}.${field}`);
+    }
+  }
+}
+
 function validateSites(sites) {
   object(sites ?? {}, 'sites');
   for (const [name, site] of Object.entries(sites ?? {})) {
@@ -258,6 +180,8 @@ function validateSites(sites) {
     keys(site, SITE_KEYS, `sites.${name}`);
     siteSettings(site, `sites.${name}`);
     if (site.source !== undefined) string(site.source, `sites.${name}.source`);
+    if (site.sourceProfile !== undefined) identifier(site.sourceProfile, `sites.${name}.sourceProfile`);
+    if (site.sourceProfiles !== undefined) validateSourceProfiles(site.sourceProfiles, `sites.${name}.sourceProfiles`);
     if (site.defaultEnv !== undefined) identifier(site.defaultEnv, `sites.${name}.defaultEnv`);
     object(site.environments ?? {}, `sites.${name}.environments`);
     for (const [envName, env] of Object.entries(site.environments ?? {})) {
@@ -265,6 +189,228 @@ function validateSites(sites) {
       validateEnvironment(env, `sites.${name}.environments.${envName}`);
     }
   }
+}
+
+function validateOrganizationSite(root, site, label, assigned) {
+  identifier(site, label + '.portals');
+  if (!Object.hasOwn(root.sites ?? {}, site))
+    throw new Error(
+      `${label} names unknown site ${site}. ${nameChoices(site, Object.keys(root.sites ?? {}), 'sites')}`,
+    );
+  if (assigned.has(site)) throw new Error('Site ' + site + ' already belongs to a shared organization');
+  assigned.add(site);
+  const local = root.sites[site].mirage ?? {};
+  if (
+    (local.project ?? root.defaults?.mirage?.project) ||
+    (local.runtime?.kind ?? root.defaults?.mirage?.runtime?.kind ?? 'power-pages') !== 'power-pages'
+  )
+    throw new Error(label + ' requires a catalogue Power Pages source for ' + site);
+  for (const key of [
+    'solutionRoots',
+    'solutionOrder',
+    'dataPacks',
+    'platform',
+    'uploadedAssemblies',
+    'pluginAssemblyBuilds',
+    'pluginAssemblySources',
+    'pluginSandboxAssemblies',
+    'pluginOutbound',
+    'webhookOrigins',
+    'dataverse',
+    'modelDriven',
+    'connections',
+    'providers',
+    'simulation',
+    'secrets',
+    'localServices',
+    'connectorScripts',
+    'environmentVariables',
+  ])
+    if (Object.hasOwn(local, key))
+      throw new Error('Move sites.' + site + '.mirage.' + key + ' to ' + label + ' or defaults.mirage');
+}
+
+// An organization owns the Dataverse settings. Site-specific settings still describe each portal export.
+function validateOrganizations(root) {
+  if (root.organizations === undefined) return;
+  object(root.organizations, 'organizations');
+  const assigned = new Set();
+  for (const [name, definition] of Object.entries(root.organizations)) {
+    identifier(name, 'organization name');
+    const label = 'organizations.' + name;
+    object(definition, label);
+    const { portals, stateFile, ...settings } = definition;
+    array(portals, label + '.portals');
+    if (!portals.length) throw new Error(label + '.portals requires at least one site');
+    if (stateFile !== undefined) string(stateFile, label + '.stateFile');
+    mirageSettings(settings, label);
+    if (
+      settings.project ||
+      settings.port != null ||
+      (settings.runtime?.kind && settings.runtime.kind !== 'power-pages')
+    )
+      throw new Error(label + ' uses Power Pages sites with their own ports and sources');
+    for (const site of portals) validateOrganizationSite(root, site, label, assigned);
+  }
+}
+
+const TENANT_KEYS = ['sites', 'authority', 'tenantId', 'publicAuthority', 'users', 'applications'];
+const TENANT_NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-tenant');
+
+// The lists of people and applications that a tenant shares: the setting, what identifies an entry, and its name in a text.
+const TENANT_LISTS = [
+  ['users', (user) => user.domainname.toLowerCase(), 'user'],
+  ['applications', (application) => application.appId.toLowerCase(), 'application'],
+];
+
+// Each site belongs to one tenant at most, and shares its rows with no other site.
+function assignTenantSites(root, label, sites, assigned) {
+  array(sites, `${label}.sites`);
+  if (!sites.length) throw new Error(`${label}.sites requires at least one site`);
+  const shared = new Set(Object.values(root.organizations ?? {}).flatMap(({ portals }) => portals));
+  for (const site of sites) {
+    if (!Object.hasOwn(root.sites ?? {}, site))
+      throw new Error(
+        `${label} names unknown site ${site}. ${nameChoices(site, Object.keys(root.sites ?? {}), 'sites')}`,
+      );
+    if (assigned.has(site)) throw new Error(`Site ${site} is listed more than once in tenants`);
+    if (shared.has(site))
+      throw new Error(
+        `Site ${site} shares the rows of an organization in organizations; an organization of ${label} has rows of its own`,
+      );
+    assigned.add(site);
+  }
+}
+
+/** The tenants of a catalogue: sites with an organization each, whose users sign in at the authority of one of them. */
+function validateTenants(root) {
+  if (root.tenants === undefined) return;
+  object(root.tenants, 'tenants');
+  const assigned = new Set();
+  for (const [name, tenant] of Object.entries(root.tenants)) {
+    identifier(name, 'tenant name');
+    const label = `tenants.${name}`;
+    keys(tenant, TENANT_KEYS, label);
+    const { sites, authority, ...settings } = tenant;
+    assignTenantSites(root, label, sites, assigned);
+    if (authority !== undefined && !sites.includes(authority))
+      throw new Error(`${label}.authority must be one of ${label}.sites`);
+    const parsed = dataverseSettings(settings, label);
+    for (const [key, identityOf, title] of TENANT_LISTS) {
+      const names = parsed[key].map(identityOf);
+      const repeated = names.find((item, index) => names.indexOf(item) !== index);
+      if (repeated) throw new Error(`${label}.${key} lists the ${title} ${repeated} twice`);
+    }
+  }
+}
+
+/** One site of a tenant: its own Dataverse settings and the addresses that they give it on this computer. */
+function tenantMember(label, name, mirage) {
+  const at = `sites.${name}.mirage`;
+  const dataverse = mirage?.dataverse === true ? {} : (mirage?.dataverse ?? {});
+  if (dataverse === false || dataverse.enabled === false)
+    throw new Error(`${label} needs the Dataverse API of site ${name}: remove enabled: false of ${at}.dataverse`);
+  if (mirage?.project)
+    throw new Error(
+      `${label} cannot extend the project file of site ${name}. Set dataverse.authorityFor or dataverse.trustedAuthority in that project, or move its settings to ${at}`,
+    );
+  for (const key of ['tenantId', 'publicAuthority', 'authorityFor', 'trustedAuthority'])
+    if (dataverse[key] != null) throw new Error(`${at}.dataverse.${key} comes from ${label}: remove it from the site`);
+  for (const [profile, { dataverse: changed } = {}] of Object.entries(mirage?.profiles ?? {}))
+    if (changed?.port !== undefined || changed?.enabled === false)
+      throw new Error(`${at}.profiles.${profile}.dataverse cannot change the port or the API of a site of ${label}`);
+  const listeners = [['http', 'port'], ...(dataverse.tls ? [['https', 'tlsPort']] : [])];
+  const loopback = listeners.flatMap(([scheme, key]) => {
+    if (!dataverse[key])
+      throw new Error(
+        `${label} needs a fixed ${at}.dataverse.${key}: the other organizations and the authority know this address before the start`,
+      );
+    return ['127.0.0.1', 'localhost'].map((host) => new URL(`${scheme}://${host}:${dataverse[key]}`).origin);
+  });
+  const uniqueName = dataverse.uniqueName ?? name.toLowerCase().replaceAll(/[^a-z0-9]/g, '');
+  if (!/^[a-z][a-z0-9]{1,23}$/.test(uniqueName))
+    throw new Error(`Set ${at}.dataverse.uniqueName: the site name ${name} gives no name for its organization`);
+  // Microsoft Graph's name is a service of the authority, not an address of an organization.
+  const publicOrigins = [dataverse.publicOrigins ?? []].flat().filter((origin) => origin !== GRAPH_ORIGIN);
+  return { name, at, dataverse, uniqueName, loopback, publicOrigins };
+}
+
+/** The tenant's entries, each with what the site says about the same one; a site cannot add an identity of its own. */
+function tenantEntries(label, { at, dataverse }, tenant, [key, identityOf, title]) {
+  const shared = tenant[key] ?? [];
+  const own = new Map((dataverse[key] ?? []).map((entry) => [identityOf(entry), entry]));
+  const entries = shared.map((entry) => {
+    const changes = own.get(identityOf(entry));
+    own.delete(identityOf(entry));
+    if (changes?.objectId && changes.objectId !== entry.objectId)
+      throw new Error(`${at}.dataverse.${key} gives ${identityOf(entry)} another objectId than ${label}.${key}`);
+    return { ...entry, ...changes };
+  });
+  const [unknown] = own.keys();
+  if (unknown !== undefined)
+    throw new Error(
+      `${at}.dataverse.${key} names the ${title} ${unknown}, which the authority of ${label} does not know: add it to ${label}.${key}`,
+    );
+  return entries;
+}
+
+function refuseAuthorityHost(label, { publicAuthority }, members) {
+  if (!publicAuthority) return;
+  const { host } = new URL(publicAuthority);
+  const member = members.find(({ publicOrigins }) => publicOrigins.some((origin) => new URL(origin).host === host));
+  if (member)
+    throw new Error(
+      `${member.at}.dataverse.publicOrigins lists the host of ${label}.publicAuthority, which only signs users in`,
+    );
+}
+
+/** A merged site with what its tenant gives it. `mirageOf(site)` answers the merged Mirage settings of another member. */
+export function tenantSite(name, site, root, mirageOf) {
+  const [id, tenant] = Object.entries(root.tenants ?? {}).find(([, { sites }]) => sites.includes(name)) ?? [];
+  if (!id) return site;
+  const label = `tenants.${id}`;
+  const members = tenant.sites.map((member) =>
+    tenantMember(label, member, member === name ? site.mirage : mirageOf(member)),
+  );
+  refuseAuthorityHost(label, tenant, members);
+  const owners = new Map();
+  for (const { name: member, uniqueName, loopback, publicOrigins } of members)
+    for (const item of [
+      `the uniqueName ${uniqueName}`,
+      ...[...loopback, ...publicOrigins].map((url) => `the address ${url}`),
+    ]) {
+      if (owners.has(item) && owners.get(item) !== member)
+        throw new Error(`Sites ${owners.get(item)} and ${member} of ${label} both have ${item}`);
+      owners.set(item, member);
+    }
+  const tenantId = tenant.tenantId ?? uuidV5(TENANT_NAMESPACE, id);
+  const own = members.find((member) => member.name === name);
+  const authority = members.find((member) => member.name === (tenant.authority ?? tenant.sites[0]));
+  const isAuthority = own === authority;
+  const addresses = (member) => [...member.loopback, ...member.publicOrigins];
+  const others = members.filter((member) => member !== own).flatMap(addresses);
+  const issuers = tenant.publicAuthority ? [...authority.loopback, tenant.publicAuthority] : addresses(authority);
+  const dataverse = {
+    ...own.dataverse,
+    enabled: true,
+    tenantId,
+    uniqueName: own.uniqueName,
+    ...Object.fromEntries(TENANT_LISTS.map((list) => [list[0], tenantEntries(label, own, tenant, list)])),
+    ...(isAuthority && tenant.publicAuthority && { publicAuthority: tenant.publicAuthority }),
+    ...(isAuthority && others.length && { authorityFor: { organizations: others } }),
+    ...(!isAuthority && {
+      trustedAuthority: { issuers, keysUrl: `${authority.loopback[0]}/${tenantId}/discovery/v2.0/keys` },
+    }),
+  };
+  // Only one site can have the default port of a preview, the first tenant's authority; the others take a free one unless
+  // they name theirs.
+  const keepsDefault = isAuthority && Object.keys(root.tenants)[0] === id;
+  const port = site.mirage.port ?? (keepsDefault ? undefined : 0);
+  return {
+    ...site,
+    tenant: { id, sites: tenant.sites, authority: authority.name },
+    mirage: { ...site.mirage, dataverse, ...(port !== undefined && { port }) },
+  };
 }
 
 export function validateCatalogue(root) {
@@ -276,6 +422,8 @@ export function validateCatalogue(root) {
       'portals',
       'includeCaution',
       'sites',
+      'organizations',
+      'tenants',
       'defaults',
       'browser',
       'agent',
@@ -298,18 +446,28 @@ export function validateCatalogue(root) {
   if (root.defaults !== undefined) {
     keys(
       root.defaults,
-      SITE_KEYS.filter((x) => !['source', 'defaultEnv', 'environments'].includes(x)),
+      SITE_KEYS.filter((x) => !['source', 'sourceProfile', 'sourceProfiles', 'defaultEnv', 'environments'].includes(x)),
       'defaults',
     );
     siteSettings(root.defaults, 'defaults');
   }
   validateSites(root.sites);
+  validateOrganizations(root);
+  validateTenants(root);
+}
+
+// `{ sourceRoot: <path> }`, the spelling of pluginAssemblySources, says of a Solution root what its string form means too.
+function plainSolutionRoots(mirage) {
+  if (Array.isArray(mirage?.solutionRoots)) mirage.solutionRoots = mirage.solutionRoots.map(solutionRootPath);
 }
 
 // Normalize shorthand before merging, so a personal baseline override retains the shared URL.
 export function normalizeCatalogue(value, name) {
   object(value, name);
   const out = structuredClone(value);
+  const sites = Object.values({ ...out.sites }).map((site) => site?.mirage);
+  for (const mirage of [out.defaults?.mirage, ...Object.values({ ...out.organizations }), ...sites])
+    plainSolutionRoots(mirage);
   if (out.sites && typeof out.sites === 'object') {
     for (const site of Object.values(out.sites)) {
       if (!site?.environments || typeof site.environments !== 'object') continue;

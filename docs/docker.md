@@ -10,23 +10,29 @@ Releases publish `ghcr.io/maksii/paqvilo` for `linux/amd64` and `linux/arm64`. U
 
 | Tag                         | Contents                                                                                    |
 | --------------------------- | ------------------------------------------------------------------------------------------- |
-| `0.9.9`, `0.9`, `latest`    | Toolkit, Node 26, npm, Git and Playwright's Chromium (`PAQVILO_BROWSER=chromium`)           |
-| `0.9.9-slim`, `slim`        | The same without a browser: Mirage, `analyze`, `doctor` and tests that open no browser      |
-| `0.9.9-msedge`, `msedge`    | Also Microsoft Edge, for tests that launch the `msedge` channel themselves (amd64 only)     |
+| `1.0.0`, `1.0`, `latest`    | Toolkit, Node 26, npm, Git and Playwright's Chromium (`PAQVILO_BROWSER=chromium`)           |
+| `1.0.0-slim`, `slim`        | The same without a browser: Mirage, `analyze`, `doctor` and tests that open no browser      |
+| `1.0.0-msedge`, `msedge`    | Also Microsoft Edge, for tests that launch the `msedge` channel themselves (amd64 only)     |
 | `next`, `preview-…`         | Prereleases and branch previews, as on npm                                                  |
 | `branch-<name>`, `sha-<12>` | Built on demand from a branch ([CONTRIBUTING](../CONTRIBUTING.md#docker-image)), not stable |
 
 Each image carries an SBOM, build provenance and a GitHub attestation:
-`gh attestation verify oci://ghcr.io/maksii/paqvilo:0.9.9 --repo maksii/paqvilo`.
+`gh attestation verify oci://ghcr.io/maksii/paqvilo:1.0.0 --repo maksii/paqvilo`.
 
-To build one from a checkout instead: `docker build -t paqvilo .`, with `--build-arg VARIANT=slim` or
-`--build-arg VARIANT=msedge --platform linux/amd64` for the other variants.
+Build and smoke-test the default image from a toolkit checkout with these commands.
+
+```sh
+docker build -t paqvilo .
+node scripts/docker-smoke.mjs --image paqvilo --variant browser
+```
+
+For the other variants, add `--build-arg VARIANT=slim` or `--build-arg VARIANT=msedge --platform linux/amd64`
+to the build and set `--variant` to `slim` or `msedge` in the smoke test.
 
 ## Try the demo
 
 ```sh
-docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
-  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo
+docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo
 ```
 
 Open <http://127.0.0.1:8787/>. The container copies the [demo](demo.md) to `/workspace/demo/paqvilo-example` and
@@ -38,8 +44,9 @@ Copy [docker/compose.example.yml](https://github.com/maksii/paqvilo/blob/main/do
 your `paqvilo.config.yml` as `compose.yaml`, then run `docker compose up`. Adjust three things in it:
 
 1. **The command.** `mirage start --config paqvilo.config.yml --portals all` runs every catalogue site until the
-   container stops. `mirage serve --config paqvilo.config.yml --site <id>` runs one site, `mirage serve --project
-mirage.project.yml` a standalone organization. Arguments are the same as on the host ([CLI](cli.md)).
+   container stops. `mirage serve --config paqvilo.config.yml --site <id>` runs one site. Use
+   `mirage serve --project mirage.project.yml` for a standalone organization. The [CLI](cli.md) accepts the same
+   arguments as on the host.
 2. **The mounts.** The project goes to `/workspace/project`, the working directory. A
    [scaffolded project](project-scaffold.md) keeps its exports under `./sources`, so that mount is enough. Exports in
    other checkouts get read-only mounts, and `PAQVILO_REPO` names the portal checkout inside the container (shell
@@ -48,11 +55,12 @@ mirage.project.yml` a standalone organization. Arguments are the same as on the 
 3. **The ports.** Publish each fixed port of the configuration (every site's `mirage.port`, any `dataverse.port`) as
    `127.0.0.1:P:P`, plus the whole ephemeral range.
 
-Any other command runs with the same mounts, such as `docker compose run --rm mirage npm test`. Without compose:
+Any other command runs with the same mounts, such as `docker compose run --rm mirage npm test`. Without compose, run
+this in the project folder. It needs Docker Engine 23 or later. In Git Bash on Windows, write `MSYS_NO_PATHCONV=1` before
+it, or the shell changes the container path:
 
 ```sh
-docker run --rm -v "$PWD:/workspace/project" --tmpfs /workspace/project/node_modules:mode=1777 \
-  ghcr.io/maksii/paqvilo mirage preflight --config paqvilo.config.yml
+docker run --rm -v .:/workspace/project --tmpfs /workspace/project/node_modules:mode=1777 ghcr.io/maksii/paqvilo mirage preflight --config paqvilo.config.yml
 ```
 
 `docker run … help` lists the container's commands.
@@ -63,30 +71,86 @@ Mirage binds only `127.0.0.1` and answers only a `127.0.0.1:<port>` Host header.
 relays each loopback listener to the container's own address on the same port, so `127.0.0.1:P:P` reaches it unchanged
 and every address Mirage prints works on the host.
 
-- **Use `127.0.0.1`**, not `localhost`: other Host headers get 403, in Docker as on the host.
+- **Use `127.0.0.1`**, not `localhost`: other Host headers get 403, in Docker as on the host. Only the Dataverse API can
+  take [public names](#a-gateway-with-public-names) that you list.
 - **The ephemeral range.** The administration (`/_sim/`), apps and sign-in listeners and persona instances take free
   ports. `--sysctl net.ipv4.ip_local_port_range="8800 8899"` keeps them in a range you publish whole; keep it apart
-  from your fixed ports and from host programs. Four portals in one container used 16 ports.
+  from your fixed ports and from host programs.
 - **Publish on `127.0.0.1` only.** Containers on the same Docker network can reach relayed ports, a development
   browser's debugging port included, and every local account and container that reaches Mirage's ports can administer
   it. `PAQVILO_CONTAINER_RELAY_PORTS` limits the relay to the ports you list.
 - **Host network.** With `--network host` the runtimes listen on the host's own `127.0.0.1`: open them there. A Linux
   host needs no setup; Docker Desktop needs **Settings > Resources > Network > Enable host networking**, which is off at
   first. Nothing is relayed, so Mirage stays unreachable from other machines, and no port needs publishing.
+- **Pages for another container.** List the public name of the site in
+  [`publicOrigins`](../mirage/docs/runtime-identity.md#public-names-of-a-site) and send it to the portal's port through a
+  [gateway](#a-gateway-with-public-names). Set `PAQVILO_CONTAINER_RELAY_PORTS` to the ports of the gateway's names, so that
+  no other container reaches the administration.
+- **Web hooks to another container.** A registered web hook calls loopback only. List the origin of the service in
+  [`webhookOrigins`](../mirage/docs/dataverse-plugins.md#webhookorigins), for example `http://backend:8080`.
 - **Two containers** need different fixed ports and different ranges ([several instances](#several-instances)).
+
+### A gateway with public names
+
+An application that needs `https` addresses, such as `https://org.crm.example.com` and
+`https://login.microsoftonline.com`, reaches the Dataverse API through a TLS gateway in the same Compose project. List
+the names in the configuration, as on the host
+([public names](../mirage/docs/dataverse-api.md#public-names-through-your-gateway)):
+
+```yaml
+dataverse:
+  port: 9001
+  publicOrigins: [https://org.crm.example.com]
+  publicAuthority: https://login.microsoftonline.com
+```
+
+Add the gateway and your application to the compose file (`configs.content` needs Docker Compose 2.23.1 or later). The aliases lead the names to the gateway inside this network
+only:
+
+```yaml
+services:
+  gateway:
+    image: caddy:2
+    configs:
+      - { source: caddyfile, target: /etc/caddy/Caddyfile }
+    volumes: [gateway-data:/data]
+    networks:
+      default:
+        aliases: [org.crm.example.com, login.microsoftonline.com]
+configs:
+  caddyfile:
+    content: |
+      {
+        local_certs
+      }
+      org.crm.example.com, login.microsoftonline.com {
+        reverse_proxy mirage:9001
+      }
+volumes:
+  gateway-data:
+```
+
+The gateway keeps the `Host` header and rewrites nothing. Let the application trust its certificate authority,
+`/data/caddy/pki/authorities/local/root.crt`, for example with `NODE_EXTRA_CA_CERTS`. If you set
+`PAQVILO_CONTAINER_RELAY_PORTS`, include the Dataverse port. Do not publish the gateway's ports: anyone who reaches it can
+sign in as any user of the simulator. For several organizations, give each name the port of its organization and
+`login.microsoftonline.com` the port of the authority
+([several organizations](../mirage/docs/toolkit-integration.md#several-organizations-behind-one-authority)).
 
 ## Operate the container
 
-- **Health.** The image's healthcheck marks a serving container healthy once every published listener answers, and a
-  container running another command (such as `npm test`) healthy at once. `docker compose ps` shows it; use it with
-  `depends_on: condition: service_healthy` to start tests after Mirage.
+- **Health.** A serving container is healthy when all selected loopback ports accept connections and each runtime
+  answers HTTP on at least one port. Other commands such as `npm test` pass the healthcheck immediately.
+  Use `docker compose ps` to check status. Set the dependent service's `depends_on.mirage.condition`
+  to `service_healthy` to start tests after Mirage.
 - **Logs.** Runtimes log to the container output: `docker compose logs -f mirage`. The compose file rotates them
   (3 × 10 MB). `PAQVILO_CONTAINER_RELAY_LOG=0` silences the relay's own lines.
-- **Connect.** `docker compose exec mirage sh` opens a shell in the project; `docker compose exec mirage paqvilo mirage
-status --config paqvilo.config.yml` runs a command beside the runtimes.
+- **Connect.** `docker compose exec mirage sh` opens a shell in the project. To list running sites, use
+  `docker compose exec mirage paqvilo mirage status --config paqvilo.config.yml`.
 - **Stop and restart.** `Ctrl+C`, `docker compose stop` or `docker compose down` stops the runtimes through
-  `mirage stop`, which saves their state (`stop_grace_period: 30s`; with `docker stop` use `-t 30`). Docker Desktop on
-  Windows needs about a quarter of a second per published port to stop a container: a smaller range stops faster.
+  `mirage stop`, which saves their state. The compose file allows 30 seconds for shutdown. Use `docker stop -t 30`
+  for the same grace period outside Compose. If stopping is slow on Docker Desktop, narrow the published range
+  while leaving room for all listeners.
 - **After a crash.** The compose file restarts a crashed container up to three times (`restart: on-failure:3`). A new
   container also takes over the project of one that was killed or removed: each container holds a lock in
   `.paqvilo/containers/` while it runs, so a project that a running container uses is still refused.
@@ -103,10 +167,6 @@ Run one container per branch, test run or colleague, and tell them apart by aski
 paqvilo mirage whoami --url http://127.0.0.1:9787
 ```
 
-```text
-http://127.0.0.1:9787 is Mirage 0.9.9 · "feature/login" · power-pages site portal · sources portal feature/login @ 3b730e3 · in docker (paqvilo:browser 3b730e3) · instance f3ca61ad
-```
-
 - **Name each one.** `PAQVILO_MIRAGE_NAME` (the compose file passes it from the shell or `.env`) appears in the
   identity, `mirage status` and the `served by` line of `lense dev`. The answer also carries the toolkit version, the
   image variant and commit, the site and the sources' Git branch and commit.
@@ -114,25 +174,28 @@ http://127.0.0.1:9787 is Mirage 0.9.9 · "feature/login" · power-pages site por
   fixed ports (`mirage serve --port 9787`, or the site's `mirage.port`), its own range
   (`PAQVILO_CONTAINER_PORT_FIRST`/`LAST`) and, for a demo, `demo --port 9787`.
 - **Point Lense at one.** Add the instance as an environment, such as `PAQVILO_PORTAL_ENV_LOGIN=http://127.0.0.1:9787`,
-  and run `lense dev --env login`. Lense names the Mirage it reached; your sources are laid over what that instance
+  and run `paqvilo lense dev --env login`. Lense names the Mirage it reached; your sources are laid over what that instance
   serves, as over a deployed portal.
 - **Another machine or a VM.** Forward the instance's fixed ports and its range to the same port numbers on your
   `127.0.0.1`, for example `ssh -L 9787:127.0.0.1:9787 -L 8850:127.0.0.1:8850 … user@vm`, then use the forwarded
   addresses. Mirage refuses any other address, so a forward to other port numbers, a reverse proxy or a public address
-  gets 403; keep the range small (`PAQVILO_CONTAINER_PORT_FIRST`/`LAST`) to forward it whole.
+  gets 403, except the names you list for the Dataverse API ([a gateway](#a-gateway-with-public-names)). Keep the range
+  small (`PAQVILO_CONTAINER_PORT_FIRST`/`LAST`) to forward it whole.
 
 ## Settings
 
 | Variable                                                      | Read by      | Effect                                                           |
 | ------------------------------------------------------------- | ------------ | ---------------------------------------------------------------- |
-| `PAQVILO_CONTAINER_IMAGE`                                     | compose file | The image, such as `ghcr.io/maksii/paqvilo:0.9.9-slim`           |
+| `PAQVILO_CONTAINER_IMAGE`                                     | compose file | The image, such as `ghcr.io/maksii/paqvilo:1.0.0-slim`           |
 | `PAQVILO_CONTAINER_PORT_FIRST`, `PAQVILO_CONTAINER_PORT_LAST` | compose file | The ephemeral range (8800–8899)                                  |
 | `PAQVILO_CONTAINER_RELAY_PORTS`                               | container    | Relay only these ports and ranges, such as `8787-8790,8800-8899` |
 | `PAQVILO_CONTAINER_RELAY_LOG`                                 | container    | `0` silences relay messages                                      |
 | `PAQVILO_MIRAGE_NAME`                                         | Mirage       | The instance name its identity and `mirage status` report        |
 | `PAQVILO_REPO`, `PAQVILO_BROWSER`, other `PAQVILO_*`          | toolkit      | As on the host ([configuration](configuration.md))               |
 
-Compose reads them from the shell or the project's `.env`; the toolkit accepts the container ones there too.
+Compose reads the image, port range and instance name from the shell or the project's `.env`. Pass relay settings
+explicitly under `services.mirage.environment` so they reach the container entrypoint. For example, add
+`PAQVILO_CONTAINER_RELAY_LOG: '0'` to silence relay messages.
 
 ## Files, users and dependencies
 
@@ -146,14 +209,13 @@ Compose reads them from the shell or the project's `.env`; the toolkit accepts t
   image `FROM ghcr.io/maksii/paqvilo` that installs them, or that adds the .NET 10 SDK and ICU (`libicu`) to run
   original plug-in assemblies ([plug-ins](../mirage/docs/dataverse-plugins.md); without them, mocks and JavaScript
   models run).
-- **Watching and state.** Source edits on a bind mount reload the runtime as on the host, within about three seconds on
-  Docker Desktop. Windows folders report no edits to a container, so their files are checked once a second. State goes
-  to `.paqvilo/` in the project; mount exports with `:ro`.
+- **Watching and state.** The runtime watches files on bind mounts. Allow for polling delays on Docker Desktop.
+  State goes to `.paqvilo/` in the project. Mount exports with `:ro`.
 - **Linux file owners.** On a Linux host whose uid is not 1000, run as yourself so project files stay yours: set the
   compose file's `user:` to your `id -u`:`id -g`, or pass `--user "$(id -u):$(id -g)"`. The image gives any user a
   writable home, in `docker exec` too, and Git accepts the mounted checkouts.
-- **Memory.** Four portals with sizeable presets used about 5 GiB; raise Docker Desktop's limit if the container is
-  stopped for lack of it.
+- **Memory.** Use `docker stats` to check memory use as you add sites or personas. If the container runs out of
+  memory, reduce the number of sites or raise Docker Desktop's memory limit.
 
 ## Limits
 

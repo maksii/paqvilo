@@ -1,0 +1,342 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-dataverse-query",
+  "suite": "upstream-malformed-values",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "FetchXML whose condition value holds an unescaped quotation mark, ampersand or less-than sign, with the escaped ampersand as control, through the Dataverse Web API, the portal Web API and the FetchExpression of a plug-in. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-malformed-values-a",
+      "sha256": "415d639143a2a5559c5df00f88a2cb982c56f4dbc44f72f468aef4c391dd0b4a",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-malformed-values-b",
+      "sha256": "f7c5602f594e1b9ff2c20455ad5e4cf31c99c87e4755008463473039c7a5c5be",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "ampersand:org",
+      "input": {
+        "lane": "organization",
+        "path": "ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%20%26%20b%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80040201",
+          "message": "Invalid XML."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "ampersand:plugin",
+      "input": {
+        "lane": "sdk",
+        "fetchXml": "<fetch><entity name=\"ctso_upchild\"><attribute name=\"ctso_code\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"a & b\" /></filter></entity></fetch>",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "error": {
+          "code": "0x80040201",
+          "message": "Invalid XML."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "ampersand:portal",
+      "input": {
+        "lane": "portal",
+        "path": "/_api/ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%20%26%20b%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 500,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "escaped:org",
+      "input": {
+        "lane": "organization",
+        "path": "ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%20%26amp%3B%20b%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "total": -1,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "escaped:plugin",
+      "input": {
+        "lane": "sdk",
+        "fetchXml": "<fetch><entity name=\"ctso_upchild\"><attribute name=\"ctso_code\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"a &amp; b\" /></filter></entity></fetch>",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "escaped:portal",
+      "input": {
+        "lane": "portal",
+        "path": "/_api/ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%20%26amp%3B%20b%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "total": -1,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "less-than:org",
+      "input": {
+        "lane": "organization",
+        "path": "ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%3Cb%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80040201",
+          "message": "Invalid XML."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "less-than:plugin",
+      "input": {
+        "lane": "sdk",
+        "fetchXml": "<fetch><entity name=\"ctso_upchild\"><attribute name=\"ctso_code\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"a<b\" /></filter></entity></fetch>",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "error": {
+          "code": "0x80040201",
+          "message": "Invalid XML."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "less-than:portal",
+      "input": {
+        "lane": "portal",
+        "path": "/_api/ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%3Cb%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 500,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "quote:org",
+      "input": {
+        "lane": "organization",
+        "path": "ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%22b%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80040201",
+          "message": "Invalid XML."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "quote:plugin",
+      "input": {
+        "lane": "sdk",
+        "fetchXml": "<fetch><entity name=\"ctso_upchild\"><attribute name=\"ctso_code\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"a\"b\" /></filter></entity></fetch>",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "error": {
+          "code": "0x80040201",
+          "message": "Invalid XML."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "quote:portal",
+      "input": {
+        "lane": "portal",
+        "path": "/_api/ctso_upparents?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_upparent%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22eq%22%20value%3D%22a%22b%22%20%2F%3E%3C%2Ffilter%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 500,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

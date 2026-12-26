@@ -159,6 +159,33 @@ test('a rolled-back caller transaction leaves no job and no chain count', async 
   assert.deepEqual(notes, []);
 });
 
+test('a rejected isolated request persists only the independent PreValidation SDK write and its job', async (t) => {
+  const { store, saved, ran } = await fixture(t);
+  await assert.rejects(
+    store.transact(
+      () => {
+        store.sdkMutation(() => insert(store, A));
+        insert(store, B);
+        throw new Error('Invented request failure');
+      },
+      { isolated: true, pluginVisible: false },
+    ),
+    /Invented request failure/,
+  );
+  const disk = await saved();
+  assert.deepEqual(
+    disk.tables.x_item.map((row) => row.x_itemid),
+    [A],
+  );
+  assert.deepEqual(
+    jobsOf(disk).map((job) => job.regardingobjectid.id),
+    [A],
+  );
+  await store.scheduler.runDue();
+  assert.deepEqual(ran, [A]);
+  assert.equal(jobsOf(store.state).length, 0);
+});
+
 test('isolated, independent and elastic commits stage their jobs with their rows', async (t) => {
   const { store, saved } = await fixture(t);
   await store.transact(() => insert(store, A), { isolated: true });

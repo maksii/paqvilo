@@ -467,11 +467,11 @@ test('an ExecuteTransactionFault is an OrganizationServiceFault element typed by
   });
   assert.match(
     xml,
-    /<OrganizationServiceFault xmlns="http:\/\/schemas\.microsoft\.com\/xrm\/2011\/Contracts" xmlns:i="[^"]+" xmlns:o="http:\/\/schemas\.microsoft\.com\/xrm\/7\.1\/Contracts" i:type="o:ExecuteTransactionFault">/,
+    /<OrganizationServiceFault xmlns="http:\/\/schemas\.microsoft\.com\/xrm\/2011\/Contracts" xmlns:i="[^"]+" xmlns:a="http:\/\/schemas\.microsoft\.com\/xrm\/7\.1\/Contracts" i:type="a:ExecuteTransactionFault">/,
   );
   const serviceFault = byName(byName(parseEnvelope(xml).request, 'detail'), 'OrganizationServiceFault');
   assert.equal(serviceFault.ns, NS.a);
-  assert.equal(serviceFault.attrs.find((a) => a.name === 'type').value, 'o:ExecuteTransactionFault');
+  assert.equal(serviceFault.attrs.find((a) => a.name === 'type').value, 'a:ExecuteTransactionFault');
   assert.equal(byName(serviceFault, 'ErrorCode').ns, NS.a);
   assert.equal(byName(serviceFault, 'ErrorCode').text, '-2147220969');
   // Base members (xrm/2011) come first; FaultedRequestIndex, the derived member, is last and in xrm/7.1.

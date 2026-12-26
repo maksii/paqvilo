@@ -1,10 +1,12 @@
 // Structured access to an explicitly owned paqvilo dev browser. Credentials stay in its
 // ignored discovery file and are never printed or forwarded through HTTP redirects.
 import fs from 'node:fs/promises';
+import { unknownNameError } from '../cli-contract.mjs';
 import { AGENT_PAGE_ACTIONS as PAGE_ACTIONS, agentActionOptions } from '../cli-options.mjs';
 import path from 'node:path';
 import { readLocalFile } from '../local-file.mjs';
 import { discoveryOwnerGone } from '../agent-discovery.mjs';
+import { paqviloCommand } from '../command-hint.mjs';
 
 const MAX_JSON = 4 * 1024 * 1024;
 const MAX_IMAGE = 32 * 1024 * 1024;
@@ -85,6 +87,9 @@ function integer(value, name, fallback, min, max) {
 
 const STALE_SESSION = 'Session owner process is gone; its discovery file is stale (session stopped?)';
 
+const sessionFile = (file) => `--session ${path.resolve(file)}`;
+const listSessionsHint = () => `Run "${paqviloCommand(['lense', 'agent', 'sessions'])}" to list active sessions.`;
+
 /**
  * Reads a session discovery file for use. A file whose owner process is gone is rejected (`session_stale`): its
  * token is never sent anywhere, because whatever listens on that port now is not the session.
@@ -92,7 +97,10 @@ const STALE_SESSION = 'Session owner process is gone; its discovery file is stal
 export async function readDiscovery(file) {
   const value = await parseDiscovery(file);
   if (discoveryOwnerGone(value, file))
-    throw Object.assign(new Error(STALE_SESSION), { code: 'session_stale', status: 404 });
+    throw Object.assign(new Error(`${STALE_SESSION}: ${sessionFile(file)}. ${listSessionsHint()}`), {
+      code: 'session_stale',
+      status: 404,
+    });
   return value;
 }
 
@@ -101,23 +109,20 @@ async function parseDiscovery(file) {
   try {
     value = JSON.parse(await readLocalFile(file, { maxBytes: 64 * 1024, encoding: 'utf8' }));
   } catch (cause) {
-    throw Object.assign(
-      new Error(
-        cause.code === 'ENOENT'
-          ? 'Session discovery file not found (session stopped?)'
-          : 'Invalid session discovery JSON or file exceeds 64 KiB',
-      ),
-      {
-        code: cause.code === 'ENOENT' ? 'session_not_found' : 'invalid_session',
-        status: cause.code === 'ENOENT' ? 404 : 400,
-      },
-    );
+    const missing = cause.code === 'ENOENT';
+    const problem = missing
+      ? `--session file not found: ${path.resolve(file)} (session stopped?)`
+      : `Invalid session discovery JSON or file exceeds 64 KiB: ${sessionFile(file)}`;
+    throw Object.assign(new Error(`${problem}. ${listSessionsHint()}`), {
+      code: missing ? 'session_not_found' : 'invalid_session',
+      status: missing ? 404 : 400,
+    });
   }
   let endpoint;
   try {
     endpoint = new URL(value.endpoint);
   } catch {
-    throw argument('Invalid session endpoint', 'invalid_session');
+    throw argument(`Invalid session endpoint: ${sessionFile(file)}`, 'invalid_session');
   }
   if (
     value.schemaVersion !== 1 ||
@@ -135,7 +140,7 @@ async function parseDiscovery(file) {
     endpoint.hash
   ) {
     throw argument(
-      'Invalid paqvilo session discovery: expected version 1 and an authenticated loopback endpoint',
+      `Invalid paqvilo session discovery: expected version 1 and an authenticated loopback endpoint: ${sessionFile(file)}`,
       'invalid_session',
     );
   }
@@ -269,6 +274,8 @@ export async function listAgentSessions(stateDir, timeout = 35_000, { fetchImpl 
           const status = await agentRequest(entry, '/v1/session', { timeout, fetchImpl });
           item.reachable = status.id === entry.id;
           if (!item.reachable) item.error = 'Session identity mismatch';
+          else if (typeof status.session?.sourceSelection?.name === 'string')
+            item.sourceProfile = status.session.sourceSelection.name;
         } catch (err) {
           item.reachable = false;
           item.error = err.message;
@@ -353,7 +360,12 @@ function assertAgentArguments(action, args, pageActions) {
 
 function validateAgentAction(action, args) {
   if (!AGENT_ACTIONS.includes(action))
-    throw argument(`Unknown agent action "${action}". Expected ${AGENT_ACTIONS.join(', ')}`);
+    throw unknownNameError(`Unknown agent action "${action}". Expected ${AGENT_ACTIONS.join(', ')}.`, {
+      kind: 'action',
+      name: action,
+      names: AGENT_ACTIONS,
+      code: 'invalid_argument',
+    });
   const allowed = agentActionOptions(action);
   for (const option of Object.keys(args))
     if (!allowed.has(option)) throw argument(`--${option} is not supported by agent ${action}`, 'unsupported_option');

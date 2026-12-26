@@ -7,9 +7,10 @@
 // Operations (sync-io-worker.mjs): 'http-post' { url, headers, body, auth: { type, ref: 'env:NAME' } } answers the status of a
 // loopback web hook POST (Learn's one retry on 502/503/504), the authentication applied by the worker from its env: reference;
 // 'amqp-send' { provider: { id, connectionString: 'env:NAME', amqpPort }, entity, body, messageId,
-// properties } sends one message to the Service Bus emulator and answers { messageId }. The worker shares the process
-// environment (SHARE_ENV) and resolves the connection string and the web hook authentication itself: no key or authentication
-// value crosses the thread boundary. A worker that crashes answers the call in flight (SyncIoWorkerFailed) and is replaced.
+// properties } sends one message to the Service Bus emulator and answers { messageId }; 'azurite-get' { id, settings, key }
+// answers the bytes of one object of an Azurite storage provider. The worker shares the process environment (SHARE_ENV) and
+// resolves the connection strings and the web hook authentication itself: no key or authentication value crosses the thread
+// boundary. A worker that crashes answers the call in flight (SyncIoWorkerFailed) and is replaced.
 //
 // A receiver that runs on Mirage's own main thread cannot answer while the main thread waits: such a call ends at its
 // deadline. HTTP-driven writes therefore await I/O on the asynchronous pipeline instead (data.mjs createRecordAsync).

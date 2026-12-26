@@ -17,8 +17,8 @@ export function organizationPrincipalContext(store, user, { caller = user, appId
     {
       // The organization's hierarchy module (api.hierarchy.resolve: metadata and pack-declared hierarchies) answers first.
       hierarchy: {
-        value: (table, attribute, id, mode) =>
-          store.hierarchyResolver?.(table, id, mode) ?? hierarchy(table, attribute, id, mode),
+        value: (table, attribute, id, mode, trees) =>
+          store.hierarchyResolver?.(table, id, mode, trees) ?? hierarchy(table, attribute, id, mode, trees),
       },
       userHierarchy: { value: userHierarchy },
     },

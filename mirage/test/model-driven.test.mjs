@@ -23,7 +23,7 @@ let shared;
 const cleanup = [];
 
 test('lazy table bodies retain provenance without reopening every root client resource', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-catalogue-resources-'));
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-catalogue-resources-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'invented.js');
   await fs.writeFile(file, '// Invented client resource\n');
@@ -33,16 +33,29 @@ test('lazy table bodies retain provenance without reopening every root client re
     ),
   };
   const mappings = Object.fromEntries(Object.keys(metadata.entities).map((name) => [name, { nameColumn: 'x_name' }]));
+  let nameReads = 0;
   const options = {
     metadata,
     mappings,
     providers: [],
-    clientExtensions: { resources: [{ name: 'invented.js', sourceFile: file }] },
+    clientExtensions: {
+      resources: [
+        {
+          get name() {
+            nameReads++;
+            return 'invented.js';
+          },
+          sourceFile: file,
+        },
+      ],
+    },
   };
   const eager = appCatalogue(options);
   const catalogue = appCatalogue({ ...options, lazy: true });
   assert.deepEqual(catalogue.provenanceRefs, eager.provenanceRefs);
   assert.ok(catalogue.provenanceRefs.some((ref) => ref.componentKey === 'resource:invented.js'));
+  assert.ok(nameReads > 0);
+  nameReads = 0;
   const open = nativeFs.openSync;
   let resourceReads = 0;
   try {
@@ -54,6 +67,7 @@ test('lazy table bodies retain provenance without reopening every root client re
   } finally {
     nativeFs.openSync = open;
   }
+  assert.equal(nameReads, 0, 'Table compilation must not rebuild the global resource index per table');
   assert.equal(
     resourceReads,
     0,

@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { observedConfig } from '../lib/project-config.mjs';
 import { canvasDisplayGeometry } from '../lib/canvas-display.mjs';
 
-test('canvas display observations require evidence, known fields and bounded values', () => {
+test('canvas display observations require known fields and bounded values', () => {
   assert.deepEqual(observedConfig({ canvasDisplay: { sample: { scaleToFit: true } }, evidence: 'invented fixture' }), {
     canvasDisplay: { sample: { scaleToFit: true } },
-    evidence: 'invented fixture',
   });
-  assert.throws(() => observedConfig({ canvasDisplay: { sample: { scaleToFit: true } } }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ canvasDisplay: { sample: { scaleToFit: true } } }));
   for (const policy of [
     { x: 1 },
     { designWidth: 0 },

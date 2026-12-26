@@ -6,6 +6,10 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { createScheduler, fixedClock, MAX_TIMER_DELAY, sequentialIds } from '../lib/runtime-clock.mjs';
 import { createFlowRunStore, describe } from '../lib/flow-runs.mjs';
 import { executeFlowDefinition } from '../lib/flow-runtime.mjs';
+import { sweepExpired } from '../lib/dataverse-elastic.mjs';
+import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
+import { dataverseSettings } from '../lib/dataverse-settings.mjs';
+import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 
 const FLOW = '77777777-7777-4777-8777-777777777777';
 
@@ -51,6 +55,161 @@ test('a run writes a flowrun row from Running to Succeeded with start, end and c
   );
   assert.deepEqual(runs.list({ status: 'Running' }), []);
   await assert.rejects(runs.complete(run.id, { status: 'Waiting' }), { code: 'InvalidRequest' });
+});
+
+// @test-kind contract: https://learn.microsoft.com/power-automate/dataverse/cloud-flow-run-metadata documents Scheduled and 28 days as the history default.
+test('flowrun supplies history timestamps, workflow lookup and Scheduled while keeping the local trigger name', async (t) => {
+  const { store, clock, runs } = await fixture(t);
+  const run = await runs.start({ processId: FLOW, trigger: 'Recurrence' });
+  assert.equal(run.triggertype, 'Recurrence');
+  clock.advance(3000);
+  const finished = await runs.complete(run.id);
+  const [row] = store.tableRows('flowrun');
+  assert.equal(row.triggertype, 'Scheduled');
+  assert.equal(row.workflow, FLOW);
+  assert.equal(row.createdon, run.starttime);
+  assert.equal(row.modifiedon, finished.endtime);
+  assert.equal(row.ttlinseconds, 2419200);
+});
+
+// @test-kind compatibility: https://linnzawwin.blogspot.com/2026/12/aflow-run-history-within-record-revisited.html queries flowrun with a watermark, Scheduled exclusion and Workflow expansion.
+test('List rows can find completed automated flows by creation time and expand Workflow', async (t) => {
+  const { store, runs, clock } = await fixture(t);
+  const org = await createOrganizationRuntime({ store, settings: dataverseSettings({ enabled: false }) });
+  ownedFixture(t).add(() => org.close());
+  store.state.tables.workflow.push({ workflowid: FLOW, name: 'Invented' });
+  const complete = async (trigger) => {
+    const run = await runs.start({ processId: FLOW, trigger });
+    await runs.complete(run.id);
+    return run.id;
+  };
+  await complete('Automated');
+  const watermark = new Date(clock.now()).toISOString();
+  clock.advance(5000);
+  await complete('Recurrence');
+  const automated = await complete('Automated');
+  const principal = {
+    userId: store.tableRows('systemuser')[0].systemuserid,
+    evidence: 'Invented flow history reader',
+    grants: ['flowrun', 'workflow'].map((entity) => ({ entity, operations: ['read'] })),
+  };
+  const connectors = createConnectorRuntime({ store });
+  const { body } = await connectors.invoke({
+    connectorId: 'shared_commondataserviceforapps',
+    operationId: 'ListRecords',
+    parameters: {
+      entityName: 'flowruns',
+      $filter: `createdon gt ${watermark} and triggertype ne 'Scheduled'`,
+      $expand: 'Workflow($select=name)',
+      $select: 'name,triggertype,createdon',
+    },
+    context: { principal },
+  });
+  assert.deepEqual(
+    body.value.map((row) => [row.name, row.Workflow?.name]),
+    [[automated, 'Invented']],
+  );
+});
+
+test('run history hides expired flowruns immediately and the elastic sweep releases only their replay state', async (t) => {
+  const { store, runs, clock } = await fixture(t);
+  const org = await createOrganizationRuntime({ store, settings: dataverseSettings({ enabled: false }) });
+  ownedFixture(t).add(() => org.close());
+  const expired = await runs.start({ processId: FLOW });
+  await runs.journal(expired.id, 'Read', { outputs: { body: 'expired' } });
+  await runs.complete(expired.id);
+  const waiting = await runs.start({ processId: FLOW });
+  await runs.suspend(waiting.id, { actionPath: 'Approval', wait: { kind: 'approval', id: 'open' } });
+  clock.advance(86400000);
+  const fresh = await runs.start({ processId: FLOW });
+  await runs.journal(fresh.id, 'Read', { outputs: { body: 'retained' } });
+  await runs.complete(fresh.id);
+  clock.advance(27 * 86400000 - 1);
+  assert.equal(runs.get(expired.id).status, 'Succeeded');
+  assert.deepEqual(
+    runs.list().map((run) => run.id),
+    [fresh.id, waiting.id, expired.id],
+  );
+  clock.advance(1);
+  assert.deepEqual(
+    store.tableRows('flowrun').map((row) => row.flowrunid),
+    [waiting.id, fresh.id],
+  );
+  // A live row in another partition cannot stand in for the expired local run.
+  store.state.tables.flowrun.push({ flowrunid: expired.id, partitionid: 'external' });
+  assert.equal(runs.get(expired.id), null);
+  assert.deepEqual(
+    runs.list().map((run) => run.id),
+    [fresh.id, waiting.id],
+  );
+  assert.deepEqual(
+    runs.list({ status: 'Succeeded' }).map((run) => run.id),
+    [fresh.id],
+  );
+  assert.ok(store.state.simulator.flowRuns[expired.id].journal);
+  assert.equal(await sweepExpired({ store, clock: () => +clock.now() }), 1);
+  assert.equal(Object.hasOwn(store.state.simulator.flowRuns, expired.id), false);
+  assert.equal(runs.get(fresh.id).journal.Read.outputs.body, 'retained');
+  assert.equal(runs.get(waiting.id).status, 'Waiting');
+  // An unrelated partition can use the same row ID as a local run.
+  store.state.tables.flowrun.push({
+    flowrunid: fresh.id,
+    partitionid: 'external',
+    createdon: expired.starttime,
+    ttlinseconds: 1,
+  });
+  assert.equal(await sweepExpired({ store, clock: () => +clock.now() }), 1);
+  assert.equal(runs.get(fresh.id).journal.Read.outputs.body, 'retained');
+});
+
+test('flowrun retention applies to completed history, leaving pending work and unrelated organizations alone', async (t) => {
+  const { store, clock, runs } = await fixture(t);
+  store.state.mappings.flowrun = {
+    logicalName: 'flowrun',
+    idColumn: 'flowrunid',
+    entitySet: 'flowruns',
+    tableType: 'Elastic',
+  };
+  store.state.dataverse = { organizationId: '11111111-1111-4111-8111-111111111111' };
+  store.state.tables.organization = [
+    { organizationid: '22222222-2222-4222-8222-222222222222', flowruntimetoliveinseconds: 1 },
+    { organizationid: store.state.dataverse.organizationId, flowruntimetoliveinseconds: 60 },
+  ];
+  const api = { store, clock: () => +clock.now() };
+  const open = await runs.start({ processId: FLOW });
+  await runs.suspend(open.id, { actionPath: 'Approval', wait: { kind: 'approval', id: 'draft' } });
+  const completed = await runs.start({ processId: FLOW });
+  clock.advance(120000);
+  assert.equal(await sweepExpired(api), 0);
+  await runs.complete(completed.id);
+  clock.advance(59999);
+  assert.equal(await sweepExpired(api), 0);
+  clock.advance(1);
+  assert.equal(await sweepExpired(api), 1);
+  await runs.prune();
+  assert.equal(runs.get(open.id).status, 'Waiting');
+  await runs.resume(open.id, { status: 'Succeeded', outputs: { body: 'Approved' } });
+  assert.equal(runs.get(open.id).status, 'Running');
+  assert.equal(runs.get(completed.id), null);
+  assert.equal(Object.hasOwn(store.state.simulator.flowRuns, completed.id), false);
+  store.state.tables.organization[1].flowruntimetoliveinseconds = 0;
+  assert.equal((await runs.complete(open.id)).status, 'Succeeded');
+  assert.deepEqual(runs.list(), []);
+  assert.deepEqual(store.state.simulator.flowRuns, {});
+});
+
+test('a child completing before its parent records the wait still answers when history retention is disabled', async (t) => {
+  const resumeRun = t.mock.fn();
+  const { store, runs } = await fixture(t, { resumeRun });
+  store.state.tables.organization = [{ flowruntimetoliveinseconds: 0 }];
+  const parent = await runs.start({ processId: FLOW });
+  const child = await runs.start({ processId: '22222222-2222-4222-8222-222222222222', trigger: 'ChildFlow' });
+  const outputs = { statusCode: 200, body: 'done' };
+  await runs.complete(child.id, { outputs });
+  assert.equal(runs.get(child.id), null);
+  await runs.suspend(parent.id, { actionPath: 'Call', wait: { kind: 'child', id: child.id } });
+  assert.equal(resumeRun.mock.callCount(), 1);
+  assert.deepEqual(resumeRun.mock.calls[0].arguments, [parent.id, { status: 'Succeeded', outputs }]);
 });
 
 test('suspend and resume answer the steps mock map that replays journalled actions without re-running them', async (t) => {
@@ -260,6 +419,22 @@ test('cancel ends open runs, stops their timers and leaves finished runs alone',
   );
 });
 
+// @test-kind security: only owned run entries participate in retention and replay.
+test('a row without its own run entry cannot displace a tracked journal', async (t) => {
+  const { store, runs } = await fixture(t, { limits: { keepJournals: 1 } });
+  const run = await runs.start({ processId: FLOW });
+  await runs.complete(run.id);
+  const rows = store.state.tables.flowrun;
+  rows.push({ ...rows[0], flowrunid: 'toString' });
+  assert.equal((await runs.prune()).journals, 0);
+  assert.equal(runs.get(run.id).journalPruned, false);
+  assert.equal(runs.get('toString'), null);
+  assert.deepEqual(
+    runs.list().map((entry) => entry.id),
+    [run.id],
+  );
+});
+
 test('prune keeps the newest runs and journals within the limits and reports what it dropped', async (t) => {
   const { store, clock, runs, notes } = await fixture(t, { limits: { keepRuns: 3, keepJournals: 1 } });
   const ids = [];
@@ -443,6 +618,6 @@ test('an Until limit follows the run clock, not the wall clock', async () => {
   };
   const result = await executeFlowDefinition({ definition, input: {}, store });
   const iterations = Number(String(result.body.n.value ?? result.body.n));
-  assert.equal(result.body.status, 'TimedOut');
+  assert.equal(result.body.status, 'Succeeded');
   assert.ok(iterations < 60, `the injected clock ended the loop after ${iterations} iterations`);
 });

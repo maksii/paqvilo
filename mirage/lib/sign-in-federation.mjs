@@ -81,6 +81,7 @@ export function createFederatedSignIn({
   unprotect,
   mac,
   redirectUri,
+  postedSameSite = () => 'Lax',
   providers,
   fetchProvider,
   logoutKey,
@@ -90,7 +91,7 @@ export function createFederatedSignIn({
   const metadataCache = new Map();
   const pendingName = (id) => `paqvilo-mirage-federation-${new URL(origin()).port}.${mac('pending:' + id)}`;
   const pendingCookie = (id, data) =>
-    `${pendingName(id)}=${protect({ ...data, id, t: now() })}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${PENDING_LIFETIME_MS / 1000}`;
+    `${pendingName(id)}=${protect({ ...data, id, t: now() })}; Path=/; HttpOnly; SameSite=${postedSameSite()}; Max-Age=${PENDING_LIFETIME_MS / 1000}`;
   const clearPending = (id) => `${pendingName(id)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
   function readPending(req, id) {
     if (typeof id !== 'string' || !PENDING_ID.test(id)) return null;

@@ -83,9 +83,15 @@ namespace Invented.WidgetRules {public sealed class Validate:IPlugin {public voi
       }),
       notes = [],
       failures = [];
+    // HTTP waits for the CLR host asynchronously. A nested SDK call still throws synchronously.
+    // Observe and rethrow both without turning a nested call into a Promise.
+    const captureFailure = (error) => {
+      failures.push(error);
+      throw error;
+    };
     app.store.setPluginPipeline((context) => {
       try {
-        return runPluginPhase({
+        const phase = runPluginPhase({
           ...context,
           store: app.store,
           items,
@@ -93,9 +99,9 @@ namespace Invented.WidgetRules {public sealed class Validate:IPlugin {public voi
           handlers: new Map(),
           diagnostic: (note) => notes.push(note),
         });
+        return typeof phase?.then === 'function' ? phase.catch(captureFailure) : phase;
       } catch (error) {
-        failures.push(error);
-        throw error;
+        return captureFailure(error);
       }
     });
     const before = app.store.snapshot();
@@ -124,6 +130,7 @@ namespace Invented.WidgetRules {public sealed class Validate:IPlugin {public voi
       });
       assert.deepEqual(app.store.snapshot(), before);
     }
+    assert.equal(failures.length, 3);
     assert.equal(failures[0].details.sourceException.type, 'Microsoft.Xrm.Sdk.InvalidPluginExecutionException');
     assert.equal(
       (failures[0].details.sourceException.errorCode >>> 0).toString(16),
@@ -144,6 +151,9 @@ namespace Invented.WidgetRules {public sealed class Validate:IPlugin {public voi
       body: JSON.stringify({ fx_title: 'nested' }),
     });
     assert.equal(nested.status, 204);
+    assert.equal(failures.length, 4);
+    assert.equal(failures[3].details.innerCode, '0x80040265');
+    assert.equal(failures[3].message, 'Invented default abort');
     const rows = app.store.snapshot().tables.fx_widget;
     assert.equal(rows.length, 1);
     assert.equal(rows[0].fx_note, 'Nested platform fault passed');

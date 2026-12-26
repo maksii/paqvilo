@@ -11,10 +11,7 @@ import { sdkMessages } from '../pack/dataverse-plugins.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const roots = ['metadata', 'code-solution', 'solution'].map((name) => path.join(project, name));
-const observed = {
-  sdkMessages,
-  evidence: 'PAC-exported plugin registrations and Dataverse SDK message reads on 2026-10-10.',
-};
+const observed = { sdkMessages };
 
 test('exported plugin steps use explicit local models for validation, normalization and atomic writes', async (t) => {
   const metadata = await importSolutionMetadata(roots, { observed });

@@ -7,11 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { AssetCache } from '../lib/asset-cache.mjs';
+import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
-// The hosted frame chain: the editor chrome in iframe.fullPageContentEditorFrame, the editable body in its nested frame.
-const editorChrome = (page) => page.frameLocator('iframe.fullPageContentEditorFrame');
-const editorBody = (page) => editorChrome(page).frameLocator('iframe.cke_wysiwyg_frame').locator('body');
+const editorToolbar = (page) => page.getByRole('toolbar', { name: 'Editor', exact: true });
+const editorBody = (page) => page.locator('.ck-editor__editable');
 async function fixture(
   t,
   {
@@ -139,8 +139,9 @@ test('rich text editor changes preserve native JSON binding, authored observers 
   assert.deepEqual(errors, []);
 });
 
-// The empty value: by default no value (test/richtext-empty-hidden-value-observation.test.mjs), and an emptied column
-// stores null; with observed.richTextEmptyValue json-string, the JSON string of empty HTML ("").
+// The empty value: by default no value (test/richtext-empty-hidden-value-observation.test.mjs); with
+// observed.richTextEmptyValue json-string, the JSON string of empty HTML (""). A column the author emptied posts "" and
+// stores null in both.
 for (const emptyValue of ['json-string', 'absent'])
   test(`compatibility HTML survives repeated edit/postback/reopen cycles with authored jQuery observers and bounded events (${emptyValue} empty value)`, async (t) => {
     const { app, page, errors } = await fixture(t, {
@@ -163,12 +164,12 @@ for (const emptyValue of ['json-string', 'absent'])
       '<pre>  Code &amp; text\nsecond line</pre>',
       '',
     ]) {
-      const expected = !html || /^<(?:p|table|pre)\b/.test(html) ? html : '<p>' + html + '</p>';
+      const expected = authoredRichText(!html || /^<(?:p|table|pre)\b/.test(html) ? html : '<p>' + html + '</p>');
       await editorBody(page).evaluate((body, html) => {
         body.innerHTML = html;
         body.dispatchEvent(new Event('input', { bubbles: true }));
       }, html);
-      assert.equal(await page.locator('#narrative').inputValue(), bound(expected));
+      assert.equal(await page.locator('#narrative').inputValue(), JSON.stringify(expected));
       const events = await page.evaluate(() => {
         const editor = window.CKEDITOR.instances.narrative_editor;
         const before = window.richChanges.length;
@@ -181,8 +182,7 @@ for (const emptyValue of ['json-string', 'absent'])
       assert.equal(events.last.html, expected);
       assert.equal((await postBack(page, '#UpdateButton')).status(), 200);
       const stored = app.store.snapshot().tables.example[0].narrative;
-      if (expected || emptyValue !== 'absent') assert.equal(stored, expected);
-      else assert.equal(stored ?? null, null);
+      assert.equal(stored ?? null, expected || null);
       await ready();
       assert.equal(await page.locator('#narrative').inputValue(), bound(expected));
       assert.equal(
@@ -195,35 +195,28 @@ for (const emptyValue of ['json-string', 'absent'])
     assert.deepEqual(errors, []);
   });
 
-test('the compatibility toolbar fits a constrained form and all five commands persist at desktop and narrow widths', async (t) => {
+test('the compatibility toolbar fits a constrained form and its commands persist at desktop and narrow widths', async (t) => {
   const { app, page, errors } = await fixture(t, { compatibility: true, mode: 100000001 });
   const url = app.url + '/?id=11111111-1111-4111-8111-111111111111';
   const control = page.locator('[data-sim-richtext-editor][data-mounted=ready]');
-  const toolbar = editorChrome(page).getByRole('toolbar', { name: 'Compatibility editor formatting' });
-  const frame = page.locator('iframe.fullPageContentEditorFrame');
+  const toolbar = editorToolbar(page);
   const body = editorBody(page);
   const commands = [
-    ['Bold', 'b,strong'],
-    ['Italic', 'i,em'],
-    ['Underline', 'u'],
-    ['Bulleted list', 'ul li'],
-    ['Numbered list', 'ol li'],
+    ['Bold', 'b,strong', '<strong>'],
+    ['Italic', 'i,em', '<i>'],
+    ['Underline', 'u', '<u>'],
+    ['Bulleted List', 'ul li', '<ul style='],
+    ['Numbered List', 'ol li', '<ol style='],
   ];
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(url);
     await control.waitFor();
     await page.addStyleTag({ content: '#EntityFormPanel { width: min(520px, 54vw); }' });
-    // As the hosted frames: same-origin documents the page writes, without a sandbox or srcdoc.
-    assert.deepEqual(
-      await frame.evaluate((element) => [element.hasAttribute('sandbox'), element.hasAttribute('srcdoc')]),
-      [false, false],
-    );
     const bounds = await control.boundingBox();
     assert.ok(bounds.width < width);
-    for (const surface of [toolbar, frame]) {
+    for (const surface of [toolbar, body]) {
       const box = await surface.boundingBox();
-      // A frame's viewport has whole-pixel width: the chrome inside it may round the control's width.
       assert.ok(Math.abs(box.x - bounds.x) < 1);
       assert.ok(Math.abs(box.width - bounds.width) < 1);
     }
@@ -232,17 +225,18 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
       boxes: [...element.children].map((button) => button.getBoundingClientRect().toJSON()),
     }));
     assert.ok(layout.gap > 0);
-    assert.equal(new Set(layout.boxes.map(({ y }) => y)).size > 1, width === 390);
-    for (const box of layout.boxes) assert.ok(box.left >= 0 && box.right <= Math.ceil(bounds.width)); // in the chrome frame, at the control's edge
+    assert.ok(new Set(layout.boxes.map(({ y }) => y)).size > 1);
+    for (const box of layout.boxes) assert.ok(box.left >= bounds.x && box.right <= Math.ceil(bounds.x + bounds.width));
     await toolbar.evaluate((element) => {
       const before = document.createElement('button');
       before.textContent = 'Before toolbar';
       element.before(before);
       before.focus();
     });
-    for (const [name] of commands) {
+    for (const button of await toolbar.getByRole('button').all()) {
       await page.keyboard.press('Tab');
-      const focus = await toolbar.getByRole('button', { name }).evaluate((button) => {
+      const name = await button.textContent();
+      const focus = await button.evaluate((button) => {
         const { outlineStyle, outlineWidth } = getComputedStyle(button);
         return [document.activeElement === button, outlineStyle, outlineWidth];
       });
@@ -251,10 +245,10 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
 
     await body.evaluate((element) => {
       element.innerHTML =
-        '<p>Bold</p><p>Italic</p><p>Underline</p><p>Bulleted list</p><p>Separator</p><p>Numbered list</p>';
+        '<p>Bold</p><p>Italic</p><p>Underline</p><p>Bulleted List</p><p>Separator</p><p>Numbered List</p>';
       element.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    for (const [name, selector] of commands) {
+    for (const [name, selector, markup] of commands) {
       await body.getByText(name, { exact: true }).evaluate((element) => {
         const range = document.createRange();
         range.selectNodeContents(element);
@@ -267,10 +261,7 @@ test('the compatibility toolbar fits a constrained form and all five commands pe
       else await button.click();
       assert.equal(await body.locator(selector).count(), 1, `${name} applies to the selection`);
       assert.equal(await body.locator(selector).textContent(), name);
-      assert.match(
-        JSON.parse(await page.locator('#narrative').inputValue()),
-        new RegExp(`<${selector.split(/[ ,]/)[0]}`),
-      );
+      assert.ok(JSON.parse(await page.locator('#narrative').inputValue()).includes(markup), name);
     }
     const expected = JSON.parse(await page.locator('#narrative').inputValue());
     assert.equal((await postBack(page, '#UpdateButton')).status(), 200);
@@ -295,7 +286,7 @@ for (const styleSources of ["'self'", "'unsafe-inline'"]) {
     await control.evaluate((element) => {
       element.style.width = '76px';
     });
-    const toolbar = editorChrome(page).getByRole('toolbar', { name: 'Compatibility editor formatting' });
+    const toolbar = editorToolbar(page);
     const toolbarLayout = await toolbar.evaluate((element) => {
       const style = getComputedStyle(element);
       return {
@@ -306,19 +297,17 @@ for (const styleSources of ["'self'", "'unsafe-inline'"]) {
       };
     });
     assert.deepEqual(toolbarLayout, { display: 'flex', wraps: 'wrap', width: 74, content: 74 });
-    assert.equal((await page.locator('iframe.fullPageContentEditorFrame').boundingBox()).width, 76);
-    const frame = editorChrome(page).locator('iframe.cke_wysiwyg_frame');
-    assert.equal((await frame.boundingBox()).width, 76);
-    const button = toolbar.getByRole('button', { name: 'Numbered list' });
+    const body = editorBody(page);
+    assert.equal((await body.boundingBox()).width, 76);
+    const button = toolbar.getByRole('button').last();
     await button.focus();
     assert.equal(await button.evaluate((element) => getComputedStyle(element).outlineWidth), '2px');
     await page.keyboard.press('Tab');
-    assert.equal(await frame.evaluate((element) => element === document.activeElement), true);
-    const body = editorBody(page);
+    assert.equal(await body.evaluate((element) => element === document.activeElement), true);
     assert.equal(await body.evaluate((element) => getComputedStyle(element).outlineWidth), '2px');
     const text = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     await page.keyboard.insertText(text);
-    assert.equal(JSON.parse(await page.locator('#narrative').inputValue()), `<p>${text}</p>`);
+    assert.equal(JSON.parse(await page.locator('#narrative').inputValue()), authoredRichText(`<p>${text}</p>`));
     assert.deepEqual(
       await body.evaluate((element) => ({
         wrap: getComputedStyle(element).overflowWrap,
@@ -381,13 +370,38 @@ test('read-only compatibility forms prevent typing and formatting and retain the
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   const body = editorBody(page);
   assert.equal(await body.getAttribute('contenteditable'), 'false');
-  assert.equal(await editorChrome(page).locator('.sim-richtext-toolbar button:enabled').count(), 0);
+  assert.equal(await editorToolbar(page).locator('button:enabled').count(), 0);
   await body.click();
   await page.keyboard.type('Forbidden edit');
   assert.equal(await body.innerHTML(), html);
   assert.equal(await page.locator('#narrative').inputValue(), JSON.stringify(html));
   assert.equal(await page.locator('#UpdateButton').count(), 0);
   assert.equal(app.store.snapshot().tables.example[0].narrative, html);
+  assert.deepEqual(errors, []);
+});
+
+test('a captured editor that rewrites the text it loads does not change a value that nobody edited', async (t) => {
+  const { app, page, errors } = await fixture(t, { mode: 100000001 });
+  app.store.state.tables.example[0].narrative = 'plain text';
+  await page.route('**/webresources/msdyn_/RichTextEditorControl/**', (route) =>
+    route.fulfill({
+      contentType: route.request().url().endsWith('.json') ? 'application/json' : 'application/javascript',
+      body: route.request().url().endsWith('.json')
+        ? '{}'
+        : `window.CKEDITOR={instances:{},replace(id){let value='<p>'+document.getElementById(id).value+'</p>';const events={};const editor={on(name,fn){events[name]=fn;},fire(name){events[name]?.();},getData(){return value;},setData(next){value=next;this.fire('change');}};this.instances[id]=editor;queueMicrotask(()=>editor.fire('instanceReady'));return editor;}};`,
+    }),
+  );
+  await page.goto(app.url + '/?id=11111111-1111-4111-8111-111111111111');
+  await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
+  const input = page.locator('#narrative');
+  assert.equal(await input.inputValue(), JSON.stringify('plain text'));
+  const set = (html) => page.evaluate((text) => window.CKEDITOR.instances.narrative_editor.setData(text), html);
+  await set('<p>plain text</p>');
+  assert.equal(await input.inputValue(), JSON.stringify('plain text'));
+  await set('<p>new</p>');
+  assert.equal(await input.inputValue(), JSON.stringify('<p>new</p>'));
+  await set('<p>plain text</p>');
+  assert.equal(await input.inputValue(), JSON.stringify('<p>plain text</p>'));
   assert.deepEqual(errors, []);
 });
 
@@ -423,10 +437,9 @@ test('native adapter change feedback does not create an attribute-mutation loop 
 });
 
 test('authored jQuery consumers read the compatibility source textarea and bound JSON control across edit, postback and reopen cycles', async (t) => {
-  // A native-shaped authored consumer: the field's last id-prefixed control is the
-  // editor's replaced source textarea (HTML; CKEditor keeps it), the bound control is
-  // the JSON string, and the HTML is parsed with jQuery ($(html) is a fragment).
-  const script = `$(function(){if(!$("#narrative").length)return;window.richReads=[];const read=(event)=>{const html=$('[id^=narrative]').last().val();window.richReads.push({event,html,bound:$('#narrative').val()?JSON.parse($('#narrative').val()):'',text:html?$(html).text():'',nested:$('<div>').html(html).find('p p').length});};read('ready');$('#narrative').on('change',()=>read('change'));});`;
+  // A native-shaped authored consumer: the source textarea that the editor replaced holds the HTML, the bound control,
+  // which is the field's last id-prefixed one, the JSON string, and jQuery parses the HTML ($(html) is a fragment).
+  const script = `$(function(){if(!$("#narrative").length)return;window.richReads=[];const read=(event)=>{const html=$('#narrative_editor').val();window.richReads.push({event,html,bound:$('[id^=narrative]').last().val()?JSON.parse($('#narrative').val()):'',text:html?$(html).text():'',nested:$('<div>').html(html).find('p p').length});};read('ready');$('#narrative').on('change',()=>read('change'));});`;
   const { app, page, errors } = await fixture(t, { compatibility: true, mode: 100000001, script });
   const url = app.url + '/?id=11111111-1111-4111-8111-111111111111';
   const reopen = async () => {
@@ -434,7 +447,7 @@ test('authored jQuery consumers read the compatibility source textarea and bound
     await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   };
   let previous = '';
-  for (const [html, expected, text] of [
+  for (const [html, lines, text] of [
     ['Plain "quoted" text', '<p>Plain "quoted" text</p>', 'Plain "quoted" text'],
     [
       '<p title="quoted">Formatted <strong>"HTML"</strong> &amp; more</p>',
@@ -446,6 +459,7 @@ test('authored jQuery consumers read the compatibility source textarea and bound
     ['<p>Second <em>"formatted"</em></p>', '<p>Second <em>"formatted"</em></p>', 'Second "formatted"'],
     ['', '', ''],
   ]) {
+    const expected = authoredRichText(lines);
     await reopen();
     const opened = await page.evaluate(() => window.richReads);
     assert.equal(opened.length, 1, 'loading is not a user change');
@@ -566,7 +580,7 @@ test('a compatibility editor failure after mounting reports its message in the c
   const { app, page, errors } = await fixture(t, { compatibility: true });
   const failures = [];
   page.on('console', (message) => message.type() === 'error' && failures.push(message.text()));
-  // An authored editor registry that throws once the editor frame is in place.
+  // An authored editor registry that throws once the editor is in place.
   await page.addInitScript(() =>
     Object.defineProperty(window, 'CKEDITOR', {
       configurable: true,

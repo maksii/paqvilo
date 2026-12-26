@@ -1,3 +1,4 @@
+// @test-kind unproven: the markup and texts of these controls name no capture; a test with a recording cites it in its own tag
 // Bootstrap 5 subgrid dialogs, notes control, attach-file control, entity references and the
 // calendar/inactive-list page regions ("gadget"/"part" tables).
 import test from 'node:test';
@@ -263,6 +264,23 @@ test('Bootstrap 5 notes with metadata: configured texts, template toolbar, six-n
     denied,
     /data-add-enabled="False" data-attachmentsettings="[^"]+" data-bs-target="[^"]*" data-delete-enabled="False" data-edit-enabled="False"/,
   );
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the hint names no types for */* and for a form without accepted types, whose control has */*, and it names image for image/*
+test('the hint of Attach File names the accepted types only when they narrow the choice', async () => {
+  const settings = { adx_attachfile: true, adx_attachfileallowmultiple: true, adx_attachfilemaxsize: 1024 };
+  const ALL = 'You can upload a maximum of 5 files, each up to 1MB.';
+  for (const [accept, type, hint] of [
+    ['*/*', '*/*', ALL],
+    [undefined, '*/*', ALL],
+    ['image/*', 'image/*', `${ALL} Supported files include image.`],
+  ]) {
+    const metadata = { ...settings, ...(accept && { adx_attachfileaccept: accept }) };
+    const html = await render({ mode: 100000000, params: {}, metadata });
+    assert.equal(/id="NewAttachFileLabel">Attach a File<\/label>([^<]*)</.exec(html)[1], hint);
+    assert.equal(/id="AttachFile" accept="([^"]*)"/.exec(html)[1], `${type},`);
+    assert.equal(/id="AttachFile_HiddenField_SupportedMimeType" value="([^"]*)"/.exec(html)[1], type);
+  }
 });
 
 test("the attach-file control renders the platform upload control from the form's attach settings", async () => {

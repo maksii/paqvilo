@@ -9,7 +9,7 @@ async function holdingRuntime(t) {
   const { promise: received, resolve: arrived } = Promise.withResolvers();
   const { promise: released, resolve: release } = Promise.withResolvers();
   const server = http.createServer(async (request, response) => {
-    if (request.url === '/_sim/api/status') return response.end(JSON.stringify({ sourceDir: null }));
+    if (request.url === '/_sim/api/status?summary=1') return response.end(JSON.stringify({ sourceDir: null }));
     if (request.url === '/_sim/api/personas') {
       arrived();
       await released;
@@ -55,7 +55,7 @@ test('runtime writes refresh their CSRF token through status while explicit stat
   let stateReads = 0;
   const server = http.createServer(async (request, response) => {
     response.setHeader('content-type', 'application/json');
-    if (request.url === '/_sim/api/status') {
+    if (request.url === '/_sim/api/status?summary=1') {
       statusReads++;
       return response.end(JSON.stringify({ sourceDir: null, csrf: `invented-token-${statusReads}` }));
     }

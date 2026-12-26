@@ -120,7 +120,7 @@ test('local registration and email confirmation follow the platform pages', asyn
   const localPage = await browser.request(login);
   const localHtml = await localPage.text();
   // The site's sign-in path (Mirage's default casing; an observed LoginPath gives the hosted /SignIn).
-  assert.match(localHtml, /<form method="post" action="\/signin">/);
+  assert.match(localHtml, /<form method="post" action="\/SignIn">/);
   assert.match(localHtml, /name="Username"/);
   assert.match(localHtml, /name="PasswordValue" id="PasswordValue" type="password"/);
   assert.equal(localPage.headers.get('cache-control'), 'no-store');
@@ -213,6 +213,11 @@ test('local registration and email confirmation follow the platform pages', asyn
   assert.equal(opened.status, 302);
   assert.equal(opened.headers.get('location'), '/profile/?Message=ConfirmEmailSuccess');
   assert.equal(contactOf(account.Email).adx_identity_emailaddress1confirmed, true);
+  const reuse = async () => {
+    const answer = await client(app).request('/_sim/api/diagnostics', { headers: { 'x-sim-csrf': site.csrf } });
+    return (await answer.json()).diagnostics.filter((item) => item.code === 'LOCAL_ACCOUNT_CONFIRMATION_HOSTED_REUSE');
+  };
+  assert.deepEqual(await reuse(), [], 'the first use is no difference from a hosted site');
   // By default the link is one time (hosted reuses it: see below); the mailbox no longer holds it.
   assert.equal((await client(app).request(confirmation.url)).status, 403, 'the link is one time');
   assert.deepEqual(await messages('confirm'), []);
@@ -223,7 +228,7 @@ test('local registration and email confirmation follow the platform pages', asyn
     assert.equal(diagnostics.filter((item) => item.code === code && item.severity === 'warning').length, 1, code);
   const anonymousManage = await client(app).request(change);
   assert.equal(anonymousManage.status, 302);
-  assert.equal(anonymousManage.headers.get('location'), '/signin?ReturnUrl=/Account/Manage/ChangePassword');
+  assert.equal(anonymousManage.headers.get('location'), '/SignIn?ReturnUrl=/Account/Manage/ChangePassword');
 });
 
 // @test-kind security+observation: hosted session F4 AUTH-04g (two agreeing runs: accounts-{a,b}-register, accounts-a-confirm, accounts-b-confirm+cookies+reset+mfaenable+mfa, digest-F4.json in hosted-f4): duplicate registration answers 200 `The username "x" is already taken.` and `The email "x" is already taken.`, and the confirmation link is reusable; Mirage reproduces both only with observed.registrationDuplicateMessages named and observed.confirmationLinkReuse reusable, and then reports neither warning.
@@ -596,7 +601,7 @@ test('invitation codes redeem through local registration and local sign-in', asy
   assert.equal(byLogin.status, 200);
   const byLoginHtml = await byLogin.text();
   assert.match(byLoginHtml, /Redeeming code: By-Login-B2/);
-  assert.match(byLoginHtml, /<form method="post" action="\/signin\?InvitationCode=By-Login-B2">/);
+  assert.match(byLoginHtml, /<form method="post" action="\/SignIn\?InvitationCode=By-Login-B2">/);
   const signedIn = await send(
     existing,
     '/SignIn?InvitationCode=By-Login-B2',

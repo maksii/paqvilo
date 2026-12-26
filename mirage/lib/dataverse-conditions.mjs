@@ -6,10 +6,12 @@ import { DataError } from './data-error.mjs';
 import {
   DATE_OPERATORS,
   TIME_PRECISION_OPERATORS,
+  choiceOptions,
   compareForFilter,
   dateOperatorPredicate,
   dateTimeBehavior,
   fieldKind,
+  conditionGuid,
   guidKey,
   isDateOnlyField,
   likeMatcher,
@@ -19,6 +21,7 @@ import {
   valuesEqual,
   wallToUtc,
 } from './dataverse-values.mjs';
+import { conditionDateLiteral } from './condition-dates.mjs';
 
 /**
  * The offset a condition on this column evaluates in. settings.userLocalTimeZone (a function of the UTC instant, set for
@@ -69,6 +72,10 @@ const VALUE_OPERATORS = new Set([
   'on-or-after',
 ]);
 const MASK_OPERATORS = new Set(['mask', 'not-mask', 'masks-select']);
+const EMPTY_VALUE_OPERATORS = new Set(['eq', 'ne', 'gt', 'ge', 'lt', 'le']);
+// The kinds whose empty FetchXML value converts to a null parameter; a GUID's converts to Guid.Empty.
+const NULL_PARAMETER_KINDS = new Set(['integer', 'choice', 'decimal', 'money', 'double', 'boolean', 'datetime']);
+const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
 const LIST_OPERATORS = new Set(['in', 'not-in', 'contain-values', 'not-contain-values']);
 const PAIR_OPERATORS = new Set(['between', 'not-between']);
 const NO_VALUE_OPERATORS = new Set(['null', 'not-null', 'eq-userid', 'ne-userid', 'eq-userlanguage']);
@@ -126,6 +133,15 @@ export const UNSUPPORTED_FETCH_OPERATORS = UNSUPPORTED_OPERATORS;
 export const dataverseFetchOperator = (operator) =>
   FETCH_OPERATORS.has(operator) || (DATAVERSE_IDENTITY_OPERATORS.has(operator) && !HIERARCHY_OPERATORS.has(operator));
 const COLUMN_COMPARISON_OPERATORS = new Set(['eq', 'ne', 'gt', 'ge', 'lt', 'le']);
+export const FETCHXML_TYPED_NULL_INEQUALITY_KINDS = new Set([
+  'integer',
+  'number',
+  'decimal',
+  'double',
+  'money',
+  'boolean',
+  'choice',
+]);
 
 export const nullMessage = (attribute) =>
   `Condition for attribute '${attribute}': null is not a valid value for an attribute. Use 'Null' or 'NotNull' conditions instead.`;
@@ -221,7 +237,8 @@ function compileListPredicate(op, values, equal, options) {
         !isNullValue(x) && ((guids.size && guids.has(guidKey(scalar(x)))) || values.some((value) => equal(x, value)));
     }
     case 'not-in':
-      return (x) => !isNullValue(x) && !values.some((value) => equal(x, value));
+      // A null column is in no list, so it matches as it does for ne.
+      return (x) => isNullValue(x) || !values.some((value) => equal(x, value));
     case 'between':
       return (x) => !isNullValue(x) && options.compare(x, values[0]) >= 0 && options.compare(x, values[1]) <= 0;
     case 'not-between':
@@ -230,8 +247,7 @@ function compileListPredicate(op, values, equal, options) {
     case 'not-contain-values': {
       const wanted = new Set(values.map(Number));
       return (x) => {
-        const present = multiValues(x);
-        const hit = present.some((item) => wanted.has(item));
+        const hit = choiceOptions(x).some((item) => wanted.has(item));
         return op === 'contain-values' ? hit : !hit;
       };
     }
@@ -270,13 +286,15 @@ function compileUserPredicate(op, identity, settings, equal) {
       ? (x) => user != null && !isNullValue(x) && equal(x, user)
       : (x) => !isNullValue(x) && (user == null || !equal(x, user));
   }
-  const language = Number(identity.languageCode ?? settings.languageCode ?? 1033);
+  // The organization service has no language for its caller and compares with -1, whatever usersettings holds (live open3
+  // language.integer: uilanguageid 1033, only the row holding -1 answered).
+  const language = Number(identity.languageCode ?? (identity.dataverse ? -1 : (settings.languageCode ?? 1033)));
   return (x) => !isNullValue(x) && Number(scalar(x)) === language;
 }
 
 function compileMaskPredicate(op, first, attribute, operator) {
   const mask = Number(scalar(first));
-  if (!Number.isSafeInteger(mask) || mask < 0)
+  if (!Number.isSafeInteger(mask))
     throw new DataError(
       `Condition for attribute '${attribute}': operator ${operator} requires an integer bit mask.`,
       400,
@@ -289,16 +307,18 @@ function compileMaskPredicate(op, first, attribute, operator) {
     if (!Number.isSafeInteger(value)) return false;
     const both = BigInt(value) & bits;
     if (op === 'mask') return both === bits;
-    if (op === 'not-mask') return both !== bits;
+    // The statement reads (column & mask) = 0 (live cov6-fetchxml mask-operators.integer.not-mask.single: 1 is no match of 3).
+    if (op === 'not-mask') return both === 0n;
     return both !== 0n;
   };
 }
 
-function compileRelativeDatePredicate(op, values, now, timeZoneOffsetMinutes, settings, operator) {
+function compileRelativeDatePredicate(op, operator, { values, now, timeZoneOffsetMinutes, settings, dateOnly }) {
   const predicate = dateOperatorPredicate(op, values, {
     now,
     timeZoneOffsetMinutes,
     fiscal: settings,
+    dateOnly,
   });
   if (!predicate) throw new DataError(`Unsupported FetchXML operator ${operator}`, 400, 'UnsupportedQuery');
   return (x) => {
@@ -309,8 +329,7 @@ function compileRelativeDatePredicate(op, values, now, timeZoneOffsetMinutes, se
 }
 
 function compileOperatorPredicate(op, operator, context) {
-  const { first, values, equal, compare, collation, attribute, timeZoneOffsetMinutes, identity, settings, now } =
-    context;
+  const { first, values, equal, compare, collation, attribute, timeZoneOffsetMinutes, identity, settings } = context;
   const simple = compileSimplePredicate(op, first, equal, compare);
   if (simple) return simple;
   const list = compileListPredicate(op, values, equal, { compare });
@@ -323,19 +342,48 @@ function compileOperatorPredicate(op, operator, context) {
     return compileUserPredicate(op, identity, settings, equal);
   if (op === 'mask' || op === 'not-mask' || op === 'masks-select')
     return compileMaskPredicate(op, first, attribute, operator);
-  return compileRelativeDatePredicate(op, values, now, timeZoneOffsetMinutes, settings, operator);
+  return compileRelativeDatePredicate(op, operator, context);
 }
 
-const multiValues = (value) => {
-  const raw = scalar(value);
-  if (raw == null || raw === '') return [];
-  if (Array.isArray(raw)) return raw.map((item) => Number(scalar(item)));
-  return String(raw)
-    .split(/[,;]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map(Number);
-};
+// The database keeps a multi-select choice as one text, which `like` reads (live open51 like.*).
+const choicesText = (numbers) => `[-1,${[...numbers, -1].join(',')}]`;
+const LIKE_OPERATORS = new Set(['like', 'not-like', 'begins-with', 'not-begin-with', 'ends-with', 'not-end-with']);
+
+/**
+ * The conditions that read a multi-select choice as a whole. eq, ne, in and not-in compare the set: the options of `in`
+ * are one set, in any order, and an option named twice is in none (live open51 in.*).
+ */
+function compileChoicesPredicate(op, values, collation) {
+  if (LIKE_OPERATORS.has(op)) {
+    const matches = compilePatternPredicate(op, values[0], collation);
+    return (x) => !isNullValue(x) && matches(choicesText(choiceOptions(x)));
+  }
+  if (!['eq', 'ne', 'in', 'not-in'].includes(op)) return null;
+  const wanted = values
+    .flatMap((value) => String(value ?? '').split(','))
+    .map((item) => (item.trim() === '' ? Number.NaN : Number(item)))
+    .sort((a, b) => a - b);
+  const text = choicesText(wanted);
+  const equal = (x) => choicesText(choiceOptions(x)) === text;
+  if (op === 'eq' || op === 'in') return (x) => !isNullValue(x) && equal(x);
+  return op === 'ne' ? (x) => !isNullValue(x) && !equal(x) : (x) => isNullValue(x) || !equal(x);
+}
+
+/** Whether a multi-select choice column holds exactly the options of a literal. */
+export const choicesEqual = (value, literal) => compileChoicesPredicate('eq', [literal])(value);
+
+/**
+ * The values left once an empty one is a null parameter, which no comparison matches (a not-equal still takes the null
+ * rows, fetchxml-engine compileCondition) and no item of a list equals; null when nothing can match (live cov7-fetchxml
+ * date-value-forms.*.eq.empty, cov9-fetchxml empty-value-typed-columns.*).
+ */
+function withoutNullParameters(op, kind, values) {
+  if (!NULL_PARAMETER_KINDS.has(kind) || !values.includes('')) return values;
+  if (EMPTY_VALUE_OPERATORS.has(op) && values[0] === '') return null;
+  if (op !== 'in') return values;
+  const left = values.filter((value) => value !== '');
+  return left.length ? left : null;
+}
 
 /**
  * Compile one operator into a predicate over the stored column value.
@@ -357,10 +405,19 @@ export function compileOperator(
   const collation = settings.collation ?? 'CI_AI';
   const timeZoneOffsetMinutes = conditionTimeZone(settings, definition);
   const options = { kind, collation, timeZoneOffsetMinutes };
+  values = withoutNullParameters(op, kind, values);
+  if (!values) return () => false;
+  if (kind === 'datetime') values = values.map((value) => conditionDateLiteral(value, definition, now));
+  // A GUID is compared in the form the platform reads it into, an empty one as Guid.Empty (live cov8-fetchxml
+  // guid-other-forms.*, cov9-fetchxml empty-value-typed-columns.key.*, owner.*).
+  if (kind === 'guid' || kind === 'lookup')
+    values = values.map((value) => (value === '' ? EMPTY_GUID : (conditionGuid(value) ?? value)));
   if (typeof timeZoneOffsetMinutes === 'function' && kind === 'datetime')
     values = values.map((value) => zonedLiteral(value, timeZoneOffsetMinutes));
   const first = values[0];
   validateOperatorOperands(op, operator, attribute, values, definition);
+  const choices = kind === 'multichoice' ? compileChoicesPredicate(op, values, collation) : null;
+  if (choices) return choices;
   const equal = (x, y) => valuesEqual(x, y, options);
   const compare = (x, y) => compareForFilter(x, y, options);
   return compileOperatorPredicate(op, operator, {
@@ -374,9 +431,18 @@ export function compileOperator(
     identity,
     settings,
     now,
+    dateOnly: isDateOnlyField(definition),
   });
 }
 
+/** The refusal of a hierarchical operator on a table without a hierarchical relationship. */
+export const notHierarchicalError = (table) =>
+  new DataError(
+    `This query uses a hierarchical operator, but the ${table} entity doesn't have a hierarchical relationship.`,
+    400,
+    'InvalidQuery',
+    { innerCode: '0x80047020', reason: 'HIERARCHY_NOT_HIERARCHICAL' },
+  );
 const identityKey = (value) => guidKey(scalar(value));
 const identityIds = (items) => new Set([...items].map((item) => guidKey(item) ?? String(item).toLowerCase()));
 
@@ -386,11 +452,7 @@ const identityIds = (items) => new Set([...items].map((item) => guidKey(item) ??
  * answer means the table or user has no hierarchy.
  */
 function compileIdentityOperator(op, { attribute, values, table, identity }) {
-  const hierarchyError = () =>
-    new DataError('The entity does not have a hierarchical relationship.', 400, 'InvalidQuery', {
-      innerCode: '0x80040203',
-      reason: 'HIERARCHY_NOT_HIERARCHICAL',
-    });
+  const hierarchyError = () => notHierarchicalError(table);
   const treeOf = (mode) => {
     const recordId = identityKey(values[0]);
     if (recordId == null) throw new DataError(nullMessage(attribute), 400, 'InvalidQuery');
@@ -456,6 +518,8 @@ export function compileColumnComparison(operator, { attribute, definition, setti
     timeZoneOffsetMinutes: Number(settings.timeZoneOffsetMinutes ?? 0),
   };
   return (x, y) => {
+    // A multi-select choice is compared with itself, whatever column is named (live open51 valueof.*, filter.7, open52).
+    if (options.kind === 'multichoice') return op === 'eq' && !isNullValue(x);
     if (isNullValue(x) || isNullValue(y)) return false;
     if (op === 'eq') return valuesEqual(x, y, options);
     if (op === 'ne') return !valuesEqual(x, y, options);
@@ -478,7 +542,7 @@ export const CRM_FUNCTIONS = {
   EqualUserId: { operator: 'eq-userid', values: 'none' },
   NotEqualUserId: { operator: 'ne-userid', values: 'none' },
   EqualUserLanguage: { operator: 'eq-userlanguage', values: 'none' },
-  EqualUserAuthContext: { operator: 'eq-userauthcontext', values: 'none' },
+  EqualUserAuthContext: { operator: 'eq-userauthcontext', values: 'none', recordFilterOnly: true },
   On: { operator: 'on', values: 'one' },
   OnOrAfter: { operator: 'on-or-after', values: 'one' },
   OnOrBefore: { operator: 'on-or-before', values: 'one' },
@@ -556,12 +620,18 @@ export const CRM_FUNCTIONS = {
   EqualRoleBusinessId: {
     operator: null,
     values: 'none',
+    recordFilterOnly: true,
     unsupported: "the business unit of the portal application user's security roles is not modelled",
   },
 };
 
 /** Case-insensitive helper used by OData string functions (contains/startswith/endswith). */
 export function stringFunctionMatcher(name, pattern, collation = 'CI_AI') {
+  const matches = stringMatcher(name, pattern, collation);
+  return (value, definition) =>
+    matches(fieldKind(definition) === 'multichoice' ? choicesText(choiceOptions(value)) : value);
+}
+function stringMatcher(name, pattern, collation) {
   const text = String(pattern ?? '');
   let like = `%${text}`;
   if (name === 'contains') like = `%${text}%`;

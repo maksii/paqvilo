@@ -35,14 +35,25 @@ test('Canvas runs trusted manifest-bound PCF, synchronizes outputs/events and pr
   );
   await write(
     'solution/Controls/tst_Invented.Editor/ControlManifest.xml',
-    '<manifest><control namespace="Invented" constructor="Editor" control-type="standard"><property name="Value" usage="bound" of-type="SingleLine.Text"/><event name="Saved"/><resources><code path="bundle.js" order="1"/></resources></control></manifest>',
+    `<manifest><control namespace="Invented" constructor="Editor" control-type="standard">
+      <property name="Value" usage="bound" of-type="SingleLine.Text"/>
+      <property name="IsCanvas" usage="input" of-type="TwoOptions" pfx-default-value="true"/>
+      <property name="Caption" usage="input" of-type="SingleLine.Text" pfx-default-value='"new default"'/>
+      <property name="DataSchema" usage="input" of-type="SingleLine.Text" hidden="true"/>
+      <property name="Data" usage="output" of-type="Object" default-value=""/>
+      <property-dependencies><property-dependency input="DataSchema" output="Data" required-for="schema"/></property-dependencies>
+      <event name="Saved"/><resources><code path="bundle.js" order="1"/></resources></control></manifest>`,
   );
   await write(
     'solution/Controls/tst_Invented.Editor/bundle.js',
     `window.ComponentFramework.registerControl('Invented.Editor',class {
+    async getOutputSchema(context){
+      window.schemaInputs=[context.parameters.IsCanvas.raw,context.parameters.Caption.raw];
+      return {Data:{type:'object',properties:{'Display Name':{type:'string'}}}};
+    }
     init(context,notify,state,element){this.context=context;this.notify=notify;this.value='';window.pcfInit=(window.pcfInit||0)+1;window.pcfHasWebApi=!!context.webAPI;this.button=document.createElement('button');this.button.textContent='PCF change';this.button.onclick=()=>{this.value='changed';notify();};element.append(this.button);this.event=document.createElement('button');this.event.textContent='PCF event';this.event.onclick=()=>this.context.events.Saved();element.append(this.event);}
-    updateView(context){this.context=context;this.value=context.parameters.Value.raw;}
-    getOutputs(){return {Value:this.value};}
+    updateView(context){(window.pcfViews??=[]).push([...context.updatedProperties]);this.context=context;this.value=context.parameters.Value.raw;}
+    getOutputs(){return {Value:this.value,Data:{'Display Name':this.value+' object'}};}
     destroy(){window.pcfDestroy=(window.pcfDestroy||0)+1;}
   });`,
   );
@@ -57,8 +68,9 @@ test('Canvas runs trusted manifest-bound PCF, synchronizes outputs/events and pr
           ComponentName: tst_Invented.Editor
           Properties:
             Value: ="initial"
+            Caption: ="saved default"
             Saved: =Set(events, events + 1)
-            OnChange: =Set(output, Self.Value)
+            OnChange: =Set(output, Self.Value); Set(title, Self.Data.'Display Name')
             Width: =250
             Height: =80
       - Result:
@@ -104,12 +116,17 @@ test('Canvas runs trusted manifest-bound PCF, synchronizes outputs/events and pr
   await page.getByTestId('canvas-start').click();
   await page.getByText('PCF change', { exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[data-control="Result"]')?.textContent === 'changed:0');
+  const views = await page.evaluate(() => window.pcfViews);
+  assert.deepEqual(views.at(-1).toSorted(), ['Data', 'Value']);
   await page.getByText('PCF event', { exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[data-control="Result"]')?.textContent === 'changed:1');
+  assert.deepEqual(await page.evaluate(() => window.pcfViews), views);
   assert.equal(await page.evaluate(() => window.pcfInit), 1);
   assert.equal(await page.evaluate(() => window.pcfHasWebApi), false);
+  assert.deepEqual(await page.evaluate(() => window.schemaInputs), [true, 'saved default']);
   const state = await (await context.request.get(new URL('/_apps/api/canvas/invented', sim.appsUrl).href)).json();
   assert.equal(state.variables.output, 'changed');
+  assert.equal(state.variables.title, 'changed object');
   await page.locator('[data-control="Next"]').click();
   await page.waitForFunction(() => window.pcfDestroy === 1);
   assert.deepEqual(errors, []);

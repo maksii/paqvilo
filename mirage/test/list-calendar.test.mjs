@@ -241,6 +241,16 @@ test("a fixed-zone calendar feed sends user-local instants as the zone's wall cl
   assert.equal('url' in winter || 'allDay' in winter, false);
 });
 
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a LOCATION line with the markup of the value follows X-ALT-DESC
+test('the iCalendar file has the location after the alternative description', () => {
+  const start = Date.UTC(2026, 0, 1, 9);
+  const event = { id: 'event-1', title: 'Visit', start, end: start + 3_600_000, description: 'D <b>x</b> a & b' };
+  const lines = calendarIcs([{ ...event, location: 'L <b>x</b> a & b' }]).split('\r\n');
+  const at = lines.indexOf('X-ALT-DESC;FMTTYPE=text/html:D <b>x</b> a & b');
+  assert.deepEqual(lines.slice(at + 1, at + 3), ['LOCATION:L <b>x</b> a & b', 'BEGIN:VALARM']);
+  for (const location of [null, '']) assert.doesNotMatch(calendarIcs([{ ...event, location }]), /^LOCATION/m);
+});
+
 // @test-kind security: a bare carriage return in calendar text cannot start a new iCalendar line.
 test('calendar text with bare carriage returns cannot forge iCalendar lines', () => {
   const start = Date.UTC(2026, 0, 1, 9),
@@ -251,6 +261,7 @@ test('calendar text with bare carriage returns cannot forge iCalendar lines', ()
         start,
         end: start + 3_600_000,
         description: 'x\rEND:VEVENT\rBEGIN:VEVENT\rUID:forged',
+        location: 'y\rEND:VEVENT',
       },
     ]);
   assert.doesNotMatch(ics, /\r(?!\n)/);

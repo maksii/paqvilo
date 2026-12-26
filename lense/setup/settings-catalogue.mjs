@@ -18,6 +18,29 @@ const MIRAGE = {
       'connectorScripts:\n  - connector: x_5finventedapi\n    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\n',
   },
   port: { kind: 'number', stage: 2, example: 'port: 0\n' },
+  stateFile: { kind: 'string', stage: 10, example: 'stateFile: .paqvilo/invented/state.json\n' },
+  browser: { kind: 'object', stage: 10, example: 'browser:\n  profile: invented-work\n' },
+  startupTimeout: { kind: 'number', stage: 10, example: 'startupTimeout: 300000\n' },
+  preStart: { kind: 'list', stage: 10, example: 'preStart:\n  - [node, scripts/prepare.mjs]\n' },
+  nodeHeapMb: { kind: 'number', stage: 10, example: 'nodeHeapMb: 8192\n' },
+  companionServices: {
+    kind: 'list',
+    stage: 5,
+    example: 'companionServices:\n  - name: worker\n    command: [node, worker.mjs]\n    readinessPath: /ready\n',
+  },
+  profiles: { kind: 'object', stage: 5, example: 'profiles:\n  team-a:\n    preset: invented-starter\n' },
+  operations: {
+    kind: 'object',
+    stage: 8,
+    example:
+      'operations:\n  cloud-flow:00000000-0000-4000-8000-000000000001:\n    mode: exported\n    activation: local-enabled\n',
+  },
+  operationGroups: {
+    kind: 'object',
+    stage: 8,
+    example:
+      'operationGroups:\n  no-mail:\n    operations:\n      plugin-step:00000000-0000-4000-8000-000000000002:\n        mode: placeholder\n    pluginRules:\n      invented-mail-rule: false\n',
+  },
   preset: { kind: 'string', stage: 5, example: 'preset: invented-starter\n' },
   presetMode: { kind: 'choice', choices: ['bootstrap', 'always'], stage: 5, example: 'presetMode: bootstrap\n' },
   presetConfiguration: {
@@ -29,16 +52,26 @@ const MIRAGE = {
   confinePortalPages: { kind: 'boolean', stage: 2, example: 'confinePortalPages: true\n' },
   externalAssets: { kind: 'boolean', stage: 2, example: 'externalAssets: false\n' },
   externalFrameOrigins: { kind: 'list', stage: 2, example: 'externalFrameOrigins:\n  - https://media.example.test\n' },
+  localResources: {
+    kind: 'list',
+    stage: 2,
+    example: 'localResources:\n  - url: https://cdn.example.test/library.js\n    file: ./local/library.js\n',
+  },
   observed: {
     kind: 'object',
     stage: 3,
-    example: 'observed:\n  loginPath: /SignIn\n  evidence: Invented capture note, 2026-01-01\n',
+    example: 'observed:\n  loginPath: /login\n',
   },
   dataModel: { kind: 'choice', choices: ['standard', 'enhanced'], stage: 3, example: 'dataModel: enhanced\n' },
-  compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: false\n' },
+  compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: true\n' },
   head: { kind: 'object', stage: 2, example: 'head:\n  stylesheets:\n    - ./local/invented-theme.css\n' },
   render: { kind: 'object', stage: 2, example: 'render:\n  timeLimitMs: 60000\n' },
   trace: { kind: 'object', stage: 10, example: 'trace:\n  level: summary\n  traces: 500\n' },
+  time: {
+    kind: 'object',
+    stage: 10,
+    example: "time:\n  situations:\n    quarter-end:\n      server: '2026-12-31T16:00:00Z'\n",
+  },
   logs: { kind: 'object', stage: 10, example: 'logs:\n  retain: 2000\n' },
   sourceMaps: { kind: 'boolean', stage: 10, example: 'sourceMaps: true\n' },
   personaContexts: { kind: 'object', stage: 6, example: 'personaContexts:\n  maxInstances: 4\n' },
@@ -57,7 +90,7 @@ const MIRAGE = {
   platform: {
     kind: 'object',
     stage: 2,
-    example: 'platform:\n  QueryLinkEntityLimit: 15\n  evidence: Invented support note\n',
+    example: 'platform:\n  QueryLinkEntityLimit: 15\n',
   },
   uploadedAssemblies: {
     kind: 'choice',
@@ -66,6 +99,14 @@ const MIRAGE = {
     example: 'uploadedAssemblies: placeholder\n',
   },
   pluginAssemblyBuilds: { kind: 'string', stage: 9, example: 'pluginAssemblyBuilds: ./build/plugins\n' },
+  pluginAssemblySources: {
+    kind: 'list',
+    stage: 9,
+    example: 'pluginAssemblySources:\n  - ./src/plugins\n  - { sourceRoot: ../shared/plugins }\n',
+  },
+  pluginOutbound: { kind: 'object', stage: 9, example: 'pluginOutbound:\n  allow: loopback\n' },
+  publicOrigins: { kind: 'list', stage: 9, example: 'publicOrigins:\n  - https://portal.example.com\n' },
+  webhookOrigins: { kind: 'list', stage: 9, example: 'webhookOrigins:\n  - http://backend:8080\n' },
   pluginSandboxAssemblies: { kind: 'string', stage: 9, example: 'pluginSandboxAssemblies: ./sandbox-assemblies\n' },
   dataverse: {
     kind: 'object',
@@ -103,7 +144,7 @@ const MIRAGE = {
   connections: {
     kind: 'object',
     stage: 8,
-    example: 'connections:\n  invented-fixture:\n    provider: fixture\n    evidence: Invented local fixture\n',
+    example: 'connections:\n  invented-fixture:\n    provider: fixture\n',
   },
   secrets: {
     kind: 'object',
@@ -120,7 +161,7 @@ const MIRAGE = {
     kind: 'object',
     stage: 8,
     example:
-      'providers:\n  storage:\n    invented-disk:\n      kind: local-disk\n  routes:\n    dataverseFiles: invented-disk\n    annotations: invented-disk\n  messaging:\n    invented-bus:\n      kind: local-queue\n    endpoints:\n      x-invented-endpoint: invented-bus/x_invented_queue\n  outbox:\n    kind: local\n',
+      'providers:\n  storage:\n    invented-disk:\n      kind: local-disk\n  routes:\n    dataverseFiles: invented-disk\n    annotations: invented-disk\n  messaging:\n    invented-bus:\n      kind: local-queue\n    endpoints:\n      x-invented-endpoint: invented-bus/x_invented_queue\n  outbox:\n    kind: local\n  azureEndpoints: true\n',
   },
   canvas: { kind: 'object', stage: 3, example: 'canvas:\n  enabled: true\n  sources:\n    - ./canvas/x_invented\n' },
   pcf: {
@@ -133,6 +174,8 @@ const MIRAGE = {
 // A secret-bearing member of a non-redacted key: the application secret is an environment variable name.
 // What a reference looks like for each references-only key (secret-resolver.mjs, connector-runtime.mjs, mirage/docs/dataverse-api.md).
 const REDACT_HELP = {
+  companionServices:
+    'Use only trusted commands. Reference local credentials with placeholders and keep literal secrets out of the project.',
   secrets:
     'References only: each <vault>/<secret> entry names an environment variable (variable: NAME) or carries source: protected with a protectedValue written by the secrets CLI. Validation refuses value and secret fields.',
   connections:
@@ -233,6 +276,20 @@ const ROOT = [
   ['editor', 'string', 10, 'Editor command used by "open in editor".', 'editor: code\n'],
   ['sourceMaps', 'boolean', 10, 'Map overlaid resources back to source files.', 'sourceMaps: true\n'],
   [
+    'organizations',
+    'object',
+    2,
+    'Websites that share one simulated Dataverse and one preview: portals lists them; stateFile and the shared Solutions, data packs, simulation and services sit here, not under a member site.',
+    'organizations:\n  invented-org:\n    portals: [invented-portal, invented-partner]\n    solutionRoots:\n      - ./solutions/x_core\n',
+  ],
+  [
+    'tenants',
+    'object',
+    2,
+    'Sites with an organization each (own rows, data packs and state), whose users sign in once at the authority of one of them.',
+    'tenants:\n  contoso:\n    sites: [invented-sales, invented-service]\n    users:\n      - domainname: ada@contoso.example\n        fullname: Ada Example\n        roles: [System Administrator]\n',
+  ],
+  [
     'defaults',
     'object',
     2,
@@ -245,16 +302,42 @@ const SITE = [
   ['source', 'string', 3, 'Portal export folder, relative to sourceRoot.', 'source: ./portal-export\n'],
   ['defaultEnv', 'string', 4, 'Environment used when a command names none.', 'defaultEnv: dev\n'],
   [
+    'sourceProfiles',
+    'object',
+    3,
+    'Other checkouts of this site by name: portal, solutions and plugins, each a repo, worktree or branch.',
+    'sourceProfiles:\n  next:\n    portal: { repo: ../portal-next }\n',
+  ],
+  [
+    'sourceProfile',
+    'string',
+    3,
+    'The source profile used when a command and environment name none.',
+    'sourceProfile: default\n',
+  ],
+  [
     'environments',
     'object',
     4,
-    'Live origins by name; caution marks real data.',
+    'Live origins by name, each a URL or url with caution (real data), baseline, scope, startPath, deploymentProfile and sourceProfile.',
     'environments:\n  dev:\n    url: https://invented-portal.example.test\n    caution: false\n',
   ],
   ['startPath', 'string', 4, 'First page Lense opens.', 'startPath: /\n'],
-  ['webFiles', 'object', 4, 'Web file overlay switches.', 'webFiles:\n  enabled: true\n'],
-  ['inline', 'object', 4, 'Inline block overlay switches.', 'inline:\n  enabled: true\n'],
-  ['markup', 'object', 4, 'Markup overlay switches.', 'markup:\n  enabled: true\n'],
+  [
+    'webFiles',
+    'object',
+    4,
+    'Web file overlay: enabled, and exclude (URL globs left online).',
+    'webFiles:\n  enabled: true\n',
+  ],
+  [
+    'inline',
+    'object',
+    4,
+    'Inline block overlay: enabled, kinds, minSimilarity and injectMissingPageBlocks.',
+    'inline:\n  enabled: true\n',
+  ],
+  ['markup', 'object', 4, 'Markup overlay: enabled, kinds and baseline (a Git ref).', 'markup:\n  enabled: true\n'],
   [
     'scope',
     'choice',
@@ -270,9 +353,25 @@ const SITE = [
     'Route rules mapping URL paths to local files or folders.',
     'routes:\n  - url: /assets/**\n    dir: web-files\n',
   ],
+  [
+    'analysis',
+    'object',
+    10,
+    'Static analysis limits of this site (limits: files, directories, entries, fileBytes, archiveBytes, totalBytes, roots).',
+    'analysis:\n  limits:\n    files: 100000\n',
+  ],
 ];
 const PROJECT = [
   ['version', 'number', 1, 'Project file version (2 accepts every current key).', 'version: 2\n'],
+  [
+    'catalogue',
+    'string',
+    1,
+    'Settings file whose site this dataverse-api or model-driven project inherits. Use catalogue or extends, not both.',
+    'catalogue: ../paqvilo.config.yml\n',
+  ],
+  ['extends', 'string', 1, 'Another name of catalogue. Use one of the two.', 'extends: ../paqvilo.config.yml\n'],
+  ['site', 'string', 1, 'The site of the catalogue to inherit; without it, its default site.', 'site: invented-api\n'],
   ['defaultPortal', 'string', 3, 'Portal used when a command names none.', 'defaultPortal: invented-portal\n'],
   [
     'portals',
@@ -301,6 +400,21 @@ const PROJECT = [
   ['stateDirectory', 'string', 10, 'Folder for local runtime state.', 'stateDirectory: .paqvilo/state\n'],
 ];
 
+// The page that documents the keys inside a value, linked beside the setting.
+const GUIDES = {
+  organizations: 'mirage/docs/toolkit-integration.md#shared-organizations',
+  tenants: 'mirage/docs/toolkit-integration.md#several-organizations-behind-one-authority',
+  sourceProfiles: 'docs/configuration.md#choose-an-existing-checkout-for-each-environment',
+  sourceProfile: 'docs/configuration.md#choose-an-existing-checkout-for-each-environment',
+  environments: 'docs/configuration.md#lense-catalogue-settings',
+  webFiles: 'docs/configuration.md#lense-catalogue-settings',
+  inline: 'docs/configuration.md#lense-catalogue-settings',
+  markup: 'docs/configuration.md#lense-catalogue-settings',
+  analysis: 'docs/static-analysis.md#bounded-local-inventory',
+  observed: 'docs/configuration.md#observed-platform-behaviour',
+};
+const guide = (key) => (GUIDES[key] ? { guide: GUIDES[key] } : {});
+
 const row = ([key, kind, stage, doc, example, choices], scope) => ({
   key,
   scope,
@@ -312,6 +426,7 @@ const row = ([key, kind, stage, doc, example, choices], scope) => ({
   ...(choices ? { choices } : {}),
   example,
   stage,
+  ...guide(key),
 });
 function mirageEntry(key, scope) {
   const setting = MIRAGE_SETTINGS[key],
@@ -328,6 +443,7 @@ function mirageEntry(key, scope) {
     ...(meta.choices ? { choices: meta.choices } : {}),
     example: meta.example,
     stage: meta.stage,
+    ...guide(key),
   };
 }
 

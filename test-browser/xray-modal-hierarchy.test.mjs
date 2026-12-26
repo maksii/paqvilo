@@ -102,6 +102,20 @@ test('opening, replacing and reopening an actual modal form keeps field context 
       return null;
     },
   });
+  // The full source report is held until the first field is picked: X-ray then knows the field from Mirage's own render
+  // record alone, and its containers only once the report is there.
+  const reportGate = Promise.withResolvers();
+  t.after(() => reportGate.resolve());
+  const get = context.request.get.bind(context.request);
+  let heldReports = 0;
+  context.request.get = async (url, ...rest) => {
+    const { pathname, searchParams } = new URL(url, app.url);
+    if (pathname.endsWith('/page-resources') && searchParams.get('view') !== 'summary') {
+      heldReports++;
+      await reportGate.promise;
+    }
+    return get(url, ...rest);
+  };
   await page.goto(app.url);
   await page.getByRole('button', { name: 'Open editor', exact: true }).click();
   const input = page.frameLocator('iframe[title=Editor]').locator('#fx_title');
@@ -129,10 +143,32 @@ test('opening, replacing and reopening an actual modal form keeps field context 
     return page.evaluate(() => document.getElementById('paqvilo-xray').__px.selection());
   };
   await select();
-  await page.waitForFunction(() => {
-    const identity = document.getElementById('paqvilo-xray').__px.selection();
-    return identity?.evidence.owner.status === 'exact' && identity.evidence.owner.component.entity === 'fx_widget';
-  });
+  const ownerIs = (entity) =>
+    page.waitForFunction((entity) => {
+      const evidence = document.getElementById('paqvilo-xray').__px.selection()?.evidence;
+      return evidence?.owner.status === 'exact' && evidence.owner.component.entity === entity;
+    }, entity);
+  // The owner and the containers arrive apart: the containers need the source report.
+  const identified = async (entity, formId) => {
+    await ownerIs(entity);
+    await page.waitForFunction(
+      (formId) =>
+        document
+          .getElementById('paqvilo-xray')
+          .__px.selection()
+          ?.evidence.enclosing.some((row) => row.component.kind === 'basic-form' && row.component.id === formId),
+      formId,
+    );
+  };
+  await ownerIs('fx_widget');
+  assert.equal(heldReports, 1);
+  assert.deepEqual(
+    await page.evaluate(() => document.getElementById('paqvilo-xray').__px.selection().evidence.enclosing),
+    [],
+    'without the source report the field has no containers yet',
+  );
+  reportGate.resolve();
+  await identified('fx_widget', 'widget-edit');
   const selected = await page.evaluate(() => document.getElementById('paqvilo-xray').__px.selection());
   assert.equal(selected.evidence.owner.status, 'exact');
   assert.equal(selected.evidence.owner.component.entity, 'fx_widget');
@@ -183,10 +219,7 @@ test('opening, replacing and reopening an actual modal form keeps field context 
   await input.waitFor();
   await select();
   // The reopened frame's evidence arrives after its document, like the first one's.
-  await page.waitForFunction(() => {
-    const identity = document.getElementById('paqvilo-xray').__px.selection();
-    return identity?.evidence.owner.status === 'exact' && identity.evidence.owner.component.entity === 'fx_widget';
-  });
+  await identified('fx_widget', 'widget-edit');
   const reopened = await page.evaluate(() => document.getElementById('paqvilo-xray').__px.selection());
   assert.notEqual(reopened.evidence.scope.documentId, selected.evidence.scope.documentId);
   assert.equal(reopened.evidence.owner.component.entity, 'fx_widget');
@@ -208,10 +241,7 @@ test('opening, replacing and reopening an actual modal form keeps field context 
   );
   await input.waitFor();
   await select();
-  await page.waitForFunction(() => {
-    const identity = document.getElementById('paqvilo-xray').__px.selection();
-    return identity?.evidence.owner.status === 'exact' && identity.evidence.owner.component.entity === 'fx_other';
-  });
+  await identified('fx_other', 'other-editor');
   const hydrated = await page.evaluate(() => document.getElementById('paqvilo-xray').__px.selection());
   assert.equal(hydrated.evidence.owner.status, 'exact');
   assert.equal(hydrated.evidence.owner.component.entity, 'fx_other');

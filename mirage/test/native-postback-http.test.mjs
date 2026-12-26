@@ -1,4 +1,5 @@
 // @test-kind contract: the native postback HTTP transport (postback, JSON, attach-file staging and CSRF) answers as the Paqvilo runtime designs it.
+import { actionDuringPublication, reloadDuringAction } from './support/source-refresh-gate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -312,6 +313,43 @@ test('unknown, ambiguous and repeated lookup targets cannot mutate the selected 
   }
 });
 
+// @test-kind contract: a lookup postback that cannot be bound names the column, the tables and the candidate relationships
+test('an unresolved or ambiguous lookup names its column, posted table and candidate relationships', async (t) => {
+  const { app, post, controls } = await fixture(t, { lookup: true });
+  const candidates = 'candidate relationships: customer_account (account), customer_contact (contact).';
+  const refused = async (targets) => {
+    const response = await post(
+      { title: 'Must not save', customerid: 'owned-account' },
+      targets.map((value) => [controls.names + 'customerid_entityname', value]),
+    );
+    assert.equal(response.status, 400);
+    return (await response.text()).replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+  };
+  const column = "column 'customerid' of table 'sample'";
+  const message = (reason, posted) => `${reason}: ${column}, posted lookup table ${posted}; ${candidates}`;
+  const unresolved = 'Native lookup target is unresolved';
+  assert.ok((await refused(['x_unknown'])).includes(message(unresolved, "'x_unknown'")));
+  assert.ok((await refused([])).includes(message(unresolved, 'none')));
+  assert.ok(
+    (await refused(['account', 'contact'])).includes(message('Ambiguous native lookup target', "'account', 'contact'")),
+  );
+  // A posted value is bounded and escaped where it is shown.
+  const hostile = '<script>' + 'x'.repeat(400);
+  const page = await post({ title: 'Must not save', customerid: 'owned-account' }, [
+    [controls.names + 'customerid_entityname', hostile],
+  ]);
+  const text = await page.text();
+  assert.ok(!text.includes('<script>x'));
+  assert.ok(!text.includes('x'.repeat(200)));
+  // A missing relationship in the mappings.
+  app.store.state.mappings.sample.relationships = {};
+  assert.ok(
+    (await refused(['account'])).includes(
+      `${unresolved}: ${column}, posted lookup table 'account'; candidate relationships: none.`,
+    ),
+  );
+});
+
 test('native field validation renders HTML200 with posted escaped values and no saved change', async (t) => {
   const { app, post } = await fixture(t);
   const response = await post({ title: '', description: '<script>unexecuted</script>', count: 'bad' });
@@ -407,25 +445,26 @@ test('a page whose second entityform tag is not rendered refuses a postback addr
   );
 });
 
-// @test-kind contract: the rendered local state button uses the form action endpoint and rechecks author-owned FetchXML before a write.
+// @test-kind contract: the form action endpoint, which the buttons of the table-specific actions use, rechecks author-owned FetchXML before a write. The button of Activate posts to its service (recorded 2026-12-24 on a Power Pages site, two runs).
 test('a filtered state action refuses a stale button request and updates only the selected eligible record', async (t) => {
   const { app, route } = await fixture(t, {
     actionSettings: {
       Actions: [
         {
-          Type: 'DeactivateAction',
-          ButtonLabel: 'Close entry',
+          Type: 'ActivateAction',
+          ButtonLabel: 'Reopen entry',
           FilterCriteria:
             '<fetch><entity name="sample"><attribute name="sampleid"/><filter><condition attribute="title" operator="eq" value="Second"/></filter></entity></fetch>',
         },
       ],
     },
   });
+  for (const row of ['first-row', 'second-row'])
+    await app.store.update('sample', row, { statecode: 1, statuscode: 2 }, { admin: true });
   const page = await (await fetch(app.url + route)).text();
-  const button = page.match(/<button[^>]*data-pp-form-action="deactivate"[^>]*>/)?.[0];
-  assert.ok(button, 'the matching record has a form-bound button');
-  const submitUrl = button.match(/data-url="([^"]+)"/)[1];
-  assert.equal(submitUrl, '/__sim/forms/entityform/second/submit');
+  assert.match(page, /<button class="activate-link [^"]*" data-url="\/_services\/action-activate\//);
+  assert.match(page, /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:true,/);
+  const submitUrl = '/__sim/forms/entityform/second/submit';
   const script = await fs.readFile(new URL('../lib/entity-grid-compat.js', import.meta.url), 'utf8');
   const begin = script.indexOf('  function formActionClick(');
   const end = script.indexOf("  document.addEventListener('click'", begin);
@@ -447,7 +486,7 @@ test('a filtered state action refuses a stale button request and updates only th
       closest: () => ({ closest: () => control }),
       getAttribute: (name) => (name === 'data-url' ? submitUrl : null),
       classList: { contains: () => false },
-      dataset: { ppFormAction: 'deactivate', ppActionIndex: button.match(/data-pp-action-index="([0-9]+)"/)[1] },
+      dataset: { ppFormAction: 'activate', ppActionIndex: '0' },
     };
     await click({ target: { closest: () => rendered }, preventDefault() {} });
     return response;
@@ -457,20 +496,23 @@ test('a filtered state action refuses a stale button request and updates only th
   const stale = await submit();
   assert.equal(stale.status, 403);
   assert.equal((await stale.json()).error.code, 'FormActionNotEnabled');
-  assert.doesNotMatch(await (await fetch(app.url + route)).text(), /data-pp-form-action="deactivate"/);
-  assert.notEqual(app.store.state.tables.sample[1].statecode, 1);
+  // The button is hidden by the page script, not absent (recorded 2026-12-24, two runs).
+  const ineligible = await (await fetch(app.url + route)).text();
+  assert.match(ineligible, /<button class="activate-link /);
+  assert.match(ineligible, /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:false,/);
+  assert.equal(app.store.state.tables.sample[1].statecode, 1);
 
   await app.store.update('sample', 'second-row', { title: 'Second' }, { admin: true });
   const other = await submit('first-row');
   assert.equal(other.status, 403);
   assert.equal((await other.json()).error.code, 'FormRecordMismatch');
   assert.equal((await submit()).status, 200);
-  assert.equal(app.store.state.tables.sample[1].statecode, 1);
-  assert.equal(app.store.state.tables.sample[1].statuscode, 2);
-  assert.notEqual(app.store.state.tables.sample[0].statecode, 1);
+  assert.equal(app.store.state.tables.sample[1].statecode, 0);
+  assert.equal(app.store.state.tables.sample[1].statuscode, 1);
+  assert.equal(app.store.state.tables.sample[0].statecode, 1);
 });
 
-test('a local state action rolls back when a source publication starts during its write', async (t) => {
+test('a local state action writes nothing when a publication is waiting, and commits when a reload starts during its write', async (t) => {
   const { app, root } = await fixture(t, { actionSettings: { Actions: [{ Type: 'DeactivateAction' }] } });
   const actionRequest = () =>
     fetch(app.url + '/__sim/forms/entityform/second/submit', {
@@ -483,43 +525,24 @@ test('a local state action rolls back when a source publication starts during it
         query: { secondrow: 'second-row' },
       }),
     });
-  const wrote = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const publishing = Promise.withResolvers();
-  t.signal.addEventListener('abort', release.resolve, { once: true });
-  const records = app.store.recordPipeline;
-  const update = records.updateInternal.bind(records);
-  const updateMock = t.mock.method(records, 'updateInternal', async (...args) => {
-    const value = await update(...args);
-    wrote.resolve();
-    await release.promise;
-    return value;
-  });
-  const formSource = path.join(root, 'Second.basicform.yml');
-  const readFile = fs.readFile.bind(fs);
-  const readMock = t.mock.method(fs, 'readFile', (file, ...args) => {
-    if (path.resolve(String(file)).toLowerCase() === formSource.toLowerCase()) publishing.resolve();
-    return readFile(file, ...args);
-  });
-
-  const pending = actionRequest();
-  let reload;
-  try {
-    await Promise.race([wrote.promise, pending.then(() => assert.fail('The action never entered its write'))]);
-    reload = app.reload();
-    await Promise.race([publishing.promise, reload.then(() => assert.fail('Reload never read the form source'))]);
-  } finally {
-    release.resolve();
-  }
-  const response = await pending;
-  await reload;
-  updateMock.mock.restore();
-  readMock.mock.restore();
+  const write = [app.store.recordPipeline, 'updateInternal'];
+  const update = t.mock.method(...write);
+  const response = await actionDuringPublication(t, { app, start: actionRequest });
+  assert.equal(update.mock.callCount(), 0, 'the refused action never wrote');
+  update.mock.restore();
   assert.equal(response.status, 409);
   assert.equal((await response.json()).error.code, 'SourceRefreshConflict');
   assert.notEqual(app.store.state.tables.sample[1].statecode, 1);
-  assert.equal((await actionRequest()).status, 200);
-  assert.equal(app.store.state.tables.sample[1].statecode, 1);
+  const { revision } = app.state().status;
+  const committed = await reloadDuringAction(t, {
+    app,
+    sourcePath: path.join(root, 'Second.basicform.yml'),
+    write,
+    start: actionRequest,
+  });
+  assert.equal(committed.status, 200, await committed.text());
+  assert.equal(app.store.state.tables.sample[1].statecode, 1, 'the reload keeps the committed action');
+  assert.ok(app.state().status.revision > revision, 'the reload published after it');
 });
 
 test('default JSON route and JSON profile remain unchanged', async (t) => {
@@ -879,7 +902,12 @@ test('the attach-file API stages a file under an annotation id only with the tok
         `/_api/file/UploadFileBlock/note?chunkSize=3&fileSize=3&formId=f&formType=basic&noteId=${AnnotationId}&offset=${offset}`,
       { method: 'PUT', headers: { ...headers, 'x-ms-file-continuation-token': token }, body: 'abc' },
     );
-  assert.equal((await block(0, 'forged')).status, 404);
+  // @test-kind security+observation: recorded 2026-12-24 on a Power Pages site, two runs: an invented continuation token on the visitor's own upload is refused with 400 AU00036
+  await t.test('a forged continuation token on an own upload answers 400 AU00036', async () => {
+    const forged = await block(0, 'forged');
+    assert.equal(forged.status, 400);
+    assert.equal(await forged.text(), '{"ErrorCode":"AU00036","ErrorMessage":null}');
+  });
   assert.equal((await block(1)).status, 400);
   assert.equal((await block(0)).status, 204);
 });
@@ -1111,12 +1139,22 @@ test('staged files stay private to the browser visitor and persona that initiali
   const second = { ...first };
   const staged = await initializeFile(app, first).then((response) => response.json());
   await initializeFile(app, second).then((response) => response.arrayBuffer());
-  const block = (headers) =>
-    fetch(app.url + `/_api/file/UploadFileBlock/note?noteId=${staged.AnnotationId}&offset=0`, {
+  const block = (headers, { id = staged.AnnotationId, token = staged.FileContinuationToken } = {}) =>
+    fetch(app.url + `/_api/file/UploadFileBlock/note?noteId=${id}&offset=0`, {
       method: 'PUT',
-      headers: { ...headers, 'x-ms-file-continuation-token': staged.FileContinuationToken },
+      headers: { ...headers, 'x-ms-file-continuation-token': token },
       body: 'abc',
     });
+  // Someone else's upload cannot be told from an unknown one, whatever token is sent.
+  const answers = await Promise.all(
+    [{}, { token: 'forged' }, { id: '00000000-0000-4000-8000-000000000000' }].map(async (upload) => {
+      const response = await block(second, upload);
+      return [response.status, (await response.json()).error];
+    }),
+  );
+  assert.equal(answers[0][0], 404);
+  assert.deepEqual(answers[1], answers[0]);
+  assert.deepEqual(answers[2], answers[0]);
   assert.equal(
     (await block(second)).status,
     404,

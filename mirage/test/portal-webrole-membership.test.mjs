@@ -74,7 +74,7 @@ function files({ contactRights = ['read', 'append', 'appendto', 'write'], compon
   };
 }
 
-async function site(t, options = {}, { directory = null, stateFile = null } = {}) {
+async function site(t, options = {}, { directory = null, stateFile = null, ...simulatorOptions } = {}) {
   let sourceDir = directory;
   if (!sourceDir) {
     sourceDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-webrole-membership-'));
@@ -90,6 +90,7 @@ async function site(t, options = {}, { directory = null, stateFile = null } = {}
     watch: false,
     port: 0,
     ...(stateFile ? { stateFile } : {}),
+    ...simulatorOptions,
     initial: {
       mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' } },
       tables: {
@@ -103,7 +104,7 @@ async function site(t, options = {}, { directory = null, stateFile = null } = {}
         mode: 'local',
         pageMode: 'local',
         permissionSource: 'exported',
-        contactRoles: [{ contactId: CONTACT, roleId: RUNNER }],
+        contactRoles: (options.heldRoles ?? [RUNNER]).map((roleId) => ({ contactId: CONTACT, roleId })),
         live: {},
         endpoints: [],
       },
@@ -163,6 +164,12 @@ test('a refused membership $ref leaves the memberships unchanged', async (t) => 
     assert.deepEqual(await fixture.roles(), ['Runner'], label);
     assert.equal(fixture.app.store.state.tables.powerpagecomponent_mspp_webrole_contact, undefined, label);
   }
+  // A role that the contact holds is not removed without Write on the contact either.
+  const held = await site(t, { contactRights: ['read', 'append', 'appendto'], heldRoles: [RUNNER, TARGET] });
+  assert.deepEqual(await held.roles(), ['Runner', 'Target']);
+  const removal = await held.disassociate();
+  assert.deepEqual([removal.status, removal.error?.code], [403, '90040103']);
+  assert.deepEqual(await held.roles(), ['Runner', 'Target']);
   // The intersect itself is never a writable table of the portal Web API.
   const fixture = await site(t);
   const direct = await fixture.call('POST', '/_api/powerpagecomponent_mspp_webrole_contacts', {
@@ -195,13 +202,44 @@ test('a permitted membership $ref changes the roles every portal surface reads a
       .map((row) => row.powerpagecomponentid)
       .sort();
   assert.deepEqual(links(), [RUNNER, TARGET]);
+  // As an earlier release stored it.
+  const intersect = 'powerpagecomponent_mspp_webrole_contact';
+  await first.app.store.transact(() => {
+    first.app.store.state.mappings[intersect].entitySet = `${intersect}s`;
+  });
   await first.app.close();
 
   const second = await site(t, {}, { directory: first.sourceDir, stateFile });
   assert.deepEqual(await second.roles(), ['Runner', 'Target'], 'the stored membership after a restart');
+  assert.equal(second.app.store.resolveMapping(intersect).entitySet, `${intersect}set`);
   assert.equal((await second.disassociate()).status, 204);
   assert.deepEqual(await second.roles(), ['Runner']);
   assert.deepEqual(await second.reads(), { contacts: ['Invented contact'], roles: ['Runner'] });
   assert.equal((await second.disassociate()).status, 204, 'removing an absent link changes nothing');
   assert.deepEqual(await second.roles(), ['Runner']);
+});
+
+// @test-kind contract: the stored memberships are private runtime state at every simulation level (mirage/docs/simulation-levels.md).
+test('a permitted membership $ref works at every simulation level, without a pack DATA owner', async (t) => {
+  const stateDirectory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-webrole-membership-levels-'));
+  ownedFixture(t).remove(() => fs.rm(stateDirectory, { recursive: true, force: true }));
+  for (const level of ['dry-run', 'simulation', 'deep']) {
+    const options = { simulation: { level }, stateFile: path.join(stateDirectory, level, 'state.json') };
+    const fixture = await site(t, {}, options);
+    assert.equal((await fixture.associate()).status, 204, level);
+    assert.deepEqual(await fixture.roles(), ['Runner', 'Target'], level);
+    assert.equal((await fixture.disassociate()).status, 204, level);
+    assert.deepEqual(await fixture.roles(), ['Runner'], level);
+    if (level !== 'dry-run') continue;
+    // Another runtime takes the exported state, although its own has no such table yet.
+    const state = await (await fetch(`${fixture.app.adminOrigin}/_sim/api/state/export`)).text();
+    const other = await site(t, {}, { simulation: { level } });
+    const imported = await fetch(`${other.app.adminOrigin}/_sim/api/state/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': other.app.csrf },
+      body: state,
+    });
+    assert.equal(imported.status, 200, await imported.text());
+    assert.deepEqual(await other.roles(), ['Runner']);
+  }
 });

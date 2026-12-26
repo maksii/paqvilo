@@ -9,6 +9,7 @@ import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { createFlowRunStore, createHostFlowRuns } from '../lib/flow-runs.mjs';
 import { createFlowRoutes } from '../lib/sim-flow-routes.mjs';
 import { redactSecrets } from '../lib/sim-messaging-routes.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 import { serveRoutes } from './support/route-server.mjs';
 import { serveFlowRoutes } from './support/flow-fixtures.mjs';
 
@@ -49,7 +50,7 @@ async function fixture(t, { resumeRun, csrf = () => CSRF } = {}) {
   await flowRuns.suspend(run.id, { actionPath: 'Approve', wait: approval.suspended });
   const done = await flowRuns.start({ processId: FLOW });
   await flowRuns.complete(done.id);
-  return { call, scheduler, connectors, flowRuns, run, done, approvalId: approval.suspended.id };
+  return { call, scheduler, connectors, flowRuns, store, run, done, approvalId: approval.suspended.id };
 }
 
 // @test-kind contract+security: run history omits trigger input and secure outputs
@@ -115,6 +116,48 @@ test('answering a wait needs the CSRF token, records the response and schedules 
     404,
   );
 });
+
+// A reset lands in one of the two places where the route waits while it records an answer.
+const GATES = [
+  ['a delay wait, before its answer is kept', 'delay', 'before'],
+  ['a delay wait, after its answer is kept', 'delay', 'after'],
+  ['an approval, after its last response', 'Basic', 'after'],
+  ['a pending approval, after one of its responses', 'AwaitAll', 'after'],
+];
+// @test-kind contract: a wait answer whose run a reset removes is 404 FlowRunNotFound, never 202, and resumes nothing
+for (const [label, type, when] of GATES)
+  test(`answering ${label} is refused when a reset removes the run meanwhile`, async (t) => {
+    const resumed = [];
+    const { call, scheduler, connectors, flowRuns, store } = await fixture(t, {
+      resumeRun: (...args) => resumed.push(args),
+    });
+    let runId, waitId;
+    if (type === 'delay') {
+      ({ id: runId } = await flowRuns.start({ processId: FLOW }));
+      waitId = 'invented-delay';
+      const wait = { kind: 'delay', id: waitId, until: '2099-01-01T00:00:00.000Z' };
+      await flowRuns.suspend(runId, { actionPath: 'Hold', wait });
+    } else ({ runId, approvalId: waitId } = await suspendApproval({ flowRuns, connectors }, { approvalType: type }));
+    const [target, method] = type === 'delay' ? [flowRuns, 'keepAnswer'] : [connectors.approvals, 'respond'];
+    const recording = target[method];
+    target[method] = async (...args) => {
+      if (when === 'before') await store.replaceState(emptyState());
+      const result = await recording(...args);
+      if (when === 'after') await store.replaceState(emptyState());
+      return result;
+    };
+    const answer = await call(
+      'POST',
+      `/_sim/api/flow-waits/${waitId}`,
+      { outcome: 'Approve', responder: 'a@example.test' },
+      { 'x-sim-csrf': CSRF },
+    );
+    assert.equal(answer.status, 404, answer.text);
+    assert.equal(answer.body.error.code, 'FlowRunNotFound');
+    assert.equal(answer.body.runId, runId);
+    await scheduler.runDue();
+    assert.deepEqual(resumed, []);
+  });
 
 test('without a host resumeRun answering a wait is 501 FlowResumeNotWired and changes nothing', async (t) => {
   const { call, connectors, approvalId } = await fixture(t);
@@ -279,7 +322,7 @@ async function signedHttpTrigger(t, { schema, operationOptions }) {
     headers: { 'x-sim-csrf': CSRF },
   });
   const { url } = await issued.json();
-  return async (body) => {
+  const post = async (body) => {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -288,7 +331,16 @@ async function signedHttpTrigger(t, { schema, operationOptions }) {
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };
   };
+  return Object.assign(post, { store });
 }
+
+test('a run that an HTTP Request trigger starts copies no state', async (t) => {
+  const post = await signedHttpTrigger(t, {});
+  const before = workOf(post.store).stateCopies;
+  assert.deepEqual(await post({ x_name: 'Invented' }), { status: 200, body: { hello: 'Invented' } });
+  assert.equal(post.store.tableRows('flowrun').at(-1).status, 'Succeeded');
+  assert.equal(workOf(post.store).stateCopies, before);
+});
 
 test('an HTTP Request trigger checks its signed callback body against the schema only with EnableSchemaValidation', async (t) => {
   const schema = { type: 'object', required: ['x_name'], properties: { x_name: { type: 'string' } } };

@@ -3,18 +3,17 @@
 // (no hand-seeded frame): stage sets shared by a single-record request and its *Multiple lane, PostOperation seeded with
 // the PreOperation images and PreBusinessEntity, asynchronous snapshots at their rank slot, the platform's primary-name
 // image and bulk-origin per-target sets.
-import { ownedFixture } from '../testing/owned-fixture.mjs';
+// @parity-evidence: crud, bulk, ownerAndState and sdkMessages (native and native-r2) as cited above. Shared observer setup preserves registration, drain order and assertions.
+import { startClrObserver } from './support/clr-observer.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { createOrganizationBackend } from '../lib/organization-backend.mjs';
-import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { dispatchSdkCall, prepareClrRuntime } from '../lib/plugin-clr.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
-import { createScheduler, fixedClock } from '../lib/runtime-clock.mjs';
+import { fixedClock } from '../lib/runtime-clock.mjs';
 import { primaryNameSide } from '../lib/plugin-images.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { ORDINARY_CLR_TIMEOUT_MS } from './fixtures/clr-budget.mjs';
@@ -132,20 +131,9 @@ const step = (n, message, stage, rank, { mode = 0, images = [] } = {}) => ({
 async function observe(t, steps, act, store = storeOf()) {
   const runtime = await observer();
   await fs.writeFile(log, '');
-  const scheduler = createScheduler({ clock: store.clock, manual: true }),
-    runtimes = new Map(steps.map((entry) => [entry.id, runtime])),
-    descriptors = new Map(steps.map((entry) => [entry.id, runtime.descriptor])),
-    items = pluginCatalogue({
-      plugins: { steps },
-      runtimes,
-      descriptors,
-      overrides: Object.fromEntries(steps.map((entry) => ['plugin-step:' + entry.id, { mode: 'clr' }])),
-    });
-  const backend = await createOrganizationBackend({ store, items: () => items, runtimes, descriptors, scheduler });
-  ownedFixture(t).add(() => backend.close());
+  const drain = await startClrObserver(t, store, steps, runtime);
   await act(store);
-  await scheduler.runDue();
-  await backend.asyncPluginRunner.drain();
+  await drain();
   const seen = {};
   for (const line of (await fs.readFile(log, 'utf8')).trim().split(/\r?\n/).filter(Boolean)) {
     const [stepId, message, stage, mode, pre, post, own, parent, business, owners, named, nameAttributes, states] =

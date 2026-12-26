@@ -13,6 +13,7 @@ import {
   serviceBusEmulatorPreflight,
   QUEUE_MESSAGE_TABLE,
 } from '../lib/message-bus.mjs';
+import { messagingTopology } from '../lib/messaging-topology.mjs';
 
 function fixedClock(start = Date.parse('2026-01-01T00:00:00Z')) {
   let t = start;
@@ -102,6 +103,20 @@ test('a scheduled message stays invisible until it is due', async () => {
   assert.equal((await bus.receive('fx-orders', { mode: 'receiveAndDelete' }))[0].body.n, 1);
 });
 
+test('a cancelled number of a replaced state does not keep a new scheduled message from being cancelled', async () => {
+  const { bus, store, clock } = busFixture();
+  const schedule = () => bus.send('fx-orders', { n: 1 }, { scheduledEnqueueTime: new Date(clock.now() + 60_000) });
+  const empty = structuredClone(store.state);
+  const { sequenceNumber } = await schedule();
+  await bus.cancelScheduled('fx-orders', [sequenceNumber]);
+  await bus.cancelScheduled('fx-orders', [sequenceNumber]); // cancelling twice succeeds
+  await store.replaceState(empty);
+  assert.equal((await schedule()).sequenceNumber, sequenceNumber, 'the numbers start again');
+  await bus.cancelScheduled('fx-orders', [sequenceNumber]);
+  assert.deepEqual(bus.peek('fx-orders'), []);
+  await assert.rejects(bus.cancelScheduled('fx-orders', [sequenceNumber + 1]), { code: 'MessageNotFound' });
+});
+
 test('send is idempotent by messageId while the bus holds the message', async () => {
   const { bus } = busFixture();
   const first = await bus.send('fx-orders', { n: 1 }, { messageId: 'dup' });
@@ -179,6 +194,85 @@ test('receive waits for a message sent during waitMs', async () => {
   assert.equal(message.body.n, 7);
 });
 
+test('a receive that finds nothing to do commits nothing, however often it looks', async () => {
+  const { store, bus, clock } = busFixture({
+    topology: messagingTopology({
+      local: { kind: 'local-queue', queues: { 'fx-kept': { deadLetterOnExpiration: true } } },
+    }),
+  });
+  let commits = 0;
+  bus.onChange(() => (commits += 1));
+  const revision = store.dataRevision();
+  assert.deepEqual(await bus.receive('fx-orders', { waitMs: 100 }), []);
+  assert.deepEqual([store.dataRevision(), commits], [revision, 0]);
+
+  // A receive still waits for the writes before it.
+  const sent = bus.send('fx-orders', { n: 1 });
+  const [first] = await bus.receive('fx-orders');
+  assert.equal(first.body.n, 1);
+  await sent;
+  // An expired message leaves with the next receive, a deferred one too.
+  await bus.send('fx-kept', { n: 2 }, { timeToLiveMs: 1000 });
+  const [kept] = await bus.receive('fx-kept');
+  await bus.defer(kept.lockToken);
+  clock.advance(1001);
+  assert.deepEqual(await bus.receive('fx-kept'), []);
+  assert.deepEqual(
+    bus.peek('fx-kept/$deadletterqueue').map(({ body }) => body.n),
+    [2],
+  );
+});
+
+test('a receive behind a running transaction commits nothing when it finds nothing', async () => {
+  const { store, bus } = busFixture();
+  let commits = 0;
+  bus.onChange(() => (commits += 1));
+  const finish = Promise.withResolvers();
+  const running = store.transact(() => finish.promise);
+  const { revision } = store;
+  const waiting = [bus.receive('fx-orders'), bus.receive('fx-orders/$deadletterqueue')];
+  finish.resolve();
+  await running;
+  assert.deepEqual(await Promise.all(waiting), [[], []]);
+  assert.deepEqual([store.revision - revision, commits], [1, 0], 'the transaction itself only');
+});
+
+test('an expired message that was stored under another spelling of its queue leaves with the next receive', async () => {
+  const { store, bus, clock } = busFixture({
+    topology: messagingTopology({
+      local: { kind: 'local-queue', queues: { 'fx-kept': { deadLetterOnExpiration: true } } },
+    }),
+  });
+  await bus.send('fx-kept', { n: 1 }, { timeToLiveMs: 1000 });
+  const [first] = await bus.receive('fx-kept');
+  await bus.defer(first.lockToken);
+  await store.transact(() => {
+    store.state.tables[QUEUE_MESSAGE_TABLE][0].entity = 'FX-Kept';
+  });
+  clock.advance(1001);
+  assert.deepEqual(await bus.receive('fx-kept'), []);
+  assert.deepEqual(
+    bus.peek('fx-kept/$deadletterqueue').map(({ body }) => body.n),
+    [1],
+  );
+});
+
+test('a message that expired before its topic could pass it on is received from the dead-letter queue', async () => {
+  const subscriptions = { kept: { deadLetterOnExpiration: true } };
+  const { bus, clock } = busFixture({
+    topology: messagingTopology({ local: { kind: 'local-queue', topics: { 'fx-news': { subscriptions } } } }),
+  });
+  const scheduledEnqueueTime = new Date(clock.now() + 1000).toISOString();
+  await bus.send('fx-news', { n: 1 }, { scheduledEnqueueTime, timeToLiveMs: 1000 });
+  const deadLetters = 'fx-news/subscriptions/kept/$deadletterqueue';
+  assert.equal(bus.ready(deadLetters), false);
+  clock.advance(5000);
+  assert.equal(bus.ready(deadLetters), true);
+  const [message] = await bus.receive(deadLetters);
+  assert.equal(message.body.n, 1);
+  assert.equal(bus.ready(deadLetters), false);
+});
+
 test('descriptors declare the local bus and the core emulator transport as behaviour', () => {
   assert.equal(localMessageBusDescriptor.name, 'message-bus:local');
   assert.equal(localMessageBusDescriptor.level, 'behaviour');
@@ -186,7 +280,7 @@ test('descriptors declare the local bus and the core emulator transport as behav
     ordering: 'fifo-per-entity',
     redelivery: true,
     deadLetter: true,
-    sessions: false,
+    sessions: true,
     scheduled: true,
   });
   assert.equal(localMessageBusDescriptor.stateOwner, `store:tables.${QUEUE_MESSAGE_TABLE}`);

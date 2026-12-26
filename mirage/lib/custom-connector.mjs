@@ -20,6 +20,9 @@
 // OperationUnsupported.
 // The managed API id a flow uses for a Solution custom connector is not known, so both the connector name and
 // shared_<name with _ encoded as -5f> are accepted.
+import { stringifyExactJson } from './exact-numeric.mjs';
+import { contentText, isContentObject, sendContent } from './http-content.mjs';
+
 const SUPPORTED_POLICIES = Object.freeze([
   'setheader',
   'setqueryparameter',
@@ -374,9 +377,9 @@ function parameterValue(parameter, parameters, value) {
 }
 
 function assignParameter(parameter, value, path, body, headers, query) {
-  if (parameter.in === 'path') path = path.replaceAll(`{${parameter.name}}`, encodeURIComponent(String(value)));
-  else if (parameter.in === 'query') query[parameter.name] = String(value);
-  else if (parameter.in === 'header') headers[parameter.name] = String(value);
+  if (parameter.in === 'path') path = path.replaceAll(`{${parameter.name}}`, encodeURIComponent(contentText(value)));
+  else if (parameter.in === 'query') query[parameter.name] = contentText(value);
+  else if (parameter.in === 'header') headers[parameter.name] = contentText(value);
   else if (parameter.in === 'body') body = structuredClone(value);
   else if (parameter.in === 'formData') {
     body ??= {};
@@ -395,8 +398,10 @@ function assignParameter(parameter, value, path, body, headers, query) {
       ({ path, method } = routeRequestPolicy(p, operation, value, evaluate, method));
     } else if (policy.templateId === 'dynamichosturl') {
       base = dynamicHostPolicy(p, evaluate);
-    } else if (BODY_POLICIES.has(policy.templateId)) body = transformBody(policy, body, connection);
-    else {
+    } else if (BODY_POLICIES.has(policy.templateId)) {
+      // A file has no properties to transform.
+      if (!isContentObject(body)) body = transformBody(policy, body, connection);
+    } else {
       const header = policy.templateId === 'setheader',
         key = applyPolicy(header ? headers : query, policy, evaluate(p.value ?? ''), header);
       if (key != null) set[header ? 'headers' : 'query'].add(key);
@@ -408,7 +413,7 @@ function assignParameter(parameter, value, path, body, headers, query) {
 function routeRequestPolicy(parameters, operation, value, evaluate, method) {
   const path = evaluate(parameters.newPath).replace(/\{(\w+)\}/g, (m, name) => {
     const declared = operation.parameters.find((item) => item.in === 'path' && item.name === name);
-    return declared && value(declared) != null ? encodeURIComponent(String(value(declared))) : m;
+    return declared && value(declared) != null ? encodeURIComponent(contentText(value(declared))) : m;
   });
   if (parameters.httpMethod) method = String(parameters.httpMethod).toUpperCase();
   return { path, method };
@@ -457,13 +462,15 @@ function dynamicHostPolicy(parameters, evaluate) {
 function serializeBody(operation, body, headers) {
   const media = mediaType(operation) ?? 'application/json',
     typed = Object.keys(headers).some((k) => k.toLowerCase() === 'content-type');
-  const text = (v) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v));
+  const text = (v) => (typeof v === 'object' && v !== null ? stringifyExactJson(v) : String(v));
   let payload = body;
   if (body !== undefined && typeof body !== 'string') {
     if (media === 'application/x-www-form-urlencoded')
       payload = new URLSearchParams(Object.entries(body).map(([k, v]) => [k, text(v)])).toString();
     else if (media === 'multipart/form-data') payload = multipartBody(body, text);
-    else payload = JSON.stringify(body);
+    // A content object in place of a JSON body is a file: its bytes are sent with its own content type.
+    else if (isContentObject(body)) return sendContent(body, headers);
+    else payload = stringifyExactJson(body);
     if (!typed && media !== 'multipart/form-data')
       headers['content-type'] = media === 'application/x-www-form-urlencoded' ? media : 'application/json';
   }
@@ -535,7 +542,7 @@ export function applyResponsePolicies(connector, operationId, answer, connection
   let body = answer.body;
   for (const policy of policiesOf(connector, operationId, 'Response')) {
     if (BODY_POLICIES.has(policy.templateId)) {
-      if (body && typeof body === 'object') body = transformBody(policy, body, connection);
+      if (body && typeof body === 'object' && !isContentObject(body)) body = transformBody(policy, body, connection);
     } else applyPolicy(headers, policy, evaluator(connection, {}, headers, body)(policy.parameters.value ?? ''), true);
   }
   return { ...answer, headers, body };
@@ -566,7 +573,7 @@ const render = (source, m, item) => {
   const value = expressionValue(source, { name: m[1], arg: m[3], fallback: m[5], path: m[6] }, item);
   let text;
   if (value == null) text = '';
-  else if (typeof value === 'object') text = JSON.stringify(value);
+  else if (typeof value === 'object') text = stringifyExactJson(value);
   else text = String(value);
   return ['body', 'item'].includes(m[1]) ? text : text + (m[6] ?? '');
 };
@@ -663,11 +670,12 @@ function setBodyProperty(body, p, source) {
       retain = String(p.retainKey ?? 'true') !== 'false',
       result = {};
     for (const item of value) {
-      const key = walk(item, keyPath);
-      if (key == null || unsafe(String(key))) continue;
+      const found = walk(item, keyPath),
+        key = found == null ? null : contentText(found);
+      if (key === null || unsafe(key)) continue;
       const copy = isMap(item) ? { ...item } : item;
       if (!retain && isMap(copy)) delete copy[keyPath[0]];
-      result[String(key)] = copy;
+      result[key] = copy;
     }
     writeAt(body, element, p.newPropertyPath, result);
   } else {

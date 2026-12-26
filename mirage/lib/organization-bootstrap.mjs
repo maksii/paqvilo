@@ -2,12 +2,19 @@ import { emptyState } from './data.mjs';
 import { applySolutionData } from './solution-data.mjs';
 import { bootstrapPresetLibrary } from './presets.mjs';
 
-export function initialOrganizationState({ solutionData, packs = [], environmentVariables, platform: _platform } = {}) {
+export function initialOrganizationState({
+  solutionData,
+  packs = [],
+  environmentVariables,
+  variableLayers,
+  platform: _platform,
+} = {}) {
   const state = emptyState();
   state.simulator = { mode: 'local', operations: {}, endpoints: [], identity: { roles: [] } };
   const prepared = applySolutionData(state, solutionData, {
     webApiTables: Object.keys(solutionData.mappings),
     environmentVariables,
+    variableLayers,
   });
   const library = bootstrapPresetLibrary({
     metadata: solutionData,

@@ -117,6 +117,40 @@ test('the records route answers UnknownEntity for names inherited from Object.pr
   assert.deepEqual(answered, []);
 });
 
+test('linked records use the sorted page of the exact key without changing ordinary search or paging', async () => {
+  const store = new DataStore({
+    state: {
+      mappings: { item: { idColumn: 'itemid' } },
+      tables: {
+        item: [
+          { itemid: 'target', name: 'Zulu' },
+          { itemid: 'first', name: 'Alpha', parent: 'target' },
+          { itemid: 'second', name: 'Bravo', parent: 'target' },
+        ],
+      },
+    },
+  });
+  let result;
+  const router = createRuntimeAdminRouter({
+    store,
+    json: (_res, status, value) => {
+      assert.equal(status, 200);
+      result = value;
+    },
+    csrf: () => 'invented',
+  });
+  const search = async (query) => {
+    const url = new URL('http://127.0.0.1/_sim/api/records/item?pageSize=1&sort=name&search=TARGET' + query);
+    await router({ method: 'GET', headers: {} }, {}, url);
+    assert.equal(result.total, 3);
+    assert.equal(result.items.length, 1);
+    return [result.page, result.items[0].itemid];
+  };
+  assert.deepEqual(await search(''), [1, 'first']);
+  assert.deepEqual(await search('&focus=id'), [3, 'target']);
+  assert.deepEqual(await search('&page=2'), [2, 'second']);
+});
+
 // @test-kind security: the administration gate refuses any token that is not exact
 test('the administration token gate accepts the exact token and refuses every variant as a wrong token', async () => {
   const router = createRuntimeAdminRouter({

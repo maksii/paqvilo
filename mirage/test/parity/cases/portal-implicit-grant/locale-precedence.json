@@ -1,0 +1,162 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-implicit-grant",
+  "suite": "locale-precedence",
+  "oracle": {
+    "kind": "native",
+    "name": "Microsoft Power Pages",
+    "version": "site package 9.8.9.29",
+    "scope": "Two signed-in browser runs compared opposing cookie, page, Contact preference and Accept-Language, and the English site default when the culture cookie was absent. Both runs restored the test contact language."
+  },
+  "captures": [
+    {
+      "id": "native-implicit-grant-precedence-1",
+      "sha256": "4b6c07218f982cb2bf03afc76905afc4269ab7a25f6fdbae8da1dc58387262a6",
+      "capturedAt": "2026-12-11"
+    },
+    {
+      "id": "native-implicit-grant-precedence-2",
+      "sha256": "f7563f027443ce07bd7e7b2c8cefddb6586cfcce3d35e4008fdbd5d18d995094",
+      "capturedAt": "2026-12-11"
+    }
+  ],
+  "cases": [
+    {
+      "id": "germanCookieEnglishPage-clientUnregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1033,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "client_id": "unregistered-demo"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0001",
+        "message": "Die in der Anforderung genannte Client-ID ist keine in diesem Portal registrierte gültige Client-ID. Überprüfen Sie den Parameter, und versuchen Sie es erneut.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "englishCookieGermanPage-clientUnregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "en-US",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "client_id": "unregistered-demo"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0001",
+        "message": "Client Id provided in the request is not a valid client Id registered for this portal. Please check the parameter and try again.",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "noCookieGermanContact-clientUnregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": null,
+        "acceptLanguage": "en-US,en;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "client_id": "unregistered-demo"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0001",
+        "message": "Client Id provided in the request is not a valid client Id registered for this portal. Please check the parameter and try again.",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "noCookieGermanBrowser-clientUnregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1033,
+        "languageCookie": null,
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "client_id": "unregistered-demo"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0001",
+        "message": "Client Id provided in the request is not a valid client Id registered for this portal. Please check the parameter and try again.",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

@@ -2,6 +2,8 @@ import { committedJobs, liveJob, stageCommittedJobs } from './committed-work.mjs
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import { compileFilter } from './data.mjs';
 import { PLUGIN_MAX_DEPTH } from './plugin-clr.mjs';
+import { ruleApplies } from './rule-switches.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 // The job kind of a declarative rule's delayed outcome (a `plugins` rule with `after: { delayMs }`).
 const RULE_FOLLOW_UP_KIND = 'rule-after';
@@ -9,8 +11,8 @@ const TRACKED = { tracked: true };
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 
 // Why a due job does not apply: its rule is gone or disabled, its row is gone, or its plug-in steps execute instead.
-function skipReason(rule, row) {
-  if (!rule || rule.enabled === false) return 'rule';
+function skipReason(store, rule, row) {
+  if (!rule || !ruleApplies(store, rule)) return 'rule';
   return row ? 'pluginSteps' : 'row';
 }
 
@@ -26,10 +28,10 @@ function committedRowId(store, event) {
   return (idColumn ? event.row?.[idColumn] : null) || null;
 }
 
-function ruleSelects(rule, event) {
+function ruleSelects(rule, event, now) {
   if (!(rule.entity === event.entity || rule.entity === '*')) return false;
   if (!(rule.operations ?? ['create', 'update']).includes(event.operation)) return false;
-  return !(rule.when && !compileFilter(rule.when)(event.row));
+  return !(rule.when && !compileFilter(rule.when, now)(event.row));
 }
 
 function followUpEntry(store, { rule, event, rowId, chain, now }) {
@@ -95,7 +97,7 @@ export function createRuleFollowUpRunner({ store, diagnostic = () => {}, accepte
         if (!rule || rule.enabled === false || !row || standsAside(rule)) {
           outcome = {
             code: 'RULE_FOLLOW_UP_SKIPPED',
-            reason: skipReason(rule, row),
+            reason: skipReason(store, rule, row),
           };
           return;
         }
@@ -104,8 +106,8 @@ export function createRuleFollowUpRunner({ store, diagnostic = () => {}, accepte
         try {
           const context = {
             entity,
-            record: structuredClone(row),
-            previous: structuredClone(row),
+            record: cloneStateData(row),
+            previous: cloneStateData(row),
             identity: { admin: true },
             now: new Date(stampMs(store, store.clock ?? systemClock)).toISOString(),
           };
@@ -141,7 +143,7 @@ export function createRuleFollowUpRunner({ store, diagnostic = () => {}, accepte
   // the triggering write.
   const stage = (events) => {
     if (closed) return null;
-    const delayed = rulesOf().filter((rule) => rule.after && rule.enabled !== false);
+    const delayed = rulesOf().filter((rule) => rule.after && ruleApplies(store, rule));
     if (!delayed.length) return null;
     const entries = [],
       notes = [],
@@ -151,7 +153,7 @@ export function createRuleFollowUpRunner({ store, diagnostic = () => {}, accepte
       if (!rowId) continue;
       const chain = event.chain ?? { id: (store.ids ?? systemIds).uuid(), depth: 0 };
       for (const rule of delayed) {
-        if (!ruleSelects(rule, event) || standsAside(rule)) continue;
+        if (!ruleSelects(rule, event, now) || standsAside(rule)) continue;
         if (chain.depth >= PLUGIN_MAX_DEPTH) {
           notes.push({ code: 'RULE_FOLLOW_UP_LIMIT', rule: rule.id, entity: event.entity, rowId, chainId: chain.id });
           continue;

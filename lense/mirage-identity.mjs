@@ -2,6 +2,7 @@
 // mirage/docs/runtime-identity.md). Mirage answers only on loopback addresses (a container, another machine or a VM is
 // reached through a port forward that keeps 127.0.0.1), so only those are asked: a live portal never gets the request.
 import { IDENTITY_PATH } from '../mirage/lib/runtime-identity.mjs';
+import { printable } from './printable.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const MAX_BYTES = 64 * 1024;
@@ -62,6 +63,7 @@ export async function identifyMirage(
     return { state: 'not-mirage', origin, detail };
   };
   if (response.status === 403) return notMirage('HTTP 403: a Mirage refuses an address other than its own');
+  if (response.status === 503) return notMirage('HTTP 503: a Mirage answers this while it shuts down');
   if (response.status !== 200) return notMirage(`HTTP ${response.status}`);
   if (!/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) return notMirage('not JSON');
   let body;
@@ -79,22 +81,6 @@ export async function identifyMirage(
   }
   if (!mirageIdentity(identity)) return { state: 'not-mirage', origin, detail: 'not a Mirage identity document' };
   return { state: 'mirage', origin, identity };
-}
-
-// C0 and C1 control characters, such as ESC and line breaks: an answer is untrusted text for a terminal.
-const control = (character) => {
-  const code = character.codePointAt(0);
-  return code < 0x20 || (code >= 0x7f && code <= 0x9f);
-};
-
-/** The identity with every string stripped of control characters, for printing. */
-export function printable(value) {
-  if (typeof value === 'string')
-    return Array.from(value, (character) => (control(character) ? '?' : character)).join('');
-  if (Array.isArray(value)) return value.map(printable);
-  if (value && typeof value === 'object')
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [printable(key), printable(item)]));
-  return value;
 }
 
 const short = (commit) => (typeof commit === 'string' ? commit.slice(0, 7) : null);
@@ -147,3 +133,7 @@ export function describeMirage(identity) {
     .filter(Boolean)
     .join(' · ');
 }
+
+/** One line per companion service that writes a log file, from a runtime's start-up receipt. */
+export const companionLogLines = (receipt) =>
+  Object.entries(receipt?.companionLogs ?? {}).map(([name, file]) => `log of ${name}: ${printable(file)}`);

@@ -1,0 +1,150 @@
+{% assign demo_language = website.selected_language.code | downcase %}
+{% assign requested_language = request.params.lang | downcase %}
+{% if requested_language == 'de-de' or requested_language == 'en-us' %}
+  {% assign demo_language = requested_language %}
+{% endif %}
+{% assign demo_locale = 'en-US' %}
+{% assign demo_german = false %}
+{% if demo_language == 'de-de' %}
+  {% assign demo_locale = 'de-DE' %}
+  {% assign demo_german = true %}
+{% endif %}
+{% assign demo_path = page.url | default: '/' | prepend: '/' | replace_first: '//', '/' %}
+{% assign display_language_code = settings['MultiLanguage/DisplayLanguageCodeInURL'] | downcase %}
+{% assign sign_in_return = demo_path | append: '?lang=' | append: demo_locale %}
+{% if display_language_code == 'true' %}
+  {% assign sign_in_return = website.selected_language.url_substitution | prepend: '/' | replace_first: '//', '/' %}
+{% endif %}
+<div
+  class="contact-demo"
+  data-contact-demo
+  data-client-id="{{ settings['Demo/ImplicitGrant/ClientId'] | escape }}"
+  data-function-url="{{ settings['Demo/ImplicitGrant/FunctionUrl'] | escape }}"
+  lang="{% if demo_german %}de-DE{% else %}en-US{% endif %}"
+>
+  <header class="contact-demo__bar">
+    <span class="contact-demo__brand"
+      >{% if demo_german %}Demo für Kontaktzugriff{% else %}Contact access demo{% endif %}</span
+    >
+    {% if website.languages.size > 1 %}
+    <nav
+      class="contact-demo__languages"
+      aria-label="{% if demo_german %}Seitensprache{% else %}Page language{% endif %}"
+    >
+      {% for option in website.languages %}
+      {% assign option_code = option.code | downcase %}
+      {% if option_code == 'en-us' or option_code == 'de-de' %}
+      {% assign option_url = demo_path | append: '?lang=' | append: option.code %}
+      {% if display_language_code == 'true' %}
+        {% assign option_url = option.url_substitution | prepend: '/' | replace_first: '//', '/' %}
+      {% endif %}
+      <a
+        href="{{ option_url | escape }}"
+        lang="{{ option.code | escape }}"
+        aria-current="{% if option_code == demo_language %}page{% else %}false{% endif %}"
+      >
+        {% if option_code == 'de-de' %}Deutsch{% else %}English{% endif %}
+      </a>
+      {% endif %} {% endfor %}
+    </nav>
+    {% endif %} {% if user %}
+    <div class="contact-demo__identity">
+      <strong>{{ user.fullname | escape }}</strong>
+      <a href="/Account/Login/LogOff">{% if demo_german %}Abmelden{% else %}Sign out{% endif %}</a>
+    </div>
+    {% endif %}
+  </header>
+  <div class="contact-demo__intro">
+    <h1>{% if demo_german %}Geschützten Leitfaden öffnen{% else %}Open the secure guide{% endif %}</h1>
+    <p>
+      {% if demo_german %} Melden Sie sich bei Power Pages an, um den Leitfaden anzufordern. Eine Azure-Funktion prüft
+      die Berechtigung Ihres Kontakts in Dataverse. {% else %} Use your Power Pages sign-in to request a guide. An Azure
+      Function checks your contact’s access in Dataverse. {% endif %}
+    </p>
+  </div>
+  <div class="contact-demo__grid">
+    <section class="contact-demo__panel" aria-labelledby="guide-action-heading">
+      <h2 id="guide-action-heading">{% if demo_german %}Zugriff anfragen{% else %}Request access{% endif %}</h2>
+      <p
+        id="guide-action-status"
+        data-testid="action-status"
+        data-state="{% if user %}ready{% else %}sign-in{% endif %}"
+        role="status"
+        aria-atomic="true"
+      >
+        {% if user %} {% if demo_german %}Die Berechtigung Ihres Kontakts kann jetzt geprüft werden.{% else %}Ready to
+        check your contact’s permission.{% endif %} {% else %} {% if demo_german %}Melden Sie sich an, um Zugriff
+        anzufragen.{% else %}Sign in to request access.{% endif %} {% endif %}
+      </p>
+      <div class="contact-demo__actions">
+        {% if user %}
+        <button type="button" class="contact-demo__button" data-testid="contact-action" aria-controls="contact-guide">
+          {% if demo_german %}Leitfaden öffnen{% else %}Open guide{% endif %}
+        </button>
+        <a
+          class="contact-demo__button"
+          href="/SignIn?returnUrl={{ sign_in_return | url_encode }}"
+          data-contact-sign-in
+          hidden
+          >{% if demo_german %}Anmelden{% else %}Sign in{% endif %}</a
+        >
+        {% else %}
+        <a class="contact-demo__button" href="/SignIn?returnUrl={{ sign_in_return | url_encode }}" data-contact-sign-in
+          >{% if demo_german %}Anmelden{% else %}Sign in{% endif %}</a
+        >
+        {% endif %}
+      </div>
+      <noscript>
+        <p>
+          {% if demo_german %}Aktivieren Sie JavaScript, um den Leitfaden anzufordern.{% else %}Enable JavaScript to
+          request the guide.{% endif %}
+        </p>
+      </noscript>
+      <section id="contact-guide" class="contact-demo__guide" data-testid="contact-guide" hidden></section>
+      <div class="contact-demo__reference" data-testid="action-reference" hidden>
+        <p>
+          <span>{% if demo_german %}Anfragereferenz{% else %}Request reference{% endif %}</span>
+          <code></code>
+        </p>
+        <button type="button" data-copy-reference>
+          {% if demo_german %}Referenz kopieren{% else %}Copy reference{% endif %}
+        </button>
+        <span class="contact-demo__copy-status" role="status" aria-atomic="true"></span>
+      </div>
+    </section>
+    <section class="contact-demo__panel contact-demo__panel--stages" aria-labelledby="request-stages-heading">
+      <h2 id="request-stages-heading">{% if demo_german %}Ablauf der Anfrage{% else %}Request stages{% endif %}</h2>
+      <ol class="contact-demo__stages">
+        <li data-contact-stage="token">
+          <div class="contact-demo__stage">
+            <strong>Power Pages</strong>
+            <span
+              >{% if demo_german %}Identitätstoken für den angemeldeten Kontakt ausstellen{% else %}Issue an identity
+              token for the signed-in contact{% endif %}</span
+            >
+            <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          </div>
+        </li>
+        <li data-contact-stage="function">
+          <div class="contact-demo__stage">
+            <strong>Azure Functions</strong>
+            <span
+              >{% if demo_german %}Token und seine Ansprüche prüfen{% else %}Validate the token and its claims{% endif %}</span
+            >
+            <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          </div>
+        </li>
+        <li data-contact-stage="dataverse">
+          <div class="contact-demo__stage">
+            <strong>Dataverse</strong>
+            <span
+              >{% if demo_german %}Aktuelle Berechtigung des Kontakts lesen{% else %}Read the contact’s current guide
+              permission{% endif %}</span
+            >
+            <small data-stage-status>{% if demo_german %}Ausstehend{% else %}Waiting{% endif %}</small>
+          </div>
+        </li>
+      </ol>
+    </section>
+  </div>
+</div>

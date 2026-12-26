@@ -1,0 +1,2486 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-form-postback",
+  "suite": "upstream-visitor-zone-dates",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Insert postbacks of a basic form with one date text in a DateOnly, a UserLocal date-only, a UserLocal date-and-time and a TimeZoneIndependent column, naive, with Z and with an offset, in winter, in summer and at the changes of the hour, for visitors whose zone cookies name a time zone code, name only an offset, or are empty; with the row the post left. Recorded 2026-12-23 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-visitor-zone-dates-a",
+      "sha256": "c79680282839d0f4629e5ac27131b05740048917c29642d346b720acbb6b6417",
+      "capturedAt": "2026-12-23"
+    },
+    {
+      "id": "upstream-visitor-zone-dates-b",
+      "sha256": "63b85ceb5f42410177636f7f1e4f621671507ed0bcbb84808ffddcc5d055ad48",
+      "capturedAt": "2026-12-23"
+    }
+  ],
+  "cases": [
+    {
+      "id": "code-130:2026-03-08t1200-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-03-08t1200-east-0000",
+          "ctso_day": "2026-03-08T12:00:00.0000000+00:00",
+          "ctso_daylocal": "2026-03-08T12:00:00.0000000+00:00",
+          "ctso_moment": "2026-03-08T12:00:00.0000000+00:00",
+          "ctso_fixed": "2026-03-08T12:00:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-03-08t1200-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-03-08",
+            "ctso_daylocal": "2026-03-08T10:00:00Z",
+            "ctso_moment": "2026-03-08T10:00:00Z",
+            "ctso_fixed": "2026-03-08T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-03-08t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-03-08t1200-east-0200",
+          "ctso_day": "2026-03-08T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-03-08T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-03-08T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-03-08T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-03-08t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-03-08",
+            "ctso_daylocal": "2026-03-08T08:00:00Z",
+            "ctso_moment": "2026-03-08T08:00:00Z",
+            "ctso_fixed": "2026-03-08T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-03-29t0030-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-03-29t0030-east-0000",
+          "ctso_day": "2026-03-29T00:30:00.0000000+00:00",
+          "ctso_daylocal": "2026-03-29T00:30:00.0000000+00:00",
+          "ctso_moment": "2026-03-29T00:30:00.0000000+00:00",
+          "ctso_fixed": "2026-03-29T00:30:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-03-29t0030-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-03-29",
+            "ctso_daylocal": "2026-03-28T22:30:00Z",
+            "ctso_moment": "2026-03-28T22:30:00Z",
+            "ctso_fixed": "2026-03-29T00:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-03-29t0030-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-03-29t0030-east-0200",
+          "ctso_day": "2026-03-29T00:30:00.0000000+02:00",
+          "ctso_daylocal": "2026-03-29T00:30:00.0000000+02:00",
+          "ctso_moment": "2026-03-29T00:30:00.0000000+02:00",
+          "ctso_fixed": "2026-03-29T00:30:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-03-29t0030-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-03-28",
+            "ctso_daylocal": "2026-03-28T20:30:00Z",
+            "ctso_moment": "2026-03-28T20:30:00Z",
+            "ctso_fixed": "2026-03-28T22:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-03-29t0330-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-03-29t0330-east-0000",
+          "ctso_day": "2026-03-29T03:30:00.0000000+00:00",
+          "ctso_daylocal": "2026-03-29T03:30:00.0000000+00:00",
+          "ctso_moment": "2026-03-29T03:30:00.0000000+00:00",
+          "ctso_fixed": "2026-03-29T03:30:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-03-29t0330-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-03-29",
+            "ctso_daylocal": "2026-03-29T01:30:00Z",
+            "ctso_moment": "2026-03-29T01:30:00Z",
+            "ctso_fixed": "2026-03-29T03:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-03-29t0330-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-03-29t0330-east-0200",
+          "ctso_day": "2026-03-29T03:30:00.0000000+02:00",
+          "ctso_daylocal": "2026-03-29T03:30:00.0000000+02:00",
+          "ctso_moment": "2026-03-29T03:30:00.0000000+02:00",
+          "ctso_fixed": "2026-03-29T03:30:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-03-29t0330-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-03-29",
+            "ctso_daylocal": "2026-03-28T23:30:00Z",
+            "ctso_moment": "2026-03-28T23:30:00Z",
+            "ctso_fixed": "2026-03-29T01:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T09:00:00Z",
+            "ctso_moment": "2026-07-15T09:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-07-15t1200-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0000",
+          "ctso_day": "2026-07-15T12:00:00.0000000+00:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+00:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+00:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T09:00:00Z",
+            "ctso_moment": "2026-07-15T09:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T07:00:00Z",
+            "ctso_moment": "2026-07-15T07:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-10-25t0030-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-10-25t0030-east-0000",
+          "ctso_day": "2026-10-25T00:30:00.0000000+00:00",
+          "ctso_daylocal": "2026-10-25T00:30:00.0000000+00:00",
+          "ctso_moment": "2026-10-25T00:30:00.0000000+00:00",
+          "ctso_fixed": "2026-10-25T00:30:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-10-25t0030-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-10-25",
+            "ctso_daylocal": "2026-10-24T21:30:00Z",
+            "ctso_moment": "2026-10-24T21:30:00Z",
+            "ctso_fixed": "2026-10-25T00:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-10-25t0030-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-10-25t0030-east-0200",
+          "ctso_day": "2026-10-25T00:30:00.0000000+02:00",
+          "ctso_daylocal": "2026-10-25T00:30:00.0000000+02:00",
+          "ctso_moment": "2026-10-25T00:30:00.0000000+02:00",
+          "ctso_fixed": "2026-10-25T00:30:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-10-25t0030-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-10-24",
+            "ctso_daylocal": "2026-10-24T19:30:00Z",
+            "ctso_moment": "2026-10-24T19:30:00Z",
+            "ctso_fixed": "2026-10-24T22:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-10-25t0330-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-10-25t0330-east-0000",
+          "ctso_day": "2026-10-25T03:30:00.0000000+00:00",
+          "ctso_daylocal": "2026-10-25T03:30:00.0000000+00:00",
+          "ctso_moment": "2026-10-25T03:30:00.0000000+00:00",
+          "ctso_fixed": "2026-10-25T03:30:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-10-25t0330-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-10-25",
+            "ctso_daylocal": "2026-10-25T00:30:00Z",
+            "ctso_moment": "2026-10-25T00:30:00Z",
+            "ctso_fixed": "2026-10-25T03:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-10-25t0330-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-10-25t0330-east-0200",
+          "ctso_day": "2026-10-25T03:30:00.0000000+02:00",
+          "ctso_daylocal": "2026-10-25T03:30:00.0000000+02:00",
+          "ctso_moment": "2026-10-25T03:30:00.0000000+02:00",
+          "ctso_fixed": "2026-10-25T03:30:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-10-25t0330-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-10-25",
+            "ctso_daylocal": "2026-10-24T22:30:00Z",
+            "ctso_moment": "2026-10-24T22:30:00Z",
+            "ctso_fixed": "2026-10-25T01:30:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-11-01t1200-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-11-01t1200-east-0000",
+          "ctso_day": "2026-11-01T12:00:00.0000000+00:00",
+          "ctso_daylocal": "2026-11-01T12:00:00.0000000+00:00",
+          "ctso_moment": "2026-11-01T12:00:00.0000000+00:00",
+          "ctso_fixed": "2026-11-01T12:00:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-11-01t1200-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-11-01",
+            "ctso_daylocal": "2026-11-01T10:00:00Z",
+            "ctso_moment": "2026-11-01T10:00:00Z",
+            "ctso_fixed": "2026-11-01T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-11-01t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-11-01t1200-east-0200",
+          "ctso_day": "2026-11-01T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-11-01T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-11-01T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-11-01T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-11-01t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-11-01",
+            "ctso_daylocal": "2026-11-01T08:00:00Z",
+            "ctso_moment": "2026-11-01T08:00:00Z",
+            "ctso_fixed": "2026-11-01T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-12-22t0000-east-0000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t0000-east-0000",
+          "ctso_day": "2026-12-22T00:00:00.0000000+00:00",
+          "ctso_daylocal": "2026-12-22T00:00:00.0000000+00:00",
+          "ctso_moment": "2026-12-22T00:00:00.0000000+00:00",
+          "ctso_fixed": "2026-12-22T00:00:00.0000000+00:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t0000-east-0000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-21T22:00:00Z",
+            "ctso_moment": "2026-12-21T22:00:00Z",
+            "ctso_fixed": "2026-12-22T00:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-12-22t0000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t0000-east-0200",
+          "ctso_day": "2026-12-22T00:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T00:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T00:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T00:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t0000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-21",
+            "ctso_daylocal": "2026-12-21T20:00:00Z",
+            "ctso_moment": "2026-12-21T20:00:00Z",
+            "ctso_fixed": "2026-12-21T22:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T08:00:00Z",
+            "ctso_moment": "2026-12-22T08:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T06:00:00Z",
+            "ctso_moment": "2026-12-22T06:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-130:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=130; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-190:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=190",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T06:30:00Z",
+            "ctso_moment": "2026-07-15T06:30:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-190:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=190",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T04:30:00Z",
+            "ctso_moment": "2026-07-15T04:30:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-190:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=190",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T04:30:00Z",
+            "ctso_moment": "2026-12-22T04:30:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-190:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=190",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T02:30:00Z",
+            "ctso_moment": "2026-12-22T02:30:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-190:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=190",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-no-other-zone-cookie:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T16:00:00Z",
+            "ctso_moment": "2026-07-15T16:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-no-other-zone-cookie:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T14:00:00Z",
+            "ctso_moment": "2026-07-15T14:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-no-other-zone-cookie:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T15:00:00Z",
+            "ctso_moment": "2026-12-22T15:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-no-other-zone-cookie:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T13:00:00Z",
+            "ctso_moment": "2026-12-22T13:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-no-other-zone-cookie:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-offset-minus-120-true-false:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T16:00:00Z",
+            "ctso_moment": "2026-07-15T16:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-offset-minus-120-true-false:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T14:00:00Z",
+            "ctso_moment": "2026-07-15T14:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-offset-minus-120-true-false:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T15:00:00Z",
+            "ctso_moment": "2026-12-22T15:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-offset-minus-120-true-false:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T13:00:00Z",
+            "ctso_moment": "2026-12-22T13:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35-offset-minus-120-true-false:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35; timezoneoffset=-120; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T16:00:00Z",
+            "ctso_moment": "2026-07-15T16:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T14:00:00Z",
+            "ctso_moment": "2026-07-15T14:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T15:00:00Z",
+            "ctso_moment": "2026-12-22T15:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T13:00:00Z",
+            "ctso_moment": "2026-12-22T13:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-35:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=35",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-85:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=85",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T11:00:00Z",
+            "ctso_moment": "2026-07-15T11:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-85:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=85",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T09:00:00Z",
+            "ctso_moment": "2026-07-15T09:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-85:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=85",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-85:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=85",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T08:00:00Z",
+            "ctso_moment": "2026-12-22T08:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-85:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=85",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-92:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=92",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T12:00:00Z",
+            "ctso_moment": "2026-07-15T12:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-92:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=92",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T10:00:00Z",
+            "ctso_moment": "2026-07-15T10:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-92:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=92",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-92:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=92",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T08:00:00Z",
+            "ctso_moment": "2026-12-22T08:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "code-92:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=92",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-code-offset-minus-330-true-false:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=-330; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T12:00:00Z",
+            "ctso_moment": "2026-07-15T12:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-code-offset-minus-330-true-false:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=-330; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T10:00:00Z",
+            "ctso_moment": "2026-07-15T10:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-code-offset-minus-330-true-false:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=-330; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-code-offset-minus-330-true-false:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=-330; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T08:00:00Z",
+            "ctso_moment": "2026-12-22T08:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-code-offset-minus-330-true-false:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=-330; isDSTSupport=true; isDSTObserved=false",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-zone-cookie-at-all:2026-07-15t1200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200",
+          "ctso_day": "2026-07-15T12:00:00.0000000",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000",
+          "ctso_moment": "2026-07-15T12:00:00.0000000",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T12:00:00Z",
+            "ctso_moment": "2026-07-15T12:00:00Z",
+            "ctso_fixed": "2026-07-15T12:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-zone-cookie-at-all:2026-07-15t1200-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-07-15t1200-east-0200",
+          "ctso_day": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_moment": "2026-07-15T12:00:00.0000000+02:00",
+          "ctso_fixed": "2026-07-15T12:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-07-15t1200-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-07-15",
+            "ctso_daylocal": "2026-07-15T10:00:00Z",
+            "ctso_moment": "2026-07-15T10:00:00Z",
+            "ctso_fixed": "2026-07-15T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-zone-cookie-at-all:2026-12-22t1000",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000",
+          "ctso_day": "2026-12-22T10:00:00.0000000",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000",
+          "ctso_moment": "2026-12-22T10:00:00.0000000",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-zone-cookie-at-all:2026-12-22t1000-east-0200",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-east-0200",
+          "ctso_day": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_moment": "2026-12-22T10:00:00.0000000+02:00",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000+02:00"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-east-0200"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T08:00:00Z",
+            "ctso_moment": "2026-12-22T08:00:00Z",
+            "ctso_fixed": "2026-12-22T08:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-zone-cookie-at-all:2026-12-22t1000-utc",
+      "input": {
+        "page": "/ctso-up-dates/",
+        "query": {},
+        "cookies": "timeZoneCode=; timezoneoffset=; isDSTSupport=; isDSTObserved=",
+        "fields": {
+          "ctso_name": "zone 2026-12-22t1000-utc",
+          "ctso_day": "2026-12-22T10:00:00.0000000Z",
+          "ctso_daylocal": "2026-12-22T10:00:00.0000000Z",
+          "ctso_moment": "2026-12-22T10:00:00.0000000Z",
+          "ctso_fixed": "2026-12-22T10:00:00.0000000Z"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upgdate",
+          "match": {
+            "ctso_name": "zone 2026-12-22t1000-utc"
+          },
+          "columns": ["ctso_day", "ctso_daylocal", "ctso_moment", "ctso_fixed"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Date Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_day": "2026-12-22",
+            "ctso_daylocal": "2026-12-22T10:00:00Z",
+            "ctso_moment": "2026-12-22T10:00:00Z",
+            "ctso_fixed": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

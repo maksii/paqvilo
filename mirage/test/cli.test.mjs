@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runtimePort } from '../lib/runtime-port.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 import { withProcessSlot } from './process-slots.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { assertRuntimeClosed, mirageInstance } from './support/closed-listener.mjs';
@@ -315,6 +316,7 @@ test('CLI: standard/enhanced inspect, local render, controlled argument errors a
       ].map((args) => invoke(args, directory)),
     );
   assert.equal(inspected.code, 0, inspected.stderr);
+  assert.equal(inspected.stderr, '');
   const standardReport = JSON.parse(inspected.stdout);
   assert.equal(standardReport.format, 'standard');
   assert.equal(standardReport.pages[0].url, '/');
@@ -329,6 +331,12 @@ test('CLI: standard/enhanced inspect, local render, controlled argument errors a
   assert.equal(JSON.parse(enhanced.stdout).format, 'enhanced');
   assert.equal(JSON.parse(enhanced.stdout).pages[0].name, 'Enhanced home');
   assert.equal(rendered.code, 0, rendered.stderr);
+  const progress = rendered.stderr
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.ok(progress.every((event) => event.type === 'runtime-startup'));
+  assert.equal(progress.at(-1).phase, 'listener-ready');
   assert.equal(JSON.parse(rendered.stdout).status, 200);
   assert.match(await fs.readFile(output, 'utf8'), /CLI local LIQUID/);
   for (const [index, result] of badRenders.entries()) {
@@ -548,20 +556,20 @@ test('the startup preset comes from the command line, else the project file', as
       version: 2,
       runtime: { kind: 'model-driven' },
       solutions: [],
-      preset: 'invented-preset',
+      preset: 'open-sandbox',
     }),
   });
   const project = path.join(directory, 'project.json');
   const fromProject = await invoke(['inspect', '--project', project, '--json'], directory);
   assert.equal(fromProject.code, 0, fromProject.stderr);
   assert.deepEqual(JSON.parse(fromProject.stdout).startupPreset, {
-    name: 'invented-preset',
+    name: 'open-sandbox',
     mode: 'always',
     from: 'project',
   });
-  const fromCli = await invoke(['inspect', '--project', project, '--preset', 'other-one', '--json'], directory);
+  const fromCli = await invoke(['inspect', '--project', project, '--preset', 'empty-local', '--json'], directory);
   assert.equal(fromCli.code, 0, fromCli.stderr);
-  assert.deepEqual(JSON.parse(fromCli.stdout).startupPreset, { name: 'other-one', mode: 'always', from: 'cli' });
+  assert.deepEqual(JSON.parse(fromCli.stdout).startupPreset, { name: 'empty-local', mode: 'always', from: 'cli' });
 });
 
 // @test-kind contract: a default startup preset applies to serve only
@@ -692,11 +700,16 @@ test('the preflight report names the scenario file as the invocation spelled it'
     'standard/Home.webpage.yml': 'adx_webpageid: home\nadx_name: CLI scenario\nadx_partialurl: /\n',
     'scen.json': '{"id":"s","requires":[]}',
   });
-  const { stdout } = await invoke(
+  const { code, stdout, stderr } = await invoke(
     ['preflight', '--source', path.join(directory, 'standard'), '--scenario', 'scen.json', '--json'],
     directory,
   );
-  assert.equal(JSON.parse(stdout).scope.scenario.file, 'scen.json');
+  assert.equal(code, 0, stderr || stdout);
+  assert.equal(stderr, '');
+  const report = JSON.parse(stdout);
+  assert.equal(report.kind, 'paqvilo.mirage.preflight');
+  assert.equal(report.summary.blocking, 0);
+  assert.equal(report.scope.scenario.file, 'scen.json');
 });
 
 // @test-kind contract: an in-process mirage command reads the catalogue of the working directory it was given
@@ -830,4 +843,103 @@ test('CLI: serve --project with --config --site applies the catalogue site perso
   assert.equal(runtimes.maxInstances, 2);
   child.stdin.end('stop\n');
   await within(completion, HANG_GUARD_MS, () => 'CLI did not stop.');
+});
+
+// @test-kind contract: capture reports count one composition, including its refusal before reading a page.
+test('CLI: snippet composition counts the applied pair or its refusal and preserves the profile', async (t) => {
+  const directory = await fixture(t, {
+    'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /',
+    'portal/Parent.contentsnippet.yml': 'adx_contentsnippetid: parent\nadx_name: Parent',
+    'portal/Parent.contentsnippet.value.html': '<div class="empty"><p>Use filters</p></div>',
+    'portal/Child.contentsnippet.yml': 'adx_contentsnippetid: child\nadx_name: Child',
+    'portal/Child.contentsnippet.value.html':
+      '<button id="create" style="display:none;" title="Create">Create</button>',
+  });
+  const { LiveBridge } = await import('../lib/live.mjs');
+  t.mock.method(LiveBridge.prototype, 'connect', async function () {
+    this.context = {};
+    return this.status();
+  });
+  const read = t.mock.method(LiveBridge.prototype, 'request', async (url, { method }) => {
+    assert.equal(url, '/');
+    assert.equal(method, 'GET');
+    return {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+      body: '<html><body><div class="empty"><p>Use filters</p><button id="create" title="Create">Create</button></div></body></html>',
+    };
+  });
+  const args = [
+    'capture-snippet-composition',
+    '--source',
+    'portal',
+    '--state',
+    'capture.json',
+    '--origin',
+    'https://portal.invalid',
+    '--cdp',
+    'http://127.0.0.1:1',
+    '--parent-snippet',
+    'Parent',
+    '--child-snippet',
+  ];
+  const saved = await invoke([...args, 'Child'], directory);
+  assert.equal(saved.code, 0, saved.stdout + saved.stderr);
+  const report = JSON.parse(saved.stdout);
+  assert.equal(report.applied, true);
+  assert.equal(report.profile.childName, 'Child');
+  const profiles = async () =>
+    (await readStateFile(path.join(directory, 'capture.json'))).simulator.shellProfile.snippetCompositions;
+  assert.deepEqual(await profiles(), [report.profile]);
+  const refused = await invoke([...args, 'Missing'], directory);
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stdout, /SnippetCompositionInvalid/);
+  assert.equal(read.mock.callCount(), 1);
+  assert.deepEqual(await profiles(), [report.profile]);
+  assert.deepEqual(
+    [report.counts, JSON.parse(refused.stdout).counts],
+    [
+      { captured: 1, failures: 0 },
+      { captured: 0, failures: 1 },
+    ],
+  );
+  assert.deepEqual(
+    [report, JSON.parse(refused.stdout)].map(({ schemaVersion, ok }) => [schemaVersion, ok]),
+    [
+      [1, true],
+      [1, false],
+    ],
+  );
+});
+
+// @test-kind contract: docs/cli.md (output and exit status): a stylesheet capture prints the envelope with its counts, for a saved and a refused capture.
+test('CLI: a stylesheet capture prints the envelope, whether it was saved or refused', async (t) => {
+  const directory = await fixture(t, {
+    'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /',
+    'portal/web-files/theme.webfile.yml':
+      'adx_webfileid: theme\nadx_name: theme.css\nadx_partialurl: theme.css\nadx_parentpageid: home\nfilename: theme.css\nmimetype: text/css',
+    'portal/web-files/theme.css': 'body{color:navy}',
+  });
+  const { LiveBridge } = await import('../lib/live.mjs');
+  t.mock.method(LiveBridge.prototype, 'connect', async function () {
+    this.context = {};
+    return this.status();
+  });
+  t.mock.method(LiveBridge.prototype, 'request', async () => ({
+    status: 200,
+    headers: { 'content-type': 'text/css' },
+    body: Buffer.from('body{color:#666}'),
+  }));
+  const args = ['capture-stylesheets', '--source', 'portal', '--state', 'capture.json'];
+  const live = ['--origin', 'https://portal.invalid', '--cdp', 'http://127.0.0.1:1', '--stylesheet', '/theme.css'];
+  for (const [more, code] of [
+    [[], 0],
+    [['--stylesheet', '/unmapped.css'], 1],
+  ]) {
+    const result = await invoke([...args, ...live, ...more], directory);
+    assert.equal(result.code, code, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.deepEqual([report.schemaVersion, report.ok, report.applied], [1, code === 0, code === 0]);
+    assert.equal(report.counts.failures, code);
+  }
 });

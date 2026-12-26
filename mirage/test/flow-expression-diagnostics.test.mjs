@@ -47,15 +47,17 @@ test('pure expression diagnostics validate syntax, known functions and arity wit
   }
 });
 
-test('an unknown flow function is refused by its marker, and a failure with other wording is not refused', () => {
+test('a function that no local run can answer is refused by its marker, and a failure with other wording is not refused', () => {
   const [diagnostic] = inspectFlowExpression('@unknownProvider()').diagnostics;
   assert.equal(diagnostic.unsupportedFunction, 'unknownProvider');
   assert.deepEqual(Object.keys(diagnostic), ['code', 'message']);
-  const unknown = inspectFlowDefinition(flowWithAction('Compose', { type: 'Compose', inputs: '@unknownProvider()' }));
-  assert.equal(unknown.supported, false);
+  const refused = inspectFlowDefinition(
+    flowWithAction('Loop', { type: 'Foreach', foreach: '@listCallbackUrl()', actions: {} }),
+  );
+  assert.equal(refused.supported, false);
   assert.match(
-    unknown.errors.join('\n'),
-    /Unsupported expression in Compose: Unsupported local flow function: unknownProvider/,
+    refused.errors.join('\n'),
+    /Unsupported expression in Loop: Unsupported local flow function: listCallbackUrl/,
   );
   for (const inputs of ["@concat('x',)", "@endsWith('x')"])
     assert.equal(inspectFlowDefinition(flowWithAction('Compose', { type: 'Compose', inputs })).supported, true, inputs);
@@ -107,6 +109,7 @@ test('ticks rejects normalized calendar overflows and explicitly refuses unevide
   assert.throws(() => resolveFlowValue('@ticks(0)', state()), /UTC ISO/);
 });
 
+// The unknown function, the condition that fails and the one that is a text: recorded on hosted flows, 2026-12-23, two runs.
 test('all trigger conditions must be boolean true; malformed or unsupported conditions are never silently false', () => {
   const accepted = definition([{ expression: "@equals(triggerBody()?['enabled'],true)" }, { expression: '@true' }]);
   assert.equal(inspectFlowTrigger(accepted).supported, true);
@@ -116,7 +119,7 @@ test('all trigger conditions must be boolean true; malformed or unsupported cond
     null,
     ['@true'],
     [{ expression: 'true' }],
-    [{ expression: '@unknown()' }],
+    [{ expression: '@listCallbackUrl()' }],
     [{ expression: '@{true}' }],
     [{ expression: '@true', extra: true }],
     Array(101).fill({ expression: '@true' }),
@@ -128,12 +131,16 @@ test('all trigger conditions must be boolean true; malformed or unsupported cond
         definition([{ expression: '@false' }, { expression: "@triggerBody()['missing']" }]),
         { input: {} },
       ),
-    /property is absent/,
+    /property 'missing' doesn't exist, available properties are ''/,
   );
-  assert.throws(
-    () => evaluateFlowTriggerConditions(definition([{ expression: "@'true'" }]), { input: {} }),
-    /boolean results/,
-  );
+  assert.equal(evaluateFlowTriggerConditions(definition([{ expression: "@'true'" }]), { input: {} }), false);
+  const unknown = definition([{ expression: '@unknown()' }]);
+  assert.equal(inspectFlowTrigger(unknown).supported, true);
+  assert.throws(() => evaluateFlowTriggerConditions(unknown, { input: {} }), {
+    code: 'InvalidTemplate',
+    message:
+      "The template language expression evaluation failed: 'The template function 'unknown' is not defined or not valid.'.",
+  });
 });
 
 test('false conditions create no tracked run, action response, provider call or identity callback', async () => {
@@ -219,26 +226,74 @@ test('argument type errors answer 400 LocalFlowExpression, and unimplemented or 
   );
 });
 
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay cases flow-definition/upstream-property-case#alone:property and #alone:getProperty, ran a flow whose Compose calls a function that the language does not have and failed only that action, with the error code and message asserted here. The code BadRequest of an action whose expression failed was recorded 2026-12-23, two runs. The other places of the name in an action's inputs follow that rule, and the warning is Mirage's own.
+test('a function that the language does not have fails only its action and is named in a warning', () => {
+  const definition = {
+    triggers: { manual: { type: 'Request', kind: 'Button' } },
+    actions: {
+      Whole: { type: 'Compose', inputs: "@property(triggerBody(), 'a')" },
+      Text: {
+        type: 'Compose',
+        runAfter: { Whole: ['Failed'] },
+        inputs: "Stamp @{concat('x', InventedFunction('yyyy'))}",
+      },
+      Sum: { type: 'Compose', runAfter: { Text: ['Failed'] }, inputs: '@add(1, inventedNumber())' },
+      After: { type: 'Compose', runAfter: { Sum: ['Failed'] }, inputs: 'caught' },
+    },
+  };
+  const { supported, errors, warnings } = inspectFlowDefinition(definition);
+  assert.deepEqual([supported, errors], [true, []]);
+  assert.deepEqual(
+    warnings.map(({ code, severity, actions }) => ({ code, severity, actions })),
+    [{ code: 'FLOW_FUNCTION_UNKNOWN', severity: 'warning', actions: ['Whole', 'Text', 'Sum'] }],
+  );
+  assert.match(warnings[0].message, /property \(Whole\), InventedFunction \(Text\), inventedNumber \(Sum\)/);
+  const { status, actions } = executeFlowDefinition({ definition, input: { a: 1 }, context: { background: true } });
+  assert.equal(status, 'Succeeded');
+  for (const [action, name] of [
+    ['Whole', 'property'],
+    ['Text', 'InventedFunction'],
+    ['Sum', 'inventedNumber'],
+  ]) {
+    assert.deepEqual(actions[action], {
+      status: 'Failed',
+      code: 'BadRequest',
+      error: {
+        code: 'InvalidTemplate',
+        message: `Unable to process template language expressions in action '${action}' inputs at line '0' and column '0': 'The template function '${name}' is not defined or not valid.'.`,
+      },
+    });
+    const mocked = inspectFlowDefinition(definition, { [action]: { mode: 'mock' } });
+    assert.ok(!mocked.warnings[0].actions.includes(action));
+  }
+});
+
+// In the inputs of an action a missing action name refuses the flow, and listCallbackUrl() only fails the action (recorded on
+// hosted flows, 2026-12-24, two runs).
 test('the flow contract reports an unsupported function in any expression of an unmocked action', () => {
   const unsupported = {
-    inputs: { type: 'Compose', inputs: "@dataUriToBinary('yyyy-MM-dd')" },
-    interpolated: { type: 'Compose', inputs: "Stamp @{dataUriToBinary('yyyy')}" },
+    inputs: { type: 'Compose', inputs: '@body()' },
+    interpolated: { type: 'Compose', inputs: 'Call @{body()}' },
     conditionObject: {
       type: 'If',
-      expression: { equals: ["@dataUriToBinary('yyyy')", '2026'] },
+      expression: { equals: ['@listCallbackUrl()', '2026'] },
       actions: { Reply: { type: 'Response', inputs: { body: 'ok' } } },
     },
-    foreach: { type: 'Foreach', foreach: "@dataUriToBinary('yyyy')", actions: {} },
+    foreach: { type: 'Foreach', foreach: '@listCallbackUrl()', actions: {} },
     select: {
       type: 'Select',
-      inputs: { from: '@createArray(1)', select: { value: "@dataUriToBinary('yyyy')" } },
+      inputs: { from: '@createArray(1)', select: { value: '@body()' } },
     },
   };
   for (const [name, action] of Object.entries(unsupported)) {
     const d = flowWithAction(name, action);
     const inspected = inspectFlowDefinition(d);
     assert.equal(inspected.supported, false, name);
-    assert.match(inspected.errors.join('\n'), new RegExp(`Unsupported expression in ${name}: .*dataUriToBinary`), name);
+    assert.match(
+      inspected.errors.join('\n'),
+      new RegExp(`Unsupported expression in ${name}: .*(listCallbackUrl|'body' must have)`),
+      name,
+    );
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'mock' } }).supported, true, name);
     assert.equal(inspectFlowDefinition(d, { [name]: { mode: 'disabled' } }).supported, true, name);
   }

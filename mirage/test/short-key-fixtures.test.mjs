@@ -93,7 +93,10 @@ test(
   { skip: missing(SAMPLES) },
   async () => {
     const sites = codeSites(SAMPLES).sort();
-    assert.equal(sites.length, 15);
+    assert.equal(sites.length, 16);
+    assert.ok(
+      sites.includes(path.join(SAMPLES, 'samples', 'power-pages-sdk', '311-mobile-app', 'site', '.powerpages-site')),
+    );
     for (const site of sites) {
       const label = path.relative(SAMPLES, site);
       const portal = await importPortal(site);

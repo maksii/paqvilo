@@ -71,9 +71,13 @@ async function setup(t, { unmasked = 0, expression = '.' } = {}) {
   const single = async (query = '', as = CUST) =>
     (await read(`/x_items(${ITEM})?$select=x_secret${query}`, as)).x_secret;
   const many = async (query = '', as = CUST) => (await read(`/x_items?$select=x_secret${query}`, as)).value[0].x_secret;
-  const fetched = async (query = '', as = CUST) =>
-    (await read(`/x_items?fetchXml=${fx}${query}`, as)).value[0].x_secret;
-  return { ...f, read, single, many, fetched };
+  const fetched = async () => (await read(`/x_items?fetchXml=${fx}`)).value[0].x_secret;
+  // UnMaskedData is no option beside FetchXML (recorded 2026-12-24, two runs).
+  const refusedBesideFetch = async () => {
+    const response = await f.request('GET', `/x_items?fetchXml=${fx}&UnMaskedData=true`, undefined, {}, CUST);
+    assert.deepEqual([response.status, (await response.json()).error.code], [400, '0x80060888']);
+  };
+  return { ...f, read, single, many, fetched, refusedBesideFetch };
 }
 
 // Read-only tests share one organization per CanReadUnmasked level; tests that write or change the rule set up their own.
@@ -95,9 +99,9 @@ test('a reader with CanRead and a masking rule gets the masked value on every re
   assert.equal(await (await f.request('GET', `/x_items(${ITEM})/x_secret/$value`, undefined, {}, CUST)).text(), MASKED);
 });
 
-// 0x80041155 CannotFilterOnMaskedAttribute: a masked column is never a filter (or order) operand,
-// so prefix probes cannot recover the stored value.
-test('a filter, $apply filter, $orderby or FetchXML condition/order on a masked column answers 400 0x80041155', async () => {
+// 0x80041155 CannotFilterOnMaskedAttribute: no condition is written on a masked column, so prefix probes of the table itself
+// cannot recover the stored value. An order is answered: dataverse-masked-queries-recorded.test.mjs.
+test('a filter, $apply filter or FetchXML condition on a masked column answers 400 0x80041155', async () => {
   const f = shared[0];
   const refused = async (path) => {
     const response = await f.request('GET', path, undefined, {}, CUST);
@@ -111,15 +115,10 @@ test('a filter, $apply filter, $orderby or FetchXML condition/order on a masked 
   };
   await refused(`/x_items?$select=x_name&$filter=startswith(x_secret,'TOP')`);
   await refused(`/x_items?$apply=filter(startswith(x_secret,'TOP'))/aggregate($count as n)`);
-  await refused(`/x_items?$select=x_name&$orderby=x_secret`);
-  for (const inner of [
-    `<filter><condition attribute="x_secret" operator="like" value="TOP%"/></filter>`,
-    `<order attribute="x_secret"/>`,
-  ]) {
-    await refused(
-      `/x_items?fetchXml=${encodeURIComponent(`<fetch><entity name="x_item"><attribute name="x_name"/>${inner}</entity></fetch>`)}`,
-    );
-  }
+  const fetchPath = (inner) =>
+    `/x_items?fetchXml=${encodeURIComponent(`<fetch><entity name="x_item"><attribute name="x_secret"/>${inner}</entity></fetch>`)}`;
+  await refused(fetchPath(`<filter><condition attribute="x_secret" operator="like" value="TOP%"/></filter>`));
+  assert.equal((await f.read(fetchPath(`<order attribute="x_secret"/>`))).value[0].x_secret, MASKED);
   // A caller that reads the clear value may filter: a System Administrator with UnMaskedData, CanReadUnmasked All Records.
   assert.equal(
     (await f.read(`/x_items?$select=x_name&$filter=startswith(x_secret,'TOP')&UnMaskedData=true`, ADMIN)).value.length,
@@ -157,13 +156,13 @@ test('CanReadUnmasked 1 unmasks a single Retrieve but not RetrieveMultiple', asy
   assert.equal((await f.read(`/x_items(${ITEM})/x_secret?UnMaskedData=true`)).value, SECRET);
   assert.equal(await f.single(), MASKED, 'without the parameter the value stays masked');
   assert.equal(await f.many('&UnMaskedData=true'), MASKED);
-  assert.equal(await f.fetched('&UnMaskedData=true'), MASKED);
+  await f.refusedBesideFetch();
 });
 
-test('CanReadUnmasked 3 unmasks collections and FetchXML', async () => {
+test('CanReadUnmasked 3 unmasks collections, not FetchXML', async () => {
   const f = shared[3];
   assert.equal(await f.many('&UnMaskedData=true'), SECRET);
-  assert.equal(await f.fetched('&UnMaskedData=true'), SECRET);
+  await f.refusedBesideFetch();
   assert.equal(await f.many(), MASKED);
 });
 
@@ -236,6 +235,50 @@ test('the exported read projection applies masking to an SDK-shaped row', async 
   assert.equal(project({ unmask: true }).x_secret, SECRET);
   assert.equal(project({ unmask: true, single: false }).x_secret, MASKED);
   assert.deepEqual(Object.keys(project({ select: ['x_name'] })).sort(), ['x_itemid', 'x_name']);
+});
+
+test('a knowledge article search neither answers nor searches the stored value of a masked column', async (t) => {
+  const ARTICLE = '77777777-7777-4777-8777-0000000000c1';
+  const text = { dataverseType: 'nvarchar' };
+  const f = await readFixture(t, {
+    mappings: {
+      knowledgearticle: {
+        logicalName: 'knowledgearticle',
+        entitySet: 'knowledgearticles',
+        idColumn: 'knowledgearticleid',
+        nameColumn: 'title',
+        fields: { title: text, keywords: { ...text, columnMetadata: { isSecured: true } } },
+      },
+    },
+    tables: { knowledgearticle: [{ knowledgearticleid: ARTICLE, title: 'Invented', keywords: SECRET, statecode: 3 }] },
+  });
+  await f.store.transact(() => {
+    const { tables } = f.store.state;
+    const RULE = '77777777-7777-4777-8777-0000000000c2';
+    tables.maskingrule = [{ maskingruleid: RULE, regularexpression: '.', maskedcharacter: '*' }];
+    tables.attributemaskingrule = [
+      {
+        attributemaskingruleid: '77777777-7777-4777-8777-0000000000c3',
+        entityname: 'knowledgearticle',
+        attributelogicalname: 'keywords',
+        maskingruleid: { id: RULE },
+      },
+    ];
+  });
+  const search = async (SearchText) => {
+    const QueryExpression = {
+      '@odata.type': 'Microsoft.Dynamics.CRM.QueryExpression',
+      EntityName: 'knowledgearticle',
+      ColumnSet: { AllColumns: true },
+    };
+    const body = { SearchText, UseInflection: false, RemoveDuplicates: false, StateCode: 3, QueryExpression };
+    return (await f.json(await f.request('POST', '/FullTextSearchKnowledgeArticle', body), 200)).value;
+  };
+  assert.deepEqual(
+    (await search('Invented')).map((row) => row.keywords),
+    [MASKED],
+  );
+  assert.deepEqual(await search('SECRET'), []);
 });
 
 // The audit log shows masked values in the before-and-after update events.

@@ -33,13 +33,14 @@
 import { executeGridQuery, portalNotes } from './native-services.mjs';
 import { isCloudAttachmentPlaceholder, notesFilter } from './form-service.mjs';
 import { collectFetchXmlPages, escapeXmlAttribute } from './paging-validation.mjs';
-import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 import { siteSetting } from './redirects.mjs';
 import { resxCulture } from './liquid-resx.mjs';
 import { compilePortalSearchQuery, compilePortalSearchTemplate } from './portal-search-query.mjs';
 import { knowledgeArticleAccess } from './content-access-levels.mjs';
 import { portalField } from './importer.mjs';
-import { canPreviewUnpublished, pageAccess } from './page-access.mjs';
+import { canPreviewUnpublished, visitorAccess } from './page-access.mjs';
+import { localizedSnippet } from './portal-languages.mjs';
 
 const DEFAULT_SEARCH_TABLES = Object.freeze([
   'knowledgearticle',
@@ -124,6 +125,22 @@ function resultUrl(portal, logicalName, id) {
   return `${page.url}${page.url.includes('?') ? '&' : '?'}id=${encodeURIComponent(id)}`;
 }
 
+const FRAGMENT_LENGTH = 200;
+const FRAGMENT_LEAD = 60; // text shown before a match that the first characters do not hold
+
+// The part of a value a fragment shows: its first characters, or, when the first match ends after them, the text from a word
+// shortly before that match. The hosted choice of the part is not observed.
+function fragmentWindow(hit, words, search) {
+  const match = words.find(([word]) => search.highlight(word.toLowerCase()));
+  const late = match && match.index + match[0].length > FRAGMENT_LENGTH;
+  let start = late ? words.find(({ index }) => index >= match.index - FRAGMENT_LEAD).index : 0;
+  if (late && match.index + match[0].length > start + FRAGMENT_LENGTH) start = match.index;
+  let end = Math.min(hit.length, start + FRAGMENT_LENGTH);
+  // A character of two code units is not cut in half.
+  if (end < hit.length && /[\uD800-\uDBFF]/.test(hit[end - 1])) end--;
+  return { start, end };
+}
+
 function fragmentOf(values, search) {
   const hit = values.find((value) =>
     value
@@ -133,13 +150,18 @@ function fragmentOf(values, search) {
   );
   if (!hit) return null;
   // Matches are found in the raw text and each segment is escaped on its own, so an entity is never split.
-  return hit
-    .slice(0, 200)
-    .split(/([\p{L}\p{N}]+)/u)
-    .map((segment, index) =>
-      index % 2 && search.highlight(segment.toLowerCase()) ? `<em>${html(segment)}</em>` : html(segment),
-    )
-    .join('');
+  const words = [...hit.matchAll(/[\p{L}\p{N}]+/gu)];
+  const { start, end } = fragmentWindow(hit, words, search);
+  let shown = '';
+  let from = start;
+  for (const { 0: word, index } of words) {
+    if (index < start) continue;
+    if (index >= end) break;
+    const text = html(hit.slice(index, Math.min(end, index + word.length)));
+    shown += html(hit.slice(from, index)) + (search.highlight(word.toLowerCase()) ? `<em>${text}</em>` : text);
+    from = index + word.length;
+  }
+  return shown + html(hit.slice(from, end));
 }
 
 function searchRowHit(row, logicalName, mapping, columns, clauses, { search, template, portal }) {
@@ -210,10 +232,11 @@ const indexesKnowledgeNotes = (portal) =>
   flag(setting(portal, 'Search/IndexNotesAttachments'), false) &&
   flag(setting(portal, 'KnowledgeManagement/DisplayNotes'), false);
 
-/** The notes of one article through the secured annotation read, bounded like the notes service. */
-async function articleNoteRows(readProvider, identity, articleId, idColumn) {
+/** The notes of the given articles through the secured annotation read, bounded like the notes service. */
+async function noteRows(readProvider, identity, articleIds, idColumn) {
   const key = escapeXmlAttribute(idColumn);
-  const query = `<entity name="annotation"><all-attributes/><attribute name="${key}"/><filter type="and"><condition attribute="objectid" operator="eq" value="${escapeXmlAttribute(articleId)}"/></filter><order attribute="${key}"/></entity>`;
+  const values = articleIds.map((id) => `<value>${escapeXmlAttribute(id)}</value>`).join('');
+  const query = `<entity name="annotation"><all-attributes/><attribute name="${key}"/><filter type="and"><condition attribute="objectid" operator="in">${values}</condition></filter><order attribute="${key}"/></entity>`;
   const { records } = await collectFetchXmlPages({
     idColumn,
     maxPages: 4,
@@ -230,6 +253,42 @@ async function articleNoteRows(readProvider, identity, articleId, idColumn) {
     const type = row.objecttypecode?.value ?? row.objecttypecode ?? row.objectid?.logical_name;
     return !type || canonical(type) === 'knowledgearticle';
   });
+}
+
+// One query reads the notes of this many articles. When it fails (the page limit is one article's) or a note does not
+// name its article, each article of the group is read alone, so only an unreadable one is left out.
+const NOTE_ARTICLES = 100;
+async function* articleNotes(articles, mapping, prefix, context) {
+  const read = async (group) =>
+    visibleNotes(
+      await noteRows(
+        context.readProvider,
+        context.identity,
+        group.map((article) => article.id),
+        mapping.idColumn,
+      ),
+      mapping,
+      prefix,
+      context,
+    );
+  for (let start = 0; start < articles.length; start += NOTE_ARTICLES) {
+    const group = articles.slice(start, start + NOTE_ARTICLES);
+    const byArticle = group.length > 1 ? await read(group).then(notesByArticle, () => null) : null;
+    for (const article of group) {
+      if (byArticle) yield { article, rows: byArticle.get(canonical(article.id)) ?? [] };
+      else yield { article, rows: await read([article]).catch(() => null) };
+    }
+  }
+}
+function notesByArticle(rows) {
+  const byArticle = new Map();
+  for (const row of rows) {
+    const id = canonical(row.objectid?.id ?? row.objectid ?? row._objectid_value);
+    if (!id) return null;
+    if (!byArticle.has(id)) byArticle.set(id, []);
+    byArticle.get(id).push(row);
+  }
+  return byArticle;
 }
 
 async function noteBodyText(row, readable, attachmentBody, report) {
@@ -260,9 +319,8 @@ function storedNotes(store, idColumn) {
   }
 }
 
-/** The notes of one article that this visitor may see: the NotesFilter prefix and the private-note rule. */
-async function visibleArticleNotes(article, mapping, prefix, context) {
-  const rows = await articleNoteRows(context.readProvider, context.identity, article.id, mapping.idColumn);
+/** The notes among `rows` that this visitor may see: the NotesFilter prefix and the private-note rule. */
+function visibleNotes(rows, mapping, prefix, context) {
   // The visibility decision reads the stored note (its prefix and private marker), never a masked projection.
   const stored = context.config?.mode === 'live' ? new Map() : storedNotes(context.store, mapping.idColumn);
   const visible = new Set(
@@ -302,11 +360,8 @@ async function appendKnowledgeNoteHits(hits, articles, clauses, context) {
   const prefix = notesFilter(context.portal);
   const report = { binary: new Set(), unavailable: 0 };
   let unread = 0;
-  for (const article of articles) {
-    let rows;
-    try {
-      rows = await visibleArticleNotes(article, mapping, prefix, context);
-    } catch {
+  for await (const { article, rows } of articleNotes(articles, mapping, prefix, context)) {
+    if (!rows) {
       unread++;
       continue;
     }
@@ -360,12 +415,13 @@ function searchUnavailable(portal, store, config, empty, diagnostic) {
   }
   // Older exports can explicitly select the deprecated Lucene mode. The local view scan can run without the Dataverse index.
   const legacyLocalSearch = config?.mode !== 'live' && config?.pageMode !== 'live' && legacyLuceneSearch(portal);
-  if (!legacyLocalSearch && organizationRecord(store)?.isexternalsearchindexenabled === false) {
+  if (!legacyLocalSearch && organizationSetting(store, 'IsExternalSearchIndexEnabled') === false) {
     diagnostic({
       code: 'PORTAL_SEARCH_UNAVAILABLE',
       severity: 'warning',
       component: 'searchindex',
-      message: "The organization's Dataverse search index is disabled (isexternalsearchindexenabled).",
+      message:
+        "The organization's Dataverse search index is disabled (isexternalsearchindexenabled or the platform setting IsExternalSearchIndexEnabled).",
     });
     return { ...empty, unavailable: 'dataverse-search-off' };
   }
@@ -434,7 +490,7 @@ function unpublishedWebPages(rows, idColumn, { portal, identity }) {
 }
 
 /**
- * The web page rows this visitor may find: each page's access control rules decide (page-access.mjs pageAccess, the rule
+ * The web page rows this visitor may find: each page's access control rules decide (page-access.mjs visitorAccess, the rule
  * that governs a page request). Security decision: unpublished pages stay out of results unless the site was observed
  * listing them (F3 PAGE-04f); then only their publishing state stops counting, never their access rules.
  */
@@ -447,9 +503,12 @@ function admitWebPages(rows, idColumn, context, legacyLucene, diagnostic) {
     : portal;
   const pages = new Map((portal?.pages ?? []).map((page) => [canonical(page.id), page]));
   const now = context.store?.clock?.now?.() ?? Date.now();
+  let access;
   const readable = (row) => {
     const page = pages.get(canonical(row[idColumn]));
-    return Boolean(page) && pageAccess(rulesOf, page, identity ?? {}, { now }).allowed;
+    if (!page) return false;
+    access ??= visitorAccess(rulesOf, identity ?? {}, { now });
+    return access.target(page).allowed;
   };
   const admitted = rows.filter((row) => !hidden.has(canonical(row[idColumn])) && readable(row));
   if (hidden.size && !legacyLucene)
@@ -458,7 +517,7 @@ function admitWebPages(rows, idColumn, context, legacyLucene, diagnostic) {
       severity: 'warning',
       component: 'searchindex',
       count: hidden.size,
-      message: `${hidden.size} web page(s) in a non-visible publishing state are left out of these search results. A hosted Power Pages site with Dataverse search lists them, with their title and indexed text, to every visitor, anonymous ones included; Mirage keeps them out. Set observed.searchUnpublishedPages to listed, with evidence, to reproduce the hosted results.`,
+      message: `${hidden.size} web page(s) in a non-visible publishing state are left out of these search results. A hosted Power Pages site with Dataverse search lists them, with their title and indexed text, to every visitor, anonymous ones included; Mirage keeps them out. Set observed.searchUnpublishedPages to listed to reproduce the hosted results.`,
     });
   return admitted;
 }
@@ -546,7 +605,7 @@ function searchQueryTemplate(queryTemplate, search, legacyLucene, diagnostic) {
     ? await knowledgeArticleAccess({ portal, store, identity, config, readProvider, diagnostic })
     : null;
   const notes = tables.has('knowledgearticle') && indexesKnowledgeNotes(portal);
-  const context = { portal, store, readProvider, identity, metadata, config };
+  const context = { portal, store, readProvider, identity, metadata, config, reportUncheckedRead: diagnostic };
   const options = { search, template, portal, includeGrounding };
   for (const [logicalName, view] of tables) {
     const needed =
@@ -654,11 +713,11 @@ function searchFilterOptions(portal, metadata) {
   return options;
 }
 
-function searchFilterControl({ portal, metadata, logicalNames }) {
+function searchFilterControl({ portal, metadata, logicalNames, languageId }) {
   const options = searchFilterOptions(portal, metadata);
   if (!options.length)
     return logicalNames ? `<input type="hidden" name="logicalNames" value="${html(logicalNames)}">` : '';
-  const snippet = portal?.snippets?.['Search/Default/FilterText'];
+  const snippet = localizedSnippet(portal, 'Search/Default/FilterText', languageId);
   const all = typeof snippet === 'string' && snippet.trim() ? snippet.trim() : 'All';
   // A record-type value outside the options (a facet link) selects All, so a new query searches every table again.
   const current = options.some(({ value }) => value === logicalNames) ? logicalNames : '';
@@ -690,6 +749,7 @@ export async function renderPortalSearchPage({
   portal,
   params,
   languageCode = 'en',
+  languageId = null,
   action = '/search/',
   diagnostic = () => {},
   ...context
@@ -725,6 +785,6 @@ export async function renderPortalSearchPage({
   const label = html(culture?.Search_DefaultText ?? 'Search');
   const pagination = searchPagination({ found, query, logicalNames, action, culture });
   const facets = searchFacetNavigation({ found, query, logicalNames, action, culture });
-  const type = searchFilterControl({ portal, metadata: context.metadata, logicalNames });
+  const type = searchFilterControl({ portal, metadata: context.metadata, logicalNames, languageId });
   return `<!doctype html><html lang="${html(languageCode)}"><head><meta charset="utf-8"><title>${label}</title></head><body><main data-mirage-component="portal-search"><form method="get" action="${html(action)}"><input type="search" name="q" value="${html(query)}" aria-label="${label}">${type}<button type="submit">${label}</button></form>${facets}<p role="status">${html(status)}</p><ol>${items}</ol>${pagination}</main></body></html>`;
 }

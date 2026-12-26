@@ -1,4 +1,5 @@
 // @test-kind contract: the Lense model-driven panel's native comparison budgets, lease handling and Issues shape are Paqvilo's own designed behaviour, checked on owned loopback fixtures.
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -300,7 +301,7 @@ test('a HEAD read Git does not answer leaves the Git state unknown and the next 
   const replaced = t.mock.method(childProcess, 'execFile', function (file, args, options, callback) {
     if (!silent || !args.includes('--abbrev-ref')) return original.call(this, file, args, options, callback);
     queueMicrotask(() => callback(Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM', code: null })));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   ownedFixture(t).add(() => {

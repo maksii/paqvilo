@@ -11,6 +11,7 @@ const EVENTS = /^\/__sim\/events$/;
 const SIGN_IN = /^\/__sim\/sign-in$/;
 const FORM_SUBMIT = /^\/__sim\/forms\/(?:entityform|webform)\/[^/]+\/submit$/;
 const FRAME_READY = /^\/__sim\/frame-ready\/[^/]+$/;
+const FOOTER_OVERLAP = /^\/__sim\/footer-overlap$/;
 const PERSONA_STATIC =
   /^\/__sim\/(?:persona-picker\.css|persona-picker\.mjs|persona-search\.mjs|persona-picker-view\.mjs)$/;
 const PERSONAS = /^\/__sim\/api\/personas$/;
@@ -22,7 +23,10 @@ const SESSION_TICKET = /^\/__sim\/session-token\/[^/]+$/;
 // the apps'.
 const RICH_TEXT_IMAGE =
   /^\/api\/data\/v9\.\d\/(msdyn_richtextfiles\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\/msdyn_imageblob\/\$value)$/i;
-const PORTAL_PAGE_PATHS = [SIGN_IN, /^\/__sim\/forms\//, FRAME_READY, /^\/__sim\/session-token\//];
+// The editor's link to an attached text or PDF file, recorded 2026-12-24 in two runs with GET and v9.1 only.
+const RICH_TEXT_FILE =
+  /^\/api\/data\/v9\.1\/(msdyn_richtextfiles\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\/msdyn_fileblob\/\$value)$/i;
+const PORTAL_PAGE_PATHS = [SIGN_IN, /^\/__sim\/forms\//, FRAME_READY, FOOTER_OVERLAP, /^\/__sim\/session-token\//];
 const LOG_CHANNELS = new Set(['logs', 'trace']);
 const GET_OR_HEAD = new Set(['GET', 'HEAD']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -31,6 +35,7 @@ const TOKEN_HEADERS = ['x-sim-csrf', '__requestverificationtoken'];
 const NO_PACK_ENDPOINTS = () => false;
 
 const MESSAGES = {
+  PublicNameRefused: 'This address answers only on the loopback address of the runtime.',
   AdminOriginRequired: 'Open the administration on its own address.',
   AppsOriginRequired: 'Open the apps on their own address.',
   PortalOriginRequired: 'Use the portal address for this request.',
@@ -63,16 +68,18 @@ export const PORTAL_ROUTES = [
   pathRoute(new Set(['POST']), FORM_SUBMIT),
   pathRoute(new Set(['GET', 'HEAD', 'POST']), SIGN_IN),
   pathRoute(new Set(['GET', 'HEAD', 'POST']), FRAME_READY),
+  pathRoute(new Set(['POST']), FOOTER_OVERLAP),
   pathRoute(GET_OR_HEAD, PERSONA_STATIC),
   pathRoute(GET_OR_HEAD, PERSONAS),
   FLOW_INVOKE_ROUTE,
   pathRoute(GET_OR_HEAD, SESSION_TICKET),
   pathRoute(GET_OR_HEAD, RICH_TEXT_IMAGE),
+  pathRoute(new Set(['GET']), RICH_TEXT_FILE),
 ];
 
-/** The portal Web API path of a rich text image read on the Dataverse path (RICH_TEXT_IMAGE), or null. */
+/** The portal Web API path of a rich text image or attached file read on the Dataverse path, or null. */
 export function portalRichTextImagePath(pathname) {
-  const target = RICH_TEXT_IMAGE.exec(pathname)?.[1];
+  const target = (RICH_TEXT_IMAGE.exec(pathname) ?? RICH_TEXT_FILE.exec(pathname))?.[1];
   return target ? '/_api/' + target : null;
 }
 
@@ -87,6 +94,49 @@ export function appsPath(pathname) {
   if (path === '/main.aspx' || path.startsWith('/api/data/v9.')) return true;
   if (path === '/_apps' || path.startsWith('/_apps/')) return !PORTAL_DOCUMENTS.test(path);
   return STAFF_SESSION_ROUTE.test(path);
+}
+
+// What a page of the site needs from the simulator, also under a public name: its forms and frames. The persona sign-in is
+// not among them: it lists test persons and can start a runtime.
+const PUBLIC_ROUTES = [
+  pathRoute(new Set(['POST']), FORM_SUBMIT),
+  pathRoute(new Set(['GET', 'HEAD', 'POST']), FRAME_READY),
+  pathRoute(new Set(['POST']), FOOTER_OVERLAP),
+  pathRoute(GET_OR_HEAD, RICH_TEXT_IMAGE),
+  pathRoute(new Set(['GET']), RICH_TEXT_FILE),
+];
+const RUNTIME_FAMILY = /^\/(?:_sim|__sim|_setup|_apps|main\.aspx|api\/data|\.well-known\/paqvilo)(?:\/|$)/i;
+
+// Every spelling that some layer could read as the path: decoded until it stops changing, with single slashes.
+function* spellings(pathname) {
+  let path = pathname;
+  for (let round = 0; round < 4; round++) {
+    path = path.replaceAll('\\', '/').replace(/\/{2,}/g, '/');
+    yield new URL(path, 'http://local.invalid').pathname; // NOSONAR: reserved placeholder host, not a real transport
+    let decoded;
+    try {
+      decoded = decodeURIComponent(path);
+    } catch {
+      return;
+    }
+    if (decoded === path) return;
+    path = decoded;
+  }
+}
+
+/**
+ * The verdict of a request to the portal listener under one of its public names (publicOrigins); null when it is served.
+ * The name opens the pages of the site: never the administration, the setup, the apps or the runtime's identity, whatever the
+ * method or the headers are. `isLive` says that the runtime reads a connected real site, which no other machine may use.
+ */
+export function publicNameVerdict(req, url, { isLive = false, isPackEndpoint = NO_PACK_ENDPOINTS } = {}) {
+  if (isLive || req.headers[CONTENT_REQUEST_HEADER] !== undefined) return refuse(403, 'PublicNameRefused');
+  if (![...spellings(url.pathname)].some((path) => RUNTIME_FAMILY.test(path))) return null;
+  if (PORTAL_DOCUMENTS.test(url.pathname) || PUBLIC_ROUTES.some((route) => routeAllows(req, url, route))) return null;
+  // The server answers a path of a pack before any route of the administration; only the apps have a route ahead of it.
+  const path = canonicalPath(url.pathname);
+  if (isPackEndpoint(path, req.method) && !appsPath(path)) return null;
+  return refuse(403, 'PublicNameRefused');
 }
 
 export function browserRequest(req) {

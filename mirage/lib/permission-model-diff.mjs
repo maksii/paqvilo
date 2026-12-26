@@ -1,5 +1,6 @@
 // Compare compiled portal table grants, not deployed access or row populations.
 // Existing permission compilation remains the authority; this module never grants access.
+import { grantsRight, parentRight } from './permission-query.mjs';
 import { requiredArgument } from './required-argument.mjs';
 
 const ownObject = (value) => value && [Object.prototype, null].includes(Object.getPrototypeOf(value));
@@ -133,7 +134,7 @@ function normalizeRelationship(value, permission, issue, work, depth = 0) {
   return result;
 }
 
-function parentPredicate(permission, role, chain, context) {
+function parentPredicate(permission, role, right, chain, context) {
   const { byId, roleIds, predicate, relationship, issue } = context;
   const key = id(permission.id);
   const parent = byId.get(id(permission.parentPermissionId ?? permission.parentId)),
@@ -142,13 +143,14 @@ function parentPredicate(permission, role, chain, context) {
     issue('PERMISSION_DIFF_PARENT_UNRESOLVED', key);
     return null;
   }
-  if (!(parent.operations ?? ['read']).includes('read')) return false;
+  const needed = parentRight(right, permission, { direct: chain.size === 0, signedIn: true });
+  if (!grantsRight(parent, needed)) return false;
   const parentRoles = roleIds(parent);
   if (!parentRoles.includes('*') && !parentRoles.includes(role)) {
     issue('PERMISSION_DIFF_PARENT_ROLE_DEPENDENCY', key);
     return null;
   }
-  const parentResult = predicate(parent, role, new Set([...chain, key]));
+  const parentResult = predicate(parent, role, needed, new Set([...chain, key]));
   return parentResult ? { scope: permission.scope ?? 'global', relationship: rel, parent: parentResult } : parentResult;
 }
 
@@ -162,7 +164,7 @@ function identityPredicate(permission, scope, { relationship, issue }) {
   return null;
 }
 
-function permissionPredicate(permission, role, chain, context) {
+function permissionPredicate(permission, role, right, chain, context) {
   const { work, issue } = context;
   work();
   const key = id(permission.id);
@@ -170,7 +172,7 @@ function permissionPredicate(permission, role, chain, context) {
     issue('PERMISSION_DIFF_PARENT_UNRESOLVED', key);
     return null;
   }
-  if (permission.observedOrphanParent) {
+  if (permission.observedOrphanParent || permission.observedUnlinkedParent) {
     issue('PERMISSION_DIFF_OBSERVED_PROFILE', key);
     return null;
   }
@@ -180,17 +182,20 @@ function permissionPredicate(permission, role, chain, context) {
     return { scope, definition: permission.permissionFetchXml };
   if (scope === 'self') return { scope, field: permission.field ?? null };
   if (scope === 'contact' || scope === 'account') return identityPredicate(permission, scope, context);
-  if (scope === 'parent') return parentPredicate(permission, role, chain, context);
+  if (scope === 'parent') return parentPredicate(permission, role, right, chain, context);
   issue('PERMISSION_DIFF_SCOPE_UNRESOLVED', key);
   return null;
 }
 
 function addRoleGrantCells(permission, role, rights, cells, predicate, work) {
   work();
-  const condition = predicate(permission, role);
-  if (!condition) return;
+  // A read asks less of a parent permission than the other operations do (parentRight).
+  const write = predicate(permission, role, 'update');
+  const read = rights.includes('read') && predicate(permission, role, 'read');
   for (const operation of rights.filter((right) => operations.has(right))) {
     work();
+    const condition = operation === 'read' ? read : write;
+    if (!condition) continue;
     const key = JSON.stringify([role, permission.entity, operation]);
     if (!cells.has(key)) cells.set(key, new Map());
     if (cells.size > MAX_ITEMS) throw new RangeError('Permission comparison exceeds the 100000 grant-cell limit.');
@@ -230,8 +235,8 @@ function normalize(model, side, diagnostics, work) {
   const roleIds = (permission) => permissionRoleIds(permission, side, work, roles, byName, issue);
   const relationship = (value, permission, depth = 0) => normalizeRelationship(value, permission, issue, work, depth);
   const context = { byId, roleIds, relationship, issue, work };
-  const predicate = (permission, role, chain = new Set()) =>
-    permissionPredicate(permission, role, chain, { ...context, predicate });
+  const predicate = (permission, role, right, chain = new Set()) =>
+    permissionPredicate(permission, role, right, chain, { ...context, predicate });
   for (const permission of model.permissions) {
     addPermissionGrants(permission, side, work, issue, cells, roleIds, predicate);
   }

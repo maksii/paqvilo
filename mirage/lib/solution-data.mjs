@@ -1,10 +1,29 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { applyCustomColumns } from './dataverse-custom-columns.mjs';
+import { assertSignal, throwIfAborted } from './start-signal.mjs';
+import {
+  apiRelationships,
+  applyCustomColumns,
+  keepColumnFacts,
+  keepDeactivatedKeys,
+  numberAddedColumns,
+  restoreApiRelationships,
+} from './dataverse-custom-columns.mjs';
 import { reconcilePermissionDiagnostics, compactBuiltinPresets } from './data.mjs';
-import { scanSolutionSources, buildSolutionSchema, tableFields, tableColumnDefaults } from './solution-schema.mjs';
+import {
+  scanSolutionSources,
+  buildSolutionSchema,
+  tableFields,
+  tableColumnDefaults,
+  assertReadableRoots,
+} from './solution-schema.mjs';
+import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
-import { resolveScopedRelationship } from './permissions.mjs';
+import { forgetClosing, isSwitchedOff, resolveScopedRelationship, scopeRelationship } from './permissions.mjs';
+import { withKeptChanges } from './kept-source-columns.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
+import { hasInvalidSecretValue } from './secret-reference.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 import { cloneStateData, copyPlainGraph } from './state-clone.mjs';
 export { sourceRecordId };
 
@@ -15,6 +34,7 @@ const id = (value) =>
 const SCOPED = new Set(['contact', 'account', 'parent']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
 const ENV_VALUE = 'environmentvariablevalue';
+const CONNECTION_REFERENCE = 'connectionreference';
 
 function mappingFor(schema, name) {
   const table = schema.tables[name];
@@ -24,7 +44,7 @@ function mappingFor(schema, name) {
     idColumn: table.primaryIdAttribute,
     idColumnSource: table.primaryIdSource,
     relationships: {},
-    entitySetInferred: table.entitySetSource === 'pluralized',
+    entitySetInferred: ['pluralized', 'intersect'].includes(table.entitySetSource),
     idColumnInferred: table.primaryIdSource === 'convention',
     metadataSources: [...table.sources],
     schemaComplete: table.schemaComplete,
@@ -41,6 +61,7 @@ function mappingFor(schema, name) {
     mapping.nameColumnSource = table.primaryNameSource;
   }
   if (table.isIntersect) mapping.intersect = true;
+  if (table.isIntersect && SITE_MEMBERSHIPS.includes(name)) mapping.siteMembership = true;
   // The table's display name by language (Entity.xml LocalizedNames): services that show a table type use it.
   if (table.labels && Object.keys(table.labels).length) mapping.labels = copyPlainGraph(table.labels);
   // Alternate keys (Web API key addressing and uniqueness) with the defining file.
@@ -93,13 +114,43 @@ function addStateDefaults(mapping, table) {
  * Later layers replace the columns and table properties they export; omitted
  * properties keep earlier values. Unpacked directories, XML files and solution
  * ZIPs are supported; nothing is written outside an optional parse cache.
+ * A root that cannot be read rejects; `allowUnreadableRoots: true` reports it in `diagnostics` instead.
+ * An aborted `signal` rejects with an AbortError before the next root is read.
  */
 export async function importSolutionData(
   roots = [],
-  { entities, cacheFile, cache, order = 'explicit', lcid = 1033, scan, schema, sideHashes } = {},
+  {
+    entities,
+    cacheFile,
+    cache,
+    order = 'explicit',
+    lcid = 1033,
+    scan,
+    schema,
+    sideHashes,
+    allowUnreadableRoots = false,
+    signal,
+    ...unknown
+  } = {},
 ) {
+  assertKnownOptions('importSolutionData(roots, options)', unknown, [
+    'entities',
+    'cacheFile',
+    'cache',
+    'order',
+    'lcid',
+    'scan',
+    'schema',
+    'sideHashes',
+    'allowUnreadableRoots',
+    'signal',
+  ]);
+  assertSignal('importSolutionData(roots, options)', signal);
+  throwIfAborted(signal);
   if (typeof roots === 'string') roots = [roots];
-  scan ??= await scanSolutionSources(roots, { cacheFile, cache, order });
+  scan ??= await scanSolutionSources(roots, { cacheFile, cache, order, signal });
+  throwIfAborted(signal);
+  if (!allowUnreadableRoots) assertReadableRoots(scan);
   schema ??= buildSolutionSchema(scan, { lcid, sideHashes });
 
   const mappings = {};
@@ -234,16 +285,53 @@ export async function importSolutionData(
 }
 
 /**
+ * Where the overriding environment variable values of a runtime come from, the winning layer first: each has the
+ * `where` a message names and the `values` it sets. `deployments` are the active deployment profiles.
+ */
+export const environmentVariableLayers = ({ local, startupProfile, configured, deployments = [] }) => [
+  { where: 'a local override of this state (/_sim/)', values: local },
+  { where: `startup profile '${startupProfile?.name}'`, values: startupProfile?.environmentVariables },
+  { where: 'environmentVariables of the project file', values: configured },
+  ...deployments.map((active) => ({
+    where: `deployment profile '${active?.profile}'`,
+    values: active?.environmentVariables,
+  })),
+];
+
+/** The refusal of a Secret variable with a plain value, naming what holds the value and never the value itself. */
+function literalSecret(variable, layers) {
+  const invalid = (value) => hasInvalidSecretValue(variable.type, value);
+  const sets = ({ values }) =>
+    Object.entries(values ?? {}).some(
+      ([name, value]) => name.toLowerCase() === variable.schemaName.toLowerCase() && invalid(value),
+    );
+  const inSolution = invalid(variable.defaultValue)
+    ? variable.source && `the Solution file ${variable.source} (default value)`
+    : invalid(variable.value) && variable.valueSource && `the Solution file ${variable.valueSource}`;
+  const where = inSolution || layers.find(sets)?.where || 'an override';
+  return new Error(
+    `Secret environment variable ${variable.schemaName} requires a Key Vault secret reference; ${where} holds a plain value. Replace it with a reference such as https://<vault>.vault.azure.net/secrets/<name>, or remove it.`,
+  );
+}
+
+/**
  * Rows that solution layers contribute to bootstrapped tables: environment variables and connection references. A
  * connection reference the Solution declares is seeded with `connectionid: null`; a deployment-profile entry of the
- * same logical name binds it (its ConnectionId and ConnectorId win), as PAC deployment settings do.
+ * same logical name binds it (its ConnectionId and ConnectorId win), as PAC deployment settings do. `variableLayers`
+ * (environmentVariableLayers) only names where a refused value of `environmentVariables` was set.
  */
-export function solutionSeedRows(metadata, { environmentVariables: overrides = {}, connectionReferences = [] } = {}) {
+export function solutionSeedRows(
+  metadata,
+  { environmentVariables: overrides = {}, connectionReferences = [], variableLayers = [] } = {},
+) {
   const definitions = [],
     values = [];
   const local = new Map(Object.entries(overrides ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
   for (const variable of metadata.environmentVariables ?? []) {
     const definitionId = sourceRecordId(ENV_DEFINITION, variable.schemaName);
+    const localValue = local.get(variable.schemaName.toLowerCase());
+    if (hasInvalidSecretValue(variable.type, variable.defaultValue, variable.value, localValue))
+      throw literalSecret(variable, variableLayers);
     definitions.push(
       Object.fromEntries(
         Object.entries({
@@ -256,18 +344,19 @@ export function solutionSeedRows(metadata, { environmentVariables: overrides = {
           isrequired: variable.isRequired,
           secretstore: variable.secretStore,
           valueschema: variable.valueSchema,
+          ismanaged: variable.managed === true,
           statecode: 0,
           statuscode: 1,
         }).filter(([, value]) => value !== undefined),
       ),
     );
-    const localValue = local.get(variable.schemaName.toLowerCase());
     if (localValue !== undefined || variable.value !== undefined)
       values.push({
         environmentvariablevalueid: variable.valueId ?? sourceRecordId(ENV_VALUE, variable.schemaName),
         environmentvariabledefinitionid: definitionId,
         schemaname: variable.schemaName,
         value: String(localValue ?? variable.value),
+        ismanaged: variable.valueManaged === true,
         statecode: 0,
         statuscode: 1,
       });
@@ -287,8 +376,10 @@ export function solutionSeedRows(metadata, { environmentVariables: overrides = {
           connectionreferenceid: sourceRecordId('connectionreference', name),
           connectionreferencelogicalname: profile?.logicalName ?? solution.logicalName,
           connectionreferencedisplayname: solution?.displayName,
+          description: solution?.description,
           connectionid: profile?.connectionId ?? null,
           connectorid: profile?.connectorId ?? solution?.connectorId,
+          ismanaged: solution?.managed === true,
           statecode: 0,
           statuscode: 1,
         }).filter(([, value]) => value !== undefined),
@@ -310,8 +401,24 @@ const fieldsWithoutProvenance = (schema, name) => tableFields(schema, name, { pr
 export function applySolutionData(
   state = requiredArgument('applySolutionData(state, metadata)', 'a runtime state'),
   metadata = requiredArgument('applySolutionData(state, metadata)', 'the importSolutionData result'),
-  { webApiTables, environmentVariables, connectionReferences, presetLibrary, owned = false } = {},
+  {
+    webApiTables,
+    environmentVariables,
+    connectionReferences,
+    variableLayers,
+    presetLibrary,
+    owned = false,
+    ...unknown
+  } = {},
 ) {
+  assertKnownOptions('applySolutionData(state, metadata, options)', unknown, [
+    'webApiTables',
+    'environmentVariables',
+    'connectionReferences',
+    'variableLayers',
+    'presetLibrary',
+    'owned',
+  ]);
   const input = {
     ...state,
     presets: compactBuiltinPresets(state.presets ?? {}, presetLibrary),
@@ -345,16 +452,17 @@ export function applySolutionData(
     result,
     metadata,
     previous,
-    environmentVariables,
-    connectionReferences,
+    { environmentVariables, connectionReferences, variableLayers },
     importDiagnostics,
   );
   // Imported table permissions in configured mode: resolve scopes from relationships.
   const permissions = result.permissions ?? [];
   const resolved = resolveImportedPermissions(permissions, metadata, result);
+  // How this start read the files (parsed or cached) is no fact about the Solution: a restart would change the state.
+  const { cache: _cache, ...stats } = metadata.stats ?? {}; // NOSONAR: the omitted member
   result.simulator.solutionData = {
     roots: metadata.roots,
-    stats: metadata.stats,
+    stats: metadata.stats && stats,
     fingerprint: metadata.fingerprint,
     ...(metadata.contentFingerprint !== undefined ? { contentFingerprint: metadata.contentFingerprint } : {}),
     ...(Object.keys(seeded).length ? { seededRows: seeded } : {}),
@@ -371,6 +479,7 @@ export function applySolutionData(
     ...current,
   ];
   applyPresetMappings(result.presets, metadata.mappings);
+  numberAddedColumns(result, metadata.schema);
   return reconcilePermissionDiagnostics(applyCustomColumns(result));
 }
 
@@ -384,6 +493,10 @@ function applyImportedMappings({
   imported,
   dataverseSeeded,
 }) {
+  // What the metadata API wrote on the mappings replaced here. A state of an earlier version has its stamps only there.
+  const created = apiRelationships(result.mappings);
+  for (const logical of Object.keys(result.dataverse?.customColumns ?? {})) keepColumnFacts(result, logical);
+  keepDeactivatedKeys(result);
   for (const [name, mapping] of Object.entries(metadata.mappings)) {
     applyCurrentMapping(name, mapping, {
       resultMappings: result.mappings,
@@ -393,10 +506,48 @@ function applyImportedMappings({
       dataverseSeeded,
       schema: metadata.schema,
     });
-    result.tables[name] ??= [];
+    // Asking for the key hands no table out (state-tracking.mjs): a start copies only the tables it changes. The web role
+    // memberships are derived until one changes: an empty table would hide them (site-tables.mjs contactRoleAssignments).
+    if (!Object.hasOwn(result.tables, name) && !SITE_MEMBERSHIPS.includes(name)) result.tables[name] = [];
   }
   resetRemovedMappings(result.mappings, metadata.mappings, diagnostics);
+  restoreApiRelationships(result.mappings, created);
   applyWebApiFieldMetadata(result.mappings, metadata.schema, webApiTables, imported);
+}
+
+// A table that only relationships name has an empty list of sources: its entity set and key are guesses.
+const isNamedOnly = (mapping) => mapping?.metadataSources?.length === 0;
+
+/**
+ * Gives a mapping that a preset declares the relationships of a table the Solutions only name, in place of the ones an
+ * earlier import gave it (`solutionRelationships`). Without `named` they go. Everything else stays as declared.
+ */
+function withNamedRelationships({ solutionRelationships = [], ...mapping }, named) {
+  const relationships = { ...mapping.relationships };
+  for (const navigation of solutionRelationships) delete relationships[navigation];
+  const added = copyPlainGraph(named?.relationships ?? {});
+  return {
+    ...mapping,
+    relationships: { ...relationships, ...added },
+    ...(named ? { solutionRelationships: Object.keys(added) } : {}),
+  };
+}
+
+// The mapping the Solutions give a table, with what a data pack added to the imported one before it (`existing`).
+function importedMapping(existing, mapping, { seeded, schema, name }) {
+  const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
+  const next = copyPlainGraph(rest);
+  if (!existing) return next;
+  // A pack can supply structural order from CSDL independently of the Solution's field definitions.
+  if (Object.hasOwn(existing, 'odataPropertyOrder') && !Object.hasOwn(mapping, 'odataPropertyOrder'))
+    next.odataPropertyOrder = copyPlainGraph(existing.odataPropertyOrder);
+  // Columns a data pack declared on the imported table (mapping fields, docs/data-packs.md) stay declared; a column the
+  // Solution itself declares keeps the Solution's definition. A Dataverse-seeded stand-in's own fields are replaced.
+  const packFields = seeded ? null : packDeclaredFields(existing.fields, schema, name);
+  if (packFields) next.fields = packFields;
+  const wasNamedOnly = isNamedOnly(existing) || isRemovedMapping(existing);
+  if (wasNamedOnly && isNamedOnly(mapping) && existing.nameColumn !== undefined) next.nameColumn = existing.nameColumn;
+  return next;
 }
 
 function applyCurrentMapping(
@@ -405,14 +556,12 @@ function applyCurrentMapping(
   { resultMappings, solutionRelationships, relationshipsTaken, imported, dataverseSeeded, schema },
 ) {
   const existing = resultMappings[name];
-  if (!existing || imported(existing) || dataverseSeeded(existing)) {
-    const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
-    resultMappings[name] = copyPlainGraph(rest);
-    // Columns a data pack declared on the imported table (mapping fields, docs/data-packs.md) stay declared; a column the
-    // Solution itself declares keeps the Solution's definition. A Dataverse-seeded stand-in's own fields are replaced.
-    const packFields =
-      existing && !dataverseSeeded(existing) ? packDeclaredFields(existing.fields, schema, name) : null;
-    if (packFields) resultMappings[name].fields = packFields;
+  if (existing?.solutionRelationships && isNamedOnly(mapping)) {
+    resultMappings[name] = withNamedRelationships(existing, mapping);
+    return;
+  }
+  if (!existing || imported(existing) || dataverseSeeded(existing) || existing.solutionRelationships) {
+    resultMappings[name] = importedMapping(existing, mapping, { seeded: dataverseSeeded(existing), schema, name });
     return;
   }
   // A Solution N:N intersect stays one when a data pack or project maps the table first: association rights,
@@ -436,9 +585,22 @@ function packDeclaredFields(fields, schema, name) {
   return kept.length ? copyPlainGraph(Object.fromEntries(kept)) : null;
 }
 
+/** Whether this is what resetRemovedMappings leaves for a table that the Solutions no longer define. */
+export const isRemovedMapping = (mapping) =>
+  mapping?.inferred === true &&
+  mapping.userConfigured !== true &&
+  mapping.entitySetInferred !== undefined &&
+  !mapping.metadataSources;
+
+// The name column and the columns of a table that the Solutions only named: a data pack declared them, or the platform.
+const declaredFacts = ({ nameColumn, fields }) =>
+  copyPlainGraph({ ...(nameColumn === undefined ? {} : { nameColumn }), ...(fields ? { fields } : {}) });
+
 function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
-  for (const [name, mapping] of Object.entries(resultMappings))
-    if (!importedMappings[name] && mapping.userConfigured !== true && mapping.metadataSources?.length) {
+  for (const [name, mapping] of untrackedEntries(resultMappings)) {
+    if (importedMappings[name] || mapping.userConfigured === true) continue;
+    if (mapping.solutionRelationships) resultMappings[name] = withNamedRelationships(mapping);
+    else if (Array.isArray(mapping.metadataSources)) {
       resultMappings[name] = {
         entitySet: standardTable(name)?.entitySet ?? pluralizeEntitySetName(name),
         entitySetSource: standardTable(name) ? 'dataverse-reference' : 'pluralized',
@@ -448,6 +610,7 @@ function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
         inferred: true,
         entitySetInferred: !standardTable(name),
         idColumnInferred: !standardTable(name),
+        ...(isNamedOnly(mapping) ? declaredFacts(mapping) : {}),
       };
       diagnostics.push({
         code: 'SOLUTION_MAPPING_REMOVED',
@@ -455,19 +618,22 @@ function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
         message: 'The selected solution layers no longer define this table; its imported mapping was reset.',
       });
     }
+  }
 }
 
 function applyWebApiFieldMetadata(mappings, schema, webApiTables, imported) {
   const apiTables = webApiTables ? new Set([...webApiTables].map((name) => String(name).toLowerCase())) : null;
-  for (const [name, mapping] of Object.entries(mappings)) {
-    if (mapping.userConfigured === true) continue;
+  for (const [name, current] of untrackedEntries(mappings)) {
+    if (current.userConfigured === true) continue;
     const table = schema?.tables[name];
-    const ours = imported(mapping) || mapping.fieldMetadataSource === 'solution' || mapping.fieldMetadata === undefined;
+    const ours = imported(current) || current.fieldMetadataSource === 'solution' || current.fieldMetadata === undefined;
     if (apiTables?.has(name) && table && ours) {
+      const mapping = mappings[name];
       mapping.fieldMetadata = fieldsWithoutProvenance(schema, name);
       mapping.schemaComplete = table.schemaComplete === true;
       mapping.fieldMetadataSource = 'solution';
-    } else if (mapping.fieldMetadataSource === 'solution') {
+    } else if (current.fieldMetadataSource === 'solution') {
+      const mapping = mappings[name];
       delete mapping.fieldMetadata;
       delete mapping.schemaComplete;
       delete mapping.fieldMetadataSource;
@@ -475,9 +641,11 @@ function applyWebApiFieldMetadata(mappings, schema, webApiTables, imported) {
   }
 }
 
-function applySolutionSeeds(result, metadata, previous, environmentVariables, connectionReferences, diagnostics) {
-  const seeds = solutionSeedRows(metadata, { environmentVariables, connectionReferences });
-  const boundReferences = new Set((connectionReferences ?? []).map((reference) => reference.logicalName.toLowerCase()));
+function applySolutionSeeds(result, metadata, previous, bindings, diagnostics) {
+  const seeds = solutionSeedRows(metadata, bindings);
+  const boundReferences = new Set(
+    (bindings.connectionReferences ?? []).map((reference) => reference.logicalName.toLowerCase()),
+  );
   for (const reference of metadata.connectionReferences ?? [])
     if (!boundReferences.has(reference.logicalName.toLowerCase()))
       diagnostics.push({
@@ -486,7 +654,7 @@ function applySolutionSeeds(result, metadata, previous, environmentVariables, co
         logicalName: reference.logicalName,
         ...(reference.connectorId ? { connectorId: reference.connectorId } : {}),
         message:
-          'The Solution declares this connection reference, but no deployment profile binds a ConnectionId; actions through it are unbound.',
+          'The Solution declares this connection reference, but no deployment profile binds a ConnectionId. Its actions need a local connection; only a chat or mail action that just sends is captured in the outbox without one.',
       });
   if (seeds.connectionreference && !result.mappings.connectionreference)
     result.mappings.connectionreference = {
@@ -494,6 +662,29 @@ function applySolutionSeeds(result, metadata, previous, environmentVariables, co
       idColumn: 'connectionreferenceid',
       inferred: true,
     };
+  return mergeSeedRows(result, previous, seeds);
+}
+
+// Portal settings are bound before full state compilation (they can affect which Web API columns are mapped).
+// Preview the same two environment tables on detached arrays, without publishing state or cloning business rows.
+export function solutionEnvironmentState(state, metadata, environmentVariables, variableLayers) {
+  const previous = state.simulator?.solutionData ?? {};
+  const seeds = solutionSeedRows(
+    { environmentVariables: metadata.environmentVariables },
+    { environmentVariables, variableLayers },
+  );
+  const preview = {
+    mappings: state.mappings ?? {},
+    tables: {
+      [ENV_DEFINITION]: [...(state.tables?.[ENV_DEFINITION] ?? [])],
+      [ENV_VALUE]: [...(state.tables?.[ENV_VALUE] ?? [])],
+    },
+  };
+  mergeSeedRows(preview, previous, seeds);
+  return preview;
+}
+
+function mergeSeedRows(result, previous, seeds) {
   const seeded = {};
   for (const [entity, rows] of Object.entries(seeds)) {
     const key = result.mappings[entity]?.idColumn ?? entity + 'id';
@@ -501,7 +692,7 @@ function applySolutionSeeds(result, metadata, previous, environmentVariables, co
     const before = new Set((previous.seededRows?.[entity] ?? []).map(id));
     const current = new Set(rows.map((row) => id(row[key])));
     removeDepartedSeedRows(table, key, before, current);
-    upsertSeedRows(table, rows, key);
+    upsertSeedRows(table, rows, key, entity);
     seeded[entity] = [...current];
   }
   removeOldSeedRows(result, previous, seeds);
@@ -515,7 +706,20 @@ function removeDepartedSeedRows(table, key, before, current) {
   }
 }
 
-function upsertSeedRows(table, rows, key) {
+// Solution rows replace their optional source fields on every refresh. A removed default must stop resolving,
+// while ownership, version stamps and other Dataverse-managed columns survive.
+const OPTIONAL_SEED_FIELDS = {
+  [ENV_DEFINITION]: ['displayname', 'description', 'type', 'defaultvalue', 'isrequired', 'secretstore', 'valueschema'],
+};
+
+function refreshedSeedRow(previous, row, entity) {
+  if (entity === CONNECTION_REFERENCE) return withKeptChanges(row, previous);
+  const merged = { ...previous, ...row };
+  for (const field of OPTIONAL_SEED_FIELDS[entity] ?? []) if (!Object.hasOwn(row, field)) delete merged[field];
+  return merged;
+}
+
+function upsertSeedRows(table, rows, key, entity) {
   const positions = new Map();
   table.forEach((row, index) => {
     const value = id(row?.[key]);
@@ -524,10 +728,10 @@ function upsertSeedRows(table, rows, key) {
   for (const row of rows) {
     const rowId = id(row[key]),
       index = positions.get(rowId) ?? -1;
-    if (index >= 0) table[index] = { ...table[index], ...row };
+    if (index >= 0) table[index] = refreshedSeedRow(table[index], row, entity);
     else {
       positions.set(rowId, table.length);
-      table.push(row);
+      table.push(entity === CONNECTION_REFERENCE ? withKeptChanges(row) : row);
     }
   }
 }
@@ -556,9 +760,11 @@ function resolveImportedPermissions(permissions, metadata, result) {
 }
 
 function resetImportedPermissions(permissions) {
+  for (const permission of permissions) if (permission.enabled !== false) forgetClosing(permission);
   for (const permission of permissions)
     if (
       permission.imported &&
+      !isSwitchedOff(permission) &&
       permission.userConfigured !== true &&
       SCOPED.has(permission.scope) &&
       permission.metadataSource
@@ -578,7 +784,8 @@ function resetImportedPermissions(permissions) {
 
 function resolveScopedPermission(permission, byId, metadata, result, resolved) {
   if (!permission.imported || permission.userConfigured === true || !SCOPED.has(permission.scope)) return false;
-  const rel = metadata.relationships[String(permission.relationshipName ?? '').toLowerCase()];
+  if (isSwitchedOff(permission)) return false;
+  const rel = scopeRelationship(metadata.relationships, permission.relationshipName);
   if (!rel) return false;
   const parent = permission.scope === 'parent' ? byId.get(id(permission.parentPermissionId)) : null;
   if (permission.scope === 'parent' && (!parent || parent.enabled === false)) return false;
@@ -592,7 +799,7 @@ function resolveScopedPermission(permission, byId, metadata, result, resolved) {
     return false;
   }
   permission.enabled = true;
-  delete permission.disabledReason;
+  forgetClosing(permission);
   resolved.add(permission.id);
   permission.metadataSource = rel.source;
   return true;
@@ -615,13 +822,14 @@ function setUnresolvedPermissionReasons(permissions, byId, metadata) {
       permission.imported &&
       permission.enabled === false &&
       permission.userConfigured !== true &&
-      SCOPED.has(permission.scope)
+      SCOPED.has(permission.scope) &&
+      !isSwitchedOff(permission)
     )
       setUnresolvedPermissionReason(permission, byId, metadata);
 }
 
 function setUnresolvedPermissionReason(permission, byId, metadata) {
-  const rel = metadata.relationships[String(permission.relationshipName ?? '').toLowerCase()];
+  const rel = scopeRelationship(metadata.relationships, permission.relationshipName);
   const parent = byId.get(id(permission.parentPermissionId));
   if (!rel)
     permission.disabledReason = permission.relationshipName
@@ -629,7 +837,7 @@ function setUnresolvedPermissionReason(permission, byId, metadata) {
       : 'The exported permission has no relationship name for its scope.';
   else if (permission.scope === 'parent' && !parent)
     permission.disabledReason =
-      'The referenced parent permission is inactive or was not exported into this portal; Power Pages does not apply children of an ineffective parent.';
+      'The parent permission is not among the local permissions: it is inactive or missing in the portal export.';
   else if (permission.scope === 'parent' && parent.enabled === false)
     permission.disabledReason = 'The referenced parent permission is disabled or unresolved.';
   else if (!permission.roles?.length)
@@ -639,21 +847,37 @@ function setUnresolvedPermissionReason(permission, byId, metadata) {
     permission.disabledReason = `Relationship '${rel.schemaName}' does not connect '${permission.entity}' to the required ${permission.scope === 'parent' ? 'parent permission table' : permission.scope} table.`;
 }
 
+// An earlier version wrote the guesses for a table that the Solutions only name over what the preset declares.
+const isDeclared = (mapping) =>
+  Boolean(mapping) &&
+  (isNamedOnly(mapping)
+    ? Boolean(mapping.nameColumn || mapping.fields)
+    : mapping.inferred !== true && !mapping.metadataSources);
+function withoutGuesses(mapping) {
+  if (!isNamedOnly(mapping)) return mapping;
+  const declared = { ...mapping };
+  for (const key of ['metadataSources', 'inferred', 'entitySetInferred', 'idColumnInferred']) delete declared[key];
+  return declared;
+}
+
+function presetMapping(declared, mapping) {
+  if (isNamedOnly(mapping) && isDeclared(declared)) return withNamedRelationships(withoutGuesses(declared), mapping);
+  const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
+  return {
+    ...declared,
+    ...copyPlainGraph(rest),
+    relationships: { ...declared?.relationships, ...copyPlainGraph(rest.relationships) },
+  };
+}
+
 function applyPresetMappings(presets, mappings) {
-  for (const preset of Object.values(presets ?? {})) {
-    if (!preset.mappings) continue;
-    for (const [name, mapping] of Object.entries(mappings)) {
-      if (preset.mappings[name]?.userConfigured === true) continue;
-      const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
-      preset.mappings[name] = {
-        ...preset.mappings[name],
-        ...copyPlainGraph(rest),
-        relationships: {
-          ...preset.mappings[name]?.relationships,
-          ...copyPlainGraph(rest.relationships),
-        },
-      };
-    }
+  for (const { mappings: declared } of Object.values(presets ?? {})) {
+    if (!declared) continue;
+    for (const [name, mapping] of Object.entries(declared))
+      if (mapping?.solutionRelationships && !isNamedOnly(mappings[name]))
+        declared[name] = withNamedRelationships(mapping);
+    for (const [name, mapping] of Object.entries(mappings))
+      if (declared[name]?.userConfigured !== true) declared[name] = presetMapping(declared[name], mapping);
   }
 }
 

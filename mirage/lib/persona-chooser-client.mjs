@@ -18,11 +18,20 @@ if (root) {
   const save = (value) => {
     try {
       localStorage.setItem(key, JSON.stringify(value));
+      return true;
     } catch {
-      /* optional preference */
+      return false; // optional preference
     }
   };
   const preferences = read();
+  let stored = true;
+  // Another tab may have saved since this page read the lists: apply the one change to the stored lists. After a failed
+  // write the lists live in this page only, so they are not read again.
+  const change = (apply) => {
+    if (stored) Object.assign(preferences, read());
+    apply();
+    stored = save(preferences);
+  };
   let controller, timer;
   let dialog;
   const presentation = (modal) => {
@@ -113,10 +122,11 @@ if (root) {
     const pin = event.target.closest('[data-chooser-pin]');
     if (pin) {
       const value = pin.dataset.chooserPin;
-      preferences.pin = preferences.pin.includes(value)
-        ? preferences.pin.filter((v) => v !== value)
-        : [value, ...preferences.pin].slice(0, 100);
-      save(preferences);
+      const pinned = preferences.pin.includes(value);
+      change(() => {
+        const others = preferences.pin.filter((v) => v !== value);
+        preferences.pin = pinned ? others : [value, ...others].slice(0, 100);
+      });
       void refresh(location.href);
       return;
     }
@@ -139,11 +149,10 @@ if (root) {
   choice.addEventListener('submit', (event) => {
     const card = event.submitter?.closest('[data-chooser-key]');
     if (card) {
-      preferences.recent = [
-        card.dataset.chooserKey,
-        ...preferences.recent.filter((value) => value !== card.dataset.chooserKey),
-      ].slice(0, 5);
-      save(preferences);
+      const value = card.dataset.chooserKey;
+      change(() => {
+        preferences.recent = [value, ...preferences.recent.filter((v) => v !== value)].slice(0, 5);
+      });
     }
   });
   globalThis.addEventListener('popstate', () => location.reload());

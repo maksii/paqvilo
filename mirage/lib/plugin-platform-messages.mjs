@@ -5,18 +5,15 @@
 // and the delegated Create or Update run instead. UpsertMultiple runs no pipeline of its own either: its creates go through
 // CreateMultiple, then its updates through UpdateMultiple. DeleteMultiple on a standard table runs PreValidation and refuses
 // (405 0x8004023b); on an elastic table it deletes each target. Merge runs the Web API Merge main operation on a table with a Merge message filter and refuses others.
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { DataError } from './data-error.mjs';
+import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { upsertResults } from './plugin-response.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
-import { pluginInvocationDepth, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
-import {
-  pluginDepthFault,
-  pluginImage,
-  PLUGIN_MAX_DEPTH,
-  pluginExecutionDepth,
-  recordToSdkEntity,
-} from './plugin-clr.mjs';
+import { pluginExecutionLifetime, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
+import { nextOperationDepth, pluginImage, pluginExecutionDepth, recordToSdkEntity } from './plugin-clr.mjs';
 import {
   mainOperationParent,
   mainOperationStep,
@@ -32,7 +29,16 @@ import { relationshipsOf } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { requestMessage } from './dataverse-sdk-message-catalogue.mjs';
-import { ACCESS_RIGHTS, createPrincipals, grantAccessNow, revokeAccessNow } from './dataverse-security.mjs';
+import {
+  ACCESS_RIGHTS,
+  assertUserEnabled,
+  createPrincipals,
+  grantAccessNow,
+  requireMergePrivilege,
+  revokeAccessNow,
+} from './dataverse-security.mjs';
+import { nextRowVersion } from './dataverse-changes.mjs';
+import { upsertRefusal } from './upsert-target.mjs';
 
 const EMPTY = '00000000-0000-0000-0000-000000000000';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -126,19 +132,6 @@ export const accessNamesOf = (mask) =>
     .map((right) => `${right}Access`)
     .join(', ') || 'None';
 
-// The depth of a message issued now: one below the calling plug-in or operation. A nested caller's SDK parent is the
-// depth-1 step (plugin-clr.mjs dispatchSdkCall), so the executing CLR steps count too.
-function messageDepth(store) {
-  const depth =
-    Math.max(
-      pluginExecutionDepth(),
-      pluginInvocationDepth(store),
-      Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
-    ) + 1;
-  if (depth > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
-  return depth;
-}
-
 function recordMessageEvent(store, mapping, operation, record, event) {
   if (store.committedEventCandidates || !store.commitStagers?.size)
     store.recordCommittedEvent(mapping.logicalName, operation, record, [], event);
@@ -156,11 +149,10 @@ function recordMessageEvent(store, mapping, operation, record, event) {
       });
 }
 
-function finishMessagePipeline(context, outputs = {}) {
+function* finishMessagePipeline(context, outputs = {}) {
   const {
     store,
     preValidationOnly,
-    previousMain,
     messageParameters,
     previous,
     record,
@@ -177,12 +169,11 @@ function finishMessagePipeline(context, outputs = {}) {
     bypassStepIds,
     frame,
   } = context;
-  store.pluginMainOperation = previousMain;
   if (preValidationOnly) return outputs;
   messageParameters.outputParameters.values = { ...outputs };
   if (previous) Object.assign(record, storedRow() ?? {});
   for (const [property, rows] of Object.entries(imageRows ?? {})) rows.record = rowOf(imageRecords[property]);
-  phase(40);
+  yield* phase(40);
   store.pluginFrames ??= new WeakMap();
   store.pluginFrames.set(record, frame.value);
   const event = {
@@ -200,29 +191,32 @@ function finishMessagePipeline(context, outputs = {}) {
   return messageParameters.outputParameters.values;
 }
 
-function advanceMessagePhase(context, stage) {
+function* advanceMessagePhase(context, stage) {
   const { store, inherited, autoTransact, active, first, frame } = context;
   if (stage !== 10) store.pluginInTransaction = inherited === true || autoTransact;
   if (!active) return { frame, first };
   const initial = first;
   const next =
-    store.pluginPipeline({
-      store,
-      entity: context.entity,
-      operation: context.operation,
-      stage,
-      record: context.record,
-      previous: context.previous,
-      identity: context.identity,
-      changedAttributes: [],
-      bypassStepIds: context.bypassStepIds,
-      bypassCustomPlugins: context.bypassCustomPlugins,
-      bypassCustomAsync: context.bypassCustomAsync,
-      customApi: context.customApi,
-      messageParameters: context.messageParameters,
-      ...(context.imageRows ? { imageRows: context.imageRows } : {}),
-      ...(initial ? { initialFrame: frame } : {}),
-    }) ?? frame;
+    (yield* awaitPluginIo(
+      store.pluginPipeline({
+        store,
+        ...(context.awaitIo ? { awaitIo: true } : {}),
+        entity: context.entity,
+        operation: context.operation,
+        stage,
+        record: context.record,
+        previous: context.previous,
+        identity: context.identity,
+        changedAttributes: [],
+        bypassStepIds: context.bypassStepIds,
+        bypassCustomPlugins: context.bypassCustomPlugins,
+        bypassCustomAsync: context.bypassCustomAsync,
+        customApi: context.customApi,
+        messageParameters: context.messageParameters,
+        ...(context.imageRows ? { imageRows: context.imageRows } : {}),
+        ...(initial ? { initialFrame: frame } : {}),
+      }),
+    )) ?? frame;
   return { frame: next, first: false };
 }
 
@@ -244,7 +238,7 @@ function messagePrevious(suppliedPrevious, id, empty, storedRow) {
   return null;
 }
 
-function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact) {
+export function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact) {
   return {
     ...frameFacts,
     // The tag stays where values placed it, after the message's own inputs (native named messages: Target, ..., tag),
@@ -274,15 +268,20 @@ function messageFrameFacts(store, frameFacts, platformParent, requestTag, depth,
  * context as parent, as natively), PostOperation (40) with main's outputs, then the committed event that queues the
  * asynchronous steps. inputs are SDK wire values; the request tag is appended as natively. Answers the outputs.
  */
-function runMessagePipeline(
+function runMessagePipeline(store, options) {
+  return drivePluginIo(messagePipelineSteps(store, options));
+}
+
+function* messagePipelineSteps(
   store,
   {
+    awaitIo = false,
     message,
     entity,
     id,
     inputs,
     identity,
-    depth = messageDepth(store),
+    depth = nextOperationDepth(store),
     acceptLanguage = '',
     bypassStepIds,
     bypassCustomPlugins = false,
@@ -341,19 +340,12 @@ function runMessagePipeline(
   const parentContext = platformParent ?? store.pluginParentContext ?? pluginInvocationSdkParent(store);
   let frame = messageFrameFacts(store, frameFacts, platformParent, requestTag, depth, acceptLanguage, autoTransact);
   const inherited = store.pluginInTransaction;
-  const restore = () => {
-      store.pluginInTransaction = inherited;
-    },
-    failed = (error) => {
-      store.markPluginTransactionFailure?.(error);
-      throw error;
-    };
-  let settled = true,
-    first = true;
-  const phase = (stage) => {
-    const next = advanceMessagePhase(
+  let first = true;
+  const phase = function* (stage) {
+    const next = yield* advanceMessagePhase(
       {
         store,
+        awaitIo,
         inherited,
         autoTransact,
         active,
@@ -377,8 +369,8 @@ function runMessagePipeline(
     first = next.first;
   };
   try {
-    if (preValidation) phase(10);
-    if (!preValidationOnly) phase(20);
+    if (preValidation) yield* phase(10);
+    if (!preValidationOnly) yield* phase(20);
     initializePluginOperation(frame, store, parentContext);
     const executionUser = store.pluginExecutionUserId ?? identity?.systemUserId ?? identity?.id ?? null;
     const mainContext = {
@@ -427,7 +419,6 @@ function runMessagePipeline(
         {
           store,
           preValidationOnly,
-          previousMain,
           messageParameters,
           previous,
           record,
@@ -446,30 +437,18 @@ function runMessagePipeline(
         },
         outputs,
       );
-    let pending;
+    let outputs;
     try {
-      pending = main();
-    } catch (error) {
+      outputs = yield* awaitPluginIo(main());
+    } finally {
       store.pluginMainOperation = previousMain;
-      throw error;
     }
-    // A main operation that answers a promise (a Web API or SOAP message's own adapter) finishes once it settles.
-    if (typeof pending?.then !== 'function') return finish(pending ?? undefined);
-    settled = false;
-    return pending
-      .then(
-        (outputs) => finish(outputs ?? undefined),
-        (error) => {
-          store.pluginMainOperation = previousMain;
-          throw error;
-        },
-      )
-      .catch(failed)
-      .finally(restore);
+    return yield* finish(outputs ?? undefined);
   } catch (error) {
-    failed(error);
+    store.markPluginTransactionFailure?.(error);
+    throw error;
   } finally {
-    if (settled) restore();
+    store.pluginInTransaction = inherited;
   }
 }
 
@@ -494,15 +473,11 @@ function callerDelegation(store) {
  * (authorizeGrant): Assign checks Write (update) and Assign on the target row, SetState checks Write, the sharing changes
  * check Share, the access queries check Read.
  */
-/* NOSONAR */ export function executePlatformSdkMessage({
-  store,
-  profile,
-  service,
-  request,
-  parameters,
-  options = {},
-  invoke,
-}) {
+export function executePlatformSdkMessage(args) {
+  return drivePluginIo(platformMessageSteps(args));
+}
+
+/* NOSONAR */ function* platformMessageSteps({ store, profile, service, request, parameters, options = {}, invoke }) {
   const name = request.requestName,
     shape = SHAPES[name];
   const allowed = new Set([
@@ -511,13 +486,17 @@ function callerDelegation(store) {
     'BypassCustomPluginExecution',
     'BypassBusinessLogicExecution',
     'BypassBusinessLogicExecutionStepIds',
+    ...(name === 'Upsert' ? ['SolutionUniqueName'] : []),
   ]);
   if (Object.keys(parameters).some((key) => !allowed.has(key)) || shape.some((key) => !Object.hasOwn(parameters, key)))
     fail('Unsupported SDK Execute request or parameters: ' + name);
+  if (parameters.SolutionUniqueName != null && typeof parameters.SolutionUniqueName !== 'string')
+    fail('SDK SolutionUniqueName requires a string.', 'LocalPluginSdkUnsupported', 501);
   const respond = (results = {}) => ({ $type: 'OrganizationResponse', responseName: name, custom: true, results });
   const identity = { id: profile.userId, systemUserId: profile.userId, admin: true };
   const fromSandbox = options.sdkFromSandbox === true ? { FromSandbox: true } : {};
   const pipelineOptions = {
+    awaitIo: options.awaitIo,
     identity,
     bypassStepIds: options.bypassStepIds,
     bypassCustomPlugins: options.bypassCustomPlugins === true,
@@ -540,37 +519,49 @@ function callerDelegation(store) {
       sdkFromSandbox: false,
       ...writeOptions,
     });
-  const named = (inputs, target, main, imageRecords) =>
-    runMessagePipeline(store, {
-      message: name === 'SetState' ? 'SetStateDynamicEntity' : name,
-      entity: target.logicalName,
-      id: target.id,
-      inputs: { ...inputs, ...fromSandbox },
-      main,
-      imageRecords,
-      autoTransact: !['RetrievePrincipalAccess', 'RetrieveSharedPrincipalsAndAccess'].includes(name),
-      ...pipelineOptions,
-    });
+  const named = function* (inputs, target, main, imageRecords) {
+    const autoTransact = !['RetrievePrincipalAccess', 'RetrieveSharedPrincipalsAndAccess'].includes(name);
+    const run = () =>
+      runMessagePipeline(store, {
+        message: name === 'SetState' ? 'SetStateDynamicEntity' : name,
+        entity: target.logicalName,
+        id: target.id,
+        inputs: { ...inputs, ...fromSandbox },
+        main,
+        imageRecords,
+        autoTransact,
+        ...pipelineOptions,
+      });
+    // Enter before stage 20 marks the message transactional. Only a completed SDK request may advance
+    // an independent PreValidation caller's rollback point, never the message's internal Update.
+    if (!autoTransact) return yield* awaitPluginIo(run());
+    return options.awaitIo ? yield store.sdkMutationAsync(run) : store.sdkMutation(run);
+  };
   switch (name) {
     case 'Assign': {
       const target = reference(parameters.Target, 'Target'),
         assignee = principalOf(store, parameters.Assignee, 'Assignee');
+      // A Dataverse user who does not read the row is refused as such, before its Write (recorded for the SOAP message).
+      if (profile.dataverseSecurity) existing(target, 'read');
       authorizeGrant(store, profile, target.logicalName, 'assign', existing(target, 'update'));
-      named({ Target: parameters.Target, Assignee: parameters.Assignee }, target, () => {
+      const assign = function* () {
         // Natively the Assign main operation updates the owner as the organization's system user.
         const system = store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM');
         const previous = store.pluginPlatformUserId;
         if (system) store.pluginPlatformUserId = system.systemuserid;
         try {
-          innerUpdate(
-            target,
-            { ownerid: { id: assignee.id, logical_name: assignee.logicalName } },
-            { assignOwner: true },
+          yield* awaitPluginIo(
+            innerUpdate(
+              target,
+              { ownerid: { id: assignee.id, logical_name: assignee.logicalName } },
+              { assignOwner: true },
+            ),
           );
         } finally {
           store.pluginPlatformUserId = previous;
         }
-      });
+      };
+      yield* named({ Target: parameters.Target, Assignee: parameters.Assignee }, target, () => drivePluginIo(assign()));
       return respond();
     }
     case 'SetState':
@@ -579,12 +570,13 @@ function callerDelegation(store) {
         state = option(parameters.State, 'State'),
         status = option(parameters.Status, 'Status');
       existing(target, 'update');
-      const outputs = named(
+      const outputs = yield* named(
         { EntityMoniker: parameters.EntityMoniker, State: parameters.State, Status: parameters.Status },
         target,
         () => {
-          innerUpdate(target, { statecode: state, ...(status === -1 ? {} : { statuscode: status }) });
-          return { IsValid: true };
+          const update = innerUpdate(target, { statecode: state, ...(status === -1 ? {} : { statuscode: status }) });
+          const done = () => ({ IsValid: true });
+          return typeof update?.then === 'function' ? update.then(done) : done();
         },
       );
       return respond(name === 'SetState' ? {} : outputs);
@@ -606,7 +598,7 @@ function callerDelegation(store) {
         name === 'RevokeAccess'
           ? { Target: parameters.Target, Revokee: parameters.Revokee }
           : { Target: parameters.Target, PrincipalAccess: parameters.PrincipalAccess };
-      named(inputs, target, () => {
+      yield* named(inputs, target, () => {
         // The request's root collection records the sharing change (native sdkMessages root after each message,
         // webApiNamed: principalobjectaccess, then the shared table).
         recordSharingChange(store, target.logicalName);
@@ -629,9 +621,10 @@ function callerDelegation(store) {
         principal = principalOf(store, parameters.Principal, 'Principal'),
         row = existing(target, 'read');
       return respond(
-        named({ Target: parameters.Target, Principal: parameters.Principal }, target, () => {
+        yield* named({ Target: parameters.Target, Principal: parameters.Principal }, target, () => {
           const principals = createPrincipals(store),
             subject = store.get(principal.logicalName, principal.id, { admin: true }, { skipPluginRead: true });
+          if (principal.logicalName === 'systemuser') assertUserEnabled(store, subject, { caller: profile.userId });
           const granted =
             principal.logicalName === 'team'
               ? principals.teamAccess({ team: subject, entity: target.logicalName, row })
@@ -652,12 +645,15 @@ function callerDelegation(store) {
       const target = reference(parameters.Target, 'Target');
       existing(target, 'read');
       return respond(
-        named({ Target: parameters.Target }, target, () => ({ PrincipalAccesses: principalAccessesOf(store, target) })),
+        yield* named({ Target: parameters.Target }, target, () => ({
+          PrincipalAccesses: principalAccessesOf(store, target),
+        })),
       );
     }
     case 'Upsert': {
-      // Native runs no Upsert pipeline for an SDK UpsertRequest: a RetrieveMultiple by the target's key decides
-      // between the Create and Update pipelines (recorded corpus).
+      // Native runs no Upsert pipeline for an SDK UpsertRequest of a standard table: a RetrieveMultiple by the target's key
+      // decides between the Create and Update pipelines (recorded corpus). An elastic row has the steps of Upsert, without
+      // that read (recorded 2026-12-24, two runs).
       const target = parameters.Target;
       if (target?.$type !== 'Entity' || !target.logicalName) fail('SDK Upsert requires a typed Target Entity.');
       const mapping = store.resolveMapping(target.logicalName);
@@ -671,6 +667,10 @@ function callerDelegation(store) {
           'LocalPluginSdkUnsupported',
           501,
         );
+      if (isElastic(mapping)) {
+        const { RecordCreated, Target } = yield* awaitPluginIo(invoke('Upsert', [target]));
+        return respond({ RecordCreated, Target });
+      }
       const conditions = Object.entries(keys ?? { [mapping.idColumn]: { $type: 'Guid', value: target.id } }).map(
         ([attributeName, value]) => ({ attributeName, operatorName: 'Equal', values: [value] }),
       );
@@ -682,33 +682,46 @@ function callerDelegation(store) {
       let created,
         id = target.id;
       try {
-        const found = invoke('RetrieveMultiple', [
-          {
-            $type: 'QueryExpression',
-            entityName: mapping.logicalName,
-            columnSet: { allColumns: false, columns: [] },
-            criteria: { operatorName: 'And', conditions, filters: [] },
-            orders: [],
-            linkEntities: [],
-            topCount: 2,
-            distinct: false,
-            noLock: false,
-          },
-        ]);
+        const found = yield* awaitPluginIo(
+          invoke('RetrieveMultiple', [
+            {
+              $type: 'QueryExpression',
+              entityName: mapping.logicalName,
+              columnSet: { allColumns: false, columns: [] },
+              criteria: { operatorName: 'And', conditions, filters: [] },
+              orders: [],
+              linkEntities: [],
+              topCount: 2,
+              distinct: false,
+              noLock: false,
+            },
+          ]),
+        );
         created = !found?.entities?.length;
+        const refusal = keys
+          ? upsertRefusal(store, mapping, {
+              id: target.id,
+              key: keys,
+              keyRow: found?.entities?.[0],
+              definitionOf: (name) =>
+                store.fieldDefinition(mapping.logicalName, name, store.recordPipeline?.readFields),
+            })
+          : null;
+        if (refusal) throw refusal;
         if (delegated) store.pluginMainOperation = delegated;
-        if (!keys) invoke(created ? 'Create' : 'Update', [target]);
+        if (!keys) yield* awaitPluginIo(invoke(created ? 'Create' : 'Update', [target]));
         else {
           // By key, as the Web API upsert: a create keeps the Target's values and adds the key values it lacks (native
           // Create Target: the attributes, then the key column, no KeyAttributes); an update addresses the found row and
-          // drops the key columns (Learn: the server removes the data that uses the same keys).
+          // writes what the Target carries, its key columns too.
           const attributes = { ...target.attributes };
           for (const [name, value] of Object.entries(keys))
-            if (!created) delete attributes[name];
-            else if (!Object.hasOwn(attributes, name)) attributes[name] = value;
-          const written = invoke(created ? 'Create' : 'Update', [
-            { ...target, id: created ? (target.id ?? EMPTY) : found.entities[0].id, keyAttributes: {}, attributes },
-          ]);
+            if (created && !Object.hasOwn(attributes, name)) attributes[name] = value;
+          const written = yield* awaitPluginIo(
+            invoke(created ? 'Create' : 'Update', [
+              { ...target, id: created ? (target.id ?? EMPTY) : found.entities[0].id, keyAttributes: {}, attributes },
+            ]),
+          );
           id = created ? (written?.value ?? written) : found.entities[0].id;
         }
       } finally {
@@ -741,11 +754,10 @@ function callerDelegation(store) {
               store.get(logical, target.id, { admin: true }, { skipPluginRead: true })) ||
             null;
         if (!keys) return { row, write: target };
-        // By key, as Upsert: an update drops the key columns, a create adds the key values it lacks.
+        // By key, as Upsert: an update writes the columns it carries, a create adds the key values it lacks.
         const attributes = { ...target.attributes };
         for (const [name, value] of Object.entries(keys))
-          if (row) delete attributes[name];
-          else if (!Object.hasOwn(attributes, name)) attributes[name] = value;
+          if (!row && !Object.hasOwn(attributes, name)) attributes[name] = value;
         return {
           row,
           write: { ...target, id: row ? row[mapping.idColumn] : target.id, keyAttributes: {}, attributes },
@@ -759,35 +771,23 @@ function callerDelegation(store) {
       try {
         const creates = plan.filter(({ row }) => !row).map(({ write }) => write),
           updates = plan.filter(({ row }) => row).map(({ write }) => write);
-        if (creates.length)
-          createdIds = invoke('CreateMultiple', [{ $type: 'EntityCollection', entities: creates }]).values.map(
-            (item) => item.value,
+        if (creates.length) {
+          const created = yield* awaitPluginIo(
+            invoke('CreateMultiple', [{ $type: 'EntityCollection', entities: creates }]),
           );
-        if (updates.length) invoke('UpdateMultiple', [{ $type: 'EntityCollection', entities: updates }]);
+          createdIds = created.values.map((item) => item.value);
+        }
+        if (updates.length)
+          yield* awaitPluginIo(invoke('UpdateMultiple', [{ $type: 'EntityCollection', entities: updates }]));
       } finally {
         store.pluginMainOperation = previousMain;
       }
       let next = 0;
       return respond({
-        Results: {
-          $type: 'SdkArray',
-          elementType: 'UpsertResponse',
-          values: plan.map(({ row }) => ({
-            $type: 'OrganizationResponse',
-            responseName: 'Upsert',
-            contract: 'Upsert',
-            custom: false,
-            results: {
-              RecordCreated: !row,
-              Target: {
-                $type: 'EntityReference',
-                logicalName: mapping.logicalName,
-                id: row ? row[mapping.idColumn] : createdIds[next++],
-                name: null,
-              },
-            },
-          })),
-        },
+        Results: upsertResults(
+          mapping.logicalName,
+          plan.map(({ row }) => ({ created: !row, id: row ? row[mapping.idColumn] : createdIds[next++] })),
+        ),
       });
     }
     case 'DeleteMultiple': {
@@ -802,18 +802,21 @@ function callerDelegation(store) {
         rows = refs.map((ref) => existing(ref, 'delete'));
       // A standard table runs DeleteMultiple's PreValidation and each target's Delete PreValidation, then refuses.
       if (!isElastic(mapping))
-        refuseDeleteMultiple(store, {
-          mapping,
-          rows,
-          identity,
-          options: { bypassStepIds: options.bypassStepIds, bypassCustomPlugins: options.bypassCustomPlugins },
-        });
+        yield* awaitPluginIo(
+          refuseDeleteMultiple(store, {
+            awaitIo: options.awaitIo,
+            mapping,
+            rows,
+            identity,
+            options: { bypassStepIds: options.bypassStepIds, bypassCustomPlugins: options.bypassCustomPlugins },
+          }),
+        );
       // An elastic table deletes each target and continues after a refusal, then throws the first (Web API elasticBulk).
       let firstError;
       for (const ref of refs)
         try {
           // Invoked as the plug-in's Delete: the logical name, then the reference.
-          invoke('Delete', [ref.logicalName, ref]);
+          yield* awaitPluginIo(invoke('Delete', [ref.logicalName, ref]));
         } catch (error) {
           if (!(error instanceof DataError)) throw error;
           firstError ??= error;
@@ -831,23 +834,32 @@ function callerDelegation(store) {
         id: parameters.SubordinateId?.$type === 'Guid' ? parameters.SubordinateId.value : null,
       };
       const content = parameters.UpdateContent;
-      if (!GUID.test(subordinate.id ?? '') || same(subordinate.id, target.id))
+      if (!GUID.test(subordinate.id ?? ''))
         fail('SDK Merge requires a SubordinateId Guid of another record.', 'InvalidArgument', 400, {
           innerCode: '0x80040203',
         });
+      if (same(subordinate.id, target.id))
+        mergeFault('0x80045305', 'Merge cannot be performed on master and sub-entities that are identical.');
       if (content != null && content.$type !== 'Entity') fail('SDK Merge UpdateContent requires an Entity.');
       if (typeof parameters.PerformParentingChecks !== 'boolean')
         fail('The PerformParentingChecks parameter is required.', 'InvalidArgument', 400, { innerCode: '0x80040203' });
       const mapping = store.resolveMapping(target.logicalName),
         targetRow = existing(target, 'update'),
         subordinateRow = existing(subordinate, 'update');
+      if (profile.dataverseSecurity && profile.dataverseSecurity !== 'system')
+        requireMergePrivilege(
+          store,
+          store.recordPipeline.organizationApi.principals,
+          profile.dataverseSecurity,
+          target.logicalName,
+        );
       const values = Object.fromEntries(
         Object.entries(sdkValueToRecord(content ?? { $type: 'Entity', attributes: {} })).filter(
           ([column]) => column !== mapping.idColumn,
         ),
       );
       // The main operation is the Web API Merge's (dataverse-record-messages.mjs): the same changes, as Updates.
-      named(
+      yield* named(
         {
           Target: parameters.Target,
           SubordinateId: parameters.SubordinateId,
@@ -860,9 +872,9 @@ function callerDelegation(store) {
             content: values,
             performParentingChecks: parameters.PerformParentingChecks,
           });
-          writeMerge(
+          return writeMerge(
             store,
-            { mapping, changes, identity },
+            { mapping, changes, identity, awaitIo: options.awaitIo },
             {
               update: (id, data) => innerUpdate({ logicalName: target.logicalName, id }, data),
               moveChild: ({ childMapping, row, rel }) =>
@@ -992,25 +1004,42 @@ function webToSdkValue(store, type, value) {
 // Microsoft.Crm.Sdk.Messages requests whose Web API operation is bound to a row the request names by another parameter
 // (bound: [table, parameter]; the official request classes AddMembersTeamRequest TeamId/MemberIds, SendEmailRequest
 // EmailId, ...), or whose parameters the Web API names differently (body: the Web API values of the SDK parameters).
-const memberBody = (parameters) => ({
-  Members: [parameters.MemberIds?.values ?? []]
-    .flat()
-    .map((item) => ({ '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: item?.value ?? item })),
+const memberBody = ({ MemberIds }) => ({
+  Members: (Array.isArray(MemberIds) ? MemberIds : (MemberIds?.values ?? [])).map((item) => ({
+    '@odata.type': 'Microsoft.Dynamics.CRM.systemuser',
+    systemuserid: item?.value ?? item,
+  })),
 });
+// A request that names a row by its Guid where the Web API operation takes a reference to it.
+const rowBody =
+  (parameter, table) =>
+  ({ [`${parameter}Id`]: id, ...rest }) => ({
+    ...rest,
+    ...(id == null
+      ? {}
+      : { [parameter]: { '@odata.type': `Microsoft.Dynamics.CRM.${table}`, [`${table}id`]: id.value ?? id } }),
+  });
 const SDK_REQUESTS = {
   AddMembersTeam: { bound: ['team', 'TeamId'], body: memberBody },
   RemoveMembersTeam: { bound: ['team', 'TeamId'], body: memberBody },
   RetrieveTeamPrivileges: { bound: ['team', 'TeamId'] },
   SendEmail: { bound: ['email', 'EmailId'] },
   DeliverPromoteEmail: { bound: ['email', 'EmailId'] },
+  AddToQueue: { bound: ['queue', 'DestinationQueueId'], body: rowBody('SourceQueue', 'queue') },
   AddPrivilegesRole: { bound: ['role', 'RoleId'] },
   ReplacePrivilegesRole: { bound: ['role', 'RoleId'] },
-  RemovePrivilegeRole: { bound: ['role', 'RoleId'] },
-  AddUserToRecordTeam: { bound: ['systemuser', 'SystemUserId'] },
-  RemoveUserFromRecordTeam: { bound: ['systemuser', 'SystemUserId'] },
+  RemovePrivilegeRole: { bound: ['role', 'RoleId'], body: rowBody('Privilege', 'privilege') },
+  AddUserToRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
+  RemoveUserFromRecordTeam: { bound: ['systemuser', 'SystemUserId'], body: rowBody('TeamTemplate', 'teamtemplate') },
+  CopySystemForm: {
+    bound: ['systemform', 'SourceId'],
+    response: (_store, body) => ({ Id: { $type: 'Guid', value: body.formid } }),
+  },
   // The Web API answers the new record's data as its body; InitializeFromResponse carries it as Entity.
   InitializeFrom: { response: (store, body, parameters) => ({ Entity: initializedEntity(store, body, parameters) }) },
 };
+/** How the Microsoft.Crm.Sdk.Messages request of this name maps to its Web API operation: { bound, body, response }, if it differs. */
+export const sdkRequestContract = (name) => (Object.hasOwn(SDK_REQUESTS, name) ? SDK_REQUESTS[name] : undefined);
 function registeredOperation(api, name, target) {
   const find = (kind, binding) => api.registry.find({ name, kind, binding, entity: target?.logicalName ?? undefined });
   return (
@@ -1033,7 +1062,9 @@ function operationValues(store, contract, parameters, op) {
     Object.entries(contract?.body ? contract.body(parameters) : parameters)
       .filter(
         ([key]) =>
-          !SYSTEM_PARAMETERS.has(key) && key !== contract?.bound?.[1] && !(op.binding === 'entity' && key === 'Target'),
+          !SYSTEM_PARAMETERS.has(key) &&
+          key !== contract?.bound?.[1] &&
+          !(op.binding === 'entity' && !contract?.bound && key === 'Target'),
       )
       .map(([key, value]) => [key, sdkToWebValue(store, value)]),
   );
@@ -1067,6 +1098,37 @@ function initializedEntity(store, body, parameters) {
   return recordToSdkEntity(store, logical, values);
 }
 
+const asynchronousOperation = (name) =>
+  new DataError(
+    `The ${name} operation is asynchronous; a plug-in's synchronous SDK Execute cannot wait for it.`,
+    501,
+    'LocalPluginSdkUnsupported',
+  );
+// An async function, or one bound with bind: refused before the message's steps and the handler run.
+const isAsyncHandler = (handler) => handler[Symbol.toStringTag] === 'AsyncFunction';
+
+// Runs an operation's handler for a caller that cannot wait. Any other handler that answers a promise, or opens a store
+// transaction (whose answer is one), is refused when it does: its execution is closed, so what it does later cannot
+// reach the organization either.
+function answerNow(store, name, run) {
+  const refusal = () => asynchronousOperation(name);
+  const execution = pluginExecutionLifetime(store, undefined, undefined, { refuseTransaction: refusal });
+  let answer;
+  try {
+    answer = execution.run(run);
+  } catch (error) {
+    execution.close('refused');
+    throw error;
+  }
+  if (typeof answer?.then === 'function') {
+    execution.close('refused');
+    Promise.resolve(answer).catch(() => {});
+    throw refusal();
+  }
+  execution.answered();
+  return answer;
+}
+
 /**
  * IOrganizationService.Execute of a message that is a registered Web API action or function of the same name (its
  * Microsoft.Crm.Sdk.Messages request): the message's pipeline runs at the caller's depth + 1 (PreValidation,
@@ -1078,7 +1140,7 @@ function initializedEntity(store, body, parameters) {
 export function executeOperationSdkMessage({ store, profile, request, parameters, options = {} }) {
   const api = store.recordPipeline?.organizationApi,
     name = request.requestName,
-    contract = SDK_REQUESTS[name];
+    contract = sdkRequestContract(name);
   if (!api?.registry) return undefined;
   const boundId = contract?.bound && parameters[contract.bound[1]];
   if (contract?.bound && (boundId?.$type !== 'Guid' || !GUID.test(boundId.value ?? '')))
@@ -1093,6 +1155,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
   const identity = { id: user.systemuserid, systemUserId: user.systemuserid, admin: true };
   const values = operationValues(store, contract, parameters, op);
   const bound = operationBound(store, target, op);
+  if (isAsyncHandler(op.main)) throw asynchronousOperation(name);
   const origin = api.origin ?? 'http://localhost',
     version = 'v9.2',
     url = new URL(`${origin}/api/data/${version}/${name}`);
@@ -1120,6 +1183,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
       return fn();
     });
   const results = runMessagePipeline(store, {
+    awaitIo: options.awaitIo,
     // The request's sdkmessage (AddMembersTeam runs AddMembers: dataverse-sdk-message-catalogue.mjs).
     message: requestMessage(name),
     entity: target?.logicalName ?? 'none',
@@ -1133,11 +1197,7 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
     bypassCustomPlugins: options.bypassCustomPlugins === true,
     bypassCustomAsync: options.bypassCustomAsync === true,
     main: () => {
-      const answer = op.main(context);
-      if (typeof answer?.then === 'function') {
-        answer.catch(() => {});
-        fail(`The ${name} operation is asynchronous; a plug-in's synchronous SDK Execute cannot wait for it.`);
-      }
+      const answer = answerNow(store, name, () => op.main(context));
       const body = answer?.body && typeof answer.body === 'object' && !Buffer.isBuffer(answer.body) ? answer.body : {};
       if (contract?.response) return contract.response(store, body, parameters);
       return Object.fromEntries(
@@ -1147,7 +1207,8 @@ export function executeOperationSdkMessage({ store, profile, request, parameters
       );
     },
   });
-  return { $type: 'OrganizationResponse', responseName: name, results: results ?? {} };
+  const response = (values) => ({ $type: 'OrganizationResponse', responseName: name, results: values ?? {} });
+  return typeof results?.then === 'function' ? results.then(response) : response(results);
 }
 
 /** The typed InputParameters of an entry point's request values (system parameters and annotations left out). */
@@ -1172,6 +1233,7 @@ export const entryMessageActive = (store, message, entity, context = {}) =>
 export async function runEntryMessage(store, { message, entity, id, inputs, context = {}, main, imageRecords }) {
   const header = (name) => context.headers?.get?.(name) ?? context.headers?.[name];
   return runMessagePipeline(store, {
+    awaitIo: true,
     message,
     entity: entity ?? 'none',
     id,
@@ -1207,17 +1269,91 @@ const MERGE_SYSTEM_COLUMNS = new Set([
 ]);
 const refOf = (value) => (value !== null && typeof value === 'object' ? value.id : value);
 
-function checkMergeParents(relationships, mapping, targetRow, subRow) {
-  const sameRef = (a, b) => a != null && b != null && same(a, b);
-  for (const [nav, rel] of relationships) {
-    if (rel.many || rel.entity !== mapping.logicalName) continue;
-    const left = refOf(targetRow[rel.from ?? nav]),
-      right = refOf(subRow[rel.from ?? nav]);
-    if (left != null && right != null && !sameRef(left, right))
-      fail('The Target and Subordinate records have different parent records.', 'InvalidRequest', 400, {
-        innerCode: '0x80040203',
-      });
+// Microsoft Learn web service error codes, Merge* and NoIncidentMergeHavingSameParent.
+function mergeFault(innerCode, message) {
+  fail(message, 'InvalidRequest', 400, { innerCode });
+}
+
+function checkMergeParent(left, right) {
+  if (refOf(right) == null) return;
+  if (refOf(left) == null) mergeFault('0x80045317', 'Merge warning: sub-entity might lose parenting.');
+  const differentTypes = left.logical_name && right.logical_name && !same(left.logical_name, right.logical_name);
+  if (!same(refOf(left), refOf(right)) || differentTypes)
+    mergeFault('0x80045316', 'Merge warning: sub-entity will be differently parented.');
+}
+
+function checkMergeParents(logicalName, relationships, targetRow, subRow, parentingChecks) {
+  if (logicalName === 'incident') {
+    const left = refOf(targetRow.parentcaseid);
+    const right = refOf(subRow.parentcaseid);
+    if (left && right && !same(left, right))
+      mergeFault('0x8003f450', 'Child cases having different parent case associated can not be merged.');
+    return;
   }
+  if (!parentingChecks) return;
+  if (logicalName === 'account') return checkMergeParent(targetRow.parentaccountid, subRow.parentaccountid);
+  if (logicalName === 'contact') return checkMergeParent(targetRow.parentcustomerid, subRow.parentcustomerid);
+  // Other SDK tables can expose Merge through their message filter. Keep the existing different-parent check.
+  for (const [nav, rel] of relationships) {
+    if (rel.many || rel.entity !== logicalName) continue;
+    const column = rel.from ?? nav;
+    if (refOf(targetRow[column]) != null) checkMergeParent(targetRow[column], subRow[column]);
+  }
+}
+
+function checkMergeHierarchy(store, mapping, targetRow, subRow, updates, boundParent) {
+  const { logicalName, idColumn } = mapping;
+  const column = logicalName === 'account' ? 'parentaccountid' : 'parentcustomerid';
+  const parentId = (value) => (value?.logical_name && !same(value.logical_name, logicalName) ? null : refOf(value));
+  const parent = Object.hasOwn(updates, column) ? updates[column] : targetRow[column];
+  let next = parentId(boundParent === undefined ? parent : boundParent);
+  if (!next) return;
+  // Reparenting the subordinate's children can also put the surviving row under itself.
+  const visited = new Set([targetRow[idColumn], subRow[idColumn]].map((id) => String(id).toLowerCase()));
+  const rows = store.tableRows(logicalName);
+  while (next) {
+    const key = String(next).toLowerCase();
+    if (visited.has(key)) {
+      if (logicalName === 'contact') mergeFault('0x80040509', 'Loop exists in the contacts hierarchy.');
+      mergeFault('0x80045300', 'Merge could create cyclical parenting.');
+    }
+    visited.add(key);
+    next = parentId(rows[store.rowIndex(mapping, rows, next)]?.[column]);
+  }
+}
+
+function checkMergeRecords(store, mapping, targetRow, subRow) {
+  const { logicalName, idColumn } = mapping;
+  if (!['account', 'contact', 'lead', 'incident'].includes(logicalName)) return;
+  if (Number(scalar(targetRow.statecode) ?? 0) !== 0 || Number(scalar(subRow.statecode) ?? 0) !== 0)
+    mergeFault('0x80045304', 'Merge cannot be performed on entity that is inactive.');
+  if (logicalName !== 'account' && logicalName !== 'contact') return;
+  const active = store
+    .tableRows('quote')
+    .some(
+      (quote) =>
+        Number(scalar(quote.statecode)) === 1 &&
+        same(quote.customerid?.logical_name, logicalName) &&
+        same(refOf(quote.customerid), subRow[idColumn]),
+    );
+  if (active) mergeFault('0x80045302', 'Merge cannot be performed on sub-entity that has active quote.');
+}
+
+function mergeDeactivation(mapping, definition) {
+  // Cases are canceled as Merged. Leads are disqualified using the configured default status for that state.
+  if (mapping.logicalName === 'incident') return { statecode: 2, statuscode: 2000 };
+  const statecode = mapping.logicalName === 'lead' ? 2 : 1;
+  const facts = (field) => ({ ...field, ...field?.columnMetadata });
+  const state = facts(definition('statecode'));
+  const explicit =
+    (state.states ?? state.options ?? []).find((option) => Number(option.value) === statecode)?.defaultStatus ??
+    mapping.stateStatusDefaults?.[statecode];
+  if (explicit != null) return { statecode, statuscode: explicit };
+  const status = facts(definition('statuscode'));
+  const reasons = (status.statuses ?? status.options ?? []).filter((option) => Number(option.state) === statecode);
+  if (reasons.length === 1) return { statecode, statuscode: reasons[0].value };
+  if (mapping.logicalName === 'lead') return { statecode, statuscode: 4 };
+  return { statecode };
 }
 
 function mergeChildren(store, relationships, mapping, subRow, idColumn) {
@@ -1235,6 +1371,8 @@ function mergeChildren(store, relationships, mapping, subRow, idColumn) {
       continue;
     const childMapping = store.resolveMapping(rel.entity);
     for (const row of store.tableRows(childMapping.logicalName)) {
+      const type = row[rel.to]?.logical_name;
+      if (type && !same(type, mapping.logicalName)) continue;
       const left = refOf(row[rel.to]),
         right = refOf(subRow[rel.from ?? idColumn]);
       if (left != null && right != null && same(left, right)) children.push({ childMapping, row, rel });
@@ -1248,21 +1386,21 @@ function mergeChildren(store, relationships, mapping, subRow, idColumn) {
  * subordinate's values it lacks and content (the UpdateContent columns; an incident merge ignores them), the subordinate
  * is deactivated (the inactive state with its default status) and then marked merged into the target (masterid and
  * merged, when declared), and the child rows of every relationship whose Merge cascades ({ childMapping, row, rel };
- * rel.to is the child's lookup column) move to the target. performParentingChecks refuses two different non-null parents
- * on the table's self lookup. metadataFields: the runtime column definitions (Web API), when there are any.
- * ponytail: the missing-parent variant of PerformParentingChecks (async cascade docs) is not modelled.
+ * rel.to is the child's lookup column) move to the target. Optional parenting checks warn about a changed or lost
+ * parent. They cannot disable the hierarchy rules. metadataFields: the runtime column definitions (Web API).
  */
 export function mergeChanges(
   store,
   mapping,
   targetRow,
   subRow,
-  { content = {}, performParentingChecks = false, metadataFields } = {},
+  { content = {}, performParentingChecks = false, metadataFields, boundParent } = {},
 ) {
   const { idColumn } = mapping,
     fields = mapping.fields ?? {},
     relationships = Object.entries(relationshipsOf(store, mapping.logicalName, mapping.relationships));
-  if (performParentingChecks) checkMergeParents(relationships, mapping, targetRow, subRow);
+  checkMergeRecords(store, mapping, targetRow, subRow);
+  checkMergeParents(mapping.logicalName, relationships, targetRow, subRow, performParentingChecks);
   const copied = Object.fromEntries(
     Object.keys(fields)
       .filter(
@@ -1274,17 +1412,15 @@ export function mergeChanges(
   // Exported metadata nests column facts under columnMetadata; runtime definitions may hold them at the top level.
   const definition = (column) => store.fieldDefinition(mapping.logicalName, column, metadataFields);
   const declared = (column) => Object.hasOwn(fields, column) || Boolean(definition(column));
-  const inactive = 1,
-    state = { ...definition('statecode'), ...definition('statecode')?.columnMetadata },
-    inactiveStatus =
-      (state.states ?? state.options ?? []).find((option) => Number(option.value) === inactive)?.defaultStatus ??
-      mapping.stateStatusDefaults?.[inactive];
+  const target = mapping.logicalName === 'incident' ? copied : { ...copied, ...content };
+  if (mapping.logicalName === 'account' || mapping.logicalName === 'contact')
+    checkMergeHierarchy(store, mapping, targetRow, subRow, target, boundParent);
   const children = mergeChildren(store, relationships, mapping, subRow, idColumn);
   return {
     targetId: targetRow[idColumn],
     subordinateId: subRow[idColumn],
-    target: { ...copied, ...(mapping.logicalName === 'incident' ? {} : content) },
-    deactivation: { statecode: inactive, ...(inactiveStatus == null ? {} : { statuscode: inactiveStatus }) },
+    target,
+    deactivation: mergeDeactivation(mapping, definition),
     mergedMark: {
       ...(declared('masterid') ? { masterid: { id: targetRow[idColumn], logical_name: mapping.logicalName } } : {}),
       ...(declared('merged') ? { merged: true } : {}),
@@ -1299,7 +1435,7 @@ export function mergeChanges(
  * the merged mark, then each child move. update(id, values) writes a row of the merged table and moveChild(child) a child
  * row; both are synchronous (SDK) or answer promises (Web API), and so does this.
  */
-export function writeMerge(store, { mapping, changes, identity }, { update, moveChild }) {
+export function writeMerge(store, { mapping, changes, identity, awaitIo }, { update, moveChild }) {
   const targetId = changes.targetId,
     subordinateId = changes.subordinateId;
   const steps = [];
@@ -1308,19 +1444,27 @@ export function writeMerge(store, { mapping, changes, identity }, { update, move
   if (store.pluginPipeline)
     steps.push(() => {
       const after = store.tableRows(mapping.logicalName).find((row) => same(row[mapping.idColumn], subordinateId));
-      runMergeDeactivationReads(store, {
-        mapping,
-        row: after,
-        target: Object.fromEntries(
-          [...Object.keys(changes.deactivation), 'modifiedon', 'modifiedby', 'modifiedonbehalfby']
-            .filter((name) => Object.hasOwn(after, name))
-            .map((name) => [name, after[name]]),
-        ),
-        identity,
-      });
+      return drivePluginIo(
+        runMergeDeactivationReads(store, {
+          awaitIo,
+          mapping,
+          row: after,
+          target: Object.fromEntries(
+            [...Object.keys(changes.deactivation), 'modifiedon', 'modifiedby', 'modifiedonbehalfby']
+              .filter((name) => Object.hasOwn(after, name))
+              .map((name) => [name, after[name]]),
+          ),
+          identity,
+        }),
+      );
     });
   if (Object.keys(changes.mergedMark).length) steps.push(() => update(subordinateId, changes.mergedMark));
   for (const child of changes.children) steps.push(() => moveChild(child));
+  // The row that stays holds the newer version of the two (live gaps ops.merge-accounts, both recordings).
+  steps.push(() => {
+    const row = store.tableRows(mapping.logicalName).find((item) => same(item[mapping.idColumn], targetId));
+    if (store.state.rowVersion != null && row?.versionnumber != null) row.versionnumber = nextRowVersion(store);
+  });
   return steps.reduce(
     (previous, step) => (typeof previous?.then === 'function' ? previous.then(step) : step()),
     undefined,
@@ -1383,7 +1527,7 @@ export function runRetrieveExchangeRate(
     executing = system ?? callerId;
   const issuing = bulk ? bulk.frame : (store.pluginFrames?.get(row) ?? {}),
     outer = issuing.delegatedParentContext ?? store.pluginParentContext ?? pluginInvocationSdkParent(store) ?? null,
-    depth = issuing.operationDepth ?? messageDepth(store);
+    depth = issuing.operationDepth ?? nextOperationDepth(store);
   issuing.callerIdentity ??= identity;
   initializePluginOperation(issuing, store, outer, { requestId: issuing.suppliedRequestId ?? store.pluginRequestId });
   const guid = (value) => ({ $type: 'Guid', value });
@@ -1517,14 +1661,14 @@ export function runRetrieveExchangeRate(
  * ponytail: the Update/50 frame carries no Context4 image collections; native lists the Update's PreBusinessEntity and
  * AsynchronousStepPrimaryName there.
  */
-function runMergeDeactivationReads(store, { mapping, row, target, identity }) {
+function* runMergeDeactivationReads(store, { mapping, row, target, identity, awaitIo }) {
   const id = row[mapping.idColumn],
     guid = (value) => ({ $type: 'Guid', value });
   const system = store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM')?.systemuserid;
   const callerId = identity?.systemUserId ?? identity?.id ?? null,
     executing = system ?? callerId;
   const merge = store.pluginMainOperation?.namedMessage ? store.pluginMainOperation : null;
-  const depth = (merge?.depth ?? messageDepth(store) - 1) + 1;
+  const depth = (merge?.depth ?? nextOperationDepth(store) - 1) + 1;
   // Local organizations hold no action cards; the platform table the query reads exists empty.
   store.state.tables.actioncard ??= [];
   let delegated = null;
@@ -1572,29 +1716,34 @@ function runMergeDeactivationReads(store, { mapping, row, target, identity }) {
     ? { context: delegated, depth, exactDepth: true, internalRead: true, keepsRequestTag: true }
     : previousMain;
   try {
-    store.query('actioncard', {}, reader, undefined, {
-      sdkQuery: {
-        $type: 'QueryExpression',
-        entityName: 'actioncard',
-        columnSet: {
-          allColumns: false,
-          columns: ['startdate', 'expirydate', 'state', 'cardtypeid', 'data', 'referencetokens', 'cardtype'],
+    yield* awaitPluginIo(
+      store.query('actioncard', {}, reader, undefined, {
+        awaitIo,
+        sdkQuery: {
+          $type: 'QueryExpression',
+          entityName: 'actioncard',
+          columnSet: {
+            allColumns: false,
+            columns: ['startdate', 'expirydate', 'state', 'cardtypeid', 'data', 'referencetokens', 'cardtype'],
+          },
+          criteria: {
+            operatorName: 'And',
+            conditions: [
+              { attributeName: 'regardingobjectid', operatorName: 'Equal', values: [id] },
+              { attributeName: 'state', operatorName: 'NotEqual', values: [2] },
+            ],
+            filters: [],
+          },
+          orders: [],
+          linkEntities: [],
+          distinct: false,
+          noLock: false,
         },
-        criteria: {
-          operatorName: 'And',
-          conditions: [
-            { attributeName: 'regardingobjectid', operatorName: 'Equal', values: [id] },
-            { attributeName: 'state', operatorName: 'NotEqual', values: [2] },
-          ],
-          filters: [],
-        },
-        orders: [],
-        linkEntities: [],
-        distinct: false,
-        noLock: false,
-      },
-    });
-    store.get(mapping.logicalName, id, reader, { sdkColumns: { allColumns: true, columns: [] } });
+      }),
+    );
+    yield* awaitPluginIo(
+      store.get(mapping.logicalName, id, reader, { awaitIo, sdkColumns: { allColumns: true, columns: [] } }),
+    );
   } finally {
     store.pluginMainOperation = previousMain;
   }
@@ -1611,7 +1760,7 @@ export function runStateMessage(store, mapping, row, identity, options = {}, { t
   const scalar = (value) => Number(value?.value ?? value);
   const id = row[mapping.idColumn],
     update = store.pluginFrames?.get(row),
-    depth = (update?.operationDepth ?? messageDepth(store)) + 1;
+    depth = (update?.operationDepth ?? nextOperationDepth(store)) + 1;
   const request = Object.fromEntries(
     [
       ['RequestId', update?.requestId],
@@ -1641,7 +1790,8 @@ export function runStateMessage(store, mapping, row, identity, options = {}, { t
     );
   else if (update?.requestId && !update.delegatedParentContext)
     parentContext = updateOperationFrames(store, mapping, row, identity, { update, request, depth, target, previous });
-  runMessagePipeline(store, {
+  return runMessagePipeline(store, {
+    awaitIo: options.awaitIo,
     message: 'SetStateDynamicEntity',
     entity: mapping.logicalName,
     id,
@@ -1787,8 +1937,9 @@ function updateOperationFrames(store, mapping, row, identity, { update, request,
  * DeleteMultiple on a standard (non-elastic) table: the platform runs the PreValidation stage of DeleteMultiple and of
  * each target's Delete, then refuses with 405 0x8004023b (recorded native corpus). Nothing is deleted.
  */
-export function refuseDeleteMultiple(store, { mapping, rows, identity, options = {} }) {
-  runMessagePipeline(store, {
+export function refuseDeleteMultiple(store, { mapping, rows, identity, options = {}, awaitIo = false }) {
+  const request = runMessagePipeline(store, {
+    awaitIo,
     message: 'DeleteMultiple',
     entity: mapping.logicalName,
     id: EMPTY,
@@ -1809,28 +1960,32 @@ export function refuseDeleteMultiple(store, { mapping, rows, identity, options =
     bypassCustomPlugins: options.bypassCustomPlugins === true,
     preValidationOnly: true,
     main: () => {
-      for (const row of rows) {
-        const target = { [mapping.idColumn]: row[mapping.idColumn] };
-        store.runRecordSteps(
-          (function* () {
-            yield [
-              mapping,
-              'delete',
-              10,
-              target,
-              cloneStateData(row),
-              cloneStateData(row),
-              identity,
-              Object.keys(target),
-              // Native: the per-record Delete has only its Target as input (no ConcurrencyBehavior).
-              { ...options, bulkOrigin: true, omitConcurrencyBehavior: true },
-            ];
-          })(),
-        );
-      }
+      const steps = deletePreValidationSteps(mapping, rows, identity, options);
+      return awaitIo ? store.awaitRecordSteps(steps) : store.runRecordSteps(steps);
     },
   });
-  throw new DataError('DeleteMultiple has not yet been implemented', 405, 'NotImplemented', {
-    innerCode: '0x8004023b',
-  });
+  const refuse = () => {
+    throw new DataError('DeleteMultiple has not yet been implemented', 405, 'NotImplemented', {
+      innerCode: '0x8004023b',
+    });
+  };
+  return awaitIo ? Promise.resolve(request).then(refuse) : refuse();
+}
+
+function* deletePreValidationSteps(mapping, rows, identity, options) {
+  for (const row of rows) {
+    const target = { [mapping.idColumn]: row[mapping.idColumn] };
+    yield [
+      mapping,
+      'delete',
+      10,
+      target,
+      cloneStateData(row),
+      cloneStateData(row),
+      identity,
+      Object.keys(target),
+      // Native: the per-record Delete has only its Target as input (no ConcurrencyBehavior).
+      { ...options, bulkOrigin: true, omitConcurrencyBehavior: true },
+    ];
+  }
 }

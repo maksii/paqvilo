@@ -200,38 +200,66 @@ for (const layout of ['classic', 'enhanced'])
     session.on('fault', (error) => faults.push(error.message));
     page.on('pageerror', (error) => pageErrors.push(error.message));
     detach = await attachSession(context, session);
-    await page.goto(origin, { waitUntil: 'load' });
     const watcherLogs = [];
+    let completed = false;
+    t.after(() => {
+      if (!completed) console.error({ layout, faults, pageErrors, watcherLogs, changed: [...session.changedFiles] });
+    });
+    let documentHit;
+    session.on('hit', (hit) => {
+      if (hit.page === page && hit.navigation) {
+        documentHit = hit;
+        watcherLogs.push(['document', hit.sources, hit.notes]);
+      }
+    });
     watcher = watchSources(session, context, { log: (line) => watcherLogs.push(line) });
-    await once(watcher, 'ready');
+    watcher.on('raw', (event, name) => watcherLogs.push(['raw', event, name]));
+    watcher.on('all', (event, file) => watcherLogs.push([event, session.rel(file)]));
+    await watcher.ready;
+    await page.goto(origin, { waitUntil: 'load' });
+    for (const item of sources)
+      assert.ok(
+        documentHit?.matched?.some(({ rel }) => rel === item.rel),
+        'the initial document matched ' + item.rel,
+      );
     const observations = [];
     const save = async (file, change) => {
+      watcherLogs.push(['save', session.rel(file)]);
+      const previous = documentHit;
+      const loaded = once(page, 'load');
       const refreshed = once(session, 'refreshed');
       change();
       const [event] = await refreshed;
       assert.ok(event.files.includes(path.resolve(file)), 'the watcher observed the edited physical source');
-      await page.waitForLoadState('load');
+      assert.equal(event.pageResults.get(page)?.how, 'reload', 'the edited document committed on the fixture tab');
+      await loaded;
+      assert.notEqual(documentHit, previous, 'the overlay intercepted the new document');
+      watcherLogs.push(['loaded', session.rel(file)]);
     };
     for (const item of sources) {
       await save(item.file, () => editSource(item, (text) => text.replace(`${item.id} baseline`, `${item.id} edited`)));
-      await page
-        .waitForFunction(({ id }) => document.getElementById(id).textContent === `${id} edited`, { id: item.id })
-        .catch(async (error) => {
-          t.diagnostic(
-            JSON.stringify({
-              layout,
-              faults,
-              pageErrors,
-              watcherLogs,
-              changed: [...session.changedFiles],
-              unsupported: session.rewriter.unsupported,
-              hits: session.pageHits.get(page),
-              html: await page.content(),
-              source: fs.readFileSync(item.file, 'utf8'),
-            }),
-          );
-          throw error;
-        });
+      // These inline scripts run synchronously. A later navigation must not rescue a stale document.
+      try {
+        assert.equal(
+          await page.evaluate((id) => document.getElementById(id).textContent, item.id),
+          `${item.id} edited`,
+        );
+      } catch (error) {
+        t.diagnostic(
+          JSON.stringify({
+            layout,
+            faults,
+            pageErrors,
+            watcherLogs,
+            changed: [...session.changedFiles],
+            unsupported: session.rewriter.unsupported,
+            hits: session.pageHits.get(page),
+            html: await page.content(),
+            source: fs.readFileSync(item.file, 'utf8'),
+          }),
+        );
+        throw error;
+      }
       const hit = session.pageHits
         .get(page)
         ?.flatMap((entry) => entry.sources ?? [])
@@ -249,14 +277,14 @@ for (const layout of ['classic', 'enhanced'])
       await save(pageFile, () =>
         editSource({ path: pageFile, field: 'customcss' }, () => '#basic { color: rgb(40, 50, 60); }'),
       );
-      await page.waitForFunction(() => getComputedStyle(document.getElementById('basic')).color === 'rgb(40, 50, 60)');
+      assert.equal(await page.locator('#basic').evaluate((node) => getComputedStyle(node).color), 'rgb(40, 50, 60)');
       assert.equal(await page.evaluate(() => window.fixturePage), 'baseline', 'other source fields still execute');
       const form = sources[0];
       const valid = fs.readFileSync(form.file, 'utf8');
       assert.deepEqual(componentContent(valid).settings, { preserved: true });
       assert.equal(componentContent(valid).entityname, 'fixture_only');
       await save(form.file, () => fs.writeFileSync(form.file, valid.replace('customjavascript', 'customjavascript"')));
-      await page.waitForFunction(() => document.getElementById('basic').textContent === 'basic baseline');
+      assert.equal(await page.locator('#basic').textContent(), 'basic baseline');
       assert.ok(
         session.rewriter.unsupported.some(
           (entry) => entry.rel.startsWith('powerpagecomponents/form/') && /source field.*metadata/.test(entry.reason),
@@ -264,7 +292,7 @@ for (const layout of ['classic', 'enhanced'])
         'invalid mid-save XML is diagnosed',
       );
       await save(form.file, () => fs.writeFileSync(form.file, valid));
-      await page.waitForFunction(() => document.getElementById('basic').textContent === 'basic edited');
+      assert.equal(await page.locator('#basic').textContent(), 'basic edited');
       assert.ok(
         !session.rewriter.unsupported.some((entry) => entry.rel.startsWith('powerpagecomponents/form/')),
         'repair recovers without restarting dev',
@@ -282,4 +310,5 @@ for (const layout of ['classic', 'enhanced'])
       JSON.stringify({ layout, observations, faults, pageErrors, documentReads: methods.length }, null, 2),
     );
     await page.screenshot({ path: evidence(`${layout}-workflows.png`) });
+    completed = true;
   });

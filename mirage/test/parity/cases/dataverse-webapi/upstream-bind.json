@@ -1,0 +1,272 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-bind",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "odata.bind of a lookup with the lookup's own entity set, an unrelated custom or standard set and an unknown set, on Dataverse Web API PATCH, POST and a $batch change set, with the row read back: the set name of an existing table is ignored, an unknown set is refused. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-bind-a",
+      "sha256": "1998a0bb39fafdd8a3432d2f25a32c6f8aa14c0ecaf1a90b108d86ee1fc17baa",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-bind-b",
+      "sha256": "80a5aa25a1e7e1acf57360f55f2de8806391551d621c2f9c42bad073d40293a8",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "batch:control:changeset",
+      "input": {
+        "lane": "bind",
+        "via": "batch",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_upregions(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "batch:unknown-set:changeset",
+      "input": {
+        "lane": "bind",
+        "via": "batch",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_nosuchsets(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_nosuchsets' provided in the URL."
+        },
+        "row": {
+          "region": null,
+          "table": null
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "batch:unrelated-standard:changeset",
+      "input": {
+        "lane": "bind",
+        "via": "batch",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "batch:unrelated:changeset",
+      "input": {
+        "lane": "bind",
+        "via": "batch",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_upbatchs(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:control:patch",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_upregions(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:control:post",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "POST",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_upregions(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:unknown-set:patch",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_nosuchsets(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_nosuchsets' provided in the URL."
+        },
+        "row": {
+          "region": null,
+          "table": null
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:unknown-set:post",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "POST",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_nosuchsets(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_nosuchsets' provided in the URL."
+        },
+        "row": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:unrelated-standard:patch",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:unrelated-standard:post",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "POST",
+        "body": {
+          "ctso_region@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:unrelated:patch",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "PATCH",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_upbatchs(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi:unrelated:post",
+      "input": {
+        "lane": "bind",
+        "via": "webapi",
+        "method": "POST",
+        "body": {
+          "ctso_region@odata.bind": "/ctso_upbatchs(c5c5c5c5-0000-4000-8000-000000000003)"
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "table": "ctso_upregion"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

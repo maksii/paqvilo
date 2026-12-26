@@ -1,3 +1,4 @@
+// @test-kind tooling: CLI lifecycle fixtures keep companion addresses on loopback.
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 // Shared workspace for the tests of the Mirage lifecycle across real processes (test/mirage-process-boundary.test.mjs,
 // test/mirage-stop-cleanup.test.mjs): real CLI processes, real detached runtimes and real shells replaying the
@@ -18,6 +19,16 @@ import { endProcessTree, ownStartedRuntimes } from './helpers/mirage-runtimes.mj
 import { catalogueWriter } from './helpers/mirage-in-process.mjs';
 
 export const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
+
+export async function companionOrigin(directory, name) {
+  const value = await fs.readFile(path.join(directory, name + '.txt'), 'utf8');
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || String(port) !== value)
+    throw new Error('Expected a decimal companion port.');
+  const address = new URL('http://127.0.0.1');
+  address.port = String(port);
+  return address.origin;
+}
 // The grace the product's own stop gives a runtime before SIGKILL (STOP_DEADLINE).
 const TERMINATE_GRACE_MS = 5_000;
 

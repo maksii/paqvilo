@@ -44,14 +44,9 @@ export const pluginSteps = {
   'b4700000-0000-4000-8000-370000000107': normalizeContact,
 };
 
-// PAC exports message IDs without names; this mapping is an explicit environment observation.
+// PAC exports message IDs without names; this mapping is an explicit environment observation:
+// Dataverse sdkmessages read on 2026-10-10, matched to the PAC-exported SdkMessageId values.
 export const sdkMessages = {
-  '9ebdbb1b-ea3e-db11-86a7-000a3a5473e8': {
-    name: 'Create',
-    evidence: 'Dataverse sdkmessages read on 2026-10-10; matched the PAC-exported SdkMessageId.',
-  },
-  '20bebb1b-ea3e-db11-86a7-000a3a5473e8': {
-    name: 'Update',
-    evidence: 'Dataverse sdkmessages read on 2026-10-10; matched the PAC-exported SdkMessageId.',
-  },
+  '9ebdbb1b-ea3e-db11-86a7-000a3a5473e8': { name: 'Create' },
+  '20bebb1b-ea3e-db11-86a7-000a3a5473e8': { name: 'Update' },
 };

@@ -146,7 +146,6 @@ async function* compiledChunks(source, root, rights, res, { wire, workers }) {
   worker.on('error', settle);
   worker.on('exit', settle);
   res.once('close', close);
-  worker.postMessage({ context: source.compilationContext });
   const compile = (name) =>
     new Promise((resolve, reject) => {
       if (entry.failure) return reject(entry.failure);
@@ -162,6 +161,7 @@ async function* compiledChunks(source, root, rights, res, { wire, workers }) {
     });
   let reason = 'cancelled';
   try {
+    worker.postMessage({ context: source.compilationContext });
     for (const chunk of metadataResponseChunks(root, { tableChunk: compile })) yield await chunk;
     reason = null;
   } catch (error) {

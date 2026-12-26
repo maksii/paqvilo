@@ -1,4 +1,7 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { createHash } from 'node:crypto';
+import { answerBy, UNANSWERED } from './page-watch.mjs';
+import { requiredArgument } from './required-argument.mjs';
 
 const unloadViolation = 'Permissions policy violation: unload is not allowed in this document.';
 const protocolSource = 'violation';
@@ -8,6 +11,11 @@ const maxProofAgeMs = 30 * 24 * 60 * 60 * 1000;
 const maxClockStepMs = 5 * 60 * 1000;
 const sha256 = /^[\da-f]{64}$/;
 const maxAssetBytes = 8 * 1024 * 1024;
+// A page whose script never ends answers nothing: how long its attachment, a report (for the page and the asset of a
+// diagnostic) and dispose() wait for it.
+const maxAttachMs = 15_000;
+const maxProofWaitMs = 15_000;
+const maxDisposeMs = 3000;
 const maxTracked = 10000;
 const maxDiagnostics = 128;
 const maxCaptureLength = 2048;
@@ -262,13 +270,25 @@ function diagnosticWithReceivedPolicy({ policyDocument, ...proof }, documentResp
  * Observe a caller-owned Chromium or Edge page before navigation. Only page/asset paths and
  * verified diagnostic evidence are returned. The observer never navigates, intercepts or writes.
  */
-export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAssets = [] }) {
+export async function observeBrowserPolicyDiagnostics(page, options) {
+  const call = 'observeBrowserPolicyDiagnostics(page, options)';
+  if (typeof page?.context !== 'function') requiredArgument(call, 'a Playwright page');
+  assertKnownOptions(call, options ?? undefined, ['origin', 'capturedAssets']);
+  const { origin, capturedAssets = [] } = options ?? {};
+  if (origin === undefined) requiredArgument(call, 'options.origin');
   if (!allowedOrigin(origin))
     throw new Error('Browser policy diagnostics need a credential-free HTTPS or loopback origin.');
   const captures = captureMappings(capturedAssets, origin);
   if (!captures) throw new Error('Invalid captured assets for browser policy diagnostics.');
   const resolveAsset = (address) => assetForAddress(address, origin, captures.references);
-  const cdp = await page.context().newCDPSession(page);
+  const attachBy = Date.now() + maxAttachMs;
+  const session = page.context().newCDPSession(page);
+  const { value: cdp, late } = await answerBy(session, attachBy);
+  if (late) {
+    // The browser answers when the page does: that session is of no use any more.
+    void session.then((opened) => opened.detach()).catch(() => {});
+    throw new Error(UNANSWERED);
+  }
   const frames = new Map(),
     scripts = new Map(),
     requests = new Map(),
@@ -352,21 +372,35 @@ export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAs
     if (entry.source !== protocolSource || entry.level !== 'error' || entry.text !== unloadViolation) return;
     bounded(proofs, () => proofs.push(proveViolation(cdp, entry, { scripts, requests, frames }).catch(() => null)))();
   });
-  const dispose = () => {
+  const dispose = async () => {
     for (const row of requests.values()) row.settled.resolve();
-    return cdp.detach().catch(() => {});
+    // Also when the page answers nothing: the browser ends the session as soon as it does.
+    await answerBy(
+      cdp.detach().catch(() => {}),
+      Date.now() + maxDisposeMs,
+    );
   };
-  try {
-    const browser = browserBuild(await cdp.send('Browser.getVersion'));
+  const enable = async () => {
+    const version = await cdp.send('Browser.getVersion');
     await cdp.send('Page.enable');
     await cdp.send('Network.enable', { maxResourceBufferSize: maxAssetBytes, maxTotalBufferSize: maxAssetBytes * 4 });
     // An authored `debugger` statement must not pause the observed page: the skip is set before pauses are possible.
     await cdp.send('Debugger.setSkipAllPauses', { skip: true });
     await cdp.send('Debugger.enable');
     await cdp.send('Log.enable');
+    return version;
+  };
+  try {
+    const enabled = await answerBy(enable(), attachBy);
+    if (enabled.late) throw new Error(UNANSWERED);
+    const browser = browserBuild(enabled.value);
     return {
       async report() {
-        const diagnostics = (await Promise.all(proofs))
+        // A diagnostic whose page or asset does not answer in time is not proven.
+        const deadline = Date.now() + maxProofWaitMs;
+        const answers = await Promise.all(proofs.map((proof) => answerBy(proof, deadline)));
+        const diagnostics = answers
+          .map(({ value }) => value)
           .filter(Boolean)
           .map((proof) => diagnosticWithReceivedPolicy(proof, documentResponses, extraPolicies))
           .filter(Boolean);

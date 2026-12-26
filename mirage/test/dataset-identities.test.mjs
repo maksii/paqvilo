@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { remapDatasetIdentities } from '../fixtures.mjs';
 
+// A fixture holds the fragment and the options of one call.
+const remap = ({ fragment, ...options }) => remapDatasetIdentities(fragment, options);
+
 const id = (index) => `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 function fixture() {
   const table = (name, attributes) => ({ primaryIdAttribute: `${name}id`, attributes });
@@ -47,7 +50,7 @@ function fixture() {
 test('explicit IDs, typed references and source-derived N:N edge columns remap together without changing business text', () => {
   const input = fixture(),
     untouched = structuredClone(input);
-  const result = remapDatasetIdentities(input.fragment, input);
+  const result = remap(input);
   assert.equal(result.fragment.tables.x_item[0].x_itemid, id(11));
   assert.deepEqual(result.fragment.tables.x_item[0].x_parent, {
     id: id(12),
@@ -58,7 +61,7 @@ test('explicit IDs, typed references and source-derived N:N edge columns remap t
   assert.deepEqual(result.fragment.tables.x_edge[0], { x_edgeid: id(3), x_item: id(11), x_group: id(12) });
   assert.deepEqual(result.report, { remappedRows: 2, remappedLookups: 3, unverifiedLookups: 0, unusedIdentities: 0 });
   assert.deepEqual(input, untouched);
-  assert.deepEqual(remapDatasetIdentities(input.fragment, input), result);
+  assert.deepEqual(remap(input), result);
 });
 
 test('aliased table arrays and rows keep substitutions within each table metadata boundary', () => {
@@ -129,7 +132,7 @@ test('self-reference cycles use simultaneous substitutions rather than chaining 
     ],
   };
   input.identities = { x_item: { [id(1)]: id(2), [id(2)]: id(1) } };
-  const { fragment } = remapDatasetIdentities(input.fragment, input);
+  const { fragment } = remap(input);
   assert.deepEqual(
     fragment.tables.x_item.map((row) => [row.x_itemid, row.x_parent.id]),
     [
@@ -147,29 +150,29 @@ test('owner abstraction uses existing source field semantics instead of treating
   input.fragment.tables.systemuser = [{ systemuserid: id(4) }];
   input.fragment.tables.x_item[0].ownerid = { id: id(4), logical_name: 'systemuser' };
   input.identities.systemuser = { [id(4)]: id(14) };
-  assert.equal(remapDatasetIdentities(input.fragment, input).fragment.tables.x_item[0].ownerid.id, id(14));
+  assert.equal(remap(input).fragment.tables.x_item[0].ownerid.id, id(14));
 });
 
 test('polymorphic raw lookups require a target while typed and Web API annotated references preserve their shape', () => {
   const input = fixture();
   input.fragment.tables.x_item[0].x_customer = id(2);
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /explicit logical target/);
+  assert.throws(() => remap(input), /explicit logical target/);
   input.fragment.tables.x_item[0]['x_customer@Microsoft.Dynamics.CRM.lookuplogicalname'] = 'x_group';
-  const result = remapDatasetIdentities(input.fragment, input).fragment;
+  const result = remap(input).fragment;
   assert.equal(result.tables.x_item[0].x_customer, id(12));
   assert.equal(result.tables.x_item[0]['x_customer@Microsoft.Dynamics.CRM.lookuplogicalname'], 'x_group');
   input.fragment.tables.x_item[0].x_customer = { id: id(2), logical_name: 'x_item' };
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /disagree/);
+  assert.throws(() => remap(input), /disagree/);
 });
 
 test('logical and Web API lookup aliases stay consistent and conflicting source representations are refused', () => {
   const input = fixture();
   input.fragment.tables.x_item[0]._x_parent_value = id(2);
-  const output = remapDatasetIdentities(input.fragment, input).fragment.tables.x_item[0];
+  const output = remap(input).fragment.tables.x_item[0];
   assert.equal(output._x_parent_value, id(12));
   assert.equal(output.x_parent.id, id(12));
   input.fragment.tables.x_item[0]._x_parent_value = id(3);
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /representations disagree/);
+  assert.throws(() => remap(input), /representations disagree/);
 });
 
 test('a shared GUID cannot hide contradictory polymorphic targets across logical and wire aliases', () => {
@@ -183,7 +186,7 @@ test('a shared GUID cannot hide contradictory polymorphic targets across logical
     '_x_customer_value@Microsoft.Dynamics.CRM.lookuplogicalname': 'x_item',
   });
   const before = structuredClone(input);
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /targets disagree/);
+  assert.throws(() => remap(input), /targets disagree/);
   assert.deepEqual(input, before);
 });
 
@@ -191,14 +194,11 @@ test('rewritten external targets must be explicitly supplied and untouched exter
   const input = fixture();
   delete input.fragment.tables.x_group;
   delete input.fragment.tables.x_edge;
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /absent from fragment/);
+  assert.throws(() => remap(input), /absent from fragment/);
   const existing = { x_group: [{ x_groupid: id(12) }] };
-  assert.equal(
-    remapDatasetIdentities(input.fragment, { ...input, existing }).fragment.tables.x_item[0].x_parent.id,
-    id(12),
-  );
+  assert.equal(remap({ ...input, existing }).fragment.tables.x_item[0].x_parent.id, id(12));
   input.identities = {};
-  const result = remapDatasetIdentities(input.fragment, input);
+  const result = remap(input);
   assert.equal(result.fragment.tables.x_item[0].x_parent.id, id(2));
   assert.equal(result.report.unverifiedLookups, 1);
 });
@@ -227,7 +227,7 @@ test('destination collisions, aliases, invalid metadata and unresolved non-row s
     const input = fixture();
     change(input);
     const before = structuredClone(input);
-    assert.throws(() => remapDatasetIdentities(input.fragment, input), /Dataset identity/);
+    assert.throws(() => remap(input), /Dataset identity/);
     assert.deepEqual(input, before);
   }
 });
@@ -236,7 +236,7 @@ test('GUID-looking opaque properties and unmapped identities are preserved inclu
   const input = fixture();
   input.fragment.tables.x_item[0].x_json = { id: id(2), logical_name: 'x_group' };
   input.identities = {};
-  const output = remapDatasetIdentities(input.fragment, input);
+  const output = remap(input);
   assert.deepEqual(output.fragment, input.fragment);
   assert.notEqual(output.fragment.tables.x_item[0], input.fragment.tables.x_item[0]);
   assert.equal(output.report.remappedRows, 0);
@@ -245,10 +245,10 @@ test('GUID-looking opaque properties and unmapped identities are preserved inclu
 test('row and work limits reject oversized aliases without processing unbounded graph products', () => {
   const input = fixture();
   input.fragment.tables.x_item = Array(100_001).fill(input.fragment.tables.x_item[0]);
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /100000/);
+  assert.throws(() => remap(input), /100000/);
   input.fragment.tables.x_item = [fixture().fragment.tables.x_item[0]];
   input.schema.targets['x_item/x_parent'] = Array(1_000_001).fill('x_group');
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /work-unit budget/);
+  assert.throws(() => remap(input), /work-unit budget/);
 });
 
 test('a shared polymorphic target set is charged for every raw lookup before candidate expansion', () => {
@@ -265,5 +265,5 @@ test('a shared polymorphic target set is charged for every raw lookup before can
   input.fragment.tables = {
     x_item: Array.from({ length: 1000 }, (_, index) => ({ x_itemid: id(index + 1), x_customer: id(5000) })),
   };
-  assert.throws(() => remapDatasetIdentities(input.fragment, input), /work-unit budget/);
+  assert.throws(() => remap(input), /work-unit budget/);
 });

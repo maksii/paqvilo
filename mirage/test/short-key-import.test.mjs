@@ -292,18 +292,19 @@ test('serve treats a code site like any export, and discovered server logic enfo
       headers: { 'content-type': 'application/json' },
       ...(method === 'GET' ? {} : { body: '{}' }),
     });
-    assert.equal(response.status, 403, method);
+    // A write without a token is refused before the web role is looked at, with the Web API's own 401 as text.
+    assert.equal(response.status, method === 'GET' ? 403 : 401, method);
     assert.equal(response.headers.get('x-sim-route'), 'server-logic-local');
     const body = await response.json();
-    assert.deepEqual(
-      [body.success, body.serverLogicName, body.data, body.error.code],
-      [false, 'order-summary', null, 'Forbidden'],
-    );
-    assert.match(body.requestId, /^[0-9a-f-]{36}$/);
+    assert.deepEqual([body.success, body.serverLogicName, body.data], [false, 'order-summary', undefined]);
+    if (method === 'GET') {
+      assert.equal(body.error, 'User does not have permissions to invoke Server Logic');
+      assert.match(body.requestId, /^[0-9a-f-]{36}$/);
+    } else assert.equal(typeof JSON.parse(body.error).error.code, 'string');
   }
   const unknown = await fetch(app.url + '/_api/serverlogics/missing');
   assert.equal(unknown.status, 404);
-  assert.equal((await unknown.json()).error.code, 'ServerLogicNotFound');
+  assert.equal((await unknown.json()).error, 'Server Logic not found in Dataverse');
   // Never forwarded, also in live data mode.
   const { csrf } = await (await fetch(app.url + '/__sim/api/state?summary=1')).json();
   const patch = (body) =>
@@ -336,7 +337,9 @@ test('serve treats a code site like any export, and discovered server logic enfo
   assert.deepEqual([mocked.status, (await mocked.json()).success], [200, true]);
   const status = await (await fetch(app.url + '/__sim/api/status')).json();
   assert.equal(status.format, 'enhanced');
-  assert.ok(status.diagnostics.byCode.Forbidden >= 5);
+  assert.ok(status.diagnostics.byCode.Forbidden >= 1);
+  assert.equal(status.diagnostics.byCode.MissingPortalRequestVerificationToken, 4);
+  assert.ok(status.diagnostics.byCode.SERVER_LOGIC_NOT_FOUND >= 1);
   assert.equal(status.diagnostics.byCode.DATA_MODEL_ASSUMED, 1);
   const { status: full } = await (await fetch(app.url + '/__sim/api/state?summary=1')).json();
   assert.deepEqual(
@@ -375,7 +378,7 @@ test('inspect and project files carry the data model; --data-model is validated 
   const standard = JSON.parse(standardRun.stdout);
   assert.deepEqual([standard.format, standard.dataModelSource], ['standard', 'configured']);
   assert.notEqual(invalid.code, 0);
-  assert.match(JSON.parse(invalid.stdout).error.message, /--data-model must be standard or enhanced/);
+  assert.match(JSON.parse(invalid.stdout).error.message, /--data-model must be one of standard or enhanced/);
   assert.equal(invalid.stderr, '');
   assert.notEqual(refused.code, 0);
   assert.match(JSON.parse(refused.stdout).error.message, /--data-model is supplied by the project configuration/);

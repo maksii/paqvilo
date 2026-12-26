@@ -285,7 +285,11 @@ public sealed class Caller:IPlugin{public void Execute(IServiceProvider p){var c
         });
         assert.equal(authoredHttp.Row.title, 'Authored');
         assert.deepEqual(authoredHttp.Rows, []);
-        assert.equal(authoredHttp.Reference.id, id(1));
+        assert.deepEqual(
+          authoredHttp.Reference,
+          { widgetid: id(1) },
+          'a declared table is not named (recorded 2026-12-22)',
+        );
         assert.equal(authoredHttp.Text, '');
         assert.deepEqual(authoredHttp.Strings, ['Retained', null, '']);
         assert.equal(authoredHttp.Key, '00000000-0000-0000-0000-000000000000');

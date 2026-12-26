@@ -29,6 +29,9 @@
 }
 .lazy-detail summary {
   cursor: pointer;
+  min-height: 24px;
+  line-height: 1.4;
+  padding-block: 4px;
   font-size: 12px;
   color: var(--accent);
 }
@@ -102,7 +105,7 @@
 }
 .record-count {
   font-size: 11px;
-  color: var(--ui-t-8590a4, #8590a4);
+  color: var(--ui-muted);
 }
 .chip-list {
   display: flex;
@@ -267,6 +270,10 @@
   margin: 4px 0;
   padding-left: 20px;
 }
+.help-list li,
+.help-list code {
+  overflow-wrap: anywhere;
+}
 .help-list li {
   margin: 3px 0;
 }
@@ -327,12 +334,12 @@ tr.is-selected td {
   font-weight: 600;
 }
 .sim-steps .step-detail {
-  color: var(--ui-t-67758a, #67758a);
+  color: var(--ui-muted);
   font-size: 13px;
 }
 .badge.neutral {
-  background: var(--ui-c-eef1f8, #eef1f8);
-  color: var(--ui-t-60708d, #60708d);
+  background: var(--ui-neutral-bg);
+  color: var(--ui-neutral);
 }
 .ui-guide-details {
   margin: 8px 0;
@@ -460,7 +467,115 @@ label + .ui-field-info {
     margin-bottom: 6px;
   }
 }
+.sim-workspace .ui-data-table .ui-table thead th {
+  padding-block: 6px;
+}
+@media (max-width: 759px) {
+  .sim-workspace [data-panel='rules'] > .panel-heading {
+    margin-bottom: 6px;
+  }
+}
+
 /* The first block after the page chrome sits right under it (the chrome keeps the gap). */
 #content > .ui-page-chrome + :is(.section-gap, section, .panel, .grid-two, .ui-card, .ui-data-table) {
   margin-top: 0 !important;
+}
+
+.sim-workspace .ui-info.is-dismissed .ui-info-pop {
+  display: none;
+}
+.sim-workspace .ui-info-pop.is-above::before {
+  top: auto;
+  bottom: -8px;
+}
+.sim-workspace .ui-info-pop.is-scrollable {
+  overflow: auto;
+}
+
+/* Keep each preview under its heading. On phones actions and values have separate rows. */
+td.portal-preview {
+  max-width: clamp(160px, 16vw, 280px);
+}
+td.portal-name {
+  max-width: clamp(112px, 14vw, 220px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1024px) {
+  .ui-table:has(th.portal-controls) {
+    table-layout: fixed;
+    width: 100%;
+  }
+  .ui-table:has(th.portal-controls) :is(thead, tbody) {
+    display: block;
+  }
+  tr:has(th.portal-controls) {
+    display: flex;
+    flex-wrap: wrap;
+    background: var(--ui-c-fafbfe, #fafbfe);
+  }
+  tr:has(th.portal-controls) th {
+    position: static;
+    padding: 6px 8px;
+    border: none;
+  }
+  tr:has(th.portal-controls) th.portal-controls {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  tr:has(td.portal-controls) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+  }
+  tr:has(td.portal-controls) td {
+    padding: 0;
+    max-width: none;
+    border: none;
+    grid-column: 1 / -1;
+  }
+  tr:has(td.portal-controls) td.portal-name {
+    grid-column: 1;
+    grid-row: 1;
+    font-weight: 650;
+  }
+  tr td.portal-controls.actions {
+    position: static;
+    grid-column: 2;
+    grid-row: 1;
+    box-shadow: none;
+    overflow: visible;
+  }
+  td.portal-preview::before {
+    content: attr(data-label);
+    display: block;
+    font-weight: 600;
+    color: var(--ui-muted);
+  }
+  .portal-actions {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: end;
+    gap: 6px;
+  }
+  .actions .portal-actions .button {
+    padding-inline: 6px;
+    margin-left: 0;
+  }
+}
+@media (min-width: 540px) and (max-width: 1024px) {
+  .portal-actions {
+    display: flex;
+  }
+}
+#portal-values .json-view {
+  font-size: 13px;
+  line-height: 1.45;
+  max-height: min(340px, 30vh);
+}
+#portal-values .json-view:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 3px;
 }

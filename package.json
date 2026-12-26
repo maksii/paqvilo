@@ -1,6 +1,6 @@
 {
   "name": "paqvilo",
-  "version": "0.9.9",
+  "version": "1.0.0",
   "description": "Local development toolkit for Microsoft Power Pages, Dataverse and Power Platform: a local simulator (Mirage) and live-portal source previews (Lense).",
   "keywords": [
     "power-pages",
@@ -35,6 +35,7 @@
     "bin/",
     "lense/",
     "mirage/*.mjs",
+    "mirage/*.d.mts",
     "mirage/lib/",
     "mirage/admin/",
     "mirage/testing/",
@@ -43,6 +44,7 @@
     "mirage/README.md",
     "mirage/docs/",
     "scripts/ensure-dependencies.mjs",
+    "schemas/",
     "paqvilo.config.yml",
     ".env.example",
     "AGENTS.md",
@@ -81,14 +83,15 @@
     "dataverse": "node bin/paqvilo.mjs dataverse",
     "agent": "node bin/paqvilo.mjs lense agent",
     "benchmark": "node scripts/benchmark.mjs",
-    "test": "node --test --test-concurrency=4 --test-timeout=180000 test/*.test.mjs",
-    "test:browser": "node --test --import=./test/browser-bootstrap.mjs --test-concurrency=2 --test-timeout=300000 test-browser/*.test.mjs",
+    "test": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/exit-code-reporter.mjs --test-reporter-destination=stderr --test-concurrency=4 --test-timeout=180000 test/*.test.mjs",
+    "test:browser": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/exit-code-reporter.mjs --test-reporter-destination=stderr --import=./test/browser-bootstrap.mjs --test-concurrency=2 --test-timeout=300000 test-browser/*.test.mjs",
     "test:lense:webkit": "node test/run-lense-rendering.mjs webkit",
     "test:lense:firefox": "node test/run-lense-rendering.mjs firefox",
     "probe:lense:bidi": "node --test --test-timeout=120000 test-browser/bidi/native-capabilities.test.mjs",
     "probe:lense:firefox-transport": "node --test --test-timeout=60000 test-browser/firefox-transport/stream-filter.test.mjs",
     "test:example": "npm install --prefix examples/project --offline --ignore-scripts --no-audit --no-fund --package-lock=false && node --test --test-timeout=180000 examples/project/test/baseline-*.test.mjs examples/project/test/portal.test.mjs examples/project/test/plugins.test.mjs",
     "test:example:browser": "node --test --import=./test/browser-bootstrap.mjs --test-concurrency=2 --test-timeout=300000 examples/project/test/*-browser.test.mjs",
+    "test:implicit-grant": "node --test examples/implicit-grant/run-local.test.mjs && npm --prefix examples/implicit-grant/functions test",
     "test:company": "npm ci --prefix examples/company-operations --offline --ignore-scripts --no-audit --no-fund && npm --prefix examples/company-operations test",
     "test:company:browser": "node test/browser-bootstrap.mjs --npm --prefix examples/company-operations run test:browser",
     "check": "node scripts/check.mjs && npm run check:boundary",
@@ -103,7 +106,7 @@
     "demo:evidence": "node scripts/demo.mjs --evidence",
     "lense": "node bin/paqvilo.mjs lense",
     "check:boundary": "node scripts/project-boundary.mjs",
-    "test:sdk": "node --test --test-timeout=600000 mirage/test-sdk/toolkit-client/gate.test.mjs mirage/test-sdk/python-dataverse/gate.test.mjs mirage/test-sdk/webapi-samples/gate.test.mjs mirage/test-sdk/serviceclient/gate.test.mjs && npm --prefix mirage/test-sdk/dynamics-web-api test && npm --prefix mirage/test-sdk/cert-auth test && npm --prefix mirage/test-sdk/tds test",
+    "test:sdk": "node --test --test-timeout=600000 mirage/test-sdk/toolkit-client/gate.test.mjs mirage/test-sdk/python-dataverse/gate.test.mjs mirage/test-sdk/webapi-samples/gate.test.mjs mirage/test-sdk/serviceclient/gate.test.mjs mirage/test-sdk/azure-clients/gate.test.mjs mirage/test-sdk/functions-worker/gate.test.mjs && npm --prefix mirage/test-sdk/dynamics-web-api test && npm --prefix mirage/test-sdk/cert-auth test && npm --prefix mirage/test-sdk/tds test",
     "lint": "eslint --config eslint.config.mjs . --max-warnings=0",
     "lint:fix": "eslint --config eslint.config.mjs . --fix --max-warnings=0",
     "format": "node scripts/format.mjs",
@@ -123,23 +126,35 @@
     "node": ">=22"
   },
   "dependencies": {
-    "chokidar": "6.0.0",
-    "dompurify": "3.5.0",
+    "chokidar": "6.0.1",
+    "dompurify": "3.5.2",
     "jquery": "3.7.1",
     "moment": "2.31.0",
     "parse5": "8.1.1",
     "pixelmatch": "8.0.0",
-    "playwright-core": "1.65.1",
+    "playwright-core": "1.66.1",
     "pngjs": "7.0.0",
-    "sanitize-html": "2.18.2",
+    "sanitize-html": "2.19.0",
     "yaml": "2.9.1"
   },
   "license": "AGPL-3.0-only",
   "exports": {
-    "./mirage": "./mirage/api.mjs",
-    "./mirage/acceptance": "./mirage/acceptance-api.mjs",
-    "./mirage/testing": "./mirage/testing.mjs",
-    "./mirage/code-apps": "./mirage/lib/code-apps-sdk.js",
+    "./mirage": {
+      "types": "./mirage/api.d.mts",
+      "default": "./mirage/api.mjs"
+    },
+    "./mirage/acceptance": {
+      "types": "./mirage/acceptance-api.d.mts",
+      "default": "./mirage/acceptance-api.mjs"
+    },
+    "./mirage/testing": {
+      "types": "./mirage/testing.d.mts",
+      "default": "./mirage/testing.mjs"
+    },
+    "./mirage/code-apps": {
+      "types": "./mirage/lib/code-apps-sdk.d.ts",
+      "default": "./mirage/lib/code-apps-sdk.js"
+    },
     "./mirage/code-apps/vite": {
       "types": "./mirage/lib/code-apps-vite.d.ts",
       "default": "./mirage/lib/code-apps-vite.mjs"
@@ -148,48 +163,60 @@
       "types": "./mirage/lib/code-apps-client.d.ts",
       "default": "./mirage/lib/code-apps-client.js"
     },
-    "./mirage/packs": "./mirage/packs.mjs",
-    "./mirage/fixtures": "./mirage/fixtures.mjs",
-    "./lense": "./lense/api.mjs",
-    "./dataverse": "./lense/dataverse/index.mjs",
+    "./mirage/packs": {
+      "types": "./mirage/packs.d.mts",
+      "default": "./mirage/packs.mjs"
+    },
+    "./mirage/fixtures": {
+      "types": "./mirage/fixtures.d.mts",
+      "default": "./mirage/fixtures.mjs"
+    },
+    "./lense": {
+      "types": "./lense/api.d.mts",
+      "default": "./lense/api.mjs"
+    },
+    "./dataverse": {
+      "types": "./lense/dataverse/index.d.mts",
+      "default": "./lense/dataverse/index.mjs"
+    },
     "./package.json": "./package.json",
     "./lense/*": "./lense/*",
     "./mirage/*": "./mirage/*"
   },
-  "packageManager": "npm@12.2.2",
+  "packageManager": "npm@12.2.3",
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@microsoft/power-apps": "1.6.0",
+    "@microsoft/power-apps": "1.7.0",
     "@types/powerapps-component-framework": "1.3.18",
     "c8": "12.0.0",
-    "eslint": "10.16.0",
-    "eslint-config-prettier": "10.1.9",
-    "eslint-plugin-import-x": "4.18.1",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "eslint-plugin-import-x": "4.20.4",
     "eslint-plugin-n": "18.6.0",
     "eslint-plugin-sonarjs": "4.2.3",
-    "eslint-plugin-unicorn": "80.0.0",
-    "globals": "17.14.0",
-    "jscpd": "5.4.3",
-    "knip": "6.49.0",
-    "prettier": "3.10.1",
+    "eslint-plugin-unicorn": "81.0.2",
+    "globals": "17.15.0",
+    "jscpd": "5.4.4",
+    "knip": "6.57.0",
+    "prettier": "3.10.3",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.74.0",
-    "vite": "8.4.0"
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4"
   },
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "26.13.1",
+      "version": "26.15.1",
       "onFail": "error"
     },
     "packageManager": {
       "name": "npm",
-      "version": "12.2.2",
+      "version": "12.2.3",
       "onFail": "error"
     }
   },
   "overrides": {
-    "glob": "14.0.6",
-    "minimatch": "11.0.10"
+    "glob": "15.0.9",
+    "minimatch": "11.0.19"
   }
 }

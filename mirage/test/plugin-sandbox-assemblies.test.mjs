@@ -2,6 +2,7 @@
 // A classic plug-in assembly (no package) whose type uses a separate dependency assembly that the plug-in does not carry,
 // as a classic assembly uses a library the sandbox supplies. Invented schema, assemblies and types only.
 import test from 'node:test';
+import { nugetPackageFiles } from '../lib/clr-nuget.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -240,5 +241,73 @@ test(
         new RegExp(`Could not load file or assembly '${HELPER.replaceAll('.', '\\.')}, Version=13\\.0\\.0\\.0`),
       );
     }
+  },
+);
+
+test(
+  'classic assemblies resolve Newtonsoft.Json by default and respect a replacement sandbox',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const fixture = await pluginFixture(t);
+    const initial = fixture.app.store.snapshot();
+    await fixture.app.close();
+    await disableSteps(fixture.solution, 4, 11);
+    const folder = path.join(fixture.solution, FOLDER);
+    await fs.writeFile(path.join(folder, NAME + '.xml'), registration());
+    const builds = path.join(fixture.dir, 'builds');
+    const sandbox = path.join(fixture.dir, 'sandbox');
+    await fs.mkdir(builds);
+    await fs.mkdir(sandbox);
+    const file = path.join(fixture.dir, 'plugin.cs');
+    await fs.writeFile(
+      file,
+      pluginCode.replace('Invented.SandboxHelpers.Notes.Of', 'Newtonsoft.Json.JsonConvert.SerializeObject'),
+    );
+    const compile = (reference) =>
+      compileClr(file, path.join(builds, NAME + '.dll'), { references: [clrSdk(), reference] });
+    const create = async (pluginSandboxAssemblies) => {
+      const app = await createSimulator({
+        sourceDir: fixture.portal,
+        solutionRoots: [fixture.solution],
+        initial,
+        watch: false,
+        uploadedAssemblies: 'clr',
+        pluginAssemblyBuilds: builds,
+        pluginSandboxAssemblies,
+      });
+      ownedFixture(t).add(() => app.close());
+      const response = await fetch(app.url + '/_api/fx_widgets', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
+        body: JSON.stringify({ fx_title: 'Example' }),
+      });
+      const result = {
+        status: response.status,
+        text: await response.text(),
+        note: app.store.snapshot().tables.fx_widget?.at(-1)?.fx_note,
+      };
+      await app.close();
+      return result;
+    };
+    const [json] = nugetPackageFiles('Newtonsoft.Json', '13.0.4', [
+      process.platform === 'win32' ? 'lib/net45/Newtonsoft.Json.dll' : 'lib/net6.0/Newtonsoft.Json.dll',
+    ]);
+    compile(json);
+    const builtin = await create();
+    assert.equal(builtin.status, 204, builtin.text);
+    assert.equal(builtin.note, '"Example"');
+    const absent = await create(sandbox);
+    assert.equal(absent.status, 400, absent.text);
+    const override = path.join(sandbox, 'Newtonsoft.Json.dll');
+    const source = path.join(fixture.dir, 'Json.cs');
+    await fs.writeFile(
+      source,
+      '[assembly:System.Reflection.AssemblyVersion("14.0.0.0")] namespace Newtonsoft.Json { public static class JsonConvert { public static string SerializeObject(object value) { return "custom "+value; } } }',
+    );
+    compileClr(source, override);
+    compile(override);
+    const custom = await create(sandbox);
+    assert.equal(custom.status, 204, custom.text);
+    assert.equal(custom.note, 'custom Example');
   },
 );

@@ -1,0 +1,184 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "flow-definition",
+  "suite": "upstream-concat-null",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Automate cloud flow with an HTTP request trigger",
+    "version": "make.powerautomate.com, 2026-12-22",
+    "scope": "concat with null, with a property the trigger body does not have, with a number and with null as its only argument, and null inside an interpolated text: the outcome and output of each Compose action. The recorded flow ran them together; the one-argument call is a case of its own. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-concat-null-a",
+      "sha256": "d5e2061d2094924a670ec366728986f5a6369278bdcfb354701cf4025547f948",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-concat-null-b",
+      "sha256": "e5469cb23ee48c85c982c0ea5b195706700984be804d55acebcac6ec19ef6e93",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "values",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "C_null": {
+              "type": "Compose",
+              "inputs": "@concat('a', null, 'b')",
+              "runAfter": {}
+            },
+            "C_missing": {
+              "type": "Compose",
+              "inputs": "@concat('a', triggerBody()?['none'], 'b')",
+              "runAfter": {}
+            },
+            "C_number": {
+              "type": "Compose",
+              "inputs": "@concat('a', 5, 'b')",
+              "runAfter": {}
+            },
+            "C_interpolated": {
+              "type": "Compose",
+              "inputs": "a@{null}b",
+              "runAfter": {}
+            },
+            "R_concat": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "null": "@actions('C_null')",
+                  "missing": "@actions('C_missing')",
+                  "number": "@actions('C_number')",
+                  "interpolated": "@actions('C_interpolated')"
+                }
+              },
+              "runAfter": {
+                "C_null": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C_missing": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C_number": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C_interpolated": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "null": {
+            "status": "Succeeded",
+            "outputs": "ab",
+            "error": null
+          },
+          "missing": {
+            "status": "Succeeded",
+            "outputs": "ab",
+            "error": null
+          },
+          "number": {
+            "status": "Succeeded",
+            "outputs": "a5b",
+            "error": null
+          },
+          "interpolated": {
+            "status": "Succeeded",
+            "outputs": "ab",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-argument",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "C_only": {
+              "type": "Compose",
+              "inputs": "@concat(null)",
+              "runAfter": {}
+            },
+            "R_concat": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "only": "@actions('C_only')"
+                }
+              },
+              "runAfter": {
+                "C_only": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "only": {
+            "status": "Succeeded",
+            "outputs": "",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

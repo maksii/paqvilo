@@ -31,12 +31,13 @@ export function loopbackFetch(url, options) {
  * contractModuleFixture(t, { mappings, tables, extension, options, providers }):
  *   mappings/tables seed the state; extension is the module's EXTENSION; options is the second install argument
  *   (the pack export and the diagnostic sink); providers, when given, are the organization's host providers (api.providers).
- *   Returns { api, server, store, request(method, path, body, headers), json(response, status) }:
- *   api is the organization's internal api object the module installed into; server is the HTTP handle (origin, close).
+ *   Returns { api, server, store, request(method, path, body, headers), json(response, status), bearer }:
+ *   api is the organization's internal api object the module installed into; server is the HTTP handle (origin, close);
+ *   bearer is the Authorization value request sends, for a request whose body is not JSON.
  */
 export async function contractModuleFixture(
   t,
-  { mappings = {}, tables = {}, extension, options = {}, providers = null, file },
+  { mappings = {}, tables = {}, extension, options = {}, providers = null, observed, file },
 ) {
   const secretVar = `PAQVILO_CONTRACT_MODULE_SECRET_${process.pid}_${randomUUID().replaceAll('-', '').toUpperCase()}`;
   process.env[secretVar] = 'contract-module-secret';
@@ -70,7 +71,7 @@ export async function contractModuleFixture(
   const extensions = [...EXTENSIONS.filter((entry) => entry.name !== extension.name), installed];
   // providers (api.providers, frozen before any extension installs) need an organization runtime built with them.
   const organization = providers ? await createOrganizationRuntime({ store, settings, extensions, providers }) : null;
-  const server = await startDataverseApi({ store, settings, log: () => {}, extensions, organization });
+  const server = await startDataverseApi({ store, settings, log: () => {}, extensions, organization, observed });
   ownedFixture(t).add(async () => {
     await server.close();
     await organization?.close();
@@ -87,12 +88,15 @@ export async function contractModuleFixture(
       }),
     })
   ).json();
+  // A link is sent as the recorder corpus sends it, without Prefer (dataverse-recorder relationsReads $ref answered 204); a
+  // representation of a link is its own case (live cov-writes/1797629102654 writes.prefer-representation-ref).
+  const preferOf = (path) => (path.split('?')[0].endsWith('/$ref') ? {} : { prefer: 'return=representation' });
   const request = (method, path, body, headers = {}) =>
     loopbackFetch(`${server.origin}/api/data/v9.2${path}`, {
       method,
       headers: {
         authorization: `Bearer ${token.access_token}`,
-        ...(body ? { 'content-type': 'application/json', prefer: 'return=representation' } : {}),
+        ...(body ? { 'content-type': 'application/json', ...preferOf(path) } : {}),
         ...headers,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -102,5 +106,5 @@ export async function contractModuleFixture(
     if (response.status !== status) throw new Error(`Expected ${status}, got ${response.status}: ${text}`);
     return text ? JSON.parse(text) : null;
   };
-  return { api: internal, server, store, request, json };
+  return { api: internal, server, store, request, json, bearer: `Bearer ${token.access_token}` };
 }

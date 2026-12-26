@@ -15,7 +15,9 @@
  * that asks for it (`tracked`) or journals its rows is tracked; any other still copies the whole state first.
  *
  * The containers are plain data again as soon as the transaction's callback and commit stagers finished, so
- * persistence never meets an accessor. Code that walks a whole graph meanwhile (clone, compare, digest) reads
+ * persistence never meets an accessor. A fork (StateTracker.fork) is the working copy of an isolated transaction: its
+ * members are the ones of the committed state until the transaction takes them, and are copied then. While a transaction
+ * waits and others read, a PartView shows them the state it began on. Code that walks a whole graph meanwhile (clone, compare, digest) reads
  * through `untracked`, which neither hands members out nor meets accessors.
  */
 
@@ -42,17 +44,25 @@ const plainContainer = (value) => {
 };
 
 /**
- * A member assigned as a plain property before it was ever handed out: each open backup that shares the replaced
- * value keeps it, unchanged since nothing handed it out.
+ * A member replaced before it was ever handed out: each open backup that shares the replaced value keeps it, unchanged
+ * since nothing handed it out.
  */
 function keepReplaced(tracked, name) {
-  const previous = tracked.values.get(name);
-  for (const part of tracked.parts) if (part.names.has(name) && !part.copies.has(name)) part.copies.set(name, previous);
+  const parts = [...tracked.parts].filter((part) => part.names.has(name) && !part.copies.has(name)),
+    previous = parts.length ? tracked.kept(name) : undefined;
+  for (const part of parts) part.copies.set(name, previous);
 }
 
 /** One container (`state.tables` or `state.mappings`) while its members are accessors. */
 class Tracked {
-  constructor(container, { clone, count }) {
+  /**
+   * `foreign`: the members belong to another state object (a fork), so the first handout replaces one with a private
+   * copy. `source` is that object's view when it is one itself (PartView): what a member holds is then asked there.
+   */
+  constructor(container, { clone, count, foreign = false, source = null }) {
+    this.foreign = foreign ? new Set(Object.keys(container)) : null;
+    this.source = source;
+    this.views = new Set();
     this.container = container;
     this.clone = clone;
     this.count = count;
@@ -76,6 +86,14 @@ class Tracked {
     installed += 1;
     return true;
   }
+  /** The value of a member that is, or was, an accessor. */
+  value(name) {
+    return this.source && this.foreign.has(name) ? this.source.current(name) : this.values.get(name);
+  }
+  /** The value of a member nothing took yet, to keep: one that belongs to a waiting transaction is settled first. */
+  kept(name) {
+    return this.source && this.foreign.has(name) ? this.source.container[name] : this.values.get(name);
+  }
   accessor(name, value) {
     this.values.set(name, value);
     let get = this.getters.get(name);
@@ -91,14 +109,29 @@ class Tracked {
       configurable: true,
       get,
       set: (value) => {
-        if (!this.handed.has(name)) this.hand(name);
+        if (!this.handed.has(name)) {
+          keepReplaced(this, name);
+          this.taken(name);
+        }
         this.values.set(name, value);
       },
     });
   }
+  taken(name) {
+    this.handed.add(name);
+    this.foreign?.delete(name);
+  }
   /** The first handout of a member: every open backup without it receives one shared copy. */
   hand(name) {
-    this.handed.add(name);
+    if (this.foreign?.has(name)) {
+      // The other state's member stays what it was, so every backup keeps that one.
+      keepReplaced(this, name);
+      const copy = this.copy(this.value(name));
+      this.taken(name);
+      this.values.set(name, copy);
+      return;
+    }
+    this.taken(name);
     let copy;
     for (const part of this.parts) {
       if (part.copies.has(name) || !part.names.has(name)) continue;
@@ -121,7 +154,7 @@ class Tracked {
       if (descriptor.get && descriptor.get === this.getters.get(name)) continue;
       if (!Object.hasOwn(descriptor, 'value')) continue; // a foreign accessor: read through it, never copied lazily
       if (this.values.has(name) && !this.handed.has(name)) keepReplaced(this, name);
-      this.handed.add(name);
+      this.taken(name);
       if (descriptor.configurable && descriptor.writable) this.accessor(name, descriptor.value);
       else this.values.set(name, descriptor.value);
     }
@@ -130,14 +163,33 @@ class Tracked {
   current(name) {
     const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
     if (!descriptor) return undefined;
-    if (descriptor.get && descriptor.get === this.getters.get(name)) return this.values.get(name);
+    if (descriptor.get && descriptor.get === this.getters.get(name)) return this.value(name);
     return Object.hasOwn(descriptor, 'value') ? descriptor.value : this.container[name];
+  }
+  /** The names of the members that may differ from when the tracking began: handed out, replaced, added or removed. */
+  reached() {
+    const keys = Object.keys(this.container);
+    // A member added without the accessor is the last key until another one is, and without one the same number of keys
+    // means that none is gone: then only what was handed out can differ.
+    if (keys.length === this.values.size && (!keys.length || this.intact(keys.at(-1)))) return this.handed;
+    const names = new Set(this.handed);
+    let kept = 0;
+    for (const name of keys) {
+      if (!this.intact(name)) names.add(name);
+      if (this.values.has(name)) kept++;
+    }
+    if (kept < this.values.size)
+      for (const name of this.values.keys()) if (!Object.hasOwn(this.container, name)) names.add(name);
+    return names;
+  }
+  /** Whether a member of the container is still the accessor this tracking installed. */
+  intact(name) {
+    const get = Object.getOwnPropertyDescriptor(this.container, name)?.get;
+    return get !== undefined && get === this.getters.get(name);
   }
   /** A plain object of the current members, without handing any out. */
   plain() {
-    const result = {};
-    for (const name of Object.keys(this.container)) define(result, name, this.current(name));
-    return result;
+    return plainMembers(this);
   }
   /** Opens a backup of this container as it is now. */
   part() {
@@ -150,25 +202,106 @@ class Tracked {
   }
   /** Ends the tracking: open backups keep what they share, and the members are plain data again. */
   release() {
+    const lazy = this.source ? [...this.foreign].filter((name) => this.source.shares(name)) : [];
     for (const part of this.parts) {
       part.shared = new Map();
-      for (const name of part.keys) if (!part.copies.has(name)) part.shared.set(name, this.values.get(name));
+      for (const name of part.keys) if (!part.copies.has(name)) part.shared.set(name, this.value(name));
+      if (lazy.length) part.source = { view: this.source, names: new Set(lazy) };
     }
     this.parts.clear();
     for (const name of Object.keys(this.container)) {
       const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
-      if (descriptor.get && descriptor.get === this.getters.get(name))
-        define(this.container, name, this.values.get(name));
+      if (descriptor.get && descriptor.get === this.getters.get(name)) define(this.container, name, this.value(name));
+    }
+    trackedContainers.delete(this.container);
+    installed -= 1;
+    // What this fork never took still belongs to the transaction that waits for it.
+    const open = lazy.filter((name) => Object.hasOwn(this.container, name));
+    if (open.length) this.source.share(this.container, open);
+    for (const view of this.views) view.release();
+    this.views.clear();
+  }
+}
+
+/**
+ * A container that shows what a backup part recorded, for other readers while the transaction goes on. A member the
+ * transaction has not reached is copied for the part when a reader takes it, so a later write of the transaction stays
+ * private. Readers never change a member: a transaction beside the waiting one works on a fork of this state.
+ */
+class PartView {
+  constructor(part, container) {
+    this.part = part;
+    this.container = container;
+    trackedContainers.set(container, this);
+    installed += 1;
+    part.tracked.views.add(this);
+  }
+  /** Makes `names` of `container` show the part's members (all of them, or what a fork of this view never took). */
+  static show(part, container, names) {
+    if (part.shared !== null) {
+      for (const name of names) define(container, name, partValue(part, name).value);
+      return container;
+    }
+    new PartView(part, container).open(names);
+    return container;
+  }
+  open(names) {
+    const { part, container } = this;
+    for (const name of names)
+      Object.defineProperty(container, name, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          if (part.shared === null && !part.copies.has(name)) part.tracked.hand(name);
+          return partValue(part, name).value;
+        },
+        set: (value) => {
+          define(container, name, value);
+        },
+      });
+  }
+  sync() {
+    /* its accessors read the value of the moment, so nothing is adopted */
+  }
+  /** True while a member still depends on the waiting transaction. */
+  shares(name) {
+    const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
+    return Boolean(descriptor?.get) && this.part.shared === null;
+  }
+  share(container, names) {
+    PartView.show(this.part, container, names);
+  }
+  current(name) {
+    const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
+    if (!descriptor) return undefined;
+    return Object.hasOwn(descriptor, 'value') ? descriptor.value : partValue(this.part, name).value;
+  }
+  plain() {
+    return plainMembers(this);
+  }
+  release() {
+    for (const name of Object.keys(this.container)) {
+      const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
+      if (descriptor.get) define(this.container, name, partValue(this.part, name).value);
     }
     trackedContainers.delete(this.container);
     installed -= 1;
   }
 }
 
+// A tracked container as a plain object, without handing a member out.
+function plainMembers(tracked) {
+  const result = {};
+  for (const name of Object.keys(tracked.container)) define(result, name, tracked.current(name));
+  return result;
+}
+
 // The value a backup part holds for `name`: its copy, else the member it shares with the live state.
 const partValue = (part, name) => {
   if (part.copies.has(name)) return { value: part.copies.get(name), copied: true };
-  return { value: part.shared ? part.shared.get(name) : part.tracked.values.get(name), copied: false };
+  if (part.shared === null) return { value: part.tracked.value(name), copied: false };
+  const value = part.source?.names.has(name) ? part.source.view.current(name) : part.shared.get(name);
+  return { value, copied: false };
 };
 // The container as the part recorded it; copies are cloned (`fresh`) so the backup can be restored again.
 const partContainer = (part, fresh) => {
@@ -177,21 +310,25 @@ const partContainer = (part, fresh) => {
     const { value, copied } = partValue(part, name);
     define(result, name, copied && fresh ? fresh(value) : value);
   }
+  // A state to go on with (not one only to read) keeps showing what belongs to a waiting transaction.
+  if (fresh && part.source) {
+    const names = [...part.source.names].filter((name) => part.names.has(name) && !part.copies.has(name));
+    if (names.length) part.source.view.share(result, names);
+  }
   return result;
 };
 const partEquals = (part, container, equal) => {
+  if (!container || typeof container !== 'object') return false;
   const tracked = trackedContainers.get(container);
-  if (tracked !== part.tracked && (tracked || part.shared === null || container !== part.tracked.container))
-    return equal(untracked(container), partContainer(part, null));
   if (tracked) tracked.sync();
   const names = Object.keys(container);
   if (names.length !== part.keys.length) return false;
   for (const name of names) {
     if (!part.names.has(name)) return false;
-    const { value, copied } = partValue(part, name),
+    const { value } = partValue(part, name),
       current = tracked ? tracked.current(name) : container[name];
-    // A member no transaction reached is unchanged; one assigned anew under the same name is compared.
-    if (copied || current !== value ? !equal(current, value) : false) return false;
+    // A member no transaction reached is the same object; any other is compared.
+    if (current !== value && !equal(current, value)) return false;
   }
   return true;
 };
@@ -208,9 +345,9 @@ function changedMembers(part, tables, equal) {
       changed.add(name);
       continue;
     }
-    const { value, copied } = partValue(part, name),
+    const { value } = partValue(part, name),
       current = tracked ? tracked.current(name) : tables[name];
-    if ((copied || current !== value) && !equal(current, value)) changed.add(name);
+    if (current !== value && !equal(current, value)) changed.add(name);
   }
   for (const name of part.keys) if (!Object.hasOwn(tables, name)) changed.add(name);
   return changed;
@@ -247,6 +384,17 @@ export class LazyBackup {
   view() {
     this.#open();
     return this.#build(null);
+  }
+  /** The same state for other readers while the transaction still runs (PartView). */
+  readersState() {
+    this.#open();
+    const sections = this.clone(this.sections),
+      result = {};
+    for (const key of this.order) {
+      const part = this.parts.get(key);
+      define(result, key, part ? PartView.show(part, {}, part.keys) : sections[key]);
+    }
+    return result;
   }
   equals(state) {
     this.#open();
@@ -294,24 +442,62 @@ export class LazyBackup {
   }
 }
 
+// The members of `container` as they are, without copying one: a view's stay with it (Tracked#value asks there).
+function forkContainer(container, view) {
+  const result = {};
+  for (const name of Object.keys(container)) define(result, name, view ? undefined : container[name]);
+  return result;
+}
+
+let trackers = 0;
+
 /** The tracking of one state object for one transaction. */
 export class StateTracker {
   // [container key, member name, current value] of every member that existed at the start and was never handed out.
   #unreached() {
     const result = [];
     for (const [key, entry] of this.tracked)
-      for (const [name, value] of entry.values)
+      for (const name of entry.values.keys())
         if (!entry.handed.has(name) && Object.hasOwn(this.checks.start[key] ?? {}, name))
-          result.push([key, name, value]);
+          result.push([key, name, entry.value(name)]);
     return result;
   }
-  /** null when the state's containers cannot be tracked (the caller then copies the state, as before). */
-  static install(state, { clone, equal, count = null }) {
+  /**
+   * A working copy of `state` for a transaction that keeps its changes private, or null when it cannot be tracked (the
+   * caller then copies the state): the members of its containers stay the ones of `state` until the transaction takes
+   * them, and are copied then. `state` itself never changes. It may be the state readers see beside a waiting transaction.
+   */
+  static fork(state, options) {
+    const containers = CONTAINERS.filter((key) => Object.hasOwn(state, key)),
+      rest = {},
+      result = {},
+      sources = {};
+    for (const key of containers) {
+      const entry = plainContainer(state[key]) ? trackedContainers.get(state[key]) : undefined;
+      if (!plainContainer(state[key]) || (entry && !(entry instanceof PartView))) return null;
+      sources[key] = entry ?? null;
+    }
+    for (const key of Object.keys(state)) if (!containers.includes(key)) define(rest, key, state[key]);
+    const sections = options.clone(rest);
+    for (const key of Object.keys(state))
+      define(result, key, containers.includes(key) ? forkContainer(state[key], sources[key]) : sections[key]);
+    const tracker = StateTracker.install(result, { ...options, foreign: true, sources });
+    if (tracker?.tracked.size === containers.length) return tracker;
+    tracker?.release();
+    return null;
+  }
+  /** null when the state's containers cannot be tracked (the caller then copies the state). */
+  static install(state, { clone, equal, count = null, foreign = false, sources = {} }) {
     const tracked = new Map();
     for (const key of CONTAINERS) {
       const container = Object.getOwnPropertyDescriptor(state, key)?.value;
       if (!plainContainer(container) || trackedContainers.has(container)) continue;
-      const entry = new Tracked(container, { clone, count: count ? (value) => count(key, value) : null });
+      const entry = new Tracked(container, {
+        clone,
+        foreign,
+        source: sources[key],
+        count: count ? (value) => count(key, value) : null,
+      });
       if (entry.install()) tracked.set(key, entry);
     }
     if (!tracked.size) return null;
@@ -324,6 +510,8 @@ export class StateTracker {
     this.tracked = tracked;
     this.options = options;
     this.released = false;
+    // Names this tracking for a memo that must not keep the state alive (reached).
+    this.id = ++trackers;
   }
   /** True while `state` still holds the containers this tracker installed. */
   covers(state) {
@@ -346,6 +534,19 @@ export class StateTracker {
   reach(key, name) {
     const entry = this.tracked.get(key);
     if (entry && !this.released && entry.values.has(name) && !entry.handed.has(name)) entry.hand(name);
+  }
+  /**
+   * The names of the members of `key` that may differ from when this tracking began, or null when it does not track that
+   * container. A memo that compared every member once under this tracker (`id`) only has to compare these again: at each
+   * read, because whoever took a member may change it later.
+   */
+  reached(key) {
+    const entry = this.tracked.get(key);
+    return entry && !this.released && this.state[key] === entry.container ? entry.reached() : null;
+  }
+  /** The state was restored in place (a savepoint): a memo that compared it under this tracking compares it whole again. */
+  restored() {
+    this.id = ++trackers;
   }
   /** A backup of one tracked container alone (`key`), or null. */
   part(key) {
@@ -370,6 +571,14 @@ export class StateTracker {
 
 export { partContainer, partEquals };
 
+/** True for a container that shows readers the state a waiting transaction began on. */
+export const isReadersContainer = (container) => installed > 0 && trackedContainers.get(container) instanceof PartView;
+
+/** Gives a readers' container a private copy of one member, to change it. */
+export function detachMember(container, name, copy) {
+  define(container, name, copy(untrackedMember(container, name)));
+}
+
 /** One member of a tracked container without handing it out (no open backup copies it); a plain read otherwise. */
 export function untrackedMember(container, name) {
   const tracked = installed ? trackedContainers.get(container) : undefined;
@@ -382,6 +591,9 @@ export function untrackedEntries(container) {
   if (!tracked) return Object.entries(container);
   return Object.keys(container).map((name) => [name, tracked.current(name)]);
 }
+
+/** The members of a tracked container without handing any out; its plain values otherwise. */
+export const untrackedValues = (container) => untrackedEntries(container).map(([, value]) => value);
 
 /**
  * `value` for code that only reads it: a tracked container, or an object holding one as `tables` or `mappings`,
@@ -422,30 +634,31 @@ const sameOrder = (names, keys) => names.length === keys.length && names.every((
 export function restorePartInPlace(part, container, { fresh, restoreMember = null }) {
   const tracked = trackedContainers.get(container);
   if (tracked) tracked.sync();
-  const current = (name) => (tracked ? tracked.current(name) : container[name]);
   for (const name of Object.keys(container)) if (!part.names.has(name)) delete container[name];
   for (const name of part.keys) {
-    const { value, copied } = partValue(part, name),
-      present = Object.hasOwn(container, name);
-    if (!copied) {
-      if (!present || current(name) !== value) container[name] = value;
-    } else if (restoreMember && present) container[name] = restoreMember(container[name], value);
+    const { value, copied } = partValue(part, name);
+    if (!copied) restoreShared(container, name, value, { tracked, fresh });
+    else if (restoreMember && Object.hasOwn(container, name))
+      container[name] = restoreMember(container[name], value, name);
     else container[name] = fresh(value);
   }
   if (sameOrder(Object.keys(container), part.keys)) return;
   restoreMemberOrder(part, container, tracked);
 }
 
+// Puts back a member the backup never copied, when something else took its place. A fork still shares it with another
+// state object: it takes a copy, as a handout does.
+function restoreShared(container, name, value, { tracked, fresh }) {
+  if (Object.hasOwn(container, name) && untrackedMember(container, name) === value) return;
+  container[name] = tracked?.foreign ? fresh(value) : value;
+}
+
 /** A member removed and restored would otherwise move to the end: the members are put back in the recorded order. */
 function restoreMemberOrder(part, container, tracked) {
   if (tracked) tracked.sync();
-  const current = (name) => (tracked ? tracked.current(name) : container[name]);
-  const values = part.keys.map((name) => current(name));
+  const members = part.keys.map((name) => Object.getOwnPropertyDescriptor(container, name));
   for (const name of part.keys) delete container[name];
-  part.keys.forEach((name, index) => {
-    if (tracked) tracked.accessor(name, values[index]);
-    else define(container, name, values[index]);
-  });
+  part.keys.forEach((name, index) => Object.defineProperty(container, name, members[index]));
 }
 
 /**

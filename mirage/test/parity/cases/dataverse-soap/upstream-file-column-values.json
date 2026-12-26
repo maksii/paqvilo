@@ -1,0 +1,239 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-soap",
+  "suite": "upstream-file-column-values",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse organization service (SOAP)",
+    "version": "9.2",
+    "scope": "SOAP Execute of an Update that writes the file id of another row into a file column, on a row without and with a file: the result, the column and its download after it. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-file-column-values-a",
+      "sha256": "e0473c27f5632047c95a1b2380a926d1140290a737087ff0332dc921873e33d6",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-file-column-values-b",
+      "sha256": "051ad0e0e9dcd369aadfad32bee10bf8f08fe128ee020f64d35f11654f537a46",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "empty:foreign-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009500",
+              "ctso_name": "one"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009501",
+              "ctso_name": "two"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009502",
+              "ctso_name": "three"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009500)/ctso_doc",
+            "file": {
+              "name": "one.txt",
+              "text": "content one"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009502)/ctso_doc",
+            "file": {
+              "name": "three.txt",
+              "text": "content three"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009500)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009502)?$select=ctso_doc,ctso_doc_name"
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_doc</b:key><b:value i:type=\"z:guid\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\"><id 1></b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009501</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"></a:KeyAttributes><a:LogicalName>ctso_upfile</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Update</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009501)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009501)/ctso_doc/$value"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Update"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": []
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_doc": null,
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009501",
+              "ctso_doc_name": null
+            }
+          },
+          {
+            "status": 404,
+            "error": {
+              "code": "0x80040217",
+              "message": "No file attachment found for attribute: ctso_doc EntityId: c5c5c5c5-0000-4000-8000-000000009501."
+            },
+            "body": null
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "filled:foreign-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009510",
+              "ctso_name": "one"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009511",
+              "ctso_name": "two"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upfiles",
+            "body": {
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009512",
+              "ctso_name": "three"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009510)/ctso_doc",
+            "file": {
+              "name": "one.txt",
+              "text": "content one"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)/ctso_doc",
+            "file": {
+              "name": "three.txt",
+              "text": "content three"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009510)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)?$select=ctso_doc,ctso_doc_name"
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>ctso_doc</b:key><b:value i:type=\"z:guid\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\"><id 1></b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009512</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"></a:KeyAttributes><a:LogicalName>ctso_upfile</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Update</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)?$select=ctso_doc,ctso_doc_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upfiles(c5c5c5c5-0000-4000-8000-000000009512)/ctso_doc/$value"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["Update"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": []
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_doc": "<id 2>",
+              "ctso_upfileid": "c5c5c5c5-0000-4000-8000-000000009512",
+              "ctso_doc_name": "three.txt"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content three"
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

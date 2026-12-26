@@ -1,0 +1,10 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+    "ServiceBus": "Endpoint=sb://contoso.example.test/;SharedAccessKeyName=invented;SharedAccessKey=aW52ZW50ZWQ=",
+    "OrdersTopic": "orders",
+    "CleanupSchedule": "0 0 3 * * *",
+    "Greeting": "from local settings"
+  }
+}

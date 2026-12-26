@@ -60,7 +60,9 @@ const mappings = {
     entitySet: 'x_notes',
     idColumn: 'x_noteid',
     nameColumn: 'x_name',
-    fields: { x_name: { dataverseType: 'nvarchar' } },
+    fields: Object.fromEntries(
+      ['x_name', 'x_code', 'x_place', 'x_remark'].map((name) => [name, { dataverseType: 'nvarchar' }]),
+    ),
   },
 };
 
@@ -204,7 +206,8 @@ test('the base amount takes the digits of its column PrecisionSource: 0 the colu
   assert.equal(ledger('Source').x_rounded_base, 7.13);
 });
 
-test("create with an explicit currency divides by its rate, rounded to the currency precision (not the column's)", async () => {
+// @test-kind observation: recorded in a hosted organization, 2026-12-24, two agreeing runs: the base amount of a column that takes the digits of its currency has the two digits of the base currency for row currencies of 0, 1 and 4 digits; restated on an invented currency of 3 digits
+test('create with an explicit currency divides by its rate, rounded to the digits of the base currency', async () => {
   const { request, json, ledger } = await sharedSetup();
   await json(
     await request('POST', '/x_ledgers', { x_name: 'Euro', x_price: 100, x_cost: 10, ...currencyBind(EURO) }),
@@ -212,18 +215,109 @@ test("create with an explicit currency divides by its rate, rounded to the curre
   );
   assert.equal(ledger('Euro').transactioncurrencyid, EURO);
   assert.equal(ledger('Euro').exchangerate, 1.3);
-  assert.equal(ledger('Euro').x_price_base, 76.923);
-  assert.equal(ledger('Euro').x_cost_base, 7.692);
+  assert.equal(ledger('Euro').x_price_base, 76.92);
+  assert.equal(ledger('Euro').x_cost_base, 7.69);
 });
 
-test('a currency without a precision rounds each money _base to its column precision', async () => {
+test('a currency without a precision leaves each base amount the digits of the base currency', async () => {
   const { request, json, ledger } = await sharedSetup();
   await json(
     await request('POST', '/x_ledgers', { x_name: 'Bare', x_price: 10, x_cost: 10, ...currencyBind(BARE) }),
     201,
   );
   assert.equal(ledger('Bare').x_price_base, 3.33);
-  assert.equal(ledger('Bare').x_cost_base, 3.3333);
+  assert.equal(ledger('Bare').x_cost_base, 3.33);
+});
+
+// Currencies of 0, 1 and 4 digits with the rate 8, as the recording used them.
+const RATED = [0, 1, 4].map((currencyprecision) => ({
+  transactioncurrencyid: `66666666-6666-4666-8666-66666666663${currencyprecision}`,
+  currencyname: `Invented ${currencyprecision}`,
+  isocurrencycode: `XT${currencyprecision}`,
+  currencysymbol: 'T',
+  currencyprecision,
+  exchangerate: 8,
+}));
+const ratedCurrency = (digits) => RATED.find((row) => row.currencyprecision === digits).transactioncurrencyid;
+async function ratedSetup(t) {
+  const fixture = await setup(t);
+  fixture.store.state.tables.transactioncurrency.push(...structuredClone(RATED));
+  return fixture;
+}
+
+// @test-kind observation: recorded in a hosted organization, 2026-12-24, two agreeing runs: values written to columns of PrecisionSource 0 and 2 in own currencies of 0, 1 and 4 digits with the rate 8, and the values and base amounts read back; restated on an invented table
+test('a money value is rounded on write to the digits of its PrecisionSource, and its base amount to those of the base currency', async (t) => {
+  const { request, json, ledger } = await ratedSetup(t);
+  const cases = [
+    // [digits of the currency, value written, value stored, base amount]
+    [0, 2.5, 3, 0.38],
+    [0, 12, 12, 1.5],
+    [1, 1.25, 1.3, 0.16],
+    [1, -1.25, -1.3, -0.16],
+    [4, 1.23456, 1.2346, 0.15],
+  ];
+  for (const [digits, written, stored, base] of cases) {
+    const name = `${digits}: ${written}`;
+    const body = { x_name: name, x_price: written, x_exact: 1.23456, ...currencyBind(ratedCurrency(digits)) };
+    await json(await request('POST', '/x_ledgers', body), 201);
+    const row = ledger(name);
+    assert.deepEqual([row.x_price, row.x_price_base], [stored, base], name);
+    assert.deepEqual([row.x_exact, row.x_exact_base], [1.2346, 0.1543], `${name}: a column with its own digits`);
+  }
+});
+
+// @test-kind contract: a value is rounded once, from what was sent, in every message that writes a row; the recording wrote rows one by one with create and update
+test('an update, an upsert and a bulk create round a money value to the currency that the row holds', async (t) => {
+  const { request, json, ledger, store } = await ratedSetup(t);
+  const tenth = currencyBind(ratedCurrency(1));
+  await json(await request('POST', '/x_ledgers', { x_name: 'Kept', x_price: 1, ...tenth }), 201);
+  const id = ledger('Kept').x_ledgerid;
+  await json(await request('PATCH', `/x_ledgers(${id})`, { x_price: 1.25 }), 200);
+  assert.equal(ledger('Kept').x_price, 1.3);
+  await json(await request('PATCH', `/x_ledgers(${id})`, { x_price: 1.24996 }), 200);
+  assert.equal(ledger('Kept').x_price, 1.2, 'not 1.25 first and then 1.3');
+  await json(
+    await request('PATCH', `/x_ledgers(${HELD_LOST.replace(/2$/, '9')})`, {
+      x_name: 'Upserted',
+      x_price: 1.25,
+      ...tenth,
+    }),
+    201,
+  );
+  assert.equal(ledger('Upserted').x_price, 1.3);
+  const Targets = ['Bulk 1', 'Bulk 2'].map((x_name) => ({
+    '@odata.type': 'Microsoft.Dynamics.CRM.x_ledger',
+    x_name,
+    x_price: 1.25,
+    ...tenth,
+  }));
+  await json(await request('POST', '/x_ledgers/Microsoft.Dynamics.CRM.CreateMultiple', { Targets }), 200);
+  assert.deepEqual([ledger('Bulk 1').x_price, ledger('Bulk 2').x_price], [1.3, 1.3]);
+  // What a step leaves in the Target of an update that names no currency.
+  const mapping = store.resolveMapping('x_ledger');
+  const target = store.normalizePluginTarget(mapping, { x_price: 1.25 }, { coerce: true }, ledger('Kept'));
+  assert.equal(target.x_price, 1.3);
+});
+
+// @test-kind observation: recorded in a hosted organization, 2026-12-24, two agreeing runs: create and update of a currency with the rate 0, -1 and null
+test('a currency refuses a rate of zero, below zero and null', async (t) => {
+  const { request, json } = await ratedSetup(t);
+  const outside = (value) =>
+    `A validation error occurred for transactioncurrency.exchangerate. The value ${value} of type System.Decimal is outside the valid range(1E-12 to 100000000000).`;
+  for (const [exchangerate, code, message] of [
+    [0, '0x80044330', outside(0)],
+    [-1, '0x80044330', outside(-1)],
+    [null, '0x80040203', 'Attribute: exchangerate cannot be set to NULL'],
+  ]) {
+    const created = { currencyname: 'Rate', isocurrencycode: 'XRT', currencysymbol: 'R', currencyprecision: 2 };
+    for (const [method, path, body] of [
+      ['POST', '/transactioncurrencies', { ...created, exchangerate }],
+      ['PATCH', `/transactioncurrencies(${ratedCurrency(4)})`, { exchangerate }],
+    ]) {
+      const { error } = await json(await request(method, path, body), 400);
+      assert.deepEqual([error.code, error.message], [code, message], `${method} ${exchangerate}`);
+    }
+  }
 });
 
 test('a bind naming an unknown currency is refused with the lookup inner code and stores nothing', async () => {
@@ -364,4 +458,28 @@ test('a later change of a currency rate leaves a stored row unchanged until its 
   await json(await request('PATCH', `/x_ledgers(${id})`, { x_price: 130 }), 200);
   assert.equal(ledger('Renamed').exchangerate, 2);
   assert.equal(ledger('Renamed').x_price_base, 65);
+});
+
+test('a write derives the table definitions once for its row, not once per column', async (t) => {
+  const { api, request, ledger } = await setup(t);
+  const { recordFields } = api.metadata;
+  let reads = 0;
+  api.metadata.recordFields = function (logical, options) {
+    reads++;
+    return recordFields.call(this, logical, options);
+  };
+  const readsOf = async (method, path, body) => {
+    reads = 0;
+    const response = await request(method, path, body, { prefer: 'return=minimal' });
+    assert.equal(response.status, 204, await response.text());
+    return reads;
+  };
+  const one = await readsOf('POST', '/x_notes', { x_name: 'One' });
+  assert.ok(one > 0, 'the count sees the reads of a write');
+  const wide = { x_name: 'Wide', x_code: 'c', x_place: 'p', x_remark: 'r' };
+  assert.equal(await readsOf('POST', '/x_notes', wide), one);
+  await readsOf('POST', '/x_ledgers', { x_name: 'Unpriced', x_price: null });
+  assert.equal(ledger('Unpriced').transactioncurrencyid ?? null, null, 'no money value brings no currency');
+  await readsOf('PATCH', `/x_ledgers(${ledger('Unpriced').x_ledgerid})`, { x_name: 'Priced', x_price: 5 });
+  assert.ok(ledger('Priced').transactioncurrencyid, 'a money value after another column brings the base currency');
 });

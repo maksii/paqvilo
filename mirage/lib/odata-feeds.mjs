@@ -441,7 +441,10 @@ async function feedEntries(feed, context) {
   );
   delete fetch.attrs.top;
   fetch.attrs.count = '5000';
-  const result = await context.readProvider.fetchXml(serializeFetchTree(fetch), context.identity);
+  const result = await context.readProvider.fetchXml(serializeFetchTree(fetch), context.identity, {
+    gridView: { name: view.name },
+    reportUncheckedRead: context.reportUncheckedRead,
+  });
   const rows = result.entities ?? result.value ?? [];
   return rows.map((row) => {
     const entry = { [idColumn]: canonical(row[idColumn]) };

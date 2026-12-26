@@ -69,9 +69,9 @@ test('knowledge categories load lazily through the current data provider and fol
       return {
         entities: [
           {
-            categoryid: 'pms',
+            categoryid: 'catalogue',
             categorynumber: 'CAT-01003',
-            title: 'PMS guidance',
+            title: 'Catalogue guidance',
           },
         ],
         more_records: false,
@@ -83,14 +83,14 @@ test('knowledge categories load lazily through the current data provider and fol
   const allowed = await renderer.renderPage('/work/', {
     user: { id: 'allowed' },
   });
-  assert.match(allowed.html, /<h1>PMS guidance<\/h1>/);
+  assert.match(allowed.html, /<h1>Catalogue guidance<\/h1>/);
   assert.match(allowed.html, /CAT-01001 CAT-01003/);
   assert.equal(reads.length, 2);
   assert.ok(reads.every((read) => read.user.id === 'allowed'));
   const denied = await renderer.renderPage('/work/', {
     user: { id: 'denied' },
   });
-  assert.doesNotMatch(denied.html, /PMS guidance|CAT-01003/);
+  assert.doesNotMatch(denied.html, /Catalogue guidance|CAT-01003/);
   assert.equal(reads.length, 3);
   portal.templates.content.source = '<h1>Ordinary page</h1>';
   await renderer.renderPage('/work/', { user: { id: 'allowed' } });
@@ -221,6 +221,31 @@ test('header queries own custom audience rules and invalid presentation rows are
   assert.match(result.html, /notificationsCount[^>]*>1</);
   assert.doesNotMatch(result.html, /Authored hidden|Numeric severity|String visibility/);
   assert.equal(result.diagnostics.find((entry) => entry.code === 'HEADER_NOTIFICATION_QUERY_INVALID')?.count, 3);
+});
+
+test('a page with more than 100 authored notifications still renders and reports the ones it does not list', async (t) => {
+  registerShellConventions('presentation-fixture', { headerNotificationQuery: 'Authored notices' });
+  const header = '<header><ul><li class="userProfileHolder">Profile</li></ul></header>';
+  const notifications = Array.from({ length: 130 }, (_, n) => ({
+    notificationText: `Authored ${n + 1}.`,
+    visible: true,
+    severity: 'info',
+  }));
+  const dir = await fixture(t, {
+    ...standard,
+    'web-templates/header/Header.webtemplate.source.html': header,
+    'web-templates/notices/Notices.webtemplate.yml': 'adx_webtemplateid: authored-notices\nadx_name: Authored notices',
+    'web-templates/notices/Notices.webtemplate.source.html': JSON.stringify({ notifications }),
+  });
+  const profile = observedHeaderNotifications(
+    '<li class="userProfileHolder"><a href="#"><svg><path d="M0 0"/></svg><span class="notificationsCount">99</span></a></li>',
+    { headerSource: header, origin: 'https://example.invalid' },
+  );
+  const renderer = createPortalRenderer(await importPortal(dir), { shellProfile: { headerNotifications: profile } });
+  const result = await renderer.renderPage('/work/', { user: { id: 'current', roles: [] } });
+  assert.equal(result.status, 200);
+  assert.match(result.html, /notificationsCount[^>]*>130</);
+  assert.equal(result.diagnostics.find((entry) => entry.code === 'HEADER_NOTIFICATION_LIMIT')?.count, 30);
 });
 
 test('portal date formats support single numeric tokens and literal text', async (t) => {
@@ -817,8 +842,9 @@ test('inherited DataTable layout treats missing components as nil and preserves 
   );
 });
 
-test('query filters preserve relative navigation paths and fragment spelling', async (t) => {
-  const renderer = createPortalRenderer(await importPortal(await fixture(t, standard)));
+test('query filters preserve relative navigation paths and fragment spelling when a project keeps them', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  const renderer = createPortalRenderer({ ...portal, observed: { liquidRelativeQueryResolution: 'preserve' } });
   assert.equal(
     await renderer.renderString(
       '{{ "itemselection/#step" | add_query: "id", "record" | add_query: "orderId", 1 }}',

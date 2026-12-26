@@ -99,15 +99,29 @@ const things = () => ({
 
 // @test-kind security: a FetchXML alias inside a semi-join link must not admit a column the site did not enable
 test('an alias inside a semi-join link admits no column of the root table', async (t) => {
-  const { fetchXml } = await portal(t, things());
+  const { fetchXml: portalFetch } = await portal(t, things());
+  // Only a site that keeps the documented link types answers all and not any; an all link without a filter fails by default.
+  const { fetchXml: documentedFetch } = await portal(t, {
+    ...things(),
+    observed: { webApiFetchXmlLinkTypes: 'dataverse', fetchAllWithoutFilter: 'modeled' },
+  });
   const link = (type) =>
     `<link-entity name="other" from="thingid" to="thingid" link-type="${type}"><attribute name="name" alias="secret"/></link-entity>`;
-  for (const type of ['any', 'all', 'not any']) {
+  for (const [type, fetchXml] of [
+    ['any', portalFetch],
+    ['any', documentedFetch],
+    ['all', documentedFetch],
+    ['not any', documentedFetch],
+  ]) {
     const condition = `<filter type="or"><condition attribute="title" operator="not-null"/>${link(type)}</filter>`;
-    const { status, body } = await fetchXml(
-      'things',
-      `<fetch><entity name="thing"><all-attributes/>${condition}</entity></fetch>`,
-    );
+    const read = (attributes) =>
+      fetchXml('things', `<fetch><entity name="thing">${attributes}${condition}</entity></fetch>`);
+    // Neither all columns nor the hidden column itself: the alias enables nothing.
+    for (const attributes of ['<all-attributes/>', '<attribute name="title"/><attribute name="secret"/>']) {
+      const refused = await read(attributes);
+      assert.deepEqual([refused.status, refused.body.error?.code, refused.body.value], [403, '90040101', undefined]);
+    }
+    const { status, body } = await read('<attribute name="title"/>');
     assert.equal(status, 200, `${type}: ${JSON.stringify(body.error)}`);
     assert.equal(body.value.length, 1, type);
     assert.equal(body.value[0].title, 'A');
@@ -116,7 +130,7 @@ test('an alias inside a semi-join link admits no column of the root table', asyn
 });
 
 test('an enabled column of a matchfirstrowusingcrossapply link is returned', async (t) => {
-  const { fetchXml } = await portal(t, things());
+  const { fetchXml } = await portal(t, { ...things(), observed: { webApiFetchXmlLinkTypes: 'dataverse' } });
   const { body } = await fetchXml(
     'things',
     '<fetch><entity name="thing"><attribute name="title"/><link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="name"/></link-entity></entity></fetch>',
@@ -127,14 +141,22 @@ test('an enabled column of a matchfirstrowusingcrossapply link is returned', asy
 
 // @test-kind security: a link column that shares its name with a column the site did not enable must not admit that column
 test('an empty matchfirstrowusingcrossapply column does not uncover the root column of the same name', async (t) => {
-  const { fetchXml } = await portal(t, things());
-  const { status, body } = await fetchXml(
-    'things',
-    '<fetch><entity name="thing"><all-attributes/><link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="secret"/></link-entity></entity></fetch>',
-  );
-  assert.equal(status, 200);
-  assert.equal(body.value[0].title, 'A');
-  assert.equal(Object.hasOwn(body.value[0], 'secret'), false);
+  for (const observed of [undefined, { webApiFetchXmlLinkTypes: 'dataverse' }]) {
+    const { fetchXml } = await portal(t, { ...things(), observed });
+    const read = (attributes) =>
+      fetchXml(
+        'things',
+        `<fetch><entity name="thing">${attributes}<link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="secret"/></link-entity></entity></fetch>`,
+      );
+    for (const attributes of ['<all-attributes/>', '<attribute name="title"/><attribute name="secret"/>']) {
+      const refused = await read(attributes);
+      assert.deepEqual([refused.status, refused.body.error?.code, refused.body.value], [403, '90040101', undefined]);
+    }
+    const { status, body } = await read('<attribute name="title"/>');
+    assert.equal(status, 200);
+    assert.equal(body.value[0].title, 'A');
+    assert.equal(Object.hasOwn(body.value[0], 'secret'), false);
+  }
 });
 
 // 60 doubled quotes: an ambiguous key pattern needs 2^60 steps here and never returns, so the runner stops the file.
@@ -334,6 +356,7 @@ test('a value computed while its file changes is not remembered for the new cont
 // @test-kind observation: hosted demo portal, 2026-12-03, signed-in read-only GETs of /_api/accounts: no $select, ?$select= and ?$select=&$top=1 answered alike (200, the same 46 columns); ?$select=%20 answered 403 90040101 "Attribute All Columns in table account is not enabled for Web Api."
 test('an empty $select counts as none and a blank one as All Columns', async (t) => {
   const { app, get } = await portal(t, {
+    observed: { webApiWriteHeaders: 'local' },
     webApi: {
       open: 'openid,title,secret,parentid,_parentid_value',
       listed: 'listedid,title,parentid,_parentid_value',

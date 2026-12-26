@@ -1,5 +1,6 @@
 // @test-kind contract: X-ray and panel selection evidence, focus and lifecycle on an invented routed page
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import { navigateFrame } from './helpers/frame-navigation.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +9,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { xrayUi } from '../lense/xray-ui.mjs';
+import { renderInspectionEvidence } from '../lense/inspection-evidence-ui.mjs';
 import { panelUi } from '../lense/panel-ui.mjs';
 import { createFixture, SITE } from '../test/fixture.mjs';
 import { fakeBrowser } from '../test/fake-browser.mjs';
@@ -34,8 +36,7 @@ const report = {
 };
 async function fixture(t, withPanel = false) {
   const context = await browser.newContext({ viewport: { width: 1420, height: 1050 } });
-  ownedFixture(t).add(() => context.close());
-  const page = await context.newPage();
+  const page = await lensePage(t, context);
   const errors = [],
     opened = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -224,10 +225,13 @@ test('summary roles persist across tabs, preserve focus and forward only guarded
   // Component, source file, context and search limits; empty sections are not rendered.
   assert.equal(await summary.locator('[data-evidence-role]').count(), 4);
   assert.equal(await summary.locator('[data-owner-status="exact"][data-source-status="candidate"]').count(), 1);
+  const titleWidth = () => summary.locator('.sel-name').evaluate((node) => node.getBoundingClientRect().width);
+  assert.ok((await titleWidth()) <= 1, 'the expanded owner already shows this name');
   await panel.getByRole('tab', { name: /Issues/ }).click();
   assert.equal(await summary.count(), 1);
   // Outside Inspect the selection is one collapsed line; opened, it has the same rows and guarded actions.
   assert.equal(await summary.evaluate((node) => node.open), false);
+  assert.ok((await titleWidth()) > 1, 'the collapsed selection keeps the name');
   await summary.locator(':scope > summary').click();
   await summary.getByRole('button', { name: 'Open script in the editor', exact: true }).click();
   await page.waitForFunction(() =>
@@ -250,6 +254,7 @@ test('summary roles persist across tabs, preserve focus and forward only guarded
     true,
   );
   assert.equal(await summary.locator('[data-owner-status="exact"][data-source-status="stale"]').count(), 1);
+  assert.match(await summary.innerText(), /Select the element again to open this file\./);
   const sourceContext = summary.locator('summary [data-evidence-source-context]');
   assert.equal(await sourceContext.textContent(), 'synthetic/form.xml');
   // One scroll area: the evidence scrolls with the tab content, nothing inside the panel body scrolls on its own.
@@ -274,6 +279,18 @@ test('summary roles persist across tabs, preserve focus and forward only guarded
       path: path.join(process.env.PAQVILO_EVIDENCE_DIR, 'selected-independent-facets-narrow.png'),
     });
   }
+  await page.setViewportSize({ width: 320, height: 740 });
+  await inject('stale', 'Invented_form_with_an_unbroken_component_name_longer_than_the_selection');
+  const name = summary.locator('[data-evidence-role=owner] .name > span:first-child');
+  assert.ok(await name.evaluate((node) => node.scrollWidth <= node.clientWidth), 'the full component name fits');
+  await summary.locator(':scope > summary').click();
+  assert.ok(
+    await sourceContext.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    'the file still fits in the summary',
+  );
+  if (process.env.PAQVILO_EVIDENCE_DIR)
+    await page.screenshot({ path: path.join(process.env.PAQVILO_EVIDENCE_DIR, 'selected-long-name.png') });
+  await summary.locator(':scope > summary').click();
   await summary.getByRole('button', { name: 'Clear selection' }).click();
   assert.equal(await summary.count(), 0);
   assert.equal(await page.evaluate(() => window.activations), 0);
@@ -383,6 +400,57 @@ test('recreated UI epochs admit the new selection and reject older or mismatched
   assert.deepEqual(errors, []);
 });
 
+test('the compact X-ray owner explains a missing revision when Tab skips disabled Open', async (t) => {
+  const { page, errors, opened } = await fixture(t);
+  await page.setViewportSize({ width: 320, height: 570 });
+  await select(page);
+  const xray = page.locator('#paqvilo-xray');
+  // Exercise the renderer contract directly. The current resolver would downgrade an incomplete file to a candidate.
+  const ref = { componentKey: 'k', ref: 'page.yml', key: 'k', sourceRevision: 's' };
+  const evidence = {
+    version: 1,
+    owner: { status: 'exact', component: { key: 'k', kind: 'form', name: 'Native form' } },
+    source: { status: 'exact', refs: [ref] },
+  };
+  const render = () =>
+    xray.locator('[data-inspection-evidence]').evaluate(
+      (node, html) => {
+        node.outerHTML = html;
+      },
+      renderInspectionEvidence(evidence, { context: 'xray' }),
+    );
+  await render();
+  const owner = xray.locator('[data-evidence-role=owner]');
+  const open = owner.getByRole('button', { name: 'Open form Native form in the editor' });
+  const copy = owner.getByRole('button', { name: 'Copy the source reference of form Native form' });
+  assert.equal(await open.isDisabled(), true);
+  await xray.locator('[data-action=clear]').focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await copy.evaluate((node) => node.matches(':focus-visible')));
+  const guidance = 'Refresh inspection, then select the element again to open this file.';
+  assert.ok((await owner.innerText()).includes(guidance));
+  assert.ok(
+    await copy.evaluate((node, message) => {
+      const line = node.getRootNode().getElementById(node.getAttribute('aria-describedby'));
+      const area = node.closest('.content').getBoundingClientRect();
+      return (
+        line?.innerText === message &&
+        line.scrollWidth <= line.clientWidth &&
+        line.getBoundingClientRect().bottom <= area.bottom &&
+        line.getBoundingClientRect().top >= area.top
+      );
+    }, guidance),
+  );
+  assert.equal(await xray.locator('[data-evidence-role=source]').count(), 0);
+  ref.contentRevision = 'c';
+  await render();
+  assert.equal(await open.isEnabled(), true);
+  assert.equal(await copy.getAttribute('aria-describedby'), null);
+  assert.ok(!(await owner.innerText()).includes(guidance));
+  assert.deepEqual(opened, []);
+  assert.deepEqual(errors, []);
+});
+
 test('Tab brings overflowing source controls into view without scrolling or activating the portal', async (t) => {
   const { page, state, errors } = await fixture(t);
   await page.evaluate(
@@ -395,7 +463,7 @@ test('Tab brings overflowing source controls into view without scrolling or acti
           matchKind: 'id',
           kind: 'template',
           name: 'Candidate ' + index,
-          ref: 'synthetic/' + index + '.html',
+          ref: 'synthetic/' + (index === 0 ? 'a-very-long-subfolder/'.repeat(5) : '') + index + '.html',
         })),
       });
     },
@@ -403,7 +471,32 @@ test('Tab brings overflowing source controls into view without scrolling or acti
   );
   await select(page);
   const xray = page.locator('#paqvilo-xray');
+  const firstPath = xray.locator('[data-evidence-source] .path').first();
+  assert.ok(await firstPath.evaluate((node) => node.scrollWidth > node.clientWidth), 'a compact path at rest');
   await xray.locator('[data-evidence-source] [data-action=copy]').first().focus();
+  await page.keyboard.press('Shift+Tab');
+  const chip = xray.locator('[data-evidence-source] .ie-state').first();
+  assert.ok(
+    await chip.evaluate(
+      (node) => node.matches(':focus-visible') && getComputedStyle(node, '::after').content.includes(node.title),
+    ),
+    'the focused chip explains the match without requiring a mouse or screen reader',
+  );
+  assert.ok(await chip.evaluate((node) => node.scrollWidth <= node.clientWidth), 'the explanation fits the row');
+  assert.ok(
+    await firstPath.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    'keyboard users see the whole path',
+  );
+  assert.match(await chip.getAttribute('aria-label'), /Refresh inspection, then select the element again/);
+  if (process.env.PAQVILO_EVIDENCE_DIR) {
+    await fs.mkdir(process.env.PAQVILO_EVIDENCE_DIR, { recursive: true });
+    await page.screenshot({ path: path.join(process.env.PAQVILO_EVIDENCE_DIR, 'xray-match-explanation.png') });
+  }
+  await page.keyboard.press('Tab');
+  assert.ok(
+    await firstPath.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    'the file stays readable on Copy',
+  );
   const portalScroll = await page.evaluate(() => window.scrollY);
   // Tab to the copy button of the last of the 30 source rows, well below the card's visible area: each row is its
   // certainty badge (reachable by keyboard for its meaning) and its copy button.

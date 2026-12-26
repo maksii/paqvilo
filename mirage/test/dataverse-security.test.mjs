@@ -200,12 +200,13 @@ test('ensureSecurityModel seeds organization, root unit, roles, SYSTEM user and 
   assert.equal(t.businessunit[0].businessunitid, ROOT);
   assert.deepEqual(t.role.map((r) => r.name).sort(), ['Basic User', 'System Administrator', 'System Customizer']);
   assert.ok(t.systemuser.some((u) => u.fullname === 'SYSTEM' && u.systemuserid === uuidV5(ORG, 'systemuser:SYSTEM')));
-  // widget: 8 user-owned rights; region: 6 org-owned rights; six org-owned security tables: 6 each. privilege and principalobjectaccess are
-  // OwnershipType None (standard file), so they get none; the four intersect tables own none; 20 miscellaneous privileges (17, plus prvExportCustomization, prvImportCustomization and prvSendAppNotification).
-  assert.equal(t.privilege.length, 8 + 6 + 36 + 20);
-  // Admins: every privilege at Global (70), less the three System Administrator only privileges (two bypasses, prvBulkDelete) that System Customizer does not hold (67).
-  // Basic User: 8 widget rights + Global Read on 7 org-owned tables (region and the six security tables). Miscellaneous privileges reach no Basic User.
-  assert.equal(t.roleprivileges.length, 70 + 67 + 8 + 7);
+  // widget: 8 user-owned rights; region: 6 org-owned rights; six org-owned security tables: 6 each, and prvAssignRole. privilege and principalobjectaccess are
+  // OwnershipType None (standard file), so they get none; the four intersect tables own none; 28 miscellaneous privileges (17, plus prvPortalApplication, prvExportCustomization, prvImportCustomization, prvSendAppNotification, the three for SharePointData and the reads of relationships, keys, choices and customizations).
+  assert.equal(t.privilege.length, 8 + 6 + 36 + 1 + 28);
+  // Admins: every privilege at Global (79), less the four System Administrator only privileges (two bypasses, prvBulkDelete, prvPortalApplication) that System Customizer does not hold (75).
+  // Basic User: 8 widget rights + Global Read on 7 org-owned tables (region and the six security tables). Of the miscellaneous privileges Basic User has the six that read definitions
+  // (live list-bg-enhanced c-meta, 2026-12-25, two runs).
+  assert.equal(t.roleprivileges.length, 79 + 75 + 8 + 7 + 6);
   assert.ok(
     !t.roleprivileges.some(
       (rp) =>
@@ -428,8 +429,8 @@ test('retrieveUserPrivileges and principalAccess report depths and access flags'
   const privs = p.retrieveUserPrivileges(basic.systemuserid);
   assert.equal(
     privs.length,
-    15,
-    '8 widget rights and Global Read on the 7 organization-owned tables (region and six security tables)',
+    21,
+    '8 widget rights, Global Read on the 7 organization-owned tables (region and six security tables) and the 6 reads of definitions (live list-bg-enhanced c-meta, 2026-12-25)',
   );
   const read = privs.find((x) => x.PrivilegeName === 'prvReadWidget');
   assert.equal(read.Depth, 'Basic');
@@ -442,7 +443,7 @@ test('retrieveUserPrivileges and principalAccess report depths and access flags'
     p.principalAccess({ user: basic, entity: 'widget', row: mine }),
     'ReadAccess, WriteAccess, AppendAccess, AppendToAccess, CreateAccess, DeleteAccess, ShareAccess, AssignAccess',
   );
-  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'CreateAccess');
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'None');
   assert.equal(p.principalAccess({ user: norole, entity: 'widget', row: mine }), 'None');
   assert.equal(p.canImpersonate(admin), true);
   assert.equal(p.canImpersonate(basic), false);
@@ -472,10 +473,7 @@ test('shares open a row for the rights in the mask, directly or through a team, 
   assert.equal(p.authorize({ user: basic, entity: 'widget', operation: 'update', row: theirs }), 1);
   assert.throws(() => p.authorize({ user: basic, entity: 'widget', operation: 'delete', row: theirs }), denied);
   assert.equal(p.readFilter({ user: basic, entity: 'widget' })(theirs), true);
-  assert.equal(
-    p.principalAccess({ user: basic, entity: 'widget', row: theirs }),
-    'ReadAccess, WriteAccess, CreateAccess',
-  );
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess, WriteAccess');
   // GrantAccess ORs into the existing share: still one row, Read stays with Write.
   await grantAccess(store, {
     target,
@@ -483,10 +481,7 @@ test('shares open a row for the rights in the mask, directly or through a team, 
     mask: ACCESS_RIGHTS.Read,
   });
   assert.equal(store.state.tables.principalobjectaccess.length, 1);
-  assert.equal(
-    p.principalAccess({ user: basic, entity: 'widget', row: theirs }),
-    'ReadAccess, WriteAccess, CreateAccess',
-  );
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess, WriteAccess');
   // ModifyAccess replaces the mask.
   await modifyAccess(store, {
     target,
@@ -494,7 +489,7 @@ test('shares open a row for the rights in the mask, directly or through a team, 
     mask: ACCESS_RIGHTS.Read,
   });
   assert.equal(store.state.tables.principalobjectaccess.length, 1);
-  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess, CreateAccess');
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: theirs }), 'ReadAccess');
 
   assert.equal(
     await revokeAccess(store, { target, principal: { id: basic.systemuserid, logical_name: 'systemuser' } }),
@@ -709,7 +704,7 @@ async function addUserIn(store, name, bu) {
   return id;
 }
 
-test("a team role at Basic admits team-owned rows to members only, never a member's own row", async () => {
+test("a team role at Basic admits the team's rows and, with member inheritance, the member's own rows", async () => {
   const store = await seeded();
   const p = createPrincipals(store, SETTINGS);
   const member = p.resolve({ oid: NOROLE_OID }).user;
@@ -721,25 +716,23 @@ test("a team role at Basic admits team-owned rows to members only, never a membe
   await store.transact(() => store.state.tables.widget.push(teamRow, ownRow));
 
   assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: teamRow }), DEPTH.Basic);
-  assert.throws(
-    () => p.authorize({ user: member, entity: 'widget', operation: 'read', row: ownRow }),
-    denial('AccessDenied', '0x80048306'),
-  );
+  assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: ownRow }), DEPTH.Basic);
   assert.deepEqual(
     store
       .tableRows('widget')
       .filter(p.readFilter({ user: member, entity: 'widget' }))
       .map((r) => r.widgetid),
-    ['w-team'],
+    ['w-team', 'w-own'],
   );
-  // A Basic user who is not in the team sees neither the team's row nor its own row through the team.
-  assert.throws(
-    () => p.authorize({ user: outsider, entity: 'widget', operation: 'read', row: teamRow }),
-    denial('AccessDenied', '0x80048306'),
-  );
+  // A Basic user who is not in the team sees neither the team's row nor the member's.
+  for (const row of [teamRow, ownRow])
+    assert.throws(
+      () => p.authorize({ user: outsider, entity: 'widget', operation: 'read', row }),
+      denial('AccessDenied', '0x80048306'),
+    );
 });
 
-test("a team role at Local or Global admits the member's own row; Basic does not", async () => {
+test("a team role at Local or Global admits the member's own row at the depth of the grant", async () => {
   const store = await seeded();
   const p = createPrincipals(store, SETTINGS);
   const member = p.resolve({ oid: NOROLE_OID }).user;
@@ -984,7 +977,7 @@ test('privilegeDeniedError builds the same message as the denial, with the count
   assert.equal(built.message, thrown.message);
   assert.equal(built.status, 403);
   assert.equal(built.details.innerCode, '0x80040220');
-  assert.ok(built.message.includes(`roleCount=1, privilegeCount=15, accessMode=0)`), built.message);
+  assert.ok(built.message.includes(`roleCount=1, privilegeCount=21, accessMode=0)`), built.message);
   assert.ok(built.message.includes(`(Id=${privilegeId(ORG, 'prvCreateRegion')})`), built.message);
   assert.ok(built.message.includes(`context.Caller=${basic.systemuserid}.`), built.message);
 });
@@ -1039,12 +1032,12 @@ test('access teams cannot own records or hold roles; a disabled user cannot join
   assert.throws(() => assertCanJoinTeam(store, basic.systemuserid), inner('0x80048d36'));
 });
 
-// @test-kind security: a non-inherited team role grants access only on team-owned rows
-test("a role with isinherited 0 gives its team privileges on team-owned rows only, never on the member's own rows", async () => {
+// @test-kind security: a non-inherited team role at Basic grants access only on team-owned rows; at Global it reaches every row (live recording of 2026-12-23, two agreeing runs)
+test("a Basic role with isinherited 0 gives its team privileges on team-owned rows only, never on the member's own rows", async () => {
   const store = await seeded();
   const p = createPrincipals(store, SETTINGS);
   const member = p.resolve({ oid: NOROLE_OID }).user;
-  const role = await makeRole(store, 'Team Only', [['prvReadWidget', DEPTH.Global]]);
+  const role = await makeRole(store, 'Team Only', [['prvReadWidget', DEPTH.Basic]]);
   await store.transact(() => {
     store.state.tables.role.find((r) => r.roleid === role).isinherited = 0;
   });
@@ -1053,7 +1046,7 @@ test("a role with isinherited 0 gives its team privileges on team-owned rows onl
   const ownRow = { widgetid: 'w-own-team-only', ownerid: lookupOf(member) };
   await store.transact(() => store.state.tables.widget.push(teamRow, ownRow));
 
-  assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: teamRow }), DEPTH.Global);
+  assert.equal(p.authorize({ user: member, entity: 'widget', operation: 'read', row: teamRow }), DEPTH.Basic);
   assert.throws(
     () => p.authorize({ user: member, entity: 'widget', operation: 'read', row: ownRow }),
     denial('AccessDenied', '0x80048306'),
@@ -1366,7 +1359,7 @@ test('a manager reads and writes a direct report, reads nondirect reports down t
       .map((r) => r.widgetid),
     ['w1', 'w2', 'w3'],
   );
-  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: rows.w2 }), 'ReadAccess, CreateAccess');
+  assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: rows.w2 }), 'ReadAccess');
   assert.equal(p.principalAccess({ user: basic, entity: 'widget', row: rows.w1 }).includes('WriteAccess'), true);
 
   await setHierarchySecurity(store, ORG, { enabled: true, depth: 2 });
@@ -1753,6 +1746,27 @@ test('every privilege name the gate derives matches at most one seeded privilege
       else assert.ok(matches.length <= 1, `${derived} matches ${matches.join(', ')}`);
     }
   }
+});
+
+// @test-kind security: the SharePointData privileges are in the catalogue for the roles that hold them; no table takes one of them for a right
+test('no table is read or written with a SharePointData privilege', async () => {
+  const store = await standardSeeded();
+  const tables = standardSchema().tables ?? {};
+  const names = ['Create', 'Read', 'Write'].map((right) => `prv${right}SharePointData`);
+  for (const name of names) assert.equal(seededNamed(store, name).length, 1, name);
+  for (const logical of new Set([...Object.keys(store.state.mappings), ...Object.keys(tables)])) {
+    const noun = privilegeNounOf(logical, tables[logical], store.state.mappings[logical]);
+    assert.notEqual(noun.toLowerCase(), 'sharepointdata', logical);
+  }
+  const roleId = await makeRole(store, 'SharePoint Role', []);
+  await grantSeededRows(
+    store,
+    roleId,
+    names.flatMap((name) => seededNamed(store, name)),
+    DEPTH.Global,
+  );
+  const user = staffRow(store, await addStaff(store, 'SharePoint User', { roles: [roleId] }));
+  assert.equal((await webApi(store)('GET', '/widgets', user)).status, 403);
 });
 
 // @test-kind security: a team is business-owned, so the access report gives a Local writer the write right on its own business unit's teams only.

@@ -30,6 +30,7 @@ const CASE_FILE = /(?:^|\/)parity\/cases\/(?<surface>[a-z0-9-]+)\/(?<suite>[a-z0
 const GAP_FILE = /(?:^|\/)parity\/known-gaps\/(?<surface>[a-z0-9-]+)\.json$/;
 const GAP_KEY = /^(?<suite>[a-z0-9-]+)#(?<caseId>.+)$/;
 const RETIREMENT_FILE = 'scripts/parity-retirements.json';
+const LEGACY_FILE = 'scripts/test-kinds-legacy.json';
 const LEGACY_PARITY_FILE = 'scripts/parity-tags-legacy.json';
 const REPLAY_CALL = /\breplayParity(?:Cases|Directory)\s*\(/;
 const TAG = /^\s*\/\/\s*@test-kind\b(.*)$/;
@@ -70,12 +71,6 @@ function hasAnyTag(text) {
     }
   }
   return false;
-}
-
-// Read through the same text source as the checked files, so a staged check never sees an unstaged list.
-function legacyFiles(newText) {
-  const text = newText('scripts/test-kinds-legacy.json');
-  return new Set(text == null ? [] : JSON.parse(text));
 }
 
 function git(args, { allowFailure = false } = {}) {
@@ -225,6 +220,35 @@ const isRepoPath = (value) =>
   !value.startsWith('/') &&
   !value.includes('\\') &&
   value.split('/').every((part) => part !== '' && part !== '..');
+
+// Use the same snapshots as the tests. Newly listed paths must still pass the tag check in this change.
+function legacyFiles(read, failures = []) {
+  const text = read(LEGACY_FILE);
+  if (text == null) return new Set();
+  const { value, error } = parseJson(text);
+  if (error) {
+    failures.push(`${LEGACY_FILE}: not valid JSON (${error})`);
+    return new Set();
+  }
+  if (!Array.isArray(value) || !value.every(isRepoPath)) {
+    failures.push(`${LEGACY_FILE}: expected a JSON array of repository-relative test paths`);
+    return new Set();
+  }
+  const paths = new Set(value);
+  if (paths.size !== value.length) failures.push(`${LEGACY_FILE}: duplicate test paths`);
+  return paths;
+}
+
+function checkLegacyFiles(newText, oldText, failures) {
+  const current = legacyFiles(newText, failures);
+  if (!oldText) return current;
+  const before = legacyFiles(oldText);
+  for (const file of current.difference(before))
+    failures.push(
+      `${LEGACY_FILE}: adds ${file}. The list of untagged tests only shrinks. Tag the test with @test-kind (docs/test-kinds.md).`,
+    );
+  return current.intersection(before);
+}
 
 function retirementProblems(entry, where) {
   if (!isObject(entry)) return [`${where} must be an object`];
@@ -404,21 +428,33 @@ function checkFile(file, ctx, failures) {
 
 const historyLength = (value) => (Array.isArray(value?.history) ? value.history.length : 0);
 
-/** Recorded cases whose oracle, id set, input, output or volatile list differs between the two versions. */
+/** Revisions can change recorded values, but the builder never removes a case id. */
 function changedCases(before, after) {
   const changed = isDeepStrictEqual(before?.oracle, after?.oracle) ? [] : ['oracle'];
+  const removed = [];
   const current = new Map((Array.isArray(after?.cases) ? after.cases : []).map((item) => [item?.id, item]));
   const recorded = (Array.isArray(before?.cases) ? before.cases : []).filter(isObject);
   for (const item of recorded) {
     const next = current.get(item.id);
-    if (!next || !['input', 'output', 'volatile'].every((key) => isDeepStrictEqual(next[key], item[key])))
+    if (!next) removed.push(item.id);
+    else if (!['input', 'output', 'volatile'].every((key) => isDeepStrictEqual(next[key], item[key])))
       changed.push(item.id);
   }
-  return changed;
+  return { changed, removed };
 }
 
 function checkRecordedCases(file, before, after, failures) {
-  const changed = changedCases(before, after);
+  const { changed, removed } = changedCases(before, after);
+  if (removed.length)
+    failures.push(
+      `${file}: removes recorded parity cases (${removed.join(', ')}). Keep every existing case id (docs/test-kinds.md).`,
+    );
+  for (const key of ['captures', 'history']) {
+    const prior = before?.[key];
+    const current = after?.[key];
+    if (Array.isArray(prior) && Array.isArray(current) && !isDeepStrictEqual(prior, current.slice(0, prior.length)))
+      failures.push(`${file}: preserve existing ${key} in order and append new entries (docs/test-kinds.md).`);
+  }
   if (!changed.length || historyLength(after) > historyLength(before)) return;
   const shown = changed.slice(0, 5).join(', ') + (changed.length > 5 ? ', ...' : '');
   failures.push(
@@ -510,7 +546,7 @@ export function check({ files, newText, oldText, diffOf = () => '', legacy = new
     newText,
     oldText,
     diffOf,
-    legacy,
+    legacy: files.includes(LEGACY_FILE) ? checkLegacyFiles(newText, oldText, failures) : legacy,
     diffMode,
     legacyParity: legacyParityTags(newText(LEGACY_PARITY_FILE)),
     retired: diffMode ? retiredByChange(newText, oldText) : new Set(),
@@ -573,7 +609,7 @@ function run(args) {
   let scope = 'changed';
   if (args[0] === '--staged') {
     options = {
-      files: git(['diff', '--cached', '--name-only', '--diff-filter=AMD', '--no-renames', '-z'])
+      files: git(['diff', '--cached', '--name-only', '--diff-filter=AMDT', '--no-renames', '-z'])
         .split('\0')
         .filter(Boolean),
       newText: (file) => git(['show', `:${file}`], { allowFailure: true }),
@@ -594,7 +630,7 @@ function run(args) {
     }
     const mergeBase = git(['merge-base', base, head]).trim();
     options = {
-      files: git(['diff', '--name-only', '--diff-filter=AMD', '--no-renames', '-z', mergeBase, head])
+      files: git(['diff', '--name-only', '--diff-filter=AMDT', '--no-renames', '-z', mergeBase, head])
         .split('\0')
         .filter(Boolean),
       newText: (file) => git(['show', `${head}:${file}`], { allowFailure: true }),
@@ -609,7 +645,9 @@ function run(args) {
     options = { files: args, newText: workingText };
     scope = 'named';
   }
-  const failures = check({ ...options, legacy: legacyFiles(options.newText) });
+  const failures = [];
+  const legacy = options.files.includes(LEGACY_FILE) ? undefined : legacyFiles(options.newText, failures);
+  failures.push(...check({ ...options, legacy }));
   for (const failure of failures) console.error(failure);
   if (failures.length) {
     console.error(`${failures.length} test-kind problem(s); see docs/test-kinds.md.`);

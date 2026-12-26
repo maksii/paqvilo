@@ -1,5 +1,11 @@
-/** Observe authored XHR cancellation without changing its return value or timing. */
-export function observeReadAborts() {
+/**
+ * Observe authored XHR cancellation without changing its return value or timing. It runs in the page, which reports
+ * each cancellation to the exposed `binding`; a document is prepared once per binding.
+ */
+export function observeReadAborts(binding = '__simObserveReadAbort') {
+  const installed = Symbol.for('paqvilo.' + binding);
+  if (globalThis[installed]) return;
+  Object.defineProperty(globalThis, installed, { value: true });
   const records = new WeakMap();
   const prototype = XMLHttpRequest.prototype;
   const open = prototype.open,
@@ -48,7 +54,7 @@ export function observeReadAborts() {
         readyState: this.readyState,
         stack: new Error('Authored XHR abort').stack,
       };
-      globalThis.__simObserveReadAbort?.(observation).catch(() => {});
+      globalThis[binding]?.(observation).catch(() => {});
     }
     return abort.apply(this, args);
   };

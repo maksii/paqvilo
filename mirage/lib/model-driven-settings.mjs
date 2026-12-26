@@ -1,11 +1,12 @@
 import path from 'node:path';
+import { expectedKeys } from './close-matches.mjs';
 // Executable Solution assets are project code and require an explicit trust decision.
 function modelDrivenTarget(target, index, label, seen, base) {
   const key = `${label}.targets[${index}]`;
   if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error(`${key} must be an object`);
+  const known = ['reference', 'startPath', 'resourceMap', 'caution'];
   for (const name of Object.keys(target))
-    if (!['reference', 'startPath', 'resourceMap', 'caution'].includes(name))
-      throw new Error(`Unknown ${key} key '${name}'`);
+    if (!known.includes(name)) throw new Error(`Unknown ${key} key '${name}'${expectedKeys(known)}`);
   if (
     typeof target.reference !== 'string' ||
     !/^[a-z0-9][a-z0-9._-]*$/i.test(target.reference) ||
@@ -41,9 +42,9 @@ function modelDrivenTarget(target, index, label, seen, base) {
 /* NOSONAR */ export function modelDrivenSettings(value, label = 'modelDriven', base = process.cwd()) {
   if (value == null) return { trustedExtensions: false };
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  const known = ['enabled', 'trustedExtensions', 'clientSources', 'targets'];
   for (const key of Object.keys(value))
-    if (!['enabled', 'trustedExtensions', 'clientSources', 'targets'].includes(key))
-      throw new Error(`Unknown ${label} key '${key}'`);
+    if (!known.includes(key)) throw new Error(`Unknown ${label} key '${key}'${expectedKeys(known)}`);
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean')
     throw new Error(`${label}.enabled must be true or false`);
   if (value.trustedExtensions !== undefined && typeof value.trustedExtensions !== 'boolean')

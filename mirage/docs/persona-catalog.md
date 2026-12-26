@@ -71,7 +71,7 @@ export default {
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Top level          | `version: 1`, required `groups`, `personas` arrays; optional `contexts`, `scenarios`. Empty arrays are valid. Unknown fields fail.                                                                                  |
 | IDs and keys       | Lowercase letters, digits, dots, underscores, hyphens; start with a letter/digit. Unique within each collection; subgroup IDs unique within a group.                                                                |
-| Groups             | Required `id`, `label` (1–60 characters); optional integer `order`, `subgroups`. Subgroups accept `id`, `label`, `order` only. Two levels maximum.                                                                  |
+| Groups             | Groups and subgroups require `id` and `label` (1–60 characters). Both accept an optional `hint` (1–160 characters) and integer `order`. Only groups can contain `subgroups`.                                        |
 | Personas           | Required `key`, GUID `contactId`, declared `group`; optional `label` (1–80), declared `subgroup`, `tags`, `description`, `order`, `startPath`, declared `context`, `extensions`. GUID matching ignores case/braces. |
 | Tags / description | Up to 20 lowercase alphanumeric/hyphen tags, each 1–40 characters. Plain-text description up to 500; card shows its first line. HTML is escaped.                                                                    |
 | Ordering           | Integer `order`, default 1000; then label and stable ID/key. Other contacts follow catalogue groups.                                                                                                                |
@@ -91,8 +91,10 @@ change browser locale or viewport.
 
 ## Storage and precedence
 
-- A preset supplying a catalogue replaces state metadata; one without it preserves the existing catalogue. Dataset
-  fragments add entries by key/ID; existing state wins. Group subgroups merge by ID.
+- A preset supplying a catalogue replaces state metadata. One without it preserves the existing catalogue. Dataset
+  fragments add entries by key/ID and existing state wins by default. Group subgroups merge by ID. An
+  [additive dataset fragment](data-packs.md#additive-dataset-fragments) can set `groupMetadata: 'slice'` to update
+  the labels and supplied hints of matching groups and subgroups.
 - Matching pack catalogues apply to every state. State entries win; among packs, the first registered definition wins.
   Conflicting contact IDs for a pack key produce `PERSONA_CATALOG_KEY_CONFLICT`.
 - Missing pack contacts increment `skipped` silently. Each missing/inactive state contact produces
@@ -101,7 +103,8 @@ change browser locale or viewport.
   configurations/scenarios.
 
 Each authored catalogue declares its referenced groups/personas/contexts. `mergePersonaCatalogs(primary, fallback)`
-merges without mutating inputs. State catalogues survive restart and state export.
+merges without mutating inputs. Pass `{ groupMetadata: 'slice' }` as a third argument to prefer display text from
+the second catalogue. State catalogues survive restart and state export.
 
 ## Picking and management
 
@@ -109,12 +112,17 @@ Sign-in renders groups/subgroups and submit buttons on the server and works with
 `/_sim/#access` uses the same picker for browser identity and a chooser dialog for **Contact personas**. Without one,
 the existing list/select UI remains.
 
+**Save contact roles** changes only the selected contact. Choosing another contact in the list discards the previous
+contact's unsaved role choices. If another tab changes the same contact's roles, select **Refresh** to review your
+draft. Note your intended changes, select **Use saved roles**, then reapply your edits and save. If the contact was
+deleted, choose another contact before editing roles.
+
 Search ignores accents/case and AND-matches terms across label, contact name, key, email, account, roles, group/subgroup
-labels, tags and full description. Facet values combine with OR within a facet and AND between facets. Counts exclude
+labels and hints, tags and full description. Facet values combine with OR within a facet and AND between facets. Counts exclude
 duplicated Default/Pinned/Recent cards. **Has web roles** hides entries without effective roles. Share filters as
 `#access?q=reviewer&tag=own&role=Reviewer`.
 
-Pin cards with the star. Five recent choices are remembered per browser/source. The configured default appears first in
+Pin cards with the star. Five recent choices are remembered per browser/source. Open tabs keep each other's pins. The configured default appears first in
 a Default row and in its own group. Selecting a browser persona does not change another visitor's session.
 
 Expand **Persona catalogue & local runtimes** to edit personas, groups/subgroups, contexts and scenarios. Editors offer
@@ -125,13 +133,29 @@ Saves use a catalogue digest; concurrent edits require a reload before saving.
 
 On the portal address, `/_sim/sign-in?persona=reviewer-own&returnUrl=/reviews/` presents one persona and a sign-in
 button protected by the portal token. GET never establishes a session; without `persona` it answers 400
-(`The persona parameter is required.`), and an unknown key answers 404 naming the closest keys. This shortcut works even
+(`The persona parameter is required.`), and an unknown key answers 404. This shortcut works even
 when the source site disables native local login.
+
+An unknown persona is refused with the closest keys and up to 20 of the available ones. This applies to
+`defaultPersona` of a startup profile, the sign-in link, the administration API and `createPersonaSession`. A persona
+that a catalogue declares, while its contact row is missing or inactive, is not called unknown: the refusal names the
+catalogue and the contact ID. Add or activate the contact with a startup preset or a dataset of the profile.
+
+`paqvilo mirage inspect` checks the `defaultPersona` of every startup profile of a Power Pages site against the personas
+that the data packs, the saved state and the profile's preset and datasets declare. An unknown one fails with the same
+message and the code `configuration_error`. When one of those cannot be read offline, such as a preset that only a start
+can build, the report has the warning `STARTUP_PERSONA_UNCHECKED` instead. A persona also needs its contact row, which
+only a start checks.
+
+In a project with several portals, inspect refuses a persona only when none of the selected portals (`--portal`, else
+all of them) declares it. When only some of them lack it, the report names each one in the warning
+`STARTUP_PERSONA_UNKNOWN_IN_PORTAL`, because a start of the profile that runs that portal is refused.
 
 ## Isolated contexts and scenarios
 
 A context, or a scenario with a preset, starts a local runtime from a consistent snapshot of the parent and applies
-preset, profile and overrides to that copy. It has its own cookie, state and loopback origin; live forwarding/writes are
+preset, profile and overrides to that copy. The snapshot includes the parent's record pages, file bytes, keys and
+caches ([copy a state](state-storage.md#copy-a-state)). It has its own cookie, state and loopback origin; live forwarding/writes are
 disabled on launch. Parent state/source files stay intact. If the preset removes the selected contact, launch fails and
 the new copy is disposed.
 
@@ -166,7 +190,9 @@ writing streams without one whole-state JSON string.
 `GET /__sim/api/personas` preserves identity/permission/web-role/membership fields. With a catalogue it adds
 version/enabled, joined personas, groups/subgroup counts, other/total/skipped/diagnostics, contexts/scenarios, effective
 `catalog`, `stateCatalog`, `catalogDigest`, source `scope`, session and owned runtimes. Without one, `personas` keeps
-the legacy shape. Catalogue values are local admin data; do not put secrets in fixture catalogues.
+the legacy shape. Under a [startup profile](data-packs.md#startup-profiles) with `personaGroups`, the report lists only
+those groups, and `groupFilter: { showingAll, hidden }` counts the hidden personas; `?personaGroups=all` lists all of
+them (`sim.personas({ allGroups: true })`). A key or scenario works whether or not its group is listed. Catalogue values are local admin data; do not put secrets in fixture catalogues.
 
 | API                                       | Operation                                                                                                                                           |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

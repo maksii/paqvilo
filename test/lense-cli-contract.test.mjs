@@ -192,6 +192,31 @@ test('extract discovery finds nothing in a checkout folder that does not exist',
   assert.deepEqual(discoverExtracts(path.join(start, 'not cloned yet')), []);
 });
 
+test('list knows the configured portal of a project opened through a link and names another one below that link', async (t) => {
+  const parent = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'paqvilo cli link '));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const project = path.join(parent, 'project');
+  const link = path.join(parent, 'link');
+  for (const folder of ['portal', 'spare'])
+    for (const [name, content] of Object.entries(FILES)) {
+      const file = path.join(project, folder, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+    }
+  fs.writeFileSync(
+    path.join(project, 'catalogue.json'),
+    JSON.stringify({ sites: { sample: { source: 'portal', environments: { dev: 'http://127.0.0.1:8787' } } } }),
+  );
+  // Git answers with the real path of the repository, not with the link.
+  childProcess.execFileSync('git', ['init', '-q'], { cwd: project, windowsHide: true });
+  fs.symlinkSync(project, link, 'junction');
+  for (const directory of [project, link]) {
+    const result = await run(parent, 'list', '--config', path.join(directory, 'catalogue.json'), '--json');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).unconfigured, [path.join(directory, 'spare')]);
+  }
+});
+
 test('list reports a successfully written optional Solution cache', async (t) => {
   const cwd = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'paqvilo cli cache '));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -414,6 +439,9 @@ test('a single-value option given twice is refused with invalid_argument in ever
   const cases = [
     [['lense', 'list', '--env', 'a', '--env', 'b', '--json'], '--env'],
     [['lense', 'list', '--env', 'a', '--env', 'b'], '--env'],
+    [['mirage', 'start', '--preset', 'a', '--preset', 'b', '--json'], '--preset'],
+    [['mirage', 'dev', '--port', '0', '--port', '1'], '--port'],
+    [['mirage', 'serve', '--state', 'a.json', '--state=b.json', '--json'], '--state'],
     [['dataverse', 'plan', '--manifest', 'a.json', '--manifest', 'b.json'], '--manifest'],
     [['setup', '--config', 'a.yml', '--config', 'b.yml'], '--config'],
     [['doctor', '--setup', '--config', 'a.yml', '--config', 'b.yml', '--json'], '--config'],

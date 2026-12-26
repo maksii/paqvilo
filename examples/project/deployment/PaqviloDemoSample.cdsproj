@@ -29,7 +29,7 @@
   -->
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.PowerApps.MSBuild.Solution" Version="2.15.1" />
+    <PackageReference Include="Microsoft.PowerApps.MSBuild.Solution" Version="2.17.1" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
   </ItemGroup>
 

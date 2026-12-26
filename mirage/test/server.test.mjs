@@ -15,6 +15,7 @@ import {
 } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 import { operationBudget } from '../../test/helpers/operation-budget.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 test('embedded simulator rejects empty and malformed ports before reading sources', async () => {
   for (const port of ['', ' ', null, true, -1, '0x10', '1.5', 65536]) {
@@ -535,7 +536,7 @@ test('HTTP: explicit online frame providers preserve local API/script policy and
   assert.equal((await call('/')).headers.get('content-security-policy'), null);
   assert.equal((await call('/__sim/api/config', 'PATCH', { confinePortalPages: true })).status, 200);
   assert.match((await call('/')).headers.get('content-security-policy'), /frame-src 'self'$/);
-  const allowed = await call('/__sim/api/config', 'PATCH', {
+  const allowed = await call('/__sim/api/config?summary=1', 'PATCH', {
     externalFrameOrigins: ['https://app.powerbi.com'],
   });
   assert.equal(allowed.status, 200);
@@ -562,7 +563,7 @@ test('HTTP: explicit online frame providers preserve local API/script policy and
       externalFrameOrigins: value,
     });
     assert.equal(rejected.status, 400);
-    assert.equal((await rejected.json()).error.code, 'EXTERNAL_FRAME_ORIGIN_INVALID');
+    assert.equal((await rejected.json()).error.code, 'ExternalFrameOriginInvalid');
   }
   const after = await (await call('/__sim/api/state?summary=1')).json();
   assert.deepEqual(after.config.externalFrameOrigins, ['https://app.powerbi.com']);
@@ -628,7 +629,9 @@ test('HTTP: summary omits database payloads and record pages preserve CRUD and s
   const summary = await (await call('/__sim/api/state?summary=1')).json();
   assert.equal(Object.hasOwn(summary, 'data'), false);
   assert.equal(summary.status.tableCounts.contact, 2);
-  assert.equal(summary.config.mappings[0].logicalName, 'contact');
+  const mappings = await (await call(summary.listed.mappings.route)).json();
+  assert.equal(mappings[0].logicalName, 'contact');
+  assert.equal(mappings.length, summary.listed.mappings.count);
   const first = await (await call('/__sim/api/records/contact?page=1&pageSize=1')).json();
   const second = await (await call('/__sim/api/records/contact?page=2&pageSize=1')).json();
   assert.equal(first.total, 2);
@@ -697,7 +700,7 @@ test('HTTP: Liquid and API share identity/data; admin CRUD is protected and pers
     ).status,
     200,
   );
-  const disk = JSON.parse(await fs.readFile(path.join(dir, 'state.json'), 'utf8'));
+  const disk = await readStateFile(path.join(dir, 'state.json'));
   assert.equal(disk.tables.contact.find((r) => r.contactid === row.contactid).fullname, 'Updated');
   assert.equal((await call(`/__sim/api/records/contact/${row.contactid}`, 'DELETE')).status, 204);
   assert.equal((await call('/_api/contacts(missing)')).status, 404);
@@ -721,13 +724,13 @@ test('HTTP: Liquid AJAX POST reads form parameters without mutating records', as
     body: 'filter=Helios+tablet&fixed=body',
   });
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), 'POST|Helios tablet|query');
+  assert.equal(await response.text(), 'POST|Helios tablet|query\r\n');
   response = await fetch(app.url + '/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filter: 'Medicine', fixed: 12 }),
   });
-  assert.equal(await response.text(), 'POST|Medicine|12');
+  assert.equal(await response.text(), 'POST|Medicine|12\r\n');
   assert.deepEqual(app.store.snapshot().tables, before);
   response = await fetch(app.url + '/', {
     method: 'POST',
@@ -844,16 +847,11 @@ test('HTTP: declarative plugins enforce validation and atomic secondary side eff
   };
   assert.equal((await call('/__sim/api/plugins', 'POST', plugin)).status, 201);
   assert.equal((await call('/_api/contacts', 'POST', { lastname: 'Rejected' })).status, 400);
-  let response = await call(
-    '/_api/contacts',
-    'POST',
-    { firstname: 'Ada', lastname: 'Lovelace' },
-    { Prefer: 'return=representation' },
-  );
-  assert.equal(response.status, 201);
-  const row = await response.json();
+  let response = await call('/_api/contacts', 'POST', { firstname: 'Ada', lastname: 'Lovelace' });
+  assert.equal(response.status, 204);
+  const id = response.headers.get('entityid');
+  const row = await (await call(`/_api/contacts(${id})?$select=fullname`)).json();
   assert.equal(row.fullname, 'Ada Lovelace');
-  assert.equal(response.headers.get('entityid'), row.contactid);
   response = await call('/__sim/api/records/audit');
   assert.equal((await response.json()).value[0].name, 'Ada Lovelace');
 });
@@ -900,7 +898,7 @@ test('HTTP: an empty Liquid endpoint remains a valid empty response', async (t) 
   await app.reload();
   const response = await call('/');
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), '');
+  assert.equal(await response.text(), '\r\n', 'only the line end of a page from a bare web template');
 });
 // @test-kind contract+unproven: server behavior is local; portal and service behaviour have no native capture.
 test('HTTP: the current Liquid user reflects contact edits and explicit role switches', async (t) => {
@@ -944,7 +942,7 @@ test('HTTP: built-in presets are discoverable and apply to an older persisted st
   assert.ok(
     state.status.availablePresets.some((preset) => preset.id === 'open-sandbox' && preset.source === 'builtin'),
   );
-  const response = await call('/__sim/api/presets/open-sandbox/apply', 'POST');
+  const response = await call('/__sim/api/presets/open-sandbox/apply?summary=1', 'POST');
   assert.equal(response.status, 200);
   assert.equal((await response.json()).config.permissionMode, 'permissive');
 });

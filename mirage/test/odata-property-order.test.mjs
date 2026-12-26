@@ -100,8 +100,11 @@ test('CSDL source order does not change SDK attribute registration or expose uns
   const metadata = createMetadataService({ mappings: { sample: mapping } });
   const before = metadata.attributes('sample').map((attribute) => attribute.LogicalName);
   const names = [...metadata.csdl().matchAll(/<Property Name="([^"]+)"/g)].map((match) => match[1]);
-  assert.ok(names.indexOf('zulu') < names.indexOf('sampleid'));
-  assert.ok(names.indexOf('sampleid') < names.indexOf('alpha'));
+  const expected = ['zulu', 'sampleid', 'alpha'];
+  assert.deepEqual(
+    names.filter((key) => expected.includes(key)),
+    expected,
+  );
   assert.equal(names.includes('never_admitted'), false);
   assert.deepEqual(
     metadata.attributes('sample').map((attribute) => attribute.LogicalName),
@@ -115,8 +118,8 @@ test('CSDL source order does not change SDK attribute registration or expose uns
   });
   const row = await f.json(await f.request('GET', `/samples(${id})?$select=alpha,zulu`), 200);
   assert.deepEqual(
-    Object.keys(row).filter((key) => ['alpha', 'sampleid', 'zulu'].includes(key)),
-    ['zulu', 'sampleid', 'alpha'],
+    Object.keys(row).filter((key) => expected.includes(key)),
+    expected,
   );
   assert.equal(row.alpha, 'A');
   assert.equal(row.zulu, 'Z');

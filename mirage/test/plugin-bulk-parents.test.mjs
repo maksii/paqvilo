@@ -99,8 +99,13 @@ test(
       step('Create', 40, 8, 1),
     ];
     const f = await fixture(t, steps, runtime);
+    // @parity-evidence: Dataverse v9.2 dec15-actions/1797348580266, create and create.untyped returned 200 and 400 0x80048d19 respectively.
     const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-      Targets: rows.map((row, index) => ({ x_itemid: row, x_name: `Bulk ${index}` })),
+      Targets: rows.map((row, index) => ({
+        '@odata.type': 'Microsoft.Dynamics.CRM.x_item',
+        x_itemid: row,
+        x_name: `Bulk ${index}`,
+      })),
     });
     assert.equal(response.status, 200, await response.text());
     await f.backend.settle();

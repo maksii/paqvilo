@@ -821,8 +821,8 @@ test("a pack trigger's fire() is a detached occurrence: staged by a running call
 });
 
 // a sealed run says so on its own spans, so a reader knows why their payloads are absent.
-// @test-kind contract+security: a Secret parameter makes its spans secure and payload-free
-test('a run with a Secret parameter marks its flow-run, flow-action and connector spans secure and captures no payload', async () => {
+// @test-kind contract+security: a Secret parameter or a trigger with secured outputs makes its spans secure and payload-free
+test('a run with a Secret parameter or a secured trigger marks its flow-run, flow-action and connector spans secure and captures no payload', async () => {
   const state = emptyState();
   state.tables.environmentvariabledefinition = [
     {
@@ -861,6 +861,20 @@ test('a run with a Secret parameter marks its flow-run, flow-action and connecto
     assert.equal(Object.hasOwn(span, 'input') || Object.hasOwn(span, 'output'), false, span.kind + ' ' + span.name);
   }
   assert.doesNotMatch(JSON.stringify(spans), /Hidden|invented-secret-value/);
+
+  // So does a run whose trigger secures what it received.
+  traces.clear();
+  const asks = { type: 'Request', kind: 'Http', runtimeConfiguration: { secureData: { properties: ['outputs'] } } };
+  await runTrackedFlow({
+    processId: FLOW,
+    definition: { triggers: { asks }, actions: definition.actions },
+    input: { value: 'Hidden' },
+    store,
+    connectors,
+  });
+  const secured = traces.spans().items;
+  assert.ok(secured.length >= 3 && secured.every((span) => span.attributes.secure === true));
+  assert.doesNotMatch(JSON.stringify(secured), /Hidden/);
 
   // An open run carries no secure marker.
   traces.clear();

@@ -99,7 +99,7 @@ test(
 );
 
 test(
-  'a visitor page request arriving during a source publication waits for the publication to finish',
+  'a visitor page request arriving while a reload publishes is answered from the sources in force',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const { app, dir } = await setup(t);
@@ -125,22 +125,19 @@ test(
         entered.promise,
         reloaded.then(() => assert.fail('The reload did not reach its publication.')),
       ]);
-      const accepted = Promise.withResolvers();
-      app.server.prependOnceListener('request', () => accepted.resolve());
-      const pending = fetch(app.url + '/');
-      // The listener has accepted the page request while the publication is still held; one turn later its
-      // synchronous routing has run, then the publication is released.
-      await accepted.promise;
-      await new Promise((resolve) => setImmediate(resolve));
-      release.resolve();
-      response = await pending;
+      // The publication is held until the page has answered.
+      response = await fetch(app.url + '/');
     } finally {
       release.resolve();
       await reloaded;
     }
     const body = await response.text();
     assert.equal(response.status, 200, body);
-    assert.match(body, /<h1>Published source<\/h1><output>Visible member<\/output>/);
+    assert.match(body, /<h1>Original source<\/h1><output>Visible member<\/output>/);
+    assert.match(
+      await (await fetch(app.url + '/')).text(),
+      /<h1>Published source<\/h1><output>Visible member<\/output>/,
+    );
   },
 );
 

@@ -1,0 +1,224 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-dataverse-query",
+  "suite": "upstream-parent-scope-unowned",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "The parent table joined to its children (inner, outer, with a child column), a count and a grouping over the children and a count over the join, in Liquid fetchxml under a Contact-scope permission on the parent and a Parent-scope permission on the child, for a visitor who owns no parent: the filters are written as for a visitor who owns one, and no row is found. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-parent-scope-unowned-a",
+      "sha256": "f3d707df1a84347b60c4fd52c690c13010a3413c3288a08d89dd1075665470a0",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-parent-scope-unowned-b",
+      "sha256": "8d75bf89b93e46c0e3707c9544706efccf5d97101ed05e2333b71ae0defa8aff",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "count-joined:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upparent\"><attribute name=\"ctso_upparentid\" alias=\"n\" aggregate=\"count\" /><link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" link-type=\"inner\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}/{{ e['c.ctso_code'] }}/{{ e.n }}/{{ e.code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "c": "count-joined"
+        },
+        "family": "unowned",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "1",
+          "ROWS": "//0/;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_upparentid\" alias=\"n\" aggregate=\"count\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition attribute=\"ctso_owner\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" link-type=\"inner\">\n      <filter type=\"and\">\n        <filter type=\"or\">\n          <link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"any\">\n            <link-entity name=\"contact\" from=\"contactid\" to=\"ctso_owner\" link-type=\"inner\">\n              <filter>\n                <condition attribute=\"contactid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n              </filter>\n            </link-entity>\n          </link-entity>\n        </filter>\n      </filter>\n    </link-entity>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "count:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upchild\"><attribute name=\"ctso_upchildid\" alias=\"n\" aggregate=\"count\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}/{{ e['c.ctso_code'] }}/{{ e.n }}/{{ e.code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "c": "count"
+        },
+        "family": "unowned",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "1",
+          "ROWS": "//0/;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upchild\">\n    <attribute name=\"ctso_upchildid\" alias=\"n\" aggregate=\"count\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upparent_0\" attribute=\"ctso_owner\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upparent_0\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "groupby:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch aggregate=\"true\"><entity name=\"ctso_upchild\"><attribute name=\"ctso_upchildid\" alias=\"n\" aggregate=\"count\" /><attribute name=\"ctso_code\" alias=\"code\" groupby=\"true\" /><order alias=\"code\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}/{{ e['c.ctso_code'] }}/{{ e.n }}/{{ e.code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "c": "groupby"
+        },
+        "family": "unowned",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "0",
+          "ROWS": "",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" aggregate=\"true\" distinct=\"true\">\n  <entity name=\"ctso_upchild\">\n    <attribute name=\"ctso_upchildid\" alias=\"n\" aggregate=\"count\" />\n    <attribute name=\"ctso_code\" alias=\"code\" groupby=\"true\" />\n    <order alias=\"code\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition entityname=\"generated_alias_ctso_upparent_0\" attribute=\"ctso_owner\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" alias=\"generated_alias_ctso_upparent_0\" link-type=\"outer\" />\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "inner-child-column:unset:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" link-type=\"inner\" alias=\"c\"><attribute name=\"ctso_code\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}/{{ e['c.ctso_code'] }}/{{ e.n }}/{{ e.code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "c": "inner-child-column:unset"
+        },
+        "family": "unowned",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "0",
+          "ROWS": "",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition attribute=\"ctso_owner\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" alias=\"c\" link-type=\"inner\">\n      <attribute name=\"ctso_code\" />\n      <filter type=\"and\">\n        <filter type=\"or\">\n          <link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"any\">\n            <link-entity name=\"contact\" from=\"contactid\" to=\"ctso_owner\" link-type=\"inner\">\n              <filter>\n                <condition attribute=\"contactid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n              </filter>\n            </link-entity>\n          </link-entity>\n        </filter>\n      </filter>\n    </link-entity>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "inner:unset:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" link-type=\"inner\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}/{{ e['c.ctso_code'] }}/{{ e.n }}/{{ e.code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "c": "inner:unset"
+        },
+        "family": "unowned",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "0",
+          "ROWS": "",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition attribute=\"ctso_owner\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" link-type=\"inner\">\n      <filter type=\"and\">\n        <filter type=\"or\">\n          <link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"any\">\n            <link-entity name=\"contact\" from=\"contactid\" to=\"ctso_owner\" link-type=\"inner\">\n              <filter>\n                <condition attribute=\"contactid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n              </filter>\n            </link-entity>\n          </link-entity>\n        </filter>\n      </filter>\n    </link-entity>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "outer:unset:liquid",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-joined",
+        "source": "{% fetchxml q %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" link-type=\"outer\" /></entity></fetch>{% endfetchxml %}N[{{ q.results.entities.size }}] ROWS[{% for e in q.results.entities %}{{ e.ctso_name }}/{{ e['c.ctso_code'] }}/{{ e.n }}/{{ e.code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "c": "outer:unset"
+        },
+        "family": "unowned",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "0",
+          "ROWS": "",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\" distinct=\"true\">\n  <entity name=\"ctso_upparent\">\n    <attribute name=\"ctso_name\" />\n    <order attribute=\"ctso_name\" />\n    <filter type=\"and\">\n      <filter type=\"or\" hint=\"union\">\n        <condition attribute=\"ctso_owner\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n      </filter>\n    </filter>\n    <link-entity name=\"ctso_upchild\" from=\"ctso_parent\" to=\"ctso_upparentid\" link-type=\"outer\">\n      <filter type=\"and\">\n        <filter type=\"or\">\n          <link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"any\">\n            <link-entity name=\"contact\" from=\"contactid\" to=\"ctso_owner\" link-type=\"inner\">\n              <filter>\n                <condition attribute=\"contactid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000009001\" />\n              </filter>\n            </link-entity>\n          </link-entity>\n        </filter>\n      </filter>\n    </link-entity>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

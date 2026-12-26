@@ -18,6 +18,8 @@ import { keepIdleConnections } from './idle-connections.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { recordHttpError } from './trace-store.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
+import { expectedKeys } from './close-matches.mjs';
+import { foreignCaller } from './loopback-url.mjs';
 
 const SHAREPOINT_CONTRACT_OPERATIONS = Object.freeze(['listChildren', 'uploadContent', 'createFolder', 'deleteItem']);
 
@@ -41,8 +43,9 @@ const MAX_UPLOAD = 4 * 1024 * 1024;
 export function validateSharePointFixtures(value) {
   if (value === undefined) return { sites: {}, drives: {}, items: [] };
   if (!plain(value)) throw new TypeError('SharePoint fixtures must be an object with sites, drives and items.');
+  const known = ['sites', 'drives', 'items'];
   for (const key of Object.keys(value))
-    if (!['sites', 'drives', 'items'].includes(key)) throw new TypeError(`Unknown SharePoint fixtures key '${key}'.`);
+    if (!known.includes(key)) throw new TypeError(`Unknown SharePoint fixtures key '${key}'${expectedKeys(known)}.`);
   const sites = value.sites ?? {};
   const drives = value.drives ?? {};
   const items = value.items ?? [];
@@ -369,6 +372,13 @@ export async function createSharePointFixtureServer({
   // The Graph error of each answered request, for its http root.
   const answers = new WeakMap();
   async function serve(request, response) {
+    if (foreignCaller(request)) {
+      const refused = graphError(403, 'accessDenied', 'The fixture answers programs and pages of this machine only.');
+      answers.set(response, refused.body?.error);
+      request.resume();
+      response.writeHead(refused.status, refused.headers).end(JSON.stringify(refused.body));
+      return;
+    }
     const chunks = [];
     let size = 0;
     for await (const chunk of request) {

@@ -50,6 +50,10 @@ test('unknown pack keys are diagnostics, and errors in strict mode', () => {
   );
   assert.throws(() => validatePackExports(typo, { strict: true }), /Data pack fx-typo: unknown exports customAPIs/);
   assert.deepEqual(validatePackExports(pack('fx-core', { generators: {}, parity: {}, dataset() {} })), []);
+  const named = pack('fx-slices', { datasets: { common: {}, detail: () => ({}) } });
+  assert.deepEqual(validatePackExports(validatePack(named), { strict: true }), []);
+  for (const datasets of [[], false, { common: null }, { common: [] }, { 'bad key': {} }])
+    assert.throws(() => validatePack(pack('fx-invalid', { datasets })), /datasets/);
   assert.ok(CORE.includes('configurationPresets'));
   // validatePack keeps loading the pack and records the diagnostic for discoverPacks.
   // validatePack returns a frozen snapshot of the pack with the same exports.

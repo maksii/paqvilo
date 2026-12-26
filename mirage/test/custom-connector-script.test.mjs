@@ -27,6 +27,7 @@ import {
 } from '../lib/custom-connector-script.mjs';
 import { createConnectorRuntime, connectionSettings } from '../lib/connector-runtime.mjs';
 import { executeFlowDefinition } from '../lib/flow-runtime.mjs';
+import { stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const NAME = 'x_5fscriptapi',
@@ -47,9 +48,10 @@ const OPENAPI = {
     },
     '/plain': { get: { operationId: 'Plain', responses: { 200: { description: 'ok' } } } },
     '/env': { get: { operationId: 'Env', responses: { 200: { description: 'ok' } } } },
+    '/file': { get: { operationId: 'File', responses: { 200: { description: 'ok' } } } },
   },
 };
-// GetItem forwards through Context.SendAsync; Env reports what the host process sees (a trusted script host gets a minimal
+// GetItem forwards through Context.SendAsync and wraps the answer; File answers what the backend sent; Env reports what the host process sees (a trusted script host gets a minimal
 // environment: PATH, SystemRoot, TEMP/TMP, HOME/USERPROFILE, DOTNET_*, NUGET_*, never process.env, and runs in its folder
 // under the state directory); any other operation is refused by the script itself.
 const SCRIPT = `public class Script : ScriptBase
@@ -63,6 +65,8 @@ const SCRIPT = `public class Script : ScriptBase
                 ["path"] = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PATH")), ["cwd"] = Environment.CurrentDirectory }.ToString());
             return environment;
         }
+        if (this.Context.OperationId == "File")
+            return await this.Context.SendAsync(this.Context.Request, this.CancellationToken).ConfigureAwait(false);
         if (this.Context.OperationId != "GetItem")
         {
             var refused = new HttpResponseMessage(HttpStatusCode.BadRequest);
@@ -248,6 +252,39 @@ describe('a trusted script host under a state directory', { skip: SKIP }, () => 
       body: { wrapped: { id: '9' }, operation: 'GetItem' },
     });
     assert.equal((await fs.readdir(path.join(stateDirectory, 'connector-scripts'))).length, 1);
+  });
+
+  test('a C# script reads and answers the bytes of a file and the digits of a large number', async (t) => {
+    const file = Buffer.from(Array.from({ length: 256 }, (_, index) => index)),
+      digits = '9007199254740993';
+    const server = http.createServer((req, res) => {
+      const binary = req.url === '/file';
+      res.writeHead(200, { 'content-type': binary ? 'application/pdf' : 'application/json' });
+      res.end(binary ? file : `{"count":${digits}}`);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    ownedFixture(t).add(() => new Promise((resolve) => server.close(resolve)));
+    const connectors = createConnectorRuntime({
+      customConnectors: customConnectorsOf(records(null)),
+      stateDirectory,
+      trustedScripts,
+      connections: connectionSettings({
+        [NAME]: {
+          connector: NAME,
+          settings: { rewrites: { 'https://api.example.test/v1/': `http://127.0.0.1:${server.address().port}/` } },
+        },
+      }),
+    });
+    const invoke = (operationId, parameters, caller) =>
+      connectors.invoke({ connectorId: NAME, operationId, parameters, context: { timeoutMs: 120000, caller } });
+    assert.deepEqual((await invoke('File', {}, 'flow')).body, {
+      '$content-type': 'application/pdf',
+      $content: file.toString('base64'),
+    });
+    const flow = await invoke('GetItem', { id: '7' }, 'flow');
+    assert.equal(stringifyExactJson(flow.body), `{"wrapped":{"count":${digits}},"operation":"GetItem"}`);
+    const app = await invoke('GetItem', { id: '7' }, 'code-app');
+    assert.deepEqual(app.body, { wrapped: { count: Number(digits) }, operation: 'GetItem' });
   });
 
   // @test-kind security: a connector script host cannot read process environment secrets
@@ -685,13 +722,14 @@ test('a shared build is killed once every waiting caller has aborted, and a late
   assert.equal(children[0].kills, 1);
 });
 
-test('a dotnet build starts without reusable MSBuild worker nodes', async (t) => {
+test('a dotnet build leaves no reusable MSBuild worker node and no compiler server behind', async (t) => {
   const stateDirectory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'connector-script-nodes-'));
   t.after(() => fs.rm(stateDirectory, { recursive: true, force: true }));
   const { host, children } = fakeBuilds('x-invented-dotnet-build-nodes', stateDirectory);
   const building = host.prepare(INVENTED_SCRIPT, 'Invented');
   assert.equal(children[0].args[0], 'build');
-  assert.equal(children.at(0).args.filter((arg) => arg === '-nodeReuse:false').length, 1);
+  for (const argument of ['-nodeReuse:false', '-p:UseSharedCompilation=false'])
+    assert.equal(children[0].args.filter((arg) => arg === argument).length, 1, argument);
   assert.equal(children[0].options.env.MSBUILDDISABLENODEREUSE, '1');
   await finishBuild(children[0]);
   await building;

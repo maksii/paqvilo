@@ -33,10 +33,10 @@
       linked = logicalId && document.getElementById(logicalId),
       canonical = linked && linked !== display ? linked : display,
       nativeBinding = Boolean(root.__simDateTarget),
-      format = options.format || display?.dataset.dateFormat || 'DD/MM/YYYY',
-      hasTime = /[Hhms]/.test(format),
       chooser = document.createElement('input');
     if (!display) return;
+    let format = options.format || display.dataset.dateFormat || 'DD/MM/YYYY',
+      hasTime = /[Hhms]/.test(format);
     chooser.type = hasTime ? 'datetime-local' : 'date';
     chooser.className = 'paqvilo-mirage-date-chooser';
     // Local-only controls are marked so parity comparisons can tell them from platform markup.
@@ -72,15 +72,20 @@
         if (todayButton.hidden && clearButton.hidden) buttons.remove();
         else if (!buttons.isConnected) root.append(buttons);
       };
-    let lastGoodValue = '';
-    const parseCurrent = () => parse(canonical.value || display.value, format),
+    let lastGoodValue = '',
+      chooserChange;
+    const parseCurrent = () =>
+        canonical !== display && canonical.value
+          ? moment(canonical.value, moment.ISO_8601, true)
+          : parse(display.value, format),
       isoValue = (value) => value.format(hasTime ? 'YYYY-MM-DDTHH:mm' : 'YYYY-MM-DD'),
-      notify = (oldDate, date) => {
+      notify = (oldDate, date, typed = false) => {
         const current = date === undefined ? parseCurrent() : date;
         trigger(root, 'update', { date: current?.isValid() ? current : null });
         trigger(root, 'change', {
           date: current?.isValid() ? current : null,
           oldDate: oldDate?.isValid?.() ? oldDate : null,
+          typed,
         });
       },
       // userInput: only the user's own choice dispatches the visible box's DOM change (the
@@ -90,7 +95,10 @@
         // own field gets none from a programmatic set (native date() raises only dp.change).
         if (!nativeBinding && (userInput || canonical !== display))
           canonical.dispatchEvent(new Event('change', { bubbles: true }));
-        if (userInput && canonical !== display) display.dispatchEvent(new Event('change', { bubbles: true }));
+        if (userInput && canonical !== display) {
+          chooserChange = new Event('change', { bubbles: true });
+          display.dispatchEvent(chooserChange);
+        }
         notify(oldDate, next);
       },
       setDate = (value, announce = false, userInput = announce) => {
@@ -100,6 +108,7 @@
         const formatted = next ? next.format(format) : '';
         if (canonical !== display && !nativeBinding) canonical.value = next ? isoValue(next) : '';
         display.value = formatted;
+        if (nativeBinding) lastGoodValue = formatted;
         chooser.value = next ? isoValue(next) : '';
         if (announce) announceChange(oldDate, next, userInput);
       },
@@ -118,7 +127,9 @@
       setDate(chooser.value ? moment(chooser.value, chooserFormat, true) : null, true);
       detachChooser();
     });
-    const handleDisplayChange = () => {
+    const handleDisplayChange = (event) => {
+      // The chooser has already committed the value and will send its own dp.change.
+      if (event === chooserChange) return;
       const value = parse(display.value, format);
       if (value?.isValid()) return handleValidDisplayValue(value);
       if (nativeBinding) restoreInvalidNativeValue();
@@ -128,7 +139,7 @@
       const oldDate = parseCurrent();
       if (canonical !== display && !nativeBinding) canonical.value = isoValue(value);
       chooser.value = isoValue(value);
-      notify(oldDate, value);
+      notify(oldDate, value, true);
     };
     const restoreInvalidNativeValue = () => {
       const previous = parseCurrent();
@@ -136,7 +147,7 @@
       const restored = lastGoodValue ? parse(lastGoodValue, format) : null;
       display.value = restored?.isValid() ? lastGoodValue : '';
       chooser.value = restored?.isValid() ? isoValue(restored) : '';
-      notify(previous, restored?.isValid() ? restored : null);
+      notify(previous, restored?.isValid() ? restored : null, true);
     };
     display.addEventListener('change', handleDisplayChange);
     root.addEventListener('click', (event) => {
@@ -148,6 +159,37 @@
     const initial = parseCurrent();
     if (initial?.isValid()) chooser.value = isoValue(initial);
     const api = {
+      format(value) {
+        if (!arguments.length) return format;
+        if (typeof value !== 'string' || !value) throw new TypeError('Expected a date format string.');
+        if (format === value) return api;
+        const current = parseCurrent();
+        const minimum = api.minDate();
+        if (display.placeholder === format) display.placeholder = value;
+        format = value;
+        display.dataset.dateFormat = format;
+        hasTime = /[Hhms]/.test(format);
+        chooser.type = hasTime ? 'datetime-local' : 'date';
+        if (minimum) api.minDate(minimum);
+        if (current.isValid()) setDate(current);
+        return api;
+      },
+      options(value) {
+        if (!arguments.length)
+          return {
+            ...options,
+            format,
+            minDate: api.minDate(),
+            showTodayButton: api.showTodayButton(),
+            showClear: api.showClear(),
+          };
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+          throw new TypeError('Expected picker options.');
+        for (const key of ['format', 'minDate', 'showTodayButton', 'showClear'])
+          if (Object.hasOwn(value, key)) api[key](value[key]);
+        options = { ...options, ...value };
+        return api;
+      },
       date(value) {
         if (!arguments.length) {
           const current = parseCurrent();
@@ -161,6 +203,10 @@
       },
       minDate(value) {
         if (!arguments.length) return chooser.min ? moment(chooser.min) : false;
+        if (value === false || value == null) {
+          chooser.min = '';
+          return api;
+        }
         const date = parse(value, format);
         if (date?.isValid()) chooser.min = isoValue(date);
         return api;
@@ -204,6 +250,7 @@
         return api;
       },
     };
+    api.options(options);
     instances.set(root, api);
     jq()(root).data('DateTimePicker', api);
   }
@@ -219,7 +266,8 @@
     }
     const options = argument && typeof argument === 'object' ? argument : {};
     return this.each(function () {
-      if (!instances.has(this)) install(this, options);
+      if (instances.has(this)) instances.get(this).options(options);
+      else install(this, options);
     });
   };
   plugin.__ppSimCompat = true;

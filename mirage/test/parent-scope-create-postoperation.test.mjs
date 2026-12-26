@@ -176,7 +176,7 @@ test('a Parent-scope Create that no PostOperation membership admits is refused a
   assert.equal(mode.calls, 1, 'the PostOperation step ran before the denial');
   const error = JSON.parse(body).error;
   assert.equal(error.code, '90040103');
-  assert.equal(error.message, "You don't have permission to create fx_widget entity.");
+  assert.equal(error.message, 'You don’t have permission to create records for fx_widget table.');
   const tables = app.store.snapshot().tables;
   assert.equal(tables.fx_widget.length, 0);
   assert.equal(tables.fx_member.length, 0);

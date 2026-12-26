@@ -88,6 +88,24 @@ test('repeated selectors are collected in linear time', () => {
   // Linear work grows at most 8x for 8x the repeats; quadratic work grows about 64x.
   assert.ok(large <= small * 8, `8x repeats took ${(large / small).toFixed(1)}x the work`);
 });
+test('markup scans bound range checks around repeated Liquid comments and visible selectors', () => {
+  const count = 1024;
+  const body = '{% comment %}<i id="hidden"></i>{% endcomment %}<b class="note"></b>'.repeat(count);
+  const before = elementSourceHintCacheStats().visits;
+  const hints = elementSourceHints(body, partial);
+  const work = elementSourceHintCacheStats().visits - before;
+  assert.deepEqual(
+    hints.map((hint) => [hint.selector, hint.occurrences]),
+    [['b.note', count]],
+  );
+  // Each visible tag and its attribute test for overlap, even when the preceding range ends at the opening.
+  assert.ok(work >= count * 5, 'work includes range probes as well as node and selector visits');
+  assert.ok(
+    work <= count * (8 + 2 * Math.ceil(Math.log2(count))),
+    'performed ' + work + ' visits for ' + count + ' tags',
+  );
+});
+
 test('Liquid comments and manifests cannot supply rendered markup evidence', () => {
   const rows = elementSourceHints(
     '{% comment %}\n<div id="ghost"></div>\n{% endcomment %}\n<div id="actual"></div>{% manifest %}<b id="manifest"></b>{% endmanifest %}',

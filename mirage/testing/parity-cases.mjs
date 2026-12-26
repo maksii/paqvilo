@@ -1,5 +1,6 @@
 // Parity replay cases: validation, building from recorded oracle captures, structural diff and replay.
 // Pure Node built-ins only. Case files live under mirage/test/parity/cases/<surface>/<suite>.json.
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -248,7 +249,8 @@ function historyProblems(history) {
  * @param {{ surface?: string, suite?: string }} [expected] names the file path implies; checked when given
  * @returns {string[]} human-readable problems, empty when valid
  */
-export function validateParityCases(value, { surface, suite } = {}) {
+export function validateParityCases(value, { surface, suite, ...unknown } = {}) {
+  assertKnownOptions('validateParityCases(value, expected)', unknown, ['surface', 'suite']);
   if (!isObject(value)) return ['file must be a JSON object'];
   const problems = Object.keys(value)
     .filter((key) => !TOP_LEVEL_KEYS.has(key))
@@ -564,11 +566,20 @@ function mergeIntoExisting(existing, { surface, suite, oracle, captures, built, 
  * @throws {Error} when captures disagree, a root pointer differs, or an existing case would change unrevised
  */
 export function buildParityCases(
-  { surface, suite, oracle, captures: raw, existing, revise, redact } = requiredArgument(
+  { surface, suite, oracle, captures: raw, existing, revise, redact, ...unknown } = requiredArgument(
     'buildParityCases({ captures })',
     'an options object with at least two captures',
   ),
 ) {
+  assertKnownOptions('buildParityCases(options)', unknown, [
+    'surface',
+    'suite',
+    'oracle',
+    'captures',
+    'existing',
+    'revise',
+    'redact',
+  ]);
   if (!Array.isArray(raw) || raw.length < 2) throw new Error('at least two captures are required');
   if (raw.some((capture) => !Array.isArray(capture?.results))) throw new Error('every capture needs results');
   const terms = redactionTerms(redact);
@@ -644,7 +655,8 @@ function walkDiff(actual, expected, pointer, ctx) {
  *   `actual` at exactly that pointer and a missing key
  * @returns {Array<{ pointer: string, actual: unknown, expected: unknown }>} differences in document order
  */
-export function diffParityOutput(actual, expected, { volatile = [], gaps = [] } = {}) {
+export function diffParityOutput(actual, expected, { volatile = [], gaps = [], ...unknown } = {}) {
+  assertKnownOptions('diffParityOutput(actual, expected, options)', unknown, ['volatile', 'gaps']);
   const ctx = { volatile: new Set(volatile), gaps: new Set(gaps), out: [] };
   walkDiff(toJson(actual), expected, '', ctx);
   return ctx.out;
@@ -737,8 +749,9 @@ async function replayCase(parityCase, run, gap, key, context) {
 export function replayParityCases(
   fileUrlOrPath = requiredArgument('replayParityCases(fileUrlOrPath, run)', 'a case file URL or path'),
   run = requiredArgument('replayParityCases(fileUrlOrPath, run)', 'a run adapter function'),
-  { test = nodeTest, knownGaps = {} } = {},
+  { test = nodeTest, knownGaps = {}, ...unknown } = {},
 ) {
+  assertKnownOptions('replayParityCases(fileUrlOrPath, run, options)', unknown, ['test', 'knownGaps']);
   const file = loadParityCases(fileUrlOrPath);
   const context = Object.freeze({ surface: file.surface, suite: file.suite });
   const ids = new Set(file.cases.map((parityCase) => parityCase.id));
@@ -787,6 +800,8 @@ function statefulRunner(open) {
   };
 }
 
+const surfaceOf = (file) => path.basename(path.dirname(file));
+
 function adapterRunner(surface, adapter) {
   if (typeof adapter.open === 'function') return statefulRunner(adapter.open);
   if (typeof adapter.default === 'function') return { run: adapter.default, close: null };
@@ -797,36 +812,51 @@ function adapterRunner(surface, adapter) {
  * Registers the recorded cases of every case file under `cases`. Each file's surface is its parent directory
  * name; its adapter is `<adapters>/<surface>.mjs`, imported once per surface. An adapter exports either a default
  * stateless `run(input, context)`, or `open(context)` resolving to `{ run(input, context), close() }`; `open` wins
- * when both are exported. A stateful session is closed by an `after` hook registered once per case file.
+ * when both are exported. A stateful session is closed by an `after` hook registered once per case file, after the tests
+ * of that file ended, whenever the hook runs.
  * @param {object} options
  * @param {URL|string} options.cases directory of case files (searched recursively)
  * @param {URL|string} options.adapters directory of adapter modules
  * @param {URL|string} [options.knownGaps] directory of `<surface>.json` known-gap files
- * @param {Function} [options.test] test registrar, default node:test `test`
+ * @param {Function} [options.test] test registrar, default node:test `test`; it answers a promise that ends with the test
  * @param {Function} [options.after] hook registrar, default node:test `after`
  * @returns {Promise<{ files: number, cases: number }>} case files and cases registered
  * @throws {Error} when an adapter cannot be imported or exports neither `run` nor `open`
  */
-export async function replayParityDirectory({
-  cases = requiredArgument('replayParityDirectory({ cases, adapters })', 'a cases directory'),
-  adapters = requiredArgument('replayParityDirectory({ cases, adapters })', 'an adapters directory'),
-  knownGaps,
-  test = nodeTest,
-  after = nodeAfter,
-} = {}) {
+export async function replayParityDirectory(options = {}) {
+  // Before the required ones: a misspelt `cases` is reported as that, not as missing.
+  assertKnownOptions('replayParityDirectory(options)', options, ['cases', 'adapters', 'knownGaps', 'test', 'after']);
+  const {
+    cases = requiredArgument('replayParityDirectory({ cases, adapters })', 'a cases directory'),
+    adapters = requiredArgument('replayParityDirectory({ cases, adapters })', 'an adapters directory'),
+    knownGaps,
+    test = nodeTest,
+    after = nodeAfter,
+  } = options;
   const adapterDir = toFilePath(adapters);
   const gapDir = knownGaps === undefined ? undefined : toFilePath(knownGaps);
   const files = listCaseFiles(toFilePath(cases));
+  // Every adapter is imported before the first case is registered, and the cases and hooks are registered without a pause.
+  // node:test runs the `after` hooks once every test registered so far has ended. Cases that a name filter skips end at
+  // once, so a pause between two files would run the hooks before the last site is opened, and nothing would close it.
   const modules = new Map();
+  for (const surface of new Set(files.map(surfaceOf)))
+    modules.set(surface, await import(pathToFileURL(path.join(adapterDir, `${surface}.mjs`)).href));
   let registered = 0;
   for (const file of files) {
-    const surface = path.basename(path.dirname(file));
-    if (!modules.has(surface)) {
-      modules.set(surface, await import(pathToFileURL(path.join(adapterDir, `${surface}.mjs`)).href));
-    }
+    const surface = surfaceOf(file);
     const adapter = adapterRunner(surface, modules.get(surface));
-    const loaded = replayParityCases(file, adapter.run, { test, knownGaps: readKnownGaps(gapDir, surface) });
-    if (adapter.close) after(adapter.close);
+    const ended = [];
+    const loaded = replayParityCases(file, adapter.run, {
+      test: (name, run) => {
+        ended.push(test(name, run));
+      },
+      knownGaps: readKnownGaps(gapDir, surface),
+    });
+    // Node starts the hooks once every test registered so far has ended, and runs each only once. With a name filter that
+    // is while adapters are still imported: the skipped tests end at once. So the hook waits for the cases of its file, and
+    // the limit of one test (--test-timeout) is no limit for all of them.
+    if (adapter.close) after(() => Promise.allSettled(ended).then(adapter.close), { timeout: Infinity });
     registered += loaded.cases.length;
   }
   return { files: files.length, cases: registered };

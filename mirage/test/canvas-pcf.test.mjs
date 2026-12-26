@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { canvasPcfApps } from '../lib/canvas-pcf.mjs';
 import { canvasSettings } from '../lib/canvas-source.mjs';
 import { CANVAS_ASSETS } from '../lib/canvas-assets.mjs';
+import { createCanvasApp } from '../lib/canvas-runtime.mjs';
+import { createPowerFxEvaluator } from '../lib/canvas-power-fx.mjs';
 
 const control = { name: 'Editor', control: 'CodeComponent', componentName: 'tst_Invented.Editor' };
 const definition = {
@@ -132,6 +134,69 @@ test('Canvas PCF defaults preserve Power Fx expressions and type scalar literal 
     ).code,
     'CANVAS_PCF_DEFAULT_UNSUPPORTED',
   );
+});
+
+const objectOutput = {
+  ...definition,
+  properties: [
+    { name: 'Schema', usage: 'input', 'of-type': 'SingleLine.Text', hidden: 'true' },
+    { name: 'Data', usage: 'output', 'of-type': 'Object', 'default-value': '' },
+  ],
+  propertyDependencies: [{ input: 'Schema', output: 'Data', 'required-for': 'schema' }],
+};
+
+// @test-kind compatibility+security: Microsoft Learn PCF object-output sample uses a declared schema input and output dependency. Manifest trust is still required.
+test('Canvas PCF admits a trusted Object output only with its declared schema dependency', () => {
+  const admit = (entry) => canvasCodeComponent(control, catalog(entry), { enabled: true });
+  assert.equal(canvasCodeComponent(control, catalog(objectOutput)).code, 'CANVAS_PCF_TRUST_REQUIRED');
+  const entry = admit(objectOutput);
+  assert.equal(entry.admitted, true);
+  assert.deepEqual(entry.properties[1], {
+    name: 'Data',
+    usage: 'output',
+    ofType: 'Object',
+    required: false,
+    schemaInput: 'Schema',
+  });
+  const [input, output] = objectOutput.properties;
+  for (const changes of [
+    { propertyDependencies: [] },
+    { propertyDependencies: [{ input: 'Other', output: 'Data', 'required-for': 'schema' }] },
+    { propertyDependencies: [...objectOutput.propertyDependencies, ...objectOutput.propertyDependencies] },
+    { properties: [input, input, output] },
+    { properties: [input, output, output] },
+    { properties: [input, output, { ...output, usage: 'input', 'of-type': 'SingleLine.Text' }] },
+    { properties: [input, { ...output, usage: 'bound' }] },
+    { properties: [input, { ...output, usage: 'input' }] },
+    { properties: [{ ...input, usage: 'output' }, output] },
+  ])
+    assert.equal(admit({ ...objectOutput, ...changes }).code, 'CANVAS_PCF_PROPERTY_UNSUPPORTED');
+});
+
+// @test-kind security+contract: a Canvas action accepts bounded JSON from declared Object outputs, and failures leave the original value intact
+test('Canvas PCF object outputs are readable by Power Fx and invalid values cannot change the app', async () => {
+  const source = {
+    tree: { screens: [{ name: 'Home', controls: [control] }] },
+    codeComponents: { Editor: canvasCodeComponent(control, catalog(objectOutput), { enabled: true }) },
+    formulas: [{ owner: 'Editor', property: 'OnChange', text: '=Set(caption, Editor.Data.details.Name)' }],
+  };
+  const app = createCanvasApp({ app: { uniqueName: 'objects', source }, evaluator: createPowerFxEvaluator() });
+  await app.start();
+  const send = (Data) => app.act({ action: 'codecomponent', control: 'Editor', values: { Data } });
+  const data = { details: { Name: 'Invented' }, rows: [{ Count: 2, Valid: true }] };
+  const result = await send(data);
+  assert.equal(result.snapshot.variables.caption, 'Invented');
+  assert.deepEqual(result.snapshot.screens[0].controls[0].properties.Data, data);
+  for (const bad of [
+    7,
+    'x',
+    { rows: [Infinity] },
+    { details: { constructor: 'bad' } },
+    { rows: Array(5000).fill(true) },
+  ])
+    await assert.rejects(send(bad), { code: 'CanvasInputInvalid' });
+  data.details.Name = 'Changed outside the app';
+  assert.equal(app.snapshot().screens[0].controls[0].properties.Data.details.Name, 'Invented');
 });
 
 test('Canvas source revisions include enums and media bytes and reuse unchanged preparation', () => {

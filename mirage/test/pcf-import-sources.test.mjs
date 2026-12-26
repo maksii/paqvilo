@@ -11,6 +11,7 @@ import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs'
 import { solutionWatchFilter } from '../lib/solution-roots.mjs';
 import { inventoryEntry, mergeInventory } from '../lib/solution-inventory.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { passFileTimes } from './support/file-times.mjs';
 
 async function workspace(t) {
   const dir = await fs.realpath(await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-pcf-sources-')));
@@ -24,6 +25,7 @@ async function writeFiles(root, files) {
     await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true });
     await fs.writeFile(path.join(root, relative), text);
   }
+  passFileTimes(root);
 }
 async function exported(
   root,

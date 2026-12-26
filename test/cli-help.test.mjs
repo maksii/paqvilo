@@ -46,6 +46,14 @@ test('public tool registry routes each tool-specific help and prints the package
   assert.match(doctor.stdout, /Usage: paqvilo doctor --setup \[--json\] \[--config FILE\] \[--browser CHANNEL\]/);
 });
 
+test('catalogue analysis and Mirage report help accept and describe the profile selector before reading any site', async () => {
+  for (const command of [['analyze'], ['mirage', 'bootstrap-report'], ['mirage', 'serve']]) {
+    const result = await run([...command, '--source-profile', 'preview', '--help']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /--source-profile (?:NAME|<name>)/, command.join(' '));
+  }
+});
+
 test('lense --help names every option the lense parser accepts', async () => {
   // The table the lense CLI hands its parser (lense/cli.mjs imports it as its option table).
   const accepted = Object.keys(LENSE_OPTIONS);

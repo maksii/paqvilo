@@ -6,6 +6,7 @@ import { stripTrailingCharacter } from './text-scanning.mjs';
 // Switch, IfError, record scope functions, behaviour functions that name their target).
 // Semantics follow each function's Learn reference page (https://learn.microsoft.com/power-platform/power-fx/reference/).
 import { canvasColorCss, parseCanvasColor } from './power-fx-colors.mjs';
+import { carryRow, carryRowId, identifyRow, isTemplate, markTemplate, placeRow, rowId } from './power-fx-rows.mjs';
 import {
   decimalParts,
   decimalText,
@@ -33,6 +34,7 @@ import {
   FxUntyped,
   compare,
   equals,
+  evaluateRow,
   fieldName,
   formatDate,
   fromWall,
@@ -40,8 +42,13 @@ import {
   isBlank,
   isNumeric,
   isRecord,
+  isDateFormat,
   isoOf,
+  located,
   member,
+  nameOwner,
+  operandError,
+  numberSeparators,
   readAll,
   round15,
   toBoolean,
@@ -149,7 +156,7 @@ function rowsOf(fx, value, operation) {
   if (value instanceof FxDataSource) return readAll(fx, value, operation);
   if (value instanceof FxUntyped && Array.isArray(value.raw))
     return value.raw.map((item) => ({ Value: item === null ? null : new FxUntyped(item) }));
-  if (Array.isArray(value)) return value;
+  if (Array.isArray(value)) return operandError(value) ?? value;
   if (isBlank(value)) return [];
   return fail('InvalidArgument', `${operation} needs a table.`);
 }
@@ -319,11 +326,29 @@ const rounding = (mode) => ({
 
 // ---- Number formatting (Learn "Text function": 0 # , . % placeholders, literal text)
 
+// The format's parts: { p } a placeholder, { t } literal text. A language tag ([$-fr-FR], once, anywhere) names the language
+// whose decimal and group separators the placeholders use; without one they are those of en-US.
+const EN_US_SEPARATORS = { decimal: '.', group: ',' };
+function numberFormatParts(format) {
+  const matches = [...String(format).matchAll(/"([^"]*)"|\\(.)|\[\$-([^\]]*)\]|([0#%])|(.)/gs)];
+  const tag = matches.find((match) => match[3] !== undefined)?.[3];
+  const separators = (tag && numberSeparators(tag)) || EN_US_SEPARATORS;
+  const parts = matches.filter((match) => match[3] === undefined);
+  const isDigit = (part) => part?.[4] === '0' || part?.[4] === '#';
+  return parts.map((match, index) => {
+    if (match[4] !== undefined) return { p: match[4] };
+    const character = match[5];
+    if (!character) return { t: match[1] ?? match[2] };
+    if (character === separators.decimal) return { p: '.' };
+    if (character === separators.group) return { p: ',' };
+    // A space groups digits only between two digit placeholders ("# ###,## €").
+    const groups = /\s/.test(separators.group) && /\s/.test(character) && isDigit(parts[index - 1]);
+    return groups && isDigit(parts[index + 1]) ? { p: ',' } : { t: character };
+  });
+}
+
 function numberFormatPattern(format) {
-  const fmt = String(format).replace(/^\[\$-[^\]]*\]/, '');
-  const parts = [...fmt.matchAll(/"([^"]*)"|\\(.)|([0#,.%])|(.)/gs)].map((m) =>
-    m[3] !== undefined ? { p: m[3] } : { t: m[1] ?? m[2] ?? m[4] },
-  );
+  const parts = numberFormatParts(format);
   const point = parts.findIndex((part) => part.p === '.');
   const integerSlots = [],
     fractionSlots = [];
@@ -441,10 +466,14 @@ function isDateLanguage(tag) {
     return false;
   }
 }
+const LAST_DATE = 8.64e15 - 86400000;
 // Learn "Text": an unsupported language tag is BadLanguageCode for dates too; the empty tag keeps the en-US default.
 function formatDateText(fx, date, pattern, language) {
   const lang = typeof language === 'string' ? language : fx.language;
   if (lang && !isDateLanguage(lang)) return fail('BadLanguageCode', `Language code '${lang}' not supported.`);
+  // The wall clock of a date at the very edge of JavaScript's range could still fall outside it, hence the day's distance.
+  if (Number.isNaN(date.ms) || Math.abs(date.ms) >= LAST_DATE)
+    return fail('InvalidArgument', 'The value is not a date/time.');
   return formatDate(date, pattern, fx.timeZone, lang);
 }
 // Whether the day comes before the month in a language's numeric date (fr-FR is 13/01/2024; en-US is 01/13/2024).
@@ -628,6 +657,18 @@ function choicesFromSource(fx, args, column) {
     : rows;
 }
 
+// Sorting an ordered table again puts the new columns first, as it does for a collection; rows equal in them keep the
+// earlier order. A column is ordered once, by its first mention.
+function orderedFirst(source, orderby) {
+  const seen = new Set();
+  return [...orderby, ...source.query.orderby].filter((entry) => {
+    const [column] = entry.split(' ');
+    if (seen.has(column)) return false;
+    seen.add(column);
+    return true;
+  });
+}
+
 function sortColumnKeys(fx, args) {
   const isOrder = (node) => (node.t === 'lit' ? /^(ascending|descending)$/i.test(String(node.v)) : node.t !== 'id');
   const keys = [];
@@ -645,44 +686,39 @@ function sortColumnKeys(fx, args) {
   return { keys };
 }
 
+// The position of the row a record stands for: among equal rows, the very row the record was taken from.
+function rowIndex(rows, record) {
+  const first = rows.findIndex((row) => sameRow(row, record));
+  const id = first < 0 ? undefined : rowId(record);
+  if (id === undefined || rowId(rows[first]) === id) return first;
+  const own = rows.findIndex((row) => rowId(row) === id && sameRow(row, record));
+  return own < 0 ? first : own;
+}
+
 function removeRecords(target, records, all) {
-  if (target instanceof FxDataSource) {
+  if (target.value instanceof FxDataSource) {
     for (const record of records) {
-      const removed = guarded(() => target.adapter.remove(record));
+      const removed = guarded(() => target.value.adapter.remove(record));
       if (removed instanceof FxError) return removed;
     }
     return null;
   }
+  const before = target.rows();
+  let rows = before;
   for (const record of records) {
-    const error = removeCollectionRecord(target, record, all);
-    if (error) return error;
-  }
-  return null;
-}
-
-function removeCollectionRecord(target, record, all) {
-  const index = target.findIndex((row) => sameRow(row, record));
-  if (index < 0) return fail('NotFound', 'The record to remove was not found.');
-  if (all)
-    for (let i = target.length - 1; i >= 0; i--) {
-      if (sameRow(target[i], record)) target.splice(i, 1);
+    const index = rowIndex(rows, record);
+    if (index < 0) {
+      if (rows !== before) target.write(rows);
+      return fail('NotFound', 'The record to remove was not found.');
     }
-  else target.splice(index, 1);
+    rows = all ? rows.filter((row) => !sameRow(row, record)) : rows.toSpliced(index, 1);
+  }
+  if (rows !== before) target.write(rows);
   return null;
 }
 
-function applyRowUpdate(target, row, change) {
-  if (target instanceof FxDataSource) {
-    const updated = guarded(() => target.adapter.update(row, change));
-    if (updated instanceof FxError) return updated;
-  } else {
-    const index = target.indexOf(row);
-    if (index >= 0) target[index] = merged([row, change]);
-  }
-  return undefined;
-}
-
-function updateRowIf(fx, args, row, table, target) {
+// The change record of the first condition that holds for a row; undefined when none does.
+function rowChange(fx, args, row, table) {
   for (let i = 1; i < args.length; i += 2) {
     const condition = inRow(fx, row, table, () => toBoolean(fx.ev(args[i])));
     if (condition instanceof FxError) return condition;
@@ -690,11 +726,41 @@ function updateRowIf(fx, args, row, table, target) {
     const change = inRow(fx, row, table, () => fx.ev(args[i + 1]));
     if (change instanceof FxError) return change;
     if (!isRecord(change)) return fail('InvalidArgument', 'UpdateIf needs a change record.');
-    const error = applyRowUpdate(target, row, change);
-    if (error instanceof FxError) return error;
-    break;
+    return change;
   }
   return undefined;
+}
+
+// A table argument that is still a query as its rows (read under the data row limit); every other value as it is.
+const tableRows = (fx, value, operation) => (value instanceof FxDataSource ? rowsOf(fx, value, operation) : value);
+
+function patchDataSource(source, pairs) {
+  return pairs.map(([row, change]) => {
+    const key = isRecord(row) ? source.adapter.key(row) : null;
+    return guarded(() =>
+      key ? source.adapter.update(row, change) : source.adapter.create(merged([row ?? {}, change])),
+    );
+  });
+}
+
+function patchCollection(fx, args, pairs) {
+  const target = collectionTarget(fx, args[0], false);
+  if (target.error) return fail('InvalidArgument', 'Patch needs a data source, collection or record.');
+  const rows = [...target.rows()];
+  const patched = pairs.map(([row, change]) => {
+    // The record Defaults answers, or one without columns, describes no row: it is always added.
+    const adds = isTemplate(row) || (isRecord(row) && !Object.keys(row).length);
+    const index = adds ? -1 : rowIndex(rows, row);
+    if (index < 0) {
+      const added = identifyRow(merged([row ?? {}, change]));
+      rows.push(added);
+      return added;
+    }
+    rows[index] = carryRow(rows[index], merged([rows[index], change]));
+    return rows[index];
+  });
+  target.write(rows);
+  return patched;
 }
 
 function collectIntoDataSource(target, records, values) {
@@ -852,17 +918,24 @@ function textExpr(fx, node, source, asName) {
   return textExprCall(fx, node, source, asName, inner);
 }
 // One predicate as an OData $filter clause: a string, true or false for a constant predicate, null when not delegable.
-const delegatedClause = (inner) => (inner === null || typeof inner === 'boolean' ? null : inner);
+// An operand that reads no column is evaluated once and folded (`IsBlank(Box.Text) || StartsWith(Name, Box.Text)`); one that
+// calls Now() or Today() is not delegable.
+const delegateOperand = (fx, source, node, asName) =>
+  !readsRow(node, source, asName) && callsVolatile(node) ? null : delegate(fx, source, node, asName);
 function delegateLogical(fx, source, node, asName) {
-  const l = delegatedClause(delegate(fx, source, node.l, asName)),
-    r = delegatedClause(delegate(fx, source, node.r, asName));
-  if (!l || !r) return null;
-  const operator = node.op === '&&' ? 'and' : 'or';
-  return `(${l} ${operator} ${r})`;
+  const decisive = node.op === '||'; // the constant that decides the result on its own
+  const l = delegateOperand(fx, source, node.l, asName);
+  if (l === null || l === decisive) return l;
+  const r = delegateOperand(fx, source, node.r, asName);
+  if (r === null || r === decisive) return r;
+  if (typeof l === 'boolean') return r;
+  if (typeof r === 'boolean') return l;
+  return `(${l} ${node.op === '&&' ? 'and' : 'or'} ${r})`;
 }
 function delegateNegation(fx, source, node, asName) {
-  const inner = delegatedClause(delegate(fx, source, node.e ?? node.args[0], asName));
-  return inner ? `not (${inner})` : null;
+  const inner = delegateOperand(fx, source, node.e ?? node.args[0], asName);
+  if (typeof inner === 'boolean') return !inner;
+  return inner === null ? null : `not (${inner})`;
 }
 function delegateComparison(fx, source, node, asName) {
   let column = textExpr(fx, node.l, source, asName),
@@ -942,31 +1015,24 @@ function filterSource(fx, source, preds, asName, _name) {
 // The column a Sort/aggregate formula names, for delegation; null when it is an expression.
 const plainColumn = (node, source, asName) => (source instanceof FxDataSource ? columnRef(node, source, asName) : null);
 
-function filterRows(fx, table, rows, preds) {
+// The rows every predicate keeps, an error value in the place of a row whose predicate failed; it stops at `limit` results.
+function filterRows(fx, table, rows, preds, limit = Infinity) {
   const out = [];
   for (const row of rows) {
-    let keep = true;
-    for (const pred of preds) {
-      const value = inRow(fx, row, table, () => fx.ev(pred));
-      if (value instanceof FxError) {
-        out.push(value);
-        keep = false;
-        break;
-      } // Learn: the record becomes an error record
-      const b = toBoolean(value);
-      if (b instanceof FxError) {
-        out.push(b);
-        keep = false;
-        break;
-      }
-      if (!b) {
-        keep = false;
-        break;
-      }
-    }
-    if (keep) out.push(row);
+    if (out.length >= limit) break;
+    const kept = keptRow(fx, table, row, preds);
+    if (kept !== null) out.push(kept);
   }
   return out;
+}
+// The row when every predicate is true, null when one is false, or the error of one (Learn: an error record in its place).
+function keptRow(fx, table, row, preds) {
+  for (const pred of preds) {
+    const value = inRow(fx, row, table, () => toBoolean(fx.ev(pred)));
+    if (value instanceof FxError) return value;
+    if (!value) return null;
+  }
+  return row;
 }
 
 // ---- Aggregates (Learn "Average, Max, Min, StdevP, Sum, and VarP")
@@ -1023,24 +1089,52 @@ function asDecimal(value, language) {
 // ---- Data writes (Learn "Patch", "Collect, Clear, and ClearCollect", "Remove and RemoveIf", "Set", "UpdateContext")
 
 // The target of Collect, ClearCollect, Clear, Remove: a data source, a collection (an array in host.variables) or, for a
-// name nothing holds yet, a new collection when the host keeps variables.
+// name nothing holds yet, a new collection when the host keeps variables. `write(rows)` puts a new array in the
+// collection's place: another variable, a record field or a gallery that holds the earlier rows keeps them. `rows()`
+// reads the collection as it is now, after the other arguments ran.
 function collectionTarget(fx, node, create) {
-  if (node.t === 'id') {
-    try {
-      const value = fx.ev(node);
-      if (value instanceof FxDataSource || Array.isArray(value)) return { value, name: node.name };
-      return { error: fail('InvalidArgument', `'${node.name}' is not a table or collection.`) };
-    } catch (error) {
-      if (error.code !== 'PowerFxNameUnknown' || !create || !fx.host.variables) throw error;
-      const collection = [];
-      setField(fx.host.variables, node.name, collection);
-      return { value: collection, name: node.name };
-    }
+  const refused = (message) => ({ error: fail('InvalidArgument', message) });
+  let value;
+  try {
+    value = fx.ev(node);
+  } catch (error) {
+    if (node.t !== 'id' || error.code !== 'PowerFxNameUnknown' || !create || !fx.host.variables) throw error;
+    setField(fx.host.variables, node.name, []);
+    value = fx.host.variables[node.name];
   }
-  const value = fx.ev(node);
-  return value instanceof FxDataSource || Array.isArray(value)
-    ? { value }
-    : { error: fail('InvalidArgument', 'The first argument must be a table or collection.') };
+  if (value instanceof FxDataSource) return node.t === 'id' ? { value, name: node.name } : { value };
+  if (!Array.isArray(value))
+    return node.t === 'id'
+      ? refused(`'${node.name}' is not a table or collection.`)
+      : refused('The first argument must be a table or collection.');
+  const owner = collectionOwner(fx, node);
+  if (owner && !owner.writable) return refused('The first argument must be a data source or a collection.');
+  if (owner)
+    return {
+      value,
+      name: node.t === 'id' ? node.name : undefined,
+      rows: () => owner.record[owner.name],
+      write: (rows) => setField(owner.record, owner.name, rows),
+    };
+  // An expression that answers a collection (a condition that picks one) has no name to assign.
+  const write = (rows) => {
+    value.length = 0;
+    for (const row of rows) value.push(row);
+  };
+  return { value, rows: () => value, write };
+}
+// Where the rows of `Name` or `Record.Column` are kept; null for any other expression.
+function collectionOwner(fx, node) {
+  let owner = null;
+  if (node.t === 'id') owner = nameOwner(fx, node);
+  else if (node.t === 'dot') {
+    const base = fx.ev(node.obj);
+    const record = base instanceof FxRecordRef ? base.record : base;
+    if (isRecord(record)) owner = { record, name: fieldName(record, node.name) };
+  }
+  if (!owner) return null;
+  const property = Object.getOwnPropertyDescriptor(owner.record, owner.name);
+  return { ...owner, writable: !property || property.writable === true || Boolean(property.set) };
 }
 const recordsOf = (values) =>
   values
@@ -1068,6 +1162,8 @@ function guarded(fn) {
       Object.defineProperty(record, CAUSE, { value: error });
       return new FxError([record]);
     }
+    if (error?.name === 'DataCloneError')
+      return fail('InvalidArgument', 'A column of the record holds a value the data source cannot store.');
     throw error;
   }
 }
@@ -1169,18 +1265,20 @@ export const FUNCTIONS = {
     max: 1,
     errors: true,
     fn(fx, value) {
-      if (value instanceof FxError) return value;
+      const failed = operandError(value);
+      if (failed) return failed;
       if (isBlank(value) || (Array.isArray(value) && !value.length)) return null;
-      // Assumed: Error("text") (used by Learn's low-code plug-in examples) is a Custom error with that message.
+      // Error("text") is a Custom error with that message (recorded 2026-12-24, two runs).
       if (typeof value === 'string') return fxError(ErrorKind.Custom, value);
       const records = Array.isArray(value) ? value : [value];
-      return new FxError(
+      const error = new FxError(
         records.map((record) => ({
           ...record,
           Kind: record.Kind ?? ErrorKind.Custom,
           Message: record.Message ?? null,
         })),
       );
+      return located(error); // an error written as a record names no place (recorded 2026-12-24, two runs)
     },
   },
   Blank: { min: 0, max: 0, fn: () => null },
@@ -1217,7 +1315,9 @@ export const FUNCTIONS = {
   // Learn (formula column data types): Float, Sqrt, Ln, Power, Exp and ^ return a float.
   Exp: numeric((x) => new FxFloat(Math.exp(x))),
   Ln: numeric((x) => (x <= 0 ? fail('Numeric', 'Ln needs a positive number.') : new FxFloat(Math.log(x)))),
-  Sqrt: numeric((x) => (x < 0 ? fail('Numeric', 'Sqrt needs a non-negative number.') : new FxFloat(Math.sqrt(x)))),
+  Sqrt: numeric((x) =>
+    x < 0 ? fail('Numeric', "The function 'Sqrt' returned a non-finite number.") : new FxFloat(Math.sqrt(x)),
+  ),
   Power: {
     min: 2,
     max: 2,
@@ -1327,7 +1427,9 @@ export const FUNCTIONS = {
       if (firstError(count, from, by)) return firstError(count, from, by);
       // Learn "Sequence": at most 50,000 records.
       if (count < 0 || count > 50000) return fail('InvalidArgument', 'Sequence needs between 0 and 50,000 records.');
-      return Array.from({ length: Math.trunc(count) }, (_, i) => ({ Value: round15(from + i * by) }));
+      return Array.from({ length: Math.trunc(count) }, (_, i) =>
+        placeRow({ Value: round15(from + i * by) }, `row ${i}`),
+      );
     },
   },
 
@@ -1351,6 +1453,9 @@ export const FUNCTIONS = {
       }
       if (typeof value === 'string') return value;
       const x = isExactNumeric(value) || value instanceof FxFloat ? value : toNumber(value);
+      // Learn's example formats Unix milliseconds with date placeholders: Text(1448318857*1000, "mmm. dd, yyyy").
+      if (!(x instanceof FxError) && isDateFormat(pattern))
+        return formatDateText(fx, new FxDate('datetime', toNumber(x)), pattern, language);
       return x instanceof FxError ? x : formatNumber(x, pattern, numberLanguage(fx, language));
     },
   },
@@ -1956,7 +2061,7 @@ export const FUNCTIONS = {
       else {
         const rows = rowsOf(fx, table.value, 'LookUp');
         if (rows instanceof FxError) return rows;
-        row = filterRows(fx, table, rows, [args[1]])[0] ?? null;
+        row = filterRows(fx, table, rows, [args[1]], 1)[0] ?? null;
       }
       if (row === null || row instanceof FxError || args.length < 3) return row;
       return inRow(fx, row, table, () => fx.ev(args[2]));
@@ -1975,7 +2080,7 @@ export const FUNCTIONS = {
       const column = plainColumn(args[1], table.value, table.name);
       if (column && column.type !== 'guid' && column.type !== 'currency')
         return table.value.with({
-          orderby: [...table.value.query.orderby, `${column.odata}${descending ? ' desc' : ''}`],
+          orderby: orderedFirst(table.value, [`${column.odata}${descending ? ' desc' : ''}`]),
         });
       const rows = rowsOf(fx, table.value, 'Sort');
       if (rows instanceof FxError) return rows;
@@ -2002,12 +2107,12 @@ export const FUNCTIONS = {
         }));
         if (columns.every((item) => item.column && item.column.type !== 'guid' && item.column.type !== 'currency'))
           return value.with({
-            orderby: [
-              ...value.query.orderby,
-              ...columns.map(
+            orderby: orderedFirst(
+              value,
+              columns.map(
                 (item) => `${item.column.odata}${item.key.order.toLowerCase() === 'descending' ? ' desc' : ''}`,
               ),
-            ],
+            ),
           });
       }
       const rows = rowsOf(fx, value, 'SortByColumns');
@@ -2026,8 +2131,7 @@ export const FUNCTIONS = {
               };
               c = index(a.key[k]) - index(b.key[k]);
             } else {
-              c = compareKeys(fx, a.key[k], b.key[k]);
-              if (String(order).toLowerCase() === 'descending') c = -c;
+              c = compareKeys(fx, a.key[k], b.key[k], String(order).toLowerCase() === 'descending');
             }
             if (c) return c;
           }
@@ -2082,6 +2186,8 @@ export const FUNCTIONS = {
       );
     },
   },
+  Count: countColumn('Count', (item) => isNumeric(item)),
+  CountA: countColumn('CountA', (item) => !isBlank(item)),
   CountRows: {
     min: 1,
     max: 1,
@@ -2139,7 +2245,7 @@ export const FUNCTIONS = {
         columns.push([name, args[i + 1]]);
       }
       return rows.map((row) => {
-        const out = copyRecord(row);
+        const out = carryRow(row, copyRecord(row));
         for (const [name, formula] of columns) {
           const value = inRow(fx, row, table, () => fx.ev(formula));
           setField(out, name, value);
@@ -2165,11 +2271,14 @@ export const FUNCTIONS = {
       const error = firstError(...pairs.flat());
       if (error) return error;
       return rows.map((row) =>
-        Object.fromEntries(
-          Object.entries(row).map(([key, value]) => [
-            pairs.find(([from]) => fieldName(row, from) === key)?.[1] ?? key,
-            value,
-          ]),
+        carryRowId(
+          row,
+          Object.fromEntries(
+            Object.entries(row).map(([key, value]) => [
+              pairs.find(([from]) => fieldName(row, from) === key)?.[1] ?? key,
+              value,
+            ]),
+          ),
         ),
       );
     },
@@ -2189,14 +2298,20 @@ export const FUNCTIONS = {
       // failure and IfError/IsError still handle it. Assumed: native surfaces such element errors to the caller.
       const failed = results.filter((value) => value instanceof FxError);
       if (failed.length) return new FxError(failed.flatMap((error) => error.errors));
-      return results.map((value) => (isRecord(value) ? value : { Value: value }));
+      return results.map((value, index) => carryRowId(rows[index], isRecord(value) ? value : { Value: value }));
     },
   },
   Table: {
     min: 0,
-    fn(fx, ...values) {
+    lazy: true,
+    fn(fx, args) {
+      const values = args.map((arg) => evaluateRow(fx, arg));
       if (values.length === 1 && values[0] instanceof FxUntyped) return rowsOf(fx, values[0], 'Table');
-      return values.flatMap((value) => (Array.isArray(value) ? value : [isRecord(value) ? value : { Value: value }]));
+      // An error stays as its row; the table is no error (recorded 2026-12-24 in ExecuteFxExpression, two runs).
+      return values.flatMap((value) => {
+        if (Array.isArray(value)) return value;
+        return [isRecord(value) || value instanceof FxError ? value : { Value: value }];
+      });
     },
   },
   With: {
@@ -2260,7 +2375,7 @@ export const FUNCTIONS = {
       if (target.error) return target.error;
       if (target.value instanceof FxDataSource)
         return fail('NotSupported', 'Clear works on collections, not data sources.');
-      target.value.length = 0;
+      target.write([]);
       return true;
     },
   },
@@ -2270,30 +2385,20 @@ export const FUNCTIONS = {
     fn(fx, args) {
       const source = fx.ev(args[0]);
       if (source instanceof FxError) return source;
-      const rest = args.slice(1).map((arg) => fx.ev(arg));
+      // A table argument that is still a query is read before the first write.
+      const rest = args.slice(1).map((arg) => tableRows(fx, fx.ev(arg), 'Patch'));
       const error = firstError(...rest);
       if (error) return error;
       if (isRecord(source)) return merged([source, ...rest]); // Patch(Record1, Record2, ...) merges
       const [base, ...changes] = rest;
-      const update = (row, change) => {
-        if (source instanceof FxDataSource) {
-          const key = isRecord(row) ? source.adapter.key(row) : null;
-          return guarded(() =>
-            key ? source.adapter.update(row, change) : source.adapter.create(merged([row ?? {}, change])),
-          );
-        }
-        if (!Array.isArray(source)) return fail('InvalidArgument', 'Patch needs a data source, collection or record.');
-        const index = source.findIndex((item) => sameRow(item, row));
-        const next = merged([index < 0 ? (row ?? {}) : source[index], change]);
-        if (index < 0) source.push(next);
-        else source[index] = next;
-        return next;
-      };
-      if (Array.isArray(base))
-        return base.map((row, i) =>
-          update(row, merged(changes.map((change) => (Array.isArray(change) ? change[i] : change)))),
-        );
-      return update(base, merged(changes));
+      if (!Array.isArray(base) && changes.some((change) => Array.isArray(change)))
+        return fail('InvalidArgument', 'Patch needs a table of base records for a table of change records.');
+      const pairs = Array.isArray(base)
+        ? base.map((row, i) => [row, merged(changes.map((change) => (Array.isArray(change) ? change[i] : change)))])
+        : [[base, merged(changes)]];
+      const patched =
+        source instanceof FxDataSource ? patchDataSource(source, pairs) : patchCollection(fx, args, pairs);
+      return patched instanceof FxError || Array.isArray(base) ? patched : patched[0];
     },
   },
   Remove: {
@@ -2302,12 +2407,12 @@ export const FUNCTIONS = {
     fn(fx, args) {
       const target = collectionTarget(fx, args[0], false);
       if (target.error) return target.error;
-      const values = args.slice(1).map((arg) => fx.ev(arg));
+      const values = args.slice(1).map((arg) => tableRows(fx, fx.ev(arg), 'Remove'));
       const error = firstError(...values);
       if (error) return error;
       const all = values.length > 1 && values[values.length - 1] === 'All';
       const records = recordsOf(all || values[values.length - 1] === 'First' ? values.slice(0, -1) : values);
-      return removeRecords(target.value, records, all);
+      return removeRecords(target, records, all);
     },
   },
   RemoveIf: {
@@ -2318,15 +2423,13 @@ export const FUNCTIONS = {
       if (target.error) return target.error;
       const table = { name: args[0].t === 'as' ? args[0].name : null, source: target.name ?? null };
       const rows = rowsOf(fx, target.value, 'RemoveIf');
+      if (rows instanceof FxError) return rows;
       const doomed = filterRows(fx, table, rows, args.slice(1));
       const error = firstError(...doomed);
       if (error) return error;
-      for (const row of doomed) {
-        if (target.value instanceof FxDataSource) {
-          const removed = guarded(() => target.value.adapter.remove(row));
-          if (removed instanceof FxError) return removed;
-        } else target.value.splice(target.value.indexOf(row), 1);
-      }
+      if (target.value instanceof FxDataSource) return removeRecords(target, doomed, false);
+      const leaving = new Set(doomed);
+      if (leaving.size) target.write(target.rows().filter((row) => !leaving.has(row)));
       return null;
     },
   },
@@ -2340,14 +2443,33 @@ export const FUNCTIONS = {
       const table = { name: args[0].t === 'as' ? args[0].name : null, source: target.name ?? null };
       const rows = rowsOf(fx, target.value, 'UpdateIf');
       if (rows instanceof FxError) return rows;
+      const collection = !(target.value instanceof FxDataSource);
+      const updated = new Map();
+      const commit = () => {
+        if (updated.size) target.write(target.rows().map((row) => updated.get(row) ?? row));
+      };
+      // A collection is written once at the end, a data source row by row.
+      const store = (row, change) =>
+        collection
+          ? updated.set(row, carryRow(row, merged([row, change])))
+          : guarded(() => target.value.adapter.update(row, change));
       for (const row of rows) {
-        const error = updateRowIf(fx, args, row, table, target.value);
-        if (error instanceof FxError) return error;
+        const change = rowChange(fx, args, row, table);
+        const result = change && !(change instanceof FxError) ? store(row, change) : change;
+        if (result instanceof FxError) {
+          commit();
+          return result;
+        }
       }
-      return target.value instanceof FxDataSource ? rowsOf(fx, target.value, 'UpdateIf') : target.value;
+      commit();
+      return collection ? target.rows() : rowsOf(fx, target.value, 'UpdateIf');
     },
   },
-  Defaults: { min: 1, max: 1, fn: (fx, value) => (value instanceof FxDataSource ? value.adapter.defaults() : {}) },
+  Defaults: {
+    min: 1,
+    max: 1,
+    fn: (fx, value) => (value instanceof FxDataSource ? value.adapter.defaults() : markTemplate({})),
+  },
   Errors: {
     min: 1,
     max: 2,
@@ -2408,18 +2530,51 @@ function asRows(fx, value, operation, fn) {
   const rows = rowsOf(fx, value, operation);
   return rows instanceof FxError ? rows : fn(rows);
 }
-// Blank first in ascending order. Power Fx's placement of blanks and its text collation are not known; text compares by code
-// unit here.
-function compareKeys(fx, a, b) {
-  if (isBlank(a) || isBlank(b)) {
-    if (isBlank(a) && isBlank(b)) return 0;
-    return isBlank(a) ? -1 : 1;
-  }
-  const c = compare(a, b, fx);
-  return c instanceof FxError ? 0 : c;
+// Learn "Count, CountA, CountIf, and CountRows": the first two operate on one column, without text coercion.
+function countColumn(name, include) {
+  return {
+    min: 1,
+    max: 1,
+    fn: (fx, value) =>
+      asRows(fx, value, name, (rows) => {
+        let column,
+          error,
+          count = 0;
+        for (const row of rows) {
+          const keys = isRecord(row) ? Object.keys(row) : [];
+          column ??= keys[0];
+          if (keys.length !== 1 || keys[0] !== column) {
+            error = firstError(row) ?? fail('InvalidArgument', `${name} needs a single-column table.`);
+            break;
+          }
+          const item = row[column];
+          if (item instanceof FxError) {
+            error = item;
+            break;
+          }
+          if (include(item)) count++;
+        }
+        return error ?? count;
+      }),
+  };
+}
+// Text sorts by culture: "_" before digits, a before A before ä before b. A blank comes last in both directions, an empty text
+// is not blank, and rows with equal keys keep their order (recorded 2026-12-24 in ExecuteFxExpression, two runs; the culture of
+// another language is not recorded).
+const collators = new Map();
+function textOrder(language) {
+  if (!collators.has(language)) collators.set(language, new Intl.Collator(language, { sensitivity: 'variant' }));
+  return collators.get(language);
+}
+function compareKeys(fx, a, b, descending) {
+  if (isBlank(a) || isBlank(b)) return Number(isBlank(a)) - Number(isBlank(b));
+  const texts = typeof a === 'string' && typeof b === 'string';
+  const c = texts ? textOrder(fx.language).compare(a, b) : compare(a, b, fx);
+  if (c instanceof FxError) return 0;
+  return descending ? -c : c;
 }
 function sortRows(fx, keyed, [descending]) {
-  return [...keyed].sort((a, b) => (descending ? -1 : 1) * compareKeys(fx, a.key, b.key)).map((item) => item.row);
+  return [...keyed].sort((a, b) => compareKeys(fx, a.key, b.key, descending)).map((item) => item.row);
 }
 function columnsFunction(name, project) {
   return {
@@ -2432,9 +2587,12 @@ function columnsFunction(name, project) {
       const error = firstError(...names);
       if (error) return error;
       return rows.map((row) =>
-        project(
+        carryRowId(
           row,
-          names.map((column) => fieldName(row, column)),
+          project(
+            row,
+            names.map((column) => fieldName(row, column)),
+          ),
         ),
       );
     },
@@ -2460,8 +2618,8 @@ function collect(fx, args, clear) {
     if (clear) return fail('NotSupported', 'ClearCollect works on collections, not data sources.');
     return collectIntoDataSource(target.value, records, values);
   }
-  if (clear) target.value.length = 0;
-  const added = records.map(copyRecord);
-  target.value.push(...added);
-  return values.length === 1 && isRecord(values[0]) ? added[0] : target.value;
+  const added = records.map((record) => identifyRow(copyRecord(record)));
+  const rows = clear ? added : [...target.rows(), ...added];
+  target.write(rows);
+  return values.length === 1 && isRecord(values[0]) ? added[0] : rows;
 }

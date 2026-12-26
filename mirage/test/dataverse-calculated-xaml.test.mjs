@@ -10,6 +10,7 @@ import {
   isCalculatedXaml,
   runCalculatedXaml,
 } from '../lib/calculated-xaml.mjs';
+import { startOrderPeople } from './support/order-access.mjs';
 import { entityXml, relationshipsXml, solutionWebApi } from './support/solution-web-api.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
@@ -332,6 +333,107 @@ test('creating a calculated column refuses a bare literal operand and accepts th
   assert.equal(calculatedDefinitionError(EXPORTED), null);
 });
 
+// @test-kind observation: recorded in a hosted organization, 2026-12-24: calculated columns created from designer definitions, each refusal seen twice, the accepted ones read in two runs; the invented formulas are typed here
+test('creating a calculated column refuses Now in a column that is not user-local, and minutes from Now to a time-zone-independent one', async (t) => {
+  const { call } = await session(t);
+  const create = async (name, type, rest) => {
+    const { status, body } = await call("EntityDefinitions(LogicalName='xy_item')/Attributes", {
+      method: 'POST',
+      body: {
+        '@odata.type': `Microsoft.Dynamics.CRM.${type}AttributeMetadata`,
+        SchemaName: name,
+        DisplayName: { LocalizedLabels: [{ Label: name, LanguageCode: 1033 }] },
+        RequiredLevel: { Value: 'None' },
+        ...rest,
+      },
+    });
+    return [status, body?.error?.code, body?.error?.message];
+  };
+  const date = (name, behavior, rest) => create(name, 'DateTime', { DateTimeBehavior: { Value: behavior }, ...rest });
+  const now = (name) => ({
+    SourceType: 1,
+    FormulaDefinition: formula(name, expression('Now', [], 'r'), 'r'),
+  });
+  const minutes = (name, to) => ({
+    SourceType: 1,
+    FormulaDefinition: formula(
+      name,
+      expression('Now', [], 'a') + get(to, 'b') + expression('DiffInMinutes', ['a', 'b'], 'r'),
+      'r',
+    ),
+  });
+  const accepted = [204, undefined, undefined];
+  assert.deepEqual(await date('xy_local', 'UserLocal'), accepted);
+  assert.deepEqual(await date('xy_fixed', 'TimeZoneIndependent'), accepted);
+  assert.deepEqual(await date('xy_nowlocal', 'UserLocal', now('xy_nowlocal')), accepted);
+  assert.deepEqual(await date('xy_nowfixed', 'TimeZoneIndependent', now('xy_nowfixed')), [
+    400,
+    '0x8006043b',
+    'You can only use a Time-Zone Independent Date Time type of field.',
+  ]);
+  assert.deepEqual(await date('xy_nowday', 'DateOnly', { Format: 'DateOnly', ...now('xy_nowday') }), [
+    400,
+    '0x8006043a',
+    'You can only use a Date Only type of field.',
+  ]);
+  assert.deepEqual(await create('xy_tolocal', 'Integer', minutes('xy_tolocal', 'xy_local')), accepted);
+  assert.deepEqual(await create('xy_tofixed', 'Integer', minutes('xy_tofixed', 'xy_fixed')), [
+    500,
+    '0x8006042c',
+    "You can't use xy_fixed, which is of type DateTime, with the current function.",
+  ]);
+});
+
+test('an export carries the definition of a calculated column, and its import computes the column', async (t) => {
+  const source = await session(t),
+    target = await session(t);
+  const post = (organization, route, body, headers) => organization.call(route, { method: 'POST', body, headers });
+  const publisher = await post(source, 'publishers', {
+    uniquename: 'contoso',
+    friendlyname: 'Contoso',
+    customizationprefix: 'xy',
+    customizationoptionvalueprefix: 12345,
+  });
+  assert.equal(publisher.status, 204);
+  const { publisherid } = (await source.call("publishers?$filter=uniquename eq 'contoso'")).body.value[0];
+  const solution = { uniquename: 'contoso', friendlyname: 'Contoso', version: '1.0.0.0' };
+  const owner = { 'publisherid@odata.bind': `/publishers(${publisherid})` };
+  assert.equal((await post(source, 'solutions', { ...solution, ...owner })).status, 204);
+  const column = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.DecimalAttributeMetadata',
+    SchemaName: 'xy_Double',
+    DisplayName: { LocalizedLabels: [{ Label: 'Double', LanguageCode: 1033 }] },
+    RequiredLevel: { Value: 'None' },
+    Precision: 2,
+    SourceType: 1,
+    FormulaDefinition: EXPORTED.replaceAll('xy_value', 'xy_double'),
+  };
+  const { MetadataId } = (await source.call("EntityDefinitions(LogicalName='xy_item')?$select=MetadataId")).body;
+  const component = {
+    ComponentId: MetadataId,
+    ComponentType: 1,
+    SolutionUniqueName: 'contoso',
+    AddRequiredComponents: false,
+  };
+  assert.equal((await post(source, 'AddSolutionComponent', component)).status, 200);
+  const attributes = "EntityDefinitions(LogicalName='xy_item')/Attributes";
+  const named = { 'MSCRM.SolutionUniqueName': 'contoso' };
+  assert.equal((await post(source, attributes, column, named)).status, 204);
+  const formula = { ...column, SchemaName: 'xy_Triple', SourceType: 3, FormulaDefinition: 'xy_amount * 3' };
+  assert.equal((await post(source, attributes, formula, named)).status, 204);
+  const exported = await post(source, 'ExportSolution', { SolutionName: 'contoso', Managed: false });
+  const imported = await post(target, 'ImportSolution', {
+    CustomizationFile: exported.body.ExportSolutionFile,
+    OverwriteUnmanagedCustomizations: false,
+    PublishWorkflows: true,
+    ImportJobId: '70000000-0000-4000-8000-000000000001',
+  });
+  assert.equal(imported.status, 204);
+  const row = await post(target, 'xy_items', { xy_name: 'one', xy_amount: 2.34 }, { prefer: 'return=representation' });
+  assert.equal(row.body.xy_double, 4.68);
+  assert.equal(row.body.xy_triple, 7.02);
+});
+
 const RELATIONSHIP = (schemaName, referenced, lookup, cascade) => ({
   schemaName,
   type: 'OneToMany',
@@ -521,4 +623,193 @@ test('an exported ActiveOnly cascade reads as Active', async (t) => {
   assert.equal(read.status, 200);
   assert.equal(read.body.CascadeConfiguration.Assign, 'Active');
   assert.equal(read.body.CascadeConfiguration.Share, 'UserOwned');
+});
+
+// ---- Recorded reads of calculated columns over invented orders
+
+const calculated = (dataverseType, column, steps, result) => ({
+  dataverseType,
+  columnMetadata: { sourceType: 1, formulaDefinition: formula(column, steps, result) },
+});
+const between = (column, operator, from, to) =>
+  calculated(
+    'int',
+    column,
+    get('x_due', 'due') + expression('Now', [], 'now') + expression(operator, [from, to], 'r'),
+    'r',
+  );
+// IF due is later than Now THEN 1 ELSE 0.
+const LATER =
+  `<Activity x:Class="XrmWorkflow00000000000000000000000000000000" ${NS}><mxswa:Workflow>` +
+  activity(
+    'ConditionSequence',
+    arg('Wait', 'False'),
+    '<sco:Collection x:Key="Variables"><Variable Default="False" Name="True" /><Variable Default="False" Name="c" /></sco:Collection>' +
+      '<sco:Collection x:Key="Activities">' +
+      get('x_due', 'due') +
+      expression('Now', [], 'now') +
+      activity(
+        'EvaluateCondition',
+        arg('ConditionOperator', 'GreaterThan') +
+          arg('Parameters', '[New Object() { now }]') +
+          arg('Operand', '[due]') +
+          out('c'),
+      ) +
+      branch('[c]', literal('Integer', '1', 'one') + set('x_later', 'one')) +
+      branch('[True]', literal('Integer', '0', 'none') + set('x_later', 'none')) +
+      '</sco:Collection>',
+  ) +
+  '</mxswa:Workflow></Activity>';
+const ORDER_FIELDS = {
+  x_name: { dataverseType: 'nvarchar' },
+  x_amount: { dataverseType: 'int' },
+  x_due: { dataverseType: 'datetime' },
+  x_parentid: { dataverseType: 'lookup', targets: ['x_parent'] },
+  ownerid: { dataverseType: 'owner' },
+  x_own: calculated('int', 'x_own', get('x_amount', 'a') + expression('Add', ['a', 'a'], 'r'), 'r'),
+  x_chain: calculated(
+    'int',
+    'x_chain',
+    get('x_own', 'o') + get('x_amount', 'a') + expression('Add', ['o', 'a'], 'r'),
+    'r',
+  ),
+  x_fromparent: calculated(
+    'int',
+    'x_fromparent',
+    get('x_amount', 'p', 'related_x_parentid#x_parent') + get('x_amount', 'a') + expression('Add', ['p', 'a'], 'r'),
+    'r',
+  ),
+  x_later: { dataverseType: 'int', columnMetadata: { sourceType: 1, formulaDefinition: LATER } },
+  x_now: calculated('datetime', 'x_now', expression('Now', [], 'r'), 'r'),
+  x_hourstonow: between('x_hourstonow', 'DiffInHours', 'due', 'now'),
+  x_hours: between('x_hours', 'DiffInHours', 'now', 'due'),
+  x_minutes: between('x_minutes', 'DiffInMinutes', 'now', 'due'),
+  x_days: between('x_days', 'DiffInDays', 'now', 'due'),
+};
+const ORDER_MAPPINGS = {
+  x_parent: {
+    logicalName: 'x_parent',
+    entitySet: 'x_parents',
+    idColumn: 'x_parentid',
+    nameColumn: 'x_name',
+    ownership: 'UserOwned',
+    dataverseMetadata: { schemaName: 'x_parent' },
+    fields: { x_name: ORDER_FIELDS.x_name, x_amount: ORDER_FIELDS.x_amount, ownerid: ORDER_FIELDS.ownerid },
+  },
+  x_order: {
+    logicalName: 'x_order',
+    entitySet: 'x_orders',
+    idColumn: 'x_orderid',
+    nameColumn: 'x_name',
+    ownership: 'UserOwned',
+    dataverseMetadata: { schemaName: 'x_order' },
+    relationships: { x_parentid: { entity: 'x_parent', from: 'x_parentid', to: 'x_parentid', many: false } },
+    fields: ORDER_FIELDS,
+  },
+};
+async function calculatedOrders(t, names, rows) {
+  const org = await startOrderPeople(names, { mappings: ORDER_MAPPINGS });
+  ownedFixture(t).add(() => org.close());
+  for (const row of rows) await org.must('POST', 'x_orders', row);
+  const read = async (query, who = 'admin') => {
+    const answer = await org.call(who, 'GET', `x_orders?${query}`);
+    assert.equal(answer.status, 200, `${query}: ${JSON.stringify(answer.body)}`);
+    return answer.body.value;
+  };
+  return { ...org, read };
+}
+
+// @test-kind observation: $orderby and <order> on calculated columns (recorded 2026-12-23, two runs); the order of the rows
+// when the only order is ignored was another one in each run and is not asserted
+test('an order on a calculated column that reads more than its own row is ignored, and the next order works', async (t) => {
+  const { read } = await calculatedOrders(
+    t,
+    ['admin'],
+    [
+      { x_name: 'c', x_amount: 3, x_due: '2026-12-01T00:00:00Z' },
+      { x_name: 'a', x_amount: 1, x_due: '2026-12-03T00:00:00Z' },
+      { x_name: 'd' },
+      { x_name: 'b', x_amount: 2, x_due: '2026-12-02T00:00:00Z' },
+    ],
+  );
+  const names = async (query) => (await read(query)).map((row) => row.x_name).join('');
+  const fetched = (...orders) => {
+    const lines = orders
+      .map(([name, descending]) => `<order attribute="${name}" descending="${descending}" />`)
+      .join('');
+    const xml = `<fetch><entity name="x_order"><attribute name="x_name" />${lines}</entity></fetch>`;
+    return names(`fetchXml=${encodeURIComponent(xml)}`);
+  };
+  assert.equal(await names('$orderby=x_own asc'), 'dabc', 'null first');
+  assert.equal(await names('$orderby=x_own desc'), 'cbad');
+  assert.equal(await fetched(['x_own', false]), 'dabc');
+  for (const column of ['x_chain', 'x_fromparent', 'x_hourstonow', 'x_later', 'x_now']) {
+    assert.equal(await names(`$orderby=${column} asc`), await names(`$orderby=${column} desc`), column);
+    assert.equal(await names(`$orderby=${column} asc,x_name desc`), 'dcba', column);
+    assert.equal(await fetched([column, false]), await fetched([column, true]), column);
+    assert.equal(await fetched([column, false], ['x_name', true]), 'dcba', column);
+  }
+  assert.equal(await names('$filter=x_chain eq 9'), 'c');
+  assert.equal(await names('$filter=x_now gt 2020-01-01T00:00:00Z&$orderby=x_name'), 'abcd');
+});
+
+// @test-kind observation: Now and the differences to it, read at 22:33:14Z (recorded 2026-12-23, two runs)
+test('Now is the time of the request in whole seconds, and a difference to it counts unit boundaries', async (t) => {
+  const dues = [null, '2026-12-24T00:02:50Z', '2026-12-23T20:02:50Z', '2026-12-26T00:32:50Z', '2026-12-21T20:32:50Z'];
+  const { store, read } = await calculatedOrders(
+    t,
+    ['admin'],
+    dues.map((x_due, index) => ({ x_name: `order ${index}`, x_due })),
+  );
+  // Every look at the clock is 400 ms later than the one before.
+  let time = Date.parse('2026-12-23T22:33:14.100Z') - 400;
+  store.clock = { now: () => (time += 400) };
+  const outside = store.outsideReads;
+  const rows = await read('$select=x_now,x_hourstonow,x_hours,x_minutes,x_days,x_later&$orderby=x_name');
+  assert.ok(store.outsideReads > outside, 'an answer with the time in it is never kept');
+  assert.equal(new Set(rows.map((row) => row.x_now)).size, 1, 'one time for all rows');
+  assert.match(rows[0].x_now, /^2026-12-23T22:33:\d\dZ$/);
+  assert.deepEqual(
+    rows.map((row) => [row.x_hourstonow, row.x_hours, row.x_minutes, row.x_days, row.x_later]),
+    [
+      [null, null, null, null, 0],
+      [-2, 2, 89, 1, 1],
+      [2, -2, -151, 0, 0],
+      [-50, 50, 2999, 3, 1],
+      [50, -50, -3001, -2, 0],
+    ],
+  );
+  const [first] = rows;
+  assert.notEqual((await read('$select=x_now'))[0].x_now, first.x_now, 'the next read has its own time');
+});
+
+// @test-kind observation: a caller with Read on the orders and none on the parent table (recorded 2026-12-23, two runs)
+test('a calculated column has its value for a caller who may not read the parent row', async (t) => {
+  const org = await calculatedOrders(t, ['admin', 'reader'], []);
+  await org.assign('reader', await org.role('Reads orders', 'Global', { rights: ['Read'] }));
+  const { x_parentid } = await org.must('POST', 'x_parents', { x_name: 'parent', x_amount: 5 });
+  const bind = { 'x_parentid@odata.bind': `/x_parents(${x_parentid})` };
+  const { x_orderid } = await org.must('POST', 'x_orders', { x_name: 'a', x_amount: 3, ...bind });
+  await org.must('POST', 'x_orders', { x_name: 'b', x_amount: 1, ...bind });
+  for (const who of ['admin', 'reader']) {
+    const values = async (query) => (await org.read(query, who)).map((row) => [row.x_name, row.x_fromparent]);
+    assert.deepEqual(
+      await values('$select=x_name,x_fromparent&$orderby=x_name'),
+      [
+        ['a', 8],
+        ['b', 6],
+      ],
+      who,
+    );
+    assert.deepEqual(await values('$select=x_name,x_fromparent&$filter=x_fromparent eq 8'), [['a', 8]], who);
+    const single = await org.call(who, 'GET', `x_orders(${x_orderid})?$select=x_fromparent`);
+    assert.deepEqual([single.status, single.body.x_fromparent], [200, 8], who);
+    const [up, down] = [await values('$orderby=x_fromparent asc'), await values('$orderby=x_fromparent desc')];
+    assert.deepEqual(up, down, `${who}: the order is ignored`);
+  }
+  for (const route of ['x_parents', `x_orders?$expand=x_parentid`]) {
+    const refused = await org.call('reader', 'GET', route);
+    assert.deepEqual([refused.status, refused.body.error.code], [403, '0x80040220'], route);
+    assert.match(refused.body.error.message, /prvReadx_parent/i, route);
+  }
 });

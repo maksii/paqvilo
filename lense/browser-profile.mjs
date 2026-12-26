@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BROWSER_HANG_GUARD_MS } from '../mirage/lib/browser-launch.mjs';
+import { bounded } from './browser-guard.mjs';
 
 /** A launch port cannot identify a browser reached through an existing CDP endpoint. */
 export function validateDebuggerMode(cdpUrl, debugPort) {
@@ -143,4 +145,62 @@ export function validateBrowserProfile(profile) {
   const relative = path.relative(canonical(root), canonical(folder));
   if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative))
     throw new Error('The selected browser profile must be a child directory inside its user-data root');
+}
+
+const profileDirectoryOf = (profilePath) => profilePath.trim().split(/[\\/]/).findLast(Boolean) ?? '';
+const sameProfileDirectory = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+// A new tab of an attached browser opens in the profile whose window was active last. Its profile is read from the
+// browser's own version page, in a tab opened for the session.
+async function openProfileProbe(context, guardMs) {
+  const page = await bounded(context.newPage(), guardMs);
+  try {
+    const cdp = await bounded(context.newCDPSession(page), guardMs);
+    const { targetInfo } = await bounded(cdp.send('Target.getTargetInfo'), guardMs);
+    await bounded(cdp.detach(), guardMs);
+    await page.goto('chrome://version', { timeout: guardMs });
+    const profilePath = await page.locator('#profile_path').innerText({ timeout: guardMs });
+    return { page, browserContextId: targetInfo.browserContextId, directory: profileDirectoryOf(profilePath) };
+  } catch (error) {
+    await bounded(page.close(), guardMs).catch(() => {});
+    throw new Error(
+      `Cannot read which profile the attached browser opens tabs in (${String(error?.message ?? error).split('\n')[0]}). --profile-directory needs a Chromium-based browser that serves chrome://version.`,
+      { cause: error },
+    );
+  }
+}
+
+/**
+ * The tab of an attached session in the profile directory the selection names. When a new tab opens in another
+ * profile, a tab of each other open profile is activated in turn, which makes that profile the one new tabs open in.
+ * Nothing is launched and no profile data is read: a profile without an open window cannot be selected.
+ */
+export async function openAttachedProfilePage(browser, context, wanted, guardMs = BROWSER_HANG_GUARD_MS) {
+  const session = await bounded(browser.newBrowserCDPSession(), guardMs);
+  try {
+    const tried = new Set();
+    const open = new Set();
+    const settle = async (probe) => {
+      if (sameProfileDirectory(probe.directory, wanted)) return probe.page;
+      tried.add(probe.browserContextId);
+      open.add(probe.directory);
+      await bounded(probe.page.close(), guardMs);
+      return null;
+    };
+    let page = await settle(await openProfileProbe(context, guardMs));
+    if (page) return page;
+    const { targetInfos } = await bounded(session.send('Target.getTargets'), guardMs);
+    for (const target of targetInfos) {
+      if (target.type !== 'page' || tried.has(target.browserContextId)) continue;
+      tried.add(target.browserContextId);
+      await bounded(session.send('Target.activateTarget', { targetId: target.targetId }), guardMs);
+      page = await settle(await openProfileProbe(context, guardMs));
+      if (page) return page;
+    }
+    throw new Error(
+      `The attached browser has no open window of the profile directory "${wanted}" (open: ${[...open].join(', ')}). Open a window of that profile in the attached browser and start again. edge://version or chrome://version shows the directory as the last part of Profile path.`,
+    );
+  } finally {
+    await bounded(session.detach(), guardMs).catch(() => {});
+  }
 }

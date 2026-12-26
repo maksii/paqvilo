@@ -616,12 +616,33 @@ test('notes service lists portal notes and annotation downloads stream the docum
   );
   const download = await get(notes.Records[0].AttachmentUrl);
   assert.equal(download.status, 200);
-  assert.equal(download.headers.get('content-type'), 'text/plain');
+  assert.equal(download.headers.get('content-type'), 'text/plain; charset=utf-8');
   assert.equal(download.headers.get('content-disposition'), "attachment;filename*=UTF-8''evidence.txt");
   assert.equal(download.headers.get('cache-control'), 'private, max-age=3600');
   assert.equal(await download.text(), 'evidence');
   assert.equal((await get(`/_entity/annotation/e0000000-0000-4000-8000-0000000000ff`)).status, 404);
   assert.equal((await post('entity-notes', { regarding: { LogicalName: 'contact', Id: CONTACT } }, {})).status, 403);
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: the /_entity/annotation download writes a space of the file name as %20 and adds "; charset=utf-8" to the note's type, an image shown inline included
+test('a note download keeps the spaces of its name and names the charset of its type', async (t) => {
+  const { app, get } = await fixture(t);
+  const id = 'e0000000-0000-4000-8000-0000000000aa';
+  const state = app.store.snapshot();
+  state.tables.annotation.push({
+    annotationid: id,
+    objectid: { id: CONTACT, logical_name: 'contact' },
+    objecttypecode: 'contact',
+    subject: 'Invented note',
+    filename: 'two words ä.png',
+    mimetype: 'image/png',
+    documentbody: Buffer.from('invented').toString('base64'),
+  });
+  await app.store.replaceState(state);
+  const download = await get(`/_entity/annotation/${id}/${SITE}`);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get('content-type'), 'image/png; charset=utf-8');
+  assert.equal(download.headers.get('content-disposition'), "inline;filename*=UTF-8''two%20words%20%C3%A4.png");
 });
 
 test('anti-forgery token endpoint returns the native hidden input', async () => {
@@ -992,7 +1013,7 @@ test('a list with only a portal-user filter attribute applies it for every reque
   }
 });
 
-// @test-kind security: a note attachment whose media type is not a valid one is served as application/octet-stream, stored or not.
+// @test-kind security: a note attachment whose media type is not a valid one is served as application/octet-stream, stored or not. The download's charset after the type is as recorded on a Power Pages site (2026-12-24, two runs).
 test('a note attachment with a control character in its media type downloads as application/octet-stream', async (t) => {
   const { app, post, get } = await fixture(t);
   const state = app.store.snapshot();
@@ -1029,7 +1050,7 @@ test('a note attachment with a control character in its media type downloads as 
   ]) {
     const download = await get(`/_entity/annotation/${noteId}/${SITE}`);
     assert.equal(download.status, 200);
-    assert.equal(download.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(download.headers.get('content-type'), 'application/octet-stream; charset=utf-8');
     assert.equal(await download.text(), body);
   }
 });

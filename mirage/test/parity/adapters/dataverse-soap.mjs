@@ -4,6 +4,7 @@
 // infoset (xml-infoset.mjs) so that prefix naming, declarations and spacing do not count as differences.
 // Only `input` drives the codec. Each envelope is decoded on its own (the direct and renamed prefix forms).
 import { decodeValue, encodeValue, NS, parseEnvelope } from '../../../lib/dataverse-soap-xml.mjs';
+import { openUpstreamReplay } from '../upstream-replay.mjs';
 import { xmlInfoset } from './xml-infoset.mjs';
 
 // The .NET type the SDK reports for each Mirage canonical type name. Fixed for every case of the surface.
@@ -62,6 +63,11 @@ function project(xml) {
  * @param {{ declaredType: string, xmlDirect: string, xmlRenamed: string }} input recorded input of one case
  * @returns {Promise<{ direct: object, renamed: object }>} the decode of each envelope, in the oracle's shape
  */
-export default async function run(input) {
+async function run(input) {
   return { direct: project(input.xmlDirect), renamed: project(input.xmlRenamed) };
+}
+
+/** One session for a case file: the stateless codec, or the upstream suites' organization (upstream-replay.mjs). */
+export async function open(context) {
+  return context?.suite?.startsWith('upstream-') ? openUpstreamReplay() : { run, close: async () => {} };
 }

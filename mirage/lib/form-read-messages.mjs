@@ -7,7 +7,10 @@
 // - an update save: a RetrieveMultiple naming only the record id before the Update; a multistep step update also
 //   Retrieves the record before its Update;
 // - a multistep page of a signed-in contact: RetrieveMultiple of the contact's latest active adx_webformsession of the
-//   form, and before each session Update a RetrieveMultiple of that active session.
+//   form, and before each session Update a RetrieveMultiple of that active session;
+// - an insert save whose lookup names a record (recorded 2026-12-24, two runs): a RetrieveMultiple of that record by its id,
+//   then, under a table permission that is not Global, the same one with the permission's filter, then the Create. An
+//   empty lookup sends neither.
 // The FetchXML texts are the captured ones, with the table, key column and ids of the request.
 const xml = (value) =>
   String(value ?? '')
@@ -28,6 +31,10 @@ export const recordIdFilter = (idColumn, id) =>
 /** The save's existence read: the record id only. */
 export const recordExistsFetch = (entity, idColumn, id) =>
   `<fetch mapping="logical"><entity name="${xml(entity)}"><filter><condition attribute="${xml(idColumn)}" operator="eq" value="${xml(id)}" /></filter></entity></fetch>`;
+
+/** The read of the record a posted lookup names. */
+export const postedLookupFetch = (entity, idColumn, id) =>
+  `<fetch><entity name="${xml(entity)}"><filter><condition attribute="${xml(idColumn)}" operator="eq" value="${xml(id)}" /></filter></entity></fetch>`;
 
 /** The form's data read: every attribute of the record. */
 export const formDataFetch = (entity, idColumn, id) =>

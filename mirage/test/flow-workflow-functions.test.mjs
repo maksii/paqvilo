@@ -225,7 +225,7 @@ const tryCatch = (catchActions) =>
     Catch: { type: 'Scope', runAfter: { Try: ['Failed', 'TimedOut'] }, actions: catchActions },
   });
 
-// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: result() of a scope answered a succeeded Compose with code OK and its outputs; a Compose whose int() expression failed with status Failed, code BadRequest, error code InvalidTemplate and no outputs; and the Compose after it, skipped by runAfter, with code ActionSkipped, error code ActionConditionFailed, the skip message asserted here and no outputs; every entry carried clientTrackingId = workflow().run.name. The failed entry's message is the local one, and the division failure here stands for the measured conversion failure.
+// @test-kind observation: three runs of a connection-less probe flow in one hosted Power Automate environment, compared by hand: result() of a scope answered a succeeded Compose with code OK and its outputs; a Compose whose int() expression failed with status Failed, code BadRequest, error code InvalidTemplate and no outputs; and the Compose after it, skipped by runAfter, with code ActionSkipped, error code ActionConditionFailed, the skip message asserted here and no outputs; every entry carried clientTrackingId = workflow().run.name. The message around the reason is the one hosted flows gave on 2026-12-22; the reason is the local one, and the division failure here stands for the measured conversion failure.
 test('result() answers the direct children of a completed Scope for a Catch scope to filter', () => {
   const definition = tryCatch({
     Failures: {
@@ -267,7 +267,11 @@ test('result() answers the direct children of a completed Scope for a Catch scop
     clientTrackingId: run.actions.Run.outputs,
     code: 'BadRequest',
     status: 'Failed',
-    error: { code: 'InvalidTemplate', message: 'Division by zero.' },
+    error: {
+      code: 'InvalidTemplate',
+      message:
+        "Unable to process template language expressions in action 'Bad' inputs at line '0' and column '0': 'Division by zero.'.",
+    },
   });
   assert.deepEqual(all[2], {
     name: 'Never',
@@ -290,7 +294,7 @@ test('result() answers the direct children of a completed Scope for a Catch scop
   );
   assert.match(run.actions.Message.outputs, /Division by zero/);
 });
-test('result() refuses an unknown, unfinished or loop scope', () => {
+test('result() refuses an unknown or unfinished scope', () => {
   const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
   const run = (actions) =>
     executeFlowDefinition({ definition: button(actions), input: {}, store, context: { background: true } });
@@ -299,23 +303,80 @@ test('result() refuses an unknown, unfinished or loop scope', () => {
       ...actions,
       After: { type: 'Compose', runAfter: { [name]: ['Failed'] }, inputs: 'caught' },
     }).actions;
-    return outputs[name].outputs.error;
+    return outputs[name].error;
   };
-  assert.equal(
-    failure({ Read: { type: 'Compose', inputs: "@result('Missing')" } }, 'Read').code,
-    'LocalFlowExpression',
-  );
+  assert.equal(failure({ Read: { type: 'Compose', inputs: "@result('Missing')" } }, 'Read').code, 'InvalidTemplate');
   const inner = run({
     Try: { type: 'Scope', actions: { Self: { type: 'Compose', inputs: "@result('Try')" } } },
     After: { type: 'Compose', runAfter: { Try: ['Failed'] }, inputs: 'caught' },
   }).actions;
-  assert.equal(inner.Self.outputs.error.code, 'LocalFlowExpression');
-  const loop = run({
-    Loop: { type: 'Foreach', foreach: '@createArray(1)', actions: { Each: { type: 'Compose', inputs: 1 } } },
-    Read: { type: 'Compose', runAfter: { Loop: ['Succeeded'] }, inputs: "@result('Loop')" },
-    After: { type: 'Compose', runAfter: { Read: ['Failed'] }, inputs: 'caught' },
-  }).actions;
-  assert.equal(loop.Read.outputs.error.code, 'LocalFlowUnsupported');
+  assert.equal(inner.Self.error.code, 'InvalidTemplate');
+});
+
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#loop, answered one entry for each action directly in the loop, whose outputs hold the result of that action in the one turn it took. The other members of an entry and the order of several turns were recorded on hosted flows, 2026-12-23, two runs, and the status over all turns, 2026-12-24, two runs (flow-result-loops.test.mjs and flow-result-branches.test.mjs); the nested loop follows that shape.
+test('result() of a Foreach lists the turns of each action directly in it', () => {
+  const store = new DataStore({ state: emptyState(), clock: fixedClock(START), ids: sequentialIds() });
+  const loops = (runtimeConfiguration) =>
+    executeFlowDefinition({
+      definition: button({
+        Loop: {
+          type: 'Foreach',
+          foreach: '@createArray(2, 0, 1)',
+          ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
+          actions: {
+            Divide: { type: 'Compose', inputs: "@div(4, items('Loop'))" },
+            Next: { type: 'Compose', runAfter: { Divide: ['Succeeded'] }, inputs: "@outputs('Divide')" },
+            Inner: {
+              type: 'Foreach',
+              foreach: "@createArray('a', 'b')",
+              actions: { Name: { type: 'Compose', inputs: "@concat(items('Inner'), items('Loop'))" } },
+            },
+            Names: { type: 'Compose', runAfter: { Inner: ['Succeeded'] }, inputs: "@result('Inner')" },
+          },
+        },
+        Read: { type: 'Compose', runAfter: { Loop: ['Failed'] }, inputs: "@result('Loop')" },
+      }),
+      input: {},
+      store,
+      context: { background: true },
+    }).actions.Read.outputs;
+  for (const settings of [undefined, { concurrency: { repetitions: 3 } }]) {
+    const all = loops(settings);
+    assert.deepEqual(
+      all.map(({ name, code, status, repetitionCount }) => [name, code, status, repetitionCount]),
+      [
+        ['Divide', 'NotSpecified', 'Failed', 3],
+        ['Next', 'ActionSkipped', 'Skipped', 3],
+        ['Inner', 'NotSpecified', 'Succeeded', 3],
+        ['Names', 'NotSpecified', 'Succeeded', 3],
+      ],
+    );
+    const [divide, next, , names] = all.map((entry) => entry.outputs);
+    assert.deepEqual(
+      divide.map(({ name, status, outputs, error }) => [name, status, outputs, error?.code]),
+      [
+        ['Divide', 'Succeeded', 2, undefined],
+        ['Divide', 'Failed', undefined, 'InvalidTemplate'],
+        ['Divide', 'Succeeded', 4, undefined],
+      ],
+    );
+    assert.deepEqual(
+      next.map(({ status, code }) => [status, code]),
+      [
+        ['Succeeded', 'OK'],
+        ['Skipped', 'ActionSkipped'],
+        ['Succeeded', 'OK'],
+      ],
+    );
+    assert.deepEqual(
+      names.map(({ outputs: [{ outputs }] }) => outputs.map((turn) => turn.outputs)),
+      [
+        ['a2', 'b2'],
+        ['a0', 'b0'],
+        ['a1', 'b1'],
+      ],
+    );
+  }
 });
 
 test('result() omits the outputs of a secure action and keeps its timestamps across a resume', async (t) => {
@@ -401,6 +462,28 @@ test('a row trigger accepts a concurrency runs limit, since committed-event runs
   const request = button({ Note: { type: 'Compose', inputs: 1 } });
   request.triggers.manual.runtimeConfiguration = { concurrency: { runs: 1 } };
   assert.equal(inspectFlowTrigger(request).supported, false);
+});
+
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#child:http-secured-trigger, ran a flow whose HTTP request trigger secures its outputs. The refused settings are Mirage's own limit: they are not recorded.
+test('an HTTP request trigger accepts secured outputs and no other secured data', () => {
+  const errors = (kind, runtimeConfiguration) =>
+    inspectFlowTrigger({
+      triggers: { manual: { type: 'Request', kind, inputs: { schema: {} }, runtimeConfiguration } },
+      actions: { Note: { type: 'Compose', inputs: 1 } },
+    }).errors;
+  const secured = (...properties) => ({ secureData: { properties } });
+  assert.deepEqual(errors('Http', secured('outputs')), []);
+  for (const [kind, setting] of [
+    ['Http', secured('inputs')],
+    ['Http', secured('inputs', 'outputs')],
+    ['Http', { ...secured('outputs'), concurrency: { runs: 1 } }],
+    ['Button', secured('outputs')],
+  ])
+    assert.match(
+      errors(kind, setting).join(' '),
+      /Unsupported source trigger setting: runtimeConfiguration/,
+      kind + JSON.stringify(setting),
+    );
 });
 
 test('an action accepts a Disabled static result and still runs; an Enabled one stays refused', () => {

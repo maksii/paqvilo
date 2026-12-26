@@ -20,6 +20,7 @@ test('source facts preserve lexemes and refuse conflicting nested property spell
   assert.equal(dataverseScalarCause(1, 'Edm.String', { numericLexeme: facts('c', 1) }), null);
 });
 
+// @test-kind unproven: the payload reader also reads bodies that are not strict JSON, so an unparsable source yields no lexical facts instead of a parser error
 test('reader source parsing is lazy and remains bounded to each actual JSON request', () => {
   const context = dataverseHttpReaderContext({
     method: 'PATCH',
@@ -29,7 +30,7 @@ test('reader source parsing is lazy and remains bounded to each actual JSON requ
   });
   assert.equal(context.ieee754Compatible, true);
   assert.equal(context.recordPayload, true);
-  assert.throws(() => context.numberLexemeFor('quantity', 1), SyntaxError);
+  assert.equal(context.numberLexemeFor('quantity', 1), undefined);
   const unrelated = dataverseHttpReaderContext({
     method: 'POST',
     route: { kind: 'action' },

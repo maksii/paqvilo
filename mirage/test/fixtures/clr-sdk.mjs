@@ -22,6 +22,8 @@ const PREPARED_SDK = fileURLToPath(
 
 const TOOLCHAIN = clrToolchain();
 const DOTNET = TOOLCHAIN?.kind === 'dotnet';
+/** Whether plug-ins run on .NET Framework here, whose HTTP stack differs from modern .NET. */
+export const CLR_FRAMEWORK = Boolean(TOOLCHAIN) && !DOTNET;
 const sdkPrepared = () => fs.existsSync(path.resolve(process.env.PAQ_TEST_XRM_SDK || PREPARED_SDK));
 // Parity tests whose oracle is a .NET Framework program they compile with the Windows compiler or start directly: their
 // recorded expectations are .NET Framework runs, so they stay on Windows. Each test file runs in its own process, so the

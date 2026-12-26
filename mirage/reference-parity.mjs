@@ -1,4 +1,8 @@
+import { printableText } from '../lense/printable.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
 import { isEntryPoint } from '../lense/entry-point.mjs';
+import { endOnLostReader } from '../lense/signal-forwarding.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -178,11 +182,22 @@ export function normalizeContract(body, contract) {
     bridge: suppliedBridge,
     localSession,
     localVisitor,
+    ...unknown
   } = requiredArgument(
     'compareReferenceContracts(options)',
     'an options object with localUrl, origin, cdpUrl, contracts and outputDir',
   ),
 ) {
+  assertKnownOptions('compareReferenceContracts(options)', unknown, [
+    'localUrl',
+    'origin',
+    'cdpUrl',
+    'contracts',
+    'outputDir',
+    'bridge',
+    'localSession',
+    'localVisitor',
+  ]);
   const { local, reference } = validateComparisonOrigins(localUrl, origin);
   validateContractPlan(contracts);
   if (!outputDir) throw new Error('Supply an ignored evidence output directory.');
@@ -324,7 +339,8 @@ export function normalizeContract(body, contract) {
 }
 
 if (process.argv[1] && isEntryPoint(import.meta.url)) {
-  // `process.argv[1] &&` stays: a dismissed CodeQL alert above is matched by the text that follows its line.
+  // This condition stays as it is: a dismissed CodeQL alert above is matched by the text that follows its line.
+  endOnLostReader();
   try {
     const values = parseToolArgs('reference-parity', toolArguments('reference-parity'));
     assertToolOptions('reference-parity', values, ['local', 'origin', 'cdp']);
@@ -344,10 +360,10 @@ if (process.argv[1] && isEntryPoint(import.meta.url)) {
       outputDir: values.output,
       localVisitor,
     });
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(reportResult(report, report.passed === true), null, 2));
     process.exitCode = report.passed ? 0 : 1;
   } catch (cause) {
-    console.error(cause.message);
+    console.error(printableText(cause.message));
     process.exitCode = 1;
   }
 }

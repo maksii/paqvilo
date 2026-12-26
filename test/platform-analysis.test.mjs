@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { tempDirSync } from './fixture.mjs';
 import { analyzeProject, analysisRules } from '../lense/analysis/index.mjs';
 import { collectAnalysisInputs } from '../lense/analysis/inventory.mjs';
-import { configuredAnalysisRoots } from '../lense/analysis/project.mjs';
+import { configuredAnalysisSources } from '../lense/analysis/project.mjs';
 import { analysisCapabilities } from '../lense/analysis/capabilities.mjs';
 import { writeSolutionAssetEntries } from '../mirage/lib/dataverse-solution-assets.mjs';
+
+const configuredAnalysisRoots = (cfg) => configuredAnalysisSources(cfg).sourceRoots;
 
 function fixture(t, files = {}) {
   const root = tempDirSync('paq-platform-quality-');
@@ -150,6 +152,113 @@ test('declared project, Solution, app and Canvas roots are selected without impo
     roots.map((entry) => entry.path),
     ['portal', 'project.json', 'solution', 'code', 'canvas.msapp'].map((name) => path.join(root, name)),
   );
+});
+
+test('inherited source kinds use the declaring folder, explicit lists replace defaults and project links cannot loop', (t) => {
+  const project = 'version: 2\nextends: ../settings/catalogue.yml\nruntime: { kind: model-driven }\n';
+  const root = fixture(t, {
+    'settings/catalogue.yml': `sourceRoot: ../checkout
+defaultSite: direct
+defaults:
+  mirage:
+    solutionRoots: [schema]
+    codeApps: [{ name: invented, dir: code }]
+    canvas: { sources: [canvas] }
+sites:
+  linked:
+    mirage: { project: ../linked/project.yml }
+  direct:
+    source: site
+    mirage: { project: ../launch/direct.yml }
+`,
+    'launch/direct.yml': project,
+    'launch/linked.yml': project + 'site: linked\ncanvas: { enabled: true }\n',
+    'launch/custom.yml': project + 'solutions: [own]\nportals: []\ncodeApps: []\ncanvas: { sources: [pictures] }\n',
+    'linked/project.yml': 'version: 2\nportals: [{ path: portal }]\ncodeApps: [{ name: app, dir: app }]\n',
+  });
+  const selection = (file) =>
+    configuredAnalysisRoots({ configDir: root, mirageConfig: { project: path.join(root, 'launch', file) } }).map(
+      (entry) => [entry.kind, path.relative(root, entry.path).replaceAll('\\', '/')],
+    );
+  assert.deepEqual(selection('direct.yml'), [
+    ['project', 'launch/direct.yml'],
+    ['portal', 'checkout/site'],
+    ['solution', 'checkout/schema'],
+    ['code-app', 'settings/code'],
+    ['canvas', 'settings/canvas'],
+  ]);
+  assert.deepEqual(selection('linked.yml'), [
+    ['project', 'launch/linked.yml'],
+    ['portal', 'linked/portal'],
+    ['solution', 'checkout/schema'],
+    ['code-app', 'linked/app'],
+    ['canvas', 'settings/canvas'],
+  ]);
+  assert.deepEqual(selection('custom.yml'), [
+    ['project', 'launch/custom.yml'],
+    ['solution', 'launch/own'],
+    ['canvas', 'launch/pictures'],
+  ]);
+});
+
+test('an inherited catalogue must be local and identify an existing site unambiguously', (t) => {
+  const root = fixture(t, {
+    'catalogue.yml': 'sites: { sample: {} }\n',
+    'broken.yml': 'sites: [VERY-PRIVATE-CANARY\n',
+  });
+  const project = path.join(root, 'project.yml');
+  for (const [metadata, message] of [
+    ['extends: catalogue.yml\nsite: missing', /Unknown site/],
+    ['extends: catalogue.yml\ncatalogue: catalogue.yml', /either catalogue or extends/],
+    ['extends: https://unreachable.invalid/private', /local file/],
+    ['extends: broken.yml', /not valid YAML/],
+  ]) {
+    fs.writeFileSync(project, 'version: 2\nruntime: { kind: dataverse-api }\n' + metadata + '\n');
+    assert.throws(
+      () => configuredAnalysisRoots({ configDir: root, mirageConfig: { project } }),
+      (error) => message.test(error.message) && !/VERY-PRIVATE-CANARY|unreachable\.invalid/.test(error.message),
+    );
+  }
+});
+
+test('a project can raise the inherited root budget and a lower command limit labels only inspected roots', async (t) => {
+  const { analyzeConfigured } = await import('../lense/commands/analyze.mjs');
+  const names = Array.from({ length: 128 }, (_, index) => 'schema' + index);
+  const root = fixture(t, {
+    'catalogue.yml': `sites:
+  sample:
+    analysis: { limits: { roots: 129 } }
+    mirage: { solutionRoots: [${names.join(', ')}] }
+`,
+    'project.yml': 'version: 2\nextends: catalogue.yml\nsite: sample\nruntime: { kind: dataverse-api }\n',
+    ...Object.fromEntries(
+      names.map((name) => [
+        name + '/Other/Solution.xml',
+        '<SolutionManifest><Version>1.0.0.0</Version></SolutionManifest>',
+      ]),
+    ),
+  });
+  const cfg = { configDir: root, mirageConfig: { project: path.join(root, 'project.yml') } };
+  const { analysis } = analyzeConfigured(cfg, 'error');
+  assert.equal(analysis.complete, true);
+  assert.equal(analysis.coverage.roots.length, 129);
+  const limited = analyzeConfigured(cfg, 'error', { limits: { roots: 2 } });
+  assert.deepEqual(limited.analysis.coverage.exhaustedLimits, ['roots']);
+  assert.equal(limited.labelRoots.length, 2);
+});
+
+test('a project cannot bypass the metadata size limit through a catalogue, personal YAML or .env', (t) => {
+  const root = fixture(t, {
+    'catalogue.yml': 'sites: { sample: {} }\n',
+    'project.yml': 'version: 2\nextends: catalogue.yml\nsite: sample\nruntime: { kind: model-driven }\n',
+  });
+  const cfg = { configDir: root, mirageConfig: { project: path.join(root, 'project.yml') } };
+  for (const name of ['.env', 'paqvilo.config.local.yml', 'catalogue.yml']) {
+    const file = path.join(root, name);
+    fs.appendFileSync(file, '# ' + 'x'.repeat(2 * 1024 * 1024));
+    assert.throws(() => configuredAnalysisRoots(cfg), /read limit/, name);
+    fs.unlinkSync(file);
+  }
 });
 
 test('source roots share byte and directory budgets and disclose every uninspected root', (t) => {
@@ -521,4 +630,36 @@ test('Doctor readiness never echoes malformed project JSON through an independen
   );
   assert.doesNotMatch(output, /PRIVATE|Unexpected token/);
   assert.equal(JSON.parse(output).reports[0].mirage.project.ready, false);
+});
+
+// @test-kind observation: recorded 2026-12-22, two runs: with only x_region in Webapi/<table>/fields, a correct x_Region@odata.bind answers 403 90040101
+test('a field list that names a bound navigation only in another letter case is reported', (t) => {
+  const script = 'const body = { "x_Region@odata.bind": "/x_regions(1)", "x_parent@odata.bind": null };\n';
+  const setting = (table, value) => `- name: Webapi/${table}/fields\n  value: ${value}\n`;
+  const root = fixture(t, {
+    'other/sitesetting.yml': setting('x_order', 'x_name,x_region,x_parent'),
+    'other/page.js': script,
+    'exact/sitesetting.yml': setting('x_order', 'x_name,x_region,x_Region,x_parent'),
+    'exact/page.js': script,
+    'elsewhere/sitesetting.yml': setting('x_order', 'x_name,x_region') + setting('x_stop', 'x_Region'),
+    'elsewhere/page.js': script,
+    'unresolved/sitesetting.yml': setting('x_order', 'x_name,x_region') + setting('x_stop', '${FIELDS}'),
+    'unresolved/page.js': script,
+    'unbound/sitesetting.yml': setting('x_order', 'x_name,x_region'),
+    'view/sitesetting.yml':
+      setting('x_order', 'x_name,x_region') + '- name: Webapi/x_order/UseFieldsFromView\n  value: true\n',
+    'view/page.js': script,
+  });
+  const { findings } = analyzeProject(null, {
+    sourceRoots: ['other', 'exact', 'elsewhere', 'unresolved', 'unbound', 'view'].map((id) => ({
+      id,
+      path: path.join(root, id),
+    })),
+  });
+  const reported = findings.filter((finding) => finding.ruleId === 'PP-API-005');
+  assert.deepEqual(
+    reported.map(({ file, field }) => ({ file, field })),
+    [{ file: 'other/sitesetting.yml', field: 'value' }],
+  );
+  assert.match(reported[0].message, /Listed: x_region; sent: x_Region\.$/);
 });

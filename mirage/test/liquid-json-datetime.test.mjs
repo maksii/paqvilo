@@ -1,4 +1,4 @@
-// @test-kind observation: a hosted Power Pages web template (en-US, signed in) rendered `"{{ row.<DateTime column> | json }}"` as the column's plain output text inside the template's quotes, like `{{ row.<other DateTime column> }}` beside it, and the body parsed as JSON; date-only-format DateTime columns rendered as midnight ("1/1/2026 12:00:00 AM"); `json` on a string still added quotes
+// @test-kind observation: a hosted Power Pages web template (en-US, signed in) rendered `"{{ row.<DateTime column> | json }}"` as the column's plain output text inside the template's quotes, like `{{ row.<other DateTime column> }}` beside it, and the body parsed as JSON; date-only-format DateTime columns rendered as midnight ("1/1/2026 12:00:00 AM"); recorded again 2026-11-08 and 2026-12-22: the filter hands on every input
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { drainFixture } from '../testing/owned-fixture.mjs';
@@ -6,15 +6,15 @@ import { monitorPortal, monitorState, startMonitorRuntime } from './support/moni
 
 const id = (n) => `22222222-2222-4222-8222-${String(n).padStart(12, '0')}`;
 
-test('json writes an entity DateTime (date-only stored too) as its plain Liquid output; strings, nil, numbers and booleans keep their JSON', async (t) => {
+test('json hands on a DateTime column (date-only stored too) as its plain Liquid output, like every other value', async (t) => {
   const closers = [];
   t.after(() => drainFixture(closers));
   const fetch = `<fetch><entity name="x_item"><attribute name="x_start"/><attribute name="x_end"/><attribute name="x_name"/><attribute name="x_due"/><attribute name="x_code"/><order attribute="x_itemid"/></entity></fetch>`;
   const source =
     `{% fetchxml q %}${fetch}{% endfetchxml %}{% assign row = q.results.entities[0] %}` +
-    `{"start": "{{ row.x_start | json }}", "end": "{{ row.x_end }}", "name": {{ row.x_name | json }},` +
-    ` "due": "{{ row.x_due | json }}", "dueText": "{{ row.x_due }}", "code": {{ row.x_code | json }},` +
-    ` "missing": {{ row.x_missing | json }}, "number": {{ 2 | json }}, "flag": {{ true | json }}}`;
+    `{"start": "{{ row.x_start | json }}", "end": "{{ row.x_end }}", "name": "{{ row.x_name | json }}",` +
+    ` "due": "{{ row.x_due | json }}", "dueText": "{{ row.x_due }}", "code": "{{ row.x_code | json }}",` +
+    ` "missing": "{{ row.x_missing | json }}", "number": {{ 2 | json }}, "flag": {{ true | json }}}`;
   const files = monitorPortal({ name: 'Dates', fields: 'x_name,x_start,x_end,x_due,x_code', source });
   files['Main.pagetemplate.yml'] += '\nadx_usewebsiteheaderandfooter: false';
   files['Main.webtemplate.yml'] += '\nadx_mimetype: application/json';
@@ -56,7 +56,7 @@ test('json writes an entity DateTime (date-only stored too) as its plain Liquid 
     due: '1/1/2026 12:00:00 AM',
     dueText: '1/1/2026 12:00:00 AM',
     code: '2026-01-01',
-    missing: null,
+    missing: '',
     number: 2,
     flag: true,
   });

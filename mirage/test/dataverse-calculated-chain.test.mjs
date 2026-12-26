@@ -80,6 +80,7 @@ test('a chained calculated column reads the same value whatever $select lists an
   assert.ok(diagnostics.every((entry) => /more than 5 chained calculated columns/.test(entry.message)));
 });
 
+// @test-kind unproven: local chain-bound model; a sum over values that are all null is left out of the row, as the recorded native $apply sum over no values answers {}
 test('$filter, FetchXML and $apply see the same chain bound as the projection', async (t) => {
   const { ids, json, request, diagnostics } = await setup(t);
   // The boundary column (a chain of five) computes on every surface.
@@ -99,7 +100,7 @@ test('$filter, FetchXML and $apply see the same chain bound as the projection', 
     200,
   );
   assert.equal(Number(sums.value[0].five), 21);
-  assert.equal(Number(sums.value[0].six), 0); // c6 reads null on every row: nothing to add
+  assert.equal(Object.hasOwn(sums.value[0], 'six'), false); // c6 reads null on every row: the sum is null and left out
   assert.equal(Number(sums.value[0].one), 13);
   assert.deepEqual(unsupported(diagnostics), ['c6', 'c7']);
 });

@@ -10,6 +10,8 @@
 // mismatches raise the .NET exception that renders as "Liquid error: ...".
 import sanitize from 'sanitize-html';
 import { parseFragment, serializeOuter } from 'parse5';
+import { formatNetNumber, numberCulture } from './liquid-number-format.mjs';
+import { baseCurrencyText } from './record-currency.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import {
@@ -43,16 +45,7 @@ import {
   safeTypeInsensitiveEqual,
   numberToNetString,
 } from './liquid-dotnet.mjs';
-import {
-  LiquidHash,
-  KeyValuePair,
-  LiquidDrop,
-  isEnumerable,
-  toList,
-  formatItem,
-  isPlainObject,
-  ownKey,
-} from './liquid-engine.mjs';
+import { LiquidHash, LiquidDrop, isEnumerable, toList, formatItem, isPlainObject, ownKey } from './liquid-engine.mjs';
 
 // ---- Strainer signatures
 /**
@@ -64,7 +57,9 @@ import {
  * (Strainer.Extend) and otherwise adds its overloads. One string per overload, in Strainer order:
  * `@context` is a Context parameter, `?` marks a parameter with a default value, and the first
  * other parameter is the filter input. LiquidContext.invokeFilter applies Strainer.Invoke's
- * argument-count rules with them; filters without an entry (json, html_safe_escape) are not checked.
+ * argument-count rules with them; filters without an entry (html_safe_escape) are not checked.
+ *
+ * Power Pages has no `json` filter: every recorded input comes back unchanged (2026-11-08 and 2026-12-22).
  */
 export const FILTER_SIGNATURES = Object.freeze({
   abs: ['@context, input'],
@@ -86,7 +81,8 @@ export const FILTER_SIGNATURES = Object.freeze({
   ceil: ['value'],
   compact: ['input'],
   concat: ['first, second'],
-  currency: ['@context, input, languageTag?', '@context, value, record, attribute, format?'],
+  // Recorded 2026-11-08, 2026-12-22 and 2026-12-24: no overload takes a culture, a record or a column alone.
+  currency: ['@context, value, record, attribute, format?'],
   current_sort: ['sortExpression, attribute'],
   date: ['@context, input, format'],
   date_add_days: ['date, value'],
@@ -105,6 +101,7 @@ export const FILTER_SIGNATURES = Object.freeze({
   default: ['input, default'],
   divided_by: ['@context, input, operand'],
   downcase: ['input'],
+  encode: ['input'],
   escape: ['input'],
   escape_once: ['input'],
   except: ['input, key, value'],
@@ -187,7 +184,6 @@ export function createFilterSignatures(host = {}) {
   return host.filterRegistration === 'observed'
     ? {
         ...FILTER_SIGNATURES,
-        currency: ['@context, value, record, attribute, format?'],
         // Recorded natively (power-pages-recorded-20261111 wrong-arg-count-slice; followup slice-no-argument):
         // the missing parameter of slice is reported as 'start'.
         slice: ['@context, input, start, length?'],
@@ -350,6 +346,21 @@ function strictEquals(a, b) {
   if (isNumber(a) && isNumber(b)) return numberKind(a) === numberKind(b) && safeTypeInsensitiveEqual(a, b);
   if (isDate(a) && isDate(b)) return a.getTime() === b.getTime();
   return a === b;
+}
+/**
+ * The Map key of a value whose equality is strictEquals: a number by its .NET type and exact value (5 and 5.0 differ,
+ * 5.0 and 5.00 do not), a date by its time, nil and undefined alike, everything else as it is. NaN equals itself, as
+ * Double.Equals answers.
+ */
+function equalityKey(value) {
+  if (value == null) return null;
+  if (typeof value === 'string') return `s:${value}`;
+  if (isNumber(value)) {
+    const kind = numberKind(value);
+    return `n:${kind}:${kind === 'decimal' ? NetDecimal.from(value) : String(value)}`;
+  }
+  if (isDate(value)) return `d:${value.getTime()}`;
+  return value;
 }
 /** Comparer<object>.Default ordering used by LINQ OrderBy. */
 function compareForOrder(a, b) {
@@ -567,64 +578,6 @@ function fileSize(value, precision) {
   const scaled = bytes / 1024 ** pow;
   return `${pow === 0 ? scaled.toFixed(0) : scaled.toFixed(precision)} ${units[pow]}`;
 }
-/** decimal.ToString("N<decimals>", en-US) with AwayFromZero midpoint formatting. */
-function formatN(value, decimals) {
-  const decimal = NetDecimal.from(value);
-  const scaled =
-    decimal.scale > decimals
-      ? (() => {
-          const factor = 10n ** BigInt(decimal.scale - decimals);
-          let q = decimal.mantissa / factor;
-          const r = decimal.mantissa % factor;
-          if ((r < 0n ? -r : r) * 2n >= factor) q += decimal.mantissa < 0n ? -1n : 1n;
-          return new NetDecimal(q, decimals);
-        })()
-      : new NetDecimal(decimal.mantissa * 10n ** BigInt(decimals - decimal.scale), decimals);
-  const text = scaled.toFixedString();
-  const negative = text.startsWith('-');
-  const [whole, fraction] = text.replace('-', '').split('.');
-  const groups = [];
-  for (let end = whole.length; end > 0; end -= 3) groups.push(whole.slice(Math.max(0, end - 3), end));
-  const grouped = groups.reverse().join(','); // NOSONAR: retain in-place receiver mutation and ordering
-  const sign = negative ? '-' : '',
-    suffix = fraction ? '.' + fraction : '';
-  return sign + grouped + suffix;
-}
-/** .NET numeric format strings used by the `format` filter (subset: N/F/C/P/D and custom 0/#). */
-function formatNumberString(value, format) {
-  const decimal = NetDecimal.from(value);
-  const m = /^([NnFfCcPpDd])(\d*)$/.exec(format ?? '');
-  if (m) return formatStandardNumber(decimal, m);
-  if (/^[0#,.]+$/.test(format ?? '')) return formatCustomNumber(decimal, format);
-  throw new LiquidError('Format specifier was invalid.', 'System.FormatException');
-}
-function formatStandardNumber(decimal, match) {
-  let precision;
-  if (match[2] === '') precision = /[Dd]/.test(match[1]) ? 0 : 2;
-  else precision = Number(match[2]);
-  if (/[Nn]/.test(match[1])) return formatN(decimal, precision);
-  if (/[Ff]/.test(match[1])) return formatN(decimal, precision).replaceAll(',', '');
-  if (/[Cc]/.test(match[1])) {
-    const text = formatN(decimal, precision);
-    return text.startsWith('-') ? `($${text.slice(1)})` : `$${text}`;
-  }
-  if (/[Pp]/.test(match[1])) return `${formatN(decimalMultiply(decimal, 100), precision)} %`;
-  return String(Math.trunc(decimal.valueOf())).padStart(precision, '0');
-}
-function formatCustomNumber(decimal, format) {
-  const [, fractionPattern = ''] = format.split('.');
-  const required = (fractionPattern.match(/0/g) ?? []).length;
-  const optional = (fractionPattern.match(/#/g) ?? []).length;
-  let text = formatN(decimal, required + optional);
-  if (!format.includes(',')) text = text.replaceAll(',', '');
-  if (optional) {
-    const [whole, fraction = ''] = text.split('.');
-    const trimmed = fraction.slice(0, required) + stripTrailingCharacter(fraction.slice(required), '0');
-    text = trimmed ? `${whole}.${trimmed}` : whole;
-  }
-  return text;
-}
-
 // ---- html_safe_escape: closest local equivalent of the managed HTML sanitizer.
 function sanitizeHtml(input, { htmlSafeInput } = {}) {
   return sanitize(String(input), {
@@ -681,69 +634,6 @@ function htmlVoidSerialization(markup) {
   for (const replacement of replacements.toSorted((a, b) => b.start - a.start))
     markup = markup.slice(0, replacement.start) + replacement.value + markup.slice(replacement.end);
   return markup;
-}
-
-// ---- json output contract:
-// - a value from a user or request root (the values the platform HTML-encodes on output) passes
-//   through verbatim: untrimmed, unquoted, unescaped ('-', ' - ', '"-"', '[]', 'true', '1.50', '01');
-//   the output is then HTML-encoded like other request output;
-// - other strings lose their surrounding whitespace and are wrapped in double quotes without any
-//   escaping: a capture holding only the line breaks DotLiquid20 whitespace control leaves renders
-//   "", a stored " " renders "", and a multi-line text keeps its inner double quotes, raw newlines
-//   and tabs (no backslash);
-// - a DateTime input is written as its plain output text, unquoted ("8/27/2025 12:00:00 AM", as
-//   `{{ value }}` writes it): a hosted web template's `"{{ row.<DateTime column> | json }}"` rendered that
-//   text inside its own quotes (signed in, en-US);
-// - other values are written like Json.NET defaults: nil as null, booleans and numbers as JSON, nested
-//   arrays and objects (a DateTime inside them as an ISO date, not observed hosted); a self-referencing
-//   graph raises Json.NET's loop error.
-// Json.NET also escapes NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR.
-const JSON_EXTRA_ESCAPES = new RegExp(`[${String.fromCodePoint(0x85, 0x2028, 0x2029)}]`, 'g');
-const jsonString = (text) =>
-  JSON.stringify(text).replace(
-    JSON_EXTRA_ESCAPES,
-    (char) => String.raw`\u${char.codePointAt(0).toString(16).padStart(4, '0')}`,
-  );
-function jsonDate(date) {
-  const iso = date.toISOString();
-  return iso.endsWith('.000Z') ? `${iso.slice(0, -5)}Z` : iso;
-}
-function jsonSerialize(value, seen, property = null) {
-  if (value == null) return 'null';
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (isNumber(value)) return numberToNetString(value);
-  if (isDate(value)) return jsonString(jsonDate(value));
-  if (typeof value === 'string') return jsonString(value);
-  if (typeof value !== 'object') return 'null';
-  if (seen.has(value)) {
-    const propertyMessage = property ? " for property '" + property + "'" : '';
-    throw new LiquidError(
-      'Self referencing loop detected' + propertyMessage + '.',
-      'Newtonsoft.Json.JsonSerializationException',
-    );
-  }
-  seen.add(value);
-  try {
-    return serializeComplexValue(value, seen);
-  } finally {
-    seen.delete(value);
-  }
-}
-function serializeComplexValue(value, seen) {
-  if (Array.isArray(value)) return `[${value.map((item) => jsonSerialize(item, seen)).join(',')}]`;
-  if (value instanceof KeyValuePair)
-    return `{"Key":${jsonString(String(value.key))},"Value":${jsonSerialize(value.value, seen, 'Value')}}`;
-  let entries;
-  if (value instanceof LiquidHash) entries = [...value.entries()];
-  else if (value instanceof LiquidDrop) entries = [];
-  else
-    entries = Object.entries(value).filter(
-      ([key, item]) => !key.startsWith('__') && typeof item !== 'function' && item !== undefined,
-    );
-  const serializedEntries = entries
-    .map(([key, item]) => jsonString(String(key)) + ':' + jsonSerialize(item, seen, key))
-    .join(',');
-  return '{' + serializedEntries + '}';
 }
 
 function sliceString(input, start, len) {
@@ -832,10 +722,18 @@ function* searchFilterValues(text) {
 }
 
 // ---- Filter catalogue
+/** The portal's text of a filter error names no cause; the finding gives `reason` with it (LiquidContext handleError). */
+const withReason = (error, reason) => Object.assign(error, { reason });
+const argumentMismatch = (filter, input, operand) =>
+  withReason(
+    new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException'),
+    `The filter ${filter} does not take a ${netTypeName(input)} with a ${netTypeName(operand)}.`,
+  );
+
 function validateObservedTimes(input, operand) {
   const stringArray = Array.isArray(input) && input.length > 0 && input.every((item) => typeof item === 'string');
   if ((numberKind(input) === 'int' && typeof operand === 'string') || (stringArray && numberKind(operand) === 'int'))
-    throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+    throw argumentMismatch('times', input, operand);
   if (stringArray && numberKind(operand) === 'decimal')
     throw new LiquidError(
       "Unable to cast object of type 'System.String[]' to type 'System.IConvertible'.",
@@ -844,84 +742,14 @@ function validateObservedTimes(input, operand) {
 }
 
 /** `this` is the LiquidContext for every filter. */
-// The currency of each culture the portal ships resources for (liquid-resx.mjs) and of en-US. currency(value, tag) formats
-// in these cultures; a culture outside the table is refused. Keys are lowercase, as .NET culture names compare.
-const CULTURE_CURRENCIES = new Map(
-  Object.entries({
-    'en-US': 'USD',
-    'bg-BG': 'BGN',
-    'ca-ES': 'EUR',
-    'cs-CZ': 'CZK',
-    'da-DK': 'DKK',
-    'de-DE': 'EUR',
-    'el-GR': 'EUR',
-    'es-ES': 'EUR',
-    'et-EE': 'EUR',
-    'eu-ES': 'EUR',
-    'fi-FI': 'EUR',
-    'fr-FR': 'EUR',
-    'gl-ES': 'EUR',
-    'hi-IN': 'INR',
-    'hr-HR': 'EUR',
-    'hu-HU': 'HUF',
-    'id-ID': 'IDR',
-    'it-IT': 'EUR',
-    'ja-JP': 'JPY',
-    'kk-KZ': 'KZT',
-    'ko-KR': 'KRW',
-    'lt-LT': 'EUR',
-    'lv-LV': 'EUR',
-    'ms-MY': 'MYR',
-    'nb-NO': 'NOK',
-    'nl-NL': 'EUR',
-    'pl-PL': 'PLN',
-    'pt-BR': 'BRL',
-    'pt-PT': 'EUR',
-    'ro-RO': 'RON',
-    'ru-RU': 'RUB',
-    'sk-SK': 'EUR',
-    'sl-SI': 'EUR',
-    'sr-Cyrl-CS': 'CSD',
-    'sr-Cyrl-RS': 'RSD',
-    'sr-Latn-CS': 'CSD',
-    'sr-Latn-RS': 'RSD',
-    'sv-SE': 'SEK',
-    'th-TH': 'THB',
-    'tr-TR': 'TRY',
-    'uk-UA': 'UAH',
-    'vi-VN': 'VND',
-    'zh-CN': 'CNY',
-    'zh-HK': 'HKD',
-    'zh-TW': 'TWD',
-  }).map(([culture, code]) => [culture.toLowerCase(), code]),
-);
-
-/** The number a currency filter formats: a number, or a numeric string (currency symbols and spaces ignored); null otherwise. */
-function currencyAmount(input) {
-  if (isNumber(input)) return Number(input);
-  try {
-    return toNetDecimal(String(input).replaceAll(/[$\s]/g, '')).valueOf();
-  } catch {
-    return null;
-  }
-}
-
-/** currency(value, tag) for a culture: the culture's currency pattern from Intl, as the .NET CultureInfo lookup refuses an unknown culture. */
-function currencyInCulture(input, tag) {
-  const currency = CULTURE_CURRENCIES.get(tag.toLowerCase());
-  if (!currency)
-    throw new LiquidError(
-      `Culture is not supported.\r\nParameter name: name\r\nActual value was ${tag}.`,
-      'System.Globalization.CultureNotFoundException',
-    );
-  const amount = currencyAmount(input);
-  if (amount === null) return formatItem(input);
-  return new Intl.NumberFormat(tag, { style: 'currency', currency }).format(amount);
-}
-
 export function createFilters(host = {}) {
   // host.clock is the runtime clock (wall time when absent): the date filter's now and today, and time-only values.
   const clock = clockFunction(host.clock ?? systemClock);
+  // Recorded 2026-12-24, two runs, for plus, minus, times, divided_by and modulo: an integer takes no text.
+  const refuseText = (filter, input, operand) => {
+    if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
+      throw argumentMismatch(filter, input, operand);
+  };
   const filters = {
     // ---- DotLiquid StandardFilters (DotLiquid20)
     size: (input) => {
@@ -962,6 +790,9 @@ export function createFilters(host = {}) {
       const s = asString(input);
       return s == null || s === '' ? s : htmlEncode(s);
     },
+    // The filter the site writes into templates (liquid-request-text.mjs). Only a text is encoded: a list or an object goes
+    // on as it is (recorded 2026-12-24 for a parameter of an assigned request.params).
+    encode: (input) => (typeof input === 'string' ? htmlEncode(input) : input),
     // StandardFilters.H: alias of Escape (documented by Power Pages as "h").
     h: (input) => {
       const s = asString(input);
@@ -1128,18 +959,19 @@ export function createFilters(host = {}) {
     plus(input, operand) {
       // DotLiquid20: a string input concatenates (string.Concat uses object.ToString()).
       if (typeof input === 'string') return input + netToString(operand);
-      if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
-        throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+      refuseText('plus', input, operand);
       return mathOperation(input, operand, 'add');
     },
     minus(input, operand) {
+      refuseText('minus', input, operand);
       if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'int')
-        throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+        throw argumentMismatch('minus', input, operand);
       if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'decimal')
         return mathOperation(toNetDecimal(input), operand, 'subtract');
       return mathOperation(input, operand, 'subtract');
     },
     times(input, operand) {
+      refuseText('times', input, operand);
       if (host.timesDispatch === 'observed') {
         if (numberKind(input) === 'decimal' && typeof operand === 'string')
           return mathOperation(input, toNetDecimal(operand), 'multiply');
@@ -1160,12 +992,14 @@ export function createFilters(host = {}) {
         numberKind(operand) === 'int' &&
         asInt(operand) === 0
       )
-        throw new LiquidError(
-          'Exception has been thrown by the target of an invocation.',
-          'System.Reflection.TargetInvocationException',
+        throw withReason(
+          new LiquidError(
+            'Exception has been thrown by the target of an invocation.',
+            'System.Reflection.TargetInvocationException',
+          ),
+          'The filter divided_by divides a whole number by zero.',
         );
-      if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
-        throw new LiquidError('Parameter count mismatch.', 'System.Reflection.TargetParameterCountException');
+      refuseText('divided_by', input, operand);
       if (
         host.filterErrors === 'observed' &&
         numberKind(input) &&
@@ -1177,14 +1011,19 @@ export function createFilters(host = {}) {
         return new NetDouble(toNumber(input) / toNumber(operand));
       return mathOperation(input, operand, 'divide');
     },
-    modulo: (input, operand) => mathOperation(input, operand, 'modulo'),
+    modulo(input, operand) {
+      refuseText('modulo', input, operand);
+      return mathOperation(input, operand, 'modulo');
+    },
     uniq(input) {
       if (input == null) return null;
       const list = isEnumerable(input) ? [...toList(input)].flat(Infinity) : [input];
-      const result = [];
-      for (const item of list)
-        if (!result.some((existing) => strictEquals(existing, item) || existing === item)) result.push(item);
-      return result;
+      const distinct = new Map();
+      for (const item of list) {
+        const key = equalityKey(item);
+        if (!distinct.has(key)) distinct.set(key, item);
+      }
+      return [...distinct.values()];
     },
     abs(input) {
       const parsed = Number(String(formatItem(input)).replaceAll(',', ''));
@@ -1220,7 +1059,8 @@ export function createFilters(host = {}) {
       if (input == null) return '';
       const text = asString(input);
       if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 !== 0)
-        throw new LiquidError('Invalid base64 provided to base64_decode', 'System.ArgumentException');
+        // Recorded 2026-12-24, two runs: a text that is no base64 stays as it is.
+        return text;
       return Buffer.from(text, 'base64').toString('utf8');
     },
     base64_url_safe_encode: (input) =>
@@ -1240,17 +1080,11 @@ export function createFilters(host = {}) {
         throw new LiquidError('Invalid base64 provided to base64_url_safe_decode', 'System.ArgumentException');
       return Buffer.from(text, 'base64').toString('utf8');
     },
-    currency(input, languageTag) {
-      if (input == null) return null;
-      const tag = languageTag == null ? '' : asString(languageTag);
-      // en-US uses the .NET en-US pattern that the tag-less path formats with, so both paths agree.
-      if (tag && tag.toLowerCase() !== 'en-us') return currencyInCulture(input, tag);
-      if (isNumber(input)) return formatNumberString(input, 'C');
-      try {
-        return formatNumberString(toNetDecimal(String(input).replace(/[$\s]/g, '')), 'C');
-      } catch {
-        return formatItem(input);
-      }
+    // Recorded 2026-12-24, two runs: the text of the column's formatted value in the record's currency, whatever the format
+    // argument says. A name that is no money column of the record's table prints nothing; an empty value is 0.
+    async currency(value, record, attribute) {
+      const textOf = await host.moneyFormat?.(record, asString(attribute));
+      return textOf ? textOf(toNetDecimal(value)) : null;
     },
 
     // ---- Adxstudio Filters
@@ -1261,6 +1095,11 @@ export function createFilters(host = {}) {
     },
     has_role(user, roleName) {
       if (user == null) return false;
+      if (isConvertible(user))
+        throw new LiquidError(
+          `Invalid cast from '${netTypeName(user)}' to 'Adxstudio.Xrm.Web.Mvc.Liquid.UserDrop'.`,
+          'System.InvalidCastException',
+        );
       if (typeof user.liquidHasRole === 'function') return user.liquidHasRole(asString(roleName));
       const roles = isPlainObject(user) ? user.roles : null;
       return (Array.isArray(roles) ? roles : []).some(
@@ -1278,12 +1117,13 @@ export function createFilters(host = {}) {
     },
 
     // ---- Adxstudio DateFilters
-    date_add_days: (date, value) => addTime(date, asDouble(value) * 86400000),
-    date_add_hours: (date, value) => addTime(date, asDouble(value) * 3600000),
-    date_add_minutes: (date, value) => addTime(date, asDouble(value) * 60000),
-    date_add_seconds: (date, value) => addTime(date, asDouble(value) * 1000),
-    date_add_months: (date, value) => addMonths(date, asInt(value)),
-    date_add_years: (date, value) => addMonths(date, asInt(value) * 12),
+    // The date is read before the number, so a wrong date is the error that shows (recorded 2026-12-24, two runs).
+    date_add_days: (date, value) => addTime(asNullableDate(date), asDouble(value) * 86400000),
+    date_add_hours: (date, value) => addTime(asNullableDate(date), asDouble(value) * 3600000),
+    date_add_minutes: (date, value) => addTime(asNullableDate(date), asDouble(value) * 60000),
+    date_add_seconds: (date, value) => addTime(asNullableDate(date), asDouble(value) * 1000),
+    date_add_months: (date, value) => addMonths(asNullableDate(date), asInt(value)),
+    date_add_years: (date, value) => addMonths(asNullableDate(date), asInt(value) * 12),
     date_to_local: (date) => asNullableDate(date),
     date_to_utc: (date) => asNullableDate(date),
     date_to_iso8601(date) {
@@ -1349,17 +1189,14 @@ export function createFilters(host = {}) {
     },
     async group_by(input, key) {
       const list = asEnumerable(input) ?? [];
-      const groups = [];
+      const groups = new Map();
       for (const item of list) {
-        const groupKey = await memberOf(item, asString(key), this);
-        let group = groups.find((entry) => strictEquals(entry.key, groupKey));
-        if (!group) {
-          group = { key: groupKey, items: [] };
-          groups.push(group);
-        }
-        group.items.push(item);
+        const value = await memberOf(item, asString(key), this);
+        const same = equalityKey(value);
+        if (!groups.has(same)) groups.set(same, { key: value, items: [] });
+        groups.get(same).items.push(item);
       }
-      return groups.map((group) => new LiquidHash({ key: group.key, items: group.items }));
+      return Array.from(groups.values(), (group) => new LiquidHash(group));
     },
     async order_by(input, key, direction = 'asc') {
       if (!isEnumerable(input) && !Array.isArray(input)) return input;
@@ -1418,8 +1255,15 @@ export function createFilters(host = {}) {
       }
       return list;
     },
-    skip: (input, count) => (isEnumerable(input) ? toList(input).slice(Math.max(0, asInt(count))) : input),
-    take: (input, count) => (isEnumerable(input) ? toList(input).slice(0, Math.max(0, asInt(count))) : input),
+    // The count is read first, also for an input that is no list (recorded 2026-12-24, two runs).
+    skip(input, count) {
+      const start = Math.max(0, asInt(count));
+      return isEnumerable(input) ? toList(input).slice(start) : input;
+    },
+    take(input, count) {
+      const end = Math.max(0, asInt(count));
+      return isEnumerable(input) ? toList(input).slice(0, end) : input;
+    },
     async where(input, key, value) {
       const list = asEnumerable(input) ?? [];
       const result = [];
@@ -1532,12 +1376,6 @@ export function createFilters(host = {}) {
       const s = asString(input);
       return s == null ? null : webUrlEncode(s);
     },
-    json(input) {
-      if (isDate(input)) return dateToNetString(input);
-      if (typeof input !== 'string') return jsonSerialize(input, new Set());
-      if (this?.encodedFilterSource) return input;
-      return `"${input.trim()}"`;
-    },
     xml_escape: (input) => {
       const s = asString(input);
       return s == null ? null : securityElementEscape(s);
@@ -1549,15 +1387,17 @@ export function createFilters(host = {}) {
       return host.htmlVoidSerialization === 'html' ? htmlVoidSerialization(sanitized) : sanitized;
     },
 
-    // ---- Adxstudio NumberFormatFilters (en-US current UI culture)
-    format(number, format) {
-      return formatNumberString(toNetDecimal(number), asString(format));
+    // ---- Adxstudio NumberFormatFilters (en-US without a culture argument)
+    format(number, format, culture) {
+      return formatNetNumber(toNetDecimal(number), asString(format), numberCulture(asString(culture)));
     },
-    decimals(number, decimals) {
-      return formatN(toNetDecimal(number), asInt(decimals));
+    decimals(number, decimals, culture) {
+      return formatNetNumber(toNetDecimal(number), `N${asInt(decimals)}`, numberCulture(asString(culture)));
     },
-    max_decimals(number, decimals) {
-      let result = formatN(toNetDecimal(number), asInt(decimals));
+    // The published portal source looks for the decimal separator of the site's own UI culture (en-US), not of the
+    // culture argument: '1.234,50' in de-DE loses its zero because of the group separator, and '1,50' keeps it.
+    max_decimals(number, decimals, culture) {
+      let result = filters.decimals.call(this, number, decimals, culture);
       if (result.includes('.')) result = stripTrailingCharacter(result, '0').replace(/\.$/, '');
       return result;
     },
@@ -1569,7 +1409,9 @@ export function createFilters(host = {}) {
         );
       return roundDecimal(toNetDecimal(number ?? 0), asInt(decimals)).toFixedString();
     },
-    base_currency: (value) => formatNumberString(toNetDecimal(value ?? 0), 'C'),
+    // Recorded 2026-12-22 and 2026-12-24: symbol and decimals of the organization's base currency, whatever the argument says.
+    base_currency: (value) =>
+      baseCurrencyText(toNetDecimal(value ?? 0), host.baseCurrency?.() ?? { currencysymbol: '$' }),
 
     // ---- Adxstudio UrlFilters
     add_query(url, parameterName, value) {
@@ -1661,23 +1503,18 @@ export function createFilters(host = {}) {
       return options.length ? options : null;
     },
   };
-  if (host.filterRegistration === 'observed') {
-    delete filters.json;
-    delete filters.sort_natural;
-  }
+  if (host.filterRegistration === 'observed') delete filters.sort_natural;
   return filters;
 }
 function isConvertibleForNumber(value) {
   return typeof value === 'string' || typeof value === 'boolean' || isNumber(value);
 }
-function addTime(date, milliseconds) {
-  const value = asNullableDate(date);
+function addTime(value, milliseconds) {
   if (value == null) return null;
   // DateTime.Add* rounds the double argument to the nearest millisecond.
   return new Date(value.getTime() + Math.round(milliseconds));
 }
-function addMonths(date, months) {
-  const value = asNullableDate(date);
+function addMonths(value, months) {
   if (value == null) return null;
   const year = value.getUTCFullYear(),
     month = value.getUTCMonth() + months;

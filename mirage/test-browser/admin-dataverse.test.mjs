@@ -283,6 +283,8 @@ test('the environment form saves the runtime settings, and a user password is se
   await page.locator('#dv-env-tds').uncheck();
   await page.locator('#dv-env-plugin-timeout').fill('45');
   await page.locator('#dv-env-requests').fill('7');
+  await page.locator('#dv-env-execution').fill('90000');
+  await page.locator('#dv-env-concurrent').fill('4');
   await page.getByRole('button', { name: 'Save environment settings' }).click();
   await page.getByText('Environment settings saved.', { exact: true }).waitFor();
   const environment = (await (await fetch(`${app.url}/_sim/api/dataverse`)).json()).environment;
@@ -292,8 +294,17 @@ test('the environment form saves the runtime settings, and a user password is se
       tdsEnabled: environment.tdsEnabled,
       pluginTimeoutSeconds: environment.pluginTimeoutSeconds,
       requestsPer300s: environment.requestsPer300s,
+      executionMsPer300s: environment.executionMsPer300s,
+      concurrentRequests: environment.concurrentRequests,
     },
-    { auditing: true, tdsEnabled: false, pluginTimeoutSeconds: 45, requestsPer300s: 7 },
+    {
+      auditing: true,
+      tdsEnabled: false,
+      pluginTimeoutSeconds: 45,
+      requestsPer300s: 7,
+      executionMsPer300s: 90000,
+      concurrentRequests: 4,
+    },
   );
   await page.getByRole('heading', { name: 'Restart required', exact: true }).waitFor();
 
@@ -378,6 +389,8 @@ test('a runtime with a Code App and no model-driven app shows the staff selector
     watch: false,
   });
   const { page, errors } = await adminPage(t, browser, app, directory);
+  const calls = [];
+  page.on('request', (request) => calls.push(new URL(request.url()).pathname));
   const csrf = app.state().csrf;
   const users = [];
   for (const name of ['Invented First', 'Invented Second']) {
@@ -401,6 +414,19 @@ test('a runtime with a Code App and no model-driven app shows the staff selector
   assert.equal((await context()).status(), 401, 'no staff user is selected yet');
   await page.goto(app.adminUrl + '#dataverse');
   await page.locator('[data-panel="staff-session"]').waitFor();
+  assert.equal(await page.locator('#open-model-driven').isVisible(), false);
+  assert.equal(await page.locator('#open-portal').isVisible(), false);
+  const workbench = page.getByRole('link', { name: 'Code apps', exact: true });
+  const href = await workbench.getAttribute('href');
+  const response = await page.request.get(new URL(href, app.adminUrl).href);
+  assert.equal(response.status(), 200);
+  assert.match(await response.text(), /Code apps/i);
+  assert.equal(calls.includes('/__sim/api/dataverse/requests'), false, 'request counts arrive with the status');
+  const reveal = await page.request.get(app.url + '/_sim/api/dataverse');
+  assert.ok(
+    (await reveal.json()).managedIdentity.header,
+    'viewing organization identity did not consume the one-time header',
+  );
   const select = page.getByLabel('Staff user', { exact: true });
   for (const user of users) {
     // The console calls its own API root, /__sim/api.

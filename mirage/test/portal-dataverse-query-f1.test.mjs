@@ -71,10 +71,10 @@ test('rowaggregate, datasource and options are dropped from portal FetchXML; the
   assert.deepEqual(itemNames(bin), ITEM_ROWS);
 });
 
-// @test-kind contract: without the observed authoring conversion, Mirage's documented Dataverse FetchXML refusals stay
-test('without portalFetchXmlAuthoring the portal keeps the Dataverse refusals of rowaggregate and datasource bin', async (t) => {
+// @test-kind contract: a project that keeps the authored FetchXML gets Mirage's documented Dataverse refusals
+test('with portalFetchXmlAuthoring local the portal keeps the Dataverse refusals of rowaggregate and datasource bin', async (t) => {
   const runner = await session(t);
-  const { portalFetchXmlAuthoring: _authoring, ...observed } = OBSERVED;
+  const observed = { ...OBSERVED, portalFetchXmlAuthoring: 'local' };
   const answer = await runner.run({
     lane: 'webapi',
     path: webApi(items('', ' datasource="bin"')),

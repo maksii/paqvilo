@@ -27,6 +27,7 @@ const SECRET = 'PAQVILO_UPLOADED_PLUGIN_SECRET';
 // A PreOperation Create plug-in that rewrites the name with `expression` (over the submitted `name`).
 const stamp = (namespace, expression) => `using System; using Microsoft.Xrm.Sdk;
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.6.2")]
 namespace ${namespace} {
   public sealed class NameStamp : IPlugin {
     public void Execute(IServiceProvider services) {
@@ -240,7 +241,7 @@ describe('uploaded plug-in assemblies run by default', { skip: CLR_SKIP }, () =>
   });
 
   it('a step on assembly bytes uploaded through the Web API runs them and changes the data, then updated content runs the new code', async () => {
-    const assembly = await post('pluginassemblies', { content: bytes.v1.toString('base64') });
+    const assembly = await post('pluginassemblies', { isolationmode: 2, content: bytes.v1.toString('base64') });
     const type = await post('plugintypes', {
       typename: 'Contoso.Uploaded.NameStamp',
       name: 'Contoso.Uploaded.NameStamp',
@@ -300,8 +301,9 @@ describe('uploaded plug-in assemblies run by default', { skip: CLR_SKIP }, () =>
   });
 
   let platformId;
+  // @parity-evidence: recorded on a hosted environment (2026-12-23, two runs): a create of an assembly without isolationmode is refused, so the setup sends 2; the assertions are unchanged
   const platformAssembly = async () =>
-    (platformId ??= await post('pluginassemblies', { content: bytes.platform.toString('base64') }));
+    (platformId ??= await post('pluginassemblies', { isolationmode: 2, content: bytes.platform.toString('base64') }));
   // Registers plug-in type `typename` on `assembly` and an unbound custom API (Text in, Reply out) whose main operation it is.
   async function customApi(uniquename, assembly, typename) {
     const type = await post('plugintypes', {
@@ -353,7 +355,7 @@ describe('uploaded plug-in assemblies run by default', { skip: CLR_SKIP }, () =>
 
   // @test-kind contract: the uploadedAssemblies setting: placeholder answers a custom API main operation on uploaded bytes as one without a plug-in type
   it('uploadedAssemblies placeholder answers a custom API on uploaded bytes without running them', async () => {
-    const assembly = await post('pluginassemblies', { content: bytes.unrun.toString('base64') });
+    const assembly = await post('pluginassemblies', { isolationmode: 2, content: bytes.unrun.toString('base64') });
     await customApi('contoso_Unrun', assembly, 'Contoso.Unrun.NameStamp');
     const previous = uploads.sdkAssembly;
     uploads.sdkAssembly = path.join(uploads.cacheRoot, 'missing', 'Microsoft.Xrm.Sdk.dll');
@@ -403,7 +405,10 @@ describe('uploaded plug-in assemblies run by default', { skip: CLR_SKIP }, () =>
     const previous = uploads.sdkAssembly;
     uploads.sdkAssembly = path.join(uploads.cacheRoot, 'missing', 'Microsoft.Xrm.Sdk.dll');
     try {
-      const assembly = await post('pluginassemblies', { content: bytes.unloadable.toString('base64') });
+      const assembly = await post('pluginassemblies', {
+        isolationmode: 2,
+        content: bytes.unloadable.toString('base64'),
+      });
       const type = await post('plugintypes', {
         typename: 'Contoso.Unloadable.NameStamp',
         name: 'Contoso.Unloadable.NameStamp',
@@ -429,7 +434,10 @@ describe('uploaded plug-in assemblies run by default', { skip: CLR_SKIP }, () =>
     uploads.sdkAssembly = path.join(uploads.cacheRoot, 'missing', 'Microsoft.Xrm.Sdk.dll');
     setting.uploadedAssemblies = 'placeholder';
     try {
-      const assembly = await post('pluginassemblies', { content: bytes.placeholder.toString('base64') });
+      const assembly = await post('pluginassemblies', {
+        isolationmode: 2,
+        content: bytes.placeholder.toString('base64'),
+      });
       const type = await post('plugintypes', {
         typename: 'Contoso.Placeholder.NameStamp',
         name: 'Contoso.Placeholder.NameStamp',

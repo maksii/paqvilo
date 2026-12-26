@@ -12,6 +12,7 @@ import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ownStartedRuntimes } from './helpers/mirage-runtimes.mjs';
 import { boundedCommand, RUNTIME_COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { countOperations, operationBudget } from './helpers/operation-budget.mjs';
+import { readStateFile } from '../mirage/lib/state-storage.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
@@ -28,6 +29,15 @@ test(
     await fs.writeFile(template, 'My local changes');
     assert.equal((await prepareDemo(directory)).created, false);
     assert.equal(await fs.readFile(template, 'utf8'), 'My local changes');
+    const firstLine = async (folder) =>
+      (await fs.readFile(path.join(folder, 'paqvilo.config.yml'), 'utf8')).split('\n')[0];
+    assert.equal(await firstLine(directory), 'sourceRoot: .', 'no schema comment without an installed toolkit');
+    // Inside a project that has the toolkit installed, the comment names the schema of that installation.
+    const schema = 'node_modules/paqvilo/schemas/catalogue.schema.json';
+    await fs.mkdir(path.join(root, 'project', path.dirname(schema)), { recursive: true });
+    await fs.writeFile(path.join(root, 'project', schema), '{}');
+    await prepareDemo(path.join(root, 'project/example'));
+    assert.equal(await firstLine(path.join(root, 'project/example')), `# yaml-language-server: $schema=../${schema}`);
     const manifest = JSON.parse(await fs.readFile(path.join(directory, 'package.json'), 'utf8'));
     const toolkit = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
     assert.equal(
@@ -368,11 +378,7 @@ const DEMO_PARSE_TABLE = [
   ['--scaffold flag', ['--scaffold'], { values: { dir: './paqvilo-example', scaffold: true }, positionals: [] }],
   ['-h flag', ['-h'], { values: { dir: './paqvilo-example', help: true }, positionals: [] }],
   ['--help flag', ['--help'], { values: { dir: './paqvilo-example', help: true }, positionals: [] }],
-  [
-    'a repeated --dir keeps the last value',
-    ['--dir', 'one', '--dir', 'two'],
-    { values: { dir: 'two' }, positionals: [] },
-  ],
+  ['a repeated --dir', ['--dir', 'one', '--dir', 'two'], { error: 'invalid_argument' }],
   ['an unknown option', ['--bogus'], { error: 'unsupported_option' }],
   ['a missing value', ['--dir'], { error: 'invalid_argument' }],
   ['a positional argument', ['extra'], { error: 'invalid_argument' }],
@@ -394,7 +400,7 @@ const demoCli = fileURLToPath(new URL('../lense/commands/demo.mjs', import.meta.
 const DEMO_CLI_TABLE = [
   ['--help', ['--help'], 0, /^Usage: paqvilo mirage demo/],
   ['-h', ['-h'], 0, /^Usage: paqvilo mirage demo/],
-  ['a repeated option before --help', ['--dir', 'one', '--dir', 'two', '--help'], 0, /^Usage: paqvilo mirage demo/],
+  ['a repeated option before --help', ['--dir', 'one', '--dir', 'two', '--help'], 1, '--dir may be given only once'],
   ['an unknown option', ['--bogus'], 1, '--bogus'],
   ['a missing value', ['--dir'], 1, '--dir'],
   ['a positional argument', ['extra'], 1, 'extra'],
@@ -452,9 +458,13 @@ test(
       assert.equal(result.status, 0, result.stdout + result.stderr);
       return JSON.parse(result.stdout);
     };
+    const stop = async () => {
+      const result = await run('stop', '--json');
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    };
     const first = await start();
-    assert.equal((await run('stop', '--json')).status, 0);
-    const state = JSON.parse(await fs.readFile(first.stateFile, 'utf8'));
+    await stop();
+    const state = await readStateFile(first.stateFile);
     const sample = state.tables.contact.length;
     state.tables.contact.push({ contactid: '00000000-0000-4000-8000-0000000000aa', fullname: 'Added locally' });
     await fs.writeFile(first.stateFile, JSON.stringify(state));
@@ -462,8 +472,8 @@ test(
     await fs.appendFile(source, '\n/* my source edit */\n');
     const second = await start();
     assert.deepEqual(second.runtime.startupPreset, { ...second.runtime.startupPreset, mode: 'always', applied: true });
-    assert.equal((await run('stop', '--json')).status, 0);
-    const restored = JSON.parse(await fs.readFile(second.stateFile, 'utf8')).tables.contact;
+    await stop();
+    const restored = (await readStateFile(second.stateFile)).tables.contact;
     assert.equal(restored.length, sample);
     assert.ok(!restored.some((row) => row.fullname === 'Added locally'));
     assert.match(await fs.readFile(source, 'utf8'), /my source edit/);

@@ -69,11 +69,14 @@ const REFUSED = [
   ['POST', '/__sim/api/trace/clear'],
   ['PUT', '/__sim/api/trace/settings', { level: 'basic' }],
   ['PATCH', '/__sim/api/config', { permissionMode: 'permissive' }],
+  ['GET', '/__sim/api/time'],
+  ['POST', '/__sim/api/time', { action: 'set', at: '+1d' }],
   ['PATCH', '/__sim/api/operations/operation-1', { mode: 'clr' }],
   ['POST', '/__sim/api/session/sign-in', { contactId: 'alex' }],
   ['POST', '/__sim/api/session/portal-ticket', { action: 'sign-in', contactId: 'alex' }],
   ['POST', '/__sim/api/personas/select', { contactId: 'alex' }],
   ['PUT', '/__sim/api/environment/variables/variable-1', { value: 'value-1' }],
+  ['PATCH', '/__sim/api/environment/variables', { values: { sample_Url: 'new' } }],
   ['DELETE', '/__sim/api/messages/message-1'],
   ['POST', '/__sim/api/flow-runs', {}],
   ['GET', '/__sim/api/records/contact'],
@@ -90,6 +93,7 @@ async function effectSnapshot(app) {
     trace: await jsonOf(`${app.url}/__sim/api/trace/settings`),
     config: await jsonOf(`${app.url}/__sim/api/config`),
     operations: await jsonOf(`${app.url}/__sim/api/operations`),
+    movedTime: app.time.status().offset,
   };
 }
 
@@ -134,6 +138,7 @@ test('the allow-list is served to page-shaped requests on the portal listener', 
     ['GET', '/__sim/sign-in'],
     ['POST', '/__sim/sign-in', {}],
     ['GET', '/__sim/frame-ready/frame-1'],
+    ['POST', '/__sim/footer-overlap', {}],
     ['GET', '/__sim/persona-picker.css'],
     ['GET', '/__sim/persona-picker.mjs'],
     ['GET', '/__sim/persona-search.mjs'],
@@ -341,10 +346,10 @@ test('the portal sign-in page links a context persona to the administration and 
   });
   assert.equal(page.status, 200);
   assert.ok(
-    page.text.includes(`href="${app.adminOrigin}/_sim/#access?contact=${CONTEXT_PERSONA}"`),
+    page.text.includes(`href="${app.adminOrigin}/_sim/#access?panel=session&amp;persona=${CONTEXT_PERSONA}"`),
     'administration link',
   );
-  assert.ok(page.text.includes('Open context in the administration'));
+  assert.ok(page.text.includes('Choose in Mirage'));
   assert.equal(page.text.includes(`name="personaKey" value="${CONTEXT_PERSONA}"`), false);
   assert.ok(page.text.includes(`name="personaKey" value="${PLAIN_PERSONA}"`));
 });

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { EXTENSION } from '../lib/dataverse-cascade.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { cascadeMappings, systemUserMapping } from './support/parent-child-tables.mjs';
+import { administrators, cascadeMappings, systemUserMapping } from './support/parent-child-tables.mjs';
 
 const PARENT = '55555555-5555-4555-8555-555555555501';
 const ACTIVE = '55555555-5555-4555-8555-555555555502';
@@ -105,6 +105,7 @@ async function setup(t, cascade, { options = {}, extension = EXTENSION, withGran
     extension,
     options: { diagnostic: (entry) => diagnostics.push(entry), ...options },
   });
+  administrators(fixture.store, [USER_ONE, USER_TWO, USER_THREE]);
   return { ...fixture, diagnostics };
 }
 
@@ -292,7 +293,7 @@ test('a PATCH that fails with 412 leaves no pre-image: a later write without bef
   // The owner changes outside the records pipeline (no hooks), then a property PUT runs afterWrite("update") alone.
   await store.transact(() => store.updateRecord('x_parent', PARENT, { ownerid: owner(USER_TWO) }, { admin: true }));
   assert.equal(ownerOf(store, 'x_parent', 'x_parentid', PARENT), USER_TWO);
-  await json(await request('PUT', `/x_parents(${PARENT})/x_name`, { value: 'Renamed after the failure' }), 204);
+  await json(await request('PUT', `/x_parents(${PARENT})/x_name`, { value: 'Renamed after the failure' }), 200);
   assert.equal(ownerOf(store, 'x_child', 'x_childid', ACTIVE), USER_ONE);
   assert.equal(ownerOf(store, 'x_child', 'x_childid', INACTIVE), USER_ONE);
 });

@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
@@ -10,6 +9,7 @@ import { createMirageContext } from '../api.mjs';
 import { loadProjectConfig } from '../lib/project-config.mjs';
 import { ownedFixture, ownedClose, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 
 async function portal(t) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-content-policy-'));
@@ -55,7 +55,7 @@ test(
       'runtime state (project default differs)',
     );
     assert.equal(
-      JSON.parse(readFileSync(stateFile)).simulator.contentPolicySource,
+      (await readStateFile(stateFile)).simulator.contentPolicySource,
       'project defaults',
       'reporting does not rewrite persisted provenance',
     );
@@ -66,7 +66,7 @@ test(
     });
     assert.equal(changed.status, 200, await changed.text());
     await app.store.compact();
-    assert.equal(JSON.parse(readFileSync(stateFile)).simulator.contentPolicySource, 'project defaults');
+    assert.equal((await readStateFile(stateFile)).simulator.contentPolicySource, 'project defaults');
     await app.close();
     app = ownedClose(
       t,
@@ -124,6 +124,32 @@ test('project confinement seeds new states and a saved runtime setting wins on r
   });
   ownedFixture(t).add(() => other.close());
   assert.equal(other.state().config.confinePortalPages, false);
+});
+
+// @test-kind security: the project may allow an exact loopback service origin for connect-src only.
+test('browserAccess adds only selected HTTP origins to the portal confinement policy', async (t) => {
+  const root = await portal(t);
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      sourceDir: root,
+      stateFile: path.join(root, 'services-state.json'),
+      watch: false,
+      contentPolicyDefaults: { confinePortalPages: true },
+      localServices: {
+        function: { kind: 'http', baseUrl: 'http://127.0.0.1:7071/api', browserAccess: true },
+        same: { kind: 'http', baseUrl: 'http://127.0.0.1:7071/health', browserAccess: true },
+        private: { kind: 'http', baseUrl: 'http://127.0.0.1:7072', browserAccess: false },
+        storage: { kind: 'azure-storage', blob: 'http://127.0.0.1:10000/devstoreaccount1' },
+      },
+    }),
+  );
+  const policy = (await fetch(app.url)).headers.get('content-security-policy');
+  assert.ok(policy);
+  assert.deepEqual(policy.match(/[^;]*7071[^;]*/g), [" connect-src 'self' http://127.0.0.1:7071"]);
+  assert.doesNotMatch(policy, /7072|10000/);
+  const adminPolicy = (await fetch(app.adminUrl)).headers.get('content-security-policy');
+  assert.doesNotMatch(adminPolicy, /7071/);
 });
 
 test('project confinement does not mutate shared initial state or leak defaults between runtimes', async (t) => {

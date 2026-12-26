@@ -1,3 +1,4 @@
+// @test-kind compatibility: authored scripts use controls and globals supplied by the platform bundle equivalents.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -26,6 +27,7 @@ test('platform bundle equivalents: the row action menu opens below its button, j
     'Main.webtemplate.yml': 'adx_webtemplateid: main\nadx_name: Main',
     'Main.webtemplate.source.html':
       '<style>.dropdown-menu{display:none}.open>.dropdown-menu{display:block}</style>' +
+      '<button type="button" onclick="this.dataset.eventType = e.event.type">Inspect event</button>' +
       '<input type="text" id="reportDate"><div id="tabs"><ul><li><a href="#first">First</a></li><li><a href="#second">Second</a></li></ul><div id="first">One</div><div id="second">Two</div></div>' +
       "{% include 'entity_list' key: 'Accounts' %}<div style=\"height:3000px\"></div>" +
       // Authored scripts use the widgets once the document is ready, after the platform bundles load.
@@ -62,6 +64,10 @@ test('platform bundle equivalents: the row action menu opens below its button, j
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('**/*', (route) => (route.request().url().startsWith(app.url) ? route.continue() : route.abort()));
   await page.goto(app.url + '/');
+  const eventButton = page.getByRole('button', { name: 'Inspect event' });
+  await eventButton.click();
+  assert.equal(await eventButton.getAttribute('data-event-type'), 'click');
+  assert.equal(await page.evaluate(() => Object.hasOwn(window, 'e') && window.e === window), true);
   const row = page.locator(`.entity-grid tr[data-id="${ACCOUNTS[0]}"]`);
   await row.waitFor();
   const toggle = row.locator('.dropdown.action > button');
@@ -114,4 +120,37 @@ test('platform bundle equivalents: the row action menu opens below its button, j
     tabs: ['none', 'block', 1],
   });
   assert.deepEqual(errors, []);
+  await page.addInitScript(() => {
+    window.e = 'authored value';
+  });
+  await page.reload();
+  assert.equal(await page.evaluate(() => window.e), 'authored value');
+
+  // @test-kind contract: Mirage serves telemetry bundles locally with only the legacy event alias as a side effect.
+  await t.test('the telemetry scripts add only e and make no requests', async (t) => {
+    const isolated = await browser.newPage();
+    ownedFixture(t).add(() => isolated.close());
+    const scriptErrors = [];
+    isolated.on('pageerror', (error) => scriptErrors.push(error.message));
+    const requests = [];
+    await isolated.route('**/*', (route) => {
+      requests.push(route.request().method() + ' ' + route.request().resourceType());
+      return route.abort();
+    });
+    await isolated.setContent(`<base href="${app.url}/">`);
+    const before = await isolated.evaluate(() => Object.getOwnPropertyNames(window));
+    for (const name of ['client-telemetry', 'client-telemetry-wrapper']) {
+      const response = await isolated.request.get(`${app.url}/resource/powerappsportal/dist/${name}.bundle-abc123.js`);
+      assert.equal(response.status(), 200);
+      const content = await response.text();
+      if (content) await isolated.addScriptTag({ content });
+    }
+    const added = await isolated.evaluate(
+      (keys) => Object.getOwnPropertyNames(window).filter((key) => !keys.includes(key)),
+      before,
+    );
+    assert.deepEqual(added, ['e']);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(scriptErrors, []);
+  });
 });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { odataReaderTemplateDescriptor } from './webapi-error-details.mjs';
 import { templateDataRecord, templateDataArray } from './error-template-data.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const TYPES = new Set([
   'Edm.String',
@@ -13,6 +14,9 @@ const TYPES = new Set([
 ]);
 const NODES = new Set(['StartObject', 'StartArray', 'PrimitiveValue', 'EndOfInput']);
 const FIELDS = {
+  'count-select': [],
+  // An @odata.bind URL outside the organization's service root (the portal passes the payload to Dataverse).
+  'reference-origin': [],
   'unreadable-stream': [],
   'decimal-string': ['expectedType'],
   'property-node': ['actualNode', 'expectedNode'],
@@ -40,7 +44,7 @@ export function webApiReaderTemplateKey(descriptor) {
     Object.keys(descriptor).length !== fields.length + 1 ||
     Object.keys(descriptor).some((key) => key !== 'kind' && !fields.includes(key))
   )
-    throw new Error('Finite reader template descriptor required');
+    throw new Error('Finite reader template descriptor required' + (fields ? expectedKeys(['kind', ...fields]) : ''));
   for (const field of fields)
     if (!(field.endsWith('Type') ? TYPES : NODES).has(descriptor[field]))
       throw new Error('Unsupported reader template type/node');
@@ -61,9 +65,11 @@ export function validateWebApiErrorTemplates(value) {
   const keys = new Set();
   return entries.map((template) => {
     templateDataRecord(template, 'Reader templates');
-    if (!['POST', 'PATCH'].includes(template?.method))
-      throw new Error('Reader template requires an evidenced POST/PATCH method');
-    const key = template.method + ':' + webApiReaderTemplateKey(template?.descriptor);
+    const descriptor = webApiReaderTemplateKey(template?.descriptor);
+    const count = template.descriptor.kind === 'count-select';
+    if (count ? template.method !== 'GET' : !['POST', 'PATCH'].includes(template.method))
+      throw new Error('Reader template requires the evidenced method for its descriptor');
+    const key = template.method + ':' + descriptor;
     if (keys.has(key)) throw new Error('Duplicate reader template descriptor');
     keys.add(key);
     if (
@@ -112,7 +118,7 @@ export function collectWebApiErrorTemplates(packs = []) {
 
 export function appendObservedWebApiErrorTemplate(error, message, { mode = 'diagnostic', templates, method } = {}) {
   if (mode !== 'response-template' || typeof message !== 'string' || !(templates instanceof Map)) return message;
-  if (!['POST', 'PATCH'].includes(method)) return message;
+  if (!['GET', 'POST', 'PATCH'].includes(method)) return message;
   const descriptor = odataReaderTemplateDescriptor(error);
   if (!descriptor) return message;
   let key;

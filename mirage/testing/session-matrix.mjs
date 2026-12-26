@@ -1,3 +1,4 @@
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { performance } from 'node:perf_hooks';
 import { requiredArgument } from '../lib/required-argument.mjs';
 
@@ -26,11 +27,26 @@ async function runMatrixCell(plan, session, { signal, index, failFast, controlle
  * execute once. Cancellation drains started work and reports unstarted cells.
  * onResult is serialized for durable append-only recording by the caller. */
 export async function runSessionMatrix(
-  { sessions, cases, concurrency = 10, signal, onResult, failFast = false, maxCells = 1000000 } = requiredArgument(
-    'runSessionMatrix({ sessions, cases })',
-    'an options object with sessions and cases',
-  ),
+  {
+    sessions,
+    cases,
+    concurrency = 10,
+    signal,
+    onResult,
+    failFast = false,
+    maxCells = 1000000,
+    ...unknown
+  } = requiredArgument('runSessionMatrix({ sessions, cases })', 'an options object with sessions and cases'),
 ) {
+  assertKnownOptions('runSessionMatrix(options)', unknown, [
+    'sessions',
+    'cases',
+    'concurrency',
+    'signal',
+    'onResult',
+    'failFast',
+    'maxCells',
+  ]);
   if (
     !Array.isArray(sessions) ||
     !sessions.length ||

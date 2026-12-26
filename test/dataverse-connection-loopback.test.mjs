@@ -223,6 +223,16 @@ test('register refuses a second application for an environment or name recorded 
       (error) => error.code === 'REGISTRATION_EXISTS' && error.message.includes(sibling),
     );
   }
+  // Windows PowerShell 5.1 saves an edited record with a byte order mark: it is still a registration.
+  fs.writeFileSync(sibling, `\uFEFF${fs.readFileSync(sibling, 'utf8')}`);
+  await assert.rejects(
+    registerApplication({
+      connectionFile: target,
+      environment: 'https://org.example.test',
+      applicationName: 'Another Application',
+    }),
+    (error) => error.code === 'REGISTRATION_EXISTS' && error.message.includes(sibling),
+  );
   assert.equal(invocations(), 0, 'a refused registration never starts PAC');
   await assert.rejects(
     registerApplication({

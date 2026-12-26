@@ -87,6 +87,38 @@ test('related uses mapped intersections without granting reads of their private 
   assert.deepEqual(data.snapshot(), before, 'relationship evaluation grants no permissions or mutates state');
 });
 
+test('batched related reads keep target order, duplicate parents and visibility without a target scan per parent', () => {
+  const data = store();
+  data.state.tables.item.push({ itemid: 'other', owner: 'c1' });
+  data.state.tables.group.push({ groupid: 'last', owner: 'c1' });
+  data.state.tables.edge.unshift(
+    { edgeid: 'e3', itemid: 'own', groupid: 'last' },
+    { edgeid: 'e4', itemid: 'other', groupid: 'last' },
+    { edgeid: 'e5', itemid: 'own', groupid: 'last' },
+  );
+  data.state.tables.group.push(...Array.from({ length: 128 }, (_, i) => ({ groupid: 'unlinked' + i, owner: 'c1' })));
+  let reads = 0;
+  const rows = data.rows.bind(data);
+  data.rows = (...args) => {
+    const allowed = rows(...args);
+    if (args[0] !== 'group') return allowed;
+    return new Proxy(allowed, {
+      get(target, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return target[key];
+      },
+    });
+  };
+  const ids = ['own', 'other', 'own'];
+  const own = [
+    { parentId: 'own', record: 'visible' },
+    { parentId: 'own', record: 'last' },
+  ];
+  assert.deepEqual(related(data, ids, 'groups', 'groupid'), [...own, { parentId: 'other', record: 'last' }, ...own]);
+  assert.ok(reads > 0 && reads <= data.state.tables.group.length, `read ${reads} target positions`);
+  assert.deepEqual(related(data, ids, 'details', 'name'), Array(2).fill({ parentId: 'own', record: 'Visible' }));
+});
+
 test('related rejects unknown relationships even when matching lookup columns exist', () => {
   const data = store();
   for (const identity of [member, { admin: true }]) {
@@ -100,4 +132,44 @@ test('related rejects unknown relationships even when matching lookup columns ex
     () => related(data, 'own', 'details'),
     (error) => error.code === 'MissingRelationship',
   );
+});
+
+test('findMany normalizes a match list once and preserves nulls, scalar wrappers and permission trimming', () => {
+  const data = store();
+  data.state.tables.detail.push(
+    { detailid: 'null', owner: 'c1', code: null },
+    { detailid: 'text', owner: 'c1', code: 'null' },
+    { detailid: 'one', owner: 'c1', code: { value: 1 } },
+    { detailid: 'reference', owner: 'c1', code: { id: 'abc' } },
+    { detailid: 'excluded', owner: 'c2', code: 'abc' },
+  );
+  let reads = 0;
+  const codes = Array.from({ length: 64 }, (_, i) => ({
+    get id() {
+      reads++;
+      return 'absent' + i;
+    },
+  }));
+  codes.push(null, true, 'ABC', 'abc');
+  const matches = data.evaluate(
+    { op: 'findMany', args: ['detail', 'detailid'], match: { code: '$codes' } },
+    { identity: member, codes },
+  );
+  assert.deepEqual(matches, ['visible', 'unrelated', 'null', 'one', 'reference']);
+  assert.ok(reads > 0 && reads <= codes.length, `the candidate list incurred ${reads} id reads`);
+});
+
+test('findMany preserves short-circuit comparisons with values that cannot be converted to text', () => {
+  const data = store();
+  const find = (codes) =>
+    data.evaluate(
+      { op: 'findMany', args: ['detail', 'detailid'], match: { owner: '$codes' } },
+      { identity: member, codes },
+    );
+  const invalid = { toString: 'invalid' };
+  assert.deepEqual(find(['c1', 'c2', invalid]), ['visible', 'unrelated']);
+  assert.throws(() => find([invalid, 'c1']), TypeError);
+  data.state.tables.detail[0].owner = invalid;
+  assert.deepEqual(find([]), []);
+  assert.deepEqual(find([null]), []);
 });

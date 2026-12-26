@@ -341,6 +341,38 @@ test('API reload rejects unknown, POST, pending and history-restored documents a
   assert.equal((await fx.call('/v1/pages/1/reload', {})).status, 409, 'failed GET cannot relabel an existing document');
 });
 
+// @test-kind security+contract: a navigation the browser gives up keeps what is known of the document it leaves in place, and nothing more
+test('a download or an empty answer keeps a GET page reloadable and never a form result', async (t) => {
+  const fx = await fixture(t);
+  const abandon = (method = 'GET') => {
+    const request = fx.navigation(method);
+    request.failure = () => ({ errorText: 'net::ERR_ABORTED' });
+    fx.page.emit('request', request);
+    return () => fx.page.emit('requestfailed', request);
+  };
+  const reload = async () => (await fx.call('/v1/pages/1/reload', {})).status;
+  abandon()();
+  assert.equal(await reload(), 409, 'a document that was open before stays unknown');
+  await fx.call('/v1/pages/1/navigate', { url: '/result' });
+  const before = (await (await fx.call('/v1/pages')).json()).pages[0];
+  const end = abandon();
+  assert.equal(await reload(), 409, 'a pending navigation blocks the reload');
+  end();
+  const after = (await (await fx.call('/v1/pages')).json()).pages[0];
+  assert.deepEqual([after.documentId, after.documentMethod], [before.documentId, 'GET']);
+  // An earlier request that ends late says nothing about the navigation that replaced it.
+  const late = abandon();
+  const pending = abandon();
+  late();
+  assert.equal(await reload(), 409, 'the later navigation is still pending');
+  pending();
+  assert.equal(await reload(), 200);
+  fx.page.emit('request', fx.navigation('POST'));
+  fx.page.emit('framenavigated', fx.frame);
+  abandon()();
+  assert.equal(await reload(), 409, 'a download from a form result does not allow its repeat');
+});
+
 test('attached and explicitly disabled sessions never expose an agent server', async () => {
   assert.equal(await startAgentServer({ attached: true, session: {} }), null);
   assert.equal(await startAgentServer({ session: { cfg: { agent: { enabled: false } } } }), null);
@@ -386,11 +418,30 @@ test('redaction strips query values, fragments, credentials and common credentia
     ['Authorization: Bearer abc', 'abc'],
     ['access_token=abc', 'abc'],
     ['eyJheader.eyJbody.signature', 'signature'],
+    [JSON.stringify({ body: JSON.stringify({ access_token: 'one INVENTED two' }) }), 'INVENTED'],
+    [JSON.stringify({ body: JSON.stringify({ password: 'one "quoted" INVENTED' }) }), 'INVENTED'],
+    [JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ token: 'one INVENTED two' }) }) }), 'INVENTED'],
+    [JSON.stringify({ body: "{'secret':'one INVENTED two'}" }), 'INVENTED'],
+    [JSON.stringify({ password: 'ab"INVENTED rest' }), 'INVENTED'],
+    ['Authorization: Basic INVENTED==', 'INVENTED'],
+    ['Authorization: Digest username="invented", nonce="n", response="INVENTED"', 'INVENTED'],
+    [JSON.stringify({ sent: 'Authorization: Digest username="invented", response="INVENTED"' }), 'INVENTED'],
+    ['Cookie: first=one; second=INVENTED', 'INVENTED'],
+    // The end of a long text is cut off, the closing quote with it.
+    ['{"token":"one INVENTED two', 'INVENTED'],
   ]) {
     const redacted = redactText(value);
     assert.match(redacted, /\[redacted/, value);
     assert.equal(redacted.includes(secret), false, value);
   }
+  const nested = JSON.stringify({ body: JSON.stringify({ token: 'one two', name: 'kept' }), status: 401 });
+  assert.equal(redactText(nested), String.raw`{"body":"{\"token\":[redacted],\"name\":\"kept\"}","status":401}`);
+  assert.equal(
+    redactText('Authorization: Digest username="a", response="b"\nnonce="kept"'),
+    'Authorization: [redacted]\nnonce="kept"',
+  );
+  for (const plain of ['Basic setup of the token list', String.raw`C:\work\"tokens"\list`, '{"status":"kept"}'])
+    assert.equal(redactText(plain), plain);
 });
 
 // @test-kind security: URL redaction of a hostile query stays bounded and retains no value

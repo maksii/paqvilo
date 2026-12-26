@@ -1,4 +1,5 @@
 import { validateLocalOverrides, resolveLocalOverrides } from './local-overrides.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 function validateAppearance(value) {
   for (const key of ['title', 'description'])
@@ -8,24 +9,23 @@ function validateAppearance(value) {
     throw new Error('mirage.identityProvider.accentColor must be a six-digit hex colour');
 }
 
+const KEYS = [
+  'newUser',
+  'presentation',
+  'title',
+  'description',
+  'accentColor',
+  'head',
+  'privateSiteContactIds',
+  'localAccounts',
+  'pairedBrowserTokens',
+];
+
 export function identityProviderSettings(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('mirage.identityProvider must be an object');
   for (const key of Object.keys(value))
-    if (
-      ![
-        'newUser',
-        'presentation',
-        'title',
-        'description',
-        'accentColor',
-        'head',
-        'privateSiteContactIds',
-        'localAccounts',
-        'pairedBrowserTokens',
-      ].includes(key)
-    )
-      throw new Error(`Unknown mirage.identityProvider.${key}`);
+    if (!KEYS.includes(key)) throw new Error(`Unknown mirage.identityProvider.${key}${expectedKeys(KEYS)}`);
   if (value.newUser !== undefined && !['auto', 'always', 'never'].includes(value.newUser))
     throw new Error('mirage.identityProvider.newUser must be auto, always or never');
   if (value.presentation !== undefined && !['page', 'dialog'].includes(value.presentation))

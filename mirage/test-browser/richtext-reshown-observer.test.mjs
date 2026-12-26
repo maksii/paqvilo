@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { authoredRichText, withoutItemIds } from '../test/support/rich-text-value.mjs';
 import { postBack, statefulSimulatorPage } from './shared-browser.mjs';
 
 const ROW = '11111111-1111-4111-8111-111111111111';
@@ -72,7 +73,7 @@ test('an authored observer of the bound control parses its markup on every save,
   const { app, page, errors } = await fixture(t);
   await page.goto(`${app.url}/?id=${ROW}`, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
-  for (const [index, [typed, expected, text]] of [
+  for (const [index, [typed, lines, text]] of [
     ['<p>Second text.</p>', '<p>Second text.</p>', 'Second text.'],
     // Text beside a block: the editor keeps every line in a paragraph, so the markup always starts with a tag.
     ['Lead text.<p>Block text.</p>', '<p>Lead text.</p><p>Block text.</p>', 'Lead text.Block text.'],
@@ -83,7 +84,8 @@ test('an authored observer of the bound control parses its markup on every save,
     ],
   ].entries()) {
     await typeInto(page, typed);
-    assert.equal(await page.locator('#x_body').inputValue(), JSON.stringify(expected));
+    const expected = JSON.parse(await page.locator('#x_body').inputValue());
+    assert.equal(withoutItemIds(expected), authoredRichText(lines));
     assert.equal(await page.evaluate(() => window.parsed.at(-1)), text);
     // The response alone does not replace the document: wait for its commit, or the checks below read the old form.
     assert.equal((await postBack(page, '#UpdateButton')).status(), 200);

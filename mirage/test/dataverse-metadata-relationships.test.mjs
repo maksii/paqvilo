@@ -110,7 +110,8 @@ async function setup() {
       },
     }),
     column('Picklist', 'sample_color', {
-      'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='sample_colors')",
+      // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+      'GlobalOptionSet@odata.bind': `/GlobalOptionSetDefinitions(${uuidV5(ORG, 'optionset:sample_colors')})`,
     }),
   ]);
   // Status and state columns are seeded on solution tables; this table gets the same shape by hand.
@@ -206,6 +207,18 @@ const globalPath = () => `/api/data/${VERSION}/GlobalOptionSetDefinitions`;
 const relationshipId = (schema) => uuidV5(ORG, `relationship:${schema}`);
 const readService = (t) =>
   createMetadataService({ organizationId: ORG, schema: null, mappings: () => t.store.state.mappings });
+// A PUT names every cascade member: a member left out is refused (live cov-operations-defs def-put-relationship).
+const fullCascade = (overrides) => ({
+  Assign: 'NoCascade',
+  Delete: 'RemoveLink',
+  Merge: 'NoCascade',
+  Reparent: 'NoCascade',
+  Share: 'NoCascade',
+  Unshare: 'NoCascade',
+  RollupView: 'NoCascade',
+  Archive: 'NoCascade',
+  ...overrides,
+});
 const oneToMany = (overrides = {}) => ({
   '@odata.type': '#Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata',
   SchemaName: 'sample_bank_account',
@@ -259,22 +272,34 @@ test('1:N create adds the lookup and both navigation entries, answering 204 with
     from: 'accountid',
     to: 'sample_accountid',
     many: true,
-    partner: 'sample_accountid',
+    // The lookup's navigation keeps its SchemaName case (live cov9-operations 1797672111399
+    // r9-relationship-create-learn-menu-and-navigation-names.read: pqwp_ParentOne).
+    partner: 'sample_AccountId',
     schemaName: 'sample_bank_account',
-    cascade: { Assign: 'NoCascade', Delete: 'RemoveLink' },
+    // A created relationship archives by removing the link (live cov-operations-defs def-put-relationship.read).
+    cascade: { Archive: 'RemoveLink', Assign: 'NoCascade', Delete: 'RemoveLink' },
     isManaged: false,
     isCustomizable: true,
+    // What the service gives a created 1:N relationship (live cov4-operations 1797644103755 setup.relationship.read).
+    relationshipBehavior: 1,
+    introducedVersion: '1.0',
+    associatedMenu: { behavior: 'UseCollectionName', order: 10000, isCustomizable: true },
   });
-  assert.deepEqual(mappings.sample_bank.relationships.sample_accountid, {
+  assert.deepEqual(mappings.sample_bank.relationships.sample_AccountId, {
     entity: 'account',
     from: 'sample_accountid',
     to: 'accountid',
     many: false,
     partner: 'sample_bank_account',
     schemaName: 'sample_bank_account',
-    cascade: { Assign: 'NoCascade', Delete: 'RemoveLink' },
+    // A created relationship archives by removing the link (live cov-operations-defs def-put-relationship.read).
+    cascade: { Archive: 'RemoveLink', Assign: 'NoCascade', Delete: 'RemoveLink' },
     isManaged: false,
     isCustomizable: true,
+    // What the service gives a created 1:N relationship (live cov4-operations 1797644103755 setup.relationship.read).
+    relationshipBehavior: 1,
+    introducedVersion: '1.0',
+    associatedMenu: { behavior: 'UseCollectionName', order: 10000, isCustomizable: true },
   });
 });
 
@@ -298,7 +323,7 @@ test('1:N navigation names come from the explicit properties when given', async 
   assert.equal(t.store.state.mappings.sample_bank.relationships.bank_account.entity, 'account');
 });
 
-test('1:N create rejects a duplicate name, an existing lookup, a second hierarchy and unknown tables', async () => {
+test('1:N create rejects a duplicate name, an existing lookup and unknown tables; a second hierarchy takes the designation over', async () => {
   const t = await setup();
   await metadata(t, 'POST', relationshipPath(), oneToMany());
   await assert.rejects(metadata(t, 'POST', relationshipPath(), oneToMany()), failing(400));
@@ -317,14 +342,19 @@ test('1:N create rejects a duplicate name, an existing lookup, a second hierarch
     relationshipPath(),
     oneToMany({ SchemaName: 'bank_parent_one', IsHierarchical: true, Lookup: { LogicalName: 'sample_parentone' } }),
   );
-  await assert.rejects(
-    metadata(
-      t,
-      'POST',
-      relationshipPath(),
-      oneToMany({ SchemaName: 'bank_parent_two', IsHierarchical: true, Lookup: { LogicalName: 'sample_parenttwo' } }),
-    ),
-    failing(400),
+  // A second hierarchical relationship is accepted and becomes the table's one (live cov2-operations-defs 1797636574826
+  // def-second-parental-relationship.hierarchical-again: 204).
+  await metadata(
+    t,
+    'POST',
+    relationshipPath(),
+    oneToMany({ SchemaName: 'bank_parent_two', IsHierarchical: true, Lookup: { LogicalName: 'sample_parenttwo' } }),
+  );
+  assert.deepEqual(
+    Object.values(t.store.state.mappings.sample_bank.relationships)
+      .filter((rel) => rel.hierarchical)
+      .map((rel) => rel.schemaName),
+    ['bank_parent_two'],
   );
   await assert.rejects(
     metadata(
@@ -336,8 +366,8 @@ test('1:N create rejects a duplicate name, an existing lookup, a second hierarch
     failing(404),
   );
   // a rejected write leaves nothing behind
-  assert.equal(t.store.state.mappings.sample_bank.fields.sample_parenttwo, undefined);
-  assert.equal(t.store.state.mappings.account.relationships.bank_parent_two, undefined);
+  assert.equal(t.store.state.mappings.sample_bank.fields.sample_missing, undefined);
+  assert.equal(t.store.state.mappings.account.relationships.x_y, undefined);
 });
 
 test('a lookup from a solution table cannot be created: the referencing table must be one this API created', async () => {
@@ -425,14 +455,15 @@ test('N:N create adds an intersect mapping and a navigation entry on each side',
   const { mappings } = t.store.state;
   assert.deepEqual(mappings.sample_bank_contact_link, {
     logicalName: 'sample_bank_contact_link',
-    entitySet: 'sample_bank_contact_links',
+    entitySet: 'sample_bank_contact_linkset',
+    intersect: true,
     idColumn: 'sample_bank_contact_linkid',
     userConfigured: true,
     dataverseOnly: true,
     dataverseMetadata: { createdByMetadataApi: true },
     fields: {
-      sample_bankid: { dataverseType: 'lookup', targets: ['sample_bank'] },
-      contactid: { dataverseType: 'lookup', targets: ['contact'] },
+      sample_bankid: { dataverseType: 'uniqueidentifier', targets: ['sample_bank'] },
+      contactid: { dataverseType: 'uniqueidentifier', targets: ['contact'] },
     },
     relationships: {},
   });
@@ -484,7 +515,7 @@ test('PUT changes cascade, DELETE of a 1:N removes its lookup, DELETE of N:N rem
     t,
     'PUT',
     `${relationshipPath()}(${relationshipId('sample_bank_parent')})`,
-    { CascadeConfiguration: { Delete: 'Cascade' } },
+    { CascadeConfiguration: fullCascade({ Delete: 'Cascade' }) },
     { headers: MERGE },
   );
   assert.equal(t.store.state.mappings.sample_parent.relationships.sample_bank_parent.cascade.Delete, 'Cascade');
@@ -516,16 +547,39 @@ test('a custom 1:N to a solution table (account) can be updated and deleted: the
     t,
     'PUT',
     path,
-    { DisplayName: label('Bank account'), CascadeConfiguration: { Assign: 'Cascade', Delete: 'Cascade' } },
+    { DisplayName: label('Bank account'), CascadeConfiguration: fullCascade({ Assign: 'Cascade', Delete: 'Cascade' }) },
     { headers: MERGE },
   );
   const { mappings } = t.store.state;
   assert.equal(mappings.account.relationships.sample_bank_account.displayLabels[1033], 'Bank account');
-  assert.equal(mappings.sample_bank.relationships.sample_accountid.cascade.Assign, 'Cascade');
+  assert.equal(mappings.sample_bank.relationships.sample_AccountId.cascade.Assign, 'Cascade');
 
   assert.equal((await metadata(t, 'DELETE', path)).status, 204);
   assert.equal(mappings.account.relationships.sample_bank_account, undefined);
   assert.equal(mappings.sample_bank.fields.sample_accountid, undefined);
+});
+
+// @test-kind observation: live cov-writes-defs/1797629863271 cleanup.relationship: a rollup column over the relationship kept it, 400 0x8004f01f naming one component
+test('a relationship that a rollup formula names cannot be deleted', async () => {
+  const t = await setup();
+  await metadata(t, 'POST', relationshipPath(), oneToMany());
+  const { mappings } = t.store.state;
+  mappings.account.fields.sample_total = {
+    dataverseType: 'decimal',
+    sourceType: 2,
+    formulaDefinition:
+      '<Activity><mxswa:GetEntityProperty Entity="sample_bank" Relationship="sample_bank_account" /></Activity>',
+  };
+  const path = `${relationshipPath()}(${relationshipId('sample_bank_account')})`;
+  await assert.rejects(metadata(t, 'DELETE', path), {
+    status: 400,
+    details: { innerCode: '0x8004f01f' },
+    message:
+      /^The EntityRelationship\([0-9a-f-]{36}\) component cannot be deleted because it is referenced by 1 other components\. For a list of referenced components, use the RetrieveDependenciesForDeleteRequest\.$/,
+  });
+  assert.ok(t.store.state.mappings.account.relationships.sample_bank_account);
+  delete t.store.state.mappings.account.fields.sample_total;
+  assert.equal((await metadata(t, 'DELETE', path)).status, 204);
 });
 
 test('a solution relationship (seeded, no metadata-API origin) cannot be changed or deleted, and keeps its lookup', async () => {
@@ -736,7 +790,15 @@ test('metadata API delete configuration is read back and applied by record DELET
   );
   assert.equal(t.store.tableRows('sample_bank')[0].sample_parentid.id, parentId);
 
-  await metadata(t, 'PUT', relationship, { CascadeConfiguration: { Delete: 'Cascade' } }, { headers: MERGE });
+  await metadata(
+    t,
+    'PUT',
+    relationship,
+    { CascadeConfiguration: fullCascade({ Delete: 'Cascade' }) },
+    {
+      headers: MERGE,
+    },
+  );
   assert.equal(cascade(), 'Cascade');
   assert.equal(t.store.state.mappings.sample_parent.relationships[schema].cascade.Delete, 'Cascade');
   assert.equal((await send('DELETE', record)).status, 204);
@@ -759,7 +821,8 @@ test('1:N and N:N associations work through the record handlers once the relatio
 
   const created = await send('POST', `/api/data/${VERSION}/sample_banks`, {
     sample_name: 'Main',
-    'sample_accountid@odata.bind': `/accounts(${accountId})`,
+    // The navigation is named by the lookup's SchemaName (live cov9-operations 1797672111399).
+    'sample_AccountId@odata.bind': `/accounts(${accountId})`,
   });
   assert.equal(created.status, 204);
   const bankId = /\(([^()]+)\)$/.exec(created.headers['OData-EntityId'])[1];
@@ -774,6 +837,14 @@ test('1:N and N:N associations work through the record handlers once the relatio
     '@odata.id': `${ORIGIN}/api/data/${VERSION}/contacts(${contactId})`,
   });
   assert.equal(linked.status, 204);
+  const links = await send(
+    'GET',
+    `/api/data/${VERSION}/sample_bank_contact_linkset?$filter=sample_bankid eq ${bankId}&$select=contactid&$top=1`,
+  );
+  assert.deepEqual(
+    links.body.value.map((row) => row.contactid),
+    [contactId],
+  );
   const contacts = await send('GET', `/api/data/${VERSION}/sample_banks(${bankId})/sample_bank_contact`);
   assert.deepEqual(
     contacts.body.value.map((row) => row.contactid),
@@ -1027,7 +1098,7 @@ test('metadata log: relationship, optionset and option-value writes each append 
     t,
     'PUT',
     `${relationshipPath()}(${relationshipId('sample_bank_parent')})`,
-    { CascadeConfiguration: { Delete: 'Cascade' } },
+    { CascadeConfiguration: fullCascade({ Delete: 'Cascade' }) },
     { headers: MERGE },
   );
   assert.deepEqual(tail(1), [
@@ -1070,4 +1141,21 @@ test('metadata log: relationship, optionset and option-value writes each append 
     entries.every((e) => typeof e.at === 'string' && !Number.isNaN(Date.parse(e.at))),
     'at is an ISO time',
   );
+});
+
+// @test-kind observation: live cov-operations-defs 1797628619745 def-put-relationship (a cascade without Archive and RollupView) and def-put-relationship.read (Archive of a created relationship)
+test('a relationship PUT refuses a cascade with members left out, and a created relationship archives by removing the link', async () => {
+  const t = await setup();
+  await metadata(t, 'POST', relationshipPath(), parentRelation());
+  const path = `${relationshipPath()}(${relationshipId('sample_bank_parent')})`;
+  const cascade = () =>
+    readService(t).relationship('sample_bank_parent', { cast: 'OneToManyRelationshipMetadata' }).CascadeConfiguration;
+  assert.equal(cascade().Archive, 'RemoveLink');
+  const { RollupView, Archive, ...partial } = fullCascade({ Delete: 'Cascade' });
+  await assert.rejects(
+    metadata(t, 'PUT', path, { CascadeConfiguration: partial }),
+    (error) => error.status === 400 && error.message === 'Nullable object must have a value.',
+  );
+  assert.equal(cascade().Delete, 'RemoveLink', 'the refused PUT changes nothing');
+  assert.deepEqual([RollupView, Archive], ['NoCascade', 'NoCascade']);
 });

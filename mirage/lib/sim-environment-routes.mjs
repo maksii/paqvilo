@@ -1,7 +1,10 @@
 // /_sim/api/environment administration shared by both hosts: environment variable definitions with their local values
-// and secret reference status, local overrides (PUT/DELETE /environment/variables/<schemaName>) and the deployment profile
+// and secret reference status, local overrides (PATCH in bulk or PUT/DELETE by schema name) and the deployment profile
 // selection (PUT /environment/profiles). A host passes `environment`; a piece it cannot serve answers { supported: false, reason }.
-import { parseSecretReference } from './secret-resolver.mjs';
+import { sameToken } from './admin-origin.mjs';
+import { closeMatches } from './close-matches.mjs';
+import { changeWithBody } from './http-body.mjs';
+import { isSecretDefinition, parseSecretReference, secretReferenceOf } from './secret-resolver.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 
 const TABLES = { definition: 'environmentvariabledefinition', value: 'environmentvariablevalue' };
@@ -36,21 +39,23 @@ export function environmentVariableTable(store, { secrets = null } = {}) {
       .tables ?? {};
   const values = valueMapping ? (tables[valueMapping.logicalName] ?? []) : [];
   const overrides = store.state.simulator?.environmentVariables ?? {};
-  const valueFor = (definitionId) =>
-    values.find((row) =>
-      [row.environmentvariabledefinitionid, row._environmentvariabledefinitionid_value].some(
-        (candidate) => lookupId(candidate) === definitionId,
-      ),
-    );
+  // Preserve the first matching value in either lookup representation without rescanning all values per definition.
+  const byDefinition = new Map();
+  for (const row of values) {
+    for (const candidate of [row.environmentvariabledefinitionid, row._environmentvariabledefinitionid_value]) {
+      const id = lookupId(candidate);
+      if (id && !byDefinition.has(id)) byDefinition.set(id, row);
+    }
+  }
   return {
     available: true,
     valuesMapped: Boolean(valueMapping),
     definitions: (tables[definitionMapping.logicalName] ?? []).map((row) => {
       const definitionId = key(row[definitionMapping.idColumn]);
-      const current = valueFor(definitionId);
-      const secret = Number(row.secretstore ?? 0) === 1 || Number(row.type) === 100000005;
-      const reference =
-        secret && Number(row.secretstore ?? 0) !== 1 ? (current?.value ?? row.defaultvalue ?? null) : null;
+      const current = byDefinition.get(definitionId);
+      const secret = isSecretDefinition(row);
+      const candidate = current ? current.value : row.defaultvalue;
+      const reference = secret ? secretReferenceOf(row, candidate) : null;
       return {
         id: definitionId,
         schemaName: row.schemaname ?? row.schemaName ?? null,
@@ -74,37 +79,32 @@ export function environmentVariableTable(store, { secrets = null } = {}) {
   };
 }
 
-/**
- * Writes or removes (value null) the local value of one definition into `state` (a snapshot or the live state inside a
- * transaction). The value is kept as an override in state.simulator.environmentVariables, so Solution re-seeding keeps it.
- */
-export function applyEnvironmentOverride(store, state, schemaName, value, { secrets = null } = {}) {
-  if (value !== null && typeof value !== 'string')
-    throw fail('Environment variable values are text, or null to remove the local value.');
-  const definitionMapping = mappingOf(store, TABLES.definition),
-    valueMapping = mappingOf(store, TABLES.value);
-  if (!definitionMapping || !valueMapping)
-    throw fail(
-      'Environment variable tables are not available in this runtime state.',
-      409,
-      'ENVIRONMENT_VARIABLES_UNAVAILABLE',
-    );
-  const definition = environmentVariableTable(store, { secrets }).definitions.find(
-    (item) => item.schemaName === schemaName,
+// Every unknown name at once, each with the definitions it was probably meant to name. Never a value.
+function assertDefined(names, definitions, owner) {
+  const missing = names.filter((name) => !definitions.has(name));
+  if (!missing.length) return;
+  const listed = missing.map((name) => {
+    const matches = closeMatches(name, definitions.keys());
+    const hint = matches.length ? ` (close matches: ${matches.join(', ')})` : '';
+    return `'${name}'${owner(name)}${hint}`;
+  });
+  throw fail(
+    `Environment variable definition not found: ${listed.join(', ')}. The selected Solutions must contain the definition.`,
+    404,
   );
-  if (!definition) throw fail('Environment variable definition not found.', 404);
-  // A Secret definition holds a Key Vault reference, never the secret itself (the resolver reads the value at use).
-  if (definition.secret && value !== null && !parseSecretReference(value))
+}
+
+// A Secret definition holds a Key Vault reference, never the secret itself (the resolver reads the value at use).
+function assertReference({ schemaName, secret }, value, owner) {
+  if (secret && value !== null && !parseSecretReference(value))
     throw fail(
-      'A Secret environment variable takes a Key Vault secret reference, not a plain value.',
+      `The Secret environment variable '${schemaName}'${owner(schemaName)} takes a Key Vault secret reference, not a plain value.`,
       400,
       'SecretValueNotAccepted',
     );
-  const overrides = { ...state.simulator.environmentVariables };
-  if (value === null) delete overrides[schemaName];
-  else overrides[schemaName] = value;
-  state.simulator.environmentVariables = overrides;
-  const rows = (state.tables[valueMapping.logicalName] ??= []);
+}
+
+function writeValue(rows, valueMapping, definition, value) {
   const index = definition.valueId
     ? rows.findIndex((row) => key(row[valueMapping.idColumn]) === definition.valueId)
     : -1;
@@ -115,16 +115,73 @@ export function applyEnvironmentOverride(store, state, schemaName, value, { secr
   else
     rows.push({
       [valueMapping.idColumn]: sourceRecordId(TABLES.value, definition.schemaName),
-      schemaname: schemaName,
+      schemaname: definition.schemaName,
       value,
       environmentvariabledefinitionid: definition.id,
     });
 }
 
 /**
- * environment: { definitions(), profiles(), setOverride(schemaName, value|null) → definition, selectProfile?(body) → summary,
+ * Validate the whole edit against the current definitions before changing any rows. Re-run on the fresh snapshot
+ * inside a portal rebase, or directly in the standalone store transaction. Keep overrides across Solution re-seeding.
+ * `owner(name)` is what an error adds behind a name: who set it, when that is not the caller.
+ */
+export function applyEnvironmentOverrides(store, state, values, { baselineRows = [], owner = () => '' } = {}) {
+  const entries = Object.entries(values);
+  if (entries.some(([, value]) => value !== null && typeof value !== 'string'))
+    throw fail('Environment variable values are text, or null to remove the local value.');
+  const valueMapping = mappingOf(store, TABLES.value);
+  const table = environmentVariableTable(store);
+  if (!table.available || !valueMapping)
+    throw fail(
+      'Environment variable tables are not available in this runtime state.',
+      409,
+      'ENVIRONMENT_VARIABLES_UNAVAILABLE',
+    );
+  const definitions = new Map(table.definitions.map((item) => [item.schemaName, item]));
+  assertDefined(Object.keys(values), definitions, owner);
+  for (const [name, value] of entries) assertReference(definitions.get(name), value, owner);
+
+  const rows = (state.tables[valueMapping.logicalName] ??= []);
+  const baseline = new Map(baselineRows.map((row) => [row.schemaname, row.value]));
+  const overrides = new Map(Object.entries(state.simulator.environmentVariables ?? {}));
+  for (const [name, value] of entries) {
+    if (value === null) overrides.delete(name);
+    else overrides.set(name, value);
+    writeValue(rows, valueMapping, definitions.get(name), value ?? baseline.get(name) ?? null);
+  }
+  state.simulator.environmentVariables = Object.fromEntries(overrides);
+}
+
+function batchValues({ values, ...extra }) {
+  if (
+    !values ||
+    typeof values !== 'object' ||
+    Array.isArray(values) ||
+    !Object.keys(values).length ||
+    Object.keys(extra).length
+  )
+    throw fail('Expected a non-empty values object keyed by environment variable schema name.');
+  return values;
+}
+
+function decodeSchemaName(name) {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    throw fail('Administration identifier has invalid URL encoding.');
+  }
+}
+
+export const NO_DEPLOYMENT_PROFILES = 'No deploymentProfiles are configured for this runtime.';
+/** The 501 of a host that cannot select a deployment profile, with its reason. */
+export const profilesUnavailable = (reason = 'This host does not switch deployment profiles.') =>
+  fail(reason, 501, 'NotImplemented');
+
+/**
+ * environment: { definitions(), profiles(), setOverrides(values), selectProfile?(body) → summary,
  * selectProfileUnsupported?() → the reason a host without selectProfile gives, extra?() → host fields of GET /environment }.
- * profiles() may answer { supported: false, reason }; a missing selectProfile answers 501 { supported: false, reason }.
+ * profiles() may answer { supported: false, reason }; a missing selectProfile answers 501 `NotImplemented`.
  * Errors are thrown with { status, code } for the host's error handler. Resolves true when it answered.
  */
 export function createEnvironmentRoutes({
@@ -141,8 +198,7 @@ export function createEnvironmentRoutes({
     const relative = match[1],
       method = req.method;
     if (!['GET', 'HEAD'].includes(method)) {
-      const token = csrf();
-      if (!token || req.headers['x-sim-csrf'] !== token) throw fail('Missing simulator CSRF token.', 403);
+      if (!sameToken(req.headers['x-sim-csrf'], csrf())) throw fail('Missing simulator CSRF token.', 403);
     }
     if (relative === '/environment' && method === 'GET') {
       json(res, 200, {
@@ -153,30 +209,46 @@ export function createEnvironmentRoutes({
       return true;
     }
     if (relative === '/environment/profiles' && method === 'PUT') {
+      // A JSON object, or null, which removes the pin. Any other body is refused before the host says what it can do.
+      const read = async () => {
+        const body = await jsonBody(req);
+        if (body !== null && (typeof body !== 'object' || Array.isArray(body)))
+          throw fail('Request body must be a JSON object.');
+        return body;
+      };
       if (!environment.selectProfile) {
+        await read();
         // Why this host cannot switch: its own reason, never the profile summary.
-        json(res, 501, {
-          supported: false,
-          reason: environment.selectProfileUnsupported?.() ?? 'This host does not switch deployment profiles.',
-        });
-        return true;
+        throw profilesUnavailable(environment.selectProfileUnsupported?.());
       }
-      await change(async () => json(res, 200, await environment.selectProfile(await jsonBody(req))));
+      await changeWithBody(change, read, async (readBody) =>
+        json(res, 200, await environment.selectProfile(readBody())),
+      );
+      return true;
+    }
+    if (relative === '/environment/variables' && method === 'PATCH') {
+      await changeWithBody(
+        change,
+        () => jsonObjectBody(req),
+        async (readBody) => {
+          await environment.setOverrides(batchValues(readBody()));
+          json(res, 200, { environmentVariables: environment.definitions() });
+        },
+      );
       return true;
     }
     const variable = /^\/environment\/variables\/([^/]+)$/.exec(relative);
     if (variable && (method === 'PUT' || method === 'DELETE')) {
-      let schemaName;
-      try {
-        schemaName = decodeURIComponent(variable[1]);
-      } catch {
-        throw fail('Administration identifier has invalid URL encoding.');
-      }
-      await change(async () => {
-        const value = method === 'DELETE' ? null : (await jsonObjectBody(req)).value;
-        if (value !== null && typeof value !== 'string')
-          throw fail('Environment variable values are text, or null to remove the local value.');
-        json(res, 200, await environment.setOverride(schemaName, value));
+      const schemaName = decodeSchemaName(variable[1]);
+      const read = async () => (method === 'DELETE' ? { value: null } : jsonObjectBody(req));
+      await changeWithBody(change, read, async (readBody) => {
+        const { value } = readBody();
+        await environment.setOverrides({ [schemaName]: value });
+        json(
+          res,
+          200,
+          environment.definitions().definitions.find((item) => item.schemaName === schemaName),
+        );
       });
       return true;
     }

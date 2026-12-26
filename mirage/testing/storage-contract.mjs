@@ -2,6 +2,7 @@
 //   runStorageContract(test, async (t) => myProvider(t), { skip: ['sas'] });
 // makeProvider(t) returns a fresh, empty provider and registers its own cleanup with t.after().
 // Every case drives the provider through guardProvider(), the same wrapper the storage router uses.
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -28,6 +29,7 @@ export const STORAGE_CONTRACT_CASES = Object.freeze([
   'body-types',
   'content-type-default',
   'preflight-settles',
+  'read-sync',
 ]);
 
 async function bytesOf(body) {
@@ -46,8 +48,9 @@ const providerError = (code) => (error) => {
 export function runStorageContract(
   test = requiredArgument('runStorageContract(test, makeProvider)', 'the node:test test function'),
   makeProvider = requiredArgument('runStorageContract(test, makeProvider)', 'a storage provider factory'),
-  { skip = [], label = 'storage contract', clock = systemClock } = {},
+  { skip = [], label = 'storage contract', clock = systemClock, ...unknown } = {},
 ) {
+  assertKnownOptions('runStorageContract(test, makeProvider, options)', unknown, ['skip', 'label', 'clock']);
   for (const name of skip)
     if (!STORAGE_CONTRACT_CASES.includes(name)) throw new TypeError(`Unknown storage contract case '${name}'`);
   const raw = new WeakMap();
@@ -350,5 +353,19 @@ export function runStorageContract(
       () => 'settled',
     );
     assert.equal(outcome, 'settled');
+  });
+
+  // readSync is optional: without it a synchronous plug-in handler cannot read a stored file.
+  run('read-sync', 'readSync answers the whole object, and NotFound without one', async (s, t) => {
+    if (typeof s.readSync !== 'function') {
+      t.skip('the provider has no readSync()');
+      return;
+    }
+    await s.put('contract/sync', Buffer.from('sync bytes'));
+    assert.equal(Buffer.from(s.readSync('Contract/Sync')).toString(), 'sync bytes');
+    await s.put('contract/empty', Buffer.alloc(0));
+    assert.equal(s.readSync('contract/empty').length, 0);
+    assert.throws(() => s.readSync('contract/none'), providerError('NotFound'));
+    assert.throws(() => s.readSync('../escape'), providerError('InvalidKey'));
   });
 }

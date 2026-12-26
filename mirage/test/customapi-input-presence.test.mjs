@@ -1,4 +1,4 @@
-// @test-kind unproven: local model of custom API optional input defaults and HTTP required-parameter admission; native claims in code cite no recording
+// @test-kind observation: live cov4-operations 1797644103755 r4-custom-api-immutable-columns (a PATCH of a parameter's type or isoptional answers 204 and keeps the created value), so each parameter state is built by delete and create
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -32,6 +32,22 @@ const parameterNames = [
   'Strings',
   'Key',
 ];
+// A parameter's type and optionality are fixed at create (live cov4-operations 1797644103755
+// r4-custom-api-immutable-columns.parameter-type and .parameter-optional): a new state is a delete and a create under the same id.
+function createParameter(f, fields) {
+  return f.request('POST', '/customapirequestparameters', {
+    customapirequestparameterid: parameter,
+    uniquename: 'Text',
+    name: 'Text',
+    'CustomAPIId@odata.bind': `/customapis(${id})`,
+    ...fields,
+  });
+}
+async function recreateParameter(f, fields) {
+  await f.json(await f.request('DELETE', `/customapirequestparameters(${parameter})`), 204);
+  return createParameter(f, fields);
+}
+
 const inputDefaults = {
   Flag: false,
   Stamp: '0001-01-01T00:00:00.0000000',
@@ -241,15 +257,7 @@ public sealed class Caller:IPlugin{public void Execute(IServiceProvider p){var c
           'an original CLR SDK caller retains defaults and FromSandbox provenance',
         );
       }
-      await f.json(
-        await f.request(
-          'PATCH',
-          `/customapirequestparameters(${parameter})`,
-          { isoptional: false },
-          { 'if-match': '*' },
-        ),
-        200,
-      );
+      await f.json(await recreateParameter(f, { type: 10, isoptional: false }), 201);
       for (const body of [{}, { Text: null }]) {
         const fault = await f.json(await f.request('POST', '/' + name, body), 400);
         assert.equal(fault.error.code, '0x80048d19');
@@ -276,22 +284,13 @@ public sealed class Caller:IPlugin{public void Execute(IServiceProvider p){var c
         10,
         'invalid metadata patches are atomic',
       );
-      await f.json(
-        await f.request('PATCH', parameterRoute, { type: 5, logicalentityname: 'widget' }, { 'if-match': '*' }),
-        200,
-      );
+      await f.json(await recreateParameter(f, { type: 5, logicalentityname: 'widget' }), 201);
       assert.equal(
-        (await f.json(await f.request('PATCH', parameterRoute, { type: 4 }, { 'if-match': '*' }), 400)).error.code,
+        (await f.json(await recreateParameter(f, { type: 4, logicalentityname: 'widget' }), 400)).error.code,
         '0x80040265',
       );
-      await f.json(
-        await f.request('PATCH', parameterRoute, { type: 4, logicalentityname: null }, { 'if-match': '*' }),
-        200,
-      );
-      await f.json(
-        await f.request('PATCH', parameterRoute, { type: 3, logicalentityname: 'widget' }, { 'if-match': '*' }),
-        200,
-      );
+      await f.json(await createParameter(f, { type: 4, logicalentityname: null }), 201);
+      await f.json(await recreateParameter(f, { type: 3, logicalentityname: 'widget' }), 201);
       const before = f.store.tableRows('customapirequestparameter').length;
       const create = await f.json(
         await f.request('POST', '/customapirequestparameters', {

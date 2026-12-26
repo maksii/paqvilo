@@ -335,3 +335,38 @@ test('an action trigger fires only for an action assigned to its catalog and cat
     ['Succeeded'],
   );
 });
+
+// @test-kind observation: recorded on hosted flows, 2026-12-23, two runs: what the caller of an HTTP Request trigger gets when a trigger condition fails or is not true; no run started
+test('a trigger condition that fails answers 400 and one that is not true an empty 202, both without a run', async (t) => {
+  const failed = (reason) => ({
+    error: {
+      code: 'InvalidTemplate',
+      message: `The template language expression evaluation failed: '${reason}'.`,
+    },
+  });
+  for (const [expression, status, body] of [
+    [
+      `@equals(property(json('{"a":1}'),'a'),1)`,
+      400,
+      failed("The template function 'property' is not defined or not valid."),
+    ],
+    [
+      "@equals(int('x'),1)",
+      400,
+      failed(
+        "The template language function 'int' was invoked with a parameter that is not valid. The value cannot be converted to the target type.",
+      ),
+    ],
+    ['@equals(1,2)', 202, null],
+    ["@string('abc')", 202, null],
+  ]) {
+    const httpDefinition = structuredClone(HTTP_DEFINITION);
+    httpDefinition.triggers.request.conditions = [{ expression }];
+    const { call, runs } = await host(t, { httpDefinition }),
+      issued = await call('POST', `/_sim/api/flow-triggers/${HTTP_FLOW}/callback-url`, undefined, {
+        'x-sim-csrf': CSRF,
+      });
+    assert.deepEqual(await call('POST', issued.body.url, { x_name: 'Contoso' }), { status, body }, expression);
+    assert.equal(runs.list().length, 0, expression);
+  }
+});

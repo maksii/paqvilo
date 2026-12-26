@@ -110,6 +110,20 @@ export async function pluginFixture(t, { simulator = true } = {}) {
   return { dir, portal, solution, app };
 }
 
+/** Exports `bytes` as the registered assembly's DLL, so its steps run them. */
+export async function registerAssemblyFile(solution, bytes) {
+  const folder = path.join(solution, 'PluginAssemblies/Invented.WidgetRules');
+  const registration = path.join(folder, 'Invented.WidgetRules.xml');
+  await fs.writeFile(path.join(folder, 'Invented.WidgetRules.dll'), bytes);
+  await fs.writeFile(
+    registration,
+    (await fs.readFile(registration, 'utf8')).replace(
+      '<PluginTypes>',
+      '<FileName>/PluginAssemblies/Invented.WidgetRules/Invented.WidgetRules.dll</FileName><PluginTypes>',
+    ),
+  );
+}
+
 /** Disables the fixture's exported steps from..to, so only the remaining registrations run. */
 export async function disableSteps(solution, from, to) {
   for (let n = from; n <= to; n++) {

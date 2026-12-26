@@ -479,10 +479,11 @@ test('a Web API CreateMultiple gives its stage-40 Targets the rate and base amou
     },
     { extraSteps: [step(33, 'CreateMultiple', 20), step(34, 'CreateMultiple', 40)] },
   );
+  // @parity-evidence: Dataverse v9.2 dec15-actions/1797348580266, create and update succeeded with @odata.type, create.untyped and update.untyped returned 400 0x80048d19.
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
     Targets: [
-      { x_name: 'One', x_amount: 3.5 },
-      { x_name: 'Two', x_amount: 7 },
+      { '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_name: 'One', x_amount: 3.5 },
+      { '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_name: 'Two', x_amount: 7 },
     ],
   });
   assert.equal(response.status, 200, await response.text());
@@ -517,7 +518,7 @@ test('a Web API UpdateMultiple money write gives its stage-40 Targets the rate a
   );
   assert((await f.request('POST', '/x_items', { x_itemid: id, x_name: 'Created' })).status < 300);
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
-    Targets: [{ x_itemid: id, x_amount: 3.5 }],
+    Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_itemid: id, x_amount: 3.5 }],
   });
   assert(response.status < 300, await response.text());
   const bulkAt = (stage) => bulk.find((entry) => entry.stage === stage).targets[0].attributes;

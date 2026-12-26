@@ -18,8 +18,8 @@
 import { createHash } from 'node:crypto';
 import { portalRecordWrites } from './form-service.mjs';
 import { sessionByIdFetch } from './form-read-messages.mjs';
+import { WEB_FORM_SESSION } from './platform-tables.mjs';
 
-const WEB_FORM_SESSION = 'adx_webformsession';
 const ZERO = '00000000-0000-0000-0000-000000000000';
 const canonical = (value) =>
   String(value ?? '')
@@ -27,36 +27,11 @@ const canonical = (value) =>
     .toLowerCase();
 const same = (a, b) => canonical(a) === canonical(b);
 
-const lookup = (entity, to) => (from) => ({ entity, from, to, many: false, type: 'many-to-one' });
-
 /** The adx_anonymousidentification GUID of an anonymous visitor id (a one-way derivation, shaped as a version 4 GUID). */
 function anonymousIdentification(visitorId) {
   const hex = createHash('sha256').update('adx_anonymousidentification\0').update(canonical(visitorId)).digest('hex');
   const variant = ((Number.parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
-/** The table mapping (the entity set the hosted Web API names), added when the data does not define the table. */
-function ensureSessionTable(store, contactMapping) {
-  const mappings = (store.state.mappings ??= {});
-  if (!mappings[WEB_FORM_SESSION]) {
-    const contact = lookup('contact', contactMapping?.idColumn ?? 'contactid');
-    mappings[WEB_FORM_SESSION] = {
-      logicalName: WEB_FORM_SESSION,
-      entitySet: 'adx_webformsessions',
-      entitySetSource: 'dataverse-reference',
-      idColumn: 'adx_webformsessionid',
-      idColumnSource: 'dataverse-reference',
-      nameColumn: 'adx_name',
-      // The form and step lookups (mspp_webformid, mspp_webformstepid) name the site's components, which are its
-      // read-only source rows rather than store records, so they are lookup values without a declared relationship.
-      relationships: { adx_contact: contact('adx_contact') },
-      inferred: true,
-    };
-  }
-  store.state.tables ??= {};
-  store.state.tables[WEB_FORM_SESSION] ??= [];
-  return store.resolveMapping(WEB_FORM_SESSION);
 }
 
 const mappingOf = (store, entity) => {
@@ -161,7 +136,7 @@ function sessionOwnerFacts(store, progress, facts) {
 export async function writeWebFormSessionRow(store, previous, progress, facts) {
   const described = sessionOwnerFacts(store, progress, facts);
   if (!described) return false;
-  const mapping = ensureSessionTable(store, mappingOf(store, 'contact'));
+  const mapping = store.ensurePlatformTable(WEB_FORM_SESSION);
   const writes = portalRecordWrites(store, { portalRequest: true });
   // The platform's row is the visitor's portal call written without the visitor's table permissions
   // (plugin-portal-caller.mjs portalPlatformWrite).

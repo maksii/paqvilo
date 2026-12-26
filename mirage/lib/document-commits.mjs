@@ -1,8 +1,22 @@
 import { randomUUID } from 'node:crypto';
 
+// Runs in the page: gives its document a random identity and reports it through both bindings.
+const identifyDocument = ({ browserBinding, frameBinding, reportBinding }) => {
+  const token = [...crypto.getRandomValues(new Uint32Array(4))].map((value) => value.toString(16)).join('-');
+  const report = () => {
+    if (typeof window[browserBinding] === 'function') window[browserBinding](token);
+    // The binding is gone once the observation has been stopped.
+    void window[frameBinding]?.(token).catch(() => {});
+  };
+  Object.defineProperty(globalThis, reportBinding, { value: report });
+  report();
+};
+
 /** Observe committed Chromium documents without treating hash/history changes as replacement.
- * `document` labels early requests; optional `ready` also requires the CDP identity and loader baseline. */
-export async function observeDocumentCommits(page, cdp, { document, commit, ready }) {
+ * `document` labels early requests; optional `ready` also requires the CDP identity and loader baseline.
+ * `current` also labels the documents the page has now, for a page that was opened before its observation.
+ * The returned function stops the observation; the promise it returns resolves once its page script is removed. */
+export async function observeDocumentCommits(page, cdp, { document, commit, ready, current = false }) {
   const suffix = randomUUID().replaceAll('-', '');
   const browserBinding = '__paqviloDocumentCdp' + suffix;
   const frameBinding = '__paqviloDocumentFrame' + suffix;
@@ -69,7 +83,7 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
     for (const [token, pair] of pairs)
       if (pair.frameId === frameId || (frame && pair.frame === frame)) pairs.delete(token);
   };
-  await page.exposeBinding(frameBinding, ({ frame }, token) => {
+  const exposed = await page.exposeBinding(frameBinding, ({ frame }, token) => {
     if (disposed) return;
     const pair = pairFor(token);
     if (!pair) return;
@@ -198,8 +212,14 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
     for (const [frameId, value] of documents) if (value.frame === frame) forgetFrame(frameId, frame);
     for (const [token, pair] of pairs) if (pair.frame === frame) pairs.delete(token);
   };
+  let script, removed;
+  // Playwright versions without disposable bindings return nothing to remove: the script then finds no listener.
+  const removeScript = async () => {
+    await script?.dispose?.().catch(() => {});
+    await exposed?.dispose?.().catch(() => {});
+  };
   const dispose = () => {
-    if (disposed) return;
+    if (disposed) return removed;
     disposed = true;
     page.off('frameattached', attach);
     page.off('framenavigated', attach);
@@ -215,6 +235,8 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
     pairs.clear();
     documents.clear();
     loaders.clear();
+    removed = removeScript();
+    return removed;
   };
   page.on('frameattached', attach);
   page.on('framenavigated', attach);
@@ -222,18 +244,10 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
   page.on('close', dispose);
   try {
     await connect(cdp);
-    await page.addInitScript(
-      ({ browserBinding, frameBinding, reportBinding }) => {
-        const token = [...crypto.getRandomValues(new Uint32Array(4))].map((value) => value.toString(16)).join('-');
-        const report = () => {
-          if (typeof window[browserBinding] === 'function') window[browserBinding](token);
-          void window[frameBinding](token).catch(() => {});
-        };
-        Object.defineProperty(globalThis, reportBinding, { value: report });
-        report();
-      },
-      { browserBinding, frameBinding, reportBinding },
-    );
+    const bindings = { browserBinding, frameBinding, reportBinding };
+    script = await page.addInitScript(identifyDocument, bindings);
+    // A document that committed after the script was added has an identity already: defining it again is refused.
+    if (current) for (const frame of page.frames()) void frame.evaluate(identifyDocument, bindings).catch(() => {});
     for (const frame of page.frames()) void attach(frame);
     return dispose;
   } catch (error) {

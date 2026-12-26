@@ -1,11 +1,12 @@
 // The `localServices` settings contract: validation only, no probe. local-services.mjs re-exports localServiceSettings;
 // settings-contracts.mjs registers the parser on the config-load path. Every URL is loopback only.
 import { isLoopbackUrl } from './loopback-url.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const ID = /^[a-z][a-z0-9-]{0,63}$/i;
 const VARIABLE = /^[A-Za-z_]\w{0,127}$/;
 const KINDS = {
-  http: { url: 'baseUrl', keys: ['kind', 'baseUrl', 'probe', 'required', 'description'] },
+  http: { url: 'baseUrl', keys: ['kind', 'baseUrl', 'probe', 'required', 'description', 'browserAccess'] },
   'azure-storage': { url: 'blob', keys: ['kind', 'blob', 'probe', 'required', 'description'] },
   'service-bus': { url: null, keys: ['kind', 'connectionStringVariable', 'required', 'description'] },
 };
@@ -22,7 +23,8 @@ function serviceBase(id, entry, label) {
     throw new Error(
       `${at}: connection strings never live in config; name an environment variable (connectionStringVariable)`,
     );
-  for (const key of Object.keys(entry)) if (!shape.keys.includes(key)) throw new Error(`Unknown ${at} key '${key}'`);
+  for (const key of Object.keys(entry))
+    if (!shape.keys.includes(key)) throw new Error(`Unknown ${at} key '${key}'${expectedKeys(shape.keys)}`);
   const normal = { kind: entry.kind, required: entry.required ?? false };
   if (typeof normal.required !== 'boolean') throw new Error(`${at}.required must be a boolean`);
   if (entry.description !== undefined) normal.description = String(entry.description);
@@ -56,6 +58,12 @@ function normalizeService(id, entry, label) {
   const { at, shape, normal } = serviceBase(id, entry, label);
   if (shape.url) applyUrlService(entry, at, shape, normal);
   else applyBusService(entry, at, normal);
+  if (entry.browserAccess !== undefined) {
+    if (typeof entry.browserAccess !== 'boolean') throw new Error(`${at}.browserAccess must be a boolean`);
+    if (entry.browserAccess && new URL(normal.baseUrl).hostname === '[::1]')
+      throw new Error(`${at}.baseUrl must use localhost instead of [::1] when browserAccess is enabled`);
+    normal.browserAccess = entry.browserAccess;
+  }
   return normal;
 }
 

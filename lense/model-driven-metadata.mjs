@@ -342,24 +342,47 @@ function isMetadataCursorValid(cursor) {
   return true;
 }
 
-/** Complete keys stay in the controller. Only requested details are compiled and serialized. */
-export function createModelDrivenMetadataIndex(imported, { sourceRevision = '1' } = {}) {
-  sourceRevision = String(sourceRevision);
+const componentWriter = (components) => (kind, id, value) => {
+  const key = modelDrivenKey(kind, id);
+  components.set(key, { key, kind, id: norm(id), ...value });
+  return key;
+};
+
+/** The tables, columns, forms and views the metadata declares. */
+function indexDefinitions(imported, metadata) {
   const components = new Map(),
     formDefinitions = new Map(),
-    compiledForms = new Map(),
+    put = componentWriter(components);
+  indexTableComponents(metadata.entities ?? {}, put);
+  indexFormComponents(imported, metadata, put, formDefinitions);
+  indexViewComponents(metadata, put);
+  return { components, formDefinitions };
+}
+
+const knownDefinitions = new WeakMap();
+/** The definitions indexed once for each metadata object. Without `forms` the forms come from the import's layers. */
+function reusedDefinitions(imported, metadata) {
+  if (!metadata.forms) return indexDefinitions(imported, metadata);
+  if (!knownDefinitions.has(metadata)) knownDefinitions.set(metadata, indexDefinitions(imported, metadata));
+  return knownDefinitions.get(metadata);
+}
+
+/**
+ * Complete keys stay in the controller. Only requested details are compiled and serialized. `reuseDefinitions` is for a
+ * caller that never changes a metadata object: the next index of the same object does not read every definition again.
+ */
+export function createModelDrivenMetadataIndex(imported, { sourceRevision = '1', reuseDefinitions = false } = {}) {
+  sourceRevision = String(sourceRevision);
+  const compiledForms = new Map(),
     sourceRefs = new Map(),
     files = new Map();
   const metadata = imported.metadata ?? {},
     entities = metadata.entities ?? {};
-  const put = (kind, id, value) => {
-    const key = modelDrivenKey(kind, id);
-    components.set(key, { key, kind, id: norm(id), ...value });
-    return key;
-  };
-  indexTableComponents(entities, put);
-  indexFormComponents(imported, metadata, put, formDefinitions);
-  indexViewComponents(metadata, put);
+  const definitions = (reuseDefinitions ? reusedDefinitions : indexDefinitions)(imported, metadata),
+    { formDefinitions } = definitions,
+    // This index adds the controls, tabs and commands it compiles to its own map.
+    components = new Map(definitions.components),
+    put = componentWriter(components);
   indexAppComponents(imported, put, components);
   const addCommand = (entry, source = entry.source) =>
     put('command', `${entry.entity}:${entry.id}`, {

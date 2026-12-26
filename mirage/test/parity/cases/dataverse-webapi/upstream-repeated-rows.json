@@ -1,0 +1,360 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-repeated-rows",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "UpdateMultiple whose Targets hold one new row twice, a name and then a status reason or a state, or a state with its reason and then a reason, with single-entry controls; and UpsertMultiple with one row twice, existing and new. A refused message writes nothing. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-repeated-rows-a",
+      "sha256": "78a2242f2fb6d70def45de92464659cdff165e848cfc5b661e23123e3590ebe5",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-repeated-rows-b",
+      "sha256": "00586cd6db10d32087da73486ff900ece81cbfcdd7ef26a2e88fdf0a0f3b7833",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "control-inactive-reason",
+      "input": {
+        "lane": "update-child",
+        "message": "UpdateMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "statuscode": 2
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80048408",
+          "message": "2 is not a valid status code for state code ctso_upchildState.Active on ctso_upchild with Id <row>."
+        },
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "control-state",
+      "input": {
+        "lane": "update-child",
+        "message": "UpdateMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "statecode": 1
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 1,
+          "statuscode": 2
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "control-upsert-new",
+      "input": {
+        "lane": "update-child",
+        "message": "UpsertMultiple",
+        "targets": [
+          {
+            "ctso_name": "only name"
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "only name",
+          "code": null,
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "name-then-active-reason",
+      "input": {
+        "lane": "update-child",
+        "message": "UpdateMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "statuscode": 1
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first name",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "name-then-inactive-reason",
+      "input": {
+        "lane": "update-child",
+        "message": "UpdateMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "statuscode": 2
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80048408",
+          "message": "2 is not a valid status code for state code ctso_upchildState.Active on ctso_upchild with Id <row>."
+        },
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "name-then-state",
+      "input": {
+        "lane": "update-child",
+        "message": "UpdateMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "statecode": 1
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80048408",
+          "message": "-1 is not a valid state code on ctso_upchild with Id <row>."
+        },
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "state-and-reason-then-active-reason",
+      "input": {
+        "lane": "update-child",
+        "message": "UpdateMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "statecode": 1,
+            "statuscode": 2
+          },
+          {
+            "statuscode": 1
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80048408",
+          "message": "2 is not a valid status code for state code ctso_upchildState.Active on ctso_upchild with Id <row>."
+        },
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "state-and-reason-then-reason",
+      "input": {
+        "lane": "update-child",
+        "message": "UpdateMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "statecode": 1,
+            "statuscode": 2
+          },
+          {
+            "statuscode": 2
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80048408",
+          "message": "2 is not a valid status code for state code ctso_upchildState.Active on ctso_upchild with Id <row>."
+        },
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "upsert-existing",
+      "input": {
+        "lane": "update-child",
+        "message": "UpsertMultiple",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "ctso_code": "second code"
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first name",
+          "code": "second code",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "upsert-new",
+      "input": {
+        "lane": "update-child",
+        "message": "UpsertMultiple",
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "ctso_code": "second code"
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 412,
+        "error": {
+          "code": "0x80040237",
+          "message": "A record with matching key values already exists."
+        },
+        "row": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "upsert-new-overlap",
+      "input": {
+        "lane": "update-child",
+        "message": "UpsertMultiple",
+        "targets": [
+          {
+            "ctso_name": "first name",
+            "ctso_code": "first code"
+          },
+          {
+            "ctso_code": "second code"
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 412,
+        "error": {
+          "code": "0x80040237",
+          "message": "A record with matching key values already exists."
+        },
+        "row": null
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

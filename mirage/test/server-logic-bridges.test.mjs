@@ -143,7 +143,11 @@ test('Dataverse.InvokeCustomApi runs the custom API through the organization', a
   const system =
     store.tableRows('systemuser').find((row) => /SYSTEM/i.test(String(row.fullname ?? row.domainname ?? ''))) ??
     store.tableRows('systemuser')[0];
-  const services = { invokeCustomApi: organizationCustomApi(organization, { principal: system.systemuserid }) };
+  const notes = [];
+  const services = {
+    invokeCustomApi: organizationCustomApi(organization, { principal: system.systemuserid }),
+    diagnostic: (entry) => notes.push(entry),
+  };
   const [ok, missing] = await run(
     t,
     "function post(){ return [JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'fx_Echo', JSON.stringify({ Text: 'hi' }))), JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'fx_Missing', '{}'))]; }",
@@ -153,7 +157,38 @@ test('Dataverse.InvokeCustomApi runs the custom API through the organization', a
   assert.equal(ok.IsSuccessStatusCode, true);
   assert.equal(JSON.parse(ok.Body).Result, 'echo:hi');
   assert.equal(callers.length, 1);
-  assert.deepEqual([missing.StatusCode, missing.IsSuccessStatusCode], [404, false]);
+  assert.deepEqual([missing.StatusCode, missing.IsSuccessStatusCode], [400, false]);
+  // The hosted text names no cause: the finding does, with the name of the server logic.
+  assert.doesNotMatch(missing.ServerErrorMessage, /segment/);
+  assert.deepEqual(
+    notes.map(({ code, name, message }) => [code, name, message]),
+    [
+      [
+        'SERVER_LOGIC_CUSTOM_API_REFUSED',
+        'invented',
+        "InvokeCustomApi post fx_Missing: Resource not found for the segment 'fx_Missing'.",
+      ],
+    ],
+  );
+  // sl-dec21 demo unbound action, two runs. The connector's API version is independent of the standalone API.
+  const hosted = await run(
+    t,
+    `function post(){return Server.Connector.Dataverse.InvokeCustomApi('post','fx_Echo','{"Text":"hi"}');}`,
+    { services, hosted: true },
+  );
+  assert.equal(hosted.StatusCode, 200);
+  assert.match(
+    JSON.parse(hosted.Body)['@odata.context'],
+    /\/api\/data\/v9\.1\/\$metadata#Microsoft\.Dynamics\.CRM\.fx_EchoResponse$/,
+  );
+  assert.equal(JSON.parse(hosted.Body).Result, 'echo:hi');
+  assert.ok(hosted.Headers.REQ_ID);
+  assert.equal(hosted.Headers.REQ_ID, hosted.Headers['x-ms-service-request-id']);
+  assert.equal(hosted.Headers['Content-Type'], 'application/json; odata.metadata=minimal');
+  assert.equal(hosted.Headers['OData-Version'], '4.0');
+  assert.equal(hosted.Headers.Allow, 'OPTIONS, GET, HEAD, POST');
+  assert.equal(hosted.Headers.Public, 'OPTIONS,GET,HEAD,POST');
+  assert.equal(hosted.Headers['Cache-Control'], 'no-cache');
   // Without the host service the bridge answers an error envelope, never a success.
   const unwired = await run(
     t,
@@ -199,9 +234,29 @@ test('CloudFlow.TriggerAsync answers the trigger pipeline envelope, including th
   assert.deepEqual([refused.StatusCode, refused.IsSuccessStatusCode], [403, false]);
 });
 
+test('a pending TriggerAsync that reaches the worker limit is a server logic timeout', async (t) => {
+  // Keep the host guard frozen so this exercises the RPC deadline in the worker.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers();
+  const triggerFlow = t.mock.fn(() => pending.promise);
+  const code =
+    "async function post(){ return await Server.Connector.CloudFlow.TriggerAsync('77777777-7777-4777-8777-777777777750'); }";
+  try {
+    await assert.rejects(run(t, code, { timeout: 100, services: { triggerFlow } }), {
+      code: 'ServerLogicTimeout',
+      status: 500,
+    });
+    assert.equal(triggerFlow.mock.callCount(), 1);
+  } finally {
+    pending.resolve({ status: 200, body: {} });
+  }
+});
+
 // @test-kind security: server code can reach only declared loopback hosts
 test('HttpClient reaches a declared loopback rewrite and refuses any other host with the envelope; Logger writes with the operation id', async (t) => {
+  let requests = 0;
   const server = http.createServer((req, res) => {
+    requests += 1;
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
@@ -214,30 +269,43 @@ test('HttpClient reaches a declared loopback rewrite and refuses any other host 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   ownedFixture(t).add(() => new Promise((resolve) => server.close(resolve)));
   const local = `http://127.0.0.1:${server.address().port}/`;
-  const logs = [],
-    diagnostics = [];
   const code =
     "async function post(){ Server.Logger.Error('invented failure', 7); const a = JSON.parse(await Server.Connector.HttpClient.PostAsync('https://api.example.test/objects', JSON.stringify({ n: 1 }), { client_id: 'c1' }, 'application/json')); const b = JSON.parse(await Server.Connector.HttpClient.GetAsync('https://other.example.test/x')); return [a, b]; }";
-  const [reached, refused] = await run(t, code, {
-    services: {
-      httpRewrites: { 'https://api.example.test/': local },
-      log: (entry) => logs.push(entry),
-      diagnostic: (entry) => diagnostics.push(entry),
-    },
-  });
-  assert.deepEqual([reached.StatusCode, reached.IsSuccessStatusCode], [200, true]);
-  assert.deepEqual(JSON.parse(reached.Body), { path: '/objects', method: 'POST', body: '{"n":1}', client: 'c1' });
-  assert.deepEqual(
-    [refused.StatusCode, refused.IsSuccessStatusCode, refused.ServerError, refused.ServerErrorMessage],
-    [502, false, true, 'HTTP target is not a declared local service'],
-  );
-  assert.deepEqual(
-    diagnostics.map((entry) => [entry.code, entry.host]),
-    [['SERVER_LOGIC_HTTP_REFUSED', 'other.example.test']],
-  );
-  assert.deepEqual(
-    logs.map((entry) => [entry.level, entry.message]),
-    [['Error', 'invented failure 7']],
-  );
-  assert.equal(logs[0].operationId, diagnostics[0].operationId);
+  // The refusal is Mirage's own limit in both response modes. Only its envelope differs.
+  for (const [hosted, status, text] of [
+    [false, 502, 'HTTP target is not a declared local service'],
+    [
+      true,
+      0,
+      "Error executing GET request to 'https://other.example.test/x': An error occurred while sending the request.",
+    ],
+  ]) {
+    const logs = [],
+      diagnostics = [];
+    const [reached, refused] = await run(t, code, {
+      hosted,
+      services: {
+        httpRewrites: { 'https://api.example.test/': local },
+        log: (entry) => logs.push(entry),
+        diagnostic: (entry) => diagnostics.push(entry),
+      },
+    });
+    assert.deepEqual([reached.StatusCode, reached.IsSuccessStatusCode], [200, true]);
+    assert.deepEqual(JSON.parse(reached.Body), { path: '/objects', method: 'POST', body: '{"n":1}', client: 'c1' });
+    assert.deepEqual(
+      [refused.StatusCode, refused.IsSuccessStatusCode, refused.ServerError, refused.ServerErrorMessage],
+      [status, false, true, text],
+    );
+    assert.deepEqual(
+      diagnostics.map((entry) => [entry.code, entry.host]),
+      [['SERVER_LOGIC_HTTP_REFUSED', 'other.example.test']],
+    );
+    assert.deepEqual(
+      logs.map((entry) => [entry.level, entry.message]),
+      [['Error', 'invented failure 7']],
+    );
+    assert.equal(logs[0].operationId, diagnostics[0].operationId);
+    assert.equal(requests, 1, 'only the declared service was called');
+    requests = 0;
+  }
 });

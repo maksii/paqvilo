@@ -79,13 +79,16 @@ async function portal(t, observed, cardFields = 'cardid,title,deckid') {
 const join =
   '<link-entity name="deck" from="deckid" to="boxid" link-type="inner" alias="b"><attribute name="label"/></link-entity>';
 
-test('by default an unlisted join key is admitted and an unlisted virtual name attribute is refused', async (t) => {
+test('by default an unlisted join key and an unlisted virtual name attribute are admitted', async (t) => {
   const query = await portal(t);
   const joined = await query(join);
   assert.equal(joined.status, 200);
   assert.equal(joined.row['b.label'], 'Main');
-  assert.equal((await query('<attribute name="deckidname"/>')).status, 403);
-  assert.ok((await query('<attribute name="statecodename"/>')).status >= 400);
+  for (const name of ['deckidname', 'statecodename']) {
+    const named = await query(`<attribute name="${name}"/>`);
+    assert.equal(named.status, 200, name);
+    assert.equal(Object.hasOwn(named.row, name), false, `${name} is not returned`);
+  }
 });
 
 test('observed listed join keys are checked as columns', async (t) => {
@@ -157,11 +160,29 @@ test('ignored name attributes return no value and stay out of the context URL, l
   assert.equal(missed.row, undefined);
 });
 
-// @test-kind contract: observed.webApiFetchNameAttributes "checked" keeps treating a listed name attribute as a column of the table
-test('checked name attributes still return a listed name column', async (t) => {
+// @test-kind security: only a name attribute of the root table without an alias is recorded as ignored; an alias or a linked table is not, so the column list still decides
+test('a name attribute with an alias or of a linked table needs a listing', async (t) => {
+  const bodies = [
+    '<attribute name="deckidname" alias="shown"/>',
+    '<attribute name="title"/><attribute name="deckidname" alias="shown"/>',
+  ];
+  const linked =
+    '<link-entity name="card" from="cardid" to="cardid" alias="same"><attribute name="deckidname"/></link-entity>';
+  const unlisted = await portal(t);
+  for (const body of [...bodies, linked]) {
+    const refused = await unlisted(body);
+    assert.deepEqual([refused.status, refused.code, refused.row], [403, '90040101', undefined], body);
+  }
+  const listed = await portal(t, undefined, 'cardid,title,deckid,deckidname');
+  for (const body of bodies) assert.equal((await listed(body)).row.shown, 'Main', body);
+  assert.equal((await listed(linked)).row['same.deckidname'], 'Main');
+});
+
+// @test-kind contract: observed.webApiFetchNameAttributes is accepted without an effect: no recorded site returns a listed name attribute
+test('the former value checked returns no listed name column either', async (t) => {
   const query = await portal(t, { webApiFetchNameAttributes: 'checked' }, 'cardid,title,deckid,deckidname');
   const named = await query('<attribute name="title"/><attribute name="deckidname"/>');
   assert.equal(named.status, 200);
-  assert.equal(named.context, 'cards(cardid,title,deckidname)');
-  assert.equal(named.row.deckidname, 'Main');
+  assert.equal(named.context, 'cards(cardid,title)');
+  assert.equal(Object.hasOwn(named.row, 'deckidname'), false);
 });

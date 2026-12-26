@@ -1,3 +1,4 @@
+// @test-kind contract: Inferred column definitions agree between the local metadata and record APIs.
 // Organization reads use the same inferred OData definitions as metadata.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -266,6 +267,36 @@ describe('implicit OData read companions', () => {
     assert.equal(read.status, 200);
     assert.equal(read.body.statuscode, 1);
     assert.equal(read.body['statuscode@OData.Community.Display.V1.FormattedValue'], 'Local draft');
+  });
+
+  // @test-kind observation: Direct v9.2 POST and PATCH with independent GETs on Dec 15, 2026. Only the import sequence is create-only.
+  it('accepts explicit system integers and ignores import sequence changes on update', async () => {
+    const id = '44444444-4444-4444-8444-444444444444';
+    const initial = { importsequencenumber: 13, timezoneruleversionnumber: 2, utcconversiontimezonecode: 0 };
+    const created = await request('POST', '/x_components', { x_componentid: id, x_name: 'Imported', ...initial });
+    assert.equal(created.status, 204);
+    const read = async () => {
+      const keys = Object.keys(initial);
+      const result = await request('GET', selected(id, keys));
+      assert.equal(result.status, 200);
+      return Object.fromEntries(keys.map((name) => [name, result.body[name]]));
+    };
+    assert.deepEqual(await read(), initial);
+    const changes = { importsequencenumber: 25, timezoneruleversionnumber: 1, utcconversiontimezonecode: 85 };
+    const update = await request('PATCH', '/x_components(' + id + ')', changes, { 'if-match': '*' });
+    assert.equal(update.status, 204);
+    assert.deepEqual(await read(), { ...changes, importsequencenumber: 13 });
+  });
+
+  // @test-kind contract: Generated integer columns respect typed write validation and the table's declared column set.
+  it('rejects invalid implicit integer values and undeclared virtual columns', async () => {
+    const invalid = await request('POST', '/x_components', { x_name: 'Invalid', utcconversiontimezonecode: 'bad' });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.error.code, '0x80048d19');
+    assert.match(invalid.body.error.message, /Cannot convert the literal 'bad' to the expected type 'Edm\.Int32'/);
+    const virtual = await request('PATCH', '/x_virtuals(' + ID + ')', { importsequencenumber: 9 });
+    assert.equal(virtual.status, 400);
+    assert.equal(virtual.body.error.code, '0x80048d19');
   });
 
   it('does not infer a time-zone stamp from implicit audit dates on a text-only record', async () => {

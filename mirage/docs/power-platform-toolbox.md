@@ -67,6 +67,9 @@ Add `solutions` and `dataPacks` to load your own tables and data ([standalone or
 Each Solution folder with a manifest is listed as a solution with its publisher and root tables, so solution-centric
 tools find it.
 
+Set the application's secret in the same shell first (`export SIM_CLIENT_SECRET=…`, or `$env:SIM_CLIENT_SECRET = '…'` in
+PowerShell): Mirage reads it at the start and warns when it is not set.
+
 Start the runtime with `paqvilo mirage serve --project mirage.project.yml`, or with `mirage start` to run it in the
 background. A catalogue site works the same way with `dataverse` in its `mirage` settings, on the Power Pages host or
 with `--runtime dataverse-api` or `model-driven`. Then read the connection values from the `dataverse` block of the
@@ -125,7 +128,7 @@ PPTB's secondary connections need.
   the platform writes beside it included. An account create also writes two `customeraddress` rows, so it fails with
   `0x80040216` ("Table customeraddress has no declared writable pack DATA file") until that table has an owner too.
 - **Failures are traced:** each refused token and failed request is listed in `GET /_sim/api/diagnostics` as
-  `DATAVERSE_API` with its path, status and reason, or the refused client id and a hint.
+  `DATAVERSE_API` with its path, status and reason, or the refused client id with the error code or a hint.
 - **Entity set names:** PPTB guesses set names from logical names. A table whose set name is irregular (for example
   `systemuserroles`, whose set is `systemuserrolescollection`) answers 404 in Mirage, as it does in a hosted
   environment.

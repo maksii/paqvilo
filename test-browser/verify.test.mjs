@@ -217,6 +217,10 @@ ${heldScript ? `<script src="${HELD_JS_URL}"></script>` : ''}<script>throw new E
     }
     const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
     requests.push({ pathname, method: request.method });
+    if (pathname === '/frame-hop') return response.writeHead(302, { location: '/frame-target' }).end();
+    if (pathname === '/frame-target')
+      return response.writeHead(200, { 'content-type': 'text/html' }).end('<p>Frame</p>');
+    if (pathname === '/return-home') return response.writeHead(302, { location: '/' }).end();
     const assets = {
       [JS_URL]: ['application/javascript', WEB_JS],
       [CSS_URL]: ['text/css', WEB_CSS],
@@ -464,10 +468,12 @@ for (const layout of ['classic', 'enhanced'])
 // A request notification of the browser can trail the document it reports (lense/intercept.mjs answers documents on
 // a DevTools session of its own). `trail` delivers the page's request notifications that many milliseconds later, or,
 // as 'commit', each main-frame document's only once the page has committed it. `gated` holds the replacement document
-// until verify waits for it.
+// until verify waits for it. 'body' starts the reload when Verify reads the first
+// response and holds that read until the replacement is released.
 for (const [name, trail, gated] of [
   ['verify reads the displayed document when the start page reloads itself after its first document', 0, true],
   ['verify waits for the replacement when the request notifications trail the documents they report', 400, true],
+  ['verify follows a replacement while the previous response body is still pending', 'body', true],
   [
     'verify reads the reloaded start page when its request notification trails the commit of its document',
     'commit',
@@ -475,9 +481,19 @@ for (const [name, trail, gated] of [
   ],
 ])
   test(name, async (t) => {
-    const reloadOnce = `<script>addEventListener('load', () => { if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); } });</script>`;
+    const reload =
+      trail === 'body'
+        ? `window.bodyRequested().then(() => {
+      const frame = document.createElement('iframe');
+      frame.onload = () => location.replace('/return-home');
+      frame.src = '/frame-hop';
+      document.body.append(frame);
+    })`
+        : 'location.reload()';
+    const reloadOnce = `<script>addEventListener('load', () => { if (!sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); ${reload}; } });</script>`;
     const secondRequested = Promise.withResolvers();
     const secondResponse = Promise.withResolvers();
+    const navigationReturned = Promise.withResolvers();
     let documentRequests = 0;
     let replacementReleased = false;
     let replacementWaits = 0;
@@ -506,7 +522,36 @@ for (const [name, trail, gated] of [
         ],
       });
       const page = context.pages()[0];
-      if (trail) {
+      if (trail === 'body') {
+        const reading = Promise.withResolvers();
+        // Release the fixture's gates on cancellation too, so Verify can close its browser.
+        t.signal.addEventListener(
+          'abort',
+          () => {
+            reading.resolve();
+            navigationReturned.resolve();
+            secondResponse.resolve();
+          },
+          { once: true },
+        );
+        // The listener reads eagerly. Release the browser only after goto has
+        // returned to Verify and its continuation is waiting for those bytes.
+        await page.exposeFunction('bodyRequested', async () => {
+          await Promise.all([reading.promise, navigationReturned.promise]);
+          await new Promise(setImmediate);
+        });
+        const holdFirstBody = (response) => {
+          if (!response.request().isNavigationRequest() || response.frame() !== page.mainFrame()) return;
+          page.off('response', holdFirstBody);
+          response.text = async () => {
+            reading.resolve();
+            await secondResponse.promise;
+            // Only the replacement contains the resources asserted below.
+            return '<!doctype html><title>Superseded document</title>';
+          };
+        };
+        page.on('response', holdFirstBody);
+      } else if (trail) {
         const on = page.on.bind(page);
         const committed = () =>
           new Promise((resolve) => {
@@ -538,6 +583,11 @@ for (const [name, trail, gated] of [
       page.goto = (...args) => {
         if (!initialGoto && !replacementReleased) throw new Error('verify replaced a pending observed navigation');
         initialGoto = false;
+        if (trail === 'body')
+          return goto(...args).then((response) => {
+            navigationReturned.resolve();
+            return response;
+          });
         return goto(...args);
       };
       page.waitForLoadState = async (...args) => {
@@ -578,6 +628,14 @@ for (const [name, trail, gated] of [
     }
     const { report } = reportFor(fx.cfg);
     assert.equal(replacementWaits, 1, 'verification waits for the already requested replacement document');
+    if (trail === 'body') {
+      assert.deepEqual(
+        fx.requests
+          .map(({ pathname }) => pathname)
+          .filter((p) => ['/frame-hop', '/frame-target', '/return-home'].includes(p)),
+        ['/frame-hop', '/frame-target', '/return-home'],
+      );
+    }
     assert.doesNotMatch(output.join('\n'), /Response body is not available/);
     assert.doesNotMatch(String(report.error ?? ''), /Response body is not available/);
     assert.ok(

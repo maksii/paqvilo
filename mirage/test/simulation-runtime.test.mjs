@@ -233,9 +233,22 @@ test('deep declared operation schema keeps source API edits and deletions after 
   const keep = sim.store.tableRows('customapi').find((row) => row.uniquename === 'new_Kept');
   const remove = sim.store.tableRows('customapi').find((row) => row.uniquename === 'new_Deleted');
   assert.ok(keep && remove);
+  // A custom API's unique name is fixed at create: a PATCH answers 204 and keeps it (live cov4-operations 1797644103755
+  // r4-custom-api-immutable-columns), so the rename is a delete and a create under the same id, then a mutable column edit.
+  await body(await c.org('DELETE', `/customapis(${keep.customapiid})`), 204);
+  await body(
+    await c.org('POST', '/customapis', {
+      customapiid: keep.customapiid,
+      uniquename: 'new_Authored',
+      name: 'new_Authored',
+      description: 'Deep created description',
+      bindingtype: 0,
+      isfunction: false,
+    }),
+    201,
+  );
   await body(
     await c.org('PATCH', `/customapis(${keep.customapiid})`, {
-      uniquename: 'new_Authored',
       description: 'Deep authored description',
     }),
   );

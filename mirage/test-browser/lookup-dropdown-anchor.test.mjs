@@ -68,6 +68,9 @@ test('a polymorphic dropdown updates its hidden target instead of submitting the
             : { entitySet: name + 's', idColumn: name + 'id', nameColumn: 'name' },
         get: async () => ({ childid: 'record', parentid: { id: 'a1', logical_name: 'account', name: 'Account one' } }),
         query: async (name) => ({ value: [{ [name + 'id']: name === 'account' ? 'a1' : 'c1', name: name + ' one' }] }),
+        // The visitor may read every row of the store.
+        tableRows: (name) => [{ [name + 'id']: name === 'account' ? 'a1' : 'c1' }],
+        rows: (name, identity, rows) => rows,
       },
     },
   );

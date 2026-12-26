@@ -1,6 +1,7 @@
 // Flow run lifecycle (flow-runtime.mjs runTrackedFlow, flow-runs.mjs createHostFlowRuns): approval waits answered through
 // /_sim/api/flow-waits on a standalone runtime, delay and timeout waits on a manual scheduler, restart re-arming from the state
 // file, secure outputs, connector retry policies, child flows and CancelAllCloudFlowRuns.
+// @test-kind unproven: local model of waits, retries and cancellation of a run, and of a child flow that waits; no recording of a live run backs these statuses. What a parent reads of a child flow is recorded, see the tests with their own tag.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -13,6 +14,7 @@ import { createScheduler, fixedClock, sequentialIds } from '../lib/runtime-clock
 import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { createHostFlowRuns, flowRunsOf } from '../lib/flow-runs.mjs';
 import { runTrackedFlow } from '../lib/flow-runtime.mjs';
+import { workOf } from '../lib/work-counter.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { whenScheduled } from './support/scheduler-gates.mjs';
 
@@ -84,7 +86,7 @@ test('a Wait delay suspends the run and the manual scheduler resumes it to Succe
   assert.equal(runs.get(waiting.runId).status, 'Waiting', 'not due yet');
   await scheduler.advance(1);
   assert.equal(runs.get(waiting.runId).status, 'Succeeded');
-  assert.deepEqual(runs.get(waiting.runId).journal.pause, { status: 'Succeeded', outputs: {} });
+  assert.deepEqual(runs.get(waiting.runId).journal.pause, { status: 'Succeeded', outputs: null });
 });
 
 test('an approval wait timeout resumes with TimedOut and the runAfter TimedOut branch runs', async (t) => {
@@ -355,8 +357,185 @@ test('a child flow that waits suspends its parent, is never cancelled, and its c
   assert.equal(runs.get(answer.runId).status, 'Succeeded');
   assert.deepEqual(runs.get(answer.runId).journal.child, {
     status: 'Succeeded',
-    outputs: { statusCode: 200, headers: {}, body: { from: 'child' } },
+    outputs: {
+      statusCode: 200,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: { from: 'child' },
+    },
   });
+});
+
+const asks = { http: { type: 'Request', kind: 'Http', inputs: { schema: {} } } };
+const callChild = (done) => ({
+  triggers: manual,
+  actions: {
+    child: { type: 'Workflow', inputs: { host: { workflowReferenceName: CHILD }, body: { from: 'parent' } } },
+    done: reply('child', done, ['Succeeded', 'Failed']),
+  },
+});
+
+// @test-kind observation: a hosted Power Automate environment, recorded 2026-12-22 as the replay case flow-definition/upstream-property-case#child:workflow, ran a child flow with an HTTP request trigger and gave its parent the header Content-Type 'text/plain; charset=utf-8' for a text body. The types of the other bodies are the recorded ones of a Response to an HTTP caller; the answers around a wait and of a child with a Button trigger follow the same rule. None of these is recorded for a child.
+test('a child flow names the content type of its HTTP Response', async (t) => {
+  const pause = { type: 'Wait', inputs: { interval: { count: 1, unit: 'Minute' } } },
+    answers = (body, headers) => ({
+      ...reply('start', body),
+      inputs: { statusCode: 200, body, ...(headers ? { headers } : {}) },
+    }),
+    start = { type: 'Compose', inputs: 1 };
+  const child = async (actions, triggers = asks) => {
+    const {
+      scheduler,
+      runs,
+      start: run,
+    } = await unit(t, {
+      [FLOW]: callChild("@outputs('child')"),
+      [CHILD]: { triggers, actions },
+    });
+    const answer = await run(FLOW);
+    if (answer.status !== 'Waiting') return answer.body;
+    await scheduler.advance(60000);
+    return runs.get(answer.runId).journal.child.outputs;
+  };
+  const text = { statusCode: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'ran' };
+  assert.deepEqual(await child({ start, done: answers('ran') }), text, 'at once');
+  assert.deepEqual(
+    await child({ start, done: answers('ran'), pause: { ...pause, runAfter: { done: ['Succeeded'] } } }),
+    text,
+  );
+  assert.deepEqual(await child({ start: pause, done: answers('ran') }), text, 'after a wait');
+  const json = await child({ start, done: answers('@triggerBody()') });
+  assert.deepEqual(json.headers, { 'Content-Type': 'application/json; charset=utf-8' });
+  assert.deepEqual(json.body, { from: 'parent' });
+  assert.deepEqual((await child({ start, done: answers('a,b', { 'content-type': 'text/csv' }) })).headers, {
+    'content-type': 'text/csv',
+  });
+  // With a Button trigger the kind of the Response decides, also inside a condition.
+  const http = { ...answers('ran'), kind: 'Http' };
+  assert.deepEqual(await child({ start, done: http }, manual), text, 'an HTTP Response after a Button trigger');
+  const branch = { done: { ...http, runAfter: {} } },
+    condition = { type: 'If', expression: { equals: [1, 1] }, runAfter: { start: ['Succeeded'] }, actions: {} };
+  assert.deepEqual(await child({ start, choice: { ...condition, actions: branch } }, manual), text, 'in a condition');
+});
+
+// @test-kind observation: parent and child flows in a hosted Power Automate environment, recorded 2026-12-24, two runs: "Respond to a Power App or flow" answers the parent as a Response of the kind Http does, and an empty body leaves no body. The Content-Length and x-ms-* headers that the parent also got are not simulated.
+test('a parent reads the same answer from a Power App Response as from an HTTP one', async (t) => {
+  const answered = async (inputs, kind) => {
+    const { start } = await unit(t, {
+      [FLOW]: callChild("@outputs('child')"),
+      [CHILD]: {
+        triggers: manual,
+        actions: { done: { type: 'Response', kind, inputs: { statusCode: 200, ...inputs } } },
+      },
+    });
+    return (await start(FLOW)).body;
+  };
+  const json = { 'Content-Type': 'application/json; charset=utf-8' },
+    text = { 'Content-Type': 'text/plain; charset=utf-8' },
+    image = { '$content-type': 'image/png', $content: 'iVBORw0KGgo=' };
+  for (const kind of ['PowerApp', 'Http']) {
+    for (const [inputs, headers] of [
+      [{ body: { a: 1 } }, json],
+      [{ body: {} }, json],
+      [{ body: 5 }, json],
+      [{ body: false }, json],
+      [{ body: [] }, json],
+      [{ body: 'ran' }, text],
+      [{ body: image }, { 'Content-Type': 'image/png' }],
+    ])
+      assert.deepEqual(await answered(inputs, kind), { statusCode: 200, headers, body: inputs.body });
+    assert.deepEqual(await answered({ body: '' }, kind), { statusCode: 200, headers: text });
+    for (const inputs of [{}, { body: null }])
+      assert.deepEqual(await answered(inputs, kind), { statusCode: 200, headers: {} });
+    // The flow's own headers come first and keep their letter case.
+    const own = await answered({ body: 'ran', headers: { 'x-Invented': '1' } }, kind);
+    assert.deepEqual(Object.entries(own.headers), [['x-Invented', '1'], ...Object.entries(text)]);
+    const typed = { 'content-type': 'text/invented' };
+    assert.deepEqual((await answered({ body: 'ran', headers: typed }, kind)).headers, typed);
+  }
+});
+
+// @test-kind contract: a child flow starts with a Button or an HTTP request trigger; Mirage refuses every other trigger, which no recording shows as a child.
+test('a child flow with a trigger of another kind does not run', async (t) => {
+  const { start, runs } = await unit(t, {
+    [FLOW]: callChild("@actions('child')"),
+    [CHILD]: {
+      triggers: { daily: { type: 'Recurrence', recurrence: { frequency: 'Day', interval: 1 } } },
+      actions: { done: { type: 'Response', inputs: { statusCode: 200, body: 'ran' } } },
+    },
+  });
+  const { body } = await start(FLOW);
+  assert.deepEqual([body.status, body.outputs.error.code], ['Failed', 'ChildFlowTriggerUnsupported']);
+  assert.equal(runs.list({ processId: CHILD }).length, 0);
+});
+
+// @test-kind observation+security: child flows in a hosted Power Automate environment whose HTTP trigger names its callers (Tenant, User with the caller's own id, User with another id), recorded 2026-12-24, two runs: the parent's call succeeds in all three. The restriction is for calls of the trigger URL, and the call of a parent is none; flow-http-trigger-callers.test.mjs holds the refusals of the URL.
+test('a trigger that names its callers does not refuse the call of a parent flow', async (t) => {
+  for (const callers of [
+    { triggerAuthenticationType: 'Tenant' },
+    { triggerAuthenticationType: 'User', triggerAllowedUsers: CLIENT },
+    { triggerAuthenticationType: 'User', triggerAllowedUsers: '11111111-2222-4333-8444-555555555555' },
+  ]) {
+    const { start } = await unit(t, {
+      [FLOW]: callChild("@actions('child')"),
+      [CHILD]: {
+        triggers: { http: { ...asks.http, inputs: { schema: {}, ...callers } } },
+        actions: { done: { type: 'Response', inputs: { statusCode: 200, body: 'ran' } } },
+      },
+    });
+    const { body } = await start(FLOW);
+    assert.deepEqual([body.status, body.outputs.statusCode, body.outputs.body], ['Succeeded', 200, 'ran']);
+  }
+});
+
+// @test-kind observation: child flows that end without a Response, in a hosted Power Automate environment, called by an action with the retry policy none, recorded 2026-12-24, two runs: the Response is not taken, or an action before it fails, at once or after a wait. A child that Terminate ends follows them.
+test('a child flow that ends without a Response answers its parent 502 NoResponse', async (t) => {
+  const pause = { type: 'Wait', inputs: { interval: { count: 1, unit: 'Minute' } } },
+    never = { type: 'Response', inputs: { statusCode: 200, body: 'never' } },
+    bad = { type: 'Compose', inputs: "@int('x')" },
+    after = (action, name) => ({ ...action, runAfter: { [name]: ['Succeeded'] } }),
+    choice = { type: 'If', expression: { equals: [1, 2] }, actions: { never } };
+  const once = callChild("@actions('child')");
+  once.actions.child.inputs.retryPolicy = { type: 'none' };
+  for (const [name, actions] of Object.entries({
+    'not taken': { choice },
+    'failed before': { bad, never: after(never, 'bad') },
+    'not taken after a wait': { pause, choice: after(choice, 'pause') },
+    'failed after a wait': { pause, bad: after(bad, 'pause'), never: after(never, 'bad') },
+    terminated: { stop: { type: 'Terminate', inputs: { runStatus: 'Failed' } }, never: after(never, 'stop') },
+  })) {
+    const { scheduler, start, runs } = await unit(t, { [FLOW]: once, [CHILD]: { triggers: asks, actions } });
+    const { runId, status, body } = await start(FLOW);
+    await scheduler.advance(60000);
+    const [child] = runs.list({ processId: CHILD }),
+      outputs = status === 'Waiting' ? runs.get(runId).journal.child.outputs : body.outputs;
+    assert.equal(child.status, 'Failed', name);
+    assert.equal(status === 'Waiting' ? runs.get(runId).journal.child.status : body.status, 'Failed', name);
+    if (status !== 'Waiting') assert.equal(body.code, 'BadGateway', name);
+    assert.deepEqual(
+      [outputs.statusCode, outputs.body],
+      [
+        502,
+        {
+          error: {
+            code: 'NoResponse',
+            message: `The server did not receive a response from an upstream server. Request tracking id '${child.id}'.`,
+          },
+        },
+      ],
+      name,
+    );
+  }
+  // A failure after the Response stays in the run of the child.
+  const { start, runs } = await unit(t, {
+    [FLOW]: once,
+    [CHILD]: {
+      triggers: asks,
+      actions: { sent: { ...never, inputs: { statusCode: 200, body: 'sent' } }, bad: after(bad, 'sent') },
+    },
+  });
+  const { body } = await start(FLOW);
+  assert.deepEqual([body.status, body.outputs.statusCode, body.outputs.body], ['Succeeded', 200, 'sent']);
+  assert.equal(runs.list({ processId: CHILD })[0].status, 'Failed');
 });
 
 // A cancelled parent is left alone when its child completes.
@@ -559,6 +738,8 @@ async function standalone(t) {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   const item = await json(await api('POST', '/x_items', { x_name: 'Invented item' }), 201);
+  await sim.settle();
+  const copies = workOf(sim.store).stateCopies;
   await json(
     await api('POST', `/workflows(${FLOW})/Microsoft.Dynamics.CRM.ExecuteWorkflow`, { EntityId: item.x_itemid }),
     200,
@@ -567,7 +748,7 @@ async function standalone(t) {
   await sim.settle();
   const waits = await json(await simApi('GET', '/flow-waits'), 200);
   assert.equal(waits.length, 1, JSON.stringify(waits));
-  return { sim, json, api, simApi, wait: waits[0] };
+  return { sim, json, api, simApi, wait: waits[0], startCopies: workOf(sim.store).stateCopies - copies };
 }
 
 test('standalone: ExecuteWorkflow waits for an approval, the flow-waits answer resumes it and the run succeeds', async (t) => {
@@ -589,6 +770,20 @@ test('standalone: ExecuteWorkflow waits for an approval, the flow-waits answer r
   assert.equal(run.status, 'Succeeded', JSON.stringify(run));
   assert.equal(run.journal.approve.outputs.body.outcome, 'Approve');
   assert.equal(run.journal.approve.outputs.body.responses[0].comments, 'Invented');
+});
+
+// @test-kind contract: Paqvilo's own cost of a flow run: it does not grow with the rows it does not touch. Counted, never timed.
+test('standalone: a run that ExecuteWorkflow starts, its approval and its resume copy no state', async (t) => {
+  const { sim, json, simApi, wait, startCopies } = await standalone(t);
+  assert.equal(startCopies, 0, 'ExecuteWorkflow and the run up to its wait');
+  const before = workOf(sim.store).stateCopies;
+  await json(
+    await simApi('POST', `/flow-waits/${wait.id}`, { outcome: 'Approve', responder: 'approver@example.test' }),
+    202,
+  );
+  await sim.settle();
+  assert.equal((await json(await simApi('GET', `/flow-runs/${wait.runId}`), 200)).status, 'Succeeded');
+  assert.equal(workOf(sim.store).stateCopies, before, 'the answer and the resumed run');
 });
 
 test('standalone: CancelAllCloudFlowRuns cancels the waiting run and removes its wait', async (t) => {

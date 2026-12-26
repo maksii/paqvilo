@@ -19,6 +19,7 @@ import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 const user = '10000000-0000-0000-0000-000000000001';
 const id = '20000000-0000-0000-0000-000000000001';
 const empty = '00000000-0000-0000-0000-000000000000';
+const bulkItem = (fields) => ({ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', ...fields });
 const step = (message, stage = 20, rank = 1, index = 1) => ({
   id: `30000000-0000-0000-0000-${String(index).padStart(12, '0')}`,
   enabled: true,
@@ -97,7 +98,7 @@ test('HTTP bulk requests execute grouped handlers, persist their patches and rol
     ]);
   const f = await fixture(t, [create, update, post], handlers);
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-    Targets: [{ x_name: 'One' }, { x_name: 'Two' }],
+    Targets: [bulkItem({ x_name: 'One' }), bulkItem({ x_name: 'Two' })],
   });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).Ids.length, 2);
@@ -110,7 +111,7 @@ test('HTTP bulk requests execute grouped handlers, persist their patches and rol
     ['Normalized', 'Normalized'],
   );
   const failed = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
-    Targets: [{ x_itemid: id, x_name: 'Changed' }],
+    Targets: [bulkItem({ x_itemid: id, x_name: 'Changed' })],
   });
   assert.equal(failed.status, 400);
   assert.equal(f.store.tableRows('x_item')[0].x_name, 'Existing');
@@ -119,7 +120,7 @@ test('HTTP bulk requests execute grouped handlers, persist their patches and rol
   assert.equal(
     (
       await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-        Targets: [{ x_name: 'Rolled back' }],
+        Targets: [bulkItem({ x_name: 'Rolled back' })],
       })
     ).status,
     400,
@@ -193,7 +194,7 @@ public sealed class BulkAsync:IPlugin{public void Execute(IServiceProvider s){va
       runtimes,
     );
     const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-      Targets: [{ x_itemid: 'ABCDEF00-0000-0000-0000-000000000003', x_name: 'A' }, { x_name: 'B' }],
+      Targets: [bulkItem({ x_itemid: 'ABCDEF00-0000-0000-0000-000000000003', x_name: 'A' }), bulkItem({ x_name: 'B' })],
     });
     assert.equal(response.status, 200, await response.text());
     await f.backend.settle();
@@ -235,7 +236,7 @@ test('bulk runs multiple-message ranks before single-message ranks in each stage
   assert.equal(
     (
       await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-        Targets: [{ x_name: 'A' }, { x_name: 'B' }],
+        Targets: [bulkItem({ x_name: 'A' }), bulkItem({ x_name: 'B' })],
       })
     ).status,
     200,
@@ -327,7 +328,7 @@ test('offline-only client registrations remain inventoried and do not execute or
   assert.equal(
     (
       await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-        Targets: [{ x_name: 'Online group' }],
+        Targets: [bulkItem({ x_name: 'Online group' })],
       })
     ).status,
     200,
@@ -379,7 +380,7 @@ test('selective step bypass reaches scalar and grouped writes plus committed asy
       await f.request(
         'POST',
         '/x_items/Microsoft.Dynamics.CRM.CreateMultiple',
-        { Targets: [{ x_name: 'Bulk A' }, { x_name: 'Bulk B' }] },
+        { Targets: [bulkItem({ x_name: 'Bulk A' }), bulkItem({ x_name: 'Bulk B' })] },
         { 'MSCRM.BypassBusinessLogicExecutionStepIds': ids },
       )
     ).status,
@@ -505,7 +506,7 @@ test('evidenced Microsoft/system source steps survive global and selected bypass
       await f.request(
         'POST',
         '/x_items/Microsoft.Dynamics.CRM.CreateMultiple',
-        { Targets: [{ x_name: 'A' }, { x_name: 'B' }] },
+        { Targets: [bulkItem({ x_name: 'A' }), bulkItem({ x_name: 'B' })] },
         global,
       )
     ).status,
@@ -592,7 +593,7 @@ test('merged PostOperation Target changes reach later steps and async snapshots 
         x_keep: 'Saved keep',
       };
       const response = bulk
-        ? await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', { Targets: [authored] })
+        ? await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', { Targets: [bulkItem(authored)] })
         : await f.request('POST', '/x_items', authored);
       assert(response.status < 300, await response.text());
       await f.backend.settle();
@@ -625,7 +626,7 @@ test('HTTP and SDK bulk record afterWrite hooks run after grouped PostOperation'
     if (mapping.logicalName === 'x_item') seen.push('record-after');
   });
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-    Targets: [{ x_name: 'HTTP A' }, { x_name: 'HTTP B' }],
+    Targets: [bulkItem({ x_name: 'HTTP A' }), bulkItem({ x_name: 'HTTP B' })],
   });
   assert.equal(response.status, 200);
   assert.deepEqual(seen, ['plugin-post', 'record-after', 'record-after']);
@@ -680,9 +681,9 @@ test('UpdateMultiple preserves grouped duplicate targets, persists the first and
   const otherId = (await other.json()).x_itemid;
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
     Targets: [
-      { x_itemid: id, x_name: 'First' },
-      { x_itemid: id, x_name: 'Duplicate ignored' },
-      { x_itemid: otherId, x_keep: 'Submitted keep' },
+      bulkItem({ x_itemid: id, x_name: 'First' }),
+      bulkItem({ x_itemid: id, x_name: 'Duplicate ignored' }),
+      bulkItem({ x_itemid: otherId, x_keep: 'Submitted keep' }),
     ],
   });
   assert.equal(response.status, 204);
@@ -738,8 +739,8 @@ test('HTTP and SDK duplicate UpdateMultiple keep two targets and aligned snapsho
           (
             await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
               Targets: [
-                { x_itemid: id, x_name: 'First' },
-                { x_itemid: id, x_name: 'Ignored duplicate' },
+                bulkItem({ x_itemid: id, x_name: 'First' }),
+                bulkItem({ x_itemid: id, x_name: 'Ignored duplicate' }),
               ],
             })
           ).status,
@@ -819,7 +820,7 @@ test('columns added by earlier merged steps admit later filtered steps in the sa
         ]),
       );
       const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
-        Targets: [{ x_itemid: id, x_name: 'Changed' }],
+        Targets: [bulkItem({ x_itemid: id, x_name: 'Changed' })],
       });
       assert.equal(response.status, 400, lane);
       assert.match((await response.json()).error.message, /Dynamically admitted/);
@@ -848,7 +849,7 @@ test('each merged stage visits bulk ranks, then every single rank for target A b
   assert.equal(
     (
       await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-        Targets: [{ x_name: 'A' }, { x_name: 'B' }],
+        Targets: [bulkItem({ x_name: 'A' }), bulkItem({ x_name: 'B' })],
       })
     ).status,
     200,
@@ -893,7 +894,7 @@ test('asynchronous bulk steps receive one durable grouped snapshot and CustomAsy
   });
   t.after(removeObserver);
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-    Targets: [{ x_name: 'A' }, { x_name: 'B' }],
+    Targets: [bulkItem({ x_name: 'A' }), bulkItem({ x_name: 'B' })],
   });
   assert.equal(response.status, 200);
   const ids = (await response.json()).Ids;
@@ -908,7 +909,7 @@ test('asynchronous bulk steps receive one durable grouped snapshot and CustomAsy
   assert.equal(
     (
       await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
-        Targets: ids.map((value, i) => ({ x_itemid: value, x_name: `Changed${i}` })),
+        Targets: ids.map((value, i) => bulkItem({ x_itemid: value, x_name: `Changed${i}` })),
       })
     ).status,
     204,
@@ -926,7 +927,7 @@ test('asynchronous bulk steps receive one durable grouped snapshot and CustomAsy
       await f.request(
         'POST',
         '/x_items/Microsoft.Dynamics.CRM.CreateMultiple',
-        { Targets: [{ x_name: 'Bypassed' }] },
+        { Targets: [bulkItem({ x_name: 'Bypassed' })] },
         { 'MSCRM.BypassBusinessLogicExecution': 'CustomAsync' },
       )
     ).status,
@@ -1522,7 +1523,7 @@ test('single and grouped writes give trusted multiple-message handlers the full 
   assert.equal(
     (
       await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-        Targets: [{ x_name: 'Refused bulk' }],
+        Targets: [bulkItem({ x_name: 'Refused bulk' })],
       })
     ).status,
     400,
@@ -1591,7 +1592,7 @@ test(
       new Map([[post.id, runtime]]),
     );
     const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-      Targets: [{ x_name: 'Actual row' }],
+      Targets: [bulkItem({ x_name: 'Actual row' })],
     });
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).Ids, [id]);

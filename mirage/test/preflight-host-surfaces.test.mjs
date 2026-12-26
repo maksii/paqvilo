@@ -429,3 +429,18 @@ test('offline and live preflight judge a dashboard over a locally mapped table a
   const page = await (await fetch(`${sim.url}/_apps/api/index`)).json();
   assert.equal(page.apps.find((app) => app.uniqueName === 'fx_app').dashboards[0].components[0].supported, true);
 });
+
+test('the preflight of a running host names the opened origins and the read workers', async (t) => {
+  const dataverse = { publicOrigins: ['https://contoso.crm.example.com'], readWorkers: 1 };
+  for (const options of [
+    { sourceDir: await site(t, 0) },
+    { runtime: { kind: 'dataverse-api' }, projectRoot: await site(t, 0) },
+  ]) {
+    const app = await createSimulator({ ...options, watch: false, dataverse: { enabled: true, ...dataverse } });
+    ownedFixture(t).add(() => app.close());
+    const { diagnostics } = await (await fetch(`${app.url}/_sim/api/preflight`)).json();
+    const codes = diagnostics.map(({ code }) => code);
+    for (const code of ['DATAVERSE_PUBLIC_ORIGINS', 'DATAVERSE_READ_WORKERS'])
+      assert.equal(codes.filter((item) => item === code).length, 1, `${code} once, with ${Object.keys(options)}`);
+  }
+});

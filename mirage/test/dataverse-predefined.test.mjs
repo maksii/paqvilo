@@ -154,6 +154,7 @@ test('savedQuery falls back to a Solution view from the schema, read-only', asyn
   });
 });
 
+// @test-kind observation: the recorded native read of a table with the savedQuery of another table answers 400 0x80060888 "No Query View exists with the Given Query Id on the Entity Set."
 test('a savedQuery for another entity answers 400 0x80041128', async () => {
   const t = await setup({
     rows: {
@@ -162,7 +163,8 @@ test('a savedQuery for another entity answers 400 0x80041128', async () => {
   });
   const error = await failure(() => t.query(t.admin, 'widgets', { savedQuery: SAVED }));
   assert.equal(error.status, 400);
-  assert.equal(error.details.innerCode, '0x80041128');
+  assert.equal(error.details.innerCode, '0x80060888');
+  assert.equal(error.message, 'No Query View exists with the Given Query Id on the Entity Set.');
 });
 
 test('an unknown savedQuery answers 404 0x80040217', async () => {
@@ -197,6 +199,7 @@ test("userQuery answers with the owner's query, and Basic depth hides other user
   assert.deepEqual(await t.query(t.admin, 'widgets', { userQuery: OTHER_QUERY }), { fetchXml: SAVED_FETCH });
 });
 
+// @test-kind unproven: the unknown userQuery 404 is recorded natively; the other-table answer assumes the recorded savedQuery one (400 0x80060888)
 test('an unknown userQuery answers 404 and a userQuery for another entity answers 400', async () => {
   const t = await setup();
   const missing = await failure(() => t.query(t.admin, 'widgets', { userQuery: MISSING }));
@@ -207,7 +210,7 @@ test('an unknown userQuery answers 404 and a userQuery for another entity answer
   ];
   const mismatch = await failure(() => t.query(t.admin, 'widgets', { userQuery: USER_QUERY }));
   assert.equal(mismatch.status, 400);
-  assert.equal(mismatch.details.innerCode, '0x80041128');
+  assert.equal(mismatch.details.innerCode, '0x80060888');
 });
 
 const GADGETS_OF_WIDGET = `<fetch><entity name="gadget"><filter type="and"><condition attribute="widgetid" operator="eq" value="${WIDGET}" /></filter><attribute name="name" /></entity></fetch>`;
@@ -488,7 +491,7 @@ async function notificationHarness() {
 test('the recipient reads the notification an administrator sent, and the recipient is its owner', async () => {
   const t = await notificationHarness();
   try {
-    const sent = await t.call('admin', 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+    const sent = await t.call('admin', 'POST', 'SendAppNotification', {
       Title: 'Invented notice',
       Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
     });
@@ -504,13 +507,14 @@ test('the recipient reads the notification an administrator sent, and the recipi
 });
 
 // @test-kind compatibility+security: Learn "Send in-app notifications" requires Create on appnotification and the
-// prvSendAppNotification privilege to send.
+// prvSendAppNotification privilege to send. The Recipient names its type, as the recorded native reader requires of an
+// entity parameter typed crmbaseentity.
 test('a Basic User without prvSendAppNotification is refused, and no notification is written', async () => {
   const t = await notificationHarness();
   try {
-    const refused = await t.call('sender', 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+    const refused = await t.call('sender', 'POST', 'SendAppNotification', {
       Title: 'Invented refused notice',
-      Recipient: { systemuserid: t.recipientId },
+      Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
     });
     assert.equal(refused.status, 403, JSON.stringify(refused.body));
     assert.equal(t.store.state.tables.appnotification?.length ?? 0, 0, 'a refused call writes no row');
@@ -519,13 +523,34 @@ test('a Basic User without prvSendAppNotification is refused, and no notificatio
   }
 });
 
-// @test-kind compatibility: Learn "Send in-app notifications" says the notification belongs to its recipient, so another Basic User does not read it.
+// @test-kind observation: live cov3-cross 1797639350802 qualified-platform-unbound-action answers 404 for a namespace-qualified platform action (cov-operations ns-unbound-*, open53 for the others); the caller's privileges do not change it
+test('a namespace-qualified platform action finds no resource for an administrator and a Basic User, and writes nothing', async () => {
+  const t = await notificationHarness();
+  try {
+    for (const who of ['admin', 'sender']) {
+      const refused = await t.call(who, 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+        Title: 'Invented qualified notice',
+        Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
+      });
+      assert.equal(refused.status, 404, `${who}: ${JSON.stringify(refused.body)}`);
+      assert.deepEqual(refused.body.error, {
+        code: '0x80060888',
+        message: "Resource not found for the segment 'Microsoft.Dynamics.CRM.SendAppNotification'.",
+      });
+    }
+    assert.equal(t.store.state.tables.appnotification?.length ?? 0, 0, 'a qualified call writes no row');
+  } finally {
+    await t.close();
+  }
+});
+
+// @test-kind compatibility: Learn "Send in-app notifications" says the notification belongs to its recipient, so another Basic User does not read it. The Recipient names its type, as the recorded native reader requires of a crmbaseentity parameter.
 test('another Basic User does not read a notification sent to someone else', async () => {
   const t = await notificationHarness();
   try {
-    const sent = await t.call('admin', 'POST', 'Microsoft.Dynamics.CRM.SendAppNotification', {
+    const sent = await t.call('admin', 'POST', 'SendAppNotification', {
       Title: 'Invented private notice',
-      Recipient: { systemuserid: t.recipientId },
+      Recipient: { '@odata.type': 'Microsoft.Dynamics.CRM.systemuser', systemuserid: t.recipientId },
     });
     assert.equal(sent.status, 200, JSON.stringify(sent.body));
     const read = await t.call('bystander', 'GET', 'appnotifications');

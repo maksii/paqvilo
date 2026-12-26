@@ -559,9 +559,12 @@
     });
     return pageToken;
   }
+  // The host appends the options text as it is, adding a leading ? when there is none: the browser cuts it at a #, a raw
+  // + reads as a space, a raw & starts another parameter and %24 stays encoded (dec17-portal
+  // r12-spare-pcf-options-a-1797704316242 and -b-1797704357623, pcf-host-options-special-characters).
   function options(value) {
     if (value == null || value === '') return '';
-    if (typeof value !== 'string' || /[\r\n#]/.test(value))
+    if (typeof value !== 'string' || /[\r\n]/.test(value))
       throw new Error('PCF Web API options must be an OData or FetchXML query');
     if (!value.startsWith('?') && /^[a-z][a-z\d+.-]*:|^\//i.test(value))
       throw new Error('PCF Web API queries cannot target a different URL');
@@ -919,12 +922,19 @@
       const field = parts.length === 2 ? fieldOf(parts[1], parts[0]) : own(binding.fields, name);
       return field ?? dataset.columns.find((item) => item.name === name);
     };
+    // A list's or subgrid's grid takes a joined column of the view by its "alias.column" name as it takes it: the service
+    // answers 500 for it (recorded 2026-12-24, two runs, for a list).
+    const joinedColumnName = (name) =>
+      transport === 'grid' && String(name).includes('.') && dataset.columns.some((item) => item.name === name);
     const scope = {
-      filterable: (name, alias) =>
-        datasetIdentifier.test(String(name ?? '')) &&
-        (alias == null
-          ? dataset.columns.some((item) => item.name === name) || Boolean(own(binding.fields, name))
-          : Boolean(fieldOf(name, alias))),
+      filterable: (name, alias) => {
+        if (alias != null) return datasetIdentifier.test(String(name ?? '')) && Boolean(fieldOf(name, alias));
+        if (joinedColumnName(name)) return true;
+        return (
+          datasetIdentifier.test(String(name ?? '')) &&
+          (dataset.columns.some((item) => item.name === name) || Boolean(own(binding.fields, name)))
+        );
+      },
     };
     const unbound = () => {
       throw new TypeError("Cannot read properties of undefined (reading '0')");
@@ -1301,7 +1311,10 @@
           paged: true,
         };
       }
-      const { result } = await api(binding.entity, query(page), 'GET');
+      // The header marks Mirage's own request: a view's FetchXML may be longer than a hosted site takes in an address.
+      const { result } = await api(binding.entity, query(page), 'GET', undefined, {
+        'x-paqvilo-local-binding': 'dataset',
+      });
       return {
         rows: (result.value ?? []).map((row) => {
           const id = row[binding.idColumn];
@@ -1662,10 +1675,12 @@
   }
   async function pcfApi(spec, name, suffix, method, body, extraHeaders = {}) {
     const headers = {
-      // A read sends accept */* with content-type application/json and the anti-forgery token (captured,
-      // paqvilo-developer pcf-parity summary-F section 1); the headers of a write are not captured.
-      Accept: method === 'GET' ? '*/*' : 'application/json',
+      // Every call, read or write, sends accept */*, content-type application/json, x-requested-with and the anti-forgery
+      // token (captured, paqvilo-developer pcf-parity summary-F section 1 for reads; dec17-portal r11-spare-wire a and b,
+      // pcf-host-write-wire:host-writes, for createRecord, updateRecord and deleteRecord).
+      Accept: '*/*',
       'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
       __RequestVerificationToken: await token(),
       ...extraHeaders,
     };
@@ -2460,7 +2475,7 @@
     );
   }
   // utils.getEntityMetadata: the control's call sends exactly one request, no caching (captured URL encoding).
-  async function pcfEntityMetadata(name, attributes) {
+  async function pcfEntityMetadata(name, attributes, send) {
     const logical = String(name ?? '').toLowerCase();
     if (!/^[a-z_][a-z\d_]*$/.test(logical)) throw new Error('PCF utils.getEntityMetadata needs a table logical name');
     const requested = valuesOf(attributes).map((column) => String(column).toLowerCase());
@@ -2471,22 +2486,27 @@
     const query = filter
       ? '?$expand=Attributes($filter=' + filter.replaceAll(' ', '%20').replaceAll("'", '%27') + ')'
       : '';
-    const response = await fetch("/_api/EntityDefinitions(LogicalName='" + logical + "')" + query, {
-      credentials: 'same-origin',
-      // The host's request headers: the portal answers EntityDefinitions only with
-      // pcf-entity-logical-name; no anti-forgery token is sent.
-      headers: {
-        'pcf-entity-logical-name': logical,
-        'x-requested-with': 'XMLHttpRequest',
-        'content-type': 'application/json',
-        accept: '*/*',
-      },
-    });
-    if (!response.ok)
-      throw Object.assign(new Error('PCF utils.getEntityMetadata HTTP ' + response.status), {
-        status: response.status,
+    return send(async () => {
+      const response = await fetch("/_api/EntityDefinitions(LogicalName='" + logical + "')" + query, {
+        credentials: 'same-origin',
+        // The host's request headers: pcf-entity-logical-name, and the anti-forgery token since December 2026
+        // (dec17-portal r10-spare-defs-page a and b; the 2026-11-26 host sent none).
+        headers: {
+          'pcf-entity-logical-name': logical,
+          'x-requested-with': 'XMLHttpRequest',
+          'content-type': 'application/json',
+          accept: '*/*',
+          __RequestVerificationToken: await token(),
+        },
       });
-    const definition = await response.json();
+      if (!response.ok)
+        throw Object.assign(new Error('PCF utils.getEntityMetadata HTTP ' + response.status), {
+          status: response.status,
+        });
+      return entityMetadataValue(await response.json());
+    });
+  }
+  function entityMetadataValue(definition) {
     // The platform flattens the table labels to the user's label.
     const label = (value) => value?.UserLocalizedLabel?.Label ?? value?.LocalizedLabels?.[0]?.Label ?? null;
     const metadata = {};
@@ -2567,9 +2587,10 @@
     const columnLabel = ['multiselect', 'status'].includes(spec.nativeBinding?.control) && native?.label;
     const modeLabel = columnLabel || spec.schemaName || spec.constructor;
     const readOnly = spec.args?.disabled === true || spec.args?.disabled === 'true';
-    const webApiFailure = (operation, entityType, error) => {
+    // surface: the host member, webAPI or utils (utils.getEntityMetadata rejects as the webAPI calls do).
+    const webApiFailure = (operation, entityType, error, surface = 'webAPI') => {
       const detail = {
-        operation,
+        operation: surface === 'webAPI' ? operation : surface + '.' + operation,
         entityType: entityType ?? null,
         message: errorText(error),
         errorCode: error?.errorCode ?? null,
@@ -2579,20 +2600,32 @@
       debug.webApiErrors = [...(debug.webApiErrors ?? []), detail].slice(-20);
       host.trace('webAPI:rejected');
       console.warn(
-        'Paqvilo: PCF webAPI.' +
+        'Paqvilo: PCF ' +
+          surface +
+          '.' +
           operation +
           ' rejected; Power Pages rejects with undefined, the detail is in inspect().webApiErrors',
         detail,
       );
       return Promise.reject(undefined); // NOSONAR: the Power Pages host rejects every webAPI call with undefined (captured)
     };
-    const webApi = (operation, entityType, run) => {
+    const webApi = (operation, entityType, run, surface = 'webAPI') => {
       try {
-        return run().catch((error) => webApiFailure(operation, entityType, error));
+        return run().catch((error) => webApiFailure(operation, entityType, error, surface));
       } catch (error) {
-        return webApiFailure(operation, entityType, error);
+        return webApiFailure(operation, entityType, error, surface);
       }
     };
+    // A component that pages by maxPageSize gets every row on a hosted site, so say it: in hostCalls, and once in the console.
+    let pageSizeNoted = false;
+    const notePageSize = record('webAPI.retrieveMultipleRecords maxPageSize', () => {
+      if (pageSizeNoted) return;
+      pageSizeNoted = true;
+      console.warn(
+        'Paqvilo: PCF webAPI.retrieveMultipleRecords: maxPageSize has no effect on a Power Pages site. ' +
+          'Every row of the query comes back and there is no next page to follow.',
+      );
+    });
     const unsupportedWebApi = (operation) => () =>
       webApi(operation, null, () =>
         Promise.reject(new Error('PCF webAPI.' + operation + ' is not available on the local Power Pages host')),
@@ -2774,7 +2807,15 @@
         createPerformanceMarker: utilsStub('createPerformanceMarker', 1),
         createPerformanceStopwatch: utilsStub('createPerformanceStopwatch', 1),
         log: utilsStub('log', 3),
-        getEntityMetadata: [2, (name, attributes) => pcfEntityMetadata(name, attributes)],
+        // A refused metadata read rejects with undefined (dec17-portal r10-spare-defs-page a and b: the host's own call,
+        // 403 9004010E); an invalid argument stays Paqvilo's own error, sent before any request.
+        getEntityMetadata: [
+          2,
+          (name, attributes) =>
+            pcfEntityMetadata(name, attributes, (request) =>
+              webApi('getEntityMetadata', name ?? null, request, 'utils'),
+            ),
+        ],
         // Rejects with undefined.
         getEntitiesMetadata: [1, () => Promise.reject(undefined)], // NOSONAR: the Power Pages host rejects with undefined
         getParentControlName: utilsStub('getParentControlName', 0),
@@ -3014,14 +3055,16 @@
           ],
           // The host ignores maxPageSize (no Prefer header, every row of the query) and a FetchXML top, and resolves
           // { entities, nextLink: undefined } (captured, paqvilo-developer pcf-parity summary-F section 1, runs fa and
-          // fb, field and dataset hosts alike).
+          // fb, field and dataset hosts alike; three runs on 2026-12-24 show the page size without effect again).
           retrieveMultipleRecords: [
             4,
-            (entityType, query) =>
-              webApi('retrieveMultipleRecords', entityType, async () => {
+            (entityType, query, maxPageSize) => {
+              if (maxPageSize !== undefined) notePageSize();
+              return webApi('retrieveMultipleRecords', entityType, async () => {
                 const { result } = await api(entityType, options(query ?? ''), 'GET');
                 return { entities: result.value ?? [], nextLink: undefined };
-              }),
+              });
+            },
           ],
           execute: [1, unsupportedWebApi('execute')],
           executeMultiple: [1, unsupportedWebApi('executeMultiple')],

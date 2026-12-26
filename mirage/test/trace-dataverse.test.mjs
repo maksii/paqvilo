@@ -275,6 +275,7 @@ test('RetrieveEnvironmentVariableSecretValue nests a secret span holding the key
     api.registry.find({ name: 'RetrieveEnvironmentVariableSecretValue', kind: 'action', binding: 'unbound' }).handle({
       user: admin,
       caller: null,
+      connectorCall: true,
       body: { EnvironmentVariableName: 'fx_Key' },
       identity: { admin: true },
       origin: ORIGIN,

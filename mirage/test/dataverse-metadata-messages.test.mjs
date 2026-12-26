@@ -251,8 +251,12 @@ test('GetValidReferencedEntities and GetValidReferencingEntities answer from the
 test('an unknown table is not found', async () => {
   const api = await apiFor();
   await assert.rejects(call(api, 'CanBeReferenced', { body: { EntityName: 'new_missing' } }), {
-    status: 404,
-    code: 'UnknownEntity',
+    status: 400,
+    message: "The entity with a name = 'new_missing' with namemapping = 'Logical' was not found in the MetadataCache.",
+  });
+  await assert.rejects(call(api, 'GetAutoNumberSeed', { body: { EntityName: 'new_missing', AttributeName: 'x' } }), {
+    status: 400,
+    message: /'new_missing' with namemapping = 'Platform' was not found in the MetadataCache\.LazyDynamicMetadataCache/,
   });
 });
 
@@ -288,7 +292,7 @@ test('SetAutoNumberSeed refuses a non-autonumber column and a basic user', async
   const api = await apiFor();
   await assert.rejects(
     call(api, 'GetAutoNumberSeed', { body: { EntityName: 'new_widget', AttributeName: 'new_name' } }),
-    /not an autonumber column/,
+    /^DataError: Attribute new_name of entity new_widget is not an Auto Number attribute\./,
   );
   await assert.rejects(
     call(api, 'SetAutoNumberSeed', {
@@ -383,7 +387,7 @@ test('localized labels refuse an attribute Learn does not list, an unprovisioned
   };
   await assert.rejects(
     call(api, 'RetrieveLocLabels', { params: { EntityMoniker: missing, AttributeName: 'name' } }),
-    /Could not find item/,
+    /Entity 'systemform' With Id = 44444444-2222-4333-8444-555555555555 Does Not Exist/,
   );
 });
 
@@ -588,18 +592,17 @@ test('DeactivateEntityKey fails an Active key; ReactivateEntityKey needs a faile
   );
 });
 
-test('language pack versions answer the organization version and refuse a pack that is not installed', async () => {
-  const api = await apiFor({ version: '9.2.25041.00000' });
-  await assert.rejects(
-    call(api, 'RetrieveInstalledLanguagePackVersion', { params: { Language: 1040 } }),
-    /not installed/,
-  );
+test('language pack versions answer the organization version with a five-digit revision, empty for another language', async () => {
+  const api = await apiFor({ version: '9.2.25041.17' });
+  for (const name of ['RetrieveInstalledLanguagePackVersion', 'RetrieveProvisionedLanguagePackVersion'])
+    for (const Language of [1040, 0])
+      assert.equal((await call(api, name, { params: { Language } })).body.Version, '', `${name} ${Language}`);
   assert.equal(
     (await call(api, 'RetrieveInstalledLanguagePackVersion', { params: { Language: 1036 } })).body.Version,
-    '9.2.25041.00000',
+    '9.2.25041.00017',
   );
   assert.equal(
     (await call(api, 'RetrieveProvisionedLanguagePackVersion', { params: { Language: 1033 } })).body.Version,
-    '9.2.25041.00000',
+    '9.2.25041.00017',
   );
 });

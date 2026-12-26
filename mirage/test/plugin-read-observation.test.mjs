@@ -395,7 +395,8 @@ test('Observers receive permission-expanded XML before the main join limit is en
   assert.deepEqual(store.snapshot(), originalState);
 });
 
-test('The scalar portal OData adapter exposes modeled expansion while independent SDK reads keep their original query language', () => {
+// @test-kind observation: recorded live 2026-12-22, two runs, for a parent scope: a read step receives a portal OData read as a FetchExpression with distinct="false" and the permission
+test('A step receives the portal conversion of an OData read while independent SDK reads keep their original query language', () => {
   const store = fixture();
   store.state.settings.permissionMode = 'enforce';
   store.state.permissions = [
@@ -412,7 +413,8 @@ test('The scalar portal OData adapter exposes modeled expansion while independen
   });
   assert.equal(result.value.length, 1);
   assert.equal(result['@odata.count'], 1);
-  assert.equal(result.permissionQuery.transport, 'modeled-scalar-odata-adapter');
+  assert.equal(result.permissionQuery.transport, 'source-derived-scalar-odata');
+  assert.match(seen[0].query, /<fetch [^>]*distinct="false"/);
   assert.ok(seen.every((query) => query.$type === 'FetchExpression'));
   assert.match(seen[0].query, /attribute="widgetid" operator="eq"/);
   seen.length = 0;

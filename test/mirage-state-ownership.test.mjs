@@ -14,6 +14,7 @@ import {
 import { tempDir } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { readyRuntime } from './helpers/mirage-session-doubles.mjs';
+import { workspace } from './helpers/mirage-in-process.mjs';
 
 const cfg = (root) => ({ stateDir: root, runtime: { kind: 'model-driven' }, siteName: 'invented' });
 
@@ -158,6 +159,31 @@ test('an identical live runtime on the same state file is still reused without s
   assert.equal(result.started, false);
   assert.equal(result.pid, process.pid);
   assert.equal(result.url, url);
+});
+
+test('a portal start refuses to reuse a runtime from before load ordering was configurable', async (t) => {
+  const work = await workspace(t);
+  const config = path.join(work.directory, 'catalogue.json');
+  await work.writeCatalogue(config);
+  const args = ['--config', config, '--site', 'first', '--port', '0'];
+  const first = await work.start(args);
+  const catalogue = JSON.parse(await fs.readFile(config, 'utf8'));
+  catalogue.sites.first.mirage.compat = { jqueryReadyBeforeLoad: false };
+  await fs.writeFile(config, JSON.stringify(catalogue));
+  const reused = await work.start(args);
+  assert.equal(reused.started, false);
+  assert.equal(reused.pid, first.pid);
+
+  // The previous runtime always held load and recorded no setting for that behaviour.
+  const paths = miragePaths({ stateDir: path.join(work.directory, '.paqvilo') });
+  await updateOwnedSessions(paths, (sessions) => {
+    delete sessions[0].identity.settings.jqueryReadyBeforeLoad;
+    return sessions;
+  });
+  const refused = await work.run(['mirage', 'start', ...args, '--json']);
+  assert.equal(refused.status, 1);
+  assert.match(JSON.parse(refused.stdout).error.message, /already uses state file .* with different settings/);
+  assert.equal(work.host.launches.length, 1);
 });
 
 // @test-kind contract: a start that wins the ownership lock after a live runtime claimed the same state file stops its own child

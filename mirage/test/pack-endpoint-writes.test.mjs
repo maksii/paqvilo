@@ -291,38 +291,51 @@ test('enhanced visitor field security and pipeline trace attribution apply to pa
   assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Enhanced committed');
 });
 
-test('write acknowledgments expose only detached keys, while explicit reads retain table and column security', async (t) => {
-  const { sim, call } = await fixture(t, { enhanced: true });
-  await sim.store.transact(() => {
-    sim.store.tableRows('x_item')[0].x_secret = 'Protected fixture';
-    sim.store.state.permissions[0].operations = ['create', 'update', 'delete'];
+for (const enhanced of [false, true])
+  test(`write acknowledgments expose only detached keys, while explicit reads retain table and column security (${enhanced ? 'enhanced' : 'standard'} authorization)`, async (t) => {
+    const { sim, call } = await fixture(t, { enhanced });
+    await sim.store.transact(() => {
+      sim.store.tableRows('x_item')[0].x_secret = 'Protected fixture';
+      sim.store.state.permissions[0].operations = ['create', 'update', 'delete'];
+    });
+    const grantRead = () =>
+      sim.store.transact(() => {
+        sim.store.state.permissions[0].operations.push('read');
+      });
+    if (enhanced) {
+      // The visitor's mapped user needs Read on the table for a write (recorded for the portal's own writes, 2026-12-26).
+      const refused = await call({ id: 'own', name: 'Without Read', inspectResult: true });
+      assert.equal(refused.status, 403);
+      assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Before');
+      await grantRead();
+    }
+    const update = await call({ id: 'own', name: 'Allowed scalar', inspectResult: true });
+    assert.equal(update.status, 200, await update.clone().text());
+    assert.deepEqual(await update.json(), { fields: ['x_itemid'], id: 'own' });
+    assert.equal(sim.store.tableRows('x_item')[0].x_secret, 'Protected fixture');
+    assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Allowed scalar');
+    const targets = [
+      { entity: 'x_item', operation: 'update', id: 'own' },
+      { entity: 'x_item', operation: 'create', values: { x_contact: 'visitor' } },
+    ];
+    const create = await call({ id: 'own', name: 'Create parent', child: true, inspectCreated: true, targets });
+    assert.equal(create.status, 200, await create.clone().text());
+    const created = await create.json();
+    assert.deepEqual(created.fields, ['x_itemid']);
+    const stored = sim.store.tableRows('x_item').find((row) => row.x_itemid === created.id);
+    assert.equal(stored.x_contact, 'visitor');
+    assert.equal(stored.x_secret, undefined);
+    if (!enhanced) {
+      const denied = await call({ id: 'own', name: 'Read must roll back', inspectRead: true });
+      assert.equal(denied.status, 403);
+      assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Create parent');
+      await grantRead();
+    }
+    const read = await call({ id: 'own', name: 'Readable scalar', inspectRead: true });
+    assert.equal(read.status, 200, await read.clone().text());
+    // Column security hides the value from the visitor's mapped user; standard authorization reads as the application user.
+    if (enhanced) assert.equal((await read.json()).x_secret, null);
+    assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Readable scalar');
+    const remove = await call({ id: 'own', remove: true, inspectRemoved: true });
+    assert.deepEqual(await remove.json(), { x_itemid: 'own' });
   });
-  const update = await call({ id: 'own', name: 'Allowed scalar', inspectResult: true });
-  assert.equal(update.status, 200, await update.clone().text());
-  assert.deepEqual(await update.json(), { fields: ['x_itemid'], id: 'own' });
-  assert.equal(sim.store.tableRows('x_item')[0].x_secret, 'Protected fixture');
-  assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Allowed scalar');
-  const targets = [
-    { entity: 'x_item', operation: 'update', id: 'own' },
-    { entity: 'x_item', operation: 'create', values: { x_contact: 'visitor' } },
-  ];
-  const create = await call({ id: 'own', name: 'Create parent', child: true, inspectCreated: true, targets });
-  assert.equal(create.status, 200, await create.clone().text());
-  const created = await create.json();
-  assert.deepEqual(created.fields, ['x_itemid']);
-  const stored = sim.store.tableRows('x_item').find((row) => row.x_itemid === created.id);
-  assert.equal(stored.x_contact, 'visitor');
-  assert.equal(stored.x_secret, undefined);
-  const denied = await call({ id: 'own', name: 'Read must roll back', inspectRead: true });
-  assert.equal(denied.status, 403);
-  assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Create parent');
-  await sim.store.transact(() => {
-    sim.store.state.permissions[0].operations.push('read');
-  });
-  const read = await call({ id: 'own', name: 'Readable scalar', inspectRead: true });
-  assert.equal(read.status, 200, await read.clone().text());
-  assert.equal((await read.json()).x_secret, null);
-  assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Readable scalar');
-  const remove = await call({ id: 'own', remove: true, inspectRemoved: true });
-  assert.deepEqual(await remove.json(), { x_itemid: 'own' });
-});

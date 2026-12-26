@@ -4,18 +4,55 @@ import assert from 'node:assert/strict';
 import { qualifyPullRequest } from '../scripts/pr-readiness.mjs';
 
 const head = 'a'.repeat(40);
+const passed = (workflowName, name) => ({
+  __typename: 'CheckRun',
+  workflowName,
+  name,
+  status: 'COMPLETED',
+  conclusion: 'SUCCESS',
+});
+const codeql = ['actions', 'csharp', 'javascript-typescript'].map((language) =>
+  passed('Security', `CodeQL (${language})`),
+);
+const gates = [passed('CI', 'CI gate'), passed('Security', 'Security gate')];
 const ready = {
   headRefOid: head,
   isDraft: false,
   mergeable: 'MERGEABLE',
   mergeStateStatus: 'CLEAN',
-  statusCheckRollup: ['CI gate', 'Security gate'].map((name) => ({
-    __typename: 'CheckRun',
-    name,
-    status: 'COMPLETED',
-    conclusion: 'SUCCESS',
-  })),
+  statusCheckRollup: [...gates, ...codeql],
 };
+
+test('every PR requires both workflow gates and each Security CodeQL language', () => {
+  const check = (statusCheckRollup) => qualifyPullRequest({ ...ready, statusCheckRollup }, head);
+  assert.equal(check([...gates, passed('', 'CodeQL')]).ok, false, 'the aggregate cannot replace the three languages');
+  for (const required of ready.statusCheckRollup) {
+    const others = ready.statusCheckRollup.filter((run) => run !== required);
+    for (const replacement of [
+      [],
+      [{ ...required, workflowName: 'Other' }],
+      [{ ...required, name: `${required.name} (preview)` }],
+      [{ __typename: 'StatusContext', context: required.name, state: 'SUCCESS' }],
+      [{ ...required, conclusion: 'SKIPPED' }],
+      [{ ...required, conclusion: 'NEUTRAL' }],
+    ]) {
+      const report = check([...others, ...replacement]);
+      assert.equal(report.ok, false, JSON.stringify({ required, replacement }));
+      assert.equal(report.reasons.length, 1);
+      assert.ok(report.reasons[0].includes(required.name));
+    }
+  }
+});
+
+test('fork, Dependabot and documentation PRs can skip optional jobs with all required checks present', () => {
+  const optional = [
+    passed('Security', 'Dependency review'),
+    passed('SonarQube', 'Sonar gate'),
+    passed('CI', 'Browser tests'),
+  ].map((run) => ({ ...run, conclusion: 'SKIPPED' }));
+  const statusCheckRollup = [...ready.statusCheckRollup, ...optional];
+  assert.equal(qualifyPullRequest({ ...ready, statusCheckRollup }, head).ok, true);
+});
 
 test('successful historical jobs cannot qualify a blocked PR', () => {
   const report = qualifyPullRequest({ ...ready, mergeStateStatus: 'BLOCKED' }, head);
@@ -36,14 +73,14 @@ test('readiness requires the pushed head, effective merge state and completed ga
   for (const state of [
     {
       ...ready,
-      statusCheckRollup: [ready.statusCheckRollup[0], { ...ready.statusCheckRollup[1], conclusion: 'FAILURE' }],
+      statusCheckRollup: [gates[0], { ...gates[1], conclusion: 'FAILURE' }, ...codeql],
     },
     { ...ready, headRefOid: 'b'.repeat(40) },
     { ...ready, mergeStateStatus: 'UNKNOWN' },
     { ...ready, mergeable: 'CONFLICTING' },
     { ...ready, isDraft: true },
     { ...ready, statusCheckRollup: [] },
-    { ...ready, statusCheckRollup: ready.statusCheckRollup.slice(0, 1) },
+    { ...ready, statusCheckRollup: [gates[0], ...codeql] },
     {
       ...ready,
       statusCheckRollup: [...ready.statusCheckRollup, { __typename: 'CheckRun', name: 'Tests', status: 'IN_PROGRESS' }],
@@ -57,10 +94,7 @@ test('readiness requires the pushed head, effective merge state and completed ga
 test('a failed result for a required gate cannot be hidden by a successful result with the same name', () => {
   const conflict = {
     ...ready,
-    statusCheckRollup: [
-      ...ready.statusCheckRollup,
-      { __typename: 'CheckRun', name: 'CI gate', status: 'COMPLETED', conclusion: 'FAILURE' },
-    ],
+    statusCheckRollup: [...ready.statusCheckRollup, { ...gates[0], conclusion: 'FAILURE' }],
   };
   const result = qualifyPullRequest(conflict, head);
   assert.equal(result.ok, false);
@@ -139,6 +173,18 @@ const timedRun = (name, conclusion, startedAt, workflowName = 'CI') => ({
   workflowName,
 });
 
+test('a successful CodeQL rerun supersedes an earlier failure but cannot hide a newer skip or a pending rerun', () => {
+  const [actions, ...otherLanguages] = codeql;
+  const earlier = { ...actions, startedAt: '2026-11-01T10:00:00Z' };
+  const later = { ...actions, startedAt: '2026-11-01T10:10:00Z' };
+  const check = (...runs) =>
+    qualifyPullRequest({ ...ready, statusCheckRollup: [...gates, ...otherLanguages, ...runs] }, head);
+  assert.equal(check(later, { ...earlier, conclusion: 'FAILURE' }).ok, true);
+  assert.equal(check(earlier, { ...later, conclusion: 'SKIPPED' }).ok, false);
+  assert.equal(check(earlier, { ...later, status: 'QUEUED', conclusion: null }).ok, false);
+  assert.equal(check(later, { ...later, conclusion: 'NEUTRAL' }).ok, false);
+});
+
 test('a newer run of the same check on the same head supersedes its cancelled or failed earlier runs', () => {
   const superseded = {
     ...ready,
@@ -147,6 +193,7 @@ test('a newer run of the same check on the same head supersedes its cancelled or
       timedRun('CI gate', 'FAILURE', '2026-11-01T10:01:00Z'),
       timedRun('Unit tests', 'SUCCESS', '2026-11-01T10:01:00Z'),
       timedRun('CI gate', 'SUCCESS', '2026-11-01T10:20:00Z'),
+      ...codeql,
       timedRun('Security gate', 'SUCCESS', '2026-11-01T10:05:00Z', 'Security'),
     ],
   };
@@ -178,6 +225,7 @@ test('an older success cannot hide a newer failure of a required gate on the sam
     statusCheckRollup: [
       timedRun('CI gate', 'SUCCESS', '2026-11-01T10:01:00Z'),
       timedRun('CI gate', 'FAILURE', '2026-11-01T10:20:00Z'),
+      ...codeql,
       timedRun('Security gate', 'SUCCESS', '2026-11-01T10:05:00Z', 'Security'),
     ],
   };
@@ -199,6 +247,7 @@ test('a newer run still in progress keeps the check pending instead of trusting 
         startedAt: '2026-11-01T10:30:00Z',
         workflowName: 'CI',
       },
+      ...codeql,
       timedRun('Security gate', 'SUCCESS', '2026-11-01T10:05:00Z', 'Security'),
     ],
   };
@@ -234,6 +283,7 @@ test('a queued rerun with the placeholder start time cannot be hidden by an olde
         startedAt: '0001-01-01T00:00:00Z',
         workflowName: 'CI',
       },
+      ...codeql,
       timedRun('Security gate', 'SUCCESS', '2026-11-01T10:05:00Z', 'Security'),
     ],
   };
@@ -255,6 +305,7 @@ test('an in-progress rerun keeps the check pending whatever its start time relat
         startedAt: '2026-11-01T09:00:00Z',
         workflowName: 'CI',
       },
+      ...codeql,
       timedRun('Security gate', 'SUCCESS', '2026-11-01T10:05:00Z', 'Security'),
     ],
   };
@@ -297,14 +348,20 @@ const laterRun = [
 ];
 
 test('a matrix job cancelled before its matrix was evaluated is replaced by a newer run of its workflow', () => {
-  const report = qualifyPullRequest({ ...ready, statusCheckRollup: [placeholder, ...laterRun, securityGate] }, head);
+  const report = qualifyPullRequest(
+    { ...ready, statusCheckRollup: [placeholder, ...laterRun, securityGate, ...codeql] },
+    head,
+  );
   assert.deepEqual(report.reasons, []);
   assert.equal(report.ok, true);
 });
 
 test('a newer run of the same workflow still in progress keeps the replaced matrix job pending, not failed', () => {
   const running = laterRun.map((check) => ({ ...check, status: 'IN_PROGRESS', conclusion: null }));
-  const report = qualifyPullRequest({ ...ready, statusCheckRollup: [placeholder, ...running, securityGate] }, head);
+  const report = qualifyPullRequest(
+    { ...ready, statusCheckRollup: [placeholder, ...running, securityGate, ...codeql] },
+    head,
+  );
   assert.equal(report.ok, false);
   assert.ok(!report.reasons.some((reason) => reason.includes('unsuccessful')));
   assert.ok(report.reasons.some((reason) => reason.includes('checks have not completed')));
@@ -339,7 +396,7 @@ test('an unevaluated matrix job still blocks unless a newer run of the same work
     ],
   };
   for (const [label, statusCheckRollup] of Object.entries(cases)) {
-    const report = qualifyPullRequest({ ...ready, statusCheckRollup }, head);
+    const report = qualifyPullRequest({ ...ready, statusCheckRollup: [...statusCheckRollup, ...codeql] }, head);
     assert.equal(report.ok, false, label);
     assert.ok(
       report.reasons.some((reason) => reason.includes('unsuccessful')),

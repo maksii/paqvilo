@@ -1,6 +1,24 @@
 import { once } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 
+/** The same chunks, synchronous or not; `done(bytes)` gets their size once the last one was taken. */
+export function measuredChunks(chunks, done) {
+  let bytes = 0;
+  const measured = (chunk) => {
+    bytes += Buffer.byteLength(chunk);
+    return chunk;
+  };
+  async function* asynchronous() {
+    for await (const chunk of chunks) yield measured(chunk);
+    done(bytes);
+  }
+  function* synchronous() {
+    for (const chunk of chunks) yield measured(chunk);
+    done(bytes);
+  }
+  return chunks[Symbol.asyncIterator] ? asynchronous() : synchronous();
+}
+
 /** Stream already encoded JSON pieces without retaining a second full response
  * string. Respect backpressure and release work when the reader disconnects. */
 export async function writeJsonChunks(res, chunks) {

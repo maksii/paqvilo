@@ -8,9 +8,10 @@ import { createPortalRenderer } from '../lib/liquid.mjs';
 import { renderComponent } from '../lib/platform.mjs';
 import { observedChartMarkup } from '../lib/liquid-service-observations.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 const WEBSITE = '10000000-0000-4000-8000-000000000001';
-function fixture(observed, extra = {}) {
+function fixture(observed, { portal: portalSettings, components, ...options } = {}) {
   const portal = {
     templates: {},
     snippets: {},
@@ -26,25 +27,25 @@ function fixture(observed, extra = {}) {
     advancedForms: [],
     lists: [],
     serverLogics: [],
-    observed,
-    ...extra.portal,
+    observed: { ...REFERENCE_LIQUID, ...observed },
+    ...portalSettings,
   };
   const engine = createPortalRenderer(portal, {
-    ...extra,
+    ...options,
     renderComponent: (kind, args, context) =>
       renderComponent(kind, args?.name ?? args?.id ?? args?.key ?? '', context, {
         portal,
         args,
         observed,
         metadata: { views: [] },
-        ...extra.components,
+        ...components,
       }),
   });
   return { engine, portal };
 }
 const observed = { liquidServiceTags: 'observed' };
 
-test('missing named components keep the pinned behavior unless the site opts in', async () => {
+test('missing named components can keep the pinned behavior', async () => {
   const { engine } = fixture();
   assert.equal(await engine.renderString("a{% webform name:'Missing' %}b"), 'ab');
   assert.equal(await engine.renderString("a{% entitylist result name:'Missing' %}body{% endentitylist %}b"), 'abodyb');
@@ -170,7 +171,7 @@ test('observed service failures retain HTTP200 and server logic404 through the l
           /A(?:Liquid error: Sequence contains no matching element\|){2}\|Liquid error: There were no exact matches\./,
         );
         assert.match(body, /data-chartid="chart"[^>]*data-viewid="view"/);
-        assert.match(body, /false:404Z$/);
+        assert.match(body, /false:404Z\r\n$/);
       }
     } finally {
       await app.close();

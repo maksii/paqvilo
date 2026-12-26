@@ -39,6 +39,8 @@ function portalStore() {
   state.settings = { ...state.settings, permissionMode: 'permissive' };
   const store = new DataStore({ state });
   store.portalAuthorization = {
+    describe: () => ({ model: 'enhanced' }),
+    assertWriterReads: () => {},
     principalId: () => MAPPED_USER,
     readerUser: () => ({ systemuserid: MAPPED_USER }),
     applicationUserId: () => APP_USER,

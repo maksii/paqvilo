@@ -1,5 +1,6 @@
 // The `secrets` settings contract: validation only, no resolver. secret-resolver.mjs re-exports secretSettings;
 // settings-contracts.mjs registers the parser on the config-load path. Values never live in config.
+import { expectedKeys } from './close-matches.mjs';
 
 const KEY = /^[A-Za-z0-9-]+\/[A-Za-z0-9-]+$/;
 const VARIABLE = /^[A-Za-z_]\w{0,127}$/;
@@ -65,7 +66,8 @@ function secretSettingEntry(key, entry, label) {
     throw new Error(
       `${at}: secret values never live in config; name an environment variable (source: environment) or a protected value`,
     );
-  for (const name of Object.keys(entry)) if (!ENTRY_KEYS.has(name)) throw new Error(`Unknown ${at} key '${name}'`);
+  for (const name of Object.keys(entry))
+    if (!ENTRY_KEYS.has(name)) throw new Error(`Unknown ${at} key '${name}'${expectedKeys(ENTRY_KEYS)}`);
   const source = entry.source ?? 'environment';
   const normal = { source, allow: [], disabled: false };
   secretSource(entry, at, normal, source);

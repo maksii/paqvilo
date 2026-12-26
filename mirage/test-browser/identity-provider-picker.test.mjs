@@ -126,3 +126,50 @@ test('identity chooser works without JS, enhances search/pins/recent, and suppor
     await keyboardContext.close();
   }
 });
+
+test('pinned and recent personas of two open sign-in pages are all kept', async (t) => {
+  const callback = http.createServer((req, res) => res.end('<h1>Signed in</h1>'));
+  await new Promise((resolve) => callback.listen(0, '127.0.0.1', resolve));
+  ownedFixture(t).add(() => closeServer(callback));
+  const { users, report, provider, params } = identityChooserFixture();
+  provider.redirectUri = `http://127.0.0.1:${callback.address().port}/callback`;
+  params.redirect_uri = provider.redirectUri;
+  const idp = await startIdentityProvider({
+    providers: () => [provider],
+    users: () => users,
+    personaCatalog: () => report,
+  });
+  ownedFixture(t).add(() => idp.close());
+  const url = idp.authority(provider) + 'oauth2/authorize?' + new URLSearchParams(params);
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const context = await browser.newContext(),
+    a = await context.newPage(),
+    b = await context.newPage(),
+    errors = [];
+  const key = `paqvilo:idp-personas:${report.scope}`;
+  const reached = (page, name, value) =>
+    page.waitForFunction(
+      ([item, list, entry]) => JSON.parse(localStorage.getItem(item) ?? '{}')[list]?.includes(entry),
+      [key, name, value],
+    );
+  for (const page of [a, b]) {
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(url);
+  }
+  // The browser hands a write to the other page some time after it was made: wait for it before the other page acts.
+  await a.locator('[data-chooser-pin="person-0"]').first().click();
+  await reached(b, 'pin', 'person-0');
+  await b.locator('[data-chooser-pin="person-1"]').first().click();
+  await a.getByRole('button', { name: 'Continue as Persona 0', exact: true }).first().click();
+  await a.waitForURL('**/callback?**');
+  await reached(b, 'recent', 'person-0');
+  await b.getByRole('button', { name: 'Continue as Persona 1', exact: true }).first().click();
+  await b.waitForURL('**/callback?**');
+  await b.goto(url);
+  assert.deepEqual(JSON.parse(await b.evaluate((item) => localStorage.getItem(item), key)), {
+    pin: ['person-1', 'person-0'],
+    recent: ['person-1', 'person-0'],
+  });
+  assert.deepEqual(errors, []);
+});

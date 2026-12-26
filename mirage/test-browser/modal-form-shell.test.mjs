@@ -1,4 +1,4 @@
-// @test-kind contract+security: invented loopback modal shell opt-in preserves signed-in session, form permissions and route boundaries.
+// @test-kind contract+security: the modal shell of an invented loopback site preserves the session, form permissions and route boundaries.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -89,10 +89,9 @@ async function fixture(t, observed) {
   );
 }
 
-test('an opted-in modal frame lets the signed-in host mount authored controls', async (t) => {
+test('a modal frame without a form lets the signed-in host mount authored controls', async (t) => {
   const browser = ownedClose(t, await chromium.launch(browserLaunchOptions({ headless: true })));
   const app = await fixture(t, {
-    modalFormShell: 'signed-in-zero-website',
     headers: { page: { 'Content-Security-Policy': "connect-src 'none'; img-src 'self' data:" } },
     evidence: 'Invented loopback shell fixture',
   });
@@ -119,18 +118,23 @@ test('an opted-in modal frame lets the signed-in host mount authored controls', 
 });
 
 test('modal shell admission preserves form lookup and record permissions', async (t) => {
-  const disabled = await fixture(t);
   const app = await fixture(t, {
-    modalFormShell: 'signed-in-zero-website',
     requestValidation: 'aspnet-query',
     evidence: 'Invented loopback shell fixture',
   });
   const editor = signInHeaders(app, 'editor', { roles: ['Editor'] });
   const visitor = signInHeaders(app, 'visitor');
   const response = (target, headers) => fetch(app.url + target, { headers });
-  const defaultResponse = await fetch(disabled.url + shellPath, { headers: signInHeaders(disabled, 'editor') });
-  assert.equal(defaultResponse.status, 404);
-  assert.equal((await response(shellPath)).status, 404, 'an anonymous visitor cannot open the shell');
+  // A hosted site answered 200 signed out for the address without a query. The document names no person and holds no record.
+  const anonymous = await response(modalPath);
+  assert.equal(anonymous.status, 200);
+  const anonymousHtml = await anonymous.text();
+  assert.match(anonymousHtml, /<meta name="portal-user" content="">/);
+  assert.doesNotMatch(anonymousHtml, /Invented editor|Invented visitor|Sample widget/);
+  // Signed out with a query is not recorded, so it stays refused. Form permissions hold for the signed-out visitor too.
+  for (const target of [shellPath, `${modalPath}?pageid=private`, `${modalPath}?pageid=home`])
+    assert.equal((await response(target)).status, 404, target);
+  assert.doesNotMatch(await (await response(`${modalPath}?${formQuery}`)).text(), /Sample widget/);
   const head = await fetch(app.url + shellPath, { method: 'HEAD', headers: editor });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
@@ -141,8 +145,6 @@ test('modal shell admission preserves form lookup and record permissions', async
   });
   assert.equal(post.status, 404, 'a form-less URL is not a postback target');
   for (const target of [
-    modalPath,
-    `${modalRoot}/widget-site/?purpose=compare`,
     `${modalRoot}/?purpose=compare`,
     `${modalPath}?entityformid=missing&purpose=compare`,
     `${modalPath}?entityform=&purpose=compare`,
@@ -173,11 +175,8 @@ test('modal shell admission preserves form lookup and record permissions', async
   assert.equal((await response(shellPath, visitor)).status, 404, 'live data mode uses a different configured identity');
 });
 
-test('the exported-or-zero shell mode accepts either website ID and optional query for signed-in reads', async (t) => {
-  const app = await fixture(t, {
-    modalFormShell: 'signed-in-exported-or-zero-website',
-    evidence: 'Invented loopback fixture for the expanded shell routes',
-  });
+test('the shell accepts either website ID and an optional query', async (t) => {
+  const app = await fixture(t);
   const editor = signInHeaders(app, 'editor', { roles: ['Editor'] });
   const response = (target, headers) => fetch(app.url + target, { headers });
   const sitePath = `${modalRoot}/widget-site/`;
@@ -185,14 +184,11 @@ test('the exported-or-zero shell mode accepts either website ID and optional que
     const shell = await response(target, editor);
     assert.equal(shell.status, 200, target);
     assert.match(await shell.text(), /id="content-container"/, target);
-    assert.equal((await response(target)).status, 404, 'an anonymous visitor cannot open the shell');
+    const anonymous = await response(target);
+    assert.equal(anonymous.status, target.includes('?') ? 404 : 200, target);
+    assert.doesNotMatch(await anonymous.text(), /Invented editor|Invented visitor|Sample widget/, target);
   }
-  for (const target of [
-    `${modalRoot}/?purpose=compare`,
-    `${modalRoot}/other-site/?purpose=compare`,
-    `${sitePath}?entityformid=missing`,
-    `${sitePath}?entityform=`,
-  ])
+  for (const target of [`${modalRoot}/?purpose=compare`, `${sitePath}?entityformid=missing`, `${sitePath}?entityform=`])
     assert.equal((await response(target, editor)).status, 404, target);
   const explicit = await response(`${sitePath}?${formQuery}`, editor);
   assert.equal(explicit.status, 200);
@@ -200,21 +196,18 @@ test('the exported-or-zero shell mode accepts either website ID and optional que
 });
 
 // @test-kind observation: a hosted site answered 200 with the same form for zero, exported, random and
-// non-GUID website segments and 404 without a segment; the invented fixture models that opt-in.
-test('the any-segment website mode ignores the website segment value but still needs one', async (t) => {
-  const strict = await fixture(t, {
-    modalFormShell: 'signed-in-exported-or-zero-website',
-    evidence: 'Invented loopback fixture for the default website check',
+// non-GUID website segments and 404 without a segment, and the empty document signed in and signed out; invented site.
+test('the modal route ignores the website segment value but still needs one, whatever the former settings say', async (t) => {
+  const former = await fixture(t, {
+    modalFormShell: 'signed-in-zero-website',
+    modalFormWebsite: 'exported-or-zero',
+    evidence: 'Invented former configuration',
   });
-  const app = await fixture(t, {
-    modalFormShell: 'signed-in-exported-or-zero-website',
-    modalFormWebsite: 'any-segment',
-    evidence: 'Invented loopback fixture for the any-segment website route',
-  });
+  const app = await fixture(t);
   const editor = (target) => signInHeaders(target, 'editor', { roles: ['Editor'] });
   const otherSite = `${modalRoot}/other-site/`;
-  assert.equal((await fetch(`${strict.url}${otherSite}?${formQuery}`, { headers: editor(strict) })).status, 404);
-  assert.equal((await fetch(`${strict.url}${otherSite}`, { headers: editor(strict) })).status, 404);
+  assert.equal((await fetch(`${former.url}${otherSite}?${formQuery}`, { headers: editor(former) })).status, 200);
+  assert.equal((await fetch(`${former.url}${otherSite}`)).status, 200);
   for (const segment of ['other-site', '12345678-1234-4234-8234-123456789abc', zeroWebsite, 'widget-site']) {
     const form = await fetch(`${app.url}${modalRoot}/${segment}/?${formQuery}`, { headers: editor(app) });
     assert.equal(form.status, 200, segment);
@@ -222,7 +215,7 @@ test('the any-segment website mode ignores the website segment value but still n
     const shell = await fetch(`${app.url}${modalRoot}/${segment}/`, { headers: editor(app) });
     assert.equal(shell.status, 200, segment);
     assert.match(await shell.text(), /id="content-container"/, segment);
-    assert.equal((await fetch(`${app.url}${modalRoot}/${segment}/`)).status, 404, 'anonymous shell stays refused');
+    assert.equal((await fetch(`${app.url}${modalRoot}/${segment}/`)).status, 200, segment);
   }
   assert.equal((await fetch(`${app.url}${modalRoot}/?${formQuery}`, { headers: editor(app) })).status, 404);
   const denied = await fetch(`${app.url}${otherSite}?${formQuery}`, { headers: signInHeaders(app, 'visitor') });

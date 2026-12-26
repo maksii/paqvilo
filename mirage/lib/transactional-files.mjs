@@ -2,11 +2,20 @@ import fs from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { threadId } from 'node:worker_threads';
+import { once } from 'node:events';
 import { randomUUID, createHash } from 'node:crypto';
 import { constants, readFileSync } from 'node:fs';
 import { writeJsonStream } from './state-stream.mjs';
 import { DataError } from './data-error.mjs';
-import { isForeignHost, lockHost } from '../../lense/process-identity.mjs';
+import {
+  holdStartToken,
+  isAlive,
+  isForeignHost,
+  lockHost,
+  newStartIdentity,
+  startTokenOf,
+  startTokenReleased,
+} from '../../lense/process-identity.mjs';
 import { renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -69,20 +78,25 @@ async function currentDigest(file, io) {
 }
 const failure = (message, code = 'PackDataConflict', status = 409) =>
   Object.assign(new DataError(message, status, code), { persistenceFailure: true });
+/** The journal of a write that covers a state file and its pack data files; it exists while that write is unfinished. */
+export const packJournalOf = (stateFile) => `${stateFile}.pack-transaction.json`;
 const companion = (file, token, suffix) => `${file}.paqvilo-${token}.${suffix}`;
 
 // ---- writer locks: `<file>.lock`, taken by pack publication here and by state file saves (data.mjs)
 /*
  * A lock is created whole (written to a staged companion, then hard-linked into place) and records its owner as JSON:
- * { owner: "<pid>:<nonce>", pid, thread, host, ticks?, processStartedAt, createdAt, toolkit }. `host` is the operating
- * system and machine name (`lockHost`); `ticks` (Linux) is the owner's start in clock ticks since boot. An older
- * toolkit's lock holds only `<pid>:<nonce>`: it names no host, so it is never judged stale here.
+ * { owner: "<pid>:<nonce>", pid, thread, host, ticks?, start?, processStartedAt, createdAt, toolkit }. `host` is the
+ * operating system and machine name (`lockHost`); `ticks` (Linux) is the owner's start in clock ticks since boot;
+ * `start` (Windows) is a start token whose pipe the owner holds until it ends. An older toolkit's lock holds only
+ * `<pid>:<nonce>`: it names no host, so it is never judged stale here.
  *
- * A lock taken on this host is stale once its owner has ended: no process has its number (`process.kill(pid, 0)`
- * answers ESRCH; EPERM means one runs), the number is this thread's own and the thread holds no lock with that nonce,
- * or (Linux) the live process with that number started at another clock tick. No clock or age is compared: a live
- * owner is never reclaimed however long it writes. Residual case: off Linux, an unrelated process that reuses a dead
- * owner's number keeps that lock held (a conflict naming the process) until the process ends.
+ * A lock taken on this host is stale once its owner has ended: no process with its number runs (`isAlive`; one that has
+ * ended and that nobody has collected does not), the number is this thread's own and the thread holds no lock with that
+ * nonce, (Linux) the live process with that number started at another clock tick, or (Windows) the pipe of the owner's
+ * start token no longer exists: the system removes it with the owner, whoever has the number now. No clock or age is
+ * compared: a live owner is never reclaimed however long it writes. Residual case: on macOS, for a lock without `ticks`
+ * or `start`, and where /proc hides the process, an unrelated process that reuses a dead owner's number keeps that lock
+ * held (a conflict naming the process) until the process ends.
  *
  * A stale lock is reclaimed under a guard, itself a writer lock on `<lock>.paqvilo-<owner nonce>.reclaim`: only one
  * reclaimer per stale owner proceeds, and since no later lock records that nonce, the lock it removes is the one it
@@ -105,7 +119,7 @@ const drop = (owner) => {
 const LOCK_OWNER = /^([1-9]\d*):([a-f\d-]{36})$/i;
 // Hard links unavailable on this file system (FAT/exFAT, some network shares): the lock is then written in place.
 const LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EXDEV', 'EMLINK']);
-let toolkitVersion, ownTicks;
+let toolkitVersion, ownTicks, ownStart;
 const toolkit = () =>
   (toolkitVersion ??= JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version);
 async function startTicks(pid) {
@@ -116,6 +130,17 @@ async function startTicks(pid) {
   } catch {
     return null;
   }
+}
+/** The start token this thread's locks name on Windows, once its pipe is held; null elsewhere, or when it cannot be held. */
+async function heldStart() {
+  const start = newStartIdentity(),
+    pipe = start && holdStartToken(startTokenOf(start));
+  return pipe
+    ? once(pipe, 'listening').then(
+        () => start,
+        () => null,
+      )
+    : null;
 }
 /** A new owner token for writer locks, `<pid>:<nonce>`. */
 const newLockOwner = () => `${process.pid}:${randomUUID()}`;
@@ -134,11 +159,9 @@ function lockRecord(text) {
 }
 async function ownerEnded(record) {
   if (record.pid === process.pid && record.thread === threadId) return !heldNonces.has(nonceOf(record.owner));
-  try {
-    process.kill(record.pid, 0);
-  } catch (error) {
-    return error.code === 'ESRCH';
-  }
+  // A process of another account can have the number: whether it is the owner is judged as for any other process.
+  if (!isAlive(record.pid)) return true;
+  if (startTokenOf(record.start) && process.platform === 'win32') return startTokenReleased(startTokenOf(record.start));
   if (!record.ticks) return false;
   const ticks = await startTicks(record.pid);
   return ticks !== null && ticks !== record.ticks;
@@ -162,7 +185,8 @@ async function removedFile(file, io) {
 }
 async function createLock(name, owner, io) {
   ownTicks ??= startTicks('self');
-  const ticks = await ownTicks;
+  ownStart ??= heldStart();
+  const [ticks, start] = [await ownTicks, await ownStart];
   if (!ownerTexts.has(owner))
     ownerTexts.set(
       owner,
@@ -172,6 +196,7 @@ async function createLock(name, owner, io) {
         thread: threadId,
         host: lockHost(),
         ...(ticks ? { ticks } : {}),
+        ...(start ? { start } : {}),
         processStartedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
         createdAt: new Date().toISOString(),
         toolkit: toolkit(),

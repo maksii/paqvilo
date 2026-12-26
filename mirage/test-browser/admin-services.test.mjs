@@ -34,7 +34,9 @@ const ctx = {
   request, data, help: HELP, escape: escapeHtml,
   state: () => state, session: () => ({}), capabilities: () => state.capabilities ?? {}, docs: () => state.docs ?? {}, links: () => ({}),
   pager: key => (pagers[key] ??= { page: 1, size: 10, search: '' }), open: key => open.has(key), toggle: key => (open.has(key) ? open.delete(key) : open.add(key)),
-  async refresh() { await current.load(ctx); content.innerHTML = current.render(ctx); },
+  render() { content.innerHTML = current.render(ctx); },
+  async reloadView() { await current.load(ctx); ctx.render(); },
+  async refresh() { await ctx.reloadView(); },
   notify(message, error) { const box = document.getElementById('notification'); box.textContent = message; box.dataset.error = error ? 'true' : 'false'; },
   setButtonPending(button, pending) { if (button) button.disabled = pending; return true; },
   askConfirmation(title, message, action, label) {
@@ -144,10 +146,24 @@ const routes = {
   '/dashboard': dashboard,
   '/messages': {
     configured: true,
-    entities: [{ entity: 'fx-orders', stats: { active: 2, locked: 0, scheduled: 0, deadLettered: 0 } }],
+    entities: [
+      { entity: 'fx-orders', stats: { active: 2, locked: 0, scheduled: 0, deadLettered: 1 } },
+      { entity: 'fx-broker', provider: 'external-fixture', management: 'external', stats: null },
+    ],
     endpoints: { 'fx-endpoint': 'local/fx-orders' },
   },
-  '/outbox': { configured: true, entries: [] },
+  '/outbox': {
+    configured: true,
+    entries: [
+      {
+        id: 'out-1',
+        channel: 'email',
+        subject: 'Example notice',
+        to: ['fixture@example.test'],
+      },
+    ],
+  },
+  '/outbox/out-1': { id: 'out-1', subject: 'Example notice', body: 'Complete captured message.' },
   '/flow-waits': [{ id: 'fx-approval', kind: 'approval', runId: 'run-1', processId: 'p1', overdue: false }],
   '/flow-runs': [{ id: 'run-1', processId: 'p1', status: 'Waiting', starttime: '2026-10-22T09:00:00Z' }],
   '/environment': { environmentVariables: { definitions: [] } },
@@ -197,14 +213,14 @@ test('admin service views peek and purge, answer approvals, run preflight and ex
         if (route === '/messages' && url.searchParams.get('entity'))
           return res.end(
             JSON.stringify({
-              entity: 'fx-orders',
+              entity: url.searchParams.get('entity'),
               messages: [
                 {
                   messageId: 'fx-message-1',
                   sequenceNumber: 1,
                   state: 'active',
                   deliveryCount: 0,
-                  body: { invented: true },
+                  body: { invented: true, tail: 'Complete message body' },
                 },
               ],
             }),
@@ -249,17 +265,59 @@ test('admin service views peek and purge, answer approvals, run preflight and ex
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  const noOverflow = async () =>
-    assert.ok(
-      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-      'no horizontal overflow at 390 px',
-    );
+  const noOverflow = async () => {
+    for (const width of [320, 390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      const layout = await page.evaluate(() => ({
+        viewport: innerWidth,
+        document: document.documentElement.scrollWidth,
+        wideElements: [...document.querySelectorAll('#content *')]
+          .filter(
+            (node) =>
+              !node.parentElement?.closest('.ui-table-wrap, .ui-filter-drawer') &&
+              node.getBoundingClientRect().right > innerWidth + 1,
+          )
+          .map((node) => [
+            node.tagName,
+            node.id || node.className || node.textContent.slice(0, 30),
+            Math.round(node.getBoundingClientRect().right),
+          ]),
+      }));
+      assert.ok(layout.document <= layout.viewport, `no horizontal overflow at ${width} px: ${JSON.stringify(layout)}`);
+    }
+    await page.setViewportSize({ width: 390, height: 900 });
+  };
 
   // Providers & services: peek, then purge through the confirmation dialog with the CSRF header; probe a local service.
   await page.goto(`${origin}/#services`);
   await page.waitForSelector('body[data-ready=services]');
   await page.getByRole('heading', { name: 'Providers & services' }).waitFor();
   await page.locator('[data-ui-section="services:messaging"] > summary').click();
+  const external = page.getByRole('row').filter({ hasText: 'fx-broker' });
+  await external.getByText('Manage with the provider').waitFor();
+  assert.equal(await external.getByRole('button', { name: /peek|purge/i }).count(), 0);
+  const peekLimit = page.getByLabel('Messages to peek');
+  await peekLimit.fill('1001');
+  await page.getByRole('button', { name: 'Peek fx-orders' }).click();
+  assert.equal(await peekLimit.evaluate((input) => input.validity.rangeOverflow), true);
+  assert.equal(
+    calls.some((call) => call.path === '/messages' && call.search),
+    false,
+  );
+  await peekLimit.fill('25');
+  await page.getByRole('button', { name: 'Peek dead letters in fx-orders' }).click();
+  await page.getByRole('heading', { name: 'Dead letters in fx-orders' }).waitFor();
+  await page.getByRole('button', { name: 'Details of message fx-message-1' }).click();
+  await page.getByLabel('Message content').getByText('Complete message body', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Close message details' }).click();
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.path === '/messages' &&
+        new URLSearchParams(call.search).get('entity') === 'fx-orders/$deadletterqueue' &&
+        new URLSearchParams(call.search).get('max') === '25',
+    ),
+  );
   await page.getByRole('button', { name: 'Peek fx-orders' }).click();
   await page.locator('table[data-table="svc-peek"]').getByText('fx-message-1').waitFor();
   await page.getByRole('button', { name: 'Purge fx-orders' }).click();
@@ -283,6 +341,27 @@ test('admin service views peek and purge, answer approvals, run preflight and ex
   assert.ok(
     calls.some((call) => call.path === '/preflight' && call.search === '?requires=local-service%3Afx-functions'),
   );
+  await page.locator('[data-ui-section="services:outbox"] > summary').click();
+  await page.getByRole('button', { name: 'Details of outbox entry Example notice' }).click();
+  await page.getByLabel('Message content').getByText('Complete captured message.', { exact: false }).waitFor();
+  assert.ok(calls.some((call) => call.path === '/outbox' && new URLSearchParams(call.search).get('summary') === '1'));
+  assert.ok(calls.some((call) => call.path === '/outbox/out-1'));
+  await page.getByLabel('Created since').fill('2026-10-01T11:30');
+  await page.getByLabel('Correlation id', { exact: true }).fill('test-correlation');
+  await page.getByRole('button', { name: 'Filter outbox' }).click();
+  await page.waitForFunction(
+    () => document.querySelector('button[data-svc-outbox-clear]')?.textContent === 'Clear filters',
+  );
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.path === '/outbox' &&
+        new URLSearchParams(call.search).get('correlationId') === 'test-correlation' &&
+        new URLSearchParams(call.search).get('since')?.endsWith('Z'),
+    ),
+  );
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page.waitForFunction(() => document.getElementById('svc-outbox-correlation')?.value === '');
   await noOverflow();
 
   // Flows & jobs: answer the approval.
@@ -320,8 +399,10 @@ test('admin service views peek and purge, answer approvals, run preflight and ex
   assert.ok(
     calls.some((call) => call.path === '/preflight' && call.search === '?requires=local-service%3A*&strict=true'),
   );
+  await page.getByLabel('Strict').uncheck();
   await page.getByRole('button', { name: /Preflight this scenario: Invented scenario/ }).click();
-  await page.getByText('Scenario fx-scenario: saved scenarios carry no requirement list').waitFor();
+  await page.getByText('Scenario fx-scenario · strict check of local-service:*.').waitFor();
+  assert.equal(await page.getByLabel('Strict').isChecked(), false);
   await noOverflow();
 
   // Data packs: expand the details of one pack.

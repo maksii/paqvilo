@@ -538,6 +538,9 @@ test('an enhanced site with content access levels on shows no article through kn
   }
   const codes = sim.state().diagnostics.map((item) => item.code);
   assert.ok(codes.includes('KNOWLEDGE_CONTENT_ACCESS_ENHANCED'));
+  // Every read of articles meets it: the finding about the site is listed once for each page.
+  const enhanced = sim.state().diagnostics.filter((item) => item.code === 'KNOWLEDGE_CONTENT_ACCESS_ENHANCED');
+  assert.equal(enhanced.length, new Set(enhanced.map((item) => item.path)).size);
   assert.ok(codes.includes('KNOWLEDGE_CONTENT_ACCESS_ENTITIES_UNFILTERED'));
   assert.ok(codes.includes('KNOWLEDGE_CONTENT_ACCESS_TABLE_MISSING'));
 });

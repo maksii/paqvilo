@@ -56,6 +56,7 @@ test('mirage inspect, preflight and data scaffold read an explicit --source besi
   assert.equal(JSON.parse(preflight.stdout).runtime.kind, 'power-pages');
   const scaffold = await mirage(['data', 'scaffold', ...site, '--state', 'state.json'], dir);
   assert.equal(scaffold.code, 0, scaffold.stderr);
+  assert.equal(scaffold.stderr, '');
   assert.equal(JSON.parse(scaffold.stdout).bootstrapped, true);
 });
 

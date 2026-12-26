@@ -6,7 +6,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MIRAGE_CORE_COMMANDS, MIRAGE_DATA_USAGE, MIRAGE_TOOLS, mirageToolHelp } from '../tool-registry.mjs';
+import {
+  MIRAGE_CORE_COMMANDS,
+  MIRAGE_DATA_USAGE,
+  MIRAGE_TOOLS,
+  mirageToolHelp,
+  mirageToolUsage,
+} from '../tool-registry.mjs';
 import { assertReportOutput } from '../lib/report-output.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -70,6 +76,19 @@ test('core commands reject extra positionals and retain preflight invocation exi
   assert.match(help.stdout, /Commands:/);
 });
 
+test('Solution order is validated even when inspection or standalone preflight skips root resolution', async () => {
+  for (const [command, ...args] of [
+    ['inspect', '--source', fixture],
+    ['inspect', '--runtime', 'dataverse-api', '--solution-root', fixture],
+    ['preflight', '--runtime', 'dataverse-api', '--solution-root', fixture],
+  ]) {
+    const result = await runMirage(command, ...args, '--solution-order', 'bogus', '--json');
+    assert.equal(result.status, command === 'preflight' ? 2 : 1, command);
+    assert.equal(result.stderr, '');
+    assert.equal(JSON.parse(result.stdout).error.message, '--solution-order must be derived or explicit');
+  }
+});
+
 test('render and matrix limits reject invalid values before running', () => {
   for (const value of ['nope', '0', '1.5', '1e3', '9007199254740992']) {
     for (const tool of ['render-sweep', 'portal-matrix']) {
@@ -99,7 +118,10 @@ test('manual tool parsers reject missing option values and invalid timeouts', co
     await fs.writeFile(suite, JSON.stringify({ tests: [] }));
     const result = run('mirage/liquid-conformance.mjs', '--suite', suite, '--json', '--timeout', '100');
     assert.equal(result.status, 0, result.stderr);
-    assert.doesNotThrow(() => JSON.parse(result.stdout));
+    assert.equal(result.stderr, '');
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.counts.total, 0);
+    assert.deepEqual(report.differences, []);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -360,9 +382,14 @@ test(
         const output = path.join(dir, `${tool}.json`);
         const good = run(`mirage/${tool}.mjs`, ...selector, outputFlag, output, '--json');
         assert.equal(good.status, 0, good.stderr || good.stdout);
-        assert.doesNotThrow(() => JSON.parse(good.stdout));
+        assert.equal(good.stderr, '');
+        const report = JSON.parse(good.stdout);
+        if (tool === 'bootstrap-report') {
+          assert.equal(report.inputs.format, 'standard');
+          assert.ok(report.summary.pages > 0);
+        }
         const written = await fs.readFile(output, 'utf8');
-        assert.doesNotThrow(() => JSON.parse(written));
+        assert.deepEqual(JSON.parse(written), report);
       }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -542,7 +569,7 @@ test(
     for (const name of ['query-inventory', 'liquid-conformance']) {
       const result = run(`mirage/${name}.mjs`);
       assert.ok(result.status > 0, name);
-      assert.ok(result.stderr.includes(mirageToolHelp(name).trimEnd()), `${name}: ${result.stderr}`);
+      assert.ok(result.stderr.includes(mirageToolUsage(name)), `${name}: ${result.stderr}`);
       assert.doesNotMatch(result.stderr, /node mirage\//);
     }
     const help = run('mirage/bootstrap-report.mjs', '--help');

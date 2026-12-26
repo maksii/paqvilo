@@ -1,7 +1,7 @@
 // @test-kind security: Microsoft Learn ServiceEndpoint reference marks authvalue, saskey and sastoken IsValidForRead False; the is...set columns report whether each holds a value
 // Service endpoint credentials are not readable through the Web API by any caller: a column whose definition says validForRead false
-// is never returned, and naming it in $select, $filter or $orderby is the unknown-property refusal. The webhook dispatcher reads the
-// stored key from the store, so a registered web hook still sends it. Invented names and loopback only.
+// is never returned. A direct $select reports a non-readable column. Filters and ordering use the unknown-property refusal.
+// The webhook dispatcher can still send its stored key. Invented names and loopback only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -119,17 +119,27 @@ test('no caller reads service endpoint credentials; the is...set columns report 
   }
 });
 
-test('naming a credential column is the unknown-property refusal, for every caller', async () => {
+// @test-kind security: Direct Dataverse selections recorded on 2026-12-15 report a non-readable column without disclosing its value.
+test('credential selection is refused and filters and ordering cannot probe credentials', async () => {
   const harness = await startOrganization();
   try {
     const { call } = harness;
-    await call('admin', 'POST', ENDPOINTS, { name: 'Invented hook', contract: 8, authtype: 4, authvalue: WEBHOOK_KEY });
-    for (const query of [
-      `${ENDPOINTS}?$select=authvalue`,
-      `${ENDPOINTS}?$select=name,saskey`,
-      `${ENDPOINTS}?$filter=authvalue eq '${WEBHOOK_KEY}'`,
-      `${ENDPOINTS}?$orderby=sastoken`,
+    await seedEndpoints(call);
+    for (const [selection, column] of [
+      ['authvalue', 'authvalue'],
+      ['name,saskey', 'saskey'],
+      ['sastoken', 'sastoken'],
     ]) {
+      const query = `${ENDPOINTS}?$select=${selection}`;
+      const refused = await call('admin', 'GET', query);
+      assert.equal(refused.status, 400, query);
+      assert.equal(mentionsSecret(refused.text), false, `${query} gives no oracle on the secret`);
+      assert.deepEqual(refused.body.error, {
+        code: '0x80041a08',
+        message: `Retrieve can only return columns that are valid for read.  Column : ${column}. Entity : serviceendpoint`,
+      });
+    }
+    for (const query of [`${ENDPOINTS}?$filter=authvalue eq '${WEBHOOK_KEY}'`, `${ENDPOINTS}?$orderby=sastoken`]) {
       const refused = await call('admin', 'GET', query);
       assert.equal(refused.status, 400, query);
       assert.equal(refused.text.includes(UNKNOWN_PROPERTY), true, `${query} names the unknown property`);
@@ -326,6 +336,14 @@ test('a Basic User reads no service endpoint credential through FetchXML or SOAP
   }
 });
 
+// The bytes of an answer as text, without what is new in every error: the number of the request and its time.
+const refusalText = (answer) =>
+  utf16TextOf(answer)
+    .replace(/(RequestId: TDS;[\da-f-]+;)\d+/, '$1')
+    .replace(/Time: [\d:.T-]+Z/, 'Time');
+// An ERROR token has its text at byte 11, after the token, its length, number, state, class and the text's length.
+const utf16TextOf = (answer) => answer.subarray(11).toString('utf16le');
+
 test('an administrator reads no service endpoint credential through TDS; a guess of one matches no row', async () => {
   const harness = await startOrganization({ tls: testCertificate });
   try {
@@ -342,7 +360,11 @@ test('an administrator reads no service endpoint credential through TDS; a guess
       const right = await tdsQuery(client, `SELECT name FROM serviceendpoint WHERE authvalue = '${WEBHOOK_KEY}'`);
       const wrong = await tdsQuery(client, `SELECT name FROM serviceendpoint WHERE authvalue = '${WRONG_GUESS}'`);
       assert.equal(right.indexOf(utf16('Invented hook')), -1, 'a hidden operand matches no row');
-      assert.equal(right.equals(wrong), true, 'a right and a wrong guess answer alike');
+      const [rightText, wrongText] = [right, wrong].map(refusalText);
+      assert.match(rightText, /Invalid column name 'authvalue'/, 'the hidden column is refused by its name');
+      // Only the number of the request and its time may differ.
+      assert.equal(rightText, wrongText, 'a right and a wrong guess answer alike');
+      assert.equal(right.length, wrong.length);
     } finally {
       login.client.close();
     }

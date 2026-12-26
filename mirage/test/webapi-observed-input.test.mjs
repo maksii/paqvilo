@@ -18,6 +18,7 @@ const observed = {
   webApiReferenceErrors: 'unexpected',
   webApiInvalidDate: 'crm-minimum',
   webApiInnerError: 'all-errors',
+  webApiErrorDetails: 'diagnostic',
   headers: { webApi: { 'cache-control': 'no-cache, no-store, must-revalidate' } },
   evidence: 'Synthetic loopback fixture for selectable observed response contracts',
 };

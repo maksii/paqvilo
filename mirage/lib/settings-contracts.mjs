@@ -6,6 +6,7 @@
 // Registration happens here, not in the *-settings.mjs modules: they import nothing from config-keys.mjs, so one of them
 // reached from inside config-keys.mjs's own import graph cannot run a registration before that module has initialised.
 import { registerSettingParser } from './config-keys.mjs';
+import { azureEndpointSettings } from './azure-endpoint-settings.mjs';
 import { canvasSettings } from './canvas-settings.mjs';
 import { codeAppSettings } from './code-app-settings.mjs';
 import { connectionsSettingParser } from './connection-settings.mjs';
@@ -21,6 +22,7 @@ const SETTING_CONTRACTS = Object.freeze({
   codeApps: codeAppSettings,
   connections: connectionsSettingParser,
   localServices: localServicesSettingParser,
+  'providers.azureEndpoints': azureEndpointSettings,
   'providers.messaging': messagingSettings,
   'providers.outbox': outboxSettings,
   'providers.storage': storageSettingParser,

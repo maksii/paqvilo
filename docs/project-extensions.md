@@ -1,7 +1,7 @@
 # Your portal project, data packs and tests
 
 Keep your portal and business behaviour in a separate repository. Generate it with
-`npx paqvilo init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
+`npx paqvilo@1 init ./my-portal-project --name my-portal-project` (the [scaffold command](project-scaffold.md)). One pack
 uses `pack/`; several `--pack` options use `packs/<id>/`. The main parts of the generated project (single pack, default
 site `portal`) are:
 
@@ -33,7 +33,6 @@ without editing Paqvilo's core:
 
 ```js
 import { createSimulator, DataStore, discoverPacks, presetLibrary } from 'paqvilo/mirage';
-import { signInHeaders } from 'paqvilo/mirage/testing';
 
 const packs = await discoverPacks({ explicit: [{ module: './pack/pack.mjs' }] });
 const library = presetLibrary({ packs });
@@ -46,10 +45,17 @@ const simulator = await createSimulator({
   port: 0,
   watch: false,
 });
-// Sign a request in explicitly to exercise protected routes; the contact must be active in the local data.
-const headers = signInHeaders(simulator, 'your-synthetic-contact-id');
-// Assert your own page/data contracts, then await simulator.close().
+try {
+  const response = await fetch(simulator.url, { redirect: 'manual', headers: { 'x-paqvilo-local-only': 'true' } });
+  console.log('Anonymous home page', response.status);
+} finally {
+  await simulator.close();
+}
 ```
+
+The starter preset has no contacts. To test protected pages, first load data with an active synthetic contact.
+Import `signInHeaders` from `paqvilo/mirage/testing` and pass `signInHeaders(simulator, contactId)` as the request
+headers while the simulator is running. Assert the page content and the access decision you expect.
 
 Large generated presets may use the [`createOwned()` factory](../mirage/docs/data-packs.md) to hand over a fresh private
 dataset instead of a memoized baseline plus a copy; `load()` presets keep their copy semantics.
@@ -132,13 +138,14 @@ other definition runs as a placeholder that ends a background job Canceled. `ctx
 `trace(text)`. The handler runs in one store transaction: a throw fails the job (or rejects a real-time request) and
 rolls its writes back. Duplicate keys across packs are an error.
 
-In local Power Pages invitation redemption, the `adx_redemptionworkflow` lookup can run an active, on-demand
-classic workflow targeting a Contact when the trusted pack registers the handler by exact workflow GUID. Mirage uses its
-local portal application user as the caller and supplies the redeemed contact as the target with empty inputs. The
-workflow starts after the redemption has committed, as on a hosted site: a background workflow
-becomes a system job owned by the application user, a real-time one runs in its own transaction. A failure rolls back
-the workflow's own writes and keeps its log, and the redemption, the account and the sign-in stay
-(`INVITATION_WORKFLOW_FAILED`, a warning). Other workflow configurations still emit `INVITATION_WORKFLOW_NOT_RUN`.
+In local Power Pages invitation redemption, the `adx_redemptionworkflow` lookup can run an active, on-demand classic
+workflow targeting a Contact when the trusted pack registers the handler by exact workflow GUID. Mirage uses its local
+portal application user as the caller and supplies the redeemed contact as the target with empty inputs. The workflow
+starts after the redemption has committed, as on a hosted site: a background workflow becomes a system job owned by the
+application user, a real-time one runs in its own transaction. A failure rolls back the workflow's own writes and keeps
+its log, and the redemption, the account and the sign-in stay. A failing real-time workflow also raises the warning
+`INVITATION_WORKFLOW_FAILED`; a failing background one ends its system job as Failed. Other workflow configurations
+still emit `INVITATION_WORKFLOW_NOT_RUN`.
 
 A handler registered for the id of a Power Pages invitation process (UpdateInvitationCode or Send Invitation) replaces
 Mirage's built-in process; see [sign-in and sessions](../mirage/docs/sim-administration.md#sign-in-and-sessions).
@@ -147,14 +154,19 @@ Mirage's built-in process; see [sign-in and sessions](../mirage/docs/sim-adminis
 
 A trusted pack can implement its Dataverse custom APIs. Export
 `customApis: { '<uniquename>': async (ctx) => ({ outputs }) }`, or `{ '<uniquename>': { handler, pluginType } }`; the
-key is the custom API's unique name. `pluginType` is the full name of the provisioned plug-in type (for example
-`Contoso.Plugins.Echo`) used in plug-in messages: the timeout message and the `Plugin.ExceptionFromPluginExecute` and
-trace annotations. Without it, the custom API name stands in.
+key is the custom API's unique name. The handler implements the custom API and does not define it: the definition comes
+from a Solution or a `customapi` row, and without one every call answers "Resource not found". `pluginType` is the full
+name of the provisioned plug-in type (for example `Contoso.Plugins.Echo`) used in plug-in messages: the timeout message
+and the `Plugin.ExceptionFromPluginExecute` and trace annotations. Without it, the custom API name stands in.
 
-`ctx` has `name`, `inputs` (typed by parameter, `undefined` when absent), `target` (`{ logicalName, id, row }` for a
-bound call), `caller`, `origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as
-`ITracingService.Trace` does). The handler runs after parameter checks, as one store transaction. Its `outputs` fill the
-response properties by name; an output left out is the native default.
+`ctx` has `name`, `inputs` (typed by parameter), `target` (`{ logicalName, id, row }` for a bound call), `caller`,
+`origin`, `version`, `api` and `trace(text)`, which records a plug-in trace line (as `ITracingService.Trace` does).
+`inputs` holds every declared parameter. An optional one that the caller leaves out has the default of its type: `0`,
+`false`, the empty GUID or `0001-01-01T00:00:00.0000000`, and `null` for `String`, `StringArray`, `Picklist`, `Money`,
+`Entity`, `EntityReference` and `EntityCollection`. Compare the value, not its presence. The handler runs after parameter
+checks, as one store transaction. Its `outputs` fill the response properties by name; an output left out is the native
+default. State a row reference as `{ id, logical_name }`; callers get
+[the Web API's form](../mirage/docs/dataverse-api.md#custom-apis).
 
 - Throw `{ pluginFault: 'InvalidPluginExecutionException', message, errorCode? }` for a plug-in fault: 400 `0x80040265`
   with its message. A named `errorCode` such as `0x8004F001` is not the top-level code: native carries it in
@@ -195,15 +207,16 @@ organization service `service` / `organizationService(userId)`, see
 object:
 
 - `MessageName`, `PrimaryEntityName`, `PrimaryEntityId`, `Stage`, `Mode` (0 or 1), `Depth` (1 at the top, one more for
-  each nested handler write) and `InitiatingUserId`.
+  each nested handler write, a workflow's writes included) and `InitiatingUserId`.
 - `UserId`: the step's impersonated user when it names one, else the initiating user.
 - `InputParameters`: `Target` for Create, Update and Delete; `Targets` for bulk messages.
 - `OutputParameters`: `id` for a PostOperation Create.
 - `PreEntityImages` and `PostEntityImages`: the registered images, keyed by alias, limited to their attributes.
 - `SharedVariables`: the same object as the `sharedVariables` argument.
 
-`context` is a copy, except `SharedVariables`: changing the rest does not change the write. Return `{ target }` to
-change a PreOperation Create or Update, or throw.
+`context` is a copy, except `SharedVariables`. Changes to `context.InputParameters` are applied to the operation: a
+`Target` that you change before the write is what gets saved. You can also return `{ target }` to change a PreOperation
+Create or Update, or throw.
 
 - `sharedVariables` is the operation's shared variables collection as a plain object, the one argument that is not a
   copy. What a handler sets there is what later steps and stages of the same operation receive, JavaScript or CLR
@@ -222,16 +235,19 @@ change a PreOperation Create or Update, or throw.
 
 ## Dataverse message handlers
 
-A trusted pack can answer a Dataverse message that the simulator registers, including the add-on messages. Export
+A trusted pack can answer an add-on message or an internal message of Dataverse that the simulator registers. Export
 `dataverseMessages: { '<MessageName>': async (ctx) => body }`. The key is the exact message name, matched
-case-sensitively. A handler replaces the simulator's own behaviour for that message. Without one, the message runs its
-simulated behaviour where it has one; otherwise it answers its documented default error.
+case-sensitively. A handler replaces the simulator's own behaviour for that message. A handler for another registered
+message, such as `RetrieveTimestamp`, is never called. Without one, the message runs its simulated
+behaviour where it has one; otherwise it answers its documented default error.
 
 `ctx` has `name`, `args` (the request body merged with the URL parameters), `target` (`{ logicalName, id, row }` for a
 bound call, `null` otherwise), `caller`, `user`, `origin`, `version` and `api`. Return an object to set the response
 body (the `@odata.context` is added); return `undefined` for 204 No Content. Two packs naming the same message is an
 error. A key that no simulated message registers fails the start:
-`Data pack <id>: dataverseMessages names unknown message <Name>`.
+`Data pack <id>: dataverseMessages names unknown message <Name>`. Other registered messages, such as `Merge` or
+`SendEmail`, call no pack handler and keep their own behaviour. The start reports such a handler with the warning
+`PACK_MESSAGE_HANDLER_UNUSED`.
 
 Some messages are marked "For internal use only" in Microsoft Learn. The simulator registers them with their native
 signature, so they appear in `$metadata`. Without a pack handler they answer 501 `NotImplemented` with inner code

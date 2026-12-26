@@ -1,3 +1,4 @@
+// @test-kind contract: Mirage's offline profiles, session modes and synchronization over invented local data.
 // Mobile offline end to end (model-driven/offline.mjs): profile parsing, downsync through the records layer as the staff
 // user, Xrm.WebApi.offline reads and writes against the session copy, upsync on going online and conflict handling.
 import test from 'node:test';
@@ -18,7 +19,7 @@ import {
   profileItemFilter,
 } from '../lib/model-driven/offline.mjs';
 import { DataStore } from '../lib/data.mjs';
-import { createFormClientRuntime } from '../lib/model-driven/client-runtime.mjs';
+import { createItemFormClient } from './support/item-form-client.mjs';
 import { createModelDrivenHandler } from '../lib/model-driven/http.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -145,28 +146,11 @@ test('the catalogue gives an app the offline profile it names and reports offlin
 });
 
 test('isOffline, getClientState and Xrm.WebApi route by the session mode; Xrm.WebApi.offline uses the offline store in both modes', async () => {
-  const table = {
-    entity: 'x_item',
-    idColumn: 'x_itemid',
-    nameColumn: 'x_name',
-    entitySet: 'x_items',
-    fields: { x_name: { name: 'x_name', type: 'text' } },
-  };
   let mode = 'online';
   const offlineCalls = [],
     onlineCalls = [];
-  const { Xrm } = createFormClientRuntime({
-    table,
-    tables: { x_item: table },
-    form: { clientEvents: [], attributes: ['x_name'] },
-    record: {},
-    read: () => null,
-    write() {},
-    isDirty: () => false,
-    controlNames: (name) => (name ? [name] : ['x_name']),
-    controlField: (name) => name,
-    controlState() {},
-    notification() {},
+  const { Xrm } = createItemFormClient({
+    entitySet: 'x_items',
     request: async (...args) => {
       onlineCalls.push(args);
       return { row: { x_itemid: '77777777-7777-4777-8777-000000000001' } };
@@ -221,7 +205,7 @@ test('the /_sim/ Capabilities view lists the offline sessions on request', async
     docs: () => ({}),
     pager: () => ({ page: 1, size: 10, search: '' }),
     open: () => false,
-    refresh: async () => refreshed.resolve(),
+    render: () => refreshed.resolve(),
     notify() {},
     setButtonPending: () => true,
     request: async (path) => {
@@ -253,7 +237,7 @@ test('the /_sim/ Capabilities view lists the offline sessions on request', async
     }),
     true,
   );
-  // The click loads the sessions and then refreshes the view.
+  // The click loads the sessions and renders this view without a workspace refresh.
   await refreshed.promise;
   const html = view.render(ctx);
   assert.deepEqual(requested, ['/model-driven/offline']);

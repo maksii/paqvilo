@@ -1,13 +1,19 @@
-import { createPrivateKey, createPublicKey, createSign, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createPrivateKey, createPublicKey, createSign, generateKeyPair, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { parseCookies } from './auth-session.mjs';
 import { normalizeThumbprint } from './implicit-grant-settings.mjs';
+import { CONTEXT_LANGUAGE_COOKIE } from './portal-languages.mjs';
+import { respondedJson } from './private-site-challenge.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 /*
  * OAuth 2.0 implicit grant endpoints of the portal:
  * POST /_services/auth/token issues an ID token (RS256 JWT) for the signed-in contact and
  * GET /_services/auth/publickey returns the key that validates it. Contract: optional client_id
  * (registered in ImplicitGrantFlow/RegisteredClientId, added as aud and appid), state
- * (returned as a response header), nonce (claim) and response_type=token; expires_in
+ * (returned as a response header), nonce (signed JWT header) and response_type=token; expires_in
  * header; validity ImplicitGrantFlow/TokenExpirationTime seconds (default 900, 60..3600);
  * Connector/ImplicitGrantFlowEnabled=False turns the flow off; errors are JSON documents
  * with ErrorId, ErrorMessage, Timestamp and CorrelationId. client_id is at most 36 letters,
@@ -15,17 +21,9 @@ import { normalizeThumbprint } from './implicit-grant-settings.mjs';
  * (https://learn.microsoft.com/power-pages/security/oauth-implicit-grant-flow#token-endpoint-details).
  * The platform signs with its site certificate, or with the uploaded custom certificate that
  * CustomCertificates/ImplicitGrantflow names by thumbprint. Locally, the implicitGrant.signingKeys setting
- * (implicit-grant-settings.mjs) supplies stable private key files; without one, the key pair is generated per process.
+ * (implicit-grant-settings.mjs) supplies private key files; without one, the site has a generated key
+ * (site-signing-key.mjs).
  */
-// Generated on first use: a 2048-bit key pair blocks the event loop, and most processes never sign.
-let siteKey;
-const siteKeys = () => {
-  if (!siteKey) {
-    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    siteKey = { privateKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
-  }
-  return siteKey;
-};
 
 const base64Url = (value) => Buffer.from(value).toString('base64url');
 const setting = (portal, name) =>
@@ -42,11 +40,19 @@ function tokenLifetime(portal) {
 // Custom certificates hold an RSA private key of at least 2048 bits
 // (https://learn.microsoft.com/power-apps/maker/portals/admin/manage-custom-certificates#add-new-certificate).
 const MINIMUM_KEY_BITS = 2048;
-const keyFileError = (file, reason) =>
+export const keyFileError = (file, reason) =>
   Object.assign(new Error(`The implicit grant signing key file ${file} ${reason}`), {
     code: 'IMPLICIT_GRANT_SIGNING_KEY_INVALID',
     file,
+    reason,
   });
+
+const generatePair = promisify(generateKeyPair);
+/** A new key as { privateKey, publicKeyPem }. */
+export async function generateSigningKey() {
+  const { publicKey, privateKey } = await generatePair('rsa', { modulusLength: MINIMUM_KEY_BITS });
+  return { privateKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+}
 
 /**
  * Reads a PEM RSA private key file and returns { privateKey, publicKeyPem }. A failure is an
@@ -76,6 +82,40 @@ export function readSigningKey(file) {
   return { privateKey, publicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }) };
 }
 
+// For a caller that names no site.
+let processKey = null;
+const processSigningKey = () => (processKey ??= generateSigningKey());
+
+const inside = (root, file) => {
+  const relative = path.relative(root, file);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+};
+/**
+ * Refuses a configured key file that cannot be used, or that is inside one of `sources` (portal exports and Solution
+ * folders), so a source checkout or a pac upload never carries it. The error names the setting, the file and the reason only.
+ */
+export async function assertSigningKeyFiles(implicitGrant, sources, setting = 'implicitGrant') {
+  const keys = implicitGrant?.signingKeys ?? [];
+  if (!keys.length) return;
+  const roots = await Promise.all(sources.map((root) => fs.promises.realpath(root).catch(() => path.resolve(root))));
+  for (const [index, { privateKeyFile }] of keys.entries()) {
+    const refuse = (reason) =>
+      Object.assign(new Error(`${setting}.signingKeys[${index}].privateKeyFile: ${reason}`), {
+        code: 'IMPLICIT_GRANT_SIGNING_KEY_INVALID',
+      });
+    try {
+      readSigningKey(privateKeyFile);
+    } catch (error) {
+      throw refuse(error.message);
+    }
+    const file = await fs.promises.realpath(privateKeyFile);
+    if (roots.some((root) => inside(root, file)))
+      throw refuse(
+        `${privateKeyFile} is inside a portal export or Solution folder; keep signing keys outside the sources.`,
+      );
+  }
+}
+
 // Configured keys by file, read again when the file's size or modification time changes.
 const configuredKeys = new Map();
 function configuredKey(file) {
@@ -96,24 +136,24 @@ function configuredKey(file) {
 
 /**
  * The key that signs this site's tokens: the configured key whose thumbprint CustomCertificates/ImplicitGrantflow
- * names, else the configured key without a thumbprint, else the per-process key.
+ * names, else the configured key without a thumbprint, else the site's generated key.
  */
-function signingKeyOf(portal, signingKeys) {
+async function signingKeyOf({ portal, signingKeys, generatedKey = processSigningKey }) {
   const keys = Array.isArray(signingKeys) ? signingKeys : [];
   const named = normalizeThumbprint(setting(portal, 'CustomCertificates/ImplicitGrantflow'));
   const entry = (named && keys.find((key) => key.thumbprint === named)) ?? keys.find((key) => !key.thumbprint);
-  return entry ? configuredKey(entry.privateKeyFile) : siteKeys();
+  return entry ? configuredKey(entry.privateKeyFile) : generatedKey();
 }
 
 /** Sign a compact RS256 JWT with the given private key. */
-function signIdToken(claims, privateKey) {
-  const header = base64Url(JSON.stringify({ typ: 'JWT', alg: 'RS256' }));
+function signIdToken(claims, privateKey, nonce) {
+  const header = base64Url(JSON.stringify({ typ: 'JWT', alg: 'RS256', ...(nonce !== undefined ? { nonce } : {}) }));
   const payload = base64Url(JSON.stringify(claims));
   const signature = createSign('RSA-SHA256').update(`${header}.${payload}`).sign(privateKey, 'base64url');
   return `${header}.${payload}.${signature}`;
 }
 
-// The cache headers of every answer of the token service (hosted session F4, paqvilo-developer hosted-f4 implicit runs a
+// The cache headers of refusals (hosted session F4, paqvilo-developer hosted-f4 implicit runs a
 // and b).
 const NO_CACHE = Object.freeze({
   'cache-control': 'no-cache, no-store, must-revalidate',
@@ -121,21 +161,48 @@ const NO_CACHE = Object.freeze({
   expires: '-1',
 });
 
-// .NET's DateTime.ToString() in en-US for a UTC time: 11/27/2026 5:59:29 AM.
-function dotNetTimestamp(milliseconds) {
+// .NET's general date/time formats for a UTC instant: 11/27/2026 5:59:29 AM and 27.11.2026 05:59:29.
+function dotNetTimestamp(milliseconds, locale) {
   const time = new Date(milliseconds);
   const hours = time.getUTCHours();
   const pad = (value) => String(value).padStart(2, '0');
-  return `${time.getUTCMonth() + 1}/${time.getUTCDate()}/${time.getUTCFullYear()} ${hours % 12 || 12}:${pad(time.getUTCMinutes())}:${pad(time.getUTCSeconds())} ${hours < 12 ? 'AM' : 'PM'}`;
+  const month = time.getUTCMonth() + 1;
+  const day = time.getUTCDate();
+  const year = time.getUTCFullYear();
+  const minutesSeconds = `${pad(time.getUTCMinutes())}:${pad(time.getUTCSeconds())}`;
+  if (locale === 'de-DE') return `${pad(day)}.${pad(month)}.${year} ${pad(hours)}:${minutesSeconds}`;
+  return `${month}/${day}/${year} ${hours % 12 || 12}:${minutesSeconds} ${hours < 12 ? 'AM' : 'PM'}`;
 }
 
-function tokenError(res, status, errorId, message, clock = () => Date.now()) {
+// Captured on the native signed-in endpoint twice with the demo's German website language enabled.
+const GERMAN_ERROR_MESSAGES = Object.freeze({
+  PortalSTS0001:
+    'Die in der Anforderung genannte Client-ID ist keine in diesem Portal registrierte gültige Client-ID. Überprüfen Sie den Parameter, und versuchen Sie es erneut.',
+  PortalSTS0005: 'Die Länge des Statusparameters überschreitet die zulässige Höchstlänge von 20\u00a0Zeichen.',
+  PortalSTS0006: 'Die Länge des Nonce-Parameters überschreitet die zulässige Höchstlänge von 20\u00a0Zeichen.',
+  PortalSTS0007:
+    'Der für den Parameter des Antworttyps angegebene Wert wird nicht unterstützt. Überprüfen Sie den Wert, und versuchen Sie es erneut.',
+  PortalSTS0010:
+    'Die in der Anforderung angegebene Client-ID überschreitet die für Client-IDs zulässige Höchstlänge. Verwenden Sie eine Client-ID mit weniger als 36\u00a0Zeichen.',
+});
+
+function tokenErrorLocale(req, portal) {
+  const requested = parseCookies(req.headers.cookie)[CONTEXT_LANGUAGE_COOKIE]?.toLowerCase();
+  const languages = (portal?.websiteLanguages ?? []).filter(
+    (language) => language.code && language.published !== false,
+  );
+  const selected = languages.find((language) => language.code.toLowerCase() === requested);
+  const code = selected?.code ?? languages.find((language) => language.isDefault)?.code ?? portal?.language?.code;
+  return code?.toLowerCase() === 'de-de' ? 'de-DE' : 'en-US';
+}
+
+function tokenError(res, status, errorId, message, clock, locale) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...NO_CACHE });
   res.end(
     JSON.stringify({
       ErrorId: errorId,
-      ErrorMessage: message,
-      Timestamp: dotNetTimestamp(clock()),
+      ErrorMessage: locale === 'de-DE' ? (GERMAN_ERROR_MESSAGES[errorId] ?? message) : message,
+      Timestamp: dotNetTimestamp(clock(), locale),
       CorrelationId: randomUUID(),
     }),
   );
@@ -173,7 +240,7 @@ function respondAnonymous(req, res, url, origin) {
     res.writeHead(200, {
       ...NO_CACHE,
       'content-length': '0',
-      'x-responded-json': JSON.stringify({ status: 401, headers: { location } }).replaceAll('/', String.raw`\/`),
+      'x-responded-json': respondedJson(401, location),
     });
     res.end();
   } else {
@@ -189,18 +256,20 @@ function clientRefusal(portal, clientId) {
   if (clientId.length > 36) return ERRORS.clientLength;
   const registered = String(setting(portal, 'ImplicitGrantFlow/RegisteredClientId') ?? '')
     .split(';')
-    .map((value) => value.trim())
+    .map((value) => value.trim().toLowerCase())
     .filter(Boolean);
-  return /^[A-Za-z0-9-]{1,36}$/.test(clientId) && registered.includes(clientId) ? null : ERRORS.client;
+  return /^[A-Za-z0-9-]{1,36}$/.test(clientId) && registered.includes(clientId.toLowerCase()) ? null : ERRORS.client;
 }
 
 // A form body larger than this is refused with 413; the rest of it is read and discarded, never buffered.
 const MAX_FORM_BYTES = 64 * 1024;
-// The state is echoed as a response header, so only tab and printable ASCII can pass.
-const STATE_CHARACTERS = /^[\t\x20-\x7e]*$/;
+// Preserve Unicode state as UTF-8 bytes in the header, as Power Pages does. Keep control characters
+// other than horizontal tab out of the header.
+const STATE_CONTROL = /\p{Cc}/u;
 // Documented maximum lengths of state and nonce, in characters (UTF-16 code units, as .NET counts string length).
 const MAX_STATE_LENGTH = 20;
 const MAX_NONCE_LENGTH = 20;
+const TOKEN_PARAMETER_NAMES = new Set(['client_id', 'state', 'nonce', 'response_type']);
 
 async function readForm(req) {
   const chunks = [];
@@ -212,68 +281,123 @@ async function readForm(req) {
   return size <= MAX_FORM_BYTES ? Buffer.concat(chunks).toString('utf8') : null;
 }
 
-// Returns the query and form values, or null when the form body is over the limit.
+function firstParameters(...sources) {
+  const values = new Map();
+  for (const source of sources)
+    for (const [name, value] of source) {
+      const key = name.toLowerCase();
+      if (TOKEN_PARAMETER_NAMES.has(key) && !values.has(key)) values.set(key, value);
+    }
+  return {
+    client_id: values.get('client_id'),
+    state: values.get('state'),
+    nonce: values.get('nonce'),
+    response_type: values.get('response_type'),
+  };
+}
+
+// Name matching ignores case. Power Pages takes the first occurrence within each source and prefers form to query.
 async function parameters(req, url) {
-  const values = Object.fromEntries(url.searchParams);
   if (req.method === 'POST' && /application\/x-www-form-urlencoded/i.test(req.headers['content-type'] ?? '')) {
     const body = await readForm(req);
-    if (body === null) return null;
-    Object.assign(values, Object.fromEntries(new URLSearchParams(body)));
+    return body === null ? null : firstParameters(new URLSearchParams(body), url.searchParams);
   }
-  return values;
+  return firstParameters(url.searchParams);
+}
+
+function trimStateHeader(value) {
+  const isWhitespace = (char) => char === ' ' || char === '\t';
+  let start = 0;
+  let end = value.length;
+  while (isWhitespace(value[start])) start += 1;
+  while (end > start && isWhitespace(value[end - 1])) end -= 1;
+  return value.slice(start, end);
 }
 
 // Answers a request that cannot be served as given and returns true, or returns false, in the hosted order: state,
 // nonce, client_id, response_type (hosted session F4: a state and a nonce both too long answer the state's error). The
 // body limit is Mirage's own (413 PortalSTS0003).
-function refuseInput(res, portal, params, clock) {
-  if (!params) return tokenError(res, 413, 'PortalSTS0003', 'The request body is too large.', clock);
+function refuseInput(res, portal, params, clock, locale) {
+  if (!params) return tokenError(res, 413, 'PortalSTS0003', 'The request body is too large.', clock, locale);
   const refusal =
     (params.state && params.state.length > MAX_STATE_LENGTH && ERRORS.state) ||
     (params.nonce && params.nonce.length > MAX_NONCE_LENGTH && ERRORS.nonce) ||
     clientRefusal(portal, params.client_id) ||
-    (params.response_type !== undefined && params.response_type !== 'token' && ERRORS.responseType) ||
+    (params.response_type !== undefined && params.response_type.toLowerCase() !== 'token' && ERRORS.responseType) ||
     // The state is echoed as a response header, so a control character cannot be issued: hosted session F4 answered
     // such a state, which passed every check, with the certificate error, and so does Mirage.
-    (params.state && !STATE_CHARACTERS.test(params.state) && ERRORS.certificate);
-  return refusal ? tokenError(res, 400, ...refusal, clock) : false;
+    (params.state && STATE_CONTROL.test(params.state.replaceAll('\t', '')) && ERRORS.certificate);
+  return refusal ? tokenError(res, 400, ...refusal, clock, locale) : false;
 }
 
-// The key that signs, or null after answering the certificate error (PortalSTS0018). A configured key file that cannot
-// be used goes to onKeyError with its path and reason; the response names neither.
-function requestSigningKey(res, portal, signingKeys, onKeyError, clock) {
+// The key that signs, or null after answering the certificate error (PortalSTS0018). A key file that cannot be used goes
+// to onKeyError with its path and reason; the response names neither.
+async function requestSigningKey(res, context, clock, locale) {
   try {
-    return signingKeyOf(portal, signingKeys);
+    return await signingKeyOf(context);
   } catch (error) {
     if (error.code !== 'IMPLICIT_GRANT_SIGNING_KEY_INVALID') throw error;
-    onKeyError?.({ code: error.code, file: error.file, message: error.message });
-    tokenError(res, 400, ...ERRORS.certificate, clock);
+    context.onKeyError?.({ code: error.code, file: error.file, message: error.message });
+    tokenError(res, 400, ...ERRORS.certificate, clock, locale);
     return null;
   }
 }
 
 // The public key of the signing key for GET or HEAD /_services/auth/publickey; another method is not handled.
-function handlePublicKey(req, res, portal, signingKeys, onKeyError, clock) {
+async function handlePublicKey(req, res, context, clock, locale) {
   if (!['GET', 'HEAD'].includes(req.method)) return false;
-  const key = requestSigningKey(res, portal, signingKeys, onKeyError, clock);
+  const key = await requestSigningKey(res, context, clock, locale);
   if (!key) return true;
-  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(200, {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'private',
+    vary: 'Accept-Encoding',
+  });
   res.end(req.method === 'HEAD' ? undefined : key.publicKeyPem);
   return true;
 }
 
-// The ID token claims of the signed-in contact, read from the contact row, else the session identity.
-function idTokenClaims({ contactId, contact, identity, params, clientId, now, lifetime, origin }) {
+// The profile claims of the signed-in contact, read from the contact row, else the session identity.
+function profileClaims({ contact, identity }) {
   const field = (name) => contact?.[name] ?? identity?.[name] ?? '';
   return {
+    phone_number: String(field('mobilephone') || field('telephone1')),
+    given_name: String(field('firstname')),
+    family_name: String(field('lastname')),
+    email: String(field('emailaddress1')),
+  };
+}
+
+// The ID token claims of the signed-in contact.
+function idTokenClaims({ contactId, contact, identity, clientId, now, lifetime, origin, scope }) {
+  const field = (name) => contact?.[name] ?? identity?.[name] ?? '';
+  const username = String(field('adx_identity_username') || field('emailaddress1') || field('fullname') || contactId);
+  return {
     sub: contactId,
-    preferred_username: field('adx_identity_username') || field('emailaddress1') || field('fullname') || contactId,
-    phone_number: field('mobilephone') || field('telephone1') || '',
-    given_name: field('firstname'),
-    family_name: field('lastname'),
-    email: field('emailaddress1'),
-    ...(params.nonce ? { nonce: params.nonce } : {}),
-    ...(clientId ? { aud: clientId, appid: clientId } : {}),
+    preferred_username: username,
+    ...profileClaims({ contact, identity }),
+    aud: clientId ?? '',
+    appid: clientId ?? '',
+    scp: scope,
+    lp_sdes: [
+      {
+        type: 'ctmrinfo',
+        info: {
+          cstatus: null,
+          ctype: 'contact',
+          customerId: contactId,
+          balance: null,
+          socialId: null,
+          imei: '',
+          userName: username,
+          companySize: null,
+          accountName: null,
+          role: null,
+          lastPaymentDate: { day: 0, month: 0, year: 0 },
+          registrationDate: { day: 0, month: 0, year: 0 },
+        },
+      },
+    ],
     iat: now,
     nbf: now,
     exp: now + lifetime,
@@ -281,52 +405,90 @@ function idTokenClaims({ contactId, contact, identity, params, clientId, now, li
   };
 }
 
+// Recorded: exp is one hour after nbf. The token service at /_services/auth/token has a default of 15 minutes.
+const PORTAL_USER_TOKEN_LIFETIME = 3600;
+// Namespace of the invented identifiers below; no hosted site has them.
+const LOCAL_IDENTIFIERS = '6f0c1a52-3d0e-4b57-9c1e-2a7d5be0f3c4';
+
 /**
- * POST /_services/auth/portalusertoken: the site agent script's portal user token, 200 application/jwt for anonymous
- * and signed-in visitors alike (hosted session F3, summary-F3.md API-05b; the hosted token body was not recorded). Mirage
- * signs it with the implicit grant key; its claims (issuer, times and the signed-in contact as sub) are Mirage's own.
+ * The claims of a signed-in contact's portal user token, in the recorded order (paqvilo-developer list-aj-webapi W10, two
+ * runs on one site). The export holds no preferred_username, userid, application or scope of the hosted site, so they are
+ * invented, stable per website; so is the tenant unless the project's Dataverse settings name one.
+ */
+function portalUserClaims({ contactId, contact, identity, portal, tenantId }) {
+  const site = String(portal?.website?.id ?? '').toLowerCase();
+  const local = (name) => uuidV5(LOCAL_IDENTIFIERS, `${name}:${site}`);
+  const profile = profileClaims({ contact, identity });
+  const application = local('appid');
+  return {
+    sub: contactId,
+    preferred_username: local(`preferred_username:${contactId}`),
+    ...profile,
+    oid: contactId,
+    name: `${profile.given_name} ${profile.family_name}`.trim(),
+    userid: 'local-portal-user',
+    aud: application,
+    appid: application,
+    tid: tenantId ?? local('tid'),
+    scp: local('scp'),
+  };
+}
+
+/**
+ * POST /_services/auth/portalusertoken: the portal user token, 200 application/jwt for anonymous and signed-in visitors
+ * alike (hosted session F3, summary-F3.md API-05b), without an anti-forgery token (list-aj-webapi W10, signed in). Mirage
+ * signs it with the implicit grant key. The claims of an anonymous visitor are not recorded: issuer and times only.
  * It always answers: the token, or the signing key error that requestSigningKey wrote.
  */
-function portalUserToken(res, { portal, identity, origin, signingKeys, onKeyError, clock }) {
-  const key = requestSigningKey(res, portal, signingKeys, onKeyError);
+async function portalUserToken(res, context, clock) {
+  const { identity, origin } = context;
+  const key = await requestSigningKey(res, context, clock);
   if (!key) return;
   const now = Math.floor(clock() / 1000);
   const contactId = identity?.contactId ?? identity?.id ?? null;
   const claims = {
-    ...(contactId ? { sub: contactId } : {}),
+    ...(contactId ? portalUserClaims({ ...context, contactId }) : {}),
     iat: now,
     nbf: now,
-    exp: now + tokenLifetime(portal),
+    exp: now + PORTAL_USER_TOKEN_LIFETIME,
     iss: new URL(origin).host,
   };
-  res.writeHead(200, { 'content-type': 'application/jwt; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(signIdToken(claims, key.privateKey));
+  res.writeHead(200, {
+    'content-type': 'application/jwt; charset=utf-8',
+    'cache-control': 'private, no-cache, no-store, must-revalidate',
+  });
+  res.end(signIdToken(claims, key.privateKey, ''));
+}
+
+// Recorded for GET at both token addresses: 404 without a body.
+function refuseTokenRead(res) {
+  res.writeHead(404, { ...NO_CACHE, 'content-length': '0' });
+  res.end();
 }
 
 /**
  * Handle /_services/auth/token, /_services/auth/publickey and /_services/auth/portalusertoken. `contact` is the
  * signed-in contact row (or null), `origin` the site origin used as the issuer, `signingKeys` the
- * resolved implicitGrant.signingKeys (paths only) and `onKeyError` a diagnostic sink.
+ * resolved implicitGrant.signingKeys (paths only), `tenantId` the tenant of the project's local Dataverse. `generatedKey`
+ * answers the key of a site without a configured one (site-signing-key.mjs) and `onKeyError` and
+ * `reportRepeated(finding, path)` are diagnostic sinks.
  */
-export async function handleImplicitGrant(
-  req,
-  res,
-  url,
-  { portal, identity, contact, origin, signingKeys, onKeyError, clock = () => Date.now() },
-) {
+export async function handleImplicitGrant(req, res, url, context) {
+  const { portal, identity, contact, origin, portalId, clock = () => Date.now() } = context;
   const route = /^\/_services\/auth\/(token|publickey|portalusertoken)\/?$/i.exec(url.pathname)?.[1]?.toLowerCase();
   if (!route) return false;
   if (route === 'portalusertoken') {
-    if (req.method !== 'POST') return false;
-    portalUserToken(res, { portal, identity, origin, signingKeys, onKeyError, clock });
+    if (['GET', 'HEAD'].includes(req.method)) refuseTokenRead(res);
+    else if (req.method === 'POST') await portalUserToken(res, context, clock);
+    else return false;
     return true;
   }
   if (!enabled(portal)) return false;
-  if (route === 'publickey') return handlePublicKey(req, res, portal, signingKeys, onKeyError, clock);
+  const locale = tokenErrorLocale(req, portal);
+  if (route === 'publickey') return handlePublicKey(req, res, context, clock, locale);
   if (req.method !== 'POST') {
-    // Hosted session F4 (paqvilo-developer hosted-f4 implicit runs a and b): GET answers 404 without a body.
-    res.writeHead(404, { ...NO_CACHE, 'content-length': '0' });
-    res.end();
+    // Hosted session F4 (paqvilo-developer hosted-f4 implicit runs a and b).
+    refuseTokenRead(res);
     return true;
   }
   const contactId = identity?.contactId ?? identity?.id ?? null;
@@ -337,20 +499,35 @@ export async function handleImplicitGrant(
     return true;
   }
   const params = await parameters(req, url);
-  if (refuseInput(res, portal, params, clock)) return true;
+  if (refuseInput(res, portal, params, clock, locale)) return true;
   const clientId = params.client_id;
-  const key = requestSigningKey(res, portal, signingKeys, onKeyError, clock);
+  const key = await requestSigningKey(res, context, clock, locale);
   if (!key) return true;
   const now = Math.floor(clock() / 1000);
   const lifetime = tokenLifetime(portal);
-  const claims = idTokenClaims({ contactId, contact, identity, params, clientId, now, lifetime, origin });
+  const scope = String(portalId ?? portal?.website?.id ?? '').toLowerCase();
+  if (!portalId)
+    context.reportRepeated?.(
+      {
+        code: 'IMPLICIT_GRANT_SCOPE_WEBSITE_ID',
+        severity: 'info',
+        message:
+          'The scp claim of the token is the website ID. A live site writes its portal ID there, and an export does not contain that ID. When an API checks scp, set observed.portalId to the portal ID from the admin center.',
+      },
+      url.pathname,
+    );
+  const claims = idTokenClaims({ contactId, contact, identity, clientId, now, lifetime, origin, scope });
   const headers = {
-    'content-type': 'text/plain; charset=utf-8',
-    'cache-control': 'no-store',
+    'content-type': 'application/jwt; charset=utf-8',
+    'cache-control': 'private, no-cache, no-store, must-revalidate',
+    pragma: 'no-cache',
     expires_in: String(lifetime),
   };
-  if (params.state) headers.state = params.state;
+  if (params.state) {
+    const state = trimStateHeader(params.state);
+    headers.state = Buffer.from(state, 'utf8').toString('latin1');
+  }
   res.writeHead(200, headers);
-  res.end(signIdToken(claims, key.privateKey));
+  res.end(signIdToken(claims, key.privateKey, params.nonce ?? ''));
   return true;
 }

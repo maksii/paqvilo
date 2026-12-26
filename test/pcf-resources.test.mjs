@@ -377,9 +377,10 @@ test('the resources a page declares are answered from the Solution files and rec
     { url: `/_pcfwebresource/${G.second}`, control: SCHEMA, kind: 'css', path: 'css/second.css' },
     { url: `/_pcfwebresource/${G.strings}`, control: SCHEMA, kind: 'resx', path: 'strings/Widget.1033.resx' },
   ]);
-  // Only the document was asked of the portal.
+  // Only the document was asked of the portal, by the browser itself.
+  assert.equal(b.fetched.length, 0);
   assert.deepEqual(
-    b.fetched.map((request) => new URL(request.url).pathname),
+    b.staged.map((request) => new URL(request.url).pathname),
     ['/widget'],
   );
   // A GUID no declaration maps stays what it is without a mapping.

@@ -24,7 +24,7 @@ import { settleCommittedWork } from '../lib/committed-work.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { signInHeaders } from '../testing/session.mjs';
-import { reloadDuringHandler } from './support/source-refresh-gate.mjs';
+import { actionDuringPublication, reloadDuringAction } from './support/source-refresh-gate.mjs';
 import { startListWorkflowSimulator } from './support/list-workflow-fixture.mjs';
 import { bearerCall } from './support/web-api.mjs';
 
@@ -326,8 +326,10 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
   it('refuses a draft classic workflow, a classic workflow that is not on-demand and a call without EntityId', async () => {
     assert.equal((await errorOf(await call(executeOf(WF(3)), { method: 'POST', body: widgetRef }))).code, '0x80045047');
     assert.equal((await errorOf(await call(executeOf(WF(4)), { method: 'POST', body: widgetRef }))).code, '0x80045046');
+    // The OData reader refuses the body first (recorded natively: operations-actions ExecuteWorkflow.workflow.empty).
     const missing = await errorOf(await call(executeOf(WF(1)), { method: 'POST', body: {} }));
-    assert.match(missing.message, /EntityId is required/);
+    assert.equal(missing.code, '0x80048d19');
+    assert.match(missing.message, /The missing parameters are: EntityId\.$/);
   });
 
   it('refuses a cloud flow that is not on-demand, and one whose trigger is not a Dataverse trigger, naming the flow', async () => {
@@ -339,10 +341,14 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
     assert.ok(request.message.includes('Invented 08'));
   });
 
-  it('answers a call with no namespace prefix with the unresolved-parameters message', async () => {
+  // @test-kind observation: a recorded native bound action called without its namespace answers 404 0x80060888 naming the segment
+  it('answers a call with no namespace prefix with the segment-not-found message', async () => {
     const response = await call(webApi(`workflows(${WF(1)})/ExecuteWorkflow`), { method: 'POST', body: widgetRef });
-    assert.equal(response.status, 400);
-    assert.match((await response.json()).error.message, /unresolved parameters/);
+    assert.equal(response.status, 404);
+    assert.deepEqual((await response.json()).error, {
+      code: '0x80060888',
+      message: "Resource not found for the segment 'ExecuteWorkflow'",
+    });
   });
 
   it('starts a background run of an activated on-demand classic workflow: an asyncoperation of type 10 that a handler completes', async () => {
@@ -372,8 +378,8 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
 
   it('runs a real-time classic workflow inside the request, so its write is visible at once', async () => {
     const response = await call(executeOf(WF(5)), { method: 'POST', body: widgetRef });
-    assert.equal(response.status, 200, await response.clone().text());
-    assert.equal((await response.json()).asyncoperationid, '00000000-0000-0000-0000-000000000000');
+    // Hosted, two captures: 204 without a body, because there is no job.
+    assert.deepEqual([response.status, await response.text()], [204, '']);
     assert.equal(store.tableRows('contoso_widget')[0].status, 88);
   });
 
@@ -432,6 +438,57 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
     });
     const response = await call(webApi(`workflows(${WF(20)})`), { method: 'PATCH', body: { statecode: 1 } });
     assert.equal((await errorOf(response)).code, '0x8004500d'); // the error body is lower-cased, as every code is
+  });
+
+  // @test-kind observation: parent flows turned on through the Web API of a hosted organization, recorded 2026-12-24, two runs: a child without a Response action refuses it, also one with only a Wait or a Terminate; a Response in a branch is enough. Two such children are reported together.
+  it('refuses to turn on a cloud flow whose child flow has no Response action', async () => {
+    const ids = { silent: WF(81), stops: WF(82), answers: WF(83) },
+      calls = (...names) =>
+        Object.fromEntries(
+          names.map((name) => [name, { type: 'Workflow', inputs: { host: { workflowReferenceName: ids[name] } } }]),
+        ),
+      never = { type: 'If', expression: { equals: [1, 2] }, actions: { reply: { type: 'Response', inputs: {} } } };
+    const definitions = {
+      [ids.silent]: { note: { type: 'Compose', inputs: 1 } },
+      [ids.stops]: { stop: { type: 'Terminate', inputs: { runStatus: 'Cancelled' } } },
+      [ids.answers]: { never },
+      [WF(84)]: { scope: { type: 'Scope', actions: calls('silent', 'answers') } },
+      [WF(85)]: calls('silent', 'stops'),
+      [WF(86)]: calls('answers'),
+    };
+    for (const [id, actions] of Object.entries(definitions)) {
+      FLOWS[id] = { triggers: { manual: { type: 'Request', kind: 'Button' } }, actions };
+      store.state.tables.workflow.push({
+        workflowid: id,
+        name: 'Invented flow',
+        category: 5,
+        type: 1,
+        mode: 0,
+        statecode: 0,
+        statuscode: 1,
+        primaryentity: 'none',
+      });
+    }
+    const turnOn = (id) => call(webApi(`workflows(${id})`), { method: 'PATCH', body: { statecode: 1 } });
+    const refusal = async (id) => {
+      const response = await turnOn(id);
+      assert.equal(response.status, 400);
+      const { code, message } = await errorOf(response);
+      assert.equal(code, '0x80060467');
+      assert.equal(store.tableRows('workflow').find((row) => row.workflowid === id).statecode, 0);
+      return JSON.parse(message).error;
+    };
+    const missing = (id) => ({
+      code: 'ChildFlowMissingResponseOperation',
+      message: `The workflow with id '${id}', name ${id} cannot be used as a child workflow because it is missing a response action.`,
+    });
+    assert.deepEqual(await refusal(WF(84)), missing(ids.silent));
+    assert.deepEqual(await refusal(WF(85)), {
+      code: 'MultipleErrorsOccurred',
+      message: "Multiple errors occurred: 'BadRequest,BadRequest'. Please see details.",
+      details: [missing(ids.silent), missing(ids.stops)],
+    });
+    assert.equal((await turnOn(WF(86))).status, 204);
   });
 
   // @test-kind observation: hosted session F6, summary-F6 OPS-01d (runs A and B): the Web API creates a category-0 definition whose XAML is designer-shaped and refuses other XAML (every Postpone form included) with 400 0x80045040
@@ -496,14 +553,17 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
     );
   });
 
-  it('deactivates an on-demand definition by PATCH (its activation row goes), then activates it again', async () => {
+  it('deactivates an on-demand definition by PATCH (its activation row stays, as Draft), then activates it again', async () => {
     const off = await call(webApi(`workflows(${WF(10)})`), { method: 'PATCH', body: { statecode: 0 } });
     assert.equal(off.status, 204, await off.clone().text());
-    assert.equal((await call(webApi(`workflows(${activationOf(WF(10))})`))).status, 404);
+    const ended = await row('workflows', activationOf(WF(10)));
+    assert.deepEqual([ended.type, ended.statecode, ended.statuscode], [2, 0, 1]);
     assert.equal((await row('workflows', WF(10)))._activeworkflowid_value, null);
     const on = await call(webApi(`workflows(${WF(10)})`), { method: 'PATCH', body: { statecode: 1 } });
     assert.equal(on.status, 204, await on.clone().text());
-    assert.equal((await row('workflows', activationOf(WF(10)))).type, 2);
+    const activation = await row('workflows', (await row('workflows', WF(10)))._activeworkflowid_value);
+    assert.notEqual(activation.workflowid, activationOf(WF(10)));
+    assert.deepEqual([activation.type, activation.statecode], [2, 1]);
   });
 
   it('a cloud flow deactivated by PATCH is inactive in the flow map the portal triggers read', async () => {
@@ -1160,24 +1220,20 @@ it('runs a trusted real-time workflow only for its authorized native list action
   );
 });
 
-// @test-kind contract: a source refresh overlapping a trusted classic list workflow rolls back its local records before the new configuration takes effect.
-it('rolls back a classic list workflow if the list source changes during its handler', async (t) => {
+// @test-kind contract: a trusted classic list workflow admitted before a source refresh publishes writes nothing after the new configuration takes effect.
+it('refuses a classic list workflow without a trace if the list source is published while it waits', async (t) => {
   const { app, id, post, selected, filtered, listPath, listSource } = await portalListWorkflowFixture(t);
   // A failed real-time run of this workflow also records a process session; the refused run must not.
   await app.store.transact(() => {
     app.store.tableRows('workflow').find((row) => row.workflowid === id).syncworkflowlogonfailure = true;
   });
-  const refused = await reloadDuringHandler(t, {
-    app,
-    sourcePath: listPath,
-    start: () => post(),
-    beforeReload: async () => {
-      const updatedSource = listSource.replaceAll('alpha', 'beta');
-      assert.notEqual(updatedSource, listSource);
-      await fs.writeFile(listPath, updatedSource);
-    },
-    label: 'list',
-  });
+  const updatedSource = listSource.replaceAll('alpha', 'beta');
+  assert.notEqual(updatedSource, listSource);
+  await fs.writeFile(listPath, updatedSource);
+  // The handler starts with this write.
+  const handler = t.mock.method(app.store, 'updateRecordAsync');
+  const refused = await actionDuringPublication(t, { app, start: () => post() });
+  assert.equal(handler.mock.callCount(), 0, 'the refused handler never ran');
   const status = (id) => app.store.tableRows('contoso_widget').find((row) => row.contoso_widgetid === id).status;
   assert.deepEqual(
     {
@@ -1191,11 +1247,33 @@ it('rolls back a classic list workflow if the list source changes during its han
   assert.equal((await refused.json()).InnerError.Code, 'SourceRefreshConflict');
   assert.equal((await post()).status, 403);
   assert.equal((await post({ recordId: filtered })).status, 204);
+  assert.equal(handler.mock.callCount(), 1);
   assert.equal(status(filtered), 11);
   assert.deepEqual(
     app.store.tableRows('workflowlog').map((row) => [row.status, row.message]),
     [[2, 'Portal list handler ran']],
   );
+});
+
+// @test-kind contract: a trusted classic list workflow that already writes when a source refresh starts commits before the refresh publishes.
+it('commits a classic list workflow that already writes when a reload starts, and the reload then publishes', async (t) => {
+  const { app, post, selected, filtered, listPath, listSource } = await portalListWorkflowFixture(t);
+  await fs.writeFile(listPath, listSource.replaceAll('alpha', 'beta'));
+  const committed = await reloadDuringAction(t, {
+    app,
+    sourcePath: listPath,
+    write: [app.store, 'updateRecordAsync'],
+    start: () => post(),
+  });
+  assert.equal(committed.status, 204, await committed.text());
+  assert.equal(app.store.tableRows('contoso_widget').find((row) => row.contoso_widgetid === selected).status, 11);
+  assert.deepEqual(
+    app.store.tableRows('workflowlog').map((row) => [row.status, row.message]),
+    [[2, 'Portal list handler ran']],
+  );
+  // The published list admits the other row only.
+  assert.equal((await post()).status, 403);
+  assert.equal((await post({ recordId: filtered })).status, 204);
 });
 
 // @test-kind observation: paqvilo-developer hosted-f2 summary-F2 LIST-01d (lists.json and lists-bs3.json, runs a and b, 2026-11-26): a workflow action in ItemActions or ExtendedItemActions, with or without its own dialog texts and a grid WorkflowDialog, draws no item action link, and the list always draws the default modal-run-workflow dialog with its body HTML-escaped and the WorkflowDialog ignored (Bootstrap 3 markup: close button before the title)
@@ -1281,6 +1359,31 @@ it('a PAC-exported WorkflowAction is the list action, and a workflow of another 
   ).json();
   const entries = Array.isArray(diagnostics) ? diagnostics : (diagnostics.diagnostics ?? []);
   assert.ok(entries.some((entry) => entry.code === 'EXECUTE_WORKFLOW_HOSTED_ACCESS' && entry.severity === 'warning'));
+});
+
+// @test-kind contract: the local list workflow bridge is stricter than a hosted site, so each refused run names its reason
+it('a refused list workflow names the workflow and the criterion that the row does not meet', async (t) => {
+  const { app, post, id, unlisted, filtered, reader } = await portalListWorkflowFixture(t);
+  const findings = async () => {
+    const answer = await fetch(`${app.url}/_sim/api/diagnostics`, { headers: { 'x-sim-csrf': app.csrf } });
+    const { diagnostics } = await answer.json();
+    return diagnostics.filter((entry) => entry.code === 'EXECUTE_WORKFLOW_HOSTED_ACCESS');
+  };
+  for (let run = 0; run < 2; run += 1) assert.equal((await post({ recordId: filtered })).status, 403);
+  const [unmet, ...repeated] = await findings();
+  assert.equal(repeated.length, 0, 'one finding for one cause');
+  const { name } = app.store.tableRows('workflow').find((row) => row.workflowid === id);
+  assert.deepEqual([unmet.severity, unmet.table, unmet.workflow], ['warning', 'contoso_widget', name]);
+  assert.match(unmet.criterion, /attribute="name" operator="eq" value="alpha"/);
+  assert.ok(unmet.message.includes(name) && unmet.message.includes(unmet.criterion), unmet.message);
+  assert.match(unmet.message, /not available for the selected record/);
+
+  assert.equal((await post({ session: reader })).status, 403);
+  assert.equal((await post({ workflowId: unlisted })).status, 403);
+  const messages = (await findings()).map((entry) => entry.message);
+  assert.equal(messages.length, 3);
+  assert.ok(messages.some((message) => message.includes('requires read and write access')));
+  assert.ok(messages.some((message) => message.includes('not available on the list')));
 });
 
 // @test-kind observation: paqvilo-developer hosted-f2 summary-F2 OPS-01f (workflow-v2.json, runs a and b, 2026-11-26): with a token the hosted service runs any on-demand workflow on the posted record as the site's application user, with no list action, signed configuration or table permission (204); without a token it runs nothing and answers 200 with an empty body; a workflow of another table answers 500 with the Dataverse message. Mirage does this only with observed.executeWorkflowAccess any-on-demand

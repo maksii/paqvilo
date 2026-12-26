@@ -322,7 +322,7 @@ test('enhanced exports import site languages, column permission profiles and col
   assert.equal(languageRoute(portal, at('/fr-FR/')).location, '/');
   assert.equal(
     deniedPageRoute(portal, at('/secure/'), {}, {}, { origin: 'http://127.0.0.1:1' }).location,
-    'http://127.0.0.1:1/en-US/signin?ReturnUrl=%2Fsecure%2F',
+    'http://127.0.0.1:1/en-US/SignIn?ReturnUrl=%2Fsecure%2F',
   );
   // Column permission profiles (28) and column permissions (29) are typed like the YAML export.
   assert.deepEqual(

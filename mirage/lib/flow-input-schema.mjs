@@ -2,6 +2,7 @@
 // This is a local subset, not a general schema resolver or code generator.
 import { DataError } from './data-error.mjs';
 import { isExactNumeric, decimalParts, compareNumeric } from './exact-numeric.mjs';
+import { flowTypeName } from './flow-template-errors.mjs';
 
 const own = (value, key) => value != null && Object.hasOwn(value, key);
 const map = (value) => value && typeof value === 'object' && !Array.isArray(value) && !isExactNumeric(value);
@@ -45,10 +46,35 @@ const unsupportedKeywords = new Set([
 const unsupported = (message) => {
   throw new DataError(message, 501, 'LocalFlowUnsupported');
 };
+const WORK_LIMIT = 10_000,
+  WORK_PER_ENTRY = 1000,
+  MAX_WORK = 1_000_000;
+// The evaluation checks a value may use: a list of rows needs more than one small object, so each object and array inside the
+// value adds to the limit. The schema traversal keeps the fixed limit, since a schema does not grow with its data.
+function evaluationLimit(value) {
+  const open = [value];
+  let limit = WORK_LIMIT - WORK_PER_ENTRY;
+  while (open.length && limit < MAX_WORK) {
+    const current = open.pop();
+    if (!Array.isArray(current) && !map(current)) continue;
+    limit += WORK_PER_ENTRY;
+    for (const child of Object.values(current)) if (child && typeof child === 'object') open.push(child);
+  }
+  return Math.min(Math.max(limit, WORK_LIMIT), MAX_WORK);
+}
 const bounded = (depth, state, kind, count = 1) => {
   if (depth > 32) unsupported('The cloud-flow input schema exceeds the local nesting limit.');
   state[kind] += count;
-  if (state[kind] > 10000) unsupported('The cloud-flow input schema exceeds the local validation work limit.');
+  if (state[kind] <= WORK_LIMIT) return;
+  if (kind === 'schemas')
+    unsupported(
+      `The cloud-flow input schema exceeds the local validation work limit of ${WORK_LIMIT} schema traversal checks.`,
+    );
+  state.limit ??= evaluationLimit(state.value);
+  if (state.checks > state.limit)
+    unsupported(
+      `The cloud-flow input exceeds the local validation work limit of ${state.limit} evaluation checks for its size.`,
+    );
 };
 
 /** Keyword and limit checks of a schema; they fail for an unsupported schema whatever the body is. */
@@ -123,13 +149,19 @@ function equalValue(a, b, depth, state) {
   );
 }
 
+// The mismatch of a schema branch, which only its combination reads: one error, so that many rows do not each build another.
+const BRANCH_MISMATCH = new DataError('The value does not match this schema branch.', 400, 'InvalidRequest');
 function validate(value, schema, name, depth, state) {
   bounded(depth, state, 'checks');
-  const invalid = (message) => {
-    throw new DataError(`Cloud-flow input ${name} ${message}.`, 400, 'InvalidRequest');
+  const invalid = (message, errorType) => {
+    if (state.branches) throw BRANCH_MISMATCH;
+    const error = new DataError(`Cloud-flow input ${name} ${message}.`, 400, 'InvalidRequest');
+    // What a ParseJson reports about the mismatch (schemaErrors).
+    Object.defineProperty(error, 'mismatch', { value: { value, schema, name, errorType }, enumerable: false });
+    throw error;
   };
   if (schema === true) return;
-  if (schema === false) invalid('is rejected by a false schema');
+  if (schema === false) invalid('is rejected by a false schema', 'valid');
   const matches = (type) => {
     if (type === 'null') return value === null;
     if (type === 'array') return Array.isArray(value);
@@ -139,9 +171,9 @@ function validate(value, schema, name, depth, state) {
     if (type === 'number') return (typeof value === 'number' && Number.isFinite(value)) || isExactNumeric(value);
     return typeof value === type;
   };
-  if (schema.type && ![schema.type].flat().some(matches)) invalid('has an invalid type');
+  if (schema.type && ![schema.type].flat().some(matches)) invalid('has an invalid type', 'type');
   if (schema.enum && !schema.enum.some((entry) => equalValue(entry, value, depth, state)))
-    invalid('is not an allowed value');
+    invalid('is not an allowed value', 'enum');
   validateCombinations(value, schema, name, depth, state, invalid);
   if (map(value)) validateObject(value, schema, name, depth, state, invalid);
   if (Array.isArray(value) && own(schema, 'items')) validateArray(value, schema.items, name, depth, state);
@@ -156,30 +188,33 @@ function validateCombinations(value, schema, name, depth, state, invalid) {
 
 function validateCombination(value, keyword, schema, name, depth, state, invalid) {
   let matching = 0;
+  state.branches++;
   for (const branch of schema[keyword]) {
     try {
       validate(value, branch, name, depth + 1, state);
       matching++;
     } catch (error) {
-      if (error.code !== 'InvalidRequest') throw error;
+      if (error !== BRANCH_MISMATCH) throw error;
     }
   }
+  state.branches--;
   if (
     (keyword === 'allOf' && matching !== schema[keyword].length) ||
     (keyword === 'anyOf' && matching === 0) ||
     (keyword === 'oneOf' && matching !== 1)
   )
-    invalid('does not satisfy ' + keyword);
+    invalid('does not satisfy ' + keyword, keyword);
 }
 
 function validateObject(value, schema, name, depth, state, invalid) {
   const required = schema.required ?? [],
     entries = Object.entries(value);
   bounded(depth, state, 'checks', required.length + entries.length);
-  for (const key of required) if (!own(value, key)) invalid('is missing required property ' + key);
+  for (const key of required) if (!own(value, key)) invalid('is missing required property ' + key, 'required');
   for (const [key, child] of entries) {
     if (own(schema.properties, key)) validate(child, schema.properties[key], name + '.' + key, depth + 1, state);
-    else if (schema.additionalProperties === false) invalid('contains undeclared property ' + key);
+    else if (schema.additionalProperties === false)
+      invalid('contains undeclared property ' + key, 'additionalProperties');
     else if (own(schema, 'additionalProperties'))
       validate(child, schema.additionalProperties, name + '.' + key, depth + 1, state);
   }
@@ -189,8 +224,44 @@ function validateArray(value, items, name, depth, state) {
   value.forEach((child, index) => validate(child, items, name + '[' + index + ']', depth + 1, state));
 }
 
+// The place of a schema inside `root`, as a JSON pointer; null when it is not there.
+function schemaPointer(root, schema, pointer = '#') {
+  if (root === schema) return pointer;
+  if (!root || typeof root !== 'object') return null;
+  for (const [key, child] of Object.entries(root)) {
+    const found = schemaPointer(child, schema, pointer + '/' + key);
+    if (found) return found;
+  }
+  return null;
+}
+const jsonTypeName = (value) => {
+  const type = flowTypeName(value);
+  return type === 'Float' ? 'Number' : type;
+};
+/** The `errors` output of a ParseJson for a failure of validateFlowInput: the first mismatch. The text of a wrong type is
+ * recorded (hosted flows, 2026-12-23, two runs); any other mismatch keeps the local text. */
+export function schemaErrors(error, root) {
+  const { value, schema, name, errorType } = error.mismatch,
+    expected = [schema.type].flat().map((type) => String(type).charAt(0).toUpperCase() + String(type).slice(1));
+  return [
+    {
+      message:
+        errorType === 'type'
+          ? `Invalid type. Expected ${expected.join(', ')} but got ${jsonTypeName(value)}.`
+          : error.message,
+      lineNumber: 0,
+      linePosition: 0,
+      path: name.replace(/^content\.?/, ''),
+      value,
+      schemaId: schemaPointer(root, schema),
+      errorType,
+      childErrors: [],
+    },
+  ];
+}
+
 export function validateFlowInput(value, schema = {}, name = 'body', depth = 0) {
-  const state = { schemas: 0, checks: 0 };
+  const state = { schemas: 0, checks: 0, limit: null, branches: 0, value };
   inspectSchema(schema, depth, state);
   validate(value, schema, name, depth, state);
 }

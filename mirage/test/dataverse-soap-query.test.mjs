@@ -145,10 +145,18 @@ test('text operators retain semantics and unsupported full-text conditions fail 
     () => conditionXml('Contains', ['a%_[b']),
     (error) => error.code === 'LocalPluginQueryUnsupported',
   );
-  assert.throws(
-    () => conditionXml('DoesNotContain', ['x']),
-    (error) => error.code === 'LocalPluginQueryUnsupported',
-  );
+});
+
+// @test-kind observation: a plug-in QueryExpression with DoesNotContain and a value, recorded live 2026-12-22 in two runs; without a value the text has the reason (live open11 qe.operator.DoesNotContain, 2026-12-17)
+test('DoesNotContain is the unknown operator the organization service reports', () => {
+  for (const [values, message] of [
+    [['x'], 'Unknown Condition Operator: DoesNotContain'],
+    [[], 'Unknown Condition Operator: DoesNotContain. FetchXml does not support it'],
+  ])
+    assert.throws(
+      () => conditionXml('DoesNotContain', values),
+      (error) => error.status === 400 && error.details.innerCode === '0x80041120' && error.message === message,
+    );
 });
 
 test('nested filters keep their And/Or types and order', () => {

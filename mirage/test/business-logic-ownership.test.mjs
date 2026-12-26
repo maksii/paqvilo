@@ -1,4 +1,4 @@
-// @test-kind contract: Paqvilo bypass ownership: only evidence-backed observed settings protect steps; unknown ownership is diagnosed without exposing evidence
+// @test-kind contract: Paqvilo bypass ownership: only observed settings protect steps; unknown ownership is diagnosed without exposing evidence
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ const source = () => [
     ],
   },
 ];
-test('source customization metadata is retained but only evidenced ownership controls protected bypass', () => {
+test('source customization metadata is retained but only stated ownership controls protected bypass', () => {
   const unknown = importSolutionPlugins(source()).steps[0];
   assert.equal(unknown.customizationLevel, 0);
   assert.equal(pluginBypassOwnership(unknown).kind, 'unknown');
@@ -41,10 +41,8 @@ test('source customization metadata is retained but only evidenced ownership con
     .steps[0];
   assert.equal(pluginBypassOwnership(protectedStep).kind, 'microsoft');
   assert.equal(pluginStepBypassed(protectedStep, { bypassCustomPlugins: true, bypassStepIds: [id] }), false);
-  assert.throws(
-    () => observedConfig({ evidence: 'Invented', businessLogicOwnership: { [id]: { kind: 'microsoft' } } }),
-    /evidence/,
-  );
+  const { businessLogicOwnership } = observedConfig({ businessLogicOwnership: { [id]: { kind: 'microsoft' } } });
+  assert.deepEqual(businessLogicOwnership, observed.businessLogicOwnership);
 });
 
 test('the existing host capability inventory exposes unqualified ownership without leaking evidence values', async (t) => {

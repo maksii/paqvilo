@@ -51,15 +51,10 @@ test('raw token-looking text retains executable HTML script mapping', async (t) 
   assert.ok(actual.endsWith("</script>' }}{% endraw %}"));
 });
 
-test('quoted Liquid delimiters stay data and backslashes follow parser quote semantics', async (t) => {
+test('a quote does not protect the end of an output, and backslashes are no escapes', async (t) => {
   const fixture = await profileFixture(t),
     file = path.join(fixture.sourceDir, 'Delimiters.webtemplate.source.html');
-  const quoted = [
-    "{{ '}}<script>quotedOutput()</script>' | escape }}",
-    '{% assign value = "%}<script>quotedTag()</script>" %}',
-    String.raw`{{ '\' }}`,
-    String.raw`{{ "\" }}`,
-  ];
+  const quoted = ["{{ '}}", String.raw`{{ '\' }}`, String.raw`{{ "\" }}`];
   const executable = '<script>window.actual = true;</script>';
   for (const token of quoted) {
     const source = token + '\n' + executable;
@@ -74,6 +69,21 @@ test('quoted Liquid delimiters stay data and backslashes follow parser quote sem
   }
 });
 
+test('an open quote does not hide the end of its tag from the debug scanner, also with a later partner', async (t) => {
+  const fixture = await profileFixture(t),
+    file = path.join(fixture.sourceDir, 'Unpaired.webtemplate.source.html');
+  const token = String.raw`{% if value == '"<&\'' %}`;
+  const source = token + 'x{% endif %}\n<script>window.actual = true;</script>\n<p title="it\'s">x</p>';
+  await fs.writeFile(file, source);
+  assert.equal(tokenize(source)[0], token);
+  const edits = [];
+  debugMarkup(source, file, { onEdits: (rows) => edits.push(...rows) });
+  assert.deepEqual(
+    edits.map((edit) => edit.from),
+    [source.indexOf('window.actual')],
+  );
+});
+
 test('raw body quotes and unmatched tokens cannot consume endraw or later Liquid data', async (t) => {
   const fixture = await profileFixture(t),
     file = path.join(fixture.sourceDir, 'Raw-boundary.webtemplate.source.html');
@@ -81,10 +91,10 @@ test('raw body quotes and unmatched tokens cannot consume endraw or later Liquid
   await fs.writeFile(file, source);
   const edits = [];
   const actual = debugMarkup(source, file, { onEdits: (rows) => edits.push(...rows) });
-  assert.equal(edits.length, 2);
+  // The quoted end mark ends the output, so the script behind it is markup of the page.
   assert.deepEqual(
     edits.map((edit) => edit.from).sort((a, b) => a - b),
-    [source.indexOf('window.raw'), source.indexOf('window.actual')],
+    [source.indexOf('window.raw'), source.indexOf('data()'), source.indexOf('window.actual')],
   );
-  assert.ok(actual.includes("{{ '}}<script>data()</script>' | escape }}"));
+  assert.ok(actual.includes("{% endraw %}{{ '}}<script>data()"));
 });

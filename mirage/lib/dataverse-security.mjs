@@ -4,11 +4,14 @@ import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
 import { countWork } from './work-counter.mjs';
 import { standardTable } from './solution-standard.mjs';
-import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
+import { ownershipKind, relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { guidKey } from './dataverse-values.mjs';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { uuidV5 } from './uuid-v5.mjs';
+import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
+import { archiveFolder } from './solution-component-types.mjs';
 import { RECORD_FILTER_DEPTH, recordFilterAdmits } from './record-filter.mjs';
 
 export { uuidV5 };
@@ -56,10 +59,23 @@ const OPERATION_RIGHT = {
 };
 const ORGANIZATION_EXCLUDED = new Set(['Assign', 'Share']);
 const ROLE_NAMES = ['System Administrator', 'System Customizer', 'Basic User'];
+// The template of each built-in role: the same id in every organization (live list-bg-enhanced c-look roles and roletemplates,
+// 2026-12-25, two runs). A role that no template made has none.
+const ROLE_TEMPLATES = {
+  'System Administrator': '627090ff-40a3-4053-8790-584edc5be201',
+  'System Customizer': '119f245c-3cc8-4b62-b31c-d1a046ced15d',
+  'Basic User': '236750cd-45ae-4939-ab12-b24b920ced93',
+};
 // Miscellaneous privileges (no table). Granted at Global to System Administrator and System Customizer only,
-// except the three System Administrator only privileges: the two bypass privileges and prvBulkDelete (a system
-// administrator has BulkDelete by default; other users, System Customizer included, must be granted it).
-const SYSTEM_ADMINISTRATOR_ONLY = new Set(['prvBypassCustomPlugins', 'prvBypassCustomBusinessLogic', 'prvBulkDelete']);
+// except the System Administrator only privileges: the two bypass privileges, prvBulkDelete (a system administrator has
+// BulkDelete by default; other users, System Customizer included, must be granted it) and prvPortalApplication (recorded
+// 2026-12-25: System Customizer and Basic User lack it).
+const SYSTEM_ADMINISTRATOR_ONLY = new Set([
+  'prvBypassCustomPlugins',
+  'prvBypassCustomBusinessLogic',
+  'prvBulkDelete',
+  'prvPortalApplication',
+]);
 
 // Under a bulk span (one span per bulk message or BulkDelete job; docs/design/tracing.md, D-R3-11) the per-row permission
 // decisions and commits are never one event each: the first of each type is one event (`permission` result 'evaluated',
@@ -137,12 +153,17 @@ function traceAggregatedDecision(span, tally, type, attributes, message) {
 const TALLIED = { commit: 'commits', rule: 'rules', 'business-rule': 'businessRules' };
 const GLOBAL_PRIVILEGES = [
   'prvActOnBehalfOfAnotherUser',
+  'prvPortalApplication',
   'prvBypassCustomPlugins',
   'prvBypassCustomBusinessLogic',
   'prvBulkDelete',
   'prvReadRecordAuditHistory',
   'prvReadAuditSummary',
   'prvDeleteRecordChangeHistory',
+  'prvReadRelationship',
+  'prvReadEntityKey',
+  'prvReadOptionSet',
+  'prvReadCustomization',
   'prvCreateEntity',
   'prvReadEntity',
   'prvWriteEntity',
@@ -156,7 +177,57 @@ const GLOBAL_PRIVILEGES = [
   'prvExportCustomization',
   'prvImportCustomization',
   'prvSendAppNotification',
+  // No table checks these three. Their depths are not recorded beyond Global.
+  'prvCreateSharePointData',
+  'prvReadSharePointData',
+  'prvWriteSharePointData',
 ];
+// What reads definitions (dataverse-definition-privileges.mjs). They exist at Global only, and Basic User has them too (live
+// list-bg-enhanced c-meta, 2026-12-25, two runs).
+const DEFINITION_READS = new Set([
+  'prvReadEntity',
+  'prvReadAttribute',
+  'prvReadRelationship',
+  'prvReadEntityKey',
+  'prvReadOptionSet',
+  'prvReadCustomization',
+]);
+// The privileges for SharePoint that a role has from the platform (recorded 2026-12-24, two runs): each import puts them into
+// the roles of its ZIP, and ReplacePrivilegesRole leaves them.
+const SHAREPOINT_PRIVILEGES = [
+  'prvCreateSharePointData',
+  'prvReadSharePointData',
+  'prvWriteSharePointData',
+  'prvReadSharePointDocument',
+];
+// What a new role has, all at Global (the same recording; the names are also on Learn, "Web API Functions and Actions Sample").
+const NEW_ROLE_PRIVILEGES = [
+  ...SHAREPOINT_PRIVILEGES,
+  'prvReadPluginAssembly',
+  'prvReadPluginType',
+  'prvReadSdkMessage',
+  'prvReadSdkMessageProcessingStep',
+  'prvReadSdkMessageProcessingStepImage',
+];
+const KEPT_BY_REPLACE = new Set(SHAREPOINT_PRIVILEGES.map((name) => name.toLowerCase()));
+export const isKeptByReplace = (privilege) => KEPT_BY_REPLACE.has(String(privilege?.name).toLowerCase());
+/** Gives a role that a request created the privileges that every new role has. */
+export function grantNewRole(store, roleid) {
+  for (const name of NEW_ROLE_PRIVILEGES) {
+    const id = storedPrivilegeId(store, name);
+    if (!id) continue; // a store of a few tables has no plug-in tables, for one
+    insertMissing(rowsOf(store, 'roleprivileges'), 'roleprivilegeid', {
+      roleprivilegeid: uuidV5(roleid, id),
+      roleid: lookupRow(store, 'role', roleid),
+      privilegeid: lookupRow(store, 'privilege', id),
+      privilegedepthmask: DEPTH.Global,
+    });
+  }
+}
+// The spelling the organization's own privilege list gives a name (native lists prvReadbackgroundoperation, recorded in
+// RetrieveMetadataChanges and RetrieveUserPrivileges), so table metadata names the privilege the organization has.
+const GLOBAL_SPELLINGS = new Map(GLOBAL_PRIVILEGES.map((name) => [name.toLowerCase(), name]));
+export const organizationPrivilegeName = (name) => GLOBAL_SPELLINGS.get(String(name).toLowerCase()) ?? name;
 const DEPTH_NAMES = ['Global', 'Deep', 'Local', 'Basic'];
 const DEFAULT_OTC = 10000;
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -234,6 +305,7 @@ const TABLE_DEFS = {
       administratorid: LOOKUP,
       teamtemplateid: LOOKUP,
       systemmanaged: BOOL,
+      isdefault: BOOL,
     },
     relationships: {
       teammembership_association: nn('systemuser', 'teamid', 'systemuserid', 'teammembership'),
@@ -249,8 +321,23 @@ const TABLE_DEFS = {
     id: 'roleid',
     name: 'name',
     schemaName: 'Role',
-    fields: { roleid: GUID, name: TEXT, businessunitid: LOOKUP, organizationid: LOOKUP, isinherited: INT },
+    // organizationid is a plain id column of role (the organization's $metadata and its role reads).
+    fields: {
+      roleid: GUID,
+      name: TEXT,
+      businessunitid: LOOKUP,
+      organizationid: GUID,
+      isinherited: INT,
+      roletemplateid: LOOKUP,
+    },
     relationships: { roleprivileges_association: nn('privilege', 'roleid', 'privilegeid', 'roleprivileges') },
+  },
+  roletemplate: {
+    set: 'roletemplates',
+    id: 'roletemplateid',
+    name: 'name',
+    schemaName: 'RoleTemplate',
+    fields: { roletemplateid: GUID, name: TEXT },
   },
   systemuserroles: {
     set: 'systemuserrolescollection',
@@ -328,6 +415,23 @@ export const baseCurrencyId = (organizationId) => uuidV5(organizationId, 'transa
 
 const key = (value) => guidKey(value) ?? String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
+const byPrivilegeId = (a, b) => {
+  if (a.PrivilegeId < b.PrivilegeId) return -1;
+  return a.PrivilegeId > b.PrivilegeId ? 1 : 0;
+};
+// How an owner who does not read the table is refused; `team` is null for a user (an access team: live cov3-writes
+// writes.owner-access-team).
+function ownerRefusal(idx, team) {
+  if (team && Number(team.teamtype ?? 0) === ACCESS_TEAM) return { status: 400, innerCode: '0x80048340' };
+  return !team || idx.teamRoles.get(key(team.teamid))?.length
+    ? { status: 403, innerCode: '0x80040299' }
+    : { status: 400, innerCode: '0x80042f0a' };
+}
+// The unit of an owner as the refusal of a create names it; an owner whose row names no stored unit gets no such part.
+const inBusinessUnit = (store, unitId) => {
+  const unit = store.tableRows('businessunit', { readOnly: true }).find((row) => sameId(row.businessunitid, unitId));
+  return unit ? ` in Business Unit: ${unit.name} (Id=${unitId})` : '';
+};
 const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const rootId = (organizationId) => uuidV5(organizationId, 'businessunit:root');
@@ -338,8 +442,31 @@ const declaredOnly = (values, mapping) =>
   mapping?.fields
     ? Object.fromEntries(Object.entries(values).filter(([name]) => Object.hasOwn(mapping.fields, name)))
     : values;
-export function privilegeId(organizationId, name) {
-  return uuidV5(organizationId, `privilege:${name}`);
+// Privilege names to ids of one table, kept until it gains or loses a row. A store replaces the array when it rewrites it.
+const privilegeIds = new WeakMap();
+function storedPrivilegeId(store, name) {
+  const rows = store?.state?.tables?.privilege;
+  if (!rows) return undefined;
+  let known = privilegeIds.get(rows);
+  if (known?.size !== rows.length) {
+    known = { size: rows.length, ids: new Map(rows.map((row) => [privilegeKey(row.name), key(row.privilegeid)])) };
+    privilegeIds.set(rows, known);
+  }
+  return known.ids.get(privilegeKey(name));
+}
+/** The id of a privilege: the stored row of that name (an imported organization keeps its own ids), else one made from the name. */
+export function privilegeId(organizationId, name, store) {
+  return storedPrivilegeId(store, name) ?? uuidV5(organizationId, `privilege:${name}`);
+}
+
+/** Whether the organization has a privilege of this name: a store of a few tables has no solution privileges, for one. */
+export const listsPrivilege = (store, name) => storedPrivilegeId(store, name) !== undefined;
+
+/** Microsoft's miscellaneous Merge privilege is present in imported catalogues, not the minimal local role templates. */
+export function requireMergePrivilege(store, principals, user, logical) {
+  if (!listsPrivilege(store, 'prvMerge')) return;
+  const granted = principals.privileges(user).get('prvMerge') > 0;
+  if (!granted) throw principals.deniedError(user, 'prvMerge', logical);
 }
 
 /** privilegeName('Read', 'Account') or privilegeName('read', 'Account') -> 'prvReadAccount'. */
@@ -347,13 +474,6 @@ export function privilegeName(operation, schemaName) {
   const right = OPERATION_RIGHT[operation] ?? operation;
   if (!PRIVILEGE_PREFIX[right]) throw new DataError(`Unknown privilege operation ${operation}`, 400, 'InvalidRequest');
   return PRIVILEGE_PREFIX[right] + schemaName;
-}
-
-function ownershipKind(value) {
-  if (value === undefined || value === null) return undefined;
-  if (value === 1 || /^user/i.test(String(value))) return 'user';
-  if (value === 8 || /^organi[sz]ation/i.test(String(value))) return 'org';
-  return undefined;
 }
 
 /**
@@ -383,13 +503,22 @@ function admissionRow(logical, row) {
   return businessOwned(logical) ? { ...row, ownerid: null, owningbusinessunit: row.businessunitid ?? null } : row;
 }
 
+// The table of the role templates: OwnershipType None in Microsoft's table reference, so without privileges of its own, and
+// no user changes a template. A project can have a table of this name with another ID column.
+const isRoleTemplates = (logical, mapping) =>
+  logical === 'roletemplate' && mapping?.idColumn === TABLE_DEFS.roletemplate.id;
+
 /** Dataverse OwnershipType name for metadata: the standard file's value for a standard table; else the ten security tables report BusinessOwned. */
 export function ownershipTypeName(logical, table, mapping) {
   const standard = standardTableDef(logical)?.ownershipType;
   if (standard && !table?.ownership) return standard;
+  if (isRoleTemplates(logical, mapping)) return 'None';
   if (TABLE_DEFS[logical]) return 'BusinessOwned';
   return ownershipOf(logical, table, mapping) === 'user' ? 'UserOwned' : 'OrganizationOwned';
 }
+
+/** The SchemaName of a built-in security table that the standard file may not list; undefined for another table. */
+export const securitySchemaName = (logical) => TABLE_DEFS[logical]?.schemaName;
 
 // A table's SchemaName: its Solution schema entry, else the mapping's dataverseMetadata (a Solution or metadata-API table keeps it there),
 // else the security table, else the standard file, else the capitalised logical name.
@@ -406,6 +535,7 @@ const PRIVILEGE_NOUN = {
   annotation: 'Note',
   template: 'EmailTemplate',
   activitypointer: 'Activity',
+  sharepointdocument: 'SharePointDocument',
 };
 // Platform tables the simulator's modules seed (not Solution content), by their documented SchemaName.
 const PLATFORM_NOUN = {
@@ -451,6 +581,7 @@ const INTERSECT_PARENT = {
   workflowlog: 'workflow',
   activitymimeattachment: 'activitypointer',
   solutioncomponent: 'solution',
+  solutioncomponentdefinition: 'solution',
   dependency: 'solution',
   // None-owned tables and queue membership (intersect rows), each under its parent's privileges.
   queuemembership: 'queue',
@@ -474,19 +605,29 @@ const INTERSECT_PARENT = {
 // privilege catalogue declares no privileges of its own (EntityDefinitions: OwnershipType None, Privileges []) and no parent
 // gates it, so the platform has no privilege to demand for reading it; writes stay refused.
 const PUBLIC_READ = new Set(['timezonedefinition', 'timezonerule', 'timezonelocalizedname', 'privilege']);
+// A many-to-many table has no privileges: every user reads all its rows, whatever the user may read of the two linked tables
+// (read live 2026-12-25: 17 tables, as a user who reads both, one or none of them; a user without any role was not tried). The
+// ones of the security tables follow INTERSECT_PARENT. A mapping that names an owner is an ordinary table.
+export const withoutPrivileges = (mapping) =>
+  mapping?.intersect === true &&
+  !INTERSECT_PARENT[mapping.logicalName] &&
+  ownershipOf(mapping.logicalName, undefined, mapping) === 'org';
 // Customer addresses follow their parent account or contact (objecttypecode). Without a row (create, lists) either parent's privilege passes.
 // ponytail: create (no row) checks either parent's privilege, not the body's parent; records would need to pass the body to narrow it.
 const FOLLOWS_PARENT = new Set(['activityparty', 'customeraddress']);
 const ADDRESS_PARENTS = ['account', 'contact'];
 // Activity tables (isActivity in the standard file) check the activitypointer privileges: prvReadActivity, prvCreateActivity, and so on.
 const isActivityTable = (logical) => standardTableDef(logical)?.isActivity === true;
-const privilegeParent = (logical) =>
-  INTERSECT_PARENT[logical] ??
-  (logical !== 'activitypointer' && isActivityTable(logical) ? 'activitypointer' : undefined);
+// So do custom activity tables (hosted session F1: a site granted the permissions of one through them), known by their key.
+const isActivityOf = (logical, table, mapping) =>
+  logical !== 'activitypointer' &&
+  (isActivityTable(logical) || table?.isActivity === true || mapping?.idColumn === 'activityid');
+const privilegeParent = (logical, table, mapping) =>
+  INTERSECT_PARENT[logical] ?? (isActivityOf(logical, table, mapping) ? 'activitypointer' : undefined);
 // The one resolver for a table's privilege noun. Callers that have the Solution schema entry pass it as `table`; the mapping
 // (which a Solution import fills with dataverseMetadata.schemaName) is enough on its own.
 export const privilegeNounOf = (logical, table, mapping) => {
-  const parent = privilegeParent(logical);
+  const parent = privilegeParent(logical, table, mapping);
   return parent
     ? privilegeNounOf(parent)
     : (PRIVILEGE_NOUN[logical] ?? PLATFORM_NOUN[logical] ?? schemaNameOf(logical, table, mapping));
@@ -610,10 +751,12 @@ function rowOf(store, logical, id) {
   return row;
 }
 
-function lookupRow(store, logical, id) {
-  const row = rowOf(store, logical, id);
-  return { id: row[TABLE_DEFS[logical].id], logical_name: logical, name: row[TABLE_DEFS[logical].name] ?? '' };
-}
+const refOf = (logical, row) => ({
+  id: row[TABLE_DEFS[logical].id],
+  logical_name: logical,
+  name: row[TABLE_DEFS[logical].name] ?? '',
+});
+const lookupRow = (store, logical, id) => refOf(logical, rowOf(store, logical, id));
 
 /** Owner columns for a row owned by a systemuser or team: ownerid, the matching owning column (the other null) and the owner's business unit. */
 export function ownerColumns(store, ownerRef) {
@@ -635,9 +778,10 @@ const roleIdOf = (organizationId, role) =>
   GUID_RE.test(role) ? role.toLowerCase() : uuidV5(organizationId, `role:${role}`);
 
 // An existing mapping (from a Solution or the user) is left exactly as it is: no flags, no dataverseOnly.
-function seedMappings(store) {
+export function seedMappings(store) {
   for (const [logical, def] of Object.entries(TABLE_DEFS)) {
-    store.state.mappings[logical] ??= mappingFor(logical, def);
+    const mapping = (store.state.mappings[logical] ??= mappingFor(logical, def));
+    if (logical === 'roletemplate' && !isRoleTemplates(logical, mapping)) continue;
     rowsOf(store, logical);
   }
 }
@@ -672,8 +816,81 @@ function addUser(store, organizationId, id, fields, roles) {
     businessunitid: lookupRow(store, 'businessunit', rootId(organizationId)),
     organizationid: lookupRow(store, 'organization', organizationId),
   });
+  userCalendar(store, organizationId, id);
   for (const role of roles) linkRole(store, id, roleIdByName(store, organizationId, role));
   return id;
+}
+
+// Every user has a calendar: the platform creates it with the user, one weekly rule over every day of the week that names
+// an inner calendar of one 24-hour available span (a recorded user calendar, read with GETs of calendars and their rules).
+const ALL_DAYS = 'FREQ=WEEKLY;INTERVAL=1;BYDAY=SU,MO,TU,WE,TH,FR,SA';
+const CALENDAR_GROUP = 'FC5769FC-4DE9-445d-8F4E-6E9869E60857';
+const calendarIdOf = (userId) => uuidV5(userId, 'calendar');
+function userCalendar(store, organizationId, userId) {
+  const user = rowOf(store, 'systemuser', userId);
+  if (user && !user.calendarid) writeCalendar(store, organizationId, user);
+}
+// A reset keeps the users and removes their calendars, which are written again.
+function restoreUserCalendars(store, organizationId) {
+  const present = new Set(rowsOf(store, 'calendar').map((row) => key(row.calendarid)));
+  for (const user of rowsOf(store, 'systemuser')) {
+    const named = refId(user.calendarid);
+    if (named && !present.has(key(named)) && sameId(named, calendarIdOf(user.systemuserid)))
+      writeCalendar(store, organizationId, user);
+  }
+}
+function writeCalendar(store, organizationId, user) {
+  const userId = user.systemuserid;
+  const ref = (logical, id) => ({ id, logical_name: logical, name: '' });
+  const scope = {
+    businessunitid: ref('businessunit', rootId(organizationId)),
+    organizationid: ref('organization', organizationId),
+  };
+  const outer = calendarIdOf(userId),
+    inner = uuidV5(userId, 'calendar:inner');
+  const calendars = rowsOf(store, 'calendar'),
+    rules = rowsOf(store, 'calendarrule');
+  for (const [calendarid, type] of [
+    [inner, -1],
+    [outer, 0],
+  ])
+    insertMissing(calendars, 'calendarid', {
+      calendarid,
+      type,
+      name: null,
+      description: null,
+      isshared: false,
+      primaryuserid: userId,
+      ...scope,
+    });
+  insertMissing(rules, 'calendarruleid', {
+    calendarruleid: uuidV5(inner, 'calendarrule'),
+    calendarid: ref('calendar', inner),
+    rank: 0,
+    timezonecode: -1,
+    duration: 1440,
+    offset: 0,
+    timecode: 0,
+    subcode: 1,
+    effort: 1,
+    issimple: true,
+    ...scope,
+  });
+  insertMissing(rules, 'calendarruleid', {
+    calendarruleid: uuidV5(outer, 'calendarrule'),
+    calendarid: ref('calendar', outer),
+    innercalendarid: ref('calendar', inner),
+    rank: 2,
+    timezonecode: 92,
+    duration: 1440,
+    pattern: ALL_DAYS,
+    starttime: '2000-01-01T00:00:00Z',
+    isselected: true,
+    isvaried: false,
+    groupdesignator: CALENDAR_GROUP,
+    ...scope,
+  });
+  user.calendarid = ref('calendar', outer);
 }
 
 // A role named by a user is a built-in role, a GUID, or a role row of that name (a Solution role keeps its Solution id).
@@ -682,13 +899,53 @@ function roleIdByName(store, organizationId, role) {
   return rowsOf(store, 'role').find((row) => key(row.name) === key(role))?.roleid ?? roleIdOf(organizationId, role);
 }
 
+// The isinherited of a role that states none (Learn entities/role): direct user access level and team privileges.
+const INHERITED_DEFAULT = 1;
 // Privilege depth names of a Solution role file -> privilegedepthmask (Basic 1, Local 2, Deep 4, Global 8).
 const depthMaskOf = (depth) =>
   DEPTH[Object.keys(DEPTH).find((name) => key(name) === key(depth))] ??
   (Number.isInteger(Number(depth)) && Object.values(DEPTH).includes(Number(depth)) ? Number(depth) : null);
+// The privilege rows of each role and the privileges by id while one importSolutionSecurity runs, so that it reads
+// roleprivileges once and not for each role. The roles it changes are written together at its end.
+const grantIndexes = new WeakMap();
+function withGrantIndex(store, fn) {
+  const ofRole = new Map();
+  for (const row of rowsOf(store, 'roleprivileges')) {
+    const role = key(refId(row.roleid));
+    if (ofRole.has(role)) ofRole.get(role).push(row);
+    else ofRole.set(role, [row]);
+  }
+  const index = { ofRole, changed: new Set(), privileges: new Map() };
+  for (const row of rowsOf(store, 'privilege')) index.privileges.set(key(row.privilegeid), row);
+  grantIndexes.set(store, index);
+  try {
+    const result = fn();
+    writeChangedGrants(store, index);
+    return result;
+  } finally {
+    grantIndexes.delete(store);
+  }
+}
+function writeChangedGrants(store, { ofRole, changed }) {
+  if (!changed.size) return;
+  const rows = rowsOf(store, 'roleprivileges');
+  // The rows of a role stand together, so they are taken out in runs.
+  let end = rows.length;
+  while (end > 0) {
+    let start = end;
+    while (start > 0 && changed.has(key(refId(rows[start - 1].roleid)))) start--;
+    if (start < end) rows.splice(start, end - start);
+    end = start - 1;
+  }
+  for (const role of changed) for (const row of ofRole.get(role)) rows.push(row);
+  seedRows.delete(rows); // the seed index no longer matches the rewritten rows
+}
+const grantRowsOf = (store, roleId) =>
+  grantIndexes.has(store)
+    ? (grantIndexes.get(store).ofRole.get(key(roleId)) ?? [])
+    : rowsOf(store, 'roleprivileges').filter((g) => sameId(refId(g.roleid), roleId));
 const grantSignature = (store, roleId) =>
-  rowsOf(store, 'roleprivileges')
-    .filter((g) => sameId(refId(g.roleid), roleId))
+  grantRowsOf(store, roleId)
     .map(
       (g) =>
         `${key(refId(g.privilegeid))}:${g.privilegedepthmask}${refId(g.recordfilterid) ? ':' + key(refId(g.recordfilterid)) : ''}`,
@@ -703,13 +960,14 @@ const grantSignature = (store, roleId) =>
  * `applied` mark of its securityrole layer). Shared by importSolutionSecurity and the uninstall restore.
  */
 export function applyRoleGrants(store, roleid, grants) {
-  removeWhere(rowsOf(store, 'roleprivileges'), (g) => sameId(refId(g.roleid), roleid));
-  for (const grant of grants) {
-    const id = uuidV5(roleid, grant.privilegeid);
-    rowsOf(store, 'roleprivileges').push({
-      roleprivilegeid: id,
-      roleid: lookupRow(store, 'role', roleid),
-      privilegeid: lookupRow(store, 'privilege', grant.privilegeid),
+  const index = grantIndexes.get(store);
+  const role = grants.length ? lookupRow(store, 'role', roleid) : null;
+  const written = grants.map((grant) => {
+    const privilege = index?.privileges.get(key(grant.privilegeid));
+    return {
+      roleprivilegeid: uuidV5(roleid, grant.privilegeid),
+      roleid: { ...role },
+      privilegeid: privilege ? refOf('privilege', privilege) : lookupRow(store, 'privilege', grant.privilegeid),
       privilegedepthmask: grant.mask,
       ...(grant.recordFilterId
         ? {
@@ -720,9 +978,18 @@ export function applyRoleGrants(store, roleid, grants) {
             },
           }
         : {}),
-    });
+    };
+  });
+  if (index) {
+    index.ofRole.set(key(roleid), written);
+    index.changed.delete(key(roleid)); // one that changes again is written last
+    index.changed.add(key(roleid));
+  } else {
+    const rows = rowsOf(store, 'roleprivileges');
+    removeWhere(rows, (g) => sameId(refId(g.roleid), roleid));
+    for (const row of written) rows.push(row);
+    seedRows.delete(rows); // the seed index no longer matches the rewritten rows
   }
-  seedRows.delete(rowsOf(store, 'roleprivileges')); // the seed index no longer matches the rewritten rows
   return grantSignature(store, roleid);
 }
 
@@ -747,7 +1014,7 @@ const permissionSignature = (store, profileId) =>
 /** Replaces a field security profile's fieldpermission rows and returns its permission signature (the layer's `applied` mark). */
 function applyProfilePermissions(store, profileId, permissions) {
   const rows = rowsOf(store, 'fieldpermission');
-  const profile = rowsOf(store, 'fieldsecurityprofile').find((p) => sameId(p.fieldsecurityprofileid, profileId));
+  const profile = rowOfId(store, 'fieldsecurityprofile', profileId);
   const ref = { id: profileId, logical_name: 'fieldsecurityprofile', name: profile?.name };
   removeWhere(rows, (p) => sameId(refId(p.fieldsecurityprofileid), profileId));
   for (const permission of permissions) {
@@ -760,6 +1027,7 @@ function applyProfilePermissions(store, profileId, permissions) {
       cancreate: permission.cancreate,
       canupdate: permission.canupdate,
       canreadunmasked: permission.canreadunmasked,
+      ismanaged: profile?.ismanaged === true,
     });
   }
   return permissionSignature(store, profileId);
@@ -772,16 +1040,178 @@ function removeProfile(store, profileId) {
   removeWhere(rowsOf(store, 'fieldsecurityprofile'), (p) => sameId(p.fieldsecurityprofileid, profileId));
 }
 
+const rowNamed = (store, table, column, name) => rowsOf(store, table).find((row) => key(row[column]) === key(name));
+const rowOfId = (store, table, id) => rowsOf(store, table).find((row) => sameId(row[`${table}id`], id));
+// The rule or link that a Solution names, whose file holds no id: the row of that name, or the one its import wrote and that was
+// renamed since. One that is not there gets the same id at each start of a source.
+const MASKING_NAME = { maskingrule: 'name', attributemaskingrule: 'uniquename' };
+const maskingId = (store, org, table, name) =>
+  rowNamed(store, table, MASKING_NAME[table], name)?.[`${table}id`] ??
+  Object.values(store.state.dataverse?.managedLayers ?? {}).find(
+    (record) => record.kind === table && key(record.name) === key(name),
+  )?.logical ??
+  uuidV5(org, `${table}:${key(name)}`);
+// The rule of a link: the file of a link names only the folder of its rule.
+function ruleOfLink(store, org, folder) {
+  const isOfFolder = (name) => key(archiveFolder(name)) === key(folder);
+  const row =
+    rowNamed(store, 'maskingrule', 'name', folder) ??
+    rowsOf(store, 'maskingrule').find(({ name }) => isOfFolder(name)) ??
+    Object.values(store.state.dataverse?.managedLayers ?? {}).find(
+      (record) => record.kind === 'maskingrule' && isOfFolder(record.name),
+    );
+  const id = row?.maskingruleid ?? row?.logical ?? maskingId(store, org, 'maskingrule', folder);
+  return { id, logical_name: 'maskingrule', name: row?.name ?? folder };
+}
+// ImportSolution gives it a new id (recorded 2026-12-24, two runs), also where it was deleted: its layers move there.
+function importedMaskingId(store, org, table, name, solutionId) {
+  const known = maskingId(store, org, table, name);
+  if (!solutionId || rowOfId(store, table, known)) return known;
+  const id = randomUUID();
+  const layers = store.state.dataverse?.managedLayers ?? {};
+  const record = layers[layerKey(org, table, known)];
+  if (record) {
+    delete layers[layerKey(org, table, known)];
+    layers[layerKey(org, table, id)] = { ...record, logical: id };
+  }
+  return id;
+}
+
+// A component of one row. Its signature is the list of what its Solution defines, as JSON.
+const rowSecurity = (table, columns) => ({
+  row: (store, id) => rowOfId(store, table, id),
+  signature: (store, id) => {
+    const row = rowOfId(store, table, id);
+    return JSON.stringify(columns.map((name) => refId(row?.[name]) ?? null));
+  },
+  apply(store, id, body) {
+    insertMissing(rowsOf(store, table), `${table}id`, { [`${table}id`]: id });
+    Object.assign(rowOfId(store, table, id), body);
+    return this.signature(store, id);
+  },
+  // What a definition says of each part, to compare it with the one of the next start.
+  parts: (id, body) => Object.fromEntries(columns.map((name) => [name, refId(body[name]) ?? null])),
+  only: (body, isChanged) => Object.fromEntries(Object.entries(body).filter(([name]) => isChanged(name))),
+  remove: (store, id) => removeWhere(rowsOf(store, table), (row) => sameId(row[`${table}id`], id)),
+});
+// A short mark of a list of privileges or permissions in any order, without the ones that the platform adds to an import.
+const grantsMark = (id, grants) =>
+  uuidV5(
+    key(id),
+    grants
+      .filter((grant) => !grant.ofPlatform)
+      .map((grant) => JSON.stringify(grant))
+      .sort()
+      .join('|'),
+  );
+// A role or profile: its own row and the rows of what it gives. A body is { row, grants }; an older state file holds the grants
+// alone, which say nothing of a row that was deleted.
+const grantingSecurity = (table, columns, { apply, remove, signature }) => {
+  const own = rowSecurity(table, columns);
+  return {
+    row: own.row,
+    columns,
+    signature: (store, id) => JSON.stringify([signature(store, id), ...JSON.parse(own.signature(store, id))]),
+    apply(store, id, body) {
+      const { row, grants } = Array.isArray(body) ? { grants: body } : body;
+      if (row) own.apply(store, id, row);
+      if (grants && rowOfId(store, table, id)) apply(store, id, grants);
+      return this.signature(store, id);
+    },
+    parts: (id, { row, grants }) => ({ ...own.parts(id, row), grants: grantsMark(id, grants) }),
+    only: ({ row, grants }, isChanged) => ({
+      row: own.only(row, isChanged),
+      ...(isChanged('grants') ? { grants } : {}),
+    }),
+    remove,
+  };
+};
+
 /** The one security-layer table: how popLayers restores a lower layer's body ([apply]) or removes the component ([remove]). */
 export const SECURITY_LAYERS = Object.freeze({
-  securityrole: { apply: applyRoleGrants, remove: removeRoleGrants, signature: grantSignature },
-  fieldsecurityprofile: { apply: applyProfilePermissions, remove: removeProfile, signature: permissionSignature },
+  securityrole: grantingSecurity('role', ['name', 'description', 'isinherited'], {
+    apply: applyRoleGrants,
+    remove: removeRoleGrants,
+    signature: grantSignature,
+  }),
+  fieldsecurityprofile: grantingSecurity('fieldsecurityprofile', ['name', 'description'], {
+    apply: applyProfilePermissions,
+    remove: removeProfile,
+    signature: permissionSignature,
+  }),
+  maskingrule: rowSecurity('maskingrule', [
+    'regularexpression',
+    'maskedcharacter',
+    'name',
+    'displayname',
+    'description',
+  ]),
+  attributemaskingrule: rowSecurity('attributemaskingrule', ['entityname', 'attributelogicalname', 'maskingruleid']),
 });
+const SECURITY_TABLE = { securityrole: 'role' };
+/** The table of a component of SECURITY_LAYERS. */
+export const securityTableOf = (kind) => SECURITY_TABLE[kind] ?? kind;
+const layerKey = (org, kind, id) => key(uuidV5(org, `${kind}:${id}`));
+const layerRecord = (store, org, kind, id) => store.state.dataverse?.managedLayers?.[layerKey(org, kind, id)];
+
+// Whether the component is still as its last import left it. The mark of an older state file has fewer members: of a masking
+// rule only its expression and character; of a role or profile only its grants, not as JSON. The import wrote the name then,
+// but never the members after it, so a value there is a person's.
+function isUnchanged(applied, present) {
+  const now = JSON.parse(present);
+  if (applied.startsWith('[')) return JSON.parse(applied).every((member, index) => member === now[index]);
+  const [grants, , ...unwritten] = now;
+  return grants === applied && unwritten.every((member) => member === null);
+}
+
+// Applies a definition to a present component and keeps the columns it does not state. The mark keeps what it said of these
+// columns before, so a value that a person gave them still counts as a change at the next start. Answers the new mark.
+function applyStated(store, kind, id, { applied, body, unstated }) {
+  const security = SECURITY_LAYERS[kind];
+  const row = rowOfId(store, securityTableOf(kind), id);
+  const kept = Object.fromEntries(unstated.filter((name) => row[name] !== undefined).map((name) => [name, row[name]]));
+  const earlier = applied?.startsWith('[') ? JSON.parse(applied) : [];
+  const mark = JSON.parse(security.apply(store, id, body));
+  Object.assign(row, kept);
+  for (const name of unstated) {
+    const at = security.columns.indexOf(name) + 1; // the grants come first
+    if (at < earlier.length) mark[at] = earlier[at];
+  }
+  return JSON.stringify(mark);
+}
+
+// Applies the definition of a source to a present component that no person changed: only the parts that the source says
+// otherwise than at the last start (`defined`), so what an import wrote over the others stays. A state file of an earlier
+// version has no `defined`, and one that never had a column has it undefined: the source gives these.
+function applyChanged(store, { kind, applied, defined }, id, body) {
+  const security = SECURITY_LAYERS[kind];
+  const said = security.parts(id, body);
+  const row = security.row(store, id);
+  const isChanged = (name) =>
+    Object.hasOwn(said, name) && (said[name] !== defined?.[name] || (name !== 'grants' && row[name] === undefined));
+  return Object.keys(said).some(isChanged) ? security.apply(store, id, security.only(body, isChanged)) : applied;
+}
+
+// Applies a definition to the component of `record`, unless a person changed that one: then only an import with `unstated` does.
+function applyDefinition(store, record, id, { body, managed, imported, unstated }) {
+  const security = SECURITY_LAYERS[record.kind];
+  const present = Boolean(security.row(store, id));
+  const { applied } = record;
+  const customized = applied != null && present && !isUnchanged(applied, security.signature(store, id));
+  if (present && unstated) record.applied = applyStated(store, record.kind, id, { applied, body, unstated });
+  else if (!customized)
+    record.applied = present && !imported ? applyChanged(store, record, id, body) : security.apply(store, id, body);
+  // What a source says is only noted once it is applied: a changed component takes it at the first start after the change is undone.
+  if (!imported && !customized) record.defined = security.parts(id, body);
+  record.activeOnTop = customized && !(managed && unstated); // a managed definition that won over the change has none on top
+}
 
 // A managed definition is a layer on the component's stack; it is applied unless the component was changed after its last
-// import (an unmanaged layer on top, activeOnTop), which stays. An unmanaged definition is applied the same way but adds no layer.
-function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body }) {
-  const { apply, signature } = SECURITY_LAYERS[kind];
+// import (an unmanaged layer on top, activeOnTop), which stays. A component whose row is gone comes back whole: a role without
+// its privileges, or a column without its mask, is not what the Solution defines. An unmanaged definition is applied the same
+// way but adds no layer. `unstated` (the columns that the definition does not name) marks one that wins over a change: what it
+// names is applied, and the rest stays.
+function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, body, imported, unstated = null }) {
   let dataverse = store.state.dataverse;
   if (dataverse == null) {
     dataverse = {};
@@ -792,7 +1222,7 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     layers = {};
     dataverse.managedLayers = layers;
   }
-  const record = (layers[key(uuidV5(org, `${kind}:${id}`))] ??= {
+  const record = (layers[layerKey(org, kind, id)] ??= {
     kind,
     logical: id,
     name,
@@ -800,9 +1230,7 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
     activeOnTop: false,
     seq: 0,
   });
-  const customized = record.applied != null && signature(store, id) !== record.applied;
-  if (!customized) record.applied = apply(store, id, body);
-  record.activeOnTop = customized;
+  applyDefinition(store, record, id, { body, managed, imported, unstated });
   const entry = { solutionid, version: null, body, seq: 0 };
   const at = record.stack.findIndex((item) => sameId(item.solutionid, solutionid));
   if (managed) {
@@ -811,46 +1239,158 @@ function pushSecurityLayer(store, org, kind, id, name, managed, { solutionid, bo
   }
 }
 
+const SECURITY_LABEL = { role: 'role', fieldsecurityprofile: 'column security profile' };
+// A finding for each name that an imported role or profile shares with another one of its business unit: they stay two, as
+// their ids differ.
+function nameConflicts(store, table, imported) {
+  if (!imported.size) return [];
+  const named = new Map();
+  for (const row of rowsOf(store, table)) {
+    const name = JSON.stringify([key(refId(row.businessunitid)), key(row.name)]);
+    named.set(name, [...(named.get(name) ?? []), row]);
+  }
+  return [...named.values()]
+    .filter((rows) => rows.length > 1 && rows.some((row) => imported.has(key(row[`${table}id`]))))
+    .map((rows) => {
+      const ids = rows.map((row) => row[`${table}id`]);
+      return {
+        code: 'SOLUTION_SECURITY_NAME_CONFLICT',
+        severity: 'warning',
+        [table === 'role' ? 'role' : 'profile']: rows[0].name,
+        ids,
+        message: `${rows.length} ${SECURITY_LABEL[table]}s are named ${rows[0].name} and have different ids: ${ids.join(', ')}. Each stays a component of its own, and a setting that names one can mean either. Give them different names, or the same id if they are one.`,
+      };
+    });
+}
+
+/** Whether a Solution source defines anything that importSolutionSecurity imports. */
+export const hasSolutionSecurity = (source) =>
+  ['securityRoles', 'fieldSecurityProfiles', 'maskingRules', 'maskingRuleLinks'].some((name) => source?.[name]?.length);
+
 /**
  * Imports Solution security definitions (solution-inventory.mjs securityDefinitions) into the security tables:
  * - a role row under the root business unit, keeping the Solution's role id, with its roleprivileges resolved by privilege name;
- *   an unknown privilege name is skipped and reported (SOLUTION_ROLE_PRIVILEGE_UNKNOWN), never granted;
- * - a field security profile row, keeping its Solution id, with its fieldpermission rows.
+ *   an unknown privilege name is skipped and reported (SOLUTION_ROLE_PRIVILEGE_UNKNOWN), never granted; a name that another role
+ *   of another id has is reported (SOLUTION_SECURITY_NAME_CONFLICT), as it is of a profile;
+ * - a field security profile row, keeping its Solution id, with its fieldpermission rows;
+ * - a masking rule row and the row of each link to a column. Their files have no ids: a row is found by its name.
  * Users and teams get the roles and profiles from project data (settings users' roles, /_sim/, the Web API associations).
  * A managed definition is a layer on the role's stack (state.dataverse.managedLayers, kind securityrole): a new definition
  * replaces the privilege set (the platform's replace behavior for custom security roles) unless the
- * role was changed after the last import (AddPrivilegesRole, ReplacePrivilegesRole: an unmanaged layer on top), which stays.
- * An unmanaged definition is applied when the role is new or unchanged since its last import. Returns the diagnostics.
+ * role was changed after the last import (AddPrivilegesRole, ReplacePrivilegesRole, an update: an unmanaged layer on top), which
+ * stays. An unmanaged definition of a Solution source is applied when the role is new, deleted or unchanged since its last
+ * import. ImportSolution (`solutionId`) of an unmanaged role, or of a managed one over a role that no managed Solution has,
+ * replaces its name, privileges and a stated description or isinherited, whatever changed since, and keeps the ones it does not
+ * state (recorded 2026-12-24, two runs each; the name was not tried). Profiles and masking rules were not recorded: they
+ * follow the rule of a source. Returns the diagnostics.
  */
 export function importSolutionSecurity(
   store,
   organizationId,
-  { securityRoles = [], fieldSecurityProfiles = [] } = {},
+  { securityRoles = [], fieldSecurityProfiles = [], maskingRules = [], maskingRuleLinks = [] } = {},
   { solutionId = null } = {},
 ) {
   const org = organizationId,
     root = rootId(org);
   const diagnostics = [];
   const privileges = new Map(rowsOf(store, 'privilege').map((row) => [key(row.name), row]));
-  for (const role of securityRoles) importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics);
-  const profileRows = rowsOf(store, 'fieldsecurityprofile');
-  for (const profile of fieldSecurityProfiles) importSecurityProfile(store, org, solutionId, profileRows, profile);
+  if (securityRoles.length)
+    withGrantIndex(store, () => {
+      for (const role of securityRoles) importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics);
+    });
+  for (const profile of fieldSecurityProfiles) importSecurityProfile(store, org, solutionId, profile);
+  diagnostics.push(
+    ...nameConflicts(store, 'role', new Set(securityRoles.map((role) => importedRoleId(org, role)))),
+    ...nameConflicts(
+      store,
+      'fieldsecurityprofile',
+      new Set(fieldSecurityProfiles.map((profile) => importedProfileId(org, profile))),
+    ),
+  );
+  for (const rule of maskingRules) importMaskingRule(store, org, solutionId, rule);
+  for (const link of maskingRuleLinks) importMaskingRuleLink(store, org, solutionId, link);
   return diagnostics;
 }
+// Whether a managed Solution other than `solutionid` has a layer of the component.
+const isOwned = (store, org, kind, id, solutionid) =>
+  Boolean(layerRecord(store, org, kind, id)?.stack.some((entry) => !sameId(entry.solutionid, solutionid)));
+// What an import writes about the Solution of a component. Only a managed one owns it: an unmanaged Solution lists it. A
+// component that a managed Solution has stays managed (recorded for a role, 2026-12-24, two runs).
+function ownerOf(store, org, kind, id, { managed, solution }, solutionId) {
+  if (managed === true) return { ismanaged: true, ...(solutionId ? { solutionid: solutionId } : {}) };
+  if (isOwned(store, org, kind, id, solutionId ?? solution ?? null)) return { ismanaged: true };
+  return { ismanaged: false, ...(solutionId ? { solutionid: null } : {}) };
+}
+function importMaskingRule(store, org, solutionId, rule) {
+  const id = importedMaskingId(store, org, 'maskingrule', rule.name, solutionId);
+  pushSecurityLayer(store, org, 'maskingrule', id, rule.name, rule.managed === true, {
+    solutionid: solutionId ?? rule.solution ?? null,
+    imported: Boolean(solutionId),
+    body: {
+      name: rule.name,
+      displayname: rule.displayName === undefined ? rule.name : rule.displayName, // null: the file has an emptied one
+      description: rule.description ?? null,
+      regularexpression: rule.regularExpression,
+      maskedcharacter: rule.maskedCharacter,
+      ...ownerOf(store, org, 'maskingrule', id, rule, solutionId),
+    },
+  });
+}
+// A link whose rule is not known keeps its row, so the column reads null (dataverse-fls.mjs ruleOf) and never clear. It
+// replaces no link that the column has.
+function importMaskingRuleLink(store, org, solutionId, link) {
+  const ofColumn = (row) => key(row.entityname) === link.entity && key(row.attributelogicalname) === link.attribute;
+  if (!link.rule && rowsOf(store, 'attributemaskingrule').some(ofColumn)) return;
+  const id = importedMaskingId(store, org, 'attributemaskingrule', link.name, solutionId);
+  pushSecurityLayer(store, org, 'attributemaskingrule', id, link.name, link.managed === true, {
+    solutionid: solutionId ?? link.solution ?? null,
+    imported: Boolean(solutionId),
+    body: {
+      uniquename: link.name,
+      entityname: link.entity,
+      attributelogicalname: link.attribute,
+      maskingruleid: link.rule ? ruleOfLink(store, org, link.rule) : null,
+      ...ownerOf(store, org, 'attributemaskingrule', id, link, solutionId),
+    },
+  });
+}
+const importedRoleId = (org, role) =>
+  key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
+const importedProfileId = (org, profile) =>
+  profile.id && GUID_RE.test(profile.id) ? key(profile.id) : uuidV5(org, `fieldsecurityprofile:${key(profile.name)}`);
+/** The roles and profiles that importSolutionSecurity imports, as the solution components addSolutionComponents takes. */
+export function securityComponents(organizationId, { securityRoles = [], fieldSecurityProfiles = [] }) {
+  const component = (kind, type, id) => ({ kind, logical: kind, name: id, id, type });
+  return [
+    ...securityRoles.map((role) => component('role', 20, importedRoleId(organizationId, role))),
+    ...fieldSecurityProfiles.map((profile) =>
+      component('fieldsecurityprofile', 70, importedProfileId(organizationId, profile)),
+    ),
+  ];
+}
+// Which solution owns a role or profile is no change of a person: it follows the import also when the rest stays.
+function importGranting(store, org, kind, id, definition, solutionId, { row, grants, stated }) {
+  const table = securityTableOf(kind);
+  const owner = ownerOf(store, org, kind, id, definition, solutionId);
+  // An import wins over what a person changed. How a managed one updates a changed component that is managed is not recorded.
+  const wins = solutionId && (definition.managed !== true || !isOwned(store, org, kind, id, null));
+  pushSecurityLayer(store, org, kind, id, definition.name, definition.managed === true, {
+    solutionid: solutionId ?? definition.solution ?? null,
+    imported: Boolean(solutionId),
+    body: { row: { name: definition.name, description: definition.description ?? null, ...row, ...owner }, grants },
+    ...(wins ? { unstated: Object.keys(stated).filter((name) => stated[name] == null) } : {}),
+  });
+  Object.assign(rowOfId(store, table, id), owner);
+}
+// The four privileges for SharePoint; one that the ZIP names keeps the depth it has there.
+function addSharePointGrants(grants, privileges) {
+  for (const name of SHAREPOINT_PRIVILEGES) {
+    const found = privileges.get(key(name));
+    if (found && !grants.some((grant) => sameId(grant.privilegeid, found.privilegeid)))
+      grants.push({ privilegeid: found.privilegeid, mask: DEPTH.Global, ofPlatform: true });
+  }
+}
 function importSecurityRole(store, org, root, role, solutionId, privileges, diagnostics) {
-  const roleid = key(role.id ?? '') && GUID_RE.test(role.id) ? key(role.id) : roleIdOf(org, role.name);
-  insertMissing(rowsOf(store, 'role'), 'roleid', {
-    roleid,
-    name: role.name,
-    businessunitid: lookupRow(store, 'businessunit', root),
-    organizationid: lookupRow(store, 'organization', org),
-  });
-  const row = rowsOf(store, 'role').find((r) => sameId(r.roleid, roleid));
-  Object.assign(row, {
-    name: role.name,
-    ismanaged: role.managed === true,
-    ...(solutionId ? { solutionid: solutionId } : {}),
-  });
   const grants = [];
   for (const privilege of role.privileges ?? []) {
     const found = privileges.get(key(privilege.name)),
@@ -867,28 +1407,25 @@ function importSecurityRole(store, org, root, role, solutionId, privileges, diag
     }
     grants.push({ privilegeid: found.privilegeid, mask });
   }
-  pushSecurityLayer(store, org, 'securityrole', roleid, role.name, role.managed === true, {
-    solutionid: solutionId ?? role.solution ?? null,
-    body: grants,
+  const id = importedRoleId(org, role);
+  // A source puts nothing into its roles. One that ImportSolution brought too keeps what the import put there.
+  if (solutionId || layerRecord(store, org, 'securityrole', id)?.imported) addSharePointGrants(grants, privileges);
+  importGranting(store, org, 'securityrole', id, role, solutionId, {
+    stated: { description: role.description, isinherited: role.isInherited },
+    row: {
+      isinherited: role.isInherited ?? INHERITED_DEFAULT,
+      businessunitid: lookupRow(store, 'businessunit', root),
+      organizationid: org,
+    },
+    grants,
   });
+  if (solutionId) layerRecord(store, org, 'securityrole', id).imported = true;
 }
-function importSecurityProfile(store, org, solutionId, profileRows, profile) {
-  const profileId =
-    profile.id && GUID_RE.test(profile.id) ? key(profile.id) : uuidV5(org, `fieldsecurityprofile:${key(profile.name)}`);
-  let row = profileRows.find((p) => sameId(p.fieldsecurityprofileid, profileId));
-  if (!row) {
-    row = { fieldsecurityprofileid: profileId };
-    profileRows.push(row);
-  }
-  Object.assign(row, {
-    name: profile.name,
-    ismanaged: profile.managed === true,
-    ...(solutionId ? { solutionid: solutionId } : {}),
-  });
+function importSecurityProfile(store, org, solutionId, profile) {
   // The definition replaces the profile's permissions, as a managed import replaces a role's privileges.
-  pushSecurityLayer(store, org, 'fieldsecurityprofile', profileId, profile.name, profile.managed === true, {
-    solutionid: solutionId ?? profile.solution ?? null,
-    body: profile.permissions ?? [],
+  importGranting(store, org, 'fieldsecurityprofile', importedProfileId(org, profile), profile, solutionId, {
+    stated: { description: profile.description },
+    grants: profile.permissions ?? [],
   });
 }
 
@@ -958,18 +1495,25 @@ export function isInteractiveUser(row) {
  * principalobjectaccess, customeraddress, ...) have none. Platform tables keep theirs: the simulator's modules (custom API,
  * team templates, audit) check them.
  */
-export const hasTablePrivileges = (logical) =>
-  standardTableDef(logical)?.ownershipType !== 'None' || PLATFORM_TABLES.has(logical);
+export const hasTablePrivileges = (logical, mapping) =>
+  standardTableDef(logical)?.ownershipType !== 'None'
+    ? !isRoleTemplates(logical, mapping)
+    : PLATFORM_TABLES.has(logical);
 
 /** Table list for privilege generation: mapped tables, the ten security tables and schema tables. */
-function tableInfo(store, schema) {
+function tableInfo(store, schema, { manyToMany = false } = {}) {
   const source = typeof schema === 'function' ? schema() : schema;
   const byName = new Map(Object.values(source?.tables ?? {}).map((t) => [t.logicalName, t]));
   const names = new Set([...Object.keys(store.state.mappings), ...Object.keys(TABLE_DEFS), ...byName.keys()]);
   return [...names]
-    .filter((logical) => !INTERSECT_PARENT[logical] && hasTablePrivileges(logical))
+    .filter(
+      (logical) =>
+        !INTERSECT_PARENT[logical] &&
+        hasTablePrivileges(logical, untrackedMember(store.state.mappings, logical)) &&
+        (manyToMany || !withoutPrivileges({ ...untrackedMember(store.state.mappings, logical), logicalName: logical })),
+    )
     .map((logical) => {
-      const mapping = store.state.mappings[logical],
+      const mapping = untrackedMember(store.state.mappings, logical),
         meta = mapping?.dataverseMetadata;
       // A table made through the metadata API has no schema entry: its SchemaName is kept on the mapping.
       const table = byName.get(logical) ?? (meta?.schemaName ? { schemaName: meta.schemaName } : undefined);
@@ -978,6 +1522,7 @@ function tableInfo(store, schema) {
         own: ownershipOf(logical, byName.get(logical), mapping),
         schemaName: privilegeNounOf(logical, table, mapping),
         created: meta?.createdByMetadataApi === true,
+        activity: isActivityOf(logical, table, mapping),
       };
     });
 }
@@ -992,12 +1537,12 @@ function templateGrants(p) {
   if (!p.right && SYSTEM_ADMINISTRATOR_ONLY.has(p.name)) return [['System Administrator', DEPTH.Global]];
   if (ADMIN_ONLY_TABLES.has(p.table)) return [['System Administrator', DEPTH.Global]];
   const customizer =
-    p.right && (CUSTOMIZER_BASIC.has(p.table) || isActivityTable(p.table)) ? DEPTH.Basic : DEPTH.Global;
+    p.right && (CUSTOMIZER_BASIC.has(p.table) || p.activity || isActivityTable(p.table)) ? DEPTH.Basic : DEPTH.Global;
   const admins = [
     ['System Administrator', DEPTH.Global],
     ['System Customizer', customizer],
   ];
-  if (!p.right) return admins;
+  if (!p.right) return DEFINITION_READS.has(p.name) ? [...admins, ['Basic User', DEPTH.Global]] : admins;
   // Assumed: a table made at run time (metadata API or Solution import) gets the admin and customizer roles only; Basic User needs a grant.
   if (p.created) return admins;
   if (PLATFORM_TABLES.has(p.table)) {
@@ -1010,16 +1555,20 @@ function templateGrants(p) {
   return p.right === 'Read' && p.table !== 'principalobjectaccess' ? [...admins, ['Basic User', DEPTH.Global]] : admins;
 }
 
+// prvAssignRole gives and takes security roles (recorded 2026-12-23, two runs).
+const hasRight = (table, right) =>
+  table.own === 'user' || !ORGANIZATION_EXCLUDED.has(right) || (table.logical === 'role' && right === 'Assign');
 /** The privileges a table gets: eight for user-owned tables, six for organization-owned ones (no Assign or Share). */
 function tablePrivilegesOf(table) {
   return Object.keys(ACCESS_RIGHTS)
-    .filter((right) => table.own === 'user' || !ORGANIZATION_EXCLUDED.has(right))
+    .filter((right) => hasRight(table, right))
     .map((right) => ({
       right,
       name: privilegeName(right, table.schemaName),
       own: table.own,
       table: table.logical,
       created: table.created,
+      activity: table.activity,
     }));
 }
 
@@ -1027,10 +1576,14 @@ const roleIdsOf = (organizationId) =>
   Object.fromEntries(ROLE_NAMES.map((role) => [role, roleIdOf(organizationId, role)]));
 
 // Insert-only: privileges and role grants that already exist are left as they are, so this is idempotent.
-function grantPrivileges(store, org, privileges) {
+function grantPrivileges(store, org, privileges, { seeding = false } = {}) {
+  // An imported privilege carries its native row id. Beside such a list, what Mirage seeds for its own tables works here but is
+  // no privilege of the organization: `localonly` (private, not a declared column) keeps it out of native counts and lists.
+  const localonly = seeding && rowsOf(store, 'privilege').some((row) => row.privilegerowid);
   const roleIds = roleIdsOf(org);
-  for (const p of privileges) {
-    const id = privilegeId(org, p.name),
+  const ids = privileges.map((p) => privilegeId(org, p.name, store));
+  for (const [at, p] of privileges.entries()) {
+    const id = ids[at],
       userOwned = p.own === 'user';
     insertMissing(rowsOf(store, 'privilege'), 'privilegeid', {
       privilegeid: id,
@@ -1043,6 +1596,7 @@ function grantPrivileges(store, org, privileges) {
       canbeentityreference: false,
       canbeparententityreference: false,
       canberecordfilter: false,
+      ...(localonly ? { localonly } : {}),
     });
     for (const [role, depth] of templateGrants(p)) {
       insertMissing(rowsOf(store, 'roleprivileges'), 'roleprivilegeid', {
@@ -1053,6 +1607,35 @@ function grantPrivileges(store, org, privileges) {
       });
     }
   }
+}
+
+// The roles, field security profiles and masking rules of the Solution sources (buildSolutionSchema).
+function seedSolutionSecurity(store, org, source) {
+  if (!hasSolutionSecurity(source)) return;
+  let dataverse = store.state.dataverse;
+  if (dataverse == null) {
+    dataverse = {};
+    store.state.dataverse = dataverse;
+  }
+  dataverse.securityDiagnostics = importSolutionSecurity(store, org, source);
+}
+
+/**
+ * What a start takes from changed Solution sources, for a reload of them (`source` is the schema that comes into force): the
+ * privileges of the tables that are new, and the roles, profiles and masking rules. The users, the built-in roles and the
+ * privileges that a person took from them stay as they are until a start.
+ */
+export function refreshSolutionSecurity(store, organizationId, source) {
+  return store.transact(() =>
+    withSeedIndexes(store, () => {
+      const known = new Set(rowsOf(store, 'privilege').map((row) => key(row.name)));
+      const added = tableInfo(store, source)
+        .flatMap(tablePrivilegesOf)
+        .filter(({ name }) => !known.has(key(name)));
+      grantPrivileges(store, organizationId, added, { seeding: true });
+      seedSolutionSecurity(store, organizationId, source);
+    }),
+  );
 }
 
 function seedSecurity(store, settings, schema) {
@@ -1080,6 +1663,22 @@ function seedSecurity(store, settings, schema) {
     parentbusinessunitid: null,
     organizationid: lookupRow(store, 'organization', org),
   });
+  // A business unit's default owner team carries the unit's name. A unit has one: a supplied default team of the root unit
+  // stands for it (live operations-actions setup.team answers one).
+  const suppliedDefault = rowsOf(store, 'team').some(
+    (t) => t.isdefault === true && sameId(refId(t.businessunitid), root),
+  );
+  if (!suppliedDefault)
+    insertMissing(rowsOf(store, 'team'), 'teamid', {
+      teamid: uuidV5(root, 'team:default'),
+      name: settings.uniqueName,
+      teamtype: 0,
+      membershiptype: 0,
+      isdefault: true,
+      systemmanaged: false,
+      businessunitid: lookupRow(store, 'businessunit', root),
+      organizationid: lookupRow(store, 'organization', org),
+    });
   // The organization's base currency: money columns report it as _transactioncurrencyid_value.
   insertMissing(rowsOf(store, 'transactioncurrency'), 'transactioncurrencyid', {
     transactioncurrencyid: baseCurrencyId(org),
@@ -1093,27 +1692,28 @@ function seedSecurity(store, settings, schema) {
   const roleIds = {};
   for (const role of ROLE_NAMES) {
     roleIds[role] = roleIdOf(org, role);
+    if (isRoleTemplates('roletemplate', store.state.mappings.roletemplate))
+      insertMissing(rowsOf(store, 'roletemplate'), 'roletemplateid', {
+        roletemplateid: ROLE_TEMPLATES[role],
+        name: role,
+      });
     insertMissing(rowsOf(store, 'role'), 'roleid', {
       roleid: roleIds[role],
       name: role,
       businessunitid: lookupRow(store, 'businessunit', root),
-      organizationid: lookupRow(store, 'organization', org),
+      organizationid: org,
       isinherited: 1,
     });
+    // A state of an earlier version has the role without its template.
+    const row = rowOf(store, 'role', roleIds[role]);
+    if (row.roletemplateid === undefined)
+      row.roletemplateid = { id: ROLE_TEMPLATES[role], logical_name: 'roletemplate' };
   }
   const privileges = GLOBAL_PRIVILEGES.map((name) => ({ right: null, name, own: null }));
   for (const table of tableInfo(store, schema)) privileges.push(...tablePrivilegesOf(table));
-  grantPrivileges(store, org, privileges);
-  // Solution roles and field security profiles (buildSolutionSchema securityRoles/fieldSecurityProfiles), before any user names them.
-  const source = typeof schema === 'function' ? schema() : schema;
-  if (source?.securityRoles?.length || source?.fieldSecurityProfiles?.length) {
-    let dataverse = store.state.dataverse;
-    if (dataverse == null) {
-      dataverse = {};
-      store.state.dataverse = dataverse;
-    }
-    dataverse.securityDiagnostics = importSolutionSecurity(store, org, source);
-  }
+  grantPrivileges(store, org, privileges, { seeding: true });
+  // Before any user names them.
+  seedSolutionSecurity(store, org, typeof schema === 'function' ? schema() : schema);
   // SYSTEM runs internal reads that need no caller privilege (dataverse-security-messages.mjs), so it holds System Administrator.
   const systemUserId = addUser(
     store,
@@ -1126,6 +1726,7 @@ function seedSecurity(store, settings, schema) {
   for (const app of settings.applications ?? []) userIds[app.appId] = applicationUser(store, settings, app);
   for (const user of settings.users ?? [])
     userIds[interactiveObjectId(settings, user)] = interactiveUser(store, settings, user);
+  restoreUserCalendars(store, org);
   return { organizationId: org, rootBusinessUnitId: root, systemUserId, roleIds, userIds };
 }
 
@@ -1154,10 +1755,13 @@ export function stampSeededOwnership(store, settings, { schema } = {}) {
     const owner = ownerColumns(store, { id: systemId, logical_name: 'systemuser' });
     let changed = 0;
     for (const { logical, own } of tableInfo(store, schema)) {
-      const rows = store.state.tables[logical];
+      // Looking hands no table out (state-tracking.mjs): only one with a row to fill counts as taken by this transaction.
+      const rows = untrackedMember(store.state.tables, logical);
       if (TABLE_DEFS[logical] || !rows?.length) continue;
       const columns = seededOwnershipColumns(store, schema, logical, own);
-      if (columns) changed += stampSeededRows(rows, columns, user, owner);
+      if (!columns) continue;
+      if (rows.some((row) => lacksSeededOwnership(row, columns, user, owner)))
+        changed += stampSeededRows(store.state.tables[logical], columns, user, owner);
     }
     return changed;
   });
@@ -1167,7 +1771,7 @@ export function stampSeededOwnership(store, settings, { schema } = {}) {
 function seededOwnershipColumns(store, schema, logical, own) {
   // Only columns the table declares (mapping fields or field metadata, Solution attributes): a seeded row never gains
   // a column its table does not have.
-  const mapping = store.state.mappings[logical];
+  const mapping = untrackedMember(store.state.mappings, logical);
   // The simulated platform's own tables (dataverseOnly stand-ins: message catalogue, solutions, processes, custom
   // APIs) are seeded by the runtime, not by a dataset; a table made through the metadata API is a business table.
   if (mapping?.dataverseOnly === true && mapping.dataverseMetadata?.createdByMetadataApi !== true) return null;
@@ -1191,15 +1795,16 @@ function missingSeededOwnership(row, { created, modified, ownedRow, declared }, 
   return missing;
 }
 
+const lacksSeededOwnership = (row, ...seeded) =>
+  Boolean(row) && typeof row === 'object' && Object.keys(missingSeededOwnership(row, ...seeded)).length > 0;
+
 // Fills the missing creator and owner columns of a table's rows in place; returns the number of rows changed.
 function stampSeededRows(rows, columns, user, owner) {
   let changed = 0;
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index];
-    if (!row || typeof row !== 'object') continue;
-    const missing = missingSeededOwnership(row, columns, user, owner);
-    if (!Object.keys(missing).length) continue;
-    rows[index] = { ...row, ...structuredClone(missing) };
+    if (!lacksSeededOwnership(row, columns, user, owner)) continue;
+    rows[index] = { ...row, ...structuredClone(missingSeededOwnership(row, columns, user, owner)) };
     changed++;
   }
   return changed;
@@ -1224,9 +1829,10 @@ export function grantTablePrivileges(store, organizationId, logical, { schema } 
 
 /** Removes a table's privileges and the role grants on them. Call before its mapping is deleted (the names come from the mapping). */
 export function revokeTablePrivileges(store, organizationId, logical) {
-  const table = tableInfo(store, undefined).find((t) => t.logical === logical);
+  // A state of an earlier release holds privileges of many-to-many tables too.
+  const table = tableInfo(store, undefined, { manyToMany: true }).find((t) => t.logical === logical);
   if (!table) return;
-  const ids = new Set(tablePrivilegesOf(table).map((p) => privilegeId(organizationId, p.name)));
+  const ids = new Set(tablePrivilegesOf(table).map((p) => privilegeId(organizationId, p.name, store)));
   removeWhere(rowsOf(store, 'roleprivileges'), (g) => ids.has(key(refId(g.privilegeid))));
   removeWhere(rowsOf(store, 'privilege'), (p) => ids.has(key(p.privilegeid)));
 }
@@ -1490,7 +2096,7 @@ const revisionOf = (store, tables) =>
 
 function buildShares(store) {
   const shares = new Map(),
-    rows = store.tableRows('principalobjectaccess');
+    rows = store.tableRows('principalobjectaccess', { readOnly: true });
   countWork(store, 'rowsVisited', rows.length);
   for (const s of rows) {
     const k = key(s.objectid);
@@ -1535,6 +2141,7 @@ function buildIndex(store) {
     byDomain: new Map(),
     roles: new Map(),
     privNames: new Map(),
+    localPrivileges: new Set(),
     spellings: new Map(),
     grants: new Map(),
     direct: new Map(),
@@ -1544,6 +2151,9 @@ function buildIndex(store) {
     roleSets: new Map(),
     grantSets: new Map(),
     chains: new Map(),
+    // Manager hierarchy: the direct reports of each user, and per manager the reports it reaches.
+    reports: new Map(),
+    managed: new Map(),
     shares: new Map(),
     // Record filters are read from the store when a record-filter grant admits a row (record-filter.mjs).
     store,
@@ -1558,16 +2168,25 @@ function buildIndex(store) {
   indexDirectRolesAndMemberships(store, idx, add);
   // Group teams (type 2 security or 3 office group) have members derived from the user's Entra group ids, not from teammembership rows.
   indexGroupMemberships(store, idx, add);
-  for (const t of store.tableRows('teamroles')) add(idx.teamRoles, key(refId(t.teamid)), key(refId(t.roleid)));
+  for (const t of store.tableRows('teamroles', { readOnly: true }))
+    add(idx.teamRoles, key(refId(t.teamid)), key(refId(t.roleid)));
   indexBusinessUnitChildren(store, idx, add);
-  // Org settings (hierarchySecurity) live on the organization row.
-  const org = organizationRecord(store),
-    depth = Number(org?.hierarchysecuritydepth);
-  idx.hierarchy = {
-    enabled: org?.hierarchysecurityenabled === true,
+  for (const [id, user] of idx.users) {
+    const manager = key(refId(user.parentsystemuserid));
+    if (manager) add(idx.reports, manager, id);
+  }
+  idx.hierarchy = hierarchySecurityOf(organizationRecord(store));
+  return idx;
+}
+// The hierarchical security model of the organization row. The hierarchysecurity* columns are the ones that state files written
+// before the platform's columns were read hold. The position model excludes the manager model and is not simulated.
+function hierarchySecurityOf(org) {
+  const enabled = org?.ishierarchicalsecuritymodelenabled ?? org?.hierarchysecurityenabled,
+    depth = Number(org?.maxdepthforhierarchicalsecuritymodel ?? org?.hierarchysecuritydepth);
+  return {
+    enabled: enabled === true && org.usepositionhierarchy !== true,
     depth: Number.isInteger(depth) && depth > 0 ? depth : DEFAULT_HIERARCHY_DEPTH,
   };
-  return idx;
 }
 function indexUsers(store, idx) {
   for (const u of store.tableRows('systemuser')) {
@@ -1581,12 +2200,14 @@ function indexTeamsAndRoles(store, idx) {
   for (const t of store.tableRows('team')) idx.teamRows.set(key(t.teamid), t);
   for (const r of store.tableRows('role')) idx.roles.set(key(r.roleid), r);
 }
+// Only values of these rows are kept, not the rows: a transaction does not take the tables for the index.
 function indexPrivilegesAndGrants(store, idx, add) {
-  for (const p of store.tableRows('privilege')) {
+  for (const p of store.tableRows('privilege', { readOnly: true })) {
     idx.privNames.set(key(p.privilegeid), p.name);
+    if (p.localonly) idx.localPrivileges.add(key(p.privilegeid));
     add(idx.spellings, privilegeKey(p.name), p.name);
   }
-  for (const g of store.tableRows('roleprivileges'))
+  for (const g of store.tableRows('roleprivileges', { readOnly: true }))
     add(idx.grants, key(refId(g.roleid)), {
       privilegeId: key(refId(g.privilegeid)),
       mask: Number(g.privilegedepthmask),
@@ -1594,8 +2215,10 @@ function indexPrivilegesAndGrants(store, idx, add) {
     });
 }
 function indexDirectRolesAndMemberships(store, idx, add) {
-  for (const a of store.tableRows('systemuserroles')) add(idx.direct, key(refId(a.systemuserid)), key(refId(a.roleid)));
-  for (const m of store.tableRows('teammembership')) add(idx.teams, key(refId(m.systemuserid)), key(refId(m.teamid)));
+  for (const a of store.tableRows('systemuserroles', { readOnly: true }))
+    add(idx.direct, key(refId(a.systemuserid)), key(refId(a.roleid)));
+  for (const m of store.tableRows('teammembership', { readOnly: true }))
+    add(idx.teams, key(refId(m.systemuserid)), key(refId(m.teamid)));
 }
 /* NOSONAR */ function indexGroupMemberships(store, idx, add) {
   const groupTeams = new Map();
@@ -1619,15 +2242,19 @@ function indexBusinessUnitChildren(store, idx, add) {
 
 /** Rights shared with the user directly or through a team membership, as an AccessRights mask. */
 function sharedMask(idx, uid, rowId) {
+  const shares = idx.shares.get(key(rowId));
+  if (!shares) return 0;
   const principals = new Set([uid, ...teamsOf(idx, uid)]);
   let mask = 0;
-  for (const share of idx.shares.get(key(rowId)) ?? []) if (principals.has(share.principal)) mask |= share.mask;
+  for (const share of shares) if (principals.has(share.principal)) mask |= share.mask;
   return mask;
 }
 
 /** Whether a share gives the user `right` on the row, keyed by `idColumn`. */
 function sharedWith(idx, uid, row, idColumn, right) {
-  return row[idColumn] != null && (sharedMask(idx, uid, row[idColumn]) & ACCESS_RIGHTS[right]) !== 0;
+  return (
+    idx.shares.size > 0 && row[idColumn] != null && (sharedMask(idx, uid, row[idColumn]) & ACCESS_RIGHTS[right]) !== 0
+  );
 }
 
 function indexOf(store) {
@@ -1657,17 +2284,24 @@ function rolesOf(idx, uid) {
   return idx.roleSets.get(uid);
 }
 
-/** Adds the grants a team's own roles give (privilege name -> { id, bu, depth, teamOnly }) to `into`. Members and the team subject share it. */
+// Whether a role gives team privileges only (isinherited 0): its privileges reach team-owned rows and are not the members' own.
+const servesTeamOnly = (idx, roleId) => Number(idx.roles.get(roleId)?.isinherited ?? 1) === 0;
+
+/**
+ * Adds the grants a team's own roles give (privilege name -> { id, bu, depth, teamOnly, teamRows }) to `into`. Members and the
+ * team subject share it. `teamRows`: a grant of team privileges only that reaches the team's rows alone. That is Basic; at
+ * every other depth such a grant reaches what one with member inheritance does (recorded 2026-12-23, two runs).
+ */
 function teamGrants(idx, teamId, into) {
   const bu = key(refId(idx.teamRows.get(teamId)?.businessunitid));
   for (const role of idx.teamRoles.get(teamId) ?? []) {
-    // isinherited 0 (Team privileges only): the team's privileges reach team-owned rows only.
-    const teamOnly = Number(idx.roles.get(role)?.isinherited ?? 1) === 0;
+    const teamOnly = servesTeamOnly(idx, role);
     for (const g of idx.grants.get(role) ?? []) {
       const name = idx.privNames.get(g.privilegeId);
       if (!name) continue;
       if (!into.has(name)) into.set(name, []);
-      into.get(name).push({ id: teamId, bu, depth: g.mask, teamOnly, recordFilterId: g.recordFilterId });
+      const teamRows = teamOnly && (g.mask === DEPTH.Basic || g.mask === RECORD_FILTER_DEPTH);
+      into.get(name).push({ id: teamId, bu, depth: g.mask, teamOnly, teamRows, recordFilterId: g.recordFilterId });
     }
   }
   return into;
@@ -1705,6 +2339,8 @@ function addDirectGrants(idx, role, direct, filtered) {
 // none (record-filter.mjs). activitypointer roots the filters of every activity table.
 function recordFilterGrantAdmits(idx, user, filterIds, logical, row) {
   if (!logical) return false;
+  // Its conditions can name the time.
+  idx.store.noteOutsideRead?.();
   const filters = idx.store.tableRows('recordfilter') ?? [];
   const activity = logical !== 'activitypointer' && isActivityMapping(idx.store, logical);
   return [...filterIds].some((filterId) => {
@@ -1772,25 +2408,86 @@ function buAdmits(idx, depth, rowBu, anchorBu) {
   return depth >= DEPTH.Deep ? chainOf(idx, anchorBu).has(rowBu) : rowBu === anchorBu;
 }
 
-// A direct grant admits a row: Basic = the user's own rows and rows owned by its teams; Local/Deep = by the user's business unit; Global = all.
-function directAdmits(idx, user, depth, row) {
+// Whether a grant of `depth`, held from business unit `anchor`, covers a role grant of `mask` that reaches from `unit`.
+function depthCovers(idx, depth, anchor, mask, unit) {
+  if (depth === RECORD_FILTER_DEPTH || depth < DEPTH.Basic) return false;
   if (depth >= DEPTH.Global) return true;
+  if (mask > depth) return false;
+  return mask < DEPTH.Local || buAdmits(idx, depth, unit, anchor);
+}
+
+/**
+ * Whether the user holds a role grant ({ name, mask, recordFilterId, unit }) itself or through a team. A team role of team
+ * privileges only is no privilege of the member. A record-filter grant is covered by the same filter or by Global depth.
+ */
+function holdsGrant(idx, user, { name, mask, recordFilterId, unit }) {
   const uid = key(user.systemuserid),
-    owner = key(refId(row.ownerid));
-  if (depth < DEPTH.Local) return owner === uid || teamsOf(idx, uid).includes(owner);
+    { direct, team, filtered } = grantsOf(idx, uid),
+    own = key(refId((idx.users.get(uid) ?? user).businessunitid)),
+    byFilter = mask === RECORD_FILTER_DEPTH && Boolean(recordFilterId);
+  return spellingsOf(idx, name).some(
+    (spelling) =>
+      depthCovers(idx, direct.get(spelling) ?? 0, own, mask, unit) ||
+      (byFilter && filtered.get(spelling)?.has(recordFilterId)) ||
+      (team.get(spelling) ?? []).some(
+        (grant) =>
+          !grant.teamOnly &&
+          (depthCovers(idx, grant.depth, grant.bu, mask, unit) ||
+            (byFilter && grant.depth === RECORD_FILTER_DEPTH && grant.recordFilterId === recordFilterId)),
+      ),
+  );
+}
+
+// Whether the user or one of its teams owns the row. Every depth admits such a row, whatever business unit it belongs to.
+function ownsRow(idx, uid, row) {
+  const owner = key(refId(row.ownerid));
+  return Boolean(owner) && (owner === uid || teamsOf(idx, uid).includes(owner));
+}
+
+// A direct grant admits a row: Basic = the user's own rows and rows owned by its teams; Local/Deep = those and the rows of the
+// user's business unit; Global = all.
+function directAdmits(idx, user, depth, row) {
+  if (depth >= DEPTH.Global || ownsRow(idx, key(user.systemuserid), row)) return true;
+  if (depth < DEPTH.Local) return false;
   return buAdmits(idx, depth, rowBusinessUnit(idx, row), key(refId(user.businessunitid)));
 }
 
-// A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by geometry, whoever owns the row
-// (inherited team privileges are evaluated as if the team were the caller, so a member's own row passes too).
-function teamAdmits(idx, team, row, logical) {
+// A list at Local or Deep selects the user's own rows by their business unit, so a row that still has the unit the user left is
+// read by its id and not listed (recorded for Local, between a move and the system job that refreshes the unit).
+function directLists(idx, user, depth, row) {
+  const own = key(refId(row.ownerid)) === key(user.systemuserid);
+  if (!own || depth < DEPTH.Local || depth >= DEPTH.Global) return directAdmits(idx, user, depth, row);
+  return buAdmits(idx, depth, rowBusinessUnit(idx, row), key(refId(user.businessunitid)));
+}
+
+// A team grant admits a row: Basic = rows owned by the team; Local/Deep/Global = by the team's business unit, whoever owns the
+// row. Member inheritance (isinherited 1) adds the rows of the member `uid` at Basic only: at Local and Deep a member of another
+// unit does not read its own row (recorded 2026-12-23, two runs). The rows of the member's other teams are not recorded: this
+// grant does not reach them. The team as the subject passes no uid.
+// A grant that keeps to the team's rows (teamRows) reaches just those; a record filter narrows them as any other grant.
+function teamAdmits(idx, team, row, logical, uid = '') {
   const owner = key(refId(row.ownerid));
-  if (team.teamOnly) return owner === team.id;
+  if (team.teamRows && owner !== team.id) return false;
   if (team.depth === RECORD_FILTER_DEPTH)
     return recordFilterGrantAdmits(idx, null, [team.recordFilterId], logical, row);
-  if (team.depth >= DEPTH.Global) return true;
-  if (team.depth < DEPTH.Local) return owner === team.id;
+  if (team.teamRows) return true;
+  if (team.depth >= DEPTH.Global || owner === team.id) return true;
+  if (team.depth < DEPTH.Local) return Boolean(uid) && owner === uid;
   return buAdmits(idx, team.depth, rowBusinessUnit(idx, row), team.bu);
+}
+
+// Whether a Create grant lets `user` create a row for this owner. The row has no columns yet, so a record filter is not tested;
+// the owner still has to be the team when the grant keeps to the team's rows.
+function createAdmits(grant, row) {
+  if (grant.parties) return grant.parties.every((party) => partyCreates(party, row, grant.parties[0].user));
+  if (grant.teamRows && key(refId(row.ownerid)) !== grant.teamRows) return false;
+  return grant.recordFilter === true || grant.admits(row);
+}
+// Under impersonation a row for the impersonated user counts as each party's own; for another owner both need the row.
+function partyCreates({ user, grants }, row, impersonated) {
+  const own = key(refId(row.ownerid)) === key(impersonated.systemuserid);
+  const tested = own ? { ownerid: { id: user.systemuserid, logical_name: 'systemuser' } } : row;
+  return grants.some((grant) => createAdmits(grant, tested));
 }
 
 /**
@@ -1810,8 +2507,58 @@ function grantsNamed(idx, user, name, { hierarchy = false, logical = null } = {}
       // Either side reaching rows only through record filters keeps the row test on every table.
       recordFilter: filterOnly(own) || filterOnly(caller),
       admits: (row) => own.some((g) => g.admits(row)) && caller.some((g) => g.admits(row)),
+      parties: [
+        { user, grants: own },
+        { user: user.impersonator, grants: caller },
+      ],
     },
   ];
+}
+
+/**
+ * Whether one of `grants` (of grantsNamed) or a share gives the row's `right`. Under impersonation both users need the row,
+ * each by a grant of its own or by a share with it or its teams: a share with one of them says nothing about the other.
+ */
+function reachesRow(idx, user, grants, { row, logical, idColumn, right, shares = true, listing = false }) {
+  const tested = admissionRow(logical, row);
+  const reaches = (party) =>
+    party.grants.some((g) => (listing && g.lists ? g.lists(tested) : g.admits(tested))) ||
+    (shares && sharedWith(idx, key(party.user.systemuserid), row, idColumn, right));
+  if (!user.impersonator) return reaches({ user, grants });
+  return grants.some((grant) => grant.parties.every(reaches));
+}
+
+/**
+ * reachesRow for the many rows of one read. Roles admit a row by its owner and its business unit alone, so they are asked
+ * once for each pair of them; a record filter reads other columns, and a share names the row itself.
+ */
+function rowsReached(idx, user, grants, test) {
+  const each = (row) => reachesRow(idx, user, grants, { row, ...test });
+  const byOwner =
+    !businessOwned(test.logical) &&
+    !grants.some((g) => g.recordFilter || g.parties?.some((party) => party.grants.some((held) => held.recordFilter)));
+  // Under impersonation a share counts for one of the two users only.
+  if (!byOwner || (user.impersonator && idx.shares.size)) return each;
+  const uid = key(user.systemuserid),
+    owners = new Map();
+  const reached = (row) => {
+    const owner = refId(row.ownerid),
+      unit = refId(row.owningbusinessunit);
+    let units = owners.get(owner);
+    if (!units) {
+      units = new Map();
+      owners.set(owner, units);
+    }
+    let admitted = units.get(unit);
+    if (admitted === undefined) {
+      admitted = reachesRow(idx, user, grants, { row, ...test, shares: false });
+      units.set(unit, admitted);
+    }
+    return admitted || sharedWith(idx, uid, row, test.idColumn, test.right);
+  };
+  // What the answers of this filter follow besides the row: a list of rows it admitted is good while this key is.
+  const revision = `${revisionOf(idx.store, CORE_TABLES)}|${revisionOf(idx.store, SHARE_TABLES)}`;
+  return Object.assign(reached, { revision, follows: [...CORE_TABLES, ...SHARE_TABLES] });
 }
 
 function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
@@ -1822,7 +2569,12 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
   const depths = spellings.filter((s) => direct.has(s)).map((s) => direct.get(s));
   if (depths.length) {
     const depth = Math.max(...depths);
-    out.push({ depth, direct: true, admits: (row) => directAdmits(idx, user, depth, row) });
+    out.push({
+      depth,
+      direct: true,
+      admits: (row) => directAdmits(idx, user, depth, row),
+      lists: (row) => directLists(idx, user, depth, row),
+    });
   }
   // A record-filter grant reaches the rows its filters select: depth 0 here, so no caller reads it as a Global grant.
   const filterIds = new Set(spellings.flatMap((s) => [...(filtered.get(s) ?? [])]));
@@ -1838,7 +2590,8 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
       depth: grant.depth === RECORD_FILTER_DEPTH ? 0 : grant.depth,
       direct: false,
       recordFilter: grant.depth === RECORD_FILTER_DEPTH,
-      admits: (row) => teamAdmits(idx, grant, row, logical),
+      teamRows: grant.teamRows ? grant.id : null,
+      admits: (row) => teamAdmits(idx, grant, row, logical, uid),
     });
   }
   const manager = hierarchy ? managerGrant(idx, user, name) : null;
@@ -1846,66 +2599,123 @@ function ownGrantsNamed(idx, user, name, hierarchy = false, logical = null) {
   return out;
 }
 
-// Manager hierarchy (org hierarchySecurity). Read, Write, Append and AppendTo; the caller needs the user-level Read
-// privilege on the table too. Requires the same-or-parent business unit rule below.
+// Whether the user holds a privilege as its own, at any depth: by a role of its own, or by a team role with member inheritance.
+// Team privileges only (isinherited 0) and record filters serve the rows they name and nothing else.
+function holdsAsOwn(idx, uid, name) {
+  const { direct, team } = grantsOf(idx, uid);
+  return spellingsOf(idx, name).some(
+    (spelling) =>
+      direct.has(spelling) ||
+      (team.get(spelling) ?? []).some((grant) => !grant.teamOnly && grant.depth !== RECORD_FILTER_DEPTH),
+  );
+}
+
+// Manager hierarchy (the organization's hierarchical security model): Read, Write, Append and AppendTo. It widens the rows of a
+// privilege and gives none: the manager holds the privilege of the operation, and Read on the table, as its own.
 const MANAGER_RIGHTS = ['prvAppendTo', 'prvAppend', 'prvWrite', 'prvRead'];
 
 function managerGrant(idx, user, name) {
   const prefix = idx.hierarchy.enabled ? MANAGER_RIGHTS.find((p) => name.startsWith(p)) : undefined;
   if (!prefix) return null;
-  const { direct, team } = grantsOf(idx, key(user.systemuserid)),
-    readSpellings = spellingsOf(idx, `prvRead${name.slice(prefix.length)}`);
-  if (!readSpellings.some((s) => direct.has(s) || team.has(s))) return null;
+  const uid = key(user.systemuserid);
+  if (![name, `prvRead${name.slice(prefix.length)}`].every((held) => holdsAsOwn(idx, uid, held))) return null;
+  if (managedReports(idx, user).size) reportManagerRows(idx.store);
   return { depth: DEPTH.Deep, direct: false, admits: (row) => managerAdmits(idx, user, prefix, row) };
 }
 
-// Level 1 = direct report (all four rights); levels 2..depth = nondirect reports in the chain (Read only).
-function managerAdmits(idx, user, prefix, row) {
-  const manager = key(user.systemuserid),
-    owner = key(refId(row.ownerid));
-  let level = 0;
-  for (let at = owner, n = 1; n <= idx.hierarchy.depth && at; n++) {
-    const parent = key(refId(idx.users.get(at)?.parentsystemuserid));
-    if (parent === manager) {
-      level = n;
-      break;
-    }
-    at = parent;
-  }
-  if (!level || (prefix !== 'prvRead' && level !== 1)) return false;
-  // ManagersMustBeInSameOrParentBusinessUnitAsReports (default true): the report's unit is the manager's or below it.
-  return buAdmits(idx, DEPTH.Deep, key(refId(idx.users.get(owner)?.businessunitid)), key(refId(user.businessunitid)));
+// The stores that have reported what the manager hierarchy leaves out.
+const managerRowsReported = new WeakSet();
+function reportManagerRows(store) {
+  if (!store.onFinding || managerRowsReported.has(store)) return;
+  managerRowsReported.add(store);
+  store.onFinding({
+    code: 'MANAGER_HIERARCHY_OWN_ROWS_ONLY',
+    severity: 'warning',
+    message:
+      'The manager hierarchy is on. In Mirage a manager reaches only the rows that a report owns itself. By the Microsoft ' +
+      'documentation a manager also reaches the rows that a team of the report owns and the rows shared with the report or ' +
+      'its teams. No recording confirms this, so Mirage refuses these rows. Dataverse may show them.',
+  });
 }
 
-/** Business-unit-scoped hierarchy walk over `link` (a lookup column of `logical` that names the parent row). */
-function walkTree(store, logical, link, startKey, up) {
-  const idColumn = store.state.mappings[logical]?.idColumn ?? `${logical}id`;
-  const rows = store.tableRows(logical),
-    out = new Set();
-  const parentOf = (row) => key(refId(row[link]));
-  if (up) return walkTreeUp(rows, idColumn, startKey, parentOf, out);
-  return walkTreeDown(rows, idColumn, startKey, parentOf, out);
+/**
+ * The reports whose rows a manager reaches, each with its level, down to the configured depth.
+ * ManagersMustBeInSameOrParentBusinessUnitAsReports (default true): a report counts only when its unit is the manager's or
+ * below it; the reports under it are still walked. A cycle of managers ends at the repeated user.
+ */
+function managedReports(idx, user) {
+  const manager = key(user.systemuserid);
+  if (idx.managed.has(manager)) return idx.managed.get(manager);
+  const reached = new Map(),
+    seen = new Set([manager]),
+    unit = key(refId((idx.users.get(manager) ?? user).businessunitid));
+  let frontier = [manager];
+  for (let level = 1; level <= idx.hierarchy.depth && frontier.length; level++) {
+    frontier = frontier.flatMap((id) => idx.reports.get(id) ?? []).filter((id) => !seen.has(id));
+    for (const report of frontier) {
+      seen.add(report);
+      if (!buAdmits(idx, DEPTH.Deep, key(refId(idx.users.get(report)?.businessunitid)), unit)) continue;
+      reached.set(report, level);
+    }
+  }
+  idx.managed.set(manager, reached);
+  return reached;
 }
-function walkTreeUp(rows, idColumn, startKey, parentOf, out) {
-  let current = rows.find((r) => key(r[idColumn]) === startKey);
-  for (let n = 0; current && n < HIERARCHY_LIMIT; n++) {
-    const parent = parentOf(current);
+
+// Level 1 = direct report (all four rights); levels 2..depth = nondirect reports in the chain (Read only). Only the rows that
+// the report owns itself: those of its teams and the shared ones are documented and not recorded.
+function managerAdmits(idx, user, prefix, row) {
+  const level = managedReports(idx, user).get(key(refId(row.ownerid)));
+  return level === 1 || (level !== undefined && prefix === 'prvRead');
+}
+
+/**
+ * A table's rows by the parent that `link` (a lookup column of `logical`) names: the parent of each row and the children of
+ * each parent, as keys. One pass over the table; `trees` (a Map one query owns, or null) keeps it for the query's next row.
+ */
+function treeOf(store, logical, link, trees = null) {
+  const name = `${logical}.${link}`;
+  if (trees?.has(name)) return trees.get(name);
+  const idColumn = store.state.mappings[logical]?.idColumn ?? `${logical}id`;
+  const parents = new Map(),
+    children = new Map();
+  for (const row of store.tableRows(logical)) {
+    const id = key(row[idColumn]),
+      parent = key(refId(row[link]));
+    if (!parents.has(id)) parents.set(id, parent);
+    if (!parent) continue;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(id);
+  }
+  const tree = { parents, children };
+  trees?.set(name, tree);
+  return tree;
+}
+/** The keys above or below `startKey` in the tree of `link`, at most HIERARCHY_LIMIT levels away. */
+function walkTree(store, logical, link, startKey, up, trees = null) {
+  const { parents, children } = treeOf(store, logical, link, trees);
+  return up ? walkTreeUp(parents, startKey) : walkTreeDown(children, startKey);
+}
+function walkTreeUp(parents, startKey) {
+  const out = new Set();
+  let current = startKey;
+  for (let n = 0; n < HIERARCHY_LIMIT; n++) {
+    const parent = parents.get(current);
     if (!parent || out.has(parent)) break;
     out.add(parent);
-    current = rows.find((r) => key(r[idColumn]) === parent);
+    current = parent;
   }
   return out;
 }
-function walkTreeDown(rows, idColumn, startKey, parentOf, out) {
-  let frontier = new Set(startKey ? [startKey] : []);
-  for (let level = 0; frontier.size && level < HIERARCHY_LIMIT; level++) {
-    const next = new Set();
-    for (const row of rows) {
-      const id = key(row[idColumn]);
-      if (frontier.has(parentOf(row)) && id !== startKey && !out.has(id)) {
-        out.add(id);
-        next.add(id);
-      }
+function walkTreeDown(children, startKey) {
+  const out = new Set();
+  let frontier = startKey ? [startKey] : [];
+  for (let level = 0; frontier.length && level < HIERARCHY_LIMIT; level++) {
+    const next = [];
+    for (const id of frontier.flatMap((parent) => children.get(parent) ?? [])) {
+      if (id === startKey || out.has(id)) continue;
+      out.add(id);
+      next.push(id);
     }
     frontier = next;
   }
@@ -1923,19 +2733,20 @@ function hierarchyLinkOf(store, logical) {
 
 /**
  * The identity.dataverse object for the conditions layer: the caller's user id, business unit and team ids, plus
- * hierarchy(logical, idColumn, id, mode) (null when the table has no hierarchical relationship) and userHierarchy(userId),
- * which lists the user's reports at any level. The walk follows the table's own parent lookup, not idColumn.
+ * hierarchy(logical, idColumn, id, mode, trees) (null when the table has no hierarchical relationship) and
+ * userHierarchy(userId), which lists the user's reports at any level. The walk follows the table's own parent lookup, not
+ * idColumn. `trees` is a Map a query that asks for many rows of one table owns, so the table is read once.
  */
 export function dataverseIdentity(store, user) {
   return {
     userId: user.systemuserid,
     businessUnitId: refId(user.businessunitid) ?? null,
     teamIds: teamsOfUser(store, user.systemuserid),
-    hierarchy(logical, idColumn, id, mode) {
+    hierarchy(logical, idColumn, id, mode, trees = null) {
       const link = hierarchyLinkOf(store, logical);
       if (!link) return null;
       const startKey = key(refId(id)),
-        set = walkTree(store, logical, link, startKey, mode === 'above' || mode === 'eq-or-above');
+        set = walkTree(store, logical, link, startKey, mode === 'above' || mode === 'eq-or-above', trees);
       if (mode === 'eq-or-under' || mode === 'eq-or-above') set.add(startKey);
       return set;
     },
@@ -1943,7 +2754,10 @@ export function dataverseIdentity(store, user) {
   };
 }
 
-/** Sets the organization's hierarchySecurity (enabled, depth). Depth is the number of levels of read-only access below a manager. */
+/**
+ * Sets the organization's hierarchical security model (enabled, depth). Depth is the number of levels of read-only access
+ * below a manager.
+ */
 export function setHierarchySecurity(store, organizationId, { enabled, depth = DEFAULT_HIERARCHY_DEPTH } = {}) {
   return store.transact(() => {
     if (!Number.isInteger(depth) || depth < 1)
@@ -1951,6 +2765,8 @@ export function setHierarchySecurity(store, organizationId, { enabled, depth = D
     const row = rowOf(store, 'organization', organizationId);
     row.hierarchysecurityenabled = enabled === true;
     row.hierarchysecuritydepth = depth;
+    row.ishierarchicalsecuritymodelenabled = row.hierarchysecurityenabled;
+    row.maxdepthforhierarchicalsecuritymodel = depth;
     return { enabled: row.hierarchysecurityenabled, depth };
   });
 }
@@ -1967,18 +2783,22 @@ export function privilegeDeniedError(
   user,
   name,
   entity,
-  { roleCount = 0, privilegeCount = 0, objectTypeCode = DEFAULT_OTC, displayName = entity } = {},
+  { roleCount = 0, privilegeCount = 0, objectTypeCode = DEFAULT_OTC, displayName = entity, store } = {},
 ) {
   const uid = user.systemuserid,
     orgId = refId(user.organizationid);
-  const privId = orgId ? privilegeId(orgId, name) : '';
+  const privId = orgId ? privilegeId(orgId, name, store) : '';
   return new DataError(
-    `Principal user (Id=${uid}, type=8, roleCount=${roleCount}, privilegeCount=${privilegeCount}, accessMode=${user.accessmode ?? 0}), is missing ${name} privilege (Id=${privId}) on OTC=${objectTypeCode} for entity '${entity}' (LocalizedName='${displayName}'). context.Caller=${uid}. Consider adding missing privilege to one of the principal (user/team) roles for the request to succeed.`,
+    `Principal user (Id=${uid}, type=8, roleCount=${roleCount}, privilegeCount=${privilegeCount}, accessMode=${user.accessmode ?? 0}), is missing ${name} privilege (Id=${privId}) on OTC=${objectTypeCode} for entity '${entity}' (LocalizedName='${displayName}'). context.Caller=${uid}. Consider adding missed privilege to one of the principal (user/team) roles.`,
     403,
     'PrivilegeDenied',
     { innerCode: '0x80040220', privilege: name, entity },
   );
 }
+
+// The display name of a table in a refusal, as the organization's metadata gives it.
+const displayNameOf = (store, logical) =>
+  store?.recordPipeline?.organizationApi?.metadata?.displayName?.(logical) ?? logical;
 
 function privilegeDenied(idx, settings, user, logical, name, schema) {
   const uid = key(user.systemuserid);
@@ -1986,14 +2806,60 @@ function privilegeDenied(idx, settings, user, logical, name, schema) {
     roleCount: rolesOf(idx, uid).size,
     privilegeCount: privilegeCountOf(idx, uid),
     objectTypeCode: settings?.objectTypeCode?.(logical) ?? DEFAULT_OTC,
-    displayName: schema?.displayName ?? logical,
+    displayName: schema?.displayName ?? displayNameOf(settings?.store, logical),
+    store: settings?.store,
   });
 }
 
-function accessDenied(user, operation, row, idColumn, logical) {
+// The level a refusal advises (its name spelled as the platform spells it) and the minimum depth in the details: a row in the
+// user's unit, or in another one (recorded for both; how the two units relate is not).
+function levelOf(idx, user, logical, row) {
+  const unit = rowBusinessUnit(idx, admissionRow(logical, row));
+  return !unit || unit === key(refId(user.businessunitid))
+    ? { name: 'BusinessUnitLevel', depth: 1 }
+    : { name: 'ParentBusinesUnitLevel', depth: 2 };
+}
+
+const EMPTY_ID = '00000000-0000-0000-0000-000000000000';
+const principalDetail = (id, type) => ({ PrincipalId: id, Type: type, IsUserPrincipal: type === 8 });
+
+// The details at the end of an access refusal, in the platform's order (recorded for a refused create). The members Mirage has
+// no value for are left out: messages, caller information, record filter rights, read-only state.
+function accessDetails(idx, settings, { user, right, row, id, logical }) {
+  const ownerId = refId(row.ownerid);
+  const ownerType = idx.users.has(key(ownerId)) ? 8 : 9;
+  // A row that does not exist yet is reached by nothing.
+  const reached = right === 'Create' ? 'None' : undefined;
+  return JSON.stringify({
+    CallerPrincipal: principalDetail(user.systemuserid, 8),
+    OwnerPrincipal: ownerId ? principalDetail(ownerId, ownerType) : undefined,
+    ObjectId: id,
+    ObjectTypeCode: settings.objectTypeCode?.(logical),
+    EntityName: logical,
+    ObjectBusinessUnitId: rowBusinessUnit(idx, admissionRow(logical, row)) || undefined,
+    RightsToCheck: `${right}Access`,
+    RoleAccessRights: reached,
+    PoaAccessRights: reached,
+    HsmAccessRights: reached,
+    GrantedAccessRights: reached,
+    MinimumDepth: levelOf(idx, user, logical, row).depth,
+    EntityOwnershipTypeMask: ownerId ? 1 : undefined,
+    IsHsmEnabled: idx.hierarchy.enabled,
+  });
+}
+
+/** The AccessDenied (0x80048306) error for a user who holds the privilege but not the right on this row. A row to be created has no id yet. */
+function accessDenied(idx, settings, { user, operation, row, idColumn, logical }) {
   const right = OPERATION_RIGHT[operation] ?? operation;
+  const id = row[idColumn] ?? EMPTY_ID;
+  const level = levelOf(idx, user, logical, row);
+  const name = displayNameOf(settings.store, logical);
+  const page = `${settings.store.recordPipeline?.organizationApi?.webOrigin ?? 'http://localhost'}/main.aspx?forceUCI=1&pagetype=entityrecord&etn=${logical}&id=${id}`;
   return new DataError(
-    `Principal with ID ${user.systemuserid} does not have ${right}Access right(s) for record with ID ${row[idColumn]} of entity ${logical}.`,
+    `user with id ${user.systemuserid} does not have ${right}Access right(s) for record with id ${id} of entity ${name}. ` +
+      `Consider assigning a role with the level ${level.name} to the user or team. For further troubleshooting, please work ` +
+      `with a system administrator to use the Access Checker tool on this record: ${page}. ` +
+      `More details: ${accessDetails(idx, settings, { user, right, row, id, logical })}`,
     403,
     'AccessDenied',
     { innerCode: '0x80048306' },
@@ -2016,6 +2882,30 @@ export function assertTeamCanHoldRoles(store, teamId) {
     throw new DataError('An access team cannot be assigned security roles.', 400, 'InvalidRequest', {
       innerCode: '0x80048331',
     });
+}
+
+const NO_CALLER = '00000000-0000-0000-0000-000000000000';
+/**
+ * The platform's text for a disabled user (0x80040225, recorded): `impersonating` is the user on whose behalf that user was
+ * to act, `caller` the user who asks about it.
+ */
+export function disabledUserText(user, { impersonating = null, caller = NO_CALLER }) {
+  const licensed = user.islicensed === true ? 'True' : 'False',
+    acting = impersonating ? `ImpersonatingSystemUserId=${impersonating}. ` : '';
+  return (
+    `The specified user(Id = ${user.systemuserid}) is disabled. Consider enabling this user. Additional Details: ` +
+    `User IsDisabled=True, IsLicensed=${licensed}. ${acting}OriginalCaller=${caller} is different.`
+  );
+}
+/**
+ * Refuses work with a disabled user. The organization's own SYSTEM and integration users are disabled as they are and run its
+ * work.
+ */
+export function assertUserEnabled(store, user, origin) {
+  if (user.isdisabled !== true || user.fullname === 'SYSTEM') return;
+  const { systemuserid, integrationuserid } = organizationRecord(store) ?? {};
+  if ([systemuserid, integrationuserid].some((own) => own && sameId(refId(own), user.systemuserid))) return;
+  throw new DataError(disabledUserText(user, origin), 400, 'Disabled', { innerCode: '0x80040225', httpStatus: 400 });
 }
 
 /** A disabled user cannot join a team (0x80048d36). */
@@ -2075,8 +2965,9 @@ export function syncGroupMembership(store, user, groupIds = []) {
  * DoNotRemoveRolesOnChangeBusinessUnit = false) and, unless doNotMoveAllRecords, moves the business unit of the records the
  * user owns. A disabled business unit is refused (0x8004032d). systemColumns, a function of the mapping, supplies the
  * audit columns of each moved row (the caller as modifiedby); without it the rows keep their audit columns.
- * ponytail: ReassignPrincipal (owned records reassigned to another principal), the root default team membership and the
- * manager reparenting of reports are not modelled.
+ * The user leaves the default team of the old unit for the one of the new unit; its other teams stay (recorded).
+ * ponytail: a unit made at run time has no default team here, and users join none before a move. ReassignPrincipal (owned
+ * records reassigned to another principal) and the manager reparenting of reports are the caller's.
  */
 export function setBusinessUnit(store, { userId, businessUnitId, doNotMoveAllRecords = false, systemColumns } = {}) {
   return store.transact(() => {
@@ -2088,9 +2979,28 @@ export function setBusinessUnit(store, { userId, businessUnitId, doNotMoveAllRec
       unitRef = lookupRow(store, 'businessunit', unit.businessunitid);
     removeUserRoleAssignments(store, uid);
     if (!doNotMoveAllRecords) moveUserOwnedRecords(store, uid, unitRef, systemColumns);
+    moveToDefaultTeam(store, uid, key(refId(user.businessunitid)), key(unitRef.id));
     user.businessunitid = unitRef;
     return { systemuserid: uid, businessUnitId: unitRef.id };
   });
+}
+function moveToDefaultTeam(store, uid, from, to) {
+  if (from === to) return;
+  const defaultTeams = (unit) =>
+    rowsOf(store, 'team')
+      .filter((team) => team.isdefault === true && sameId(refId(team.businessunitid), unit))
+      .map((team) => key(team.teamid));
+  const left = defaultTeams(from),
+    memberships = rowsOf(store, 'teammembership');
+  for (let i = memberships.length - 1; i >= 0; i--)
+    if (sameId(refId(memberships[i].systemuserid), uid) && left.includes(key(refId(memberships[i].teamid))))
+      memberships.splice(i, 1);
+  for (const teamId of defaultTeams(to))
+    insertMissing(memberships, 'teammembershipid', {
+      teammembershipid: uuidV5(teamId, `member:${uid}`),
+      systemuserid: lookupRow(store, 'systemuser', uid),
+      teamid: lookupRow(store, 'team', teamId),
+    });
 }
 function removeUserRoleAssignments(store, uid) {
   const roles = rowsOf(store, 'systemuserroles');
@@ -2100,7 +3010,7 @@ function removeUserRoleAssignments(store, uid) {
 // The platform writes the business unit as part of the change the caller already authorised, so the write runs as the platform
 // (admin), not under row security; the caller's audit columns, when given, are stamped on each row.
 function moveUserOwnedRecords(store, uid, unitRef, systemColumns) {
-  for (const [logical, mapping] of Object.entries(store.state.mappings)) {
+  for (const [logical, mapping] of untrackedEntries(store.state.mappings)) {
     if (ownershipOf(logical, null, mapping) !== 'user') continue;
     for (const row of store.state.tables[logical] ?? []) {
       if (sameId(refId(row.ownerid), uid))
@@ -2178,13 +3088,30 @@ const requireSubject = (subject) => {
 /** Principal and privilege checks for the Dataverse layer. Read-only apart from the cached index. */
 export function createPrincipals(store, settings = {}) {
   const idx = () => indexOf(store);
+  const denial = { ...settings, store };
   const uidOf = (user) => key(typeof user === 'string' ? user : user?.systemuserid);
   // The privilege noun, resolved as seeding resolves it: the Solution schema (settings.schema unless the call passes one) and the store's mapping.
   const nounFor = (logical, schema) =>
     privilegeNounOf(logical, schemaTableOf(schema ?? settings.schema, logical), store.state.mappings[logical]);
 
+  function missingPrivilege(index, user, operation, logical, name, schema) {
+    // A privilege native checks before the table's own; it is named only when the request is refused anyway.
+    const [first, table] = CHECKED_FIRST[`${operation}:${logical}`] ?? [];
+    if (first && !grantsNamed(index, user, first).length) return privilegeDenied(index, denial, user, table, first);
+    return privilegeDenied(index, denial, user, logical, name, schema);
+  }
+  // The access check of a row to be created: a grant must reach a row of this owner, the user without one.
+  function assertCreates(index, user, grants, { owner, idColumn, logical }) {
+    const row = { ownerid: refId(owner) ? owner : { id: user.systemuserid, logical_name: 'systemuser' } };
+    if (!grants.some((grant) => createAdmits(grant, row)))
+      throw accessDenied(index, denial, { user, operation: 'create', row, idColumn, logical });
+  }
+
   // Grants that pass the privilege check. A user-owned row is tested against each grant; org-owned rows need no row test.
-  function gate(user, entity, operation, { row, mapping, schema, filter = false } = {}) {
+  // A create without a stored row is tested by the owner the row will have: `owner`, else the user. `privilegeOnly` leaves that
+  // test to the caller, who does not know the owner yet or asks for the privilege alone.
+  function gate(user, entity, operation, options = {}) {
+    const { row, mapping, schema, filter = false, owner = null, privilegeOnly = false } = options;
     const m = mapping ?? store.resolveMapping(entity),
       logical = m.logicalName,
       index = idx();
@@ -2192,29 +3119,28 @@ export function createPrincipals(store, settings = {}) {
     // checks either parent's privilege at table level, so System Administrator still passes.
     const parent = row && FOLLOWS_PARENT.has(logical) ? parentRowOf(store, logical, row) : null;
     if (parent) return gate(user, parent.logical, operation, { row: parent.row });
-    if (operation === 'read' && PUBLIC_READ.has(logical)) return { m, grants: [], depth: DEPTH.Global };
+    if (operation === 'read' && (PUBLIC_READ.has(logical) || isRoleTemplates(logical, m) || withoutPrivileges(m)))
+      return { m, grants: [], depth: DEPTH.Global };
     const nouns =
       logical === 'customeraddress' ? ADDRESS_PARENTS.map((p) => privilegeNounOf(p)) : [nounFor(logical, schema)];
     const names = nouns.map((noun) => privilegeName(operation, noun)),
       name = names[0];
-    const owned = ownershipOf(logical, schema, m) === 'user';
+    const ownership = ownershipOf(logical, schema, m);
+    const owned = ownership === 'user';
     const grants = names.flatMap((n) =>
       grantsNamed(index, user, n, { hierarchy: (Boolean(row) || filter) && owned, logical }),
     );
-    if (!grants.length) {
-      // A privilege native checks before the table's own; it is named only when the request is refused anyway.
-      const [first, table] = CHECKED_FIRST[`${operation}:${logical}`] ?? [];
-      if (first && !grantsNamed(index, user, first).length) throw privilegeDenied(index, settings, user, table, first);
-      throw privilegeDenied(index, settings, user, logical, name, schema);
-    }
+    if (!grants.length) throw missingPrivilege(index, user, operation, logical, name, schema);
     const business = businessOwned(logical);
-    if (!row || (ownershipOf(logical, schema, m) === 'org' && !business && !filterOnly(grants)))
-      return { m, grants, depth: deepest(grants), privilege: name };
     const idColumn = m.idColumn ?? `${logical}id`;
+    if (operation === 'create' && !row && owned && !privilegeOnly)
+      assertCreates(index, user, grants, { owner, idColumn, logical });
+    if (!row || (ownership === 'org' && !business && !filterOnly(grants)))
+      return { m, grants, depth: deepest(grants), privilege: name };
     const admitting = grants.filter((g) => g.admits(admissionRow(logical, row)));
     if (admitting.length) return { m, grants: admitting, depth: deepest(admitting), privilege: name };
-    if (!sharedWith(index, key(user.systemuserid), row, idColumn, OPERATION_RIGHT[operation] ?? operation))
-      throw accessDenied(user, operation, row, idColumn, logical);
+    if (!reachesRow(index, user, grants, { row, logical, idColumn, right: OPERATION_RIGHT[operation] ?? operation }))
+      throw accessDenied(index, denial, { user, operation, row, idColumn, logical });
     return { m, grants, depth: deepest(grants), privilege: name };
   }
 
@@ -2254,6 +3180,12 @@ export function createPrincipals(store, settings = {}) {
         .map((r) => ({ roleid: r.roleid, name: r.name }));
     },
 
+    /** Whether `user` holds one of the roles named; of an effective principal, both the user and the one acting for it. */
+    holdsRole(user, ...names) {
+      const held = this.roles(user).some(({ name }) => names.includes(name));
+      return held && (!user.impersonator || this.holdsRole(user.impersonator, ...names));
+    },
+
     privileges(user) {
       requireSubject(user);
       const map = privilegeMapOf(idx(), uidOf(user));
@@ -2267,10 +3199,47 @@ export function createPrincipals(store, settings = {}) {
       );
     },
 
+    /**
+     * What roles give a member of business unit `unit` (default: each role's own unit), as missingGrants reads it:
+     * [{ id, name, mask, recordFilterId, unit }]. Privileges the organization does not list (localonly) are left out.
+     */
+    roleGrants(roleIds, unit = null) {
+      const index = idx();
+      return [...roleIds].map(key).flatMap((roleId) => {
+        const from = key(unit ?? refId(index.roles.get(roleId)?.businessunitid));
+        return (index.grants.get(roleId) ?? [])
+          .filter((g) => index.privNames.has(g.privilegeId) && !index.localPrivileges.has(g.privilegeId))
+          .map((g) => ({
+            id: g.privilegeId,
+            name: index.privNames.get(g.privilegeId),
+            mask: g.mask,
+            recordFilterId: g.recordFilterId,
+            unit: from,
+          }));
+      });
+    },
+
+    /** The grants the user may not hand on: those it does not hold at that depth and business unit. Under impersonation both users need them. */
+    missingGrants(user, grants) {
+      requireSubject(user);
+      const index = idx();
+      const parties = user.impersonator ? [user, user.impersonator] : [user];
+      return grants.filter((grant) => !parties.every((party) => holdsGrant(index, party, grant)));
+    },
+
+    /** The id of a privilege and how many the organization has, as a refusal states them. */
+    privilegeFacts(name) {
+      const index = idx();
+      return {
+        id: privilegeId(settings.organizationId, name, store),
+        total: index.privNames.size - index.localPrivileges.size,
+      };
+    },
+
     /** The 403 privilege refusal for `user`, stating the user's own role and privilege counts and the table's object type code. */
     deniedError(user, name, logical) {
       requireSubject(user);
-      return privilegeDenied(idx(), settings, user, logical, name);
+      return privilegeDenied(idx(), denial, user, logical, name);
     },
 
     businessUnitChain(businessUnitId) {
@@ -2316,8 +3285,28 @@ export function createPrincipals(store, settings = {}) {
       return sameId(caller.systemuserid, user.systemuserid) ? user : { ...user, impersonator: caller };
     },
 
-    /** null when no row filter is needed (Global direct depth or organization-owned table). */
-    readFilter({ user, entity, mapping, schema } = {}) {
+    /**
+     * null when no row filter is needed (Global direct depth or organization-owned table). A privilege Mirage seeds for its own
+     * tables beside the organization's imported list (localonly) is no privilege of the organization: no read lists, counts or
+     * pages by it (live cov4-odata-query large.*: privileges as the organization holds them). An app is read only when it is
+     * published (recorded 2026-12-24, two runs), unless `unpublished` asks for all (RetrieveUnpublished).
+     */
+    readFilter(options = {}) {
+      const filter = this.tableReadFilter(options);
+      const logical = store.resolveMapping(options.entity)?.logicalName;
+      const isUnpublished = (row) => row.componentstate === 1;
+      let isHidden = null;
+      if (logical === 'privilege' && idx().localPrivileges.size) isHidden = (row) => row.localonly;
+      else if (logical === 'appmodule' && !options.unpublished && store.state.tables.appmodule?.some(isUnpublished))
+        isHidden = isUnpublished;
+      return isHidden ? (row) => !isHidden(row) && (!filter || filter(row)) : filter;
+    },
+
+    /**
+     * The row filter of the caller's read grants on a table; null when none is needed. `single`: the filter of a read by id,
+     * which reaches the caller's own rows in every business unit (directLists).
+     */
+    tableReadFilter({ user, entity, mapping, schema, single = false } = {}) {
       requireSubject(user);
       const { m, grants } = gate(user, entity, 'read', { mapping, schema, filter: true });
       if (FOLLOWS_PARENT.has(m.logicalName)) {
@@ -2339,10 +3328,9 @@ export function createPrincipals(store, settings = {}) {
         return null;
       if (grants.some((g) => g.direct && g.depth >= DEPTH.Global)) return null;
       const index = idx(),
-        uid = uidOf(user),
         idColumn = m.idColumn ?? `${m.logicalName}id`;
-      return (row) =>
-        grants.some((g) => g.admits(admissionRow(m.logicalName, row))) || sharedWith(index, uid, row, idColumn, 'Read');
+      const listed = { logical: m.logicalName, idColumn, right: 'Read', listing: !single };
+      return rowsReached(index, user, grants, listed);
     },
 
     /**
@@ -2390,19 +3378,52 @@ export function createPrincipals(store, settings = {}) {
       return grantsOf(idx(), uidOf(user)).direct.has('prvActOnBehalfOfAnotherUser');
     },
 
-    /** One entry per role-privilege grant: direct roles at their depth, team roles at Basic; de-duplicated by privilege, business unit and depth. */
-    retrieveUserPrivileges(userId) {
+    /**
+     * The refusal of acting as `target`, or null. Recorded 2026-12-25 (list-bg-enhanced caller3, five runs): the user a portal
+     * with enhanced authorization maps a visitor to has no licence, and only an application user whose role holds
+     * prvPortalApplication (System Administrator, Portal Application User) may act as it. That check comes before the one of
+     * prvActOnBehalfOfAnotherUser, which every other user needs alone.
+     */
+    impersonationRefusal(caller, target) {
+      const held = grantsOf(idx(), uidOf(caller)).direct;
+      const portalUser = Number(target.systemmanagedusertype?.value ?? target.systemmanagedusertype) === 1;
+      if (portalUser && !(caller.applicationid && held.has('prvPortalApplication')))
+        return new DataError(
+          `The user(Id = ${target.systemuserid}, accessMode = ${target.accessmode ?? 0}) has not been assigned any License. Please contact your system administrator to assign license to this user for the action to succeed. Additional Details: User IsDisabled=${target.isdisabled === true ? 'True' : 'False'}, IsLicensed=False. ImpersonatingSystemUserId=${caller.systemuserid}. OriginalCaller=00000000-0000-0000-0000-000000000000 is different.`,
+          403,
+          'UserNotAssignedLicense',
+          { innerCode: '0x8004d24b' },
+        );
+      if (held.has('prvActOnBehalfOfAnotherUser')) return null;
+      const id = privilegeId(refId(caller.organizationid), 'prvActOnBehalfOfAnotherUser', store);
+      return new DataError(
+        `contextUserId=${caller.systemuserid} is missing privilege prvActOnBehalfOfAnotherUser(PrivilegeId: ${id}, Parameter'user'=${target.systemuserid}, callerId=${target.systemuserid})`,
+        403,
+        'PrivilegeDenied',
+        { innerCode: '0x8004a110', privilege: 'prvActOnBehalfOfAnotherUser' },
+      );
+    },
+
+    /**
+     * One entry per role-privilege grant: direct roles at their depth, team roles at Basic; de-duplicated by privilege, business
+     * unit and depth. A team role of team privileges only is not the user's own: `teamOnly` says by the depth mask which of its
+     * grants are listed too. One at Global keeps that depth (recorded).
+     */
+    retrieveUserPrivileges(userId, { teamOnly = () => false } = {}) {
       requireSubject(userId);
       const index = idx(),
         uid = uidOf(userId),
         out = [],
         seen = new Set();
       const emit = (roleId, fromTeam) => {
+        const ofTeamOnly = fromTeam && servesTeamOnly(index, roleId);
+        const listed = (mask) => !ofTeamOnly || teamOnly(mask);
+        const depthOf = (mask) => (fromTeam && !(ofTeamOnly && mask === DEPTH.Global) ? 'Basic' : depthName(mask));
         const businessUnitId = refId(index.roles.get(roleId)?.businessunitid) ?? null;
         for (const g of index.grants.get(roleId) ?? []) {
           const name = index.privNames.get(g.privilegeId);
-          if (!name) continue;
-          const Depth = fromTeam ? 'Basic' : depthName(g.mask);
+          if (!name || index.localPrivileges.has(g.privilegeId) || !listed(g.mask)) continue;
+          const Depth = depthOf(g.mask);
           const dedupe = `${g.privilegeId}|${businessUnitId}|${Depth}|${g.recordFilterId ?? ''}`;
           if (seen.has(dedupe)) continue;
           seen.add(dedupe);
@@ -2423,19 +3444,20 @@ export function createPrincipals(store, settings = {}) {
       for (const roleId of index.direct.get(uid) ?? []) emit(roleId, false);
       for (const teamId of teamsOf(index, uid))
         for (const roleId of index.teamRoles.get(teamId) ?? []) emit(roleId, true);
-      return out;
+      // Native lists them by privilege id (live gaps ops.retrieve-user-privileges).
+      return out.sort(byPrivilegeId);
     },
 
-    /** Comma-separated AccessRights flags, or 'None'. Create is table-level and needs no row; shares count per right. */
-    principalAccess({ user, entity, row, mapping, schema } = {}) {
+    /** Comma-separated AccessRights flags on this row, Create included, or 'None' (recorded). Shares count per right unless
+     * shares is false (the rights the roles alone give). */
+    principalAccess({ user, entity, row, mapping, schema, shares = true } = {}) {
       requireSubject(user);
       const index = idx(),
         m = mapping ?? store.resolveMapping(entity),
         owned = ownershipOf(m.logicalName, schema, m) === 'user',
         scoped = owned || businessOwned(m.logicalName),
         flags = [];
-      const idColumn = m.idColumn ?? `${m.logicalName}id`,
-        uid = uidOf(user);
+      const idColumn = m.idColumn ?? `${m.logicalName}id`;
       for (const right of Object.keys(ACCESS_RIGHTS)) {
         const grants = grantsNamed(index, user, privilegeName(right, nounFor(m.logicalName, schema)), {
           hierarchy: Boolean(row) && owned,
@@ -2443,19 +3465,18 @@ export function createPrincipals(store, settings = {}) {
         });
         if (!grants.length) continue;
         if (
-          right === 'Create' ||
           !row ||
           (!scoped && !filterOnly(grants)) ||
-          grants.some((g) => g.admits(admissionRow(m.logicalName, row))) ||
-          sharedWith(index, uid, row, idColumn, right)
+          reachesRow(index, user, grants, { row, logical: m.logicalName, idColumn, right, shares })
         )
           flags.push(`${right}Access`);
       }
       return flags.length ? flags.join(', ') : 'None';
     },
 
-    /** Team subject: the team's own roles (teamroles, team depth) and shares to the team. No membership, no manager hierarchy. */
-    teamAccess({ team, entity, row, mapping, schema } = {}) {
+    /** Team subject: the team's own roles (teamroles, team depth) and shares to the team. No membership, no manager hierarchy.
+     * Create is listed on every row: no recording asks about a row that is not the team's. */
+    teamAccess({ team, entity, row, mapping, schema, shares = true } = {}) {
       requireSubject(team);
       const index = idx(),
         m = mapping ?? store.resolveMapping(entity),
@@ -2474,11 +3495,50 @@ export function createPrincipals(store, settings = {}) {
           !row ||
           (!scoped && !list.every((g) => g.depth === RECORD_FILTER_DEPTH)) ||
           list.some((g) => teamAdmits(index, g, admissionRow(m.logicalName, row), m.logicalName)) ||
-          sharedWith(index, teamId, row, idColumn, right)
+          (shares && sharedWith(index, teamId, row, idColumn, right))
         )
           flags.push(`${right}Access`);
       }
       return flags.length ? flags.join(', ') : 'None';
+    },
+
+    /**
+     * Refuses an owner none of whose roles reads the table, naming that owner and `caller` only as the caller (recorded): 403
+     * 0x80040299 for a user and for a team with roles, 400 0x80042f0a for a team without any and 0x80048340 for an access team.
+     * `create`: the text of a new row, which wraps the refusal and names the owner's business unit.
+     */
+    assertOwnerReads({ owner, mapping, caller, create = false, objectTypeCode = DEFAULT_OTC, displayName }) {
+      const index = idx(),
+        logical = mapping.logicalName,
+        name = privilegeName('read', nounFor(logical)),
+        id = key(owner.id),
+        team = owner.logical_name === 'team' ? index.teamRows.get(id) : null,
+        user = team ? null : index.users.get(id);
+      if (!team && !user) return;
+      const grants = team ? teamGrants(index, id, new Map()) : null;
+      const reads = team
+        ? spellingsOf(index, name).some((spelling) => grants.get(spelling)?.length)
+        : grantsNamed(index, user, name).length;
+      if (reads) return;
+      const unitId = key(refId((team ?? user).businessunitid)),
+        label = displayName ?? logical;
+      const principal = team
+        ? `Principal team (Id=${id}, type=9, teamType=${teamTypeOf(store, team.teamid)}, privilegeCount=${grants.size}, ` +
+          `MetadataCachePrivilegesCount=${index.privNames.size - index.localPrivileges.size}, businessUnitId=${unitId})`
+        : `Principal user (Id=${id}, type=8, roleCount=${rolesOf(index, id).size}, ` +
+          `privilegeCount=${privilegeCountOf(index, id)}, accessMode=${user.accessmode ?? 0})`;
+      const message =
+        `${create ? 'Read Privilege Check For Owner failed with exception: ' : ''}${principal}, is missing ${name} privilege (Id=${privilegeId(refId(caller.organizationid), name, store)}) ` +
+        `on OTC=${objectTypeCode} for entity '${logical}' (LocalizedName='${label}')${create ? inBusinessUnit(store, unitId) : ''}. ` +
+        `context.Caller=${key(caller.systemuserid)}. Consider adding missed privilege to one of the principal (user/team) roles.`;
+      const { status, innerCode } = ownerRefusal(index, team);
+      throw new DataError(message, status, 'PrivilegeDenied', {
+        innerCode,
+        httpStatus: status,
+        privilege: name,
+        entity: logical,
+        messageArguments: [name, label, team ? 'team' : 'user', id, String(objectTypeCode), 'Caller'],
+      });
     },
 
     /** Organization subject: every right but Assign and Share on organization-owned tables and rows; nothing on user-owned ones. */

@@ -355,3 +355,96 @@ test('Inspect says how much of the page is identified, what it did not read and 
   await page.waitForFunction(() => document.getElementById('paqvilo-xray').__px.selectedNode()?.id === 'logo');
   assert.deepEqual(await lint(page), []);
 });
+
+test('Inspect counts unreadable samples, labels their scope and drops stale results on refresh', async (t) => {
+  const { page, panel } = await openPanel(t, { tab: 'runtime' });
+  const card = panel('[data-identification]');
+  await card.waitFor();
+  await page.evaluate(() => {
+    document.getElementById('paqvilo-xray').__px.coverage = () => ({
+      counts: { failed: 41 },
+      total: 41,
+      report: true,
+      truncated: true,
+      unidentified: Array.from({ length: 40 }, () => ({ state: 'failed', tag: 'span', path: 'div > span' })),
+    });
+  });
+  await card.getByRole('button', { name: 'Check identification' }).click();
+  await card.locator('[data-coverage-summary]').waitFor();
+  assert.match(await card.innerText(), /41 could not be read/);
+  assert.match(await card.innerText(), /first 40 of 41/);
+  assert.equal(await card.locator('[data-coverage-sample]').count(), 40);
+  await panel('[data-act=inspect-refresh]').click();
+  await card.waitFor();
+  assert.equal(await card.locator('[data-coverage-summary]').count(), 0);
+});
+
+test('Repeated Locate respects reduced motion, restores the original outline and preserves new page styles', async (t) => {
+  const { page, panel } = await openPanel(t, { tab: 'runtime' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const locate = panel('[data-group="runtime-rendered"] [data-act=inspect-locate]');
+  await locate.waitFor();
+  const field = page.locator('#inv_name_visible');
+  await field.evaluate((node) => {
+    node.style.outline = '2px dotted red';
+    node.scrollIntoView = (options) => {
+      node.dataset.behavior = options.behavior;
+    };
+  });
+  await page.clock.install();
+  await locate.click();
+  await locate.click();
+  await page.clock.fastForward(2600);
+  assert.equal(await field.evaluate((node) => node.style.outlineStyle), 'dotted');
+  assert.equal(await field.getAttribute('data-behavior'), 'instant');
+  await locate.click();
+  await field.evaluate((node) => {
+    node.style.outline = '1px dashed blue';
+  });
+  await page.clock.fastForward(2600);
+  assert.equal(await field.evaluate((node) => node.style.outlineStyle), 'dashed');
+});
+
+test('request search uses visible facts and matching counts without unrelated page sources', async (t) => {
+  const { panel } = await openPanel(t, {
+    tab: 'overrides',
+    extra: {
+      requests: requests(),
+      page: { name: 'Home', path: '/', sources: [{ label: 'Home CSS', rel: 'styles/home.css' }] },
+    },
+  });
+  const input = panel('.tools input');
+  await input.fill('HTTP 404 script');
+  assert.equal(await panel('[data-request]').count(), 1);
+  assert.equal(await panel('[data-group="page-files"]').count(), 0);
+  assert.match(await panel('[data-requests-summary]').innerText(), /^9 requests/);
+  await input.fill('stylesheet');
+  assert.equal(await panel('[data-group="requests-export"] .gh .n').textContent(), '1');
+  await input.fill('home css');
+  assert.equal(await panel('[data-group="page-files"] .row').count(), 1);
+  assert.equal(await panel('[data-request]').count(), 0);
+});
+
+test('Disposing the panel during Locate restores each outline property and its CSS priority', async (t) => {
+  const { page, panel } = await openPanel(t, { tab: 'runtime' });
+  const field = page.locator('#inv_name_visible');
+  await field.evaluate((node) => {
+    node.style.cssText = 'outline-color: blue !important; outline-offset: 2px !important';
+  });
+  await panel('[data-group="runtime-rendered"] [data-act=inspect-locate]').click();
+  await field.evaluate((node) => {
+    node.style.outlineWidth = '5px';
+    document.getElementById('paqvilo-panel').__pp.dispose();
+  });
+  assert.deepEqual(
+    await field.evaluate(({ style }) => [
+      style.outlineColor,
+      style.getPropertyPriority('outline-color'),
+      style.outlineOffset,
+      style.getPropertyPriority('outline-offset'),
+      style.outlineWidth,
+      style.outlineStyle,
+    ]),
+    ['blue', 'important', '2px', 'important', '5px', ''],
+  );
+});

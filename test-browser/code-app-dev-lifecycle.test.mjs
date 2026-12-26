@@ -7,13 +7,15 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { startOnFreePort } from './helpers/debug-port.mjs';
 import { childOutput } from './helpers/child-output.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { PROFILE_RELEASE_RETRIES } from './helpers/profile-cleanup.mjs';
-import { recordedRuntimeOwner } from '../test/helpers/mirage-runtimes.mjs';
+import { recordedRuntimeOwner, recordedRuntimes } from '../test/helpers/mirage-runtimes.mjs';
+import { isAlive } from '../lense/process-identity.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../test/helpers/bounded-command.mjs';
 import { assertListenerClosed } from '../mirage/test/support/closed-listener.mjs';
 
@@ -116,8 +118,9 @@ async function devFixture(t) {
       await runtimes.note();
       const { browser } = started;
       if (browser?.isConnected()) {
-        const cdp = await browser.newBrowserCDPSession();
-        await cdp.send('Browser.close').catch(() => {});
+        // On Windows the browser ends with a killed command, and its connection can still look open for a moment.
+        const cdp = await browser.newBrowserCDPSession().catch(() => null);
+        await cdp?.send('Browser.close').catch(() => {});
         await browser.close().catch(() => {});
       } else if (child.exitCode === null) {
         if (process.platform === 'win32') {
@@ -155,12 +158,17 @@ async function devFixture(t) {
       label: 'Code Apps development administration address',
     });
     const adminOrigin = new URL(admin[1]).origin;
-    const expectedOrigin = startPath ? adminOrigin : match[1];
-    await page.waitForURL(
-      (url) =>
-        url.origin === expectedOrigin &&
-        (startPath ? url.pathname + url.search + url.hash === startPath : url.pathname === '/_apps/code/'),
-    );
+    if (startPath) {
+      // The deliberately unknown fragment is replaced with #home on the first refresh.
+      // Navigation timing retains the actual launch URL even when CDP attaches after that refresh.
+      const requested = new URL(startPath, adminOrigin);
+      await page.getByText('This workspace link does not match a view.', { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].name), requested.href);
+      const fallback = new URL('#home', requested);
+      assert.equal(page.url(), fallback.href);
+    } else {
+      await page.waitForURL((url) => url.origin === match[1] && url.pathname === '/_apps/code/');
+    }
     assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/env-check`)).json(), {
       app: 'owned',
       origin: match[1],
@@ -248,6 +256,25 @@ test('mirage stop of a dev session runtime ends the dev command with its app ser
   assert.match(output.text, /already stopped/, output.text);
   assert.doesNotMatch(output.text, /could not stop/, output.text);
   await disconnected;
+  await assertListenerClosed(`http://127.0.0.1:${port}`, async () => (await envCheck()) === served);
+  assert.equal(await (await fetch(`http://127.0.0.1:${external.address().port}/`)).text(), 'external');
+});
+
+// @test-kind contract: a killed dev command leaves neither its runtime nor its app servers behind
+test('a killed dev command ends its runtime and the app servers it started, and no other server', async (t) => {
+  const { dir, external, launch } = await devFixture(t);
+  const { port, child, closed } = await launch();
+  const [runtime] = await recordedRuntimes(path.join(dir, '.paqvilo', 'mirage', 'sessions.json'));
+  assert.ok(isAlive(runtime.pid));
+  const served = await (await fetch(`http://127.0.0.1:${port}/env-check`)).text();
+  child.kill('SIGKILL');
+  await closed;
+  while (isAlive(runtime.pid)) await delay(50);
+  const envCheck = () =>
+    fetch(`http://127.0.0.1:${port}/env-check`).then(
+      (response) => response.text(),
+      () => null,
+    );
   await assertListenerClosed(`http://127.0.0.1:${port}`, async () => (await envCheck()) === served);
   assert.equal(await (await fetch(`http://127.0.0.1:${external.address().port}/`)).text(), 'external');
 });

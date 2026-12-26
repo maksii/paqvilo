@@ -42,6 +42,22 @@ test('Dataverse search matches the captured word forms through their stems', () 
   assert.equal(compilePortalSearchQuery('lanterns').highlight('lantern'), true, 'a stem match is highlighted');
 });
 
+// @test-kind contract: a word of any length ends the search in bounded work; a very long word is its own stem
+test('a word of many thousand letters is searched as it is, in little time', () => {
+  const long = 'y'.repeat(12_000);
+  const started = process.cpuUsage();
+  assert.equal(searchStem(long), long);
+  assert.notEqual(compilePortalSearchQuery('two').score([`one ${long} two`]), null);
+  const word = 'y'.repeat(500);
+  assert.notEqual(compilePortalSearchQuery(word).score([`one ${word} two`]), null);
+  assert.equal(compilePortalSearchQuery(word).score([`one ${long} two`]), null);
+  const { user, system } = process.cpuUsage(started);
+  assert.ok(user + system < 5_000_000, `${(user + system) / 1000} ms of processor time`);
+  // The longest token with rules, and one letter more.
+  assert.equal(searchStem(`${'a'.repeat(98)}bs`).length, 99);
+  assert.equal(searchStem(`${'a'.repeat(99)}bs`).length, 101);
+});
+
 // @test-kind contract: the deprecated Lucene .NET search (Search/EnableDataverseSearch false) keeps exact terms; F3 captured Dataverse search only
 test('legacy Lucene .NET search keeps plain words exact', () => {
   const legacyLucene = { legacyLucene: true };

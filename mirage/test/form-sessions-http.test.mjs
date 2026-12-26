@@ -190,7 +190,7 @@ test('Authentication Required sends anonymous visitors to sign in and back, and 
   const { app, submit } = await fixture(t, { formYaml: 'adx_authenticationrequired: true' });
   const anonymous = await fetch(app.url + '/?ref=1', { redirect: 'manual' });
   assert.equal(anonymous.status, 302);
-  assert.equal(anonymous.headers.get('location'), '/signin?ReturnUrl=%2F%3Fref%3D1');
+  assert.equal(anonymous.headers.get('location'), '/SignIn?ReturnUrl=%2F%3Fref%3D1');
   const refused = await submit('webform', 'wizard', {
     stepId: 'create',
     values: { fullname: 'Anonymous' },

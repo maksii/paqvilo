@@ -20,15 +20,20 @@ import { stripCsprojSuffix } from './strip-csproj-suffix.mjs';
 // Microsoft.Extensions.Logging.Abstractions from nuget.org (or the user's NuGet configuration); offline it fails.
 // Assumption: the native host's split of request and response headers. System.Drawing is not referenced (it needs a
 // Windows-only package on current .NET).
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { buildEnvironment } from './clr-dotnet.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
+import { stringifyExactJson } from './exact-numeric.mjs';
+import { headerValue, readContent } from './http-content.mjs';
+import { releaseOutputAtExit, runSync } from '../../lense/child-output.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
+import { keepOriginalSync } from './start-writes.mjs';
 
-// The probe answers of a command, kept per probe function: the default spawnSync has one entry, an injected probe its own.
+// The probe answers of a command, kept per probe function: the default runSync has one entry, an injected probe its own.
 const probeCaches = new WeakMap();
 const probeCacheOf = (spawnSyncImpl) => {
   if (!probeCaches.has(spawnSyncImpl)) probeCaches.set(spawnSyncImpl, { versions: new Map(), failures: new Map() });
@@ -62,13 +67,18 @@ const spawnFailureCode = (error, command, searchPath) =>
 // `dotnet --version` of a command: { version } when it reports an SDK version, else { version: null, code, reason }.
 function probeVersion(
   command,
-  spawnSyncImpl = spawnSync,
+  spawnSyncImpl = runSync,
   probeGuardMs = DOTNET_PROBE_GUARD_MS,
   searchPath = process.env.PATH,
 ) {
   let answer;
   try {
-    answer = spawnSyncImpl(command, ['--version'], { encoding: 'utf8', timeout: probeGuardMs, windowsHide: true }); // NOSONAR: fixed tool name resolved through PATH by developer tooling
+    answer = spawnSyncImpl(command, ['--version'], {
+      env: buildEnvironment(),
+      encoding: 'utf8',
+      timeout: probeGuardMs,
+      windowsHide: true,
+    }); // NOSONAR: fixed tool name resolved through PATH by developer tooling
   } catch (error) {
     return { version: null, code: spawnFailureCode(error, command, searchPath), reason: error.message };
   }
@@ -90,12 +100,7 @@ function probeVersion(
  */
 export function dotnetSdk(
   command = 'dotnet',
-  {
-    now = Date.now,
-    spawnSyncImpl = spawnSync,
-    probeGuardMs = DOTNET_PROBE_GUARD_MS,
-    searchPath = process.env.PATH,
-  } = {},
+  { now = Date.now, spawnSyncImpl = runSync, probeGuardMs = DOTNET_PROBE_GUARD_MS, searchPath = process.env.PATH } = {},
 ) {
   const cache = probeCacheOf(spawnSyncImpl);
   if (cache.versions.has(command)) return cache.versions.get(command);
@@ -129,7 +134,9 @@ const ENV_ALLOWED = /^(?:PATH|SYSTEMROOT|TEMP|TMP|HOME|USERPROFILE|DOTNET_\w*|NU
 const BUILD_ALLOWED = /^(?:APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i;
 const hostEnvironment = (source = process.env, { build = false } = {}) => ({
   ...Object.fromEntries(
-    Object.entries(source).filter(([name]) => ENV_ALLOWED.test(name) || (build && BUILD_ALLOWED.test(name))),
+    Object.entries(buildEnvironment(source)).filter(
+      ([name]) => ENV_ALLOWED.test(name) || (build && BUILD_ALLOWED.test(name)),
+    ),
   ),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',
@@ -268,7 +275,7 @@ const project = (sdk) => `<Project Sdk="Microsoft.NET.Sdk">
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
   </ItemGroup>
 </Project>
 `;
@@ -282,7 +289,8 @@ let temporaryRoot;
  * createScriptHost({ stateDirectory, command }): { available(), prepare(script), run({ script, operationId, correlationId,
  * request, timeoutMs, signal, send }) } where request is { method, url, headers, body (string | Uint8Array | undefined) } and
  * send(request) answers { statusCode, headers, body } for a Context.SendAsync request (its body a Buffer or undefined).
- * run answers { statusCode, headers, body } with a parsed JSON body when the response is JSON.
+ * run answers { statusCode, headers, body } with the body readContent (http-content.mjs) makes of the response; exact keeps
+ * the digits of its large numbers.
  */
 export function createScriptHost({
   stateDirectory = null,
@@ -290,7 +298,7 @@ export function createScriptHost({
   trusted = [],
   now = Date.now,
   spawnImpl = spawn,
-  spawnSyncImpl = spawnSync,
+  spawnSyncImpl = runSync,
   probeGuardMs = DOTNET_PROBE_GUARD_MS,
   platform = process.platform,
   killImpl = sendSignal,
@@ -327,6 +335,14 @@ export function createScriptHost({
     const previous = builds.get(dll);
     if (previous && !previous.controller.signal.aborted) return joinBuild(previous, signal);
     const shared = { controller: new AbortController(), promise: null, waiters: 0 };
+    // A start that fails ends the builds it began.
+    if (stateDirectory)
+      keepOriginalSync(dir, {
+        ending: () => {
+          shared.controller.abort();
+          return shared.promise?.catch(() => {});
+        },
+      });
     const build = () =>
       buildHost({ dir, dll, sdk, script, command, spawnImpl, tree, signal: shared.controller.signal });
     // A killed build may still be exiting in this folder, so a new build starts only once it has settled.
@@ -345,6 +361,7 @@ export function createScriptHost({
     request,
     timeoutMs = 120000,
     signal = null,
+    exact = false,
     send,
   }) {
     if (!trusts(connector, script)) throw untrusted(connector, script);
@@ -359,6 +376,7 @@ export function createScriptHost({
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    releaseOutputAtExit(child);
     const stop = () => child.kill();
     const timer = setTimeout(stop, limit + 5000);
     signal?.addEventListener('abort', stop, { once: true });
@@ -399,7 +417,7 @@ export function createScriptHost({
               let bytes = null;
               if (Buffer.isBuffer(answer.body)) bytes = answer.body;
               else if (answer.body != null)
-                bytes = Buffer.from(typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body));
+                bytes = Buffer.from(typeof answer.body === 'string' ? answer.body : stringifyExactJson(answer.body));
               write({
                 status: answer.statusCode,
                 headers: answer.headers ?? {},
@@ -439,17 +457,13 @@ export function createScriptHost({
         502,
         'ProviderFailed',
       );
-    const type = Object.entries(result.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? '';
-    const text = result.body?.toString('utf8') ?? '';
-    let parsed = text || null;
-    if (/json/i.test(type) && text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        throw new DataError('The custom connector script answered invalid JSON.', 502, 'ProviderFailed');
-      }
+    let answer;
+    try {
+      answer = readContent(result.body, headerValue(result.headers, 'content-type'), { exact });
+    } catch {
+      throw new DataError('The custom connector script answered invalid JSON.', 502, 'ProviderFailed');
     }
-    return { statusCode: result.statusCode, headers: result.headers, body: parsed };
+    return { statusCode: result.statusCode, headers: result.headers, body: answer };
   }
   return {
     available,
@@ -493,14 +507,16 @@ async function buildHost({ dir, dll, sdk, script, command, spawnImpl, tree, sign
   if (fs.existsSync(dll)) return dll;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeHostSources(dir, sdk, script);
+  // No worker node and no compiler server stays behind. It would answer the user's later builds with the trimmed
+  // environment of this one.
+  const alone = ['-nodeReuse:false', '-p:UseSharedCompilation=false'];
   let output;
   try {
-    output = await execute(
-      command,
-      ['build', '-c', 'Release', '-o', 'out', '--nologo', '-v', 'q', '-nodeReuse:false'],
-      dir,
-      { signal, spawnImpl, tree },
-    );
+    output = await execute(command, ['build', '-c', 'Release', '-o', 'out', '--nologo', '-v', 'q', ...alone], dir, {
+      signal,
+      spawnImpl,
+      tree,
+    });
   } catch (error) {
     removeOutput(dir);
     throw error;
@@ -557,7 +573,7 @@ function buildFailure(text, dir) {
 // The result is true when the tree was there to be ended and false when it had already exited.
 export function killProcessTree(
   child,
-  { platform = process.platform, spawnSyncImpl = spawnSync, killImpl = sendSignal, env = process.env } = {},
+  { platform = process.platform, spawnSyncImpl = runSync, killImpl = sendSignal, env = process.env } = {},
 ) {
   if (!isBuildPid(child.pid))
     throw new TypeError(`refusing to end the process tree of pid ${child.pid}: the pid must be an integer above 1`);
@@ -611,6 +627,7 @@ function execute(command, args, cwd, { signal = null, spawnImpl = spawn, tree } 
       detached: tree.platform !== 'win32',
       env: { ...hostEnvironment(process.env, { build: true }), MSBUILDDISABLENODEREUSE: '1' },
     });
+    releaseOutputAtExit(child);
     let failure = null,
       escalation;
     const stop = () => {

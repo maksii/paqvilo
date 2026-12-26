@@ -1,5 +1,6 @@
 // HTTP-level checks for the router core: service protection, identity and impersonation, the request body, changesets
 // (runAtomic) and federated issuers from settings.
+// @test-kind contract: router core behaviour of the simulated Dataverse Web API host; tests tied to recorded native answers say so
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
@@ -19,10 +20,7 @@ const SUBJECT = 'invented-subject-1';
 const AUDIENCE = 'api://AzureADTokenExchange';
 const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const API = '/api/data/v9.2/';
-const CRM = 'Microsoft.Dynamics.CRM.';
 const CRLF = '\r\n';
-const CALLER_MESSAGE =
-  'CallerId provided for impersonation is invalid. Provided CallerId is either NULL or empty string';
 
 process.env[SECRET_VAR] = 'core-test-secret';
 const servers = [];
@@ -239,15 +237,19 @@ describe('identity and impersonation', () => {
     assert.equal(identity.dataverse.callerId, s.appUserId);
   });
 
-  it('answers an empty or malformed CallerId, by either header, with 400 0x80048d1A', async () => {
+  // @test-kind observation: recorded native WhoAmI with an MSCRMCallerID that is not a GUID answers 403 with an empty text/html body; an empty MSCRMCallerID is ignored (live cov-writes/1797629102654 writes.impersonate-empty-header answered 204 as the caller), and so is an empty CallerObjectId (live cov2-writes/1797636111104 writes.impersonate-objectid-empty answered 204)
+  it('ignores an empty MSCRMCallerID or CallerObjectId and answers a malformed one with an empty 403', async () => {
     const s = await start();
-    for (const headers of [{ MSCRMCallerID: '' }, { CallerObjectId: '' }, { MSCRMCallerID: 'not-a-guid' }]) {
-      const res = await s.get('widgets', headers);
-      assert.equal(res.status, 400, JSON.stringify(headers));
-      const { error } = await res.json();
-      assert.equal(error.code, '0x80048d1A');
-      assert.equal(error.message, CALLER_MESSAGE);
-    }
+    const empty = await s.get('widgets', { MSCRMCallerID: '' });
+    assert.equal(empty.status, 200);
+    assert.equal(s.calls.at(-1).user.systemuserid, s.appUserId);
+    assert.equal(s.calls.at(-1).user.impersonator, undefined);
+    const res = await s.get('widgets', { CallerObjectId: '' });
+    assert.equal(res.status, 200);
+    assert.equal(s.calls.at(-1).user.systemuserid, s.appUserId);
+    const malformed = await s.get('widgets', { MSCRMCallerID: 'not-a-guid' });
+    assert.equal(malformed.status, 403);
+    assert.equal(await malformed.text(), '');
   });
 });
 
@@ -263,6 +265,7 @@ describe('request body', () => {
     assert.equal(error.message, 'Request message length is too large.');
   });
 
+  // @test-kind observation: recorded native custom action POSTs refuse every Content-Type but JSON with 415 0x80060888, so the received JSON bytes are checked
   it('hands an operation the received bytes unchanged in bodyBuffer', async () => {
     const extension = {
       name: 'bytes',
@@ -278,11 +281,15 @@ describe('request body', () => {
         }),
     };
     const s = await start({ extensions: [extension] });
-    const res = await s.send('POST', `${CRM}PaqBytes`, Buffer.from([0xff, 0x00, 0xfe]), {
+    const sent = Buffer.from('{ }\r\n', 'utf8');
+    const res = await s.send('POST', 'PaqBytes', sent, { 'content-type': 'application/json' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { hex: sent.toString('hex'), isBuffer: true });
+    const refused = await s.send('POST', 'PaqBytes', Buffer.from([0xff, 0x00, 0xfe]), {
       'content-type': 'application/octet-stream',
     });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { hex: 'ff00fe', isBuffer: true });
+    assert.equal(refused.status, 415);
+    assert.equal((await refused.json()).error.code, '0x80060888');
   });
 });
 

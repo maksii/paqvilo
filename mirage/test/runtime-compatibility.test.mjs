@@ -1,3 +1,4 @@
+// @test-kind contract: runtime adapter selection and script order preserve the local compatibility contract.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -13,7 +14,7 @@ const COMPAT = {
   dialog: '/__sim-static/vendor/jqueryui-dialog-compat.js',
 };
 const page = (head, body = '') =>
-  `<!doctype html><html><head>${head}</head><body><a href="#" class="dropdown-toggle" data-toggle="dropdown">PMS</a>${body}</body></html>`;
+  `<!doctype html><html><head>${head}</head><body><a href="#" class="dropdown-toggle" data-toggle="dropdown">Catalogue</a>${body}</body></html>`;
 const script = (src) => `<script src="${src}"></script>`;
 const count = (html, text) => html.split(text).length - 1;
 

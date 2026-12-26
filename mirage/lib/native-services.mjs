@@ -1,3 +1,4 @@
+import { throughGridOrBasicForm, throughService } from './inactive-parent.mjs';
 import { stripMarkupTags } from './strip-markup-tags.mjs';
 import { parseGridSortExpression } from './grid-sort-expression.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -5,16 +6,24 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { limitText, passesLinkLimit, unreportedFinding } from './permission-limit.mjs';
 import { DataError } from './data.mjs';
 import { collectFetchXmlPages } from './paging-validation.mjs';
 import { csvCell } from './csv.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
 import { xmlAttributes, xmlStartTag, xmlTokens } from './xml-text.mjs';
-import { parseDateValue, choiceFieldOptions } from './dataverse-values.mjs';
+import { parseDateValue, choiceFieldOptions, fieldKind, formattedValue } from './dataverse-values.mjs';
+import { baseCurrency } from './record-currency.mjs';
 import { normalizePortalPath, portalField } from './importer.mjs';
-import { metaFilterGroups } from './metafilters.mjs';
+import { dynamicFilterColumn, metaFilterDistinct, metaFilterGroups } from './metafilters.mjs';
+import { assertPlatformCondition } from './dataverse-condition-checks.mjs';
 import { byActionIndex, gridItemActions } from './grid-item-actions.mjs';
-import { siteSetting } from './redirects.mjs';
+import { signInAddress, siteSetting } from './redirects.mjs';
+import { sendPlatformError } from './portal-file-api.mjs';
+import { webServerPage } from './dataverse-request-path.mjs';
+import { isAnonymous } from './permission-query.mjs';
+import { respondedJson } from './private-site-challenge.mjs';
 import {
   closeActivityValues,
   notesFilter,
@@ -36,6 +45,7 @@ import {
   TIMELINE_MAX_PAGE_SIZE,
   timelineViewSelection,
 } from './portal-timeline.mjs';
+import { TIMELINE_FAILURE_MESSAGE, timelineFileAccepted, timelineFileFits } from './timeline-files.mjs';
 import {
   platformResourceHeaders,
   siteHeaders,
@@ -43,20 +53,39 @@ import {
   PAGE_HEADERS,
   contentDisposition,
 } from './response-headers.mjs';
-import { contextualViewFetchXml, portalCommentAllowed } from './platform.mjs';
+import {
+  contextualViewFetchXml,
+  hasTimelineMetadata,
+  isTimelineCell,
+  missingCommentRights,
+  timelineCommentRules,
+} from './platform.mjs';
 import {
   NATIVE_STATE_ACTIONS,
   assertActionSource,
   nativeActionStateValues,
   nativeCloseActivity,
+  nativeFormActionApplies,
+  nativeFormWorkflowId,
 } from './native-form-actions.mjs';
+import { disabledItemActionLinks } from './grid-action-criteria.mjs';
 import { handleImplicitGrant } from './auth-token.mjs';
 import { standardFields } from './dataverse-standard.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { handleODataFeed } from './odata-feeds.mjs';
-import { platformBundleFor, localAspNetScript } from './platform-manifest.mjs';
+import {
+  bootstrapVariant,
+  platformBundleFor,
+  localAspNetScript,
+  isManagedFrameworkBundle,
+} from './platform-manifest.mjs';
 import { adapterEnabled } from './local-overrides.mjs';
-import { attributeMetadata, attributeTypeDisplayName, attributeTypeNumber } from './attribute-metadata.mjs';
+import {
+  attributeMetadata,
+  attributeTypeDisplayName,
+  attributeTypeNumber,
+  withColumnFacts,
+} from './attribute-metadata.mjs';
 import {
   calendarSettings,
   calendarLanguageScript,
@@ -78,6 +107,8 @@ import {
 import { statusFromHttp } from './trace-store.mjs';
 import { decimalCell, xlsxWorkbook } from './xlsx-writer.mjs';
 import { applyPcfGridFilter, pcfGridUpdate } from './pcf-grid-query.mjs';
+import { requestChunks } from './http-body.mjs';
+import { clockFunction, systemClock, tokenNow } from './runtime-clock.mjs';
 
 /*
  * Local equivalents of the native Power Pages grid, lookup, subgrid, notes and
@@ -189,7 +220,7 @@ const rootEntity = (fetch) => {
 };
 const linkAliases = (node, out = new Map()) => {
   for (const link of childNodes(node, 'link-entity')) {
-    if (link.attrs.alias) out.set(link.attrs.alias, link);
+    if (link.attrs.alias) out.set(link.attrs.alias, { link, source: node.attrs.name });
     linkAliases(link, out);
   }
   return out;
@@ -314,9 +345,22 @@ function viewOrders(fetch) {
 function columnMetadata(metadata, entity, fetch, name) {
   const [alias, attribute] = name.includes('.') ? name.split('.') : [null, name];
   const linked = alias ? linkAliases(rootEntity(fetch)).get(alias) : null;
-  const table = linked?.attrs.name ?? entity;
+  const table = linked?.link.attrs.name ?? entity;
   const field = entityFields(metadata, table)[canonical(attribute)];
-  return { table, attribute, field };
+  return { table, attribute, field, linked };
+}
+
+// A linked view cell describes the target attribute, but its header also identifies the lookup
+// on the immediate parent of the link. A reverse or arbitrary join need not have a lookup there.
+function columnHeading(cell, field, attribute, linked, metadata) {
+  const label = field?.label ?? cell.label ?? attribute;
+  if (!linked) return label;
+  if (cell.label) return cell.label;
+  const to = canonical(linked.link.attrs.to);
+  if (!to) return label;
+  const lookup = entityFields(metadata, linked.source)[to] ?? standardFields(linked.source)[to];
+  if (!lookup?.label || !/^(?:lookup|owner|customer)$/i.test(lookup.dataverseType ?? lookup.type)) return label;
+  return `${label} (${lookup.label})`;
 }
 
 function compactAttributeMetadata(entity, attribute, field, primaryName) {
@@ -342,7 +386,7 @@ function overrideFor(settings, name) {
 // The ViewLayout column of one view cell.
 function layoutColumn(cell, { entity, primaryName, metadata, settings, masked, disableSorting, fetch }) {
   const override = overrideFor(settings, cell.name);
-  const { table, attribute, field: known } = columnMetadata(metadata, entity, fetch, cell.name);
+  const { table, attribute, field: known, linked } = columnMetadata(metadata, entity, fetch, cell.name);
   // A platform lookup view names system columns the export does not describe.
   // Otherwise a standard column the export leaves out (not customized) keeps its standard table definition and
   // label, unless the cell names its own label.
@@ -354,7 +398,7 @@ function layoutColumn(cell, { entity, primaryName, metadata, settings, masked, d
   const width = Number(override?.Width) || (cell.widthless ? 0 : Number(cell.width) || 100);
   return {
     LogicalName: cell.name,
-    Name: localizedText(override?.DisplayName, field?.label ?? cell.label ?? attribute),
+    Name: localizedText(override?.DisplayName, columnHeading(cell, field, attribute, linked, metadata)),
     Metadata: compactAttributeMetadata(table, attribute, field, primaryName),
     Width: width,
     // Multi-select choice columns cannot sort; memo columns can.
@@ -426,16 +470,19 @@ export function buildLayout({
 // The platform's default action tooltips.
 const ACTION_TOOLTIPS = { 1: 'View details', 2: 'Edit', 3: 'Create', 4: 'Delete' };
 const actionWorkflowId = (action) => canonical(action.Workflow?.Id ?? action.Workflow?.id ?? action.WorkflowId);
+/** Whether the lists of the site draw workflow links. Recorded with Bootstrap 5 only. */
+export const drawsWorkflowLinks = (portal) => bootstrapVariant(portal.settings) === 'BootstrapV5';
 /** Native action link objects (subset of the managed ViewActionLink contract). */
 // Labels and dialog texts are in the request language `lcid` (the legacy links localize every text with it).
-export function actionLinks(settings, { portal, requestUrl, website, lcid = 1033 }) {
+// `workflows`: the grid whose workflow links are recorded (drawsWorkflowAction).
+export function actionLinks(settings, { portal, requestUrl, website, lcid = 1033, workflows = null }) {
   const actions = [];
   for (const [position, list] of [
     ['view', settings?.ViewActions ?? []],
     ['item', gridItemActions(settings)],
   ]) {
     for (const action of list) {
-      const link = actionLink(position, action, { portal, requestUrl, website, lcid });
+      const link = actionLink(position, action, { portal, requestUrl, website, lcid, workflows, settings });
       if (link) actions.push(link);
     }
   }
@@ -460,11 +507,155 @@ function actionTarget(action) {
   );
 }
 
-function actionLink(position, action, { portal, requestUrl, website, lcid }) {
+const WORKFLOW_DIALOG_TEXTS = [
+  'WorkflowDialogTitle',
+  'WorkflowDialogPrimaryButtonText',
+  'WorkflowDialogCloseButtonText',
+];
+/** Whether a dialog of the grid sets anything: an export also holds one whose values are all empty. */
+const configuresDialog = (dialog, lcid) =>
+  Object.entries(dialog ?? {}).some(([name, value]) =>
+    DIALOG_TEXTS.has(name) ? localizedText(value, '', lcid) : name !== 'Type' && value,
+  );
+const DIALOG_TEXTS = new Set(['Title', 'PrimaryButtonText', 'DismissButtonSrText', 'CloseButtonText']);
+// The keys of an action's Modal, in the recorded order.
+const MODAL_KEYS = [
+  'Size',
+  'CssClass',
+  'Title',
+  'TitleCssClass',
+  'PrimaryButtonText',
+  'DismissButtonSrText',
+  'CloseButtonText',
+  'PrimaryButtonCssClass',
+  'CloseButtonCssClass',
+];
+/**
+ * The Modal of an action: the grid's dialog for it, all null without one (recorded 2026-12-24, two runs). `own` are the
+ * texts of the action that replace those of the grid.
+ */
+function actionModal(dialog, lcid, own = {}) {
+  const set = configuresDialog(dialog, lcid) ? dialog : {};
+  const value = (name) => own[name] || (DIALOG_TEXTS.has(name) ? localizedText(set[name], '', lcid) : set[name]);
+  return Object.fromEntries(MODAL_KEYS.map((name) => [name, value(name) || null]));
+}
+
+/**
+ * The link of a workflow action of a classic list (recorded 2026-12-24 with Bootstrap 5, two runs). The site reads
+ * WorkflowId; an action that names its workflow only in `Workflow` draws nothing (paqvilo-developer hosted-f2 summary-F2
+ * LIST-01d, runs a and b). Any title or button text of the action sets CustomizeModal, a Confirmation alone does not; with
+ * ShowModal 1 it opens the dialog, and the grid's WorkflowDialog alone opens none. The own texts are in Modal, and so in
+ * the dialog, only when the grid has a WorkflowDialog, whose texts then fill the gaps. Recorded are each text alone and all
+ * texts with a Confirmation, and with the grid's dialog the title alone and all texts with a Confirmation.
+ *
+ * LocalDialog is a name of Mirage, not of the platform: it keeps the dialog for ShowModal 1 with a Confirmation alone on a
+ * list with a WorkflowDialog or on a subgrid, which is not recorded. Remove it when it is.
+ */
+function workflowLink(link, action, { website, settings, lcid, workflows }) {
+  const path = `/_services/execute-workflow/${website}`;
+  const [Title, PrimaryButtonText, CloseButtonText] = WORKFLOW_DIALOG_TEXTS.map((name) =>
+    localizedText(action[name], '', lcid),
+  );
+  const CustomizeModal = Boolean(Title || PrimaryButtonText || CloseButtonText);
+  const grid = configuresDialog(settings?.WorkflowDialog, lcid);
+  const unrecorded = (grid || workflows === 'subgrid') && !CustomizeModal && Boolean(link.Confirmation);
+  const described = {
+    ...link,
+    Tooltip: link.Tooltip || link.Label,
+    CustomizeModal,
+    ...(link.ShowModal === 1 && unrecorded ? { LocalDialog: true } : {}),
+    Modal: actionModal(settings?.WorkflowDialog, lcid, grid ? { Title, PrimaryButtonText, CloseButtonText } : {}),
+    URL: { PathWithQueryString: path, Path: path },
+    Workflow: {
+      Id: canonical(action.WorkflowId),
+      LogicalName: 'workflow',
+      Name: null,
+      KeyAttributes: [],
+      RowVersion: null,
+    },
+  };
+  return workflows === 'subgrid' ? withoutNulls(described) : described;
+}
+
+/** A link as a subgrid writes it into the page: without its null values (recorded 2026-12-24, two runs). */
+const withoutNulls = ({ Modal, Workflow, ...link }) => {
+  const set = (value) => Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== null));
+  return { ...set(link), Modal: set(Modal), Workflow: set(Workflow) };
+};
+
+/**
+ * Whether a grid draws the link of a workflow action. `workflows` is the grid that is recorded with such links ('list',
+ * 'subgrid' or 'modern' for a modern list, else null). What is not recorded stays away: on a subgrid an action with a
+ * criterion, on a modern list other dialog settings than those of recordedQuestion.
+ */
+const drawsWorkflowAction = (action, workflows, settings) => {
+  if (!workflows || !action.WorkflowId) return false;
+  if (workflows === 'subgrid') return !action.FilterCriteria;
+  return workflows !== 'modern' || recordedQuestion(action, settings);
+};
+
+/**
+ * Whether the dialog settings of a workflow action are recorded for a modern list and a basic form (2026-12-24, two runs):
+ * no ShowModal and no texts, or ShowModal 1 with a Confirmation and all dialog texts, both without a WorkflowDialog beside
+ * the actions.
+ */
+function recordedQuestion(action, settings) {
+  if (configuresDialog(settings?.WorkflowDialog)) return false;
+  const texts = [action.Confirmation, ...WORKFLOW_DIALOG_TEXTS.map((name) => action[name])].map((value) =>
+    Boolean(localizedText(value, '')),
+  );
+  return Number(action.ShowModal) === 1 ? texts.every(Boolean) : !action.ShowModal && !texts.some(Boolean);
+}
+
+/** Whether a modern list leaves out a workflow action with WorkflowId, because it is not recorded. */
+export const hasUnrecordedModernWorkflow = (portal, settings) =>
+  gridItemActions(settings).some(
+    (action) =>
+      ACTION_TYPES[action?.Type] === 7 &&
+      action.WorkflowId &&
+      !(drawsWorkflowLinks(portal) && drawsWorkflowAction(action, 'modern', settings)),
+  );
+
+/**
+ * Whether a subgrid draws workflow links: recorded 2026-12-24, two runs, on a basic edit form with Bootstrap 5, below a
+ * one-to-many relationship and without a WorkflowDialog in its settings. No other subgrid is recorded, and none draws them.
+ */
+export const subgridDrawsWorkflowLinks = (portal, kind, { definition, schema, relationship, settings }) =>
+  kind === 'entityform' &&
+  Number(schema?.mode ?? definition?.mode) === 100000001 &&
+  drawsWorkflowLinks(portal) &&
+  Boolean(relationship?.many) &&
+  !relationship.intersect &&
+  !configuresDialog(settings?.WorkflowDialog);
+
+/**
+ * The Delete link of a classic list: Modal holds the grid's DeleteDialog, but not its Body, and Confirmation the question of
+ * the platform when the action sets none (recorded 2026-12-24 with Bootstrap 5, two runs).
+ */
+const classicDeleteLink = (link, dialog, lcid) => ({
+  ...link,
+  Confirmation:
+    link.Confirmation || localizedText(dialog?.Confirmation, 'Are you sure you want to delete this record?', lcid),
+  Modal: { Body: null, ...actionModal(dialog, lcid) },
+});
+
+/** Whether a workflow action names its workflow only in `Workflow`, which a hosted list does not read. */
+export const hasUnnamedWorkflow = (settings) =>
+  gridItemActions(settings).some(
+    (action) => ACTION_TYPES[action?.Type] === 7 && !action.WorkflowId && Boolean(action.Workflow?.Id),
+  );
+
+/** Whether a workflow action sets a title or button text of its own that its dialog drops, because the grid has no WorkflowDialog. */
+export const hasIgnoredWorkflowTexts = (settings) =>
+  !configuresDialog(settings?.WorkflowDialog) &&
+  gridItemActions(settings).some(
+    (action) =>
+      ACTION_TYPES[action?.Type] === 7 && WORKFLOW_DIALOG_TEXTS.some((name) => localizedText(action[name], '')),
+  );
+
+function actionLink(position, action, { portal, requestUrl, website, lcid, workflows, settings }) {
   const type = ACTION_TYPES[action?.Type];
-  // A workflow action draws no link: hosted lists and subgrids render none in any configured shape (paqvilo-developer
-  // hosted-f2 summary-F2 LIST-01d, runs a and b); the action stays the list's own for execute-workflow.
-  if (!type || type === 7) return null;
+  if (!type || (type === 7 && !drawsWorkflowAction(action, workflows, settings))) return null;
   const target = actionTarget(action);
   let url = null;
   if ((type === 1 || type === 2 || type === 3) && target !== 0) {
@@ -478,6 +669,8 @@ function actionLink(position, action, { portal, requestUrl, website, lcid }) {
     }
   }
   const link = makeActionLink(position, action, type, target, url, website, lcid);
+  if (type === 7) return workflowLink(link, action, { website, settings, lcid, workflows });
+  if (type === 4 && workflows === 'list') return classicDeleteLink(link, settings?.DeleteDialog, lcid);
   const record = recordActionLink(type);
   if (record) {
     const path = `/_services/${record[1]}/${website}`;
@@ -539,9 +732,10 @@ function makeActionLink(position, action, type, target, url, website, lcid = 103
     ActionIndex: Number(action.ActionIndex) || 0,
     ButtonCssClass: action.ButtonCssClass ?? null,
     FilterCriteria: action.FilterCriteria || null,
+    // Two actions with the same criterion keep ids of their own: the grid turns each off by its id.
     FilterCriteriaId: action.FilterCriteria
       ? createHmac('sha256', CONFIGURATION_KEY)
-          .update(String(action.FilterCriteria))
+          .update(`${action.Type}\n${action.FilterCriteria}`)
           .digest('hex')
           .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
       : '00000000-0000-0000-0000-000000000000',
@@ -734,18 +928,17 @@ async function handleCalendarService(req, res, url, context, websiteId) {
     // The platform feed answers a list without its start or end date column with this error.
     if (!model.calendar?.start || !model.calendar?.end)
       return (sendCalendarJson(res, { success: 0, error: 'Calendars require both a start and end date.' }), true);
-    // The feed refuses a range outside its format; the download lists every event then (hosted-f2 summary-F2
-    // LIST-01f runs a-d).
+    // The feed refuses a range outside its format; the download ignores it then (hosted-f2 summary-F2 LIST-01f runs a-d).
     const range = calendarRange(url.searchParams);
     if (range.error && route.kind !== 'icalendar')
       return (sendCalendarJson(res, { success: 0, error: CALENDAR_RANGE_ERRORS[range.error] }), true);
-    const { from, to } = range.error ? { from: Number.NaN, to: Number.NaN } : range;
+    const { from, to } = range.error ? downloadRange(timeOf(context)) : range;
     const events = await calendarEventRows(model, route, url, context, { from, to });
     if (!events)
       return (sendCalendarJson(res, { success: 0, error: "You don't have permissions to view these records." }), true);
     if (route.kind === 'icalendar') {
       // Captured headers: private caching, no attachment disposition, no pragma or expiry.
-      const body = Buffer.from(calendarIcs(events, { host: url.hostname }));
+      const body = Buffer.from(calendarIcs(events, { host: url.hostname, now: timeOf(context) }));
       res.writeHead(200, {
         'content-type': 'text/calendar; charset=utf-8',
         'cache-control': 'private',
@@ -758,10 +951,30 @@ async function handleCalendarService(req, res, url, context, websiteId) {
     }
     sendCalendarJson(res, { success: 1, result: events });
   } catch (error) {
-    sendError(res, error);
+    sendCalendarFailure(req, res, error, { route, context, url });
   }
   return true;
 }
+
+/** The iCalendar address without a range asks for ten years before to ten years after now (recorded 2026-12-24, two runs). */
+function downloadRange(now) {
+  const yearsFromNow = (years) => new Date(now).setUTCFullYear(new Date(now).getUTCFullYear() + years);
+  return { from: yearsFromNow(-10), to: yearsFromNow(10) };
+}
+
+/** The feed answers a field of a joined table with a text of its own, the iCalendar address with the error page (recorded 2026-12-24, two runs). */
+function sendCalendarFailure(req, res, error, { route, context, url }) {
+  if (error.code !== CALENDAR_JOINED_COLUMN) return sendError(res, error);
+  context.recordDiagnostic?.({ code: error.code, severity: 'warning', message: error.message, path: url.pathname });
+  if (route.kind === 'icalendar') {
+    res[HTTP_ERROR] = { code: error.code, message: error.message };
+    return sendPlatformError(req, res, context);
+  }
+  sendCalendarJson(res, { success: 0, error: 'There was a problem loading data for this calendar.' });
+}
+
+/** Records a finding about rows read without a table permission with the address of the service. */
+const uncheckedReadReport = (context, url) => (entry) => context.recordDiagnostic?.({ ...entry, path: url.pathname });
 
 /** The events of the calendar's rows in [from, to) (up to 5,000, by start), or null when the visitor may not read them. */
 async function calendarEventRows(model, route, url, context, { from, to }) {
@@ -775,7 +988,11 @@ async function calendarEventRows(model, route, url, context, { from, to }) {
     const query = await executeGridQuery(
       model,
       { viewId: route.view, page, pageSize, allowLargePages: true, search: url.searchParams.get('search') ?? '' },
-      { ...context, calendarWindow: { from, to } },
+      {
+        ...context,
+        calendarWindow: { from, to, feed: route.kind === 'events' },
+        reportUncheckedRead: uncheckedReadReport(context, url),
+      },
     );
     if (query.accessDenied) return null;
     const matching = calendarEvents(query.rows, {
@@ -804,12 +1021,14 @@ function sendCalendarJson(res, value) {
   res.end(body);
 }
 
+// The time of a request's store, which a person can move (server-clock.mjs).
+const timeOf = (context) => clockFunction(context.store?.clock ?? systemClock)();
 function serveCalendarLanguage(req, res, context, culture) {
   const body = Buffer.from(
     calendarLanguageScript(/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(culture) ? culture : 'en-US'),
   );
   // A day of private caching from the render time; Vary: * on every answer.
-  const now = Date.now();
+  const now = timeOf(context);
   res.writeHead(200, {
     'content-type': 'text/javascript; charset=utf-8',
     'cache-control': 'private, max-age=86400',
@@ -1092,6 +1311,8 @@ const filterNode = (type, children) => ({
   text: '',
 });
 
+const CALENDAR_JOINED_COLUMN = 'CALENDAR_JOINED_COLUMN';
+
 function applyCalendarWindow(root, calendar, fields, { from, to }) {
   const names = [
     calendar.start,
@@ -1101,6 +1322,14 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
     calendar.location,
     calendar.organizer,
   ];
+  // The portal asks the listed table for a column of this name, and Dataverse refuses it (recorded 2026-12-24, two runs).
+  const joined = names.find((name) => name?.includes('.'));
+  if (joined)
+    fail(
+      `The calendar of the list reads "${joined}", a column of a joined table. A calendar shows columns of the listed table only.`,
+      500,
+      CALENDAR_JOINED_COLUMN,
+    );
   if (!childNodes(root, 'all-attributes').length)
     for (const name of new Set(names.filter(safeName)))
       if (!childNodes(root, 'attribute').some((node) => node.attrs.name === name))
@@ -1128,7 +1357,169 @@ function applyCalendarWindow(root, calendar, fields, { from, to }) {
   root.children.push(filterNode('or', branches));
 }
 
-function applySort(fetch, sort) {
+/**
+ * A grid whose search and sort name columns of the listed table only (recorded 2026-12-23, the lookup and the associate
+ * dialog 2026-12-24). The dataset code component of a list posts to the list's service: a sort by a joined column sends no
+ * order (recorded 2026-12-24, two runs); its search is not recorded and follows the list. The portal search and the code
+ * component of a subgrid are not recorded.
+ */
+const isViewGrid = (model, context) =>
+  ['list', 'subgrid', 'entityview', 'lookup', 'associate'].includes(model.kind) &&
+  (model.kind === 'list' || !context.secure?.pcf);
+
+/**
+ * The only joins of a grid's view that are read without a table permission: what two runs show on a Power Pages site
+ * (2026-12-23 and 2026-12-24), for a signed-in contact unless a key says otherwise. Every other join keeps the permission of
+ * its table. `outer` and `inner` are a join of the listed table by its link type. `chain` is a join inside a chain of outer
+ * joins. Each of these names what the visitor may hold on
+ * the joined table: the scopes of their read permissions, or 'none' for no permission row at all (holdsNoPermissionRow in
+ * permission-query.mjs); a Global permission reads every row in any case (recordedViewJoin in data.mjs). `listedTable` is a
+ * join of the listed table to itself, `manyToMany` the two links of a many-to-many join, `anyFilter` a link with
+ * link-type="any" in a filter. Of a visitor who is not signed in, `anonymousOuter` is an outer join of the listed table and
+ * `anonymousUnheld` the link types of a join to a table without a permission of any web role.
+ *
+ * With `innerAlone` an inner join of the listed table that has a join below it or a filter of its own keeps the
+ * permission, unless the visitor reads its table whole.
+ *
+ * `innerChain` names the chains of two with an inner join, the second to a table under Contact scope: 'behindContact' with
+ * the first under Contact scope too, 'behindGlobal' with the first under a Global permission, 'pairBehindGlobal' the same
+ * where the view joins nothing below the second.
+ */
+const CONTACT = ['contact'];
+const OR_NONE = ['contact', 'none'];
+const LIST_VIEW = {
+  outer: ['contact', 'account', 'none'],
+  inner: CONTACT,
+  chain: ['contact', 'account+contact', 'none'],
+  innerChain: ['behindContact'],
+};
+const CLASSIC_GRID = {
+  ...LIST_VIEW,
+  listedTable: { outer: CONTACT, inner: CONTACT },
+  manyToMany: { outer: OR_NONE, inner: OR_NONE },
+  anyFilter: OR_NONE,
+};
+const CALENDAR = { outer: CONTACT, inner: CONTACT, chain: OR_NONE };
+const BOTH_LINK_TYPES = ['outer', 'inner'];
+const JOINED_TABLE_READS = {
+  list: { ...CLASSIC_GRID, anonymousUnheld: BOTH_LINK_TYPES },
+  subgrid: { ...CLASSIC_GRID, innerChain: ['behindContact', 'pairBehindGlobal'], anonymousUnheld: BOTH_LINK_TYPES },
+  entityview: { ...LIST_VIEW, anonymousUnheld: BOTH_LINK_TYPES },
+  // The dialog of a basic form that inserts.
+  lookup: { outer: ['contact', 'account', 'none'], inner: OR_NONE, anonymousOuter: ['none'] },
+  // That of a basic form that edits and of a step that inserts: recorded over these two joins only.
+  formLookup: { outer: CONTACT, inner: ['none'] },
+  associate: { outer: CONTACT, chain: ['none'] }, // the dialog of a many-to-many subgrid
+  associateOneToMany: { outer: CONTACT },
+  // Of a classic list. For a visitor who is not signed in, only an outer join was recorded.
+  excelDownload: { outer: OR_NONE, inner: CONTACT, chain: OR_NONE, anonymousUnheld: ['outer'] },
+  // Of a subgrid. An inner join of the listed table was recorded without a join below it or a filter (innerAlone).
+  excelSubgridDownload: {
+    outer: CONTACT,
+    inner: CONTACT,
+    innerAlone: true,
+    chain: OR_NONE,
+    innerChain: ['pairBehindGlobal'],
+  },
+  // Of a classic list. Its chains with an inner join were recorded two joins deep below a join to a Global table.
+  csvDownload: { outer: OR_NONE, inner: OR_NONE, innerChain: ['behindGlobal'], anonymousUnheld: ['outer'] },
+  // Of a subgrid. Its chains of joins were recorded over a first join to a Global table, which reads every row.
+  csvSubgridDownload: {
+    inner: CONTACT,
+    innerAlone: true,
+    chain: OR_NONE,
+    chainFromGlobal: true,
+    innerChain: ['pairBehindGlobal'],
+  },
+  calendarFeed: CALENDAR, // of a list
+  iCalendar: CALENDAR, // the iCalendar address of a list
+  // The dataset code component of a list.
+  codeComponentList: {
+    outer: OR_NONE,
+    inner: OR_NONE,
+    innerChain: ['behindContact'],
+    anonymousUnheld: BOTH_LINK_TYPES,
+  },
+  // Not recorded: the portal search (view), a calendar or a code component of another grid, every other download.
+};
+
+/** The kind of a grid read, as JOINED_TABLE_READS names it. */
+function gridReadKind(model, request, context) {
+  const isList = model.kind === 'list';
+  if (context.secure?.pcf) return codeComponentReadKind(isList, request, context);
+  if (context.calendarWindow && isList) return context.calendarWindow.feed ? 'calendarFeed' : 'iCalendar';
+  if (context.calendarWindow) return 'calendar';
+  if (request.download) return downloadKind(model.kind, request.download);
+  if (model.kind === 'associate' && !model.relationship?.intersect) return 'associateOneToMany';
+  // A create dialog, a step that edits and a form that only shows are not recorded.
+  if (model.kind === 'lookup' && !model.insertPage) return model.editOrStepPage ? 'formLookup' : 'otherLookup';
+  return model.kind;
+}
+
+// Of a code component only the rows of a list are recorded, not its downloads or calendar.
+function codeComponentReadKind(isList, request, context) {
+  return isList && !request.download && !context.calendarWindow ? 'codeComponentList' : 'codeComponent';
+}
+
+const DOWNLOAD_KINDS = new Map([
+  ['list excel', 'excelDownload'],
+  ['list csv', 'csvDownload'],
+  ['subgrid excel', 'excelSubgridDownload'],
+  ['subgrid csv', 'csvSubgridDownload'],
+]);
+const downloadKind = (grid, format) => DOWNLOAD_KINDS.get(`${grid} ${format}`) ?? 'download';
+
+/**
+ * Whether a part of a query names a joined table: a condition or an order with `entityname`, or a comparison with a column
+ * of a join (`valueof`).
+ */
+const namesJoin = (node) =>
+  Boolean(node.attrs.entityname) || node.attrs.valueof?.indexOf('.') > 0 || node.children.some(namesJoin);
+
+/**
+ * What is recorded for a grid. For a visitor who is not signed in only its plain read was: no search, no sort by a joined
+ * column and no condition on a joined table. `fetch` is the query as it is sent, with what the request added to the view.
+ */
+function joinReadsOf(kind, fetch, request) {
+  const reads = JOINED_TABLE_READS[kind] ?? null;
+  const asked =
+    String(request.search ?? '').trim() || String(request.sortExpression ?? '').includes('.') || namesJoin(fetch);
+  return reads && asked ? { ...reads, anonymousUnheld: [] } : reads;
+}
+
+/** What the store must know about the view of a grid. `addedLinks` are the positions of the links that the grid added. */
+function viewOptionsOf(kind, view, { fetch, addedLinks }, context, request) {
+  const joinReads = joinReadsOf(kind, fetch, request);
+  const known = { name: view.name, ...(addedLinks.length ? { addedLinks } : {}) };
+  return {
+    ...(joinReads ? { portalView: known } : { gridView: known }),
+    joinReads,
+    reportUncheckedRead: context.reportUncheckedRead,
+  };
+}
+
+const linksBelow = (node) =>
+  node.children.flatMap((child) => [...(child.name === 'link-entity' ? [child] : []), ...linksBelow(child)]);
+
+/**
+ * The sort as a view grid sends it (recorded 2026-12-24, two runs). A column of a table that the listed one joins gives no
+ * order. A column of a join inside a join orders the listed table by its column of that name. Without one the part is left
+ * out, and a view without another part keeps its own order.
+ */
+function viewGridSort(fetch, sort, rootHas) {
+  const entity = rootEntity(fetch);
+  const aliases = linkAliases(entity);
+  return sort.flatMap((part) => {
+    if (!part.attribute.includes('.')) return [part];
+    const [alias, attribute] = part.attribute.split('.');
+    const link = aliases.get(alias)?.link;
+    if (!link || childNodes(entity, 'link-entity').includes(link)) return [part];
+    return rootHas(attribute) ? [{ ...part, attribute }] : [];
+  });
+}
+
+/** `joined` is false for a grid whose sort by a joined column the portal accepts and sends without an order. */
+function applySort(fetch, sort, joined = true) {
   if (!sort.length) return;
   const entity = rootEntity(fetch);
   const strip = (node) => {
@@ -1139,7 +1530,7 @@ function applySort(fetch, sort) {
   const aliases = linkAliases(entity);
   for (const part of sort) {
     const [alias, attribute] = part.attribute.includes('.') ? part.attribute.split('.') : [null, part.attribute];
-    const target = alias ? aliases.get(alias) : entity;
+    const target = alias ? joined && aliases.get(alias)?.link : entity;
     if (!target) continue;
     target.children.push({
       name: 'order',
@@ -1148,6 +1539,16 @@ function applySort(fetch, sort) {
       text: '',
     });
   }
+}
+
+function sortGrid(fetch, expression, { model, layout, tableFields, joined }) {
+  const allowed = new Set(
+    layout.Columns.filter((column) => column.Type === 0 && !column.SortDisabled).map((column) => column.LogicalName),
+  );
+  const sort = parseGridSortExpression(expression, allowed);
+  const rootHas = (name) => name === model.idColumn || name === model.primaryName || Object.hasOwn(tableFields, name);
+  const nested = !joined && Boolean(JOINED_TABLE_READS[model.kind]?.chain);
+  applySort(fetch, nested ? viewGridSort(fetch, sort, rootHas) : sort, joined);
 }
 
 /**
@@ -1163,7 +1564,7 @@ export function gridMasked(context) {
 }
 
 /** Native quick search: begins-with on the view's text columns ("*" is a wildcard), masked columns excluded (gridMasked). */
-function applySearch(fetch, search, columns, metadata, entity, masked = null) {
+function applySearch(fetch, search, columns, metadata, entity, { masked = null, joined = true } = {}) {
   const query = String(search ?? '')
     .trim()
     .slice(0, 3999);
@@ -1171,12 +1572,13 @@ function applySearch(fetch, search, columns, metadata, entity, masked = null) {
   const pattern = `${query.replaceAll('*', '%')}%`;
   const conditions = [];
   for (const column of columns) {
-    if (column.Type !== 0) continue;
+    if (column.Type !== 0 || (!joined && column.LogicalName.includes('.'))) continue;
     const condition = searchCondition(fetch, column, metadata, entity, masked, pattern);
     if (condition) conditions.push(condition);
   }
   if (!conditions.length) return;
-  rootEntity(fetch).children.push(filterNode('or', conditions));
+  // Recorded 2026-12-24, two runs: the search is an "or" filter inside an "and" filter.
+  rootEntity(fetch).children.push(filterNode('and', [filterNode('or', conditions)]));
 }
 
 function searchCondition(fetch, column, metadata, entity, masked, pattern) {
@@ -1191,27 +1593,28 @@ function searchCondition(fetch, column, metadata, entity, masked, pattern) {
   return conditionNode({ attribute, operator: 'like', value: pattern, ...(alias ? { entityname: alias } : {}) });
 }
 
-// The metadata filter groups of a definition live in metafilters.mjs; the list grid applies them from the mf query.
-export { metaFilterGroups };
-
-function applyMetaFilter(fetch, metaFilter, definition, fields = {}) {
+function applyMetaFilter(fetch, metaFilter, definition, checkCondition) {
   if (!metaFilter || !definition) return;
   const params = new URLSearchParams(String(metaFilter));
   const entity = rootEntity(fetch);
+  const filters = entity.children.length;
   for (const group of metaFilterGroups(definition)) {
     const selected = params
       .getAll(group.id)
       .map((value) => value.trim())
       .filter(Boolean);
     if (!selected.length) continue;
-    applyMetaGroup(entity, group, selected, fields);
+    applyMetaGroup(entity, group, selected, checkCondition);
   }
+  // Recorded 2026-12-24, two runs: only a query with a chosen filter asks for distinct rows, and only when the definition
+  // says distinct.
+  if (entity.children.length > filters && metaFilterDistinct(definition)) fetch.attrs.distinct = 'true';
 }
 
-function applyMetaGroup(entity, group, selected, fields) {
+function applyMetaGroup(entity, group, selected, checkCondition) {
   if (group.type === 'textfilter') return applyTextMetaFilter(entity, group, selected);
   if (group.kind === 'link') return applyLinkMetaFilter(entity, group, selected);
-  applyAttributeMetaFilter(entity, group, selected, fields);
+  applyAttributeMetaFilter(entity, group, selected, checkCondition);
 }
 
 function applyTextMetaFilter(entity, group, selected) {
@@ -1253,23 +1656,45 @@ function applyLinkMetaFilter(entity, group, selected) {
   });
 }
 
-/** A dynamic choice filter's condition for one selected option value, or null for an unsafe attribute. */
-function dynamicChoiceCondition(group, value, fields) {
-  const attribute = group.node['adx.attribute'] ?? group.node.conditions?.[0]?.attribute;
-  if (!safeName(attribute)) return null;
-  // A choices (multi-select) column matches a row that holds the selected option among its values.
-  if (/^multiselectpicklist$/i.test(fields?.[attribute]?.dataverseType ?? '') && /^-?\d+$/.test(value))
-    return conditionNode({ attribute, operator: 'contain-values' }, [value]);
-  return conditionNode({ attribute, operator: 'eq', value });
+// Recorded 2026-12-24, two runs: a dynamic filter compares with eq, on a choices (multi-select) column too, so a row is
+// found only when it holds exactly the chosen option.
+function dynamicChoiceCondition(group, value) {
+  const attribute = dynamicFilterColumn(group.node);
+  return safeName(attribute) ? conditionNode({ attribute, operator: 'eq', value }) : null;
 }
 
-function applyAttributeMetaFilter(entity, group, selected, fields) {
+const CHOICES_OPERATORS = new Set(['contain-values', 'not-contain-values']);
+const METAFILTER_REFUSED = 'MetaFilterRefused';
+/**
+ * The check of a fixed filter option. The portal writes its value as an attribute, and contain-values reads only <value>
+ * elements, so Dataverse refuses the query as one without a value, and not-contain-values likewise (recorded 2026-12-24,
+ * two runs). The grid answers the text as its 500 body.
+ */
+const fixedConditionCheck =
+  (table, { metadata, attributeId, store }) =>
+  ({ attribute, operator }) => {
+    if (!CHOICES_OPERATORS.has(operator)) return;
+    try {
+      assertPlatformCondition({
+        operator,
+        definition: entityFields(metadata, table)[attribute],
+        attribute,
+        table,
+        attributeId: attributeId?.(table, attribute) ?? '',
+        now: timeOf({ store }),
+      });
+    } catch (error) {
+      fail(error.message, 500, METAFILTER_REFUSED);
+    }
+  };
+
+function applyAttributeMetaFilter(entity, group, selected, checkCondition) {
   // Attribute filter set / range / dynamic picklist: options are indexed
   // conditions inside the definition; each selected option index applies its condition.
   const conditions = [];
   for (const value of selected) {
     if (group.type === 'dynamicpicklistset') {
-      const condition = dynamicChoiceCondition(group, value, fields);
+      const condition = dynamicChoiceCondition(group, value);
       if (condition) conditions.push(condition);
       continue;
     }
@@ -1279,13 +1704,14 @@ function applyAttributeMetaFilter(entity, group, selected, fields) {
     const parts = option?.conditions ?? (option ? [option] : []);
     const nodes = parts
       .filter((part) => safeName(part.attribute) && /^[a-z-]+$/.test(part.operator ?? 'eq'))
-      .map((part) =>
-        conditionNode({
+      .map((part) => {
+        checkCondition(part);
+        return conditionNode({
           attribute: part.attribute,
           operator: part.operator ?? 'eq',
           ...(part.value != null ? { value: String(part.value) } : {}),
-        }),
-      );
+        });
+      });
     if (nodes.length) conditions.push(nodes.length === 1 ? nodes[0] : filterNode('and', nodes));
   }
   if (conditions.length) entity.children.push(filterNode('or', conditions));
@@ -1332,7 +1758,44 @@ function applyUserFilters(fetch, model, request, identity, website) {
     );
 }
 
-function applyRelationship(fetch, model, parentId, store) {
+// Tables whose rows come from elsewhere take the parent from a condition on the lookup: a data provider or the SharePoint
+// document table reads it from there, an elastic table has no links, and a live portal checks a link's columns for its Web
+// API. A parent table of these kinds gets no link either: its rows would be read from the provider for every page.
+function linksToParentRow({ store, config }, tables) {
+  if (config?.mode === 'live') return false;
+  return tables.every(
+    (table) =>
+      !isElastic(mappingFor(store, table)) &&
+      !store?.recordPipeline?.virtualProviders?.status(table)?.virtual &&
+      !store?.tableReadGuards?.has(table),
+  );
+}
+
+/**
+ * The link to the parent row of a one-to-many subgrid, as a PreValidation step received it (recorded 2026-12-22, two
+ * runs). `gridParent` lets the store find this link again: the visitor's grants apply to the listed table alone.
+ */
+function gridParentLink(fetch, name, relation, parentId) {
+  const taken = new Set();
+  const collect = (node) => {
+    taken.add(node.attrs.alias);
+    node.children.forEach(collect);
+  };
+  collect(fetch);
+  let index = 0;
+  while (taken.has(`generated_alias_${name}_${index}`)) index++;
+  const attrs = { name, from: relation.from, to: relation.to, alias: `generated_alias_${name}_${index}` };
+  rootEntity(fetch).children.push({
+    name: 'link-entity',
+    attrs,
+    children: [filterNode('and', [conditionNode({ attribute: relation.from, operator: 'eq', value: parentId })])],
+    text: '',
+  });
+  return { gridParent: { link: attrs, parentId } };
+}
+
+/** Restricts a subgrid's query to its parent row and answers what the store must know about the added link. */
+function applyRelationship(fetch, model, parentId, context) {
   if (model.kind !== 'subgrid' && model.kind !== 'associate') return;
   // A subgrid without a relationship (empty RelationshipName) lists its whole view: no parent
   // filter, table permissions decide.
@@ -1350,32 +1813,45 @@ function applyRelationship(fetch, model, parentId, store) {
   parentId ||= '00000000-0000-0000-0000-000000000000';
   const entity = rootEntity(fetch);
   if (!relation.intersect) {
+    const parent = canonical(model.schema?.entity);
+    if ([parent, relation.from, relation.to].every(safeName) && linksToParentRow(context, [model.entity, parent]))
+      return gridParentLink(fetch, parent, relation, parentId);
     entity.children.push(
       filterNode('and', [conditionNode({ attribute: relation.to, operator: 'eq', value: parentId })]),
     );
     return;
   }
-  // N:N: structural intersect link from the child's perspective.
-  const childMapping = mappingFor(store, model.entity);
-  const reverse = Object.values(childMapping.relationships ?? {}).find(
-    (candidate) =>
-      candidate.intersect?.entity === relation.intersect.entity && candidate.entity === canonical(model.schema.entity),
-  );
-  if (!reverse) fail(`Subgrid ${model.cell.id} intersection is unresolved`, 501, 'SUBGRID_RELATIONSHIP_REQUIRED');
+  // The declared parent navigation contains both intersect columns even without a child navigation.
+  const { intersect } = relation;
+  if (
+    canonical(relation.entity) !== canonical(model.entity) ||
+    ![intersect.entity, intersect.from, intersect.to, relation.from, relation.to].every(safeName)
+  )
+    fail(`Subgrid ${model.cell.id} intersection is unresolved`, 501, 'SUBGRID_RELATIONSHIP_REQUIRED');
   entity.children.push({
     name: 'link-entity',
     attrs: {
-      name: relation.intersect.entity,
-      from: reverse.intersect.from,
-      to: reverse.from,
+      name: intersect.entity,
+      from: intersect.to,
+      to: relation.to,
       'link-type': 'inner',
       intersect: 'true',
     },
-    children: [
-      filterNode('and', [conditionNode({ attribute: reverse.intersect.to, operator: 'eq', value: parentId })]),
-    ],
+    children: [filterNode('and', [conditionNode({ attribute: intersect.from, operator: 'eq', value: parentId })])],
     text: '',
   });
+  return {
+    nativeGridIntersection: {
+      target: model.entity,
+      parentId,
+      relationship: {
+        entity: canonical(model.schema.entity),
+        from: relation.to,
+        to: relation.from,
+        intersect: { entity: intersect.entity, from: intersect.to, to: intersect.from },
+      },
+    },
+  };
 }
 
 /**
@@ -1454,6 +1930,8 @@ const NET_TYPES = {
   uniqueidentifier: 'System.Guid',
   primarykey: 'System.Guid',
 };
+const NUMERIC_TYPES = ['int', 'bigint', 'decimal', 'float', 'money'];
+const NUMERIC_NET_TYPES = new Set(NUMERIC_TYPES.map((dataverseType) => NET_TYPES[dataverseType]));
 
 const pad = (value, length = 2) => String(value).padStart(length, '0');
 /** .NET custom date format subset used by portal DateTime/* site settings. */
@@ -1509,7 +1987,12 @@ export function formatDotNetDate(date, format) {
  */
 export function requestTimeZone(req, offset, now = new Date()) {
   const cookie = /(?:^|;\s*)timeZoneCode=([^;]+)/.exec(req?.headers?.cookie ?? '')?.[1];
-  const zone = cookie ? decodeURIComponent(cookie) : null;
+  let zone = null;
+  try {
+    zone = cookie ? decodeURIComponent(cookie) : null;
+  } catch {
+    // A cookie that is not valid percent-encoding names no zone.
+  }
   if (zone && validTimeZone(zone)) return zone;
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return offset !== undefined && offset !== null && offset !== '' && Number(offset) === now.getTimezoneOffset()
@@ -1561,7 +2044,16 @@ const CULTURE_DATETIME = 'M/d/yyyy h:mm tt';
 export function attributeEntry(
   name,
   value,
-  { field, settings: _settings, entity, primaryName, timezoneOffset = 0, timeZone = null, currency = () => null },
+  {
+    field,
+    settings: _settings,
+    entity,
+    primaryName,
+    timezoneOffset = 0,
+    timeZone = null,
+    currency = () => null,
+    columnFacts,
+  },
 ) {
   const dataverseType = String(field?.dataverseType ?? '').toLowerCase();
   let type = NET_TYPES[dataverseType];
@@ -1582,19 +2074,26 @@ export function attributeEntry(
     FormattedValue: '',
     DateTimeFormat: 'DateAndTime',
     DisplayValue: inner == null ? '' : String(inner),
-    AttributeMetadata:
+    AttributeMetadata: withColumnFacts(
       attributeMetadata(entity, name.split('.').at(-1), field, { primaryName }) ??
-      compactAttributeMetadata(entity, name.split('.').at(-1), field, primaryName),
+        compactAttributeMetadata(entity, name.split('.').at(-1), field, primaryName),
+      columnFacts,
+    ),
     DateTimeBehavior: null,
   };
   formatAttributeEntry(entry, value, inner, type, field, { timeZone, timezoneOffset, currency });
   return entry;
 }
 
+/** Whether a numeric column holds the text of its masking rule, which the visitor sees instead of the number. */
+const isMaskText = (type, inner) =>
+  NUMERIC_NET_TYPES.has(type) && typeof inner === 'string' && inner !== '' && Number.isNaN(Number(inner));
+
 function formatAttributeEntry(entry, value, inner, type, field, { timeZone, timezoneOffset, currency }) {
   if (type === NET_TYPES.lookup) return formatLookupEntry(entry, value, field);
   if (type === NET_TYPES.picklist) return formatPicklistEntry(entry, value, inner, field);
   if (type === NET_TYPES.multiselectpicklist) return formatMultiPicklistEntry(entry, value, inner, field);
+  if (isMaskText(type, inner)) return Object.assign(entry, { Value: null, FormattedValue: String(inner) });
   if (type === 'Microsoft.Xrm.Sdk.Money') return formatMoneyEntry(entry, inner, field, currency);
   if (type === 'System.Boolean') return formatBooleanEntry(entry, inner, field);
   if (type === 'System.DateTime') return formatDateEntry(entry, inner, field, timeZone, timezoneOffset);
@@ -1656,12 +2155,11 @@ function formatMoneyEntry(entry, inner, field, currency) {
     Number(field?.precisionSource) === 2 && Number.isInteger(Number(money?.currencyprecision))
       ? Number(money.currencyprecision)
       : Number(field?.precision ?? 2);
-  // Symbols and precision come from the record; the current pattern uses en-US grouping and a leading minus.
-  const formatted = () => {
-    if (number == null) return '';
-    return `${number < 0 ? '-' : ''}${money?.currencysymbol ?? ''}${Math.abs(number).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
-  };
-  entry.FormattedValue = entry.DisplayValue = formatted();
+  // The text of Dataverse's formatted value, a negative amount in parentheses (recorded 2026-12-24, one recording with two
+  // reads: English site, negativecurrencyformatcode 0; another code or language is not recorded).
+  const definition = { dataverseType: 'money', precision: digits };
+  entry.FormattedValue = entry.DisplayValue =
+    formattedValue(number, definition, { currencySymbol: money?.currencysymbol }) ?? '';
 }
 
 function formatBooleanEntry(entry, inner, field) {
@@ -1810,7 +2308,10 @@ function gridAttributes(row, model, layout, context, fetch, id) {
     pushGridAttribute(attributes, seen, { name: key, value, row, model, context, fetch, id });
   }
   pushGridAttribute(attributes, seen, { name: model.idColumn, value: id, row, model, context, fetch, id });
-  return attributes;
+  // The columns of the listed table come first, its id and state included, then those of joined tables (recorded
+  // 2026-12-23, two runs).
+  const joined = ({ Name: name }) => name.includes('.');
+  return [...attributes.filter((entry) => !joined(entry)), ...attributes.filter(joined)];
 }
 
 function gridChoiceField(field, context) {
@@ -1842,7 +2343,11 @@ function pushGridAttribute(attributes, seen, { name, value, row, model, context,
       primaryName: model.primaryName,
       timezoneOffset: context.timezoneOffset,
       timeZone: context.timeZone,
-      currency: () => recordCurrency(context, model.entity, row, id),
+      currency: () =>
+        isBaseAmount(context, model.entity, fetch, name)
+          ? baseCurrency(context.store)
+          : recordCurrency(context, model.entity, row, id),
+      columnFacts: context.columnFacts,
     }),
   );
 }
@@ -1863,6 +2368,11 @@ const UNASSESSED = {
   StatusCode: 0,
 };
 const hasItemActions = (model) => gridItemActions(model.settings).some((action) => ACTION_TYPES[action?.Type]);
+/** Whether a column is the `_base` companion of a money column: its amount is in the base currency (same recording). */
+function isBaseAmount(context, entity, fetch, name) {
+  if (!name.endsWith('_base')) return false;
+  return fieldKind(columnMetadata(context.metadata, entity, fetch, name.slice(0, -'_base'.length)).field) === 'money';
+}
 /** The transactioncurrency row of a record (read as the platform's formatter, not the persona). */
 function recordCurrency(context, entity, row, id) {
   try {
@@ -1890,19 +2400,45 @@ export function readDenied(context, entity) {
 
 function includeGridStateColumns(root, tableFields) {
   if (childNodes(root, 'all-attributes').length) return;
-  for (const name of ['statecode', 'statuscode'])
-    if (tableFields[name] && !childNodes(root, 'attribute').some((node) => node.attrs.name === name))
-      root.children.unshift({ name: 'attribute', attrs: { name }, children: [], text: '' });
+  const missing = ['statecode', 'statuscode'].filter(
+    (name) => tableFields[name] && !childNodes(root, 'attribute').some((node) => node.attrs.name === name),
+  );
+  // After the columns of the view, as a PreValidation step received them (recorded 2026-12-22, two runs).
+  root.children.splice(
+    root.children.findLastIndex((node) => node.name === 'attribute') + 1,
+    0,
+    ...missing.map((name) => ({ name: 'attribute', attrs: { name }, children: [], text: '' })),
+  );
+}
+
+/**
+ * The answer of `read` to the page that `fetch` asks for. A list and a subgrid that have rows read the page before an empty
+ * one, once (recorded 2026-12-23, two runs). An entityview was not recorded, nor were a calendar feed and a download.
+ * `kind` is that of gridReadKind.
+ */
+async function readGridPage(fetch, read, kind) {
+  const stepsBack = kind === 'list' || kind === 'subgrid';
+  const rowsOf = (answer) => answer.entities ?? answer.value ?? [];
+  const page = Number(fetch.attrs.page);
+  let result = await read();
+  if (stepsBack && page > 1 && !rowsOf(result).length && Number(result.total_record_count) > 0) {
+    fetch.attrs.page = String(page - 1);
+    result = await read();
+  }
+  return { result, rows: rowsOf(result) };
 }
 
 /**
  * Run one view query with the native grid semantics (relationship, user and
  * metadata filters, quick search, sort, 1-based pages, 5,000 count cap).
  */
+/** The view that a grid request reads: that of its signed layout, else the asked one, else the first of the grid. */
+const gridView = (model, request, secure) =>
+  model.views.find((candidate) => canonical(candidate.id) === canonical(secure?.view ?? request.viewId)) ??
+  model.views[0];
+
 export async function executeGridQuery(model, request, context) {
-  const view =
-    model.views.find((candidate) => canonical(candidate.id) === canonical(context.secure?.view ?? request.viewId)) ??
-    model.views[0];
+  const view = gridView(model, request, context.secure);
   model = { ...model, view };
   const masked = gridMasked(context);
   const layout = buildLayout({
@@ -1924,11 +2460,14 @@ export async function executeGridQuery(model, request, context) {
   );
   // The service also reads the record state (statecode, statuscode) for the state actions.
   const root = rootEntity(fetch);
+  const joined = !isViewGrid(model, context);
   const tableFields = entityFields(context.metadata, model.entity);
   if (context.calendarWindow) applyCalendarWindow(root, model.calendar, tableFields, context.calendarWindow);
   includeGridStateColumns(root, tableFields);
-  applyRelationship(fetch, model, context.secure?.parent, store);
+  const viewLength = root.children.length;
+  const parentOptions = applyRelationship(fetch, model, context.secure?.parent, context);
   applyLookupRelatedRecordFilter(fetch, model, request, store);
+  const gridNodes = new Set(root.children.slice(viewLength));
   applyUserFilters(fetch, model, request, identity, context.portal.website?.id);
   if (context.workflowRecordId)
     root.children.push(
@@ -1937,9 +2476,9 @@ export async function executeGridQuery(model, request, context) {
       ]),
     );
   if (model.search?.enabled !== false)
-    applySearch(fetch, request.search, layout.Columns, context.metadata, model.entity, masked);
+    applySearch(fetch, request.search, layout.Columns, context.metadata, model.entity, { masked, joined });
   if (model.kind === 'list' && model.filter?.enabled)
-    applyMetaFilter(fetch, request.metaFilter, model.filter.definition, tableFields);
+    applyMetaFilter(fetch, request.metaFilter, model.filter.definition, fixedConditionCheck(model.entity, context));
   // A dataset code component's grid (signed `pcf`) adds its filter, `pcfFilter` (pcf-grid-query.mjs).
   if (context.secure?.pcf) {
     if (Number(view.queryType) === 4)
@@ -1959,10 +2498,7 @@ export async function executeGridQuery(model, request, context) {
         ),
     });
   }
-  const allowedSort = new Set(
-    layout.Columns.filter((column) => column.Type === 0 && !column.SortDisabled).map((column) => column.LogicalName),
-  );
-  applySort(fetch, parseGridSortExpression(request.sortExpression, allowedSort));
+  sortGrid(fetch, request.sortExpression, { model, layout, tableFields, joined });
   const pageSize = Math.min(Math.max(Number(model.pageSize) || 10, 1), 250);
   // Whole numbers only: a fractional size is floored, and the page stays a safe positive integer (at most 1,000,000).
   const requestedSize = Math.floor(Number(request.pageSize));
@@ -1980,12 +2516,17 @@ export async function executeGridQuery(model, request, context) {
   delete fetch.attrs['paging-cookie'];
   // The server-issued layout binds the label language to this grid. Leave query language and grants unchanged.
   const lcid = context.secure?.choiceLabelLcid;
-  const result = await readProvider.fetchXml(
-    serializeFetchTree(fetch),
-    identity,
-    lcid == null ? undefined : { language: { lcid } },
-  );
-  const rows = result.entities ?? result.value ?? [];
+  const languageOption = lcid == null ? {} : { language: { lcid } };
+  const kind = gridReadKind(model, request, context);
+  const addedLinks = linksBelow(fetch).flatMap((link, index) => (gridNodes.has(link) ? [index] : []));
+  const options = {
+    ...languageOption,
+    ...parentOptions,
+    ...viewOptionsOf(kind, view, { fetch, addedLinks }, context, request),
+  };
+  const read = () => readProvider.fetchXml(serializeFetchTree(fetch), identity, options);
+  const answer = readGridPage(fetch, read, kind);
+  const { result, rows, failure } = await (context.keepsFailure ? keptFailure(answer, context.keepsFailure) : answer);
   const total = Number(result.total_record_count);
   const itemCount = Number.isFinite(total) && total >= 0 ? Math.min(total, 5000) : -1;
   return {
@@ -1997,7 +2538,17 @@ export async function executeGridQuery(model, request, context) {
     moreRecords: Boolean(result.more_records) || itemCount > page * effectiveSize,
     page,
     pageSize: effectiveSize,
+    failure,
   };
+}
+/** The answer of a read, or no rows and its error when `keeps(error)` says that the caller shows the failure itself. */
+async function keptFailure(answer, keeps) {
+  try {
+    return await answer;
+  } catch (error) {
+    if (!keeps(error)) throw error;
+    return { result: {}, rows: [], failure: error };
+  }
 }
 
 /** Execute one native grid data request. */
@@ -2011,7 +2562,6 @@ export async function gridData(model, request, context) {
   const result = { more_records: query.moreRecords };
   const rowContext = { ...context, choiceFields: new Map() };
   const records = rows.map((row) => gridRecord(row, model, layout, rowContext));
-  const disabled = [];
   // A download writes record values only; item actions are not evaluated per record.
   const itemActions = request.download
     ? []
@@ -2020,21 +2570,18 @@ export async function gridData(model, request, context) {
         requestUrl: context.origin,
         website: context.portal.website?.id,
         lcid: context.secure?.choiceLabelLcid ?? 1033,
+        workflows: model.kind === 'list' && drawsWorkflowLinks(context.portal) ? 'list' : null,
       });
-  for (const action of itemActions)
-    if (action.position === 'item' && action.FilterCriteria)
-      for (const record of records)
-        if (
-          !(await subgridActionApplies(action.source, {
-            entity: model.entity,
-            idColumn: model.idColumn,
-            recordId: record.Id,
-            readProvider,
-            identity,
-            context: { website: context.portal.website },
-          }))
-        )
-          disabled.push({ EntityId: record.Id, LinkUniqueId: action.FilterCriteriaId });
+  const disabled = await disabledItemActionLinks(itemActions, records, {
+    kind: model.kind,
+    entity: model.entity,
+    idColumn: model.idColumn,
+    readProvider,
+    identity,
+    context: { website: context.portal.website },
+    report: (message) =>
+      context.recordDiagnostic?.({ code: 'GRID_ACTION_FILTER_UNRESOLVED', severity: 'warning', message }),
+  });
   return {
     MoreRecords: Boolean(result.more_records) || itemCount > page * effectiveSize,
     Records: records,
@@ -2048,6 +2595,16 @@ export async function gridData(model, request, context) {
     CreateActionMetadata: { Disabled: false, DisabledMessage: null },
     DisabledItemActionLinks: disabled,
   };
+}
+
+/**
+ * Whether the visitor may not read the row whose form holds the subgrid. The data request and the downloads check it. The
+ * check is the platform's own: a hosted subgrid data request sends only the related table's RetrieveMultiple (hosted F2
+ * runs a/b subgrid, form-read-messages.mjs), so the check runs no read steps.
+ */
+async function hidesParent(model, secure, { readProvider, identity }) {
+  if (model.kind !== 'subgrid' || !model.definition || !secure.parent) return false;
+  return !(await readProvider.get(model.schema.entity, secure.parent, identity, { skipPluginRead: true }));
 }
 
 // A download cell: the formatted value, or the display value of strings, ids and choices columns.
@@ -2065,9 +2622,7 @@ const downloadText = (attribute) =>
 
 // Numeric download columns by the metadata AttributeType the grid's layout sends: whole number, decimal,
 // floating point and currency.
-const NUMERIC_ATTRIBUTE_TYPES = new Set(
-  ['int', 'bigint', 'decimal', 'float', 'money'].map((dataverseType) => attributeTypeNumber(dataverseType)),
-);
+const NUMERIC_ATTRIBUTE_TYPES = new Set(NUMERIC_TYPES.map((dataverseType) => attributeTypeNumber(dataverseType)));
 const isNumericColumn = (column) => NUMERIC_ATTRIBUTE_TYPES.has(Number(column?.Metadata?.AttributeType));
 
 // A numeric cell value: a finite number, or the decimal text of an exact numeric or numeric text; null when
@@ -2078,28 +2633,31 @@ function numericValue(value) {
   return typeof value === 'string' ? decimalCell(value.trim()) : null;
 }
 
-// The Excel cell of a numeric column: the stored value when the stored record was read, else the view's value
-// (currency keeps its number in Value.Value).
-function numericCell(attribute, stored) {
-  const value = stored === undefined ? (attribute?.Value?.Value ?? attribute?.Value) : stored;
-  if (value === null || value === undefined || value === '') return null;
-  return numericValue(value) ?? downloadText(attribute);
-}
-
 const attributeOf = (record, column) => record.Attributes.find((attribute) => attribute.Name === column.LogicalName);
+const numberOf = (cell) => Number(cell.decimal ?? cell);
 
-/** The Excel cell of a download column: numeric columns as numbers, every other column as its display text. */
+/**
+ * The Excel cell of a download column: a number for a numeric column, else the display text of the list. The request names
+ * the columns and their types, so a cell comes from the attributes of the list only. The stored value replaces the number
+ * of the list only when it is the same number with more digits.
+ */
 function excelCell(record, column, stored) {
-  if (!isNumericColumn(column)) return downloadText(attributeOf(record, column));
-  const value = stored && column.LogicalName in stored ? stored[column.LogicalName] : undefined;
-  return numericCell(attributeOf(record, column), value);
+  const attribute = attributeOf(record, column);
+  if (!isNumericColumn(column)) return downloadText(attribute);
+  if (!attribute) return null;
+  const exact = stored?.[column.LogicalName];
+  if (!NUMERIC_NET_TYPES.has(attribute.Type) && !isExactNumeric(exact)) return downloadText(attribute);
+  const shown = numericValue(attribute.Value?.Value ?? attribute.Value);
+  if (shown === null) return downloadText(attribute);
+  const digits = numericValue(exact);
+  return digits !== null && numberOf(digits) === numberOf(shown) ? digits : shown;
 }
 
-// The stored record of a download row, read for its numeric columns: it keeps an exact numeric's digits, which
-// the view's float does not.
+// The stored record of a download row, as the visitor reads it: it keeps an exact numeric's digits, which the view's float
+// does not.
 function storedRecordOf(context, model, record) {
   if (context.config?.mode === 'live' || typeof context.store?.get !== 'function') return null;
-  return context.store.get(model.entity, record.Id, context.identity) ?? null;
+  return context.store.get(model.entity, record.Id, context.identity, { portalRequest: true }) ?? null;
 }
 
 /** A download's table: the header of column names, then one row per record; CSV cells are display text. */
@@ -2181,6 +2739,11 @@ const NATIVE_EQUIVALENTS = new Map([
   ],
   ['/xrm-adx/js/crmentityformview-datetime.js', DATETIME_EQUIVALENT],
   ['/xrm-adx/js/bootstrapv5/crmentityformview-datetime.js', DATETIME_EQUIVALENT],
+  // The platform's Bootstrap 5 stylesheet is the published Bootstrap 5.2.2 (licenses/bootstrap.txt).
+  [
+    '/css/bootstrapv5/bootstrap.min.css',
+    { file: new URL('./bootstrap-5-2-2.css', import.meta.url), type: 'text/css; charset=utf-8' },
+  ],
   // Calendar lists (list-views.mjs): one local client stands in for the platform calendar scripts.
   [
     '/areas/entitylist/js/entitylist-calendar.js',
@@ -2265,7 +2828,7 @@ async function serveSolutionWebResource(req, res, url, context) {
           () => 'text/plain; charset=utf-8',
         ),
     );
-    const now = Date.now();
+    const now = timeOf(context);
     // An HTML web resource is served as a page: text/html with the page cache headers; other types
     // keep the private 30-day caching.
     if (/\.html?$/i.test(match[1]))
@@ -2287,6 +2850,18 @@ async function serveSolutionWebResource(req, res, url, context) {
     return true;
   }
   return false;
+}
+
+function verifiedManagedFrameworkResource(bundle, path, context) {
+  if (!isManagedFrameworkBundle(bundle) || !context.nativeManagedRichText?.()) return false;
+  const { config, live } = context;
+  const profile = config?.shellProfile;
+  const readiness = profile?.richTextReadiness;
+  if (readiness?.nativeReady !== true || !readiness.origin || readiness.origin !== live?.origin) return false;
+  const managedControls = config.managedControls ?? profile.managedControls;
+  return Object.values(managedControls ?? {}).some(
+    (control) => Array.isArray(control?.scripts) && control.scripts.includes(path),
+  );
 }
 
 /** Serve a native platform path from its local equivalent unless the export or the asset cache owns it. */
@@ -2332,10 +2907,9 @@ async function serveSolutionWebResource(req, res, url, context) {
     (file) => normalizePortalPath(file.url) === normalizePortalPath(url.pathname),
   );
   if (exported) return false;
-  if (context.cache && equivalent.bundle?.capture !== false) {
-    const cached = await context.cache
-      .get(url.pathname + url.search, { origin: context.live?.origin })
-      .catch(() => null);
+  const resourcePath = url.pathname + url.search;
+  if (context.cache && (bundle?.capture !== false || verifiedManagedFrameworkResource(bundle, resourcePath, context))) {
+    const cached = await context.cache.get(resourcePath, { origin: context.live?.origin }).catch(() => null);
     if (cached) {
       await reportCapturedBundleRequirements(bundle, cached, context, url.pathname);
       return false;
@@ -2354,7 +2928,7 @@ async function serveSolutionWebResource(req, res, url, context) {
     ? 'axd'
     : manager // NOSONAR: preserve lazy branch evaluation and coercion
       ? 'resource-manager'
-      : /^\/(?:js|xrm-adx\/(?:js|samples)|areas\/entitylist)\//.test(key) // NOSONAR: preserve lazy branch evaluation and coercion
+      : /^\/(?:js|css\/bootstrapv5|xrm-adx\/(?:js|samples)|areas\/entitylist)\//.test(key) // NOSONAR: preserve lazy branch evaluation and coercion
         ? 'static'
         : null;
   // A local equivalent file dates its response by its own modification time, so a browser reuses
@@ -2371,6 +2945,7 @@ async function serveSolutionWebResource(req, res, url, context) {
         contentType: equivalent.type,
         frameOptions: siteHeaders(context.portal ?? {})['x-frame-options'],
         modified,
+        now: timeOf(context),
       })
     : { 'content-type': equivalent.type, 'cache-control': 'no-cache' };
   // Script resources registered by a control carry their own type (the RadCaptcha resources are text/javascript).
@@ -2494,22 +3069,26 @@ const bodyTokenAccepted = (token, context) =>
   sameToken(token, context.expectedBodyCsrf ? context.expectedBodyCsrf(token) : context.csrf) ||
   sameToken(token, context.adminToken);
 
-/** A note form body: JSON, urlencoded fields or multipart (the file part becomes {name, type, content}). */
+/** A note form body: JSON, urlencoded fields or multipart (a file part becomes {name, type, content}), and its files. */
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async function readNoteBody(req) {
   const type = String(req.headers['content-type'] ?? '')
     .split(';')[0]
     .trim()
     .toLowerCase();
-  if (!type || type === 'application/json') return { body: await readJson(req, 64 * 1024 * 1024), native: false };
+  if (!type || type === 'application/json') {
+    const body = await readJson(req, 64 * 1024 * 1024);
+    return { body, files: body.file?.name ? [body.file] : [], native: false };
+  }
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > 64 * 1024 * 1024) fail('Request body is too large', 413, 'RequestTooLarge');
     chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks);
-  const body = {};
+  const body = {},
+    files = [];
   if (type === 'application/x-www-form-urlencoded') {
     for (const [name, value] of new URLSearchParams(bytes.toString('utf8'))) body[name] = value;
   } else if (type === 'multipart/form-data') {
@@ -2521,16 +3100,18 @@ const bodyTokenAccepted = (token, context) =>
     }
     for (const [name, value] of data) {
       if (typeof value === 'string') body[name] = value;
-      else if (value.size || value.name)
+      else if (value.size || value.name) {
         body[name] = {
           name: value.name,
           type: value.type,
           content: Buffer.from(await value.arrayBuffer()).toString('base64'),
         };
+        if (name === 'file' && value.name) files.push(body[name]);
+      }
     }
   } else fail('Unsupported note form content type', 415, 'UnsupportedMediaType');
   if (typeof body.isPrivate === 'string') body.isPrivate = /^true$/i.test(body.isPrivate);
-  return { body, native: true };
+  return { body, files, native: true };
 }
 
 /** The note subject's creation stamp, as the platform writes it: M/d/yyyy h:mm:ss AM UTC. */
@@ -2561,7 +3142,7 @@ function sendEmpty(res, status) {
 async function readJson(req, limit = 4 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) fail('Request body is too large', 413, 'RequestTooLarge');
     chunks.push(chunk);
@@ -2578,8 +3159,8 @@ async function readJson(req, limit = 4 * 1024 * 1024) {
   }
 }
 
-function sendJson(res, status, value, headers = {}) {
-  const body = Buffer.from(JSON.stringify(value));
+function sendJson(res, status, value, headers = {}, serialize = JSON.stringify) {
+  const body = Buffer.from(serialize(value));
   // The services answer with the page no-cache policy and frame confinement.
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -2594,6 +3175,42 @@ function sendJson(res, status, value, headers = {}) {
 // The subgrid service answers its denial with the page no-cache policy instead (no-cache, no-store,
 // must-revalidate, expires -1, pragma).
 const sendSubgridAccessDenied = (res) => sendJson(res, 200, { AccessDenied: true });
+/**
+ * Whether the data of a classic list or subgrid fails for its view: a "not any" link in a filter, which the portal sends
+ * without its link-type (recorded 2026-12-24, two runs, for a signed-in contact). Other link types, other visitors and
+ * the dataset code component were not recorded.
+ */
+function refusesViewLink(model, view, secure, context) {
+  const { identity, store } = context;
+  if (!['list', 'subgrid'].includes(model.kind) || secure.pcf || !view?.fetchXml) return false;
+  if (identity.admin || isAnonymous(identity) || store.portalAuthorization?.customAccessEnabled?.()) return false;
+  const holds = (node, inFilter) =>
+    (inFilter && node.name === 'link-entity' && node.attrs['link-type'] === 'not any') ||
+    node.children.some((child) => holds(child, inFilter || child.name === 'filter'));
+  return holds(parseFetchTree(view.fetchXml), false);
+}
+
+/** The answer of the web server in front of a hosted site when the portal fails on a view, and why, for the developer. */
+function sendRefusedViewLink(res, { model, view, context, url }) {
+  const message = `The view "${view.name}" has a link with link-type="not any" in a filter. The portal sends it without a link type, Dataverse refuses the query, and the list or subgrid answers 502. Use another condition in this view.`;
+  context.recordDiagnostic?.({
+    code: 'PORTAL_VIEW_LINK_REFUSED',
+    severity: 'error',
+    table: model.entity,
+    view: view.name,
+    path: url.pathname,
+    message,
+  });
+  res[HTTP_ERROR] = { code: 'PORTAL_VIEW_LINK_REFUSED', message };
+  res.writeHead(502, { ...PAGE_HEADERS, 'content-type': 'text/html' });
+  res.end(
+    webServerPage(
+      '502 - Web server received an invalid response while acting as a gateway or proxy server.',
+      'There is a problem with the page you are looking for, and it cannot be displayed. When the Web server (while acting as a gateway or proxy) contacted the upstream content server, it received an invalid response from the content server.',
+    ),
+  );
+}
+
 function sendAccessDenied(res) {
   const body = Buffer.from(JSON.stringify({ AccessDenied: true }));
   res.writeHead(200, {
@@ -2607,6 +3224,26 @@ function sendAccessDenied(res) {
 }
 // The error a handler answered itself, read by the request's http root (server.mjs, D-R3-4).
 const HTTP_ERROR = Symbol.for('paqvilo.mirage.httpError');
+/** The text of the platform's 500 body for a failed grid query, null when the failure keeps Mirage's own answer. */
+function gridQueryFailure(error, secure) {
+  // What each kind of grid shows for too many joins is in permission-limit.mjs.
+  const text = passesLinkLimit(error) ? limitText(secure.t, error) : null;
+  if (text != null) return text;
+  if (error?.code === METAFILTER_REFUSED) return error.message;
+  // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's 500 body;
+  // Mirage's own request refusals keep their answers.
+  if (!secure.pcf || ['Invalid_Request', 'MissingPortalRequestVerificationToken'].includes(error?.code)) return null;
+  return String(error?.message ?? 'Internal server error');
+}
+/** Answers a failed grid query with the platform's 500 body; false when Mirage's own answer stays. */
+function sendGridFailure(res, error, { secure, context, url }) {
+  const message = gridQueryFailure(error, secure);
+  if (message == null) return false;
+  const finding = unreportedFinding(error);
+  if (finding) context.recordDiagnostic?.({ ...finding, path: url.pathname });
+  sendJson(res, 500, { InternalServerError: 500, Message: message });
+  return true;
+}
 function sendError(res, error) {
   const status = error.status ?? error.statusCode ?? 500;
   const message = error.message || 'Error completing request.';
@@ -2614,6 +3251,45 @@ function sendError(res, error) {
   // Native grid services return the reason phrase; JSON bodies carry
   // {Message, InnerError} so the native client can display the cause.
   sendJson(res, status, { Message: message, InnerError: { Message: message, Code: error.code ?? 'Error' } });
+}
+
+/** The services that recorded requests found behind requireScriptRequest. */
+const SCRIPT_SERVICES = new Set(['entity-grid-delete', 'action-deactivate', 'action-activate']);
+const NOT_A_SCRIPT_REQUEST = 'PortalScriptRequestRequired';
+
+/**
+ * Delete, Deactivate and Activate ask for the exact X-Requested-With of a script and for the anti-forgery token before
+ * everything else: without one of them the site answers its error page and does nothing, whatever the rights are
+ * (recorded 2026-12-24, two runs). For a signed-in contact a token that the site did not issue is answered in the same
+ * way (recorded 2026-12-24, two runs). Not recorded, and left to the 403 of verifyToken: such a token of a visitor who is
+ * not signed in, and a token that the site issued to another browser or sign-in.
+ */
+function requireScriptRequest(req, { identity, tokenRefusal }) {
+  if (req.headers['x-requested-with'] !== 'XMLHttpRequest')
+    fail('The service needs the header X-Requested-With: XMLHttpRequest.', 500, NOT_A_SCRIPT_REQUEST);
+  if (!req.headers.__requestverificationtoken)
+    fail('The service needs the header __RequestVerificationToken.', 500, NOT_A_SCRIPT_REQUEST);
+  if ((identity?.contactId || identity?.id) && tokenRefusal?.() === 'undecryptable')
+    fail('The anti-forgery token is invalid.', 500, NOT_A_SCRIPT_REQUEST);
+}
+
+/**
+ * A Delete, Deactivate or Activate that no table permission allows (recorded 2026-12-24, two runs). A signed-in contact
+ * gets 403 with the portal's text. For a visitor who is not signed in the site turns the 403 into its sign-in answer: 200
+ * with the same text, and the 403 in X-Responded-JSON.
+ */
+function sendPortalRefusal(res, url, { portal, identity, origin }, error) {
+  res[HTTP_ERROR] = { code: error.code, message: error.message };
+  const refusal = { Message: error.portalRefusal };
+  if (identity?.contactId || identity?.id) return sendJson(res, error.status, refusal, {}, platformJson);
+  const text = platformJson(refusal);
+  res.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'private',
+    'x-responded-json': respondedJson(error.status, signInAddress(portal, url, { origin })),
+    'content-length': Buffer.byteLength(text),
+  });
+  res.end(text);
 }
 
 function verifyToken(req, csrf) {
@@ -2658,36 +3334,167 @@ function modelFor(secure, context) {
       idColumn: mappingFor(context.store, view.entity).idColumn,
       primaryName: primaryNameColumn(context.store, context.metadata, view.entity),
       views: [view],
+      // From the exported form and the signed configuration, never from the request.
+      ...lookupPage(secure, model),
     };
   }
   fail('Invalid_Request', 403, 'Invalid_Request');
 }
 
+/**
+ * The page of a lookup dialog as far as one was recorded: a basic form that inserts, and apart from it a basic form that
+ * edits and a step of an advanced form that inserts. None of them in a create dialog.
+ */
+function lookupPage(secure, { schema, definition }) {
+  const mode = secure.dialog === true ? null : Number(schema.mode ?? definition.mode ?? 100000000);
+  const basic = secure.kind === 'entityform';
+  return {
+    insertPage: basic && mode === 100000000,
+    editOrStepPage: mode === (basic ? 100000001 : 100000000),
+  };
+}
+
 const workflowUnsupported = () =>
   fail('This portal list workflow does not have a supported local execution.', 501, 'WorkflowUnsupported');
 
-function listWorkflowRequest(body, context, websiteId) {
-  if (!body?.base64SecureConfiguration || context.config?.mode === 'live' || !context.runListWorkflow)
-    workflowUnsupported();
-  const secure = unprotectConfiguration(body.base64SecureConfiguration);
-  if (canonical(secure.w) !== websiteId || canonical(context.portal.website?.id) !== websiteId)
-    fail('Invalid_Request', 403, 'Invalid_Request');
-  if (secure.t !== 'list') workflowUnsupported();
+function workflowReference(body) {
   const workflowId = canonical(body.workflow?.Id);
   const recordId = canonical(body.entity?.Id);
   const entity = canonical(body.entity?.LogicalName);
   if (canonical(body.workflow?.LogicalName) !== 'workflow' || !GUID.test(workflowId) || !GUID.test(recordId))
     fail('Invalid workflow or selected record.', 400, 'InvalidRequest');
+  return { workflowId, recordId, entity };
+}
+
+function signedListWorkflow(body, context, websiteId) {
+  const secure = unprotectConfiguration(body.base64SecureConfiguration);
+  if (canonical(secure.w) !== websiteId || canonical(context.portal.website?.id) !== websiteId)
+    fail('Invalid_Request', 403, 'Invalid_Request');
+  if (secure.t !== 'list') workflowUnsupported();
+  const reference = workflowReference(body);
   const model = modelFor(secure, context);
   if (
-    model.entity !== entity ||
+    model.entity !== reference.entity ||
     !secure.view ||
     !model.views.some((view) => canonical(view.id) === canonical(secure.view))
   )
     fail('Invalid_Request', 403, 'Invalid_Request');
   if (model.approximated) workflowUnsupported();
-  if (context.store.recordPipeline?.virtualProviders?.status(entity)?.virtual) workflowUnsupported();
-  return { secure, model, workflowId, entity, recordId, filter: body.filter };
+  const actions = gridItemActions(model.settings).filter(
+    (action) => ACTION_TYPES[action?.Type] === 7 && actionWorkflowId(action) === reference.workflowId,
+  );
+  return { ...reference, secure, model, actions, filter: body.filter };
+}
+
+/** The actions of a list whose link runs the workflow. */
+const linkedWorkflowActions = (model, workflowId) =>
+  gridItemActions(model.settings).filter(
+    (action) => ACTION_TYPES[action?.Type] === 7 && canonical(action.WorkflowId) === workflowId,
+  );
+
+/**
+ * The lists whose workflow link sends this request, once for each action and view. The link sends the workflow and the row
+ * and nothing that names its list (recorded 2026-12-24, two runs), so the lists of the site are asked.
+ */
+function offeredListWorkflows(body, context, websiteId) {
+  const { portal } = context;
+  if (canonical(portal.website?.id) !== websiteId || !drawsWorkflowLinks(portal)) workflowUnsupported();
+  const reference = workflowReference(body);
+  const offers = [];
+  let failure;
+  for (const list of portal.lists ?? []) {
+    if (canonical(list.entityName) !== reference.entity) continue;
+    const named = { t: 'list', w: websiteId, list: list.id };
+    let model;
+    try {
+      model = modelFor(named, context);
+    } catch (error) {
+      failure ??= error; // A list that cannot be drawn offers no link; its error is the answer when nothing else does.
+      continue;
+    }
+    if (model.approximated) continue;
+    const views = model.views.map((view) => ({ ...named, view: view.id }));
+    for (const action of linkedWorkflowActions(model, reference.workflowId))
+      offers.push(...views.map((secure) => ({ ...reference, secure, model, actions: [action], link: true })));
+  }
+  offers.push(...offeredSubgridWorkflows(reference, context, websiteId), ...offeredFormWorkflows(reference, context));
+  if (!offers.length && failure) throw failure;
+  if (!offers.length) workflowUnsupported();
+  return offers;
+}
+
+/** The subgrids whose workflow link sends the request, which is the request of a list (recorded 2026-12-24, two runs). */
+function offeredSubgridWorkflows(reference, context, websiteId) {
+  const offers = [];
+  for (const [form, cell] of subgridCells(context, reference.entity)) {
+    const named = { t: 'subgrid', w: websiteId, kind: 'entityform', form: form.id, step: null, grid: cell.id };
+    let model;
+    try {
+      model = modelFor(named, context);
+    } catch {
+      continue; // A subgrid that cannot be drawn offers no link either.
+    }
+    if (!subgridDrawsWorkflowLinks(context.portal, 'entityform', model)) continue;
+    const actions = linkedWorkflowActions(model, reference.workflowId).filter((action) =>
+      drawsWorkflowAction(action, 'subgrid'),
+    );
+    if (!actions.length) continue;
+    offers.push(...model.views.map(({ id }) => ({ ...reference, secure: { ...named, view: id }, model, actions })));
+  }
+  return offers;
+}
+
+/**
+ * The basic forms whose workflow button sends the request, which is the request of a list (recorded 2026-12-24, two runs).
+ * The request names no form, so the visitor needs Read and Write on the row, as the button does. `form` is the action of the
+ * form.
+ */
+const offeredFormWorkflows = (reference, { portal }) =>
+  (portal.forms ?? [])
+    .filter((form) => canonical(form.entityName) === reference.entity && Number(form.mode) === 100000001)
+    .flatMap((form) => {
+      const settings = formSettings(form);
+      const draws = (action) =>
+        nativeFormWorkflowId(action) === reference.workflowId && formDrawsWorkflowButton(portal, action, settings);
+      return Array.isArray(settings.Actions) ? settings.Actions.filter(draws) : [];
+    })
+    .map((form) => ({ ...reference, form }));
+
+/** The settings of a form; damaged ones draw no button and must not refuse the request of another form. */
+const formSettings = (form) => {
+  try {
+    return JSON.parse(portalField(form.metadata ?? {}, 'settings') || '{}') ?? {};
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * Whether a basic edit form draws the recorded button for a workflow action, which posts to the service (recorded
+ * 2026-12-24 with Bootstrap 5, two runs; under a criterion without a question). Every other action keeps the button of
+ * Mirage, which asks first and posts to the form.
+ */
+export const formDrawsWorkflowButton = (portal, action, settings) =>
+  drawsWorkflowLinks(portal) &&
+  recordedQuestion(action, settings) &&
+  !(action.FilterCriteria && (Number(action.ShowModal) === 1 || action.Confirmation));
+
+/** The subgrids of the basic forms that show the table, each with its form. */
+const subgridCells = ({ portal, schemas }, entity) =>
+  (portal.forms ?? []).flatMap((form) =>
+    formCells(schemas?.[form.id] ?? schemas?.[form.name])
+      .filter((cell) => cell.type === 'subgrid' && canonical(cell.entity) === entity)
+      .map((cell) => [form, cell]),
+  );
+
+/** The list actions that a request may run. One of them must allow the visitor and the row (authorizeListWorkflow). */
+function listWorkflowRequests(body, context, websiteId) {
+  if (context.config?.mode === 'live' || !context.runListWorkflow) workflowUnsupported();
+  const requests = body?.base64SecureConfiguration
+    ? [signedListWorkflow(body, context, websiteId)]
+    : offeredListWorkflows(body ?? {}, context, websiteId);
+  if (context.store.recordPipeline?.virtualProviders?.status(requests[0].entity)?.virtual) workflowUnsupported();
+  return requests;
 }
 
 function assertLocalWorkflowWriteScope(store, entity, identity) {
@@ -2698,40 +3505,105 @@ function assertLocalWorkflowWriteScope(store, entity, identity) {
   });
 }
 
-async function authorizeListWorkflow(input, context) {
-  const { secure, model, workflowId, entity, recordId, filter } = input;
-  const { store, identity, readProvider } = context;
-  const actions = gridItemActions(model.settings).filter(
-    (action) => ACTION_TYPES[action?.Type] === 7 && actionWorkflowId(action) === workflowId,
-  );
-  if (!actions.length) fail('This action is not available on the list.', 403, 'AccessDenied');
-  const row = await readProvider.get(entity, recordId, identity);
-  const stored = row && store.get(entity, recordId, { admin: true });
-  if (!stored) fail('This action requires read and write access to the selected record.', 403, 'AccessDenied');
+const TABLE_RIGHTS = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+
+/** Whether a signed-in contact holds the right in Global scope, the only scope in which a workflow link is recorded. */
+const holdsGlobally = (store, entity, operation, identity) =>
+  Boolean(identity?.contactId ?? identity?.id) &&
+  store.rules(entity, operation, identity).some((rule) => (rule.scope ?? 'global') === 'global');
+
+/**
+ * What the server asks of the visitor of a link, recorded 2026-12-24, two runs each, for a signed-in contact with Global
+ * permissions. `write`: Read alone runs an action without a criterion. `criterion`: with all six rights the criterion
+ * only decides what is shown, and the server does not check it. Everything else is not recorded and keeps both checks.
+ */
+function workflowLinkChecks({ link, actions, entity }, { store, identity }) {
+  const criterion = Boolean(actions[0].FilterCriteria);
+  const holds = (operation) => link && holdsGlobally(store, entity, operation, identity);
+  return { write: criterion || !holds('read'), criterion: !TABLE_RIGHTS.every(holds) };
+}
+
+function assertWorkflowWrite(store, entity, stored, identity) {
   assertLocalWorkflowWriteScope(store, entity, identity);
   if (!store.allowed(entity, 'update', stored, identity))
     fail('This action requires read and write access to the selected record.', 403, 'AccessDenied');
+}
+
+/**
+ * The visitor may run the first request that allows the row. A request that fails, as with a view whose query fails, does
+ * not stop the others; without one that runs, the first failure is the answer, else the first refusal.
+ */
+async function authorizeListWorkflows(requests, context) {
+  let refusal, failure;
+  for (const request of requests) {
+    try {
+      return await authorizeListWorkflow(request, context);
+    } catch (error) {
+      if (error?.status === 403) refusal ??= error;
+      else failure ??= error;
+    }
+  }
+  throw failure ?? refusal;
+}
+
+/** The scope of the query that finds the row: in a subgrid the parent of the row, which the visitor must be able to read. */
+async function workflowScope({ secure, model }, row, { identity, readProvider }) {
+  if (model.kind !== 'subgrid') return secure;
+  const lookup = row[model.relationship.to];
+  const parent = canonical(lookup?.id ?? lookup);
+  if (!parent || !(await readProvider.get(model.schema.entity, parent, identity)))
+    fail('The selected record is outside this subgrid.', 403, 'AccessDenied');
+  return { ...secure, parent };
+}
+
+/**
+ * The server does not check the criterion of a form's workflow button (recorded 2026-12-24, two runs) for a signed-in
+ * contact with Read and Write in Global scope. For every other visitor it is not recorded, and Mirage checks it.
+ */
+async function assertFormWorkflowCriterion(action, { entity, recordId }, context) {
+  const { store, identity, readProvider, portal } = context;
+  if (!action.FilterCriteria) return;
+  if (['read', 'update'].every((operation) => holdsGlobally(store, entity, operation, identity))) return;
+  const { idColumn } = store.resolveMapping(entity);
+  const scope = { entity, idColumn, recordId, readProvider, identity, context: { website: portal.website } };
+  if (await nativeFormActionApplies(action, scope)) return;
+  context.unmetCriteria?.push(action.FilterCriteria);
+  fail('This action is not available for the selected record.', 403, 'AccessDenied');
+}
+
+async function authorizeListWorkflow(input, context) {
+  const { model, actions, entity, recordId, filter, form } = input;
+  const { store, identity, readProvider } = context;
+  if (!form && !actions.length) fail('This action is not available on the list.', 403, 'AccessDenied');
+  const row = await readProvider.get(entity, recordId, identity);
+  const stored = row && store.get(entity, recordId, { admin: true });
+  if (!stored) fail('This action requires read and write access to the selected record.', 403, 'AccessDenied');
+  if (form) {
+    assertWorkflowWrite(store, entity, stored, identity);
+    return assertFormWorkflowCriterion(form, input, context);
+  }
+  const checks = workflowLinkChecks(input, context);
+  if (checks.write) assertWorkflowWrite(store, entity, stored, identity);
   const view = await executeGridQuery(
     model,
     { pageSize: 1, filter },
-    { ...context, secure, workflowRecordId: recordId },
+    { ...context, secure: await workflowScope(input, stored, context), workflowRecordId: recordId },
   );
   if (!view.rows.some((record) => canonical(record[model.idColumn]) === recordId))
     fail('The selected record is outside this list view.', 403, 'AccessDenied');
   for (const action of actions) {
     if (action.ViewId && canonical(action.ViewId) !== canonical(view.view.id)) continue;
-    if (
-      await subgridActionApplies(action, {
-        entity,
-        idColumn: model.idColumn,
-        recordId,
-        readProvider,
-        identity,
-        context: { website: context.portal.website },
-      })
-    )
-      return;
+    const scope = {
+      entity,
+      idColumn: model.idColumn,
+      recordId,
+      readProvider,
+      identity,
+      context: { website: context.portal.website },
+    };
+    if (!checks.criterion || (await subgridActionApplies(action, scope))) return;
   }
+  context.unmetCriteria?.push(...actions.map((action) => action.FilterCriteria).filter(Boolean));
   fail('This action is not available for the selected record.', 403, 'AccessDenied');
 }
 
@@ -2751,8 +3623,50 @@ function reportExecuteWorkflowAccess(context, pathname) {
     severity: 'warning',
     path: pathname,
     message:
-      "A hosted site runs any on-demand workflow posted to /_services/execute-workflow with an anti-forgery token, as its application user, without a list workflow action, a signed list configuration or a table permission check (paqvilo-developer hosted-f2 summary-F2 OPS-01f). Mirage runs only a list's own workflow action on a record the visitor can read and write; set observed.executeWorkflowAccess to any-on-demand, with evidence, to reproduce the hosted behaviour.",
+      "A hosted site runs any on-demand workflow posted to /_services/execute-workflow with an anti-forgery token, as its application user, without a list workflow action, a signed list configuration or a table permission check (paqvilo-developer hosted-f2 summary-F2 OPS-01f). Mirage runs only a list's own workflow action, on a record the visitor can read and write, or read under a Global permission from the link of a list; set observed.executeWorkflowAccess to any-on-demand to reproduce the hosted behaviour.",
   });
+}
+
+/**
+ * Names the workflow that Mirage refused, and the criterion of the list action that the row does not meet: a hosted site
+ * uses the criterion only to show the action and answers no such 403. Once per workflow and reason.
+ */
+function reportRefusedWorkflow(context, { path, body, reason, criteria }) {
+  const record = context.recordDiagnostic;
+  if (typeof record !== 'function') return;
+  const workflowId = canonical(body?.workflow?.Id);
+  const seen = reported.get(record) ?? new Set();
+  reported.set(record, seen);
+  const cause = `execute-workflow-access:${workflowId}:${reason}`;
+  if (seen.has(cause)) return;
+  seen.add(cause);
+  const row = context.store.tableRows('workflow').find((candidate) => canonical(candidate.workflowid) === workflowId);
+  const workflow = row?.name ?? workflowId;
+  const table = canonical(body?.entity?.LogicalName);
+  const [criterion] = criteria;
+  const unmet = criterion ? ` The row does not meet the FilterCriteria of the list action: ${criterion}` : '';
+  record({
+    code: 'EXECUTE_WORKFLOW_HOSTED_ACCESS',
+    severity: 'warning',
+    path,
+    table,
+    workflow,
+    ...(criterion ? { criterion } : {}),
+    message: `Mirage refused the workflow "${workflow}" on a row of ${table}. ${reason}${unmet} A hosted site does not check this: it runs any on-demand workflow that a visitor posts with an anti-forgery token. Do not use the criterion or the permissions of the list to protect the workflow. Set observed.executeWorkflowAccess to any-on-demand to run it here too.`,
+  });
+}
+
+/** Runs the list's own workflow action; the finding about the hosted access names a refused workflow. */
+async function runListedWorkflow(body, context, { websiteId, path }) {
+  const criteria = [];
+  try {
+    await runPortalListWorkflow(body, { ...context, unmetCriteria: criteria }, websiteId);
+  } catch (error) {
+    if (error?.status === 403) reportRefusedWorkflow(context, { path, body, reason: error.message, criteria });
+    else reportExecuteWorkflowAccess(context, path);
+    throw error;
+  }
+  reportExecuteWorkflowAccess(context, path);
 }
 
 /**
@@ -2780,12 +3694,12 @@ async function runHostedWorkflow(body, context) {
   fail(message, answer.status, answer.body?.error?.code ?? 'WorkflowFailed');
 }
 
+// The platform's JSON writer escapes apostrophes.
+const platformJson = (value) => JSON.stringify(value).replaceAll("'", String.raw`\u0027`);
+
 /** The platform's answer to a workflow whose table holds no such record: 500 with the Dataverse message (captured). */
 function sendWorkflowRecordNotFound(res, message) {
-  // The platform's JSON writer escapes apostrophes.
-  const body = Buffer.from(
-    JSON.stringify({ InternalServerError: 500, Message: message }).replaceAll("'", String.raw`\u0027`),
-  );
+  const body = Buffer.from(platformJson({ InternalServerError: 500, Message: message }));
   res.writeHead(500, {
     'content-type': 'application/json; charset=utf-8',
     ...PAGE_HEADERS,
@@ -2795,7 +3709,7 @@ function sendWorkflowRecordNotFound(res, message) {
 }
 
 async function runPortalListWorkflow(body, context, websiteId) {
-  const { workflowId, entity, recordId } = listWorkflowRequest(body, context, websiteId);
+  const [{ workflowId, entity, recordId }] = listWorkflowRequests(body, context, websiteId);
   const verify = () => {
     try {
       context.verifyListWorkflowSource?.();
@@ -2812,8 +3726,7 @@ async function runPortalListWorkflow(body, context, websiteId) {
     authorize: async () => {
       verify();
       const current = { ...context, ...context.workflowRequestContext() };
-      const input = listWorkflowRequest(body, current, websiteId);
-      await authorizeListWorkflow(input, current);
+      await authorizeListWorkflows(listWorkflowRequests(body, current, websiteId), current);
       return current.identity;
     },
   });
@@ -2838,6 +3751,16 @@ const RECORD_ACTION_ROUTES = Object.freeze({
   'action-generate-quote': 'generate-quote',
 });
 const APPROPRIATE_PERMISSIONS = "You don't have the appropriate permissions.";
+const DELETE_PERMISSION = 'Permission Denied. You do not have the appropriate Table Permissions to delete this record.';
+
+/** Runs the write of one of the services; sendPortalRefusal answers a missing table permission. */
+async function withPortalRefusal(portalRefusal, write) {
+  try {
+    await write();
+  } catch (error) {
+    throw error?.code === 'PermissionDenied' ? Object.assign(error, { portalRefusal }) : error;
+  }
+}
 
 async function runRecordActionService(key, body, context) {
   const spec = NATIVE_STATE_ACTIONS[key];
@@ -2873,12 +3796,12 @@ async function runRecordActionService(key, body, context) {
       runFormMessage: context.runRecordMessage,
       writeProvider: writes,
       hostChange: context.change,
-      now: new Date(),
+      now: new Date(timeOf(context)),
     });
   const stateValues = nativeActionStateValues(entity, key, { metadata: context.metadata, store, row });
   if (!stateValues)
     fail('Record actions require unambiguous state and status metadata', 501, 'FormActionStateUnresolved');
-  const closeActivity = nativeCloseActivity(key, { configured: {}, resolution, now: new Date() });
+  const closeActivity = nativeCloseActivity(key, { configured: {}, resolution, now: new Date(timeOf(context)) });
   await context.change(() =>
     portalWrite(context, async (operations) => {
       assertActionSource(key, store.get(entity, id, { admin: true }));
@@ -2949,11 +3872,7 @@ async function writeOperation(context, operation, entity, id, values) {
     fail(`Live ${operation} returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
 }
 
-async function associationOperation(context, associate, entity, id, navigation, targetEntity, targetId) {
-  if (context.config?.mode !== 'live')
-    return associate
-      ? context.store.associate(entity, id, navigation, targetId, context.identity)
-      : context.store.disassociate(entity, id, navigation, targetId, context.identity);
+async function liveAssociation(context, associate, entity, id, navigation, targetEntity, targetId) {
   const mapping = context.liveMapping(entity),
     target = context.liveMapping(targetEntity);
   const base = `/_api/${mapping.entitySet}(${encodeURIComponent(id)})/${navigation}/$ref`;
@@ -2969,6 +3888,33 @@ async function associationOperation(context, associate, entity, id, navigation, 
       );
   if (response.status >= 400)
     fail(`Live association returned HTTP ${response.status}.`, response.status, 'LIVE_BRIDGE');
+}
+
+// The associate dialog's and the subgrid's Disassociate request for all its rows. A local request is one store
+// transaction: a row that is refused leaves none of the others changed (the hosted service was not recorded). The live
+// bridge sends one request per row, in order, and stops at the first refusal; the rows before it stay changed there.
+async function changeRelatedRecords(context, { associate, target, mapping, navigation: [name, relation], ids }) {
+  const lookup = () =>
+    Object.entries(mappingFor(context.store, relation.entity).relationships ?? {}).find(
+      ([, rel]) => rel.many === false && rel.from === relation.to && rel.entity === canonical(target.LogicalName),
+    )?.[0] ?? relation.to;
+  const values = relation.intersect
+    ? null
+    : { [`${lookup()}@odata.bind`]: associate ? `/${mapping.entitySet}(${target.Id})` : null };
+  if (context.config?.mode === 'live') {
+    for (const id of ids)
+      if (relation.intersect)
+        await liveAssociation(context, associate, target.LogicalName, target.Id, name, relation.entity, id);
+      else await writeOperation(context, 'update', relation.entity, id, values);
+    return;
+  }
+  const { store, identity } = context;
+  await portalWrite(context, async (writes) => {
+    for (const id of ids)
+      if (relation.intersect)
+        await store.changeAssociationRecordAsync(target.LogicalName, target.Id, name, id, identity, associate);
+      else await writes.update(relation.entity, id, values, identity);
+  });
 }
 
 function defaultStatus(metadata, entity, state) {
@@ -3168,7 +4114,10 @@ function noteAttribute({ name, dataverseType, row, context, zone, regarding, fie
     entity: 'annotation',
     ...zone,
   });
-  entry.AttributeMetadata = attributeMetadata(regarding, name, regardingFields[name]) ?? null;
+  entry.AttributeMetadata = withColumnFacts(
+    attributeMetadata(regarding, name, regardingFields[name]) ?? null,
+    context.columnFacts,
+  );
   // The regarding reference carries no name and no formatted value.
   if (name === 'objectid' && entry.Value) {
     entry.Value.Name = null;
@@ -3340,7 +4289,7 @@ const fileSizeDisplay = (bytes) =>
     )?.[0];
     const values = {
       notetext: `${notesFilter(context.portal)}${text}`,
-      subject: `Note created on ${noteStamp(new Date())} by ${fullname} [contact:${contact}]${body.isPrivate ? ' *PRIVATE*' : ''}`,
+      subject: `Note created on ${noteStamp(new Date(timeOf(context)))} by ${fullname} [contact:${contact}]${body.isPrivate ? ' *PRIVATE*' : ''}`,
       objecttypecode: parentMapping.logicalName,
       ...(navigation
         ? { [`${navigation}@odata.bind`]: `/${parentMapping.entitySet}(${id})` }
@@ -3435,17 +4384,108 @@ function commentLookup(context, column, target, id) {
     : { [column]: { id: canonical(id), logical_name: target.logicalName } };
 }
 
+/** The signed file settings of a comment request: null without any, undefined when no page of this run wrote them. */
+function submittedFileSettings(token) {
+  if (token == null || token === '') return null;
+  try {
+    return unprotectConfiguration(token);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Adds a portal comment to the regarding record's timeline, as the open-sourced portal's EntityActivityController
- * AddPortalComment and ActivityDataAdapter.CreatePortalComment do (the hosted request was not captured; hosted F3 runs a/b
- * record its result): the visitor needs Create and Append on the portal comment and AppendTo on the record; the comment
- * is created regarding the record with the text in its description, direction Incoming, the record's owner as owner,
- * the contact as Sender and the owner (unless a team) as To recipient, then updated to Completed / Received. Both writes
- * are portal calls of the contact. A chosen file becomes a note regarding the comment.
+ * The rules for the files of a comment: those of the form that the signed settings name, whichever form the page shows.
+ * A live site takes the settings of another record and of another basic form of the same table, with their rules and
+ * texts (recorded 2026-12-24, two runs each). Those of another table or site, and those of another record from a
+ * multistep form, are not recorded and refused.
  */
-async function handleAddPortalComment(req, res, context) {
-  if (req.method !== 'POST') fail('AddPortalComment accepts POST only', 405, 'MethodNotAllowed');
-  const { body, native } = await readNoteBody(req);
+function submittedFileRules(secure, context, { target, id }) {
+  const { portal, schemas } = context;
+  // A live site stores a file without settings and checks no rule (recorded 2026-12-24, two runs). A visitor could so
+  // skip the rules of the form: refused here on purpose.
+  if (!secure)
+    reportTimeline(
+      context,
+      'TIMELINE_ATTACHMENT_SETTINGS_MISSING',
+      'warning',
+      'A timeline comment with a file came without attachmentSettings and was refused. A live site stores such a comment and applies no file rule of the form: check the files in a plug-in as well.',
+    );
+  if (
+    secure?.t !== 'timeline-files' ||
+    canonical(secure.w) !== canonical(portal.website?.id) ||
+    canonical(secure.entity) !== canonical(target.logicalName)
+  )
+    fail('Invalid_Request', 403, 'Invalid_Request');
+  if (canonical(secure.parent) !== canonical(id)) {
+    if (secure.kind !== 'entityform') fail('Invalid_Request', 403, 'Invalid_Request');
+    reportTimeline(
+      context,
+      'TIMELINE_ATTACHMENT_SETTINGS_OTHER_RECORD',
+      'warning',
+      `A timeline comment with a file for the record ${id} came with the attachmentSettings of the record ${secure.parent}. The file rules of their form were used, as on a live site. So a visitor can choose the most generous settings of the site's forms for this table: check the files in a plug-in as well.`,
+    );
+  }
+  const { kind, form, step: stepId, control, lcid } = secure;
+  const definition = formDefinition(portal, kind, form);
+  if (!definition) fail('The form of the timeline is not exported', 404, 'FormNotFound');
+  const cell = formCells(formSchema(schemas, definition, stepId)).find(
+    (candidate) => candidate.id === control && isTimelineCell(candidate),
+  );
+  const rules = cell && timelineCommentRules({ portal, kind, definition, stepId, cell, lcid });
+  if (cell && secure.rules && hasTimelineMetadata(portal, definition))
+    return pageFileRules(secure.rules, rules, context);
+  return rules || fail('Invalid_Request', 403, 'Invalid_Request');
+}
+
+/**
+ * The rules that a basic form's page was written with. They count although the Timeline metadata has changed since or
+ * offers no Add any more (recorded 2026-12-24, two runs). `current` holds the rules of now, or null.
+ */
+function pageFileRules(rules, current, context) {
+  if (JSON.stringify(rules) !== JSON.stringify(current))
+    reportTimeline(
+      context,
+      'TIMELINE_ATTACHMENT_SETTINGS_OLDER',
+      'warning',
+      'A timeline comment with a file came from a page that was opened before the Timeline metadata of its form changed. The file rules of that page were used, as on a live site: load the page again to test the new ones. A visitor can keep older rules in this way: check the files in a plug-in as well.',
+    );
+  return rules;
+}
+
+const fileBytes = (file) => Buffer.from(String(file.content ?? ''), 'base64').length;
+
+/** Refuses a comment with the message of the live site alone, as recorded; the reason is on the request's trace. */
+function sendCommentRefusal(res, status, message, error = null) {
+  res[HTTP_ERROR] = error ?? { code: 'CommentFileRefused', message };
+  sendJson(res, status, { Message: message }, {}, platformJson);
+}
+
+/** The message that refuses the files before anything is stored: the type of any file, the size of the first one; or null. */
+function fileRefusal(rules, files, fits) {
+  if (files.some((file) => !timelineFileAccepted(rules, file))) return rules.typeMessage;
+  return fits(files[0]) ? null : rules.sizeMessage;
+}
+
+/** Stores a file of a portal comment as a note regarding the comment. */
+async function addCommentFile(context, commentId, file, writer) {
+  const note = {
+    subject: '',
+    notetext: '',
+    objecttypecode: PORTAL_COMMENT_TABLE,
+    objectid: { id: commentId, logical_name: PORTAL_COMMENT_TABLE },
+    filename: String(file.name).slice(0, 255),
+    mimetype: noteMediaType(file.type).slice(0, 255),
+    documentbody: String(file.content ?? ''),
+    filesize: fileBytes(file),
+  };
+  noteFileTrace(context, note, 'upload');
+  await portalRecordWrites(context.store, { portalRequest: true }).create('annotation', note, writer);
+}
+
+/** The checked parts of a comment request: who writes what on which record. Nothing is stored before it returns. */
+async function submittedComment(req, context) {
+  const { body, files, native } = await readNoteBody(req);
   if (
     native &&
     req.headers.__requestverificationtoken === undefined &&
@@ -3462,8 +4502,52 @@ async function handleAddPortalComment(req, res, context) {
   const target = mappingFor(context.store, entity);
   const regarding = await context.readProvider.get(target.logicalName, id, context.identity);
   if (!regarding) fail('The regarding record was not found', 404, 'NotFound');
-  if (!portalCommentAllowed(context.store, target.logicalName, id, regarding, context.identity))
-    fail("You don't have the appropriate permissions.", 403, 'PermissionDenied');
+  return { body, files, native, contact, id, text, target, regarding };
+}
+
+/**
+ * The recorded refusals of a comment (2026-12-24, two runs), with or without a file: a form request without Create on the
+ * comment answers 400 without a text, and settings that no page wrote answer the platform's 500. The other missing rights
+ * are not recorded. The rights come first.
+ */
+function commentRefusal({ native, id, target, regarding }, settings, context) {
+  const missing = missingCommentRights(context.store, target.logicalName, id, regarding, context.identity);
+  const denied = "You don't have the appropriate permissions.";
+  if (native && missing.join(',') === 'create')
+    return [400, null, { code: 'PermissionDenied', message: `${denied} The comment needs Create.` }];
+  if (missing.length) fail(denied, 403, 'PermissionDenied');
+  if (settings !== undefined) return null;
+  const code = 'TIMELINE_ATTACHMENT_SETTINGS_CHANGED';
+  const message =
+    'The page was opened before Mirage was restarted: load it again. If it was not, the request sent changed attachmentSettings: send data-attachmentsettings of the page as it is. The comment was not stored.';
+  reportTimeline(context, code, 'warning', message);
+  return [500, TIMELINE_FAILURE_MESSAGE, { code, message }];
+}
+
+/**
+ * Adds a portal comment to the regarding record's timeline, as the open-sourced portal's EntityActivityController
+ * AddPortalComment and ActivityDataAdapter.CreatePortalComment do (hosted F3 runs a/b record the stored comment): the
+ * visitor needs Create and Append on the portal comment and AppendTo on the record; the comment
+ * is created regarding the record with the text in its description, direction Incoming, the record's owner as owner,
+ * the contact as Sender and the owner (unless a team) as To recipient, then updated to Completed / Received. Both writes
+ * are portal calls of the contact.
+ *
+ * Each file becomes a note regarding the comment (recorded 2026-12-24, two runs). The types of all files are checked
+ * before anything is stored, the size of a file when it is its turn: a first file that is too big stores nothing (400),
+ * a later one leaves the comment and the files before it (500).
+ */
+async function handleAddPortalComment(req, res, context) {
+  if (req.method !== 'POST') fail('AddPortalComment accepts POST only', 405, 'MethodNotAllowed');
+  const request = await submittedComment(req, context);
+  const { body, files, native, contact, id, text, target, regarding } = request;
+  const settings = submittedFileSettings(body.attachmentSettings);
+  const rights = commentRefusal(request, settings, context);
+  if (rights) return sendCommentRefusal(res, ...rights);
+  const rules = files.length ? submittedFileRules(settings, context, { target, id }) : null;
+  const fits = (file) => timelineFileFits(rules, fileBytes(file));
+  const [firstFile, ...laterFiles] = files;
+  const refused = firstFile ? fileRefusal(rules, files, fits) : null;
+  if (refused) return sendCommentRefusal(res, 400, refused);
   const ownerId = canonical(regarding.ownerid?.id ?? regarding.ownerid);
   const ownerTable = regarding.ownerid?.logical_name ?? regarding.owneridtype ?? (ownerId ? 'systemuser' : null);
   const owner = ownerId && ownerTable ? { id: ownerId, logical_name: ownerTable } : null;
@@ -3504,25 +4588,22 @@ async function handleAddPortalComment(req, res, context) {
           { ...values, statecode, statuscode },
           writer,
         );
-        if (body.file?.name) {
-          const note = {
-            subject: '',
-            notetext: '',
-            objecttypecode: PORTAL_COMMENT_TABLE,
-            objectid: { id: commentId, logical_name: PORTAL_COMMENT_TABLE },
-            filename: String(body.file.name).slice(0, 255),
-            mimetype: noteMediaType(body.file.type).slice(0, 255),
-            documentbody: String(body.file.content ?? ''),
-          };
-          note.filesize = Buffer.from(note.documentbody, 'base64').length;
-          noteFileTrace(context, note, 'upload');
-          await portalRecordWrites(context.store, { portalRequest: true }).create('annotation', note, writer);
-        }
+        if (firstFile) await addCommentFile(context, commentId, firstFile, writer);
         return commentId;
       },
       { incremental: true },
     ),
   );
+  for (const file of laterFiles) {
+    if (!fits(file)) {
+      const code = 'TIMELINE_COMMENT_PARTLY_STORED';
+      const message =
+        'A timeline comment and its first files were stored although the answer is an error, as on a live site: a later file is too big. The files from that one on are missing, and sending it again stores the comment twice. Check the size of every file in the page before sending.';
+      reportTimeline(context, code, 'warning', message);
+      return sendCommentRefusal(res, 500, TIMELINE_FAILURE_MESSAGE, { code, message });
+    }
+    await context.change(() => addCommentFile(context, created, file, writer));
+  }
   if (native) return sendEmpty(res, 201);
   return sendJson(res, 201, { Id: created });
 }
@@ -3720,14 +4801,16 @@ async function handleAnnotation(req, res, id, context) {
   noteFileTrace(context, { filename: note.filename, mimetype: note.mimetype, filesize: bytes.length }, 'download', id);
   const type = noteMediaType(note.mimetype);
   const inline = /^image\/(gif|jpeg|png|tiff|bmp|x-icon)$/i.test(type);
-  const name = encodeURIComponent(note.filename || 'attachment').replaceAll('%20', '+');
+  const name = encodeURIComponent(note.filename || 'attachment');
+  // Recorded 2026-12-24, two runs: a space of the name is %20, and every type ends with the utf-8 charset. A stored type
+  // with a charset of its own was not recorded and stays as it is.
   // Hosted session F2 (notes runs a and b, download-file-note, signed in): the name as an RFC 5987 extended value
   // (attachment;filename*=UTF-8''<name>), cached privately for an hour, last modified when the note was.
   const signedIn = Boolean(context.identity?.contactId || context.identity?.id);
   const modified = Date.parse(note.modifiedon ?? '');
-  const now = context.store?.clock?.now?.() ?? Date.now();
+  const now = timeOf(context);
   res.writeHead(200, {
-    'content-type': type,
+    'content-type': /;\s*charset=/i.test(type) ? type : `${type}; charset=utf-8`,
     'content-length': bytes.length,
     'content-disposition': `${inline ? 'inline' : 'attachment'};filename*=UTF-8''${name}`,
     'cache-control': signedIn ? 'private, max-age=3600' : 'public',
@@ -3754,6 +4837,17 @@ function exportOwner(_req, context) {
   return visitor ? `visitor:${visitor}` : null;
 }
 
+/**
+ * A row as a hosted site writes it in the CSV download of a list (recorded 2026-12-24, two runs): every field is quoted and
+ * followed by a comma, the last one too, and an empty value is left out with its place.
+ */
+const csvRow = (cells) =>
+  cells
+    .map((cell) => csvCell(cell))
+    .filter(Boolean)
+    .map((text) => (text.startsWith('"') ? `${text},` : `"${text}",`))
+    .join('');
+
 /** A grid export: the table's rows (the first is the header) as a CSV file, or as an Excel workbook. */
 function exportFile(table, { format, viewName, owner }) {
   const name = String(viewName ?? 'export').replaceAll(/[\\/:*?"<>|]/g, '_');
@@ -3764,13 +4858,47 @@ function exportFile(table, { format, viewName, owner }) {
       name: `${name}.xlsx`,
       body: xlsxWorkbook(table, { sheetName: name }),
     };
-  const csv = table.map((cells) => cells.map((cell) => csvCell(cell)).join(',')).join('\r\n');
-  return { owner, type: 'text/csv; charset=utf-8', name: `${name}.csv`, body: Buffer.from(`\uFEFF${csv}`) };
+  // Every line ends with CR/LF, the last one too (recorded 2026-12-24, two runs). The byte order mark is not recorded.
+  const csv = table.map((cells) => `${csvRow(cells)}\r\n`).join('');
+  return { owner, type: 'text/csv', name: `${name}.csv`, body: Buffer.from(`\uFEFF${csv}`) };
 }
 
-/** Serves an export once, to the identity that started it. Any other request gets 204, as for an unknown key. */
+/** Whether the CSV text shows a value of the row under the header of an earlier column: an empty one stands before it. */
+const movesColumns = (cells) => {
+  const empty = cells.findIndex((cell) => !csvRow([cell]));
+  return empty >= 0 && csvRow(cells.slice(empty)) !== '';
+};
+
+/**
+ * Tells the developer that the CSV download of a view has values under the header of another column. The view is that of the
+ * grid: the viewName of the request only names the file, and can hold any text.
+ */
+function reportMovedColumns(table, { entity, view }, context, url) {
+  const rows = table.slice(1).filter(movesColumns).length;
+  if (!rows) return;
+  context.recordDiagnostic?.({
+    code: 'CSV_DOWNLOAD_COLUMNS_MOVED',
+    severity: 'warning',
+    table: entity,
+    view: view.name,
+    message: `The CSV download of the view "${view.name}" leaves out empty values with their place, as a hosted site does. In ${rows} of its rows, later values stand under the header of an earlier column. Use the Excel download, or a view whose columns always have a value.`,
+    path: url.pathname,
+  });
+}
+
+// A CSV file with a plain name has no extended file name (recorded 2026-12-24, two runs).
+const exportDisposition = ({ type, name }) =>
+  type === 'text/csv' && /^[\x20-\x7e]+$/.test(name)
+    ? `attachment; filename="${name}"`
+    : contentDisposition('attachment', name);
+
+/**
+ * Serves an export once, to the identity that started it. Any other request gets 204, as for an unknown key. The CSV
+ * address without a key answers the error page (recorded 2026-12-24, two runs).
+ */
 function serveExport(req, res, url, context) {
   const key = url.searchParams.get('key');
+  if (!key && /\/download-as-csv\//i.test(url.pathname)) return sendPlatformError(req, res, context);
   const owner = exportOwner(req, context);
   const downloads = downloadsOf(context);
   const stored = key && owner ? downloads.get(key) : null;
@@ -3783,7 +4911,7 @@ function serveExport(req, res, url, context) {
   downloads.delete(key);
   res.writeHead(200, {
     'content-type': file.type,
-    'content-disposition': contentDisposition('attachment', file.name),
+    'content-disposition': exportDisposition(file),
     'content-length': file.body.length,
     'cache-control': 'no-store',
   });
@@ -3887,6 +5015,7 @@ export function antiForgeryCookie(csrf) {
     return true;
   }
   if (context.config?.pageMode === 'live') return false;
+  context = { ...context, identity: throughService(context.identity) };
   const annotation = /^\/_entity\/annotation\/([0-9a-f-]{36})(?:\/(?:documentbody|[0-9a-f-]{36}))?\/?$/i.exec(
     url.pathname,
   );
@@ -3901,7 +5030,8 @@ export function antiForgeryCookie(csrf) {
   const websiteId = canonical(context.portal.website?.id);
   if (await serveNativeEquivalent(req, res, url, context, websiteId)) return true;
   if (await handleCalendarService(req, res, url, context, websiteId)) return true;
-  if (await handleODataFeed(req, res, url, context)) return true;
+  if (await handleODataFeed(req, res, url, { ...context, reportUncheckedRead: uncheckedReadReport(context, url) }))
+    return true;
   if (
     await handleImplicitGrant(req, res, url, {
       portal: context.portal,
@@ -3909,9 +5039,13 @@ export function antiForgeryCookie(csrf) {
       // Every request passes here; only the token routes read the contact, which copies the contact table.
       contact: /^\/_services\/auth\//i.test(url.pathname) ? contactRow(context) : null,
       origin: context.origin,
+      portalId: (context.config?.observed ?? context.portal?.observed)?.portalId,
       signingKeys: context.implicitGrant?.signingKeys,
+      tenantId: context.tenantId,
+      generatedKey: context.siteSigningKey,
       onKeyError: context.recordDiagnostic,
-      ...(context.store?.clock ? { clock: () => context.store.clock.now() } : {}),
+      reportRepeated: context.recordPageFinding,
+      ...(context.store?.clock ? { clock: () => tokenNow(context.store.clock) } : {}),
     })
   )
     return true;
@@ -4050,6 +5184,7 @@ export function antiForgeryCookie(csrf) {
       res.end();
       return true;
     }
+    if (SCRIPT_SERVICES.has(normalized)) requireScriptRequest(req, context);
     verifyToken(req, context.csrf);
     if (GRID_INSIGHT_SERVICES.has(normalized)) {
       // A list's chart data and AI summary stream answer 400 for a list without a chart or an AI summary (hosted F3
@@ -4086,41 +5221,33 @@ export function antiForgeryCookie(csrf) {
         page: Math.max(1, Number(body.page) || 1),
         pageSize: Number(body.pageSize) || null,
       });
-      if (model.kind === 'subgrid' && model.definition && secure.parent) {
-        // The parent check is the platform's own: a hosted subgrid data request sends only the related table's
-        // RetrieveMultiple (hosted F2 runs a/b subgrid, form-read-messages.mjs), so the check runs no read steps.
-        if (
-          !(await context.readProvider.get(model.schema.entity, secure.parent, context.identity, {
-            skipPluginRead: true,
-          }))
-        )
-          return (sendSubgridAccessDenied(res), true);
-      }
+      if (await hidesParent(model, secure, context)) return (sendSubgridAccessDenied(res), true);
+      // The rows of a list and of a subgrid, not of a lookup dialog, an associate dialog or a code component.
+      const grid = ['list', 'subgrid'].includes(secure.t) && !secure.pcf;
       const query = () =>
         gridData(model, body, {
           ...context,
+          ...(grid && { identity: throughGridOrBasicForm(context.identity, model.entity ?? view?.entity) }),
           secure,
           timezoneOffset: Number(body.timezoneOffset) || 0,
           timeZone: requestTimeZone(req, body.timezoneOffset),
+          reportUncheckedRead: uncheckedReadReport(context, url),
         });
       let data;
-      if (secure.pcf)
-        try {
-          data = await query();
-        } catch (error) {
-          // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's
-          // 500 body; Mirage's own request refusals keep their answers.
-          if (error?.code === 'Invalid_Request' || error?.code === 'MissingPortalRequestVerificationToken') throw error;
-          sendJson(res, 500, { InternalServerError: 500, Message: String(error?.message ?? 'Internal server error') });
-          return true;
-        }
-      else data = await query();
+      try {
+        data = await query();
+      } catch (error) {
+        if (sendGridFailure(res, error, { secure, context, url })) return true;
+        throw error;
+      }
       if (data.AccessDenied) {
         span?.event('permission', {
           message: `Table permission denies read on ${model.entity}`,
           attributes: { table: model.entity, operation: 'read', result: 'deny', code: 'AccessDenied' },
         });
         (model.kind === 'subgrid' || model.kind === 'associate' ? sendSubgridAccessDenied : sendAccessDenied)(res);
+      } else if (refusesViewLink(model, view, secure, context)) {
+        sendRefusedViewLink(res, { model, view, context, url });
       } else {
         span?.set({ rowCount: data.Records?.length ?? 0, itemCount: data.ItemCount, moreRecords: data.MoreRecords });
         sendJson(res, 200, data);
@@ -4184,31 +5311,36 @@ export function antiForgeryCookie(csrf) {
       return true;
     }
     if (normalized === 'entity-grid-delete') {
-      // A form action bar posts { entityReference: { LogicalName, Id } }; grids post the reference itself.
-      const reference = body.entityReference ?? body;
+      // A form action bar posts { entityReference: { LogicalName, Id } }; grids post the reference itself;
+      // a modern list posts { EntityReference } (recorded 2026-12-24, two runs).
+      const reference = body.entityReference ?? body.EntityReference ?? body;
       const entity = reference.LogicalName ?? reference.logicalName;
       const id = reference.Id ?? reference.id;
       if (!safeName(entity) || !GUID.test(String(id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
+      // The Delete of a list and of a subgrid.
+      context = { ...context, identity: throughGridOrBasicForm(context.identity, entity) };
       // A form subgrid delete must name its declared grid; plain list and form
       // deletes rely on the table permission of the current persona.
       if (body.base64SecureConfiguration) {
         const secure = unprotectConfiguration(body.base64SecureConfiguration);
         if (secure.t === 'subgrid') {
-          await context.change(() =>
-            deletePortalSubgridRecord(
-              secure.kind,
-              secure.form,
-              secure.grid,
-              id,
-              { parentId: secure.parent, stepId: secure.step },
-              {
-                portal: context.portal,
-                store: context.store,
-                schemas: context.schemas,
-                identity: context.identity,
-                readProvider: context.readProvider,
-                writeProvider: { delete: (table, rowId) => writeOperation(context, 'delete', table, rowId) },
-              },
+          await withPortalRefusal(DELETE_PERMISSION, () =>
+            context.change(() =>
+              deletePortalSubgridRecord(
+                secure.kind,
+                secure.form,
+                secure.grid,
+                id,
+                { parentId: secure.parent, stepId: secure.step },
+                {
+                  portal: context.portal,
+                  store: context.store,
+                  schemas: context.schemas,
+                  identity: context.identity,
+                  readProvider: context.readProvider,
+                  writeProvider: { delete: (table, rowId) => writeOperation(context, 'delete', table, rowId) },
+                },
+              ),
             ),
           );
           res.writeHead(204);
@@ -4216,7 +5348,9 @@ export function antiForgeryCookie(csrf) {
           return true;
         }
       }
-      await context.change(() => writeOperation(context, 'delete', entity, id));
+      await withPortalRefusal(DELETE_PERMISSION, () =>
+        context.change(() => writeOperation(context, 'delete', entity, id)),
+      );
       res.writeHead(204);
       res.end();
       return true;
@@ -4234,16 +5368,20 @@ export function antiForgeryCookie(csrf) {
       const id = reference.Id ?? reference.id;
       if (!safeName(entity) || !GUID.test(String(id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
       const state = normalized === 'action-deactivate' ? 1 : 0;
+      // The Deactivate of a list and of a subgrid; Activate was not recorded without a sign-in.
+      if (state) context = { ...context, identity: throughGridOrBasicForm(context.identity, entity) };
       // The table's own state/status pair (solution metadata or the store's field definitions), then the standard 1/2 defaults.
       const resolved = nativeActionStateValues(entity, state ? 'deactivate' : 'activate', {
         metadata: context.metadata,
         store: context.store,
       });
-      await context.change(() =>
-        writeOperation(context, 'update', entity, id, {
-          statecode: state,
-          statuscode: resolved?.statuscode ?? defaultStatus(context.metadata, entity, state),
-        }),
+      await withPortalRefusal(APPROPRIATE_PERMISSIONS, () =>
+        context.change(() =>
+          writeOperation(context, 'update', entity, id, {
+            statecode: state,
+            statuscode: resolved?.statuscode ?? defaultStatus(context.metadata, entity, state),
+          }),
+        ),
       );
       res.writeHead(204);
       res.end();
@@ -4257,7 +5395,8 @@ export function antiForgeryCookie(csrf) {
         !safeName(target.LogicalName) ||
         !GUID.test(String(target.Id ?? '')) ||
         !Array.isArray(related) ||
-        !related.length
+        !related.length ||
+        !related.every((entry) => GUID.test(String(entry?.Id ?? '')))
       )
         fail('Invalid_Request', 400, 'Invalid_Request');
       const mapping = mappingFor(context.store, target.LogicalName);
@@ -4265,26 +5404,18 @@ export function antiForgeryCookie(csrf) {
         ([name, rel]) => rel.many && (name === relationship.SchemaName || rel.schemaName === relationship.SchemaName),
       );
       if (!navigation) fail('Missing_Permissions_For_Operation_Exception', 403, 'RelationshipNotMapped');
-      await context.change(async () => {
-        for (const entry of related) {
-          if (!GUID.test(String(entry.Id ?? ''))) fail('Invalid_Request', 400, 'Invalid_Request');
-          if (navigation[1].intersect)
-            await associationOperation(
-              context,
-              normalized === 'entity-lookup-associate',
-              target.LogicalName,
-              target.Id,
-              navigation[0],
-              navigation[1].entity,
-              entry.Id,
-            );
-          else
-            await writeOperation(context, 'update', navigation[1].entity, entry.Id, {
-              [`${Object.entries(mappingFor(context.store, navigation[1].entity).relationships ?? {}).find(([, rel]) => rel.many === false && rel.from === navigation[1].to && rel.entity === canonical(target.LogicalName))?.[0] ?? navigation[1].to}@odata.bind`]:
-                normalized === 'entity-lookup-associate' ? `/${mapping.entitySet}(${target.Id})` : null,
-            });
-        }
-      });
+      // Every entry is read before the first write: a malformed one changes nothing.
+      const ids = related.map((entry) => String(entry?.Id ?? ''));
+      if (!ids.every((id) => GUID.test(id))) fail('Invalid_Request', 400, 'Invalid_Request');
+      await context.change(() =>
+        changeRelatedRecords(context, {
+          associate: normalized === 'entity-lookup-associate',
+          target,
+          mapping,
+          navigation,
+          ids,
+        }),
+      );
       res.writeHead(204);
       res.end();
       return true;
@@ -4293,20 +5424,29 @@ export function antiForgeryCookie(csrf) {
       const secure = unprotectConfiguration(body.base64SecureConfiguration);
       if (canonical(secure.w) !== websiteId) fail('Invalid_Request', 403, 'Invalid_Request');
       const model = modelFor(secure, context);
+      if (await hidesParent(model, secure, context)) return (sendAccessDenied(res), true);
       // ADX downloads ignore the request's page and pageSize: page 1 of up to
       // Grid/Download/MaximumResults records (default 5000), read in 5000-record fetch pages.
       const maximum = Math.max(
         1,
         Math.floor(Number(siteSetting(context.portal, 'Grid/Download/MaximumResults')) || 5000),
       );
+      const format = normalized === 'download-as-excel' ? 'excel' : 'csv';
       const records = [];
       let page = 1;
       while (records.length < maximum) {
-        const data = await gridData(
-          model,
-          { ...body, page, pageSize: Math.min(maximum, 5000), allowLargePages: true, download: true },
-          { ...context, secure },
-        );
+        let data;
+        try {
+          data = await gridData(
+            model,
+            { ...body, page, pageSize: Math.min(maximum, 5000), allowLargePages: true, download: format },
+            { ...context, secure, reportUncheckedRead: uncheckedReadReport(context, url) },
+          );
+        } catch (error) {
+          // Not recorded: too many joins answer as the data request of the same grid. Another failure keeps its answer.
+          if (passesLinkLimit(error) && sendGridFailure(res, error, { secure, context, url })) return true;
+          throw error;
+        }
         if (data.AccessDenied) {
           sendAccessDenied(res);
           return true;
@@ -4318,8 +5458,9 @@ export function antiForgeryCookie(csrf) {
       const columns = (Array.isArray(body.columns) ? body.columns : []).filter(
         (column) => column?.LogicalName && column.Type !== 1 && column.Type !== 2,
       );
-      const format = normalized === 'download-as-excel' ? 'excel' : 'csv';
       const table = downloadTable(records.slice(0, maximum), columns, { format, context, model });
+      if (format === 'csv')
+        reportMovedColumns(table, { entity: model.entity, view: gridView(model, body, secure) }, context, url);
       const key = randomUUID();
       const downloads = downloadsOf(context);
       downloads.set(key, exportFile(table, { format, viewName: body.viewName, owner: exportOwner(req, context) }));
@@ -4330,10 +5471,7 @@ export function antiForgeryCookie(csrf) {
     if (normalized === 'execute-workflow') {
       try {
         if (executeWorkflowAccess(context) === 'any-on-demand') await runHostedWorkflow(body, context);
-        else {
-          reportExecuteWorkflowAccess(context, url.pathname);
-          await runPortalListWorkflow(body, context, websiteId);
-        }
+        else await runListedWorkflow(body, context, { websiteId, path: url.pathname });
       } catch (error) {
         if (error?.code !== 'WorkflowRecordNotFound') throw error;
         sendWorkflowRecordNotFound(res, error.message);
@@ -4346,7 +5484,11 @@ export function antiForgeryCookie(csrf) {
     return false;
   } catch (error) {
     span?.fail(error);
-    sendError(res, error);
+    if (error.portalRefusal) sendPortalRefusal(res, url, context, error);
+    else if (error.code === NOT_A_SCRIPT_REQUEST) {
+      res[HTTP_ERROR] = { code: error.code, message: error.message };
+      sendPlatformError(req, res, context);
+    } else sendError(res, error);
     return true;
   }
 }

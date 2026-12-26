@@ -309,7 +309,8 @@ function fold(line) {
 /**
  * iCalendar download of the calendar events, in the platform's shape (hosted-f2 summary-F2 LIST-01f runs a-d): UID
  * `<id>@<host>`, DTEND only for a row with an end, DTSTAMP the download time, DESCRIPTION and X-ALT-DESC when the
- * event has a description, a display alarm 15 minutes before with the summary.
+ * event has a description, then LOCATION when it has a location, markup kept (recorded 2026-12-24, two runs), a display
+ * alarm 15 minutes before with the summary.
  */
 export function calendarIcs(events, { host = 'localhost', now = Date.now() } = {}) {
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Adxstudio Inc.//Adxstudio Portals//EN'];
@@ -328,6 +329,7 @@ export function calendarIcs(events, { host = 'localhost', now = Date.now() } = {
             `X-ALT-DESC;FMTTYPE=text/html:${icsText(event.description)}`,
           ]
         : []),
+      ...(event.location ? [`LOCATION:${icsText(event.location)}`] : []),
       'BEGIN:VALARM',
       'TRIGGER:-PT15M',
       'ACTION:DISPLAY',

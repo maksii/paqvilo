@@ -99,10 +99,11 @@ test('observed Liquid rights select actual operation grants and Create executes 
       value.fetchXml(xml, both, { portalRequest: true, right }).entities.map((row) => row.widgetid),
       ['one', 'two'],
     );
-  assert.throws(() => observedConfig({ liquidFetchRights: 'native-classic' }), /evidence/);
+  const pair = { liquidFetchRights: 'native-classic', tablePermissionQueryPipeline: 'native-classic' };
+  assert.deepEqual(observedConfig(pair), pair);
 });
 // @test-kind contract: the configuration contract of a dependent observed setting: native Liquid rights need the native
-// table-permission pipeline that produces their empty denied result, as webApiTwoDigitYearMax needs month-first parsing
+// table-permission pipeline that produces their empty denied result
 test('liquidFetchRights native-classic is refused without tablePermissionQueryPipeline native-classic', () => {
   for (const pipeline of [undefined, 'row-filtered'])
     assert.throws(

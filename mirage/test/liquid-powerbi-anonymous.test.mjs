@@ -22,6 +22,36 @@ const PUBLIC_REPORT = 'https://app.powerbi.com/view?r=inventedEmbedKey01&pageNam
 const IFRAME =
   '<iframe class="powerbi" data-mirage-component="powerbi" title="Power BI report" src="https://app.powerbi.com/view?r=inventedEmbedKey01&amp;pageName=Overview" frameborder="0" allowfullscreen="true"></iframe>';
 
+// @test-kind observation: recorded on Power Pages 2026-12-24, two runs, the integration switched off: {% powerbi %} prints nothing in every form, and no element stands in its place
+test('with powerBiOutput empty every form of the powerbi tag prints nothing', async () => {
+  const view = 'https://app.powerbi.com/view?r=inventedEmbedKey01';
+  const report = 'https://app.powerbi.com/groups/11111111-2222-4333-8444-555555555555/reports/inventedReport';
+  for (const tag of [
+    `authentication_type:"Anonymous" path:"${view}"`,
+    `path:"${view}"`,
+    `authentication_type:"anonymous" path:"${view}"`,
+    `authentication_type:"Anonymous" path:"${view}&pageName=ReportSection1"`,
+    `authentication_type:"Anonymous" path:"${view}" filter:"T/C eq 'x'"`,
+    `authentication_type:"Anonymous" path:"${view}" roles:"a" tileid:"11111111-2222-4333-8444-555555555556"`,
+    'authentication_type:"Anonymous" path:address',
+    'authentication_type:"Anonymous" path:"https://contoso.example/view?r=x"',
+    'authentication_type:"Anonymous" path:"contoso"',
+    `authentication_type:"Anonymous" path:"${view}&a='<b>"`,
+    'authentication_type:"Anonymous"',
+    `authentication_type:"AAD" path:"${report}"`,
+  ]) {
+    const diagnostics = [];
+    const source = `{% assign address = "${view}" %}a{% powerbi ${tag} %}b`;
+    const off = renderer(diagnostics, { observed: { powerBiOutput: 'empty' } });
+    assert.equal(await off.renderString(source), 'ab', tag);
+    assert.deepEqual(
+      diagnostics.map((entry) => [entry.code, entry.severity]),
+      [['LIQUID_POWERBI_OBSERVED_EMPTY', 'info']],
+      tag,
+    );
+  }
+});
+
 // @test-kind compatibility: Learn "Dataverse Liquid tags" powerbi: Anonymous (case-insensitive, the default authentication type) embeds a Publish to web report
 test('an anonymous powerbi tag renders the Publish to web report as an iframe without a request', async (t) => {
   t.mock.method(globalThis, 'fetch', () => {
@@ -64,7 +94,11 @@ test('an anonymous path that is not a Publish to web URL keeps the redacting pla
   ]) {
     const diagnostics = [];
     const html = await renderer(diagnostics).renderString(`{% powerbi path: '${path}' %}`);
-    assert.match(html, /^<div class="paqvilo-powerbi-placeholder" data-mirage-component="powerbi"/, path);
+    assert.match(
+      html,
+      /^<div class="powerbi portal-pbi-embedded paqvilo-powerbi-placeholder" data-mirage-component="powerbi"/,
+      path,
+    );
     assert.doesNotMatch(html, /<iframe/i, path);
     assert.doesNotMatch(html, /=key\b/, path);
     assert.deepEqual(
@@ -94,7 +128,7 @@ test('AAD and powerbiembedded reports keep the placeholder with a diagnostic tha
     const html = await renderer(diagnostics).renderString(
       `{% powerbi authentication_type: '${type}', path: '${PUBLIC_REPORT}' %}`,
     );
-    assert.match(html, /class="paqvilo-powerbi-placeholder"/, type);
+    assert.match(html, /class="powerbi portal-pbi-embedded paqvilo-powerbi-placeholder"/, type);
     assert.doesNotMatch(html, /<iframe|inventedEmbedKey01/, type);
     assert.equal(diagnostics.length, 1, type);
     assert.equal(diagnostics[0].code, 'LIQUID_POWERBI_PLACEHOLDER');
@@ -138,7 +172,7 @@ test('the placeholder redacts URL userinfo as well as query values', async () =>
   for (const source of sources) {
     const diagnostics = [];
     const html = await renderer(diagnostics).renderString(source);
-    assert.match(html, /^<div class="paqvilo-powerbi-placeholder"/, source);
+    assert.match(html, /^<div class="powerbi portal-pbi-embedded paqvilo-powerbi-placeholder"/, source);
     assert.match(html, /data-powerbi-path="https:\/\/\[redacted\]@app\.powerbi\./, source);
     assert.doesNotMatch(html + JSON.stringify(diagnostics), /invented(?:user|pass|key|tenant)/, source);
   }

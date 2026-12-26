@@ -399,7 +399,10 @@ const MANY_TO_MANY = [
   ],
 ];
 
-const reference = (logicalName) => {
+/** Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical). */
+export const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
+/** The Learn page of a standard table. */
+export const standardReference = (logicalName) => {
   const row = TABLES[logicalName];
   return (row?.[3] ?? PA) + logicalName;
 };
@@ -412,7 +415,7 @@ export function standardTable(logicalName) {
         entitySet: row[0],
         primaryIdAttribute: row[1],
         primaryNameAttribute: row[2],
-        reference: reference(name),
+        reference: standardReference(name),
       }
     : null;
 }
@@ -438,7 +441,8 @@ export function standardRelationships() {
         referencedAttribute,
         referencingNavigation,
         referencedNavigation,
-        source: reference(table),
+        ...(HIERARCHICAL_STANDARD.has(schemaName) ? { isHierarchical: true } : {}),
+        source: standardReference(table),
         standardFallback: true,
       }),
     ),
@@ -453,23 +457,30 @@ export function standardRelationships() {
         attribute2,
         navigation1,
         navigation2,
-        source: reference(table),
+        source: standardReference(table),
         standardFallback: true,
       }),
     ),
   ];
 }
 
+// Custom N:N tables use the intersect name with a "set" suffix (Dataverse EntityDefinitions, 2026-12-14), and so do the web role
+// memberships (read live 2026-12-25). Of the built-in relationships only those have a name with a prefix.
+export function customIntersectSetName(logicalName) {
+  if (/^[a-z0-9]+_/.test(logicalName)) return logicalName + 'set';
+}
+
 /**
- * Fallback only: Dataverse generates EntitySetName as the plural of the table name,
- * including intersect tables of many-to-many relationships
+ * Fallback only: Dataverse generates EntitySetName as the plural of the table name
  * (https://learn.microsoft.com/power-apps/developer/data-platform/entity-metadata#table-names).
  * The selected exports show the generator's English rules for custom tables
- * (for example x_epiversions -> x_epiversionses). Results are marked inferred.
+ * (for example x_itemversions -> x_itemversionses). Results are marked inferred.
  */
 export function pluralizeEntitySetName(logicalName) {
   const name = String(logicalName ?? '');
-  if (/(?:s|x|z|ch|sh)$/i.test(name)) return name + 'es';
+  // A name that ends in z takes a plain s (live cov10-operations 1797693612364 setup.table.z.read: pqwp_tmp181da1zs).
+  if (/(?:s|x|ch|sh)$/i.test(name)) return name + 'es';
+
   if (/[^aeiou]y$/i.test(name)) return name.slice(0, -1) + 'ies';
   return name + 's';
 }

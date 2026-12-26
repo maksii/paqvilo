@@ -243,10 +243,24 @@ async function datasetPortal(t, options = {}) {
     if (url.pathname.startsWith('/_services/')) bodies.push({ path: url.pathname, body: request.postDataJSON() });
   });
   if (options.initScript) await page.addInitScript(options.initScript);
-  if (options.signIn) await signInContext(context, app, options.signIn.contactId, options.signIn);
+  if (options.signIn) await signInContext(context, app, options.signIn.contactId, { roles: options.signIn.roles });
+  const grid = Promise.withResolvers();
+  if (options.checkPending) {
+    await page.route('**/_services/entity-grid-data.json/**', (route) => grid.resolve(route), { times: 1 });
+  }
   await page.goto(app.url + (host === 'subgrid' ? `/?id=${parentId}` : '/'));
-  // Every data set load settles once (the host traces dataset:loaded or dataset:failed), with or without an updateView.
-  await page.waitForFunction(settledLoads, options.loads ?? 1, { timeout: 20000 });
+  // As for toolbar view changes, wait for the host's lifecycle transition. The test runner guards a stuck load.
+  await Promise.all([
+    page.waitForFunction(settledLoads, options.loads ?? 1),
+    options.checkPending &&
+      grid.promise.then(async (route) => {
+        try {
+          await options.checkPending(page);
+        } finally {
+          await route.continue();
+        }
+      }),
+  ]);
   return { app, page, errors, requests, bodies };
 }
 
@@ -300,6 +314,19 @@ const act = (page, action, expectUpdate = true) =>
     },
     { action, expectUpdate },
   );
+
+// @test-kind contract: initial grid readiness follows the host's dataset lifecycle, including a delayed grid response
+test('a list data set stays pending until the first grid response and then settles once', async (t) => {
+  const { page, errors } = await datasetPortal(t, {
+    async checkPending(page) {
+      assert.equal(await page.evaluate(settledLoads, 1), false);
+      assert.deepEqual(await page.evaluate(() => [window.ds.loading, window.ds.sortedRecordIds.length]), [true, 0]);
+    },
+  });
+  assert.equal(await page.evaluate(settledLoads, 2), false);
+  assert.deepEqual(await page.evaluate(() => [window.ds.loading, window.ds.sortedRecordIds.length]), [false, 3]);
+  assert.deepEqual(errors, []);
+});
 
 test('a list data set binds the first view: captured columns, values and named reference, rows from the grid service', async (t) => {
   const { page, errors, requests, bodies } = await datasetPortal(t);
@@ -568,6 +595,25 @@ test('list paging, sorting, filtering, selection, columns and links follow the c
   // openDatasetItem returns undefined and does not navigate, although the list has a details page.
   assert.equal(view.open.result, '$undefined');
   assert.equal(new URL(page.url()).pathname, '/');
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a component's filter that names a joined column of the view as "alias.column" is posted and answers 500, and its sort by that column is posted to a query without any order
+test('a list data set posts a filter and a sort that name a joined column of the view', async (t) => {
+  const { page, errors, bodies } = await datasetPortal(t);
+  const grid = () => bodies.filter((entry) => entry.path.startsWith('/_services/entity-grid-data.json/'));
+  const statuses = [];
+  page.on('response', (response) => {
+    if (response.url().includes('/_services/entity-grid-data.json/')) statuses.push(response.status());
+  });
+  await act(page, "ds.sorting = [{ name: 'ct.emailaddress1', sortDirection: 1 }]; ds.refresh();");
+  assert.equal(grid().at(-1).body.sortExpression, 'ct.emailaddress1 DESC');
+  await act(
+    page,
+    "ds.filtering.setFilter({ filterOperator: 0, conditions: [{ attributeName: 'ct.emailaddress1', conditionOperator: 0, value: 'x' }] }); ds.refresh();",
+  );
+  assert.match(grid().at(-1).body.pcfFilter, /<condition attribute="ct\.emailaddress1" operator="eq" value="x"\/>/);
+  assert.deepEqual(statuses, [200, 500]);
   assert.deepEqual(errors, []);
 });
 

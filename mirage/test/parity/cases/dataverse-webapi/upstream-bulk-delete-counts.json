@@ -1,0 +1,939 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-bulk-delete-counts",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse Web API",
+    "version": "9.2",
+    "scope": "BulkDelete jobs over a parent and the child its delete removes: queries for one of them, for both in either order, and one query that finds both or a parent with three children: the success and failure counts of the finished job, its failures and the rows left. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-bulk-delete-counts-a",
+      "sha256": "2f240e14b23c1167003a293775eaf2c40c9a4a532dde55a8c153054b10686b60",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-bulk-delete-counts-b",
+      "sha256": "60e163c91ca78e5b92e71e3bab0870e0ab28bfa71390835fe0c4fd0a9e3f2d75",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "parent-alone",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptops",
+            "body": {
+              "ctso_uptopid": "c5c5c5c5-0000-4000-8000-000000009600",
+              "ctso_name": "ctso tag 1"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "BulkDelete",
+          "body": {
+            "QuerySet": [
+              {
+                "EntityName": "ctso_uptop",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 1",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "JobName": "ctso job 1",
+            "SendEmailNotification": false,
+            "ToRecipients": [],
+            "CCRecipients": [],
+            "RecurrencePattern": "",
+            "StartDateTime": "<now>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "bulkdeleteoperations?$select=name,successcount,failurecount,statecode,statuscode,bulkdeleteoperationid&$filter=_asyncoperationid_value eq <id 1>"
+          },
+          {
+            "method": "GET",
+            "path": "bulkdeletefailures?$filter=_bulkdeleteoperationid_value eq <id 2>"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptops?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 1')",
+            "count": true
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "JobId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "bulkdeleteoperationid": "<id 2>",
+                  "successcount": 1,
+                  "failurecount": 0,
+                  "statecode": 3,
+                  "name": "ctso job 1",
+                  "statuscode": 30
+                }
+              ]
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "child-query",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptops",
+            "body": {
+              "ctso_uptopid": "c5c5c5c5-0000-4000-8000-000000009610",
+              "ctso_name": "ctso tag 2 keep"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upsubs",
+            "body": {
+              "ctso_upsubid": "c5c5c5c5-0000-4000-8000-000000009611",
+              "ctso_name": "ctso tag 2",
+              "ctso_top@odata.bind": "/ctso_uptops(c5c5c5c5-0000-4000-8000-000000009610)"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "BulkDelete",
+          "body": {
+            "QuerySet": [
+              {
+                "EntityName": "ctso_upsub",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 2",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "JobName": "ctso job 2",
+            "SendEmailNotification": false,
+            "ToRecipients": [],
+            "CCRecipients": [],
+            "RecurrencePattern": "",
+            "StartDateTime": "<now>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "bulkdeleteoperations?$select=name,successcount,failurecount,statecode,statuscode,bulkdeleteoperationid&$filter=_asyncoperationid_value eq <id 1>"
+          },
+          {
+            "method": "GET",
+            "path": "bulkdeletefailures?$filter=_bulkdeleteoperationid_value eq <id 2>"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptops?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 2')",
+            "count": true
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upsubs?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 2')",
+            "count": true
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "JobId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "bulkdeleteoperationid": "<id 2>",
+                  "successcount": 1,
+                  "failurecount": 0,
+                  "statecode": 3,
+                  "name": "ctso job 2",
+                  "statuscode": 30
+                }
+              ]
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 1
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "parent-query",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptops",
+            "body": {
+              "ctso_uptopid": "c5c5c5c5-0000-4000-8000-000000009620",
+              "ctso_name": "ctso tag 3"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upsubs",
+            "body": {
+              "ctso_upsubid": "c5c5c5c5-0000-4000-8000-000000009621",
+              "ctso_name": "ctso tag 3",
+              "ctso_top@odata.bind": "/ctso_uptops(c5c5c5c5-0000-4000-8000-000000009620)"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "BulkDelete",
+          "body": {
+            "QuerySet": [
+              {
+                "EntityName": "ctso_uptop",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 3",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "JobName": "ctso job 3",
+            "SendEmailNotification": false,
+            "ToRecipients": [],
+            "CCRecipients": [],
+            "RecurrencePattern": "",
+            "StartDateTime": "<now>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "bulkdeleteoperations?$select=name,successcount,failurecount,statecode,statuscode,bulkdeleteoperationid&$filter=_asyncoperationid_value eq <id 1>"
+          },
+          {
+            "method": "GET",
+            "path": "bulkdeletefailures?$filter=_bulkdeleteoperationid_value eq <id 2>"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptops?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 3')",
+            "count": true
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upsubs?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 3')",
+            "count": true
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "JobId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "bulkdeleteoperationid": "<id 2>",
+                  "successcount": 1,
+                  "failurecount": 0,
+                  "statecode": 3,
+                  "name": "ctso job 3",
+                  "statuscode": 30
+                }
+              ]
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "parent-then-child-query",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptops",
+            "body": {
+              "ctso_uptopid": "c5c5c5c5-0000-4000-8000-000000009630",
+              "ctso_name": "ctso tag 4"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upsubs",
+            "body": {
+              "ctso_upsubid": "c5c5c5c5-0000-4000-8000-000000009631",
+              "ctso_name": "ctso tag 4",
+              "ctso_top@odata.bind": "/ctso_uptops(c5c5c5c5-0000-4000-8000-000000009630)"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "BulkDelete",
+          "body": {
+            "QuerySet": [
+              {
+                "EntityName": "ctso_uptop",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 4",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "EntityName": "ctso_upsub",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 4",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "JobName": "ctso job 4",
+            "SendEmailNotification": false,
+            "ToRecipients": [],
+            "CCRecipients": [],
+            "RecurrencePattern": "",
+            "StartDateTime": "<now>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "bulkdeleteoperations?$select=name,successcount,failurecount,statecode,statuscode,bulkdeleteoperationid&$filter=_asyncoperationid_value eq <id 1>"
+          },
+          {
+            "method": "GET",
+            "path": "bulkdeletefailures?$filter=_bulkdeleteoperationid_value eq <id 2>"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptops?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 4')",
+            "count": true
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upsubs?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 4')",
+            "count": true
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "JobId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "bulkdeleteoperationid": "<id 2>",
+                  "successcount": 1,
+                  "failurecount": 0,
+                  "statecode": 3,
+                  "name": "ctso job 4",
+                  "statuscode": 30
+                }
+              ]
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "child-then-parent-query",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_uptops",
+            "body": {
+              "ctso_uptopid": "c5c5c5c5-0000-4000-8000-000000009640",
+              "ctso_name": "ctso tag 5"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upsubs",
+            "body": {
+              "ctso_upsubid": "c5c5c5c5-0000-4000-8000-000000009641",
+              "ctso_name": "ctso tag 5",
+              "ctso_top@odata.bind": "/ctso_uptops(c5c5c5c5-0000-4000-8000-000000009640)"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "BulkDelete",
+          "body": {
+            "QuerySet": [
+              {
+                "EntityName": "ctso_upsub",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 5",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "EntityName": "ctso_uptop",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 5",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "JobName": "ctso job 5",
+            "SendEmailNotification": false,
+            "ToRecipients": [],
+            "CCRecipients": [],
+            "RecurrencePattern": "",
+            "StartDateTime": "<now>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "bulkdeleteoperations?$select=name,successcount,failurecount,statecode,statuscode,bulkdeleteoperationid&$filter=_asyncoperationid_value eq <id 1>"
+          },
+          {
+            "method": "GET",
+            "path": "bulkdeletefailures?$filter=_bulkdeleteoperationid_value eq <id 2>"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uptops?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 5')",
+            "count": true
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upsubs?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 5')",
+            "count": true
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "JobId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "bulkdeleteoperationid": "<id 2>",
+                  "successcount": 2,
+                  "failurecount": 0,
+                  "statecode": 3,
+                  "name": "ctso job 5",
+                  "statuscode": 30
+                }
+              ]
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-query",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upnodes",
+            "body": {
+              "ctso_upnodeid": "c5c5c5c5-0000-4000-8000-000000009650",
+              "ctso_name": "ctso tag 6"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upnodes",
+            "body": {
+              "ctso_upnodeid": "c5c5c5c5-0000-4000-8000-000000009651",
+              "ctso_name": "ctso tag 6",
+              "ctso_above@odata.bind": "/ctso_upnodes(c5c5c5c5-0000-4000-8000-000000009650)"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "BulkDelete",
+          "body": {
+            "QuerySet": [
+              {
+                "EntityName": "ctso_upnode",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 6",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "JobName": "ctso job 6",
+            "SendEmailNotification": false,
+            "ToRecipients": [],
+            "CCRecipients": [],
+            "RecurrencePattern": "",
+            "StartDateTime": "<now>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "bulkdeleteoperations?$select=name,successcount,failurecount,statecode,statuscode,bulkdeleteoperationid&$filter=_asyncoperationid_value eq <id 1>"
+          },
+          {
+            "method": "GET",
+            "path": "bulkdeletefailures?$filter=_bulkdeleteoperationid_value eq <id 2>"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upnodes?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 6')",
+            "count": true
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "JobId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "failurecount": 0,
+                  "name": "ctso job 6",
+                  "bulkdeleteoperationid": "<id 2>",
+                  "successcount": 2,
+                  "statuscode": 30,
+                  "statecode": 3
+                }
+              ]
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "one-query-three-children",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "ctso_upnodes",
+            "body": {
+              "ctso_upnodeid": "c5c5c5c5-0000-4000-8000-000000009660",
+              "ctso_name": "ctso tag 10"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upnodes",
+            "body": {
+              "ctso_upnodeid": "c5c5c5c5-0000-4000-8000-000000009661",
+              "ctso_name": "ctso tag 10",
+              "ctso_above@odata.bind": "/ctso_upnodes(c5c5c5c5-0000-4000-8000-000000009660)"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upnodes",
+            "body": {
+              "ctso_upnodeid": "c5c5c5c5-0000-4000-8000-000000009662",
+              "ctso_name": "ctso tag 10",
+              "ctso_above@odata.bind": "/ctso_upnodes(c5c5c5c5-0000-4000-8000-000000009660)"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "ctso_upnodes",
+            "body": {
+              "ctso_upnodeid": "c5c5c5c5-0000-4000-8000-000000009663",
+              "ctso_name": "ctso tag 10",
+              "ctso_above@odata.bind": "/ctso_upnodes(c5c5c5c5-0000-4000-8000-000000009660)"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "BulkDelete",
+          "body": {
+            "QuerySet": [
+              {
+                "EntityName": "ctso_upnode",
+                "ColumnSet": {
+                  "AllColumns": false,
+                  "Columns": ["ctso_name"]
+                },
+                "Criteria": {
+                  "FilterOperator": "And",
+                  "Conditions": [
+                    {
+                      "AttributeName": "ctso_name",
+                      "Operator": "Equal",
+                      "Values": [
+                        {
+                          "Value": "ctso tag 10",
+                          "Type": "System.String"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "JobName": "ctso job 10",
+            "SendEmailNotification": false,
+            "ToRecipients": [],
+            "CCRecipients": [],
+            "RecurrencePattern": "",
+            "StartDateTime": "<now>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "bulkdeleteoperations?$select=name,successcount,failurecount,statecode,statuscode,bulkdeleteoperationid&$filter=_asyncoperationid_value eq <id 1>"
+          },
+          {
+            "method": "GET",
+            "path": "bulkdeletefailures?$filter=_bulkdeleteoperationid_value eq <id 2>"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_upnodes?$select=ctso_name&$filter=startswith(ctso_name,'ctso tag 10')",
+            "count": true
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "JobId": "<id 1>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "failurecount": 0,
+                  "name": "ctso job 10",
+                  "bulkdeleteoperationid": "<id 2>",
+                  "successcount": 4,
+                  "statuscode": 30,
+                  "statecode": 3
+                }
+              ]
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": []
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "rows": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

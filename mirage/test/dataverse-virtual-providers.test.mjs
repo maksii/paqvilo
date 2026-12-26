@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EXTENSION, validateVirtualTableProviders } from '../lib/dataverse-virtual-providers.mjs';
+import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
@@ -150,7 +151,9 @@ test('a virtual table without a provider refuses writes with 501 and reports VIR
 
 test("api.virtualProviders.query returns the provider's rows and passes the query through", async (t) => {
   const { api, provider, diagnostics } = await setup(t);
+  const outside = api.store.outsideReads;
   const rows = await api.virtualProviders.query('x_thing', { filter: 'x_value gt 0', top: 5 });
+  assert.ok(api.store.outsideReads > outside, 'an answer of a provider is never kept');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].x_thingid, ROW);
   assert.deepEqual(provider.calls[0], [
@@ -163,6 +166,31 @@ test("api.virtualProviders.query returns the provider's rows and passes the quer
     diagnostics.filter((entry) => entry.code === 'VIRTUAL_PROVIDER_MISSING' && entry.table === 'x_bare').length,
     1,
   );
+});
+
+// @test-kind contract: a registered read step must not change the query a virtual table's provider receives
+test('a provider receives the same negated text function with and without a read step', async (t) => {
+  const filters = [];
+  const provider = fakeProvider({
+    retrieveMultipleSync(_context, query) {
+      filters.push(query.filter);
+      return [];
+    },
+  });
+  const { store } = await setup(t, { provider });
+  const service = localOrganizationService(store, {
+    userId: ROW,
+    evidence: 'Invented reader',
+    grants: [{ entity: 'x_thing', operations: ['read'] }],
+  });
+  const read = () => service.query('x_thing', { $filter: "not startswith(x_name,'A')" });
+  read();
+  store.setPluginPipeline(
+    () => {},
+    ({ operation }) => operation === 'retrievemultiple',
+  );
+  read();
+  assert.deepEqual(filters, ["not startswith(x_name,'A')", "(not (startswith(x_name,'A')))"]);
 });
 
 test('validateVirtualTableProviders accepts functions only and rejects unknown operations', () => {
@@ -208,7 +236,7 @@ test('describe(api): operations the registered provider implements are behaviour
 
 // Host level (createSimulator standalone, the default EXTENSIONS order, not the fixture, which installs the module last): the
 // provider's external write is the last beforeWrite, so a refusal by an earlier hook (here a status transition the pack's
-// transitions export does not allow) never reaches provider.update.
+// transitions export does not allow, checked because the write names the state) never reaches provider.update.
 test('a PATCH another write hook refuses never calls provider.update (host extension order)', async (t) => {
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
@@ -283,7 +311,7 @@ export default { id: "invented-virtual", name: "Invented virtual", description: 
   const created = await api('POST', '/x_remotes', { x_name: 'Remote row' });
   assert.equal(created.status, 204, await created.text());
   assert.deepEqual(calls, ['create']);
-  const refused = await api('PATCH', `/x_remotes(${ROW})`, { statuscode: 5 });
+  const refused = await api('PATCH', `/x_remotes(${ROW})`, { statecode: 0, statuscode: 5 });
   assert.equal(refused.status, 400, await refused.text());
   assert.deepEqual(calls, ['create'], 'the refused write never reached the provider');
   const allowed = await api('PATCH', `/x_remotes(${ROW})`, { statuscode: 2 });

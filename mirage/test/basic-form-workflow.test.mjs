@@ -9,7 +9,7 @@ import { fixedClock } from '../lib/runtime-clock.mjs';
 import { signInHeaders } from '../testing.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { sourceFixture } from './fixtures/source-site.mjs';
-import { reloadDuringHandler } from './support/source-refresh-gate.mjs';
+import { actionDuringPublication, reloadDuringAction } from './support/source-refresh-gate.mjs';
 
 const id = (n) => `53200000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = id(1),
@@ -259,9 +259,9 @@ test('Basic Form WorkflowAction renders and runs only its admitted exact Solutio
   );
 });
 
-test('Basic Form workflow with a renewed browser session rolls back if source publication overlaps execution', async (t) => {
+test('Basic Form workflow with a renewed browser session leaves no trace if a source publication overlaps it', async (t) => {
   const clock = fixedClock();
-  const { app, root, post, runs } = await fixture(t, clock);
+  const { app, post, runs } = await fixture(t, clock);
   const name = authCookieName(new URL(app.url).port);
   const applicationCookie = (response) =>
     response.headers
@@ -308,12 +308,13 @@ test('Basic Form workflow with a renewed browser session rolls back if source pu
     definition.syncworkflowlogonfailure = true;
   });
 
-  const refused = await reloadDuringHandler(t, {
+  // The handler starts with this write.
+  const handler = t.mock.method(app.store, 'updateRecordAsync');
+  const refused = await actionDuringPublication(t, {
     app,
-    sourcePath: path.join(root, portalForm),
     start: () => post({}, session(renewed)),
-    label: 'form',
   });
+  assert.equal(handler.mock.callCount(), 0, 'the refused handler never ran');
   assert.equal(refused.status, 409);
   assert.equal((await refused.json()).error.code, 'SourceRefreshConflict');
   assert.equal(runs(ROW), 0);
@@ -325,9 +326,33 @@ test('Basic Form workflow with a renewed browser session rolls back if source pu
   assert.equal(retried.status, 200);
   assert.equal(applicationCookie(retried), undefined);
   await retried.arrayBuffer();
+  assert.equal(handler.mock.callCount(), 1);
   assert.equal(runs(ROW), 1);
   assert.deepEqual(
     app.store.tableRows('workflowlog').map((row) => [row.status, row.message]),
     [[2, 'Workflow committed']],
   );
+});
+
+test('a Basic Form workflow that already writes when a reload starts commits, and the reload then publishes', async (t) => {
+  const { app, root, page, post, runs } = await fixture(t);
+  const sourcePath = path.join(root, portalForm);
+  await fs.writeFile(sourcePath, (await fs.readFile(sourcePath, 'utf8')).replaceAll('Eligible', 'Other'));
+  const response = await reloadDuringAction(t, {
+    app,
+    sourcePath,
+    write: [app.store, 'updateRecordAsync'],
+    start: () => post(),
+  });
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(runs(ROW), 1);
+  assert.deepEqual(
+    app.store.tableRows('workflowlog').map((row) => [row.status, row.message]),
+    [[2, 'Workflow committed']],
+  );
+  // The published form admits the other row only.
+  assert.doesNotMatch(await page(), /data-pp-form-action="workflow"/);
+  assert.match(await page(`/?row=${OTHER}`), /data-pp-form-action="workflow"/);
+  assert.equal((await post()).status, 403);
+  assert.equal(runs(ROW), 1);
 });

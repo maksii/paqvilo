@@ -45,6 +45,14 @@ export async function attachmentApi(t, { before = () => {} } = {}) {
   });
   const server = await startDataverseApi({ store, settings, log: () => {} });
   ownedFixture(t).add(() => server.close());
+  // What a Solution declares for a table with notes: the navigation from the note to its row.
+  for (const table of ['annotation', 'activitymimeattachment']) {
+    const mapping = store.state.mappings[table];
+    mapping.relationships = {
+      ...mapping.relationships,
+      objectid_fx_widget: { entity: 'fx_widget', from: 'objectid', to: 'fx_widgetid', many: false },
+    };
+  }
   const token = await fetch(`${server.origin}/${server.tenantId}/oauth2/v2.0/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -66,8 +74,15 @@ export async function attachmentApi(t, { before = () => {} } = {}) {
     return { status: response.status, json: text ? JSON.parse(text) : null, headers: response.headers };
   };
   // Initialize, one UploadBlock per chunk, then commit; returns the commit (or the first refused step).
+  // The Target is the row to create, with its key and what it regards.
   const blocks = async (kind, chunks, commit = {}) => {
-    const init = await send(`Initialize${kind}BlocksUpload`, { Target: widget });
+    const table = kind === 'Annotation' ? 'annotation' : 'activitymimeattachment';
+    const target = {
+      '@odata.type': `Microsoft.Dynamics.CRM.${table}`,
+      [`${table}id`]: randomUUID(),
+      'objectid_fx_widget@odata.bind': `/fx_widgets(${WIDGET})`,
+    };
+    const init = await send(`Initialize${kind}BlocksUpload`, { Target: target });
     if (init.status !== 200) return init;
     const token = init.json.FileContinuationToken,
       ids = chunks.map((_, i) => b64(`block-${i}`));
@@ -75,12 +90,14 @@ export async function attachmentApi(t, { before = () => {} } = {}) {
       const block = await send('UploadBlock', { BlockId: ids[i], BlockData: b64(chunk), FileContinuationToken: token });
       if (block.status !== 204) return block;
     }
-    return send(`Commit${kind}BlocksUpload`, {
-      Target: widget,
-      BlockList: ids,
-      FileContinuationToken: token,
-      ...commit,
-    });
+    // The commit names the file on its Target: the message declares no FileName or MimeType parameter.
+    const { FileName, MimeType, ...rest } = commit;
+    const named = {
+      ...target,
+      ...(FileName === undefined ? {} : { filename: FileName }),
+      ...(MimeType === undefined ? {} : { mimetype: MimeType }),
+    };
+    return send(`Commit${kind}BlocksUpload`, { Target: named, BlockList: ids, FileContinuationToken: token, ...rest });
   };
   const appUserId = uuidV5(server.organizationId, `systemuser:app:${APP_ID}`);
   return { server, store, send, blocks, appUserId };

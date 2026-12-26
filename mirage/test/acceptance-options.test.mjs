@@ -513,7 +513,7 @@ test('acceptance reports a refused --cdp endpoint with the shared message and st
       liveOrigin: 'https://example.invalid',
       cdpUrl,
       outputDir: path.join(root, name),
-      flows: [{ name: 'home', mode: 'live', path: '/', steps: [] }],
+      flows: [{ name: 'home', mode: 'live', steps: [] }],
     });
 
   const refused = await run('refused');

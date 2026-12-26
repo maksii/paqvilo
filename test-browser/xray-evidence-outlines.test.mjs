@@ -250,3 +250,73 @@ test('a component part is named by its component and the part in words', async (
   assert.equal(await xray.locator('.cardhead .title').innerText(), 'Contact us · validation summary · div');
   assert.doesNotMatch(await xray.locator('.card').innerText(), /validation-summary/);
 });
+
+test('a long source name leaves the evidence, card controls and full title reachable when zoomed', async (t) => {
+  const proof = literal('large');
+  const name = 'Business configuration '.repeat(10).trim();
+  proof.sourceRefs[0].name = name;
+  const { page, xray } = await fixture(
+    t,
+    '<!doctype html><div id="large" style="margin-top:130px;height:36px"></div>',
+    {
+      report: { elementSources: [hint('large')] },
+      proofs: { large: proof },
+    },
+  );
+  await page.setViewportSize({ width: 320, height: 440 });
+  await page.evaluate(() => document.getElementById('paqvilo-xray').__px.select(document.getElementById('large')));
+  const title = xray.locator('.title');
+  assert.equal(await title.textContent(), name + ' · div');
+  const layout = await xray.evaluate((host) => {
+    const root = host.shadowRoot;
+    return Object.fromEntries(
+      ['.card', '.cardhead', '.content', '.foot'].map((selector) => {
+        const { top, bottom, height } = root.querySelector(selector).getBoundingClientRect();
+        return [selector, { top, bottom, height }];
+      }),
+    );
+  });
+  assert.ok(layout['.content'].height >= 40, JSON.stringify(layout));
+  assert.ok(layout['.foot'].bottom <= layout['.card'].bottom, JSON.stringify(layout));
+  await title.focus();
+  await page.keyboard.press('End');
+  await page.waitForFunction(
+    () => document.getElementById('paqvilo-xray').shadowRoot.querySelector('.title').scrollTop > 0,
+  );
+  assert.equal(await xray.evaluate((host) => host.__px.selectedNode().id), 'large');
+});
+
+test('a heading enters and leaves the X-ray tab order as its available width changes', async (t) => {
+  const name = 'Business configuration '.repeat(3).trim();
+  const { page, xray } = await fixture(t, '<!doctype html><div id="pick" style="margin-top:140px;height:40px"></div>', {
+    report: { elementSources: [{ ...hint('pick'), name }] },
+  });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await xray.evaluate((host) => {
+    // Keep the same wrapping threshold on hosts with different system UI fonts.
+    const font = new CSSStyleSheet();
+    font.replaceSync('.card .title {font-family:monospace;font-size:12px}');
+    host.shadowRoot.adoptedStyleSheets.push(font);
+    host.__px.select(document.getElementById('pick'));
+  });
+  const title = xray.locator('.cardhead .title');
+  const state = () =>
+    title.evaluate((node) => ({
+      clipped: node.scrollHeight > node.clientHeight,
+      tab: node.getAttribute('tabindex'),
+      tooltip: node.getAttribute('title'),
+    }));
+  const resize = async (width, height) => {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const fits = { clipped: false, tab: null, tooltip: null };
+  assert.deepEqual(await state(), fits);
+  await resize(320, 440);
+  assert.deepEqual(await state(), { clipped: true, tab: '0', tooltip: name + ' · div' });
+  await xray.locator('[data-action=exit]').focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await title.evaluate((node) => node.matches(':focus')), true);
+  await resize(1280, 900);
+  assert.deepEqual(await state(), fits);
+});

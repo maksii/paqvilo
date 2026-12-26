@@ -35,9 +35,9 @@ on npm is skipped on rerun.
 
 | Build                 | Git tag                                                      | npm dist-tag             |
 | --------------------- | ------------------------------------------------------------ | ------------------------ |
-| Stable commit on main | `v0.9.9`, matching `package.json`                            | `latest`                 |
-| Main prerelease       | for example `v0.9.9-rc.1`, matching `package.json`           | `next`                   |
-| Branch preview        | `v0.9.9-preview.<branch-token>.<timestamp>.g<commit-prefix>` | `preview-<branch-token>` |
+| Stable commit on main | `v1.0.0`, matching `package.json`                            | `latest`                 |
+| Main prerelease       | for example `v1.0.0-rc.1`, matching `package.json`           | `next`                   |
+| Branch preview        | `v1.0.0-preview.<branch-token>.<timestamp>.g<commit-prefix>` | `preview-<branch-token>` |
 
 The branch token is the branch name lower-cased with each run of characters other than `a-z0-9` replaced by `-` (at most
 32 characters) plus 8 hex characters of the name's SHA-256, so `feature/a` and `feature-a` get different channels. The
@@ -46,8 +46,8 @@ points to the latest publication for that branch. Previews never move `latest` o
 
 The workflow stamps the preview version into `package.json`, `package-lock.json` and `paqvilo-lock.json` in its runner
 checkouts only, runs the static checks, Linux and Windows unit and browser lanes and the installed-package smoke on that
-version, and publishes the archive those gates built after verifying its metadata. Stable tags keep the matching-version
-and `main`-ancestry checks.
+version, and verifies the archive metadata before publication. Stable and prerelease tags must match the package
+version and point to a commit on `main` with [passing release checks](repository-admin.md#packages).
 
 ## Install in a consumer project
 

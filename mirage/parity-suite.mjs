@@ -5,15 +5,19 @@
  * browser (signed-in identity) or a cookie-free request/owned headless browser
  * (anonymous). Every saved value passes through normalisation and redaction.
  */
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { printableText } from '../lense/printable.mjs';
+import { startedAsProgram } from './cli-output.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { selectedPluginSettings } from './lib/source-state.mjs';
 import { observeDocumentCommits } from './lib/document-commits.mjs';
 import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
 import { readLocalFile } from '../lense/local-file.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
-import { mirageToolHelp, toolArguments } from './tool-registry.mjs';
+import { mirageToolUsage, toolArguments } from './tool-registry.mjs';
 import { fileURLToPath } from 'node:url';
 import { CDP_CONNECT_FAILURE, validateLivePath, decodePagingCookie } from './lib/live.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
@@ -116,8 +120,9 @@ const trace = (...parts) => {
 /** Validate a portal-relative scenario path before any request is formed. */
 export function assertReadOnlyPath(
   value = requiredArgument('assertReadOnlyPath(value, options)', 'a portal-relative path'),
-  { allowDenied = false, denied = activePlanDeniedRoutes() } = {},
+  { allowDenied = false, denied = activePlanDeniedRoutes(), ...unknown } = {},
 ) {
+  assertKnownOptions('assertReadOnlyPath(value, options)', unknown, ['allowDenied', 'denied']);
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.length > 8192)
     throw new Error('Scenario paths must be portal-relative.');
   validateLivePath(value);
@@ -225,6 +230,8 @@ export function validatePlan(plan = requiredArgument('validatePlan(plan)', 'a pa
   // A project plan may deny its own state-changing routes ({ pattern, reason }).
   const denied = compileDeniedRoutes(plan.deniedRoutes ?? []);
   const ids = new Set();
+  assertKnownOptions('The parity plan', plan, PLAN_KEYS);
+  assertKnownOptions('Parity plan defaults', plan.defaults, DEFAULT_KEYS);
   for (const scenario of plan.scenarios) validateScenario(scenario, ids, denied);
   validatePlanRules(plan);
   // A run validates its plan before any request: its denied routes guard every later request.
@@ -271,8 +278,45 @@ function validateNotObservableRules(plan) {
       throw new Error('Each not-observable question needs an id and reason.');
 }
 
+// Every key the suite reads. Another key is refused: a misspelt one would compare something else than the plan says.
+const keyList = (...lines) => Object.freeze(lines.join(' ').split(' '));
+const PLAN_KEYS = keyList(
+  'version description scenarios defaults classifications persona conditions',
+  'fulfil allowPost notObservable deniedRoutes sources',
+);
+const SCENARIO_KEYS = keyList(
+  'id kind identity title tags questions planSource timeoutMs expect',
+  'path query fetchXml method prefer accept redirect via discover',
+  'roots exclude opaque dataSelectors ignoreClasses ignoreAttributes maxDeltas saveTrees',
+  'settleMs quietMs settleTimeout facts defaultFacts factsPresenceOnly network compareNetwork',
+  'collection compareValues compareCount compareBody referenceData unordered ignoreTopKeys',
+  'followNextLink fetchXmlPaging preferenceApplied',
+  'headers headerNames cookies conditional bodyTitle probe plan paths fromPages max',
+);
+const PROBE_KEYS = keyList(
+  'source selector expression regex flags group decode compare atMost',
+  'redactAttributes revealSanitized revealLive revealReason',
+);
+const DISCOVER_KEYS = keyList('from path key keys field selector attribute pathPattern settleMs settleTimeout');
+const RULE_KEYS = keyList('id scenario kind path attribute field text dataDependent class owner note planSource');
+const DEFAULT_KEYS = keyList(
+  'delayMs scenarioTimeoutMs settleMs quietMs settleTimeout facts factsPresenceOnly',
+  'exclude dataSelectors ignoreClasses ignoreAttributes preset deploymentProfile',
+);
+
+function validateScenarioKeys(scenario) {
+  assertKnownOptions(`Scenario ${scenario.id}`, scenario, SCENARIO_KEYS);
+  for (const [name, keys] of [
+    ['probe', PROBE_KEYS],
+    ['discover', DISCOVER_KEYS],
+    ['expect', ['liveStatus']],
+  ])
+    assertKnownOptions(`Scenario ${scenario.id} ${name}`, scenario[name], keys);
+}
+
 function validateClassificationRules(plan) {
   for (const rule of plan.classifications ?? []) {
+    assertKnownOptions(`Classification ${rule?.id ?? 'rule'}`, rule, RULE_KEYS);
     if (
       !DELTA_CLASSES.includes(rule.class) ||
       (rule.class === 'runtime-gap' && !rule.owner) ||
@@ -290,6 +334,7 @@ function validateRuleKind(kind) {
 
 function validateScenario(scenario, ids, denied) {
   validateScenarioIdentity(scenario, ids);
+  validateScenarioKeys(scenario);
   if (validateSpecialScenario(scenario, denied)) return;
   validateScenarioPath(scenario, denied);
   validateScenarioDiscovery(scenario, denied);
@@ -662,6 +707,14 @@ function semanticSnapshot(options) {
   const opaque = options.opaque ?? [];
   const data = options.dataSelectors ?? [];
   const maxNodes = options.maxNodes ?? 25000;
+  const invalidSelectors = [...roots, ...exclude, ...opaque, ...data].filter((selector) => {
+    try {
+      document.querySelector(selector);
+      return false;
+    } catch {
+      return true;
+    }
+  });
   const matches = (element, selectors) =>
     selectors.some((selector) => {
       try {
@@ -764,6 +817,7 @@ function semanticSnapshot(options) {
     title: document.title,
     lang: document.documentElement.lang || null,
     roots: result,
+    ...(invalidSelectors.length ? { invalidSelectors } : {}),
     truncated,
     nodeCount: count,
     panel: Boolean(document.getElementById('paqvilo-panel')),
@@ -1253,7 +1307,7 @@ export function projectJson(
       .sort(/* NOSONAR: preserve default entry sorting */)
       .map(([key, types]) => [key, [...types].sort(/* NOSONAR: preserve default string coercion */)]),
   );
-  // Liquid JSON endpoints return objects with row arrays (for example changeRequests); record lengths only.
+  // Liquid JSON endpoints return objects with row arrays (for example catalogueItems); record lengths only.
   if (!rows) {
     const arrays = Object.fromEntries(
       Object.entries(top)
@@ -2271,9 +2325,9 @@ export async function openCdpTabDriver({
     await net?.close();
   };
   // A popup attaches to the browser session, not to its opener's tab session, so the browser session auto-attaches
-  // new targets while this driver has an open tab of its own, to observe them under the tab that opened them. The wait
-  // for a debugger is shared with every other debugging client of the browser, any of which can resume the target, so
-  // writes are stopped by the browser-session write net (ensureWriteNet), not by this pause.
+  // new targets while this driver has an open tab of its own, to observe them under the tab that opened them.
+  // Chromium 159 lets another client resume the target. Chromium 161 waits for both clients. The browser-session
+  // write net (ensureWriteNet) covers the first requests independently of the debugger's pause semantics.
   const tabs = new Map();
   const openTabs = new Set();
   // Session id to { state, parent }: an owned popup has no parent, its frames and workers have the popup as parent.
@@ -2612,8 +2666,8 @@ function enableInterception(child, send) {
 /**
  * A frame or worker of a tab starts paused until a debugging client resumes it. This session enables interception
  * before it resumes the target and never resumes one it could not intercept, except a dedicated worker, whose requests
- * the session of its frame intercepts; another client can resume it earlier, so the browser-session write net covers
- * its first requests.
+ * the session of its frame intercepts. On browsers with a shared pause, another client can resume it earlier.
+ * The browser-session write net covers its first requests.
  */
 async function attachChildTarget(params, { send, onIntercepted, onAbandoned, trackNetwork = false }) {
   const child = params.sessionId;
@@ -2645,7 +2699,7 @@ async function attachChildTarget(params, { send, onIntercepted, onAbandoned, tra
  * A popup opened by one of the driver's tabs, or by such a popup, is intercepted under that tab's state once it is
  * attached. Ownership follows the opener chain only, never the URL. Any other target is resumed without a page-session
  * guard. An owned popup that cannot be intercepted is closed. Its first requests are covered by the browser-session
- * write net, because another debugging client can resume it before this attach completes.
+ * write net, even on browsers where another client can resume it before this attach completes.
  */
 async function attachBrowserTarget(params, { send, owned, tabs, popupRoutes }) {
   const child = params.sessionId;
@@ -2668,8 +2722,8 @@ async function attachBrowserTarget(params, { send, owned, tabs, popupRoutes }) {
 }
 
 /**
- * An owned popup's frames and workers start paused, as a tab's do, so that each meets the same decision. The popup
- * runs only when it and its auto-attach are in place; otherwise it stays paused and is closed.
+ * An owned popup's frames and workers start paused, as a tab's do, so that each meets the same decision.
+ * This client resumes the popup only after interception and auto-attach succeed. Otherwise it closes the popup.
  */
 async function interceptPopup(child, { send, popupRoutes, state }) {
   // Registered before Fetch.enable is sent: a paused event of the popup can be read before the enable response.
@@ -3337,6 +3391,8 @@ export async function startIsolatedMirage({
   baselineState,
   solutionRoots,
   solutionOrder,
+  selectedPluginRoot,
+  pluginAssemblyBuilds,
   observed,
   dataPacks = [],
   preset = null,
@@ -3352,14 +3408,8 @@ export async function startIsolatedMirage({
   let app = null;
   try {
     if (baselineState) {
-      await fs.copyFile(baselineState, stateFile);
-      try {
-        await fs.cp(path.join(path.dirname(path.resolve(baselineState)), 'assets'), path.join(workspace, 'assets'), {
-          recursive: true,
-        });
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
+      const { copyLiveState } = await import('./lib/state-copy.mjs');
+      await copyLiveState(baselineState, stateFile);
     }
     solutionRoots ??= await discoverSolutionRoots(sourceDir);
     // Catalogue (--site/--env) runs pass the site's mirage settings like `mirage/cli.mjs serve`
@@ -3368,6 +3418,7 @@ export async function startIsolatedMirage({
       sourceDir,
       stateFile,
       solutionRoots,
+      ...selectedPluginSettings({ selectedPluginRoot, pluginAssemblyBuilds }),
       dataPacks,
       ...(solutionOrder ? { solutionOrder } : {}),
       ...(observed ? { observed } : {}),
@@ -3672,6 +3723,15 @@ export async function /* NOSONAR */ scenarioSources({
  * were selected (a custom --plan file included). They live in the packs' own parity plans.
  */
 export async function activatePackDeniedRoutes(portal, options = {}) {
+  assertKnownOptions('activatePackDeniedRoutes(portal, options)', options, [
+    'core',
+    'packs',
+    'boundPacks',
+    'files',
+    'packsRoot',
+    'project',
+    'explicit',
+  ]);
   for (const { file } of await scenarioSources({ core: false, packs: 'auto', portal, ...options })) {
     const entries = JSON.parse(await fs.readFile(file, 'utf8')).deniedRoutes ?? [];
     rememberDeniedRoutes(entries, compileDeniedRoutes(entries));
@@ -4308,10 +4368,16 @@ export function summarizeNetwork(records = [], redactor = null) {
     result.discoveredPath = { live: redactUrl(livePath, { origins }), local: redactUrl(localPath, { origins }) };
   }
   const deltas = [];
+  // Every delta is classified. A comparison stores at most `limit` of its own (storedDeltas).
+  const limited = [];
+  const addDeltas = (list, limit) => {
+    for (const delta of list) deltas.push(delta);
+    limited.push({ list, limit });
+  };
   const observations = {};
   const kind = scenario.kind;
   const pageOptions = {
-    roots: scenario.roots,
+    roots: scenario.roots ?? (scenario.probe?.source === 'dom' ? [scenario.probe.selector] : undefined),
     exclude: [...(plan.defaults?.exclude ?? []), ...(scenario.exclude ?? [])],
     opaque: scenario.opaque,
     dataSelectors: [...(plan.defaults?.dataSelectors ?? []), ...(scenario.dataSelectors ?? [])],
@@ -4349,6 +4415,7 @@ export function summarizeNetwork(records = [], redactor = null) {
       };
     const captureIssue = captureProblem(identity, live);
     if (captureIssue) return { ...result, observations, verdict: 'blocked', reason: captureIssue };
+    assertValidSelectors(live, local);
     const expectedLive = scenario.expect?.liveStatus;
     if (expectedLive !== undefined && live.status !== null && live.status !== expectedLive)
       deltas.push({ kind: 'expected-live-status', live: live.status, local: expectedLive });
@@ -4376,10 +4443,7 @@ export function summarizeNetwork(records = [], redactor = null) {
       context.assets.set(asset, [...new Set([...(context.assets.get(asset) ?? []), scenario.id])]);
     if (scenario.network !== false && (live.network?.length || local.network?.length)) {
       if (scenario.compareNetwork !== false) {
-        const network = compareNetwork(live.network, local.network);
-        deltas.push(...network.deltas);
-        if (network.truncated)
-          result.truncatedDeltas = (result.truncatedDeltas ?? 0) + network.total - network.deltas.length;
+        addDeltas(compareNetwork(live.network, local.network, { maxDeltas: Infinity }).deltas, 60);
       }
     }
     const prepare = (observation) =>
@@ -4396,6 +4460,7 @@ export function summarizeNetwork(records = [], redactor = null) {
       }));
     const liveRoots = prepare(live);
     const localRoots = prepare(local);
+    Object.assign(result, unmatchedRoots(liveRoots, localRoots));
     for (const root of localRoots) for (const tree of root.trees) rememberLocalTree(tree, redactor);
     if (kind === 'liquid-probe') {
       const liveText = liveRoots[0]?.trees[0]
@@ -4416,23 +4481,18 @@ export function summarizeNetwork(records = [], redactor = null) {
         const a = liveRoots[index];
         const b = localRoots[index];
         const selector = a?.selector ?? b?.selector;
-        if ((a?.count ?? 0) !== (b?.count ?? 0))
-          deltas.push({ kind: 'root-count', path: selector, live: a?.count ?? 0, local: b?.count ?? 0 });
+        const counts = comparableRoots(a, b);
+        if (counts.live !== counts.local) deltas.push({ kind: 'root-count', path: selector, ...counts });
         const pairs = Math.min(a?.trees.length ?? 0, b?.trees.length ?? 0);
         for (let i = 0; i < pairs; i++) {
+          const limit = scenario.maxDeltas ?? 250;
           if (kind === 'page-text') {
-            const comparison = compareTextLines(treeText(a.trees[i]), treeText(b.trees[i]), {
-              maxDeltas: scenario.maxDeltas ?? 250,
-            });
-            deltas.push(...comparison.deltas.map((delta) => ({ ...delta, path: `${selector} ${delta.path}` })));
-            if (comparison.truncated)
-              result.truncatedDeltas = (result.truncatedDeltas ?? 0) + comparison.total - comparison.deltas.length;
-          } else {
-            const comparison = compareTrees(a.trees[i], b.trees[i], { maxDeltas: scenario.maxDeltas ?? 250 });
-            deltas.push(...comparison.deltas);
-            if (comparison.truncated)
-              result.truncatedDeltas = (result.truncatedDeltas ?? 0) + comparison.total - comparison.deltas.length;
-          }
+            const lines = compareTextLines(treeText(a.trees[i]), treeText(b.trees[i]), { maxDeltas: Infinity }).deltas;
+            addDeltas(
+              lines.map((delta) => ({ ...delta, path: `${selector} ${delta.path}` })),
+              limit,
+            );
+          } else addDeltas(compareTrees(a.trees[i], b.trees[i], { maxDeltas: Infinity }).deltas, limit);
         }
         if (scenario.saveTrees !== false && outDir) {
           const directory = path.join(outDir, 'scenarios', scenario.id);
@@ -4523,9 +4583,8 @@ export function summarizeNetwork(records = [], redactor = null) {
     // Source-versus-deployment signal: deployed web-file bytes (cookie-free reads) against the
     // bytes the local runtime serves from the export. Differences explain page deltas without
     // implying a runtime defect.
-    const candidates = [
-      ...new Set([...(scenario.paths ?? []), ...(scenario.fromPages ? [...context.assets.keys()] : [])]),
-    ].slice(0, scenario.max ?? 80);
+    const named = [...new Set([...(scenario.paths ?? []), ...(scenario.fromPages ? [...context.assets.keys()] : [])])];
+    const candidates = named.slice(0, scenario.max ?? 80);
     const files = [];
     for (const target of candidates) {
       try {
@@ -4564,7 +4623,11 @@ export function summarizeNetwork(records = [], redactor = null) {
     }
     const counts = {};
     for (const file of files) counts[file.verdict] = (counts[file.verdict] ?? 0) + 1;
-    observations.webFiles = { counts, files };
+    observations.webFiles = {
+      counts,
+      files,
+      ...(named.length > candidates.length ? { notRead: named.length - candidates.length } : {}),
+    };
     context.drift = new Set(files.filter((file) => file.verdict === 'different').map((file) => file.path));
   } else if (kind === 'reference-contracts') {
     const { compareReferenceContracts } = await import('./reference-parity.mjs');
@@ -4896,23 +4959,125 @@ export function summarizeNetwork(records = [], redactor = null) {
       observations.probe = { live: liveView, local: localView };
     }
   }
-  const classified = deltas.map((delta) => {
-    const classification = classifyDelta(delta, scenario.id, rulesFor(plan, scenario));
-    return { ...redactDelta(delta, redactor), classification };
-  });
-  const byClass = {};
-  for (const delta of classified) byClass[delta.classification.class] = (byClass[delta.classification.class] ?? 0) + 1;
-  const unexpected = classified.filter((delta) => !EXPECTED_CLASSES.has(delta.classification.class));
-  let verdict = 'pass';
-  if (classified.length) verdict = !unexpected.length ? 'pass-with-expected-deltas' : 'delta';
-  return {
+  const rules = rulesFor(plan, scenario);
+  const classified = new Map(deltas.map((delta) => [delta, classifyDelta(delta, scenario.id, rules)]));
+  const stored = storedDeltas(limited, classified);
+  // Their classes hold only for the rules that gave them (reclassifyScenario).
+  const cut = {
+    ...tallyClasses(deltas.filter((delta) => !stored.has(delta)).map((delta) => classified.get(delta))),
+    rules: rulesFingerprint(rules),
+  };
+  return withVerdict({
     ...result,
     observations,
-    deltas: classified,
-    deltaCounts: byClass,
-    verdict,
-    owners: [...new Set(unexpected.map((delta) => delta.classification.owner).filter(Boolean))].sort(), // NOSONAR: retain default string coercion and UTF-16 sorting
+    deltas: [...stored].map((delta) => ({ ...redactDelta(delta, redactor), classification: classified.get(delta) })),
+    ...(deltas.length > stored.size ? { truncatedDeltas: deltas.length - stored.size, truncatedCounts: cut } : {}),
+  });
+}
+
+/** The selectors of a plan that the page refused as CSS: a comparison would silently ignore them. */
+function assertValidSelectors(...observations) {
+  const invalid = new Set(
+    observations.flatMap((observation) => [
+      ...(observation.snapshot?.invalidSelectors ?? []),
+      ...Object.entries(observation.facts ?? {})
+        .filter(([, fact]) => fact?.invalid)
+        .map(([selector]) => selector),
+    ]),
+  );
+  if (invalid.size) throw new Error(`Not a valid CSS selector: ${[...invalid].join(', ')}`);
+}
+
+/**
+ * The element counts of one root on both sides. When both found equally many but `exclude` removed some on one side
+ * only, the counts are those of the elements left to compare.
+ */
+function comparableRoots(a, b) {
+  const counts = { live: a?.count ?? 0, local: b?.count ?? 0 };
+  return counts.live === counts.local ? { live: a?.trees.length ?? 0, local: b?.trees.length ?? 0 } : counts;
+}
+
+/** The root selectors that gave neither side anything to compare, and whether that is all of them. */
+function unmatchedRoots(liveRoots, localRoots) {
+  const roots = Array.from({ length: Math.max(liveRoots.length, localRoots.length) }, (_, index) => {
+    const [a, b] = [liveRoots[index], localRoots[index]];
+    const counts = comparableRoots(a, b);
+    return { selector: a?.selector ?? b?.selector, empty: !counts.live && !counts.local };
+  });
+  const unmatched = roots.filter((root) => root.empty).map((root) => root.selector);
+  return {
+    ...(unmatched.length ? { unmatchedRoots: unmatched } : {}),
+    ...(unmatched.length === roots.length ? { nothingCompared: true } : {}),
   };
+}
+
+const isExpected = (classification) => EXPECTED_CLASSES.has(classification.class);
+
+/** The deltas a report stores, in their order: of each limited comparison the unexpected ones first. */
+function storedDeltas(limited, classified) {
+  const stored = new Set(classified.keys());
+  for (const { list, limit } of limited) {
+    const ranked = [
+      ...list.filter((delta) => !isExpected(classified.get(delta))),
+      ...list.filter((delta) => isExpected(classified.get(delta))),
+    ];
+    for (const delta of ranked.slice(limit)) stored.delete(delta);
+  }
+  return stored;
+}
+
+const rulesFingerprint = (rules) => sha256(rules).slice(0, 16);
+
+/** How many of the classifications have each class and, for the unexpected ones, each owner. */
+function tallyClasses(classifications, base) {
+  const counts = { classes: { ...base?.classes }, owners: { ...base?.owners } };
+  const add = (group, name) => (group[name] = (group[name] ?? 0) + 1);
+  for (const classification of classifications) {
+    add(counts.classes, classification.class);
+    if (classification.owner && !isExpected(classification)) add(counts.owners, classification.owner);
+  }
+  return counts;
+}
+
+// The comparisons of whole pages: they pass only when the pages were read to their end.
+const PAGE_COMPARISONS = new Set(['page-dom', 'page-text', 'error-page', 'liquid-probe']);
+
+/** Why a scenario without an unexpected delta still proves nothing, or null. */
+function incompleteComparison(scenario) {
+  const files = scenario.kind === 'webfile-drift' ? (scenario.observations?.webFiles?.files ?? []) : null;
+  if (files?.every((file) => file.verdict.startsWith('live-'))) return 'No web file was compared.';
+  if (scenario.nothingCompared)
+    return scenario.unmatchedRoots?.length
+      ? `Nothing was compared: ${scenario.unmatchedRoots.join(', ')} matches no element on either side.`
+      : 'Nothing was compared: neither page gave a snapshot.';
+  const cut = PAGE_COMPARISONS.has(scenario.kind)
+    ? ['live', 'local'].filter((side) => scenario.observations?.[side]?.truncated)
+    : [];
+  if (cut.length)
+    return `The ${cut.join(' and ')} page has more elements than one snapshot holds, so its rest was not compared. Name smaller roots or exclude a part.`;
+  if (scenario.truncatedDeltas && !scenario.truncatedCounts)
+    return `${scenario.truncatedDeltas} deltas are not stored in this report, so these rules cannot classify them. Run the scenario again.`;
+  return null;
+}
+
+/** Sets the counts, the verdict, its reason and the owners from the deltas, those left out of the report included. */
+function withVerdict(scenario) {
+  const { classes, owners } = tallyClasses(
+    scenario.deltas.map((delta) => delta.classification),
+    scenario.truncatedCounts,
+  );
+  const unexpected = Object.keys(classes).some((name) => !EXPECTED_CLASSES.has(name));
+  const incomplete = incompleteComparison(scenario);
+  let verdict = 'pass';
+  if (unexpected) verdict = 'delta';
+  else if (incomplete) verdict = 'blocked';
+  else if (Object.keys(classes).length) verdict = 'pass-with-expected-deltas';
+  scenario.deltaCounts = classes;
+  scenario.verdict = verdict;
+  delete scenario.reason;
+  if (incomplete) scenario.reason = incomplete;
+  scenario.owners = Object.keys(owners).sort((a, b) => Number(a > b) - Number(a < b));
+  return scenario;
 }
 
 function pagingCookieOf(text) {
@@ -5202,14 +5367,7 @@ export async function runParitySuite({
 function summarizeTotals(report, plan) {
   report.totals = {};
   for (const scenario of report.scenarios) report.totals[scenario.verdict] = (report.totals[scenario.verdict] ?? 0) + 1;
-  report.deltaClasses = {};
-  report.owners = {};
-  for (const scenario of report.scenarios)
-    for (const delta of scenario.deltas ?? []) {
-      report.deltaClasses[delta.classification.class] = (report.deltaClasses[delta.classification.class] ?? 0) + 1;
-      if (delta.classification.owner)
-        report.owners[delta.classification.owner] = (report.owners[delta.classification.owner] ?? 0) + 1;
-    }
+  summarizeDeltas(report);
   report.questions = {};
   for (const scenario of report.scenarios)
     for (const question of scenario.questions ?? []) {
@@ -5217,6 +5375,20 @@ function summarizeTotals(report, plan) {
       report.questions[question].push({ scenario: scenario.id, verdict: scenario.verdict });
     }
   report.questionsNotObservable = plan.notObservable ?? [];
+}
+
+/** Class and owner totals; those of the deltas that are not stored come from their counts. */
+function summarizeDeltas(report) {
+  report.deltaClasses = {};
+  report.owners = {};
+  const total = (group, name, count) => (group[name] = (group[name] ?? 0) + count);
+  for (const scenario of report.scenarios) {
+    for (const [name, count] of Object.entries(scenario.deltaCounts ?? {})) total(report.deltaClasses, name, count);
+    for (const { classification } of scenario.deltas ?? [])
+      if (classification.owner) total(report.owners, classification.owner, 1);
+    for (const [owner, count] of Object.entries(scenario.truncatedCounts?.owners ?? {}))
+      total(report.owners, owner, count);
+  }
 }
 
 /**
@@ -5234,30 +5406,14 @@ export function reclassifyReport(report, plan) {
 
 function reclassifyScenario(scenario, plan) {
   if (!scenario.deltas) return;
-  for (const delta of scenario.deltas)
-    delta.classification = classifyDelta(delta, scenario.id, rulesFor(plan, scenario));
-  const byClass = {};
-  for (const delta of scenario.deltas)
-    byClass[delta.classification.class] = (byClass[delta.classification.class] ?? 0) + 1;
-  scenario.deltaCounts = byClass;
-  const unexpected = scenario.deltas.filter((delta) => !EXPECTED_CLASSES.has(delta.classification.class));
-  const captureIssue =
-    scenario.verdict === 'error' ? null : captureProblem(scenario.identity, scenario.observations?.live);
-  if (captureIssue) {
-    scenario.verdict = 'blocked';
-    scenario.reason = captureIssue;
-  }
-  if (!['blocked', 'error'].includes(scenario.verdict)) {
-    if (!scenario.deltas.length) scenario.verdict = 'pass';
-    else if (!unexpected.length) scenario.verdict = 'pass-with-expected-deltas';
-    else scenario.verdict = 'delta';
-  }
-  scenario.owners = [...new Set(unexpected.map((delta) => delta.classification.owner).filter(Boolean))]
-    .sort /* NOSONAR */
-    (
-      // NOSONAR: preserve default coercion and UTF-16 sort order
-      /* NOSONAR: preserve default string coercion */
-    );
+  const rules = rulesFor(plan, scenario);
+  for (const delta of scenario.deltas) delta.classification = classifyDelta(delta, scenario.id, rules);
+  if (scenario.truncatedCounts?.rules !== rulesFingerprint(rules)) delete scenario.truncatedCounts;
+  const failed = scenario.verdict === 'error';
+  const captureIssue = failed ? null : captureProblem(scenario.identity, scenario.observations?.live);
+  withVerdict(scenario);
+  if (failed) scenario.verdict = 'error';
+  if (captureIssue) Object.assign(scenario, { verdict: 'blocked', reason: captureIssue });
 }
 
 /** Human-readable summary; contains only redacted content from the report. */
@@ -5302,6 +5458,7 @@ export function summaryMarkdown(report) {
     '| --- | --- | --- | --- | --- | --- | --- | --- |',
   );
   appendScenarioSummaryRows(lines, report);
+  appendIncompleteRows(lines, report);
   appendNotableDeltaRows(lines, report);
   appendQuestionRows(lines, report);
   lines.push(
@@ -5316,15 +5473,31 @@ function appendScenarioSummaryRows(lines, report) {
   for (const scenario of report.scenarios) {
     const live = scenario.observations?.live?.status ?? scenario.observations?.redirect?.live?.exact ?? '';
     const local = scenario.observations?.local?.status ?? scenario.observations?.redirect?.local?.exact ?? '';
-    const deltas =
-      Object.entries(scenario.deltaCounts ?? {})
-        .map(([name, count]) => `${name}:${count}`)
-        .join(' ') ||
-      (scenario.reason ?? scenario.error ?? '');
+    const counts = Object.entries(scenario.deltaCounts ?? {})
+      .map(([name, count]) => `${name}:${count}`)
+      .join(' ');
+    const deltas = [counts, scenario.reason ?? scenario.error].filter(Boolean).join(' – ');
     lines.push(
       `| ${scenario.id} | ${scenario.kind} | ${scenario.identity ?? ''} | ${live} | ${local} | ${scenario.verdict} | ${String(deltas).replaceAll('|', '/')} | ${scenario.ms ?? ''} |`,
     );
   }
+}
+
+/** What the report leaves out: roots without elements, web files that were not read and deltas over the limit. */
+function appendIncompleteRows(lines, report) {
+  const rows = report.scenarios.flatMap((scenario) => {
+    const notes = [];
+    const unmatched = (scenario.unmatchedRoots ?? []).map((selector) => '`' + selector + '`').join(', ');
+    if (unmatched) notes.push(`no element on either side matches ${unmatched}`);
+    const notRead = scenario.observations?.webFiles?.notRead;
+    if (notRead) notes.push(`${notRead} web files over \`max\` were not read`);
+    for (const side of ['live', 'local'])
+      if (scenario.observations?.[side]?.truncated) notes.push(`the ${side} page was cut at the snapshot limit`);
+    if (scenario.truncatedDeltas)
+      notes.push(`${scenario.truncatedDeltas} more deltas are counted here but not stored (\`maxDeltas\`)`);
+    return notes.length ? [`- **${scenario.id}** ${notes.join('; ')}`] : [];
+  });
+  if (rows.length) lines.push('', '## Not compared or not stored', '', ...rows);
 }
 
 function appendNotableDeltaRows(lines, report) {
@@ -5444,6 +5617,7 @@ async function prepareMainOptions(values) {
     site = await loadConfig({
       site: values.site,
       env: values.env,
+      source: values.source,
       ...(values.repo ? { repo: values.repo } : {}),
       ...(values.config ? { config: values.config } : {}),
     });
@@ -5476,12 +5650,12 @@ async function reclassifyMainReport(values, sourceOptions) {
   await fs.writeFile(path.join(path.dirname(values.reclassify), 'summary.md'), summaryMarkdown(report));
   console.log(
     JSON.stringify(
-      {
+      reportResult({
         report: path.resolve(values.reclassify),
         totals: report.totals,
         deltaClasses: report.deltaClasses,
         owners: report.owners,
-      },
+      }),
       null,
       2,
     ),
@@ -5541,7 +5715,7 @@ function resolveMainTarget(values, site) {
     !values.out && '--out',
     !origin && '--origin (or a catalogue site with an origin)',
   ].filter(Boolean);
-  if (missing.length) throw new Error(`Missing ${missing.join('; ')}.\n${mirageToolHelp('parity-suite').trimEnd()}`);
+  if (missing.length) throw new Error(`Missing ${missing.join('; ')}.\n${mirageToolUsage('parity-suite')}`);
   return { origin, sourceDir };
 }
 
@@ -5634,6 +5808,7 @@ async function startMainOwnedRuntime({ values, site, explicit, origin, sourceDir
     dataPacks: explicit,
     baselineState: values.state ? path.resolve(values.state) : undefined,
     ...(roots ? { solutionRoots: roots.roots, solutionOrder: roots.order } : {}),
+    ...selectedPluginSettings(siteMirage),
     ...(siteMirage?.observed ? { observed: siteMirage.observed } : {}),
     preset: preset === 'none' ? null : preset,
     origin,
@@ -5770,20 +5945,15 @@ async function finishMainReport(report, owned, values, site, catalogue, ids) {
   if (catalogue) report.runtime.catalogue = catalogue;
   report.idsSupplied = ids ? Object.keys(ids).sort(/* NOSONAR: preserve default string coercion */) : [];
   await fs.writeFile(report.report, JSON.stringify(report, null, 2));
-  console.log(
-    JSON.stringify(
-      {
-        report: report.report,
-        totals: report.totals,
-        deltaClasses: report.deltaClasses,
-        owners: report.owners,
-        localDataUnchanged: report.localDataUnchanged,
-      },
-      null,
-      2,
-    ),
-  );
   process.exitCode = report.scenarios.some((scenario) => scenario.verdict === 'error') ? 2 : 0;
+  const written = {
+    report: report.report,
+    totals: report.totals,
+    deltaClasses: report.deltaClasses,
+    owners: report.owners,
+    localDataUnchanged: report.localDataUnchanged,
+  };
+  console.log(JSON.stringify(reportResult(written, process.exitCode === 0), null, 2));
 }
 
 async function cleanupMainResources(identity, live, anonymousCdp, browser, owned) {
@@ -5795,9 +5965,9 @@ async function cleanupMainResources(identity, live, anonymousCdp, browser, owned
   if (owned?.workspace) await fs.rm(owned.workspace, { recursive: true, force: true }).catch(() => {});
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
-    console.error(cliMessage(error));
+    console.error(printableText(cliMessage(error)));
     process.exitCode = error.exitCode ?? 1;
   });
 }

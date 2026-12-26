@@ -155,12 +155,12 @@ test(
     assert.equal(Object.hasOwn(description, 'cookie'), false);
     assert.doesNotMatch(JSON.stringify(sessions[0]), /cookie|csrf/);
     const readEvidence = await sessions[1].json('/_api/widgets?$select=widgetid');
-    assert.ok(readEvidence.traceId);
-    const audit = await runtime.audit({ correlationId: readEvidence.traceId, contactId: contacts[1].contactid });
+    assert.ok(readEvidence.auditId);
+    const audit = await runtime.audit({ correlationId: readEvidence.auditId, contactId: contacts[1].contactid });
     assert.ok(audit.items.length);
     assert.ok(audit.items.every((item) => item.identity.contactId === contacts[1].contactid));
     assert.deepEqual(
-      (await runtime.exportAudit({ correlationId: readEvidence.traceId, contactId: contacts[1].contactid })).items,
+      (await runtime.exportAudit({ correlationId: readEvidence.auditId, contactId: contacts[1].contactid })).items,
       audit.items,
     );
     assert.ok(Array.isArray((await runtime.diagnostics()).diagnostics));
@@ -192,7 +192,8 @@ test('local-only visitor refuses outbound reads when mode changes during its ren
     },
   };
   const query = '<fetch><entity name="widget"><attribute name="widgetid"></attribute></entity></fetch>',
-    template = `{% fetchxml first %}${query}{% endfetchxml %}{% fetchxml second %}${query}{% endfetchxml %}`;
+    // The second read comes after the change of mode, which the first one makes.
+    template = `{% fetchxml first %}${query}{% endfetchxml %}{{ first.results.entities.size }}{% fetchxml second %}${query}{% endfetchxml %}{{ second.results.entities.size }}`;
   const { app, contacts } = await fixture(t, { liveBridge, template }),
     visitor = await createPortalSession({ origin: app.url, contactId: contacts[0].contactid });
   ownedFixture(t).add(() => visitor.close());
@@ -441,6 +442,39 @@ test('a session with timeoutMs 0 sets no client deadline: its request outlives o
   await assert.rejects(createPortalSession({ origin, fetchImpl, timeoutMs: -1 }), { code: 'InvalidPortalSession' });
 });
 
+test("a visitor's json() names its trace and its audit entry apart", async (t) => {
+  const { app } = await fixture(t);
+  const runtime = await connectRuntime({ origin: app.url });
+  const visitor = await runtime.createSession({});
+  ownedFixture(t).add(() => visitor.close());
+  const { status, traceId, auditId } = await visitor.json('/_api/widgets');
+  assert.equal(status, 403, 'an anonymous visitor has no table permission');
+  assert.notEqual(traceId, auditId);
+  const tree = await runtime.trace.tree(traceId);
+  assert.ok(tree.spans.length > 0, 'the trace id finds the retained spans');
+  const entries = (await runtime.audit({ traceId })).items;
+  assert.deepEqual(
+    entries.map((entry) => entry.id),
+    [auditId],
+    'the trace id finds the audit entry that auditId names',
+  );
+  await runtime.trace.configure({ level: 'off' });
+  const untraced = await visitor.json('/_api/widgets');
+  assert.equal(untraced.traceId, null);
+  assert.ok(untraced.auditId, 'the audit log does not depend on tracing');
+});
+
+test('a record query leaves out an option without a value and joins a list', async (t) => {
+  const { app } = await fixture(t);
+  const runtime = await connectRuntime({ origin: app.url });
+  const names = ({ value }) => value.map((row) => row.fullname);
+  const absent = { sort: undefined, order: undefined, page: undefined, $filter: null };
+  assert.deepEqual(names(await runtime.records('contact', absent)), names(await runtime.records('contact')));
+  const [first] = (await runtime.records('contact', { $select: ['contactid', 'fullname'], $top: 1, sort: undefined }))
+    .value;
+  assert.equal(first.fullname, 'Visitor 0');
+});
+
 test('session bootstrap reads cheap current status while verification still walks implementation files', async (t) => {
   const { app } = await fixture(t);
   let implementationStats = 0;
@@ -486,4 +520,109 @@ test('session status bootstrap preserves both live-mode refusals and requires cu
     createPortalSession({ origin, fetchImpl: async () => Response.json({ mode: 'local', pageMode: 'local' }) }),
     { code: 'PortalSessionControlUnavailable' },
   );
+});
+
+test('a sign-in whose cookie is sent in chunks stays signed in, and a later identity leaves no chunk behind', async (t) => {
+  const { app } = await fixture(t);
+  const runtime = await connectRuntime({ origin: app.url });
+  const visitor = (cookie) =>
+    fetch(`${app.url}/_sim/api/session`, { headers: { cookie } }).then((response) => response.json());
+  const names = (cookie) => cookie.split('; ').map((pair) => pair.slice(0, pair.indexOf('=')));
+  const roles = Array.from({ length: 91 }, (_, index) => `Regional order approver ${index} of the sample portal`);
+
+  const long = await runtime.signIn(null, { contactId: guid(1), roles });
+  assert.ok(names(long.cookie).length > 2, 'the role override is long enough to be sent in chunks');
+  const signedIn = await visitor(long.cookie);
+  assert.deepEqual([signedIn.contactId, signedIn.roles.length], [guid(1), roles.length]);
+
+  const short = await runtime.signIn(null, { contactId: guid(2), roles: ['Reader'] });
+  assert.equal(names(short.cookie).length, 1);
+  assert.equal((await visitor(short.cookie)).contactId, guid(2));
+
+  // Two sign-ins of one handle at the same time each return the cookie of their own identity.
+  const parallel = await Promise.all([3, 4].map((id) => runtime.signIn(null, { contactId: guid(id), roles })));
+  assert.deepEqual(
+    (await Promise.all(parallel.map(({ cookie }) => visitor(cookie)))).map(({ contactId }) => contactId),
+    [guid(3), guid(4)],
+  );
+});
+
+test('the administration client keeps its session cookies as a whole and other cookies apart', async () => {
+  const name = 'paqvilo-mirage-auth-8787';
+  const sent = [];
+  let answer = [];
+  const fetchImpl = async (url, options) => {
+    sent.push(options.headers.cookie ?? '');
+    const response = Response.json({ csrf: 'fixture-csrf' });
+    for (const cookie of answer) response.headers.append('set-cookie', cookie);
+    return response;
+  };
+  const runtime = await connectRuntime({ origin: 'http://127.0.0.1:8787', fetchImpl });
+  const cookieAfter = async (cookies, call) => {
+    answer = cookies;
+    await call();
+    answer = [];
+    await runtime.state();
+    return sent.at(-1);
+  };
+  const signIn = () => runtime.signIn(null, { contactId: guid(1) });
+  const chunks = [`${name}=chunks:2; Path=/`, `${name}C1=aa; Path=/`, `${name}C2=bb; Path=/`];
+  const whole = `${name}=chunks:2; ${name}C1=aa; ${name}C2=bb`;
+  assert.equal(await cookieAfter(chunks, signIn), whole);
+  assert.equal(
+    await cookieAfter([`ticket=x; Path=/__sim/session-token`, 'other=; Path=/; Max-Age=0'], () => runtime.state()),
+    whole,
+    'an unrelated cookie does not end the session',
+  );
+  assert.equal(await cookieAfter([`${name}=short; Path=/`], signIn), `${name}=short`);
+  await cookieAfter(chunks, signIn);
+  assert.equal(await cookieAfter([`${name}=anonymous; Path=/`], () => runtime.signOut()), `${name}=anonymous`);
+});
+
+test('a configured persona with a long role override signs in completely', async () => {
+  const roles = Array.from({ length: 3 }, (_, index) => `Role ${index}`);
+  const fetchImpl = async (url, options) => {
+    const response = Response.json({
+      csrf: 'fixture-csrf',
+      configuredIdentity: { contactId: guid(1), roles, roleSource: 'override' },
+    });
+    if (options.method === 'POST')
+      for (const part of ['=chunks:1', 'C1=aa'])
+        response.headers.append('set-cookie', `paqvilo-mirage-auth-8787${part}; Path=/; HttpOnly`);
+    return response;
+  };
+  const runtime = await connectRuntime({ origin: 'http://127.0.0.1:8787', fetchImpl });
+  assert.deepEqual(await runtime.signIn(null, { configuredPersona: true }), {
+    cookie: 'paqvilo-mirage-auth-8787=chunks:1; paqvilo-mirage-auth-8787C1=aa',
+  });
+});
+
+test('a refused session control says why, and an answer that is not JSON names the request without its body', async (t) => {
+  const { app } = await fixture(t);
+  const session = await createPortalSession({ origin: app.url, contactId: guid(1) });
+  ownedFixture(t).add(() => session.close());
+  await assert.rejects(session.setRoles(['Nope']), {
+    message: 'Local session control failed with HTTP 400: Unknown web roles: Nope',
+    status: 400,
+  });
+  await assert.rejects(session.json('/?token=invented-token'), (error) => {
+    assert.equal(error.message, 'GET / answered HTTP 200 with text/html, which is not JSON.');
+    assert.deepEqual([error.code, error.status, error.cause.name], ['PortalResponseNotJson', 200, 'SyntaxError']);
+    return true;
+  });
+  await assert.rejects(session.json('/', { method: 'HEAD' }), {
+    message: 'HEAD / answered HTTP 200 with an empty body instead of JSON.',
+    code: 'PortalResponseNotJson',
+  });
+  assert.equal((await session.json('/_api/widgets?$select=widgetid')).status, 200);
+});
+
+test('a session control answered by another server is named, not a parse error', async () => {
+  const fetchImpl = async () =>
+    new Response('<!doctype html>', { status: 502, headers: { 'content-type': 'text/html' } });
+  await assert.rejects(createPortalSession({ origin: 'http://127.0.0.1:8787', fetchImpl }), {
+    message: 'The local session control answered HTTP 502 with text/html, which is not JSON.',
+    code: 'PortalSessionControlFailed',
+    status: 502,
+  });
 });

@@ -30,7 +30,7 @@ const align = (html, sources, options) => {
 };
 const of = (rows, tag) => rows.find((row) => row.tag.startsWith(tag));
 
-test('a Liquid token ends at its closer outside quotes and a comment hides what it holds', () => {
+test('a Liquid output ends at its closer outside quotes, a tag at its first one, and a comment hides what it holds', () => {
   const tokens = scanLiquidTokens(
     `{% include 'Card' width: '50%}' %}<b>{{ "a }} b" | upcase }}</b>{% comment %}<i>{{ x }}</i>{% endcomment %}{% raw %}{{ kept }}{% endraw %}`,
   );
@@ -43,6 +43,10 @@ test('a Liquid token ends at its closer outside quotes and a comment hides what 
       ['tag', 'raw'],
       ['tag', 'endraw'],
     ],
+  );
+  assert.deepEqual(
+    scanLiquidTokens("{% if x == 'a %}{% include 'Card' %}it's").map((token) => token.name),
+    ['if', 'include'],
   );
   const { items } = sourceItems('{% comment %}<i>hidden</i>{% endcomment %}{% raw %}<u>{{ kept }}</u>{% endraw %}');
   assert.deepEqual(
@@ -866,4 +870,20 @@ test('a snippet printed by a template that is only included inside a script is s
     ).byStart.values(),
   ].find((binding) => binding.tag === 'label');
   assert.equal(label?.sourceRefId, mixed.snippets.get('sample/row').id);
+});
+
+test('the items of two loops with the same tags are each given to their own loop', () => {
+  const sources = {
+    Cases:
+      '<section id="cases" class="case">{% for group in open %}{% for item in group.rows %}<i title="{{ item.name }}">Open</i>{% endfor %}{% endfor %}' +
+      '{% for item in closed %}<i title="{{ item.name }}">Closed</i>{% endfor %}</section>',
+  };
+  const items = (names, text) => names.map((name) => `<i title="${name}">${text}</i>`).join('');
+  const html = `<body><section id="cases" class="case">${items(['A', 'B', 'A', 'B'], 'Open')}${items(['X', 'Y', 'Z'], 'Closed')}</section></body>`;
+  const second = sources.Cases.lastIndexOf('<i title');
+  for (const row of alignResponse(html, prepare(sources)).bindings.filter((binding) => binding.tag === 'i')) {
+    const shown = html.slice(html.indexOf('>', row.start) + 1).startsWith('Closed');
+    if (row.region && !row.oneOf) assert.equal(row.region.start === second, shown, html.slice(row.start, row.end));
+  }
+  assert.deepEqual(differences(html, sources), [], 'the page is what the source renders');
 });

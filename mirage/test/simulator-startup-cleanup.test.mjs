@@ -58,7 +58,7 @@ test('a failed startup closes every record owner and reports close failures with
   assert.ok(failure instanceof Error, String(failure));
   assert.equal(
     failure.message,
-    `Preset 'missing' not found; GET /_sim/api/presets lists this runtime's presets and paqvilo mirage --help the registry presets.`,
+    `Preset 'missing' not found. Available presets: empty-local, open-sandbox, strict-permissions, contact-demo, pagedItems.`,
     failure.stack,
   );
   assert.deepEqual(

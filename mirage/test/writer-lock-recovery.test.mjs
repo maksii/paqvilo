@@ -19,6 +19,7 @@ import {
   writerLockBusyMessage,
 } from '../lib/transactional-files.mjs';
 import { stateFileEndpoints } from '../lib/state-file-claim.mjs';
+import { holdStartToken, newStartIdentity, startTokenOf } from '../../lense/process-identity.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
@@ -35,7 +36,11 @@ async function directory(t) {
   return root;
 }
 
-/** A standalone project: `pack` declares a DATA file at level simulation, otherwise the state file alone persists. */
+/**
+ * A standalone project: `pack` declares a DATA file at level simulation, otherwise the state file alone persists. `state`
+ * writes a checkpoint with each commit, `journal` appends to the state file, as a runtime does by default. `change-over`
+ * has a plain JSON state of an earlier release with one record, which the write of the child makes a journal.
+ */
 async function project(t, mode) {
   const root = await directory(t);
   const files = {
@@ -59,9 +64,24 @@ async function project(t, mode) {
     watch: false,
     stateFile: path.join(root, 'state', 'state.json'),
     dataverse: { enabled: true, port: 0, tls: false, tds: { enabled: false } },
+    ...(mode === 'state' ? { persistence: { journalThresholdBytes: Number.MAX_SAFE_INTEGER } } : {}),
     ...(mode === 'pack' ? { simulation: { level: 'simulation' }, packs: [path.join(root, 'pack.mjs')] } : {}),
   };
+  if (mode === 'change-over') await plainState(options);
   return { root, options, dataFile: path.join(root, 'data.json'), stateFile: options.stateFile };
+}
+
+/** Leaves the state that a release with a journal from 16 MiB on wrote. */
+async function plainState(options) {
+  const sim = await createSimulator({ ...options, persistence: { journalThresholdBytes: 16 * 1024 * 1024 } });
+  try {
+    await sim.store.create('x_item', { x_name: 'Kept' }, { admin: true });
+  } finally {
+    await sim.close();
+  }
+  const text = await fs.readFile(options.stateFile, 'utf8');
+  assert.ok(text.length > 1024 * 1024, 'the state is large enough for a journal');
+  assert.equal(JSON.parse(text).tables.x_item.length, 1);
 }
 
 /** Starts a runtime writer in a child, asks it to write one record and waits until that write reaches `gate`. */
@@ -129,10 +149,20 @@ const STATE_GATES = [
   // The checkpoint replaced the state file; the lock is not yet released.
   { name: 'after-rename', op: 'rename', suffix: 'state.json', when: 'after', committed: true },
 ];
+const CHANGE_OVER_GATES = [
+  ...STATE_GATES.filter(({ op }) => op === 'link'),
+  // The state is written as JSON until it passes the threshold, and then again as a journal.
+  { name: 'json-begun', op: 'open', suffix: '.tmp', flag: 'wx', when: 'after', committed: false },
+  { name: 'json-dropped', op: 'rm', suffix: '.tmp', when: 'after', committed: false },
+  ...STATE_GATES.filter(({ op }) => op === 'rename'),
+];
 
 for (const [mode, gates] of [
   ['pack', PACK_GATES],
   ['state', STATE_GATES],
+  // An append replaces no file, so only the gates of the lock exist.
+  ['journal', STATE_GATES.filter(({ op }) => op === 'link')],
+  ['change-over', CHANGE_OVER_GATES],
 ])
   for (const gate of gates)
     // Hang guard only: a gated writer process that is killed, and a simulator start that recovers its lock.
@@ -141,8 +171,12 @@ for (const [mode, gates] of [
       { timeout: SCENARIO_HANG_GUARD_MS },
       async (t) => {
         const { root, options, dataFile, stateFile } = await project(t, mode);
+        const kept = mode === 'change-over' ? ['Kept'] : [];
+        const plain = kept.length ? await fs.readFile(stateFile) : null;
         const writer = await gatedWriter(t, options, gate);
         await writer.kill();
+        // A kill before the new file is in place leaves the earlier one as it was.
+        if (plain && !gate.committed) assert.ok(plain.equals(await fs.readFile(stateFile)));
         const sim = await createSimulator(options);
         ownedFixture(t).add(() => sim.close());
         // The reclaim is a runtime finding, served by the diagnostics API.
@@ -154,9 +188,10 @@ for (const [mode, gates] of [
           assert.match(entry.message, new RegExp(`process ${writer.child.pid}`));
         }
         const names = () => sim.store.state.tables.x_item.map((row) => row.x_name);
-        assert.deepEqual(names(), gate.committed ? ['Interrupted'] : []);
+        const before = gate.committed ? [...kept, 'Interrupted'] : kept;
+        assert.deepEqual(names(), before);
         await sim.store.create('x_item', { x_name: 'After restart' }, { admin: true });
-        assert.deepEqual(names(), gate.committed ? ['Interrupted', 'After restart'] : ['After restart']);
+        assert.deepEqual(names(), [...before, 'After restart']);
         if (mode === 'pack')
           assert.deepEqual(
             JSON.parse(await fs.readFile(dataFile, 'utf8')).items.map((row) => row.x_name),
@@ -281,6 +316,99 @@ test('a lock naming this process with a nonce it does not hold is reclaimed: its
   await store.create('item', { itemid: 'written' });
   assert.deepEqual(await fs.readdir(root), ['state.json']);
 });
+
+/**
+ * An unrelated live process, for a lock that names its number. With `foreign` the system answers for it as for a process
+ * of another account: it exists, and this account may not signal it.
+ */
+function unrelatedProcess(t, foreign) {
+  const other = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+    stdio: ['pipe', 'ignore', 'inherit'],
+    windowsHide: true,
+  });
+  const exited = once(other, 'exit');
+  ownedFixture(t).add(async () => {
+    other.stdin.end();
+    await exited;
+  });
+  const { kill } = process;
+  if (foreign)
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid === other.pid) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM', syscall: 'kill' });
+      return kill.call(process, pid, signal);
+    });
+  return other;
+}
+
+for (const foreign of [false, true])
+  test(
+    `Windows: a lock is reclaimed when a program of ${foreign ? 'another' : 'this'} account has the number of its ended writer, and kept while the writer runs`,
+    { skip: process.platform === 'win32' ? false : 'a start token names its writer on Windows only' },
+    async (t) => {
+      const file = path.join(await directory(t), 'state.json'),
+        lock = `${file}.lock`;
+      const other = unrelatedProcess(t, foreign);
+      const start = newStartIdentity();
+      const pipe = holdStartToken(startTokenOf(start));
+      await once(pipe, 'listening');
+      const live = record(other.pid, { start });
+      await fs.writeFile(lock, live.text);
+      assert.equal(
+        (await takeWriterLock(file)).busy?.kind,
+        'live',
+        'the pipe of the start token shows the writer running',
+      );
+      assert.equal(await fs.readFile(lock, 'utf8'), live.text);
+      // The system removes the pipe with its writer.
+      await new Promise((resolve) => pipe.close(resolve));
+      const reported = [];
+      const taken = await takeWriterLock(file, { onReclaim: (entry) => reported.push(entry.ownerPid) });
+      assert.equal(taken.busy, undefined);
+      assert.deepEqual(reported, [other.pid]);
+      // This writer holds the pipe of the token its own lock names.
+      const own = JSON.parse(taken.text);
+      assert.match(own.start, /^token:[\da-f]{32}$/);
+      await fs.writeFile(lock, JSON.stringify({ ...own, owner: live.owner, pid: other.pid }));
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+      // Without a token nothing tells the two apart: the lock is kept.
+      const unnamed = record(other.pid);
+      await fs.writeFile(lock, unnamed.text);
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+    },
+  );
+
+for (const foreign of [false, true])
+  test(
+    `Linux: a lock is reclaimed when a program of ${foreign ? 'another' : 'this'} account has the number of its ended writer, and kept while the writer runs`,
+    { skip: process.platform === 'linux' ? false : 'start ticks name the writer on Linux only' },
+    async (t) => {
+      const file = path.join(await directory(t), 'state.json'),
+        lock = `${file}.lock`;
+      const other = unrelatedProcess(t, foreign);
+      // The start in clock ticks since boot: field 22 of the process's stat line, the 20th after its name.
+      const stat = `/proc/${other.pid}/stat`,
+        ticks = (await fs.readFile(stat, 'utf8')).split(') ').at(-1).split(' ')[19];
+      const live = record(other.pid, { ticks });
+      await fs.writeFile(lock, live.text);
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live', 'the start shows the writer running');
+      assert.equal(await fs.readFile(lock, 'utf8'), live.text);
+      const ended = record(other.pid, { ticks: String(Number(ticks) - 1) });
+      await fs.writeFile(lock, ended.text);
+      // A start that cannot be read (/proc may hide the processes of other accounts) says nothing: the lock is kept.
+      const { readFile } = fs;
+      const hidden = t.mock.method(fs, 'readFile', async (name, ...rest) => {
+        if (name === stat) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+        return readFile(name, ...rest);
+      });
+      assert.equal((await takeWriterLock(file)).busy?.kind, 'live');
+      hidden.mock.restore();
+      const reported = [];
+      const taken = await takeWriterLock(file, { onReclaim: (entry) => reported.push(entry.ownerPid) });
+      assert.equal(taken.busy, undefined);
+      assert.deepEqual(reported, [other.pid]);
+      await releaseWriterLock(file, taken);
+    },
+  );
 
 test('starters racing to reclaim one stale lock: exactly one reclaims it and takes the lock', async (t) => {
   const root = await directory(t),

@@ -2,7 +2,10 @@
 // Only `input` drives the renderer. Its `observed` options are the ones the native capture ran under.
 // `templates` (optional) are the web templates, keyed by id, that the native page had available for the
 // source to include; they are passed to the renderer as the portal's templates.
+// The upstream-* suites recorded whole pages with a query string; they run on their own invented site
+// (upstream-replay.mjs, lane `page`).
 import { createPortalRenderer } from '../../../lib/liquid.mjs';
+import { openUpstreamReplay } from '../upstream-replay.mjs';
 
 const EMPTY_PORTAL = {
   templates: {},
@@ -37,6 +40,11 @@ function rendererFor(observed, templates) {
  * @param {{ surface: string, suite: string }} _context frozen names of the case file; this adapter needs none
  * @returns {Promise<{ output: string }>} rendered text
  */
-export default async function run(input, _context) {
+async function run(input, _context) {
   return { output: await rendererFor(input.observed, input.templates).renderString(input.source, {}) };
+}
+
+/** One session for a case file: the stateless renderer, or the upstream suites' site. */
+export async function open(context) {
+  return context?.suite?.startsWith('upstream-') ? openUpstreamReplay() : { run, close: async () => {} };
 }

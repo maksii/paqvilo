@@ -1,13 +1,17 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
+import { ownedChildOptions } from '../lense/launcher-link.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
+import { nameChoices, unknownPortal } from './lib/close-matches.mjs';
 import { observeProcessReadiness } from './lib/process-readiness.mjs';
+import { liquidErrorTexts } from './lib/render-sweep-outcomes.mjs';
 import { orderedMap as mapLimit } from '../lense/async-map.mjs';
 import {
   COMPONENT_KINDS as COMPONENT_TYPES,
   COMPONENT_TYPE_OF_KIND as TYPE_OF_KIND,
 } from './lib/portal-component-types.mjs';
 import { decodeXml } from './lib/xml-text.mjs';
+import { isLookupProperty } from './lib/dataverse-values.mjs';
 /**
  * Portal matrix: one offline validation report across every portal of a Mirage project
  * (or of catalogue sites), side by side.
@@ -45,15 +49,18 @@ import { decodeXml } from './lib/xml-text.mjs';
  *   --preset PORTAL=NAME       preset applied to that portal's fresh sweep and runtime (repeatable)
  *   --use-state                sweep a copy of the developer's state instead of a fresh bootstrap
  *   --strict                   exit 1 on stage errors, 5xx or request failures, local injection
- *                              into non-documents, URLs claimed by different records without a
- *                              resolution, malformed URLs, failed serve checks or unexplained
- *                              import differences
+ *                              into non-documents, JSON responses that do not parse, URLs claimed by
+ *                              different records without a resolution, malformed URLs, failed serve
+ *                              checks or unexplained import differences; exit 2 when a page sweep
+ *                              selected no page in any portal. Liquid errors of a page are listed and do not fail:
+ *                              render-sweep --strict fails on them
  *
  * Read-only for sources and developer state: nothing connects to a portal, PAC or a live
  * browser. Runtimes bind to loopback on free ports with temporary state that is removed
  * afterwards. Parse caches live in the output directory. Generic: no data pack is required.
  */
-import { assertToolPaths, parseToolArgs, toolOptionsHelp } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -61,6 +68,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { printable, printableText } from '../lense/printable.mjs';
 
 const MIRAGE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const STAGES = ['import', 'bootstrap', 'liquid', 'webapi', 'sweep', 'scaffold', 'runtime', 'serve'];
@@ -830,19 +838,19 @@ async function resolveSampleTargets(options) {
   for (const id of options.portals ?? [])
     if (!targets.some((target) => target.id === id))
       throw new Error(`Sample '${id}' is not present under ${path.resolve(options.samples)}`);
-  return { mode: 'samples', project: null, targets: selected, missing };
+  const known = [...targets, ...missing].map((target) => target.id);
+  return { mode: 'samples', project: null, targets: selected, missing, known };
 }
 
 async function resolveProjectTargets(options) {
   const { loadProjectConfig, projectOrigin, projectSummary } = await import('./lib/project-config.mjs');
   const project = await loadProjectConfig(options.project);
   const selected = options.portals?.length ? options.portals : project.portals.map((portal) => portal.id);
-  for (const id of selected)
-    if (!project.portals.some((portal) => portal.id === id))
-      throw new Error(`Portal '${id}' is not configured in ${project.configFile}`);
+  for (const id of selected) if (!project.portals.some((portal) => portal.id === id)) throw unknownPortal(project, id);
   return {
     mode: 'project',
     project,
+    known: project.portals.map((portal) => portal.id),
     targets: project.portals
       .filter((portal) => selected.includes(portal.id))
       .map((portal) => ({
@@ -883,7 +891,7 @@ async function resolveProjectTargets(options) {
       (await (await import('../lense/config.mjs')).loadCatalogue({ config: options.config })).sites, // NOSONAR: await kept: the value may be a thenable and timing matters
     );
   if (!options.sites?.length) throw new Error('Select portals with --project FILE or --sites a,b');
-  const { loadConfig } = await import('../lense/config.mjs');
+  const { loadCatalogue, loadConfig } = await import('../lense/config.mjs');
   const { discoverSolutionRoots } = await import('./lib/solution-roots.mjs');
   const targets = [];
   for (const site of options.sites) {
@@ -924,7 +932,10 @@ async function resolveProjectTargets(options) {
       deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
       environmentVariables: {},
       lcid: 1033,
-      simulatorOptions: { deploymentProfiles: cfg.mirageConfig?.deploymentProfiles },
+      simulatorOptions: {
+        platform: cfg.mirageConfig?.platform,
+        deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
+      },
       createRuntime,
       sweepOptions: {
         site: cfg.siteName,
@@ -934,7 +945,28 @@ async function resolveProjectTargets(options) {
       },
     });
   }
-  return { mode: 'sites', project: null, targets };
+  const { sites } = loadCatalogue({ config: options.config });
+  return { mode: 'sites', project: null, targets, known: Object.keys(sites) };
+}
+
+/**
+ * Refuses a preset or an environment given for a portal that does not exist: no stage would use it, so the run would
+ * report on other data than was asked for. One of a portal this run leaves out is allowed: a command line can serve
+ * several selections.
+ */
+function assertAssignedPortals(options, { mode, project, known }) {
+  const refuseUnknown = (flag, assigned) => {
+    for (const id of Object.keys(assigned ?? {})) {
+      if (known.includes(id)) continue;
+      if (project) throw unknownPortal(project, id);
+      const [kind, label] = mode === 'samples' ? ['sample', 'samples'] : ['site', 'sites'];
+      throw new Error(`${flag} names the unknown ${kind} '${id}'. ${nameChoices(id, known, label)}`);
+    }
+  };
+  refuseUnknown('--preset', options.presets);
+  if (mode === 'sites') refuseUnknown('--env', options.env);
+  else if (Object.keys(options.env ?? {}).length)
+    throw new Error('--env selects the environment of a catalogue site; a project or sample has none.');
 }
 
 export async function resolveTargets(options) {
@@ -1187,7 +1219,10 @@ async function liquidStage(target, context) {
 
 async function webapiStage(target, context) {
   const { inventoryWebApi } = await import('./webapi-inventory.mjs');
-  const report = await inventoryWebApi(target.sourceDir, { solutionRoots: target.solutionRoots });
+  const report = await inventoryWebApi(target.sourceDir, {
+    solutionRoots: target.solutionRoots,
+    platform: target.simulatorOptions?.platform,
+  });
   context.details.webapi = report;
   return {
     sources: report.sourceCount,
@@ -1213,12 +1248,7 @@ async function webapiStage(target, context) {
 function compactSweepRun(run) {
   const liquidErrorPages = (run.liquidErrorPages ?? []).map((url) => {
     const result = (run.results ?? []).find((entry) => entry.url === url);
-    const messages = [
-      ...new Set([
-        ...(result?.liquidErrors ?? []).map((diagnostic) => diagnostic.message),
-        ...(result?.inlineErrors ?? []),
-      ]),
-    ];
+    const messages = [...new Set(liquidErrorTexts(result ?? {}))];
     return { url, messages: messages.slice(0, 3) };
   });
   return {
@@ -1232,6 +1262,7 @@ function compactSweepRun(run) {
     liquidErrorPages,
     liquidDiagnosticCounts: run.liquidDiagnosticCounts ?? {},
     injectedNonDocuments: run.injectedNonDocuments ?? [],
+    invalidJsonResponses: run.invalidJsonResponses ?? [],
     failures: run.failures ?? [],
     durationMs: run.durationMs ?? null,
   };
@@ -1331,9 +1362,22 @@ async function signInAllRolesPersona(simulator) {
   return { roles: roles.map((role) => role.name), contactId, signedInRoles: session.payload.roles ?? [], cookie };
 }
 
+/** The column a probe may name: the primary key when Webapi/<table>/fields lists it or *, else the first listed one. */
+function probeColumn(settings, table, mapping) {
+  const { idColumn, fields } = mapping;
+  const name = Object.keys(settings).find((key) => key.toLowerCase() === `webapi/${table}/fields`);
+  const listed = String(settings[name] ?? '')
+    .split(',')
+    .map((column) => column.trim())
+    .filter(Boolean);
+  if (listed.some((column) => column === '*' || column === idColumn)) return idColumn;
+  // The Web API names a lookup by its _<name>_value property.
+  return listed.find((column) => !isLookupProperty(mapping, column, fields?.[column])) ?? idColumn;
+}
+
 /**
- * GET /_api/<entity set>?$select=<primary key>&$top=1 for every table whose Webapi/<table>/enabled
- * setting is true (a select-less read names a column outside Webapi/<table>/fields, 403 90040101),
+ * GET /_api/<entity set>?$select=<listed column>&$top=1 for every table whose Webapi/<table>/enabled
+ * setting is true (a column outside Webapi/<table>/fields, the primary key too, answers 403 90040101),
  * as a same-origin script request (webapi.safeAjax) of a browser, signed in when `cookie` is given.
  */
 async function probeWebApi(simulator, { cookie = null } = {}) {
@@ -1351,18 +1395,22 @@ async function probeWebApi(simulator, { cookie = null } = {}) {
   };
   const results = [];
   for (const table of new Set(tables)) {
-    let entitySet, idColumn;
+    let entitySet, column;
     try {
-      ({ entitySet, idColumn } = simulator.store.resolveMapping(table));
+      const mapping = simulator.store.resolveMapping(table);
+      ({ entitySet } = mapping);
+      column = probeColumn(settings, table, mapping);
     } catch (error) {
       results.push({ table, entitySet: null, status: null, error: `no mapping: ${error.code ?? error.message}` });
       continue;
     }
     try {
-      const response = await fetch(
-        `${simulator.url}/_api/${entitySet}?$select=${encodeURIComponent(idColumn)}&$top=1`,
-        { headers, signal: AbortSignal.timeout(60_000) },
-      );
+      const response = await fetch(`${simulator.url}/_api/${entitySet}?$select=${encodeURIComponent(column)}&$top=1`, {
+        headers,
+        // A private site's redirect to its sign-in is the answer: the sign-in page's 200 is no read of the table.
+        redirect: 'manual',
+        signal: AbortSignal.timeout(60_000),
+      });
       const payload = await response.json().catch(() => null);
       results.push({
         table,
@@ -1683,7 +1731,7 @@ function acquireServeProcess(projectFile) {
     [path.join(MIRAGE_ROOT, 'cli.mjs'), 'serve', '--project', projectFile, '--port', '0', '--no-watch'],
     {
       cwd: MIRAGE_ROOT,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      ...ownedChildOptions('pipe'),
       windowsHide: true,
     },
   );
@@ -1944,6 +1992,7 @@ function matrixInput(resolved, options) {
   const started = performance.now();
   const { stages, personas, scaffoldPersonas, scaffoldProfile } = selectMatrixStages(options);
   const resolved = await resolveTargets(options);
+  assertAssignedPortals(options, resolved);
   const out = options.out ? path.resolve(options.out) : null;
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-portal-matrix-'));
   const log = options.log ?? ((line) => process.stderr.write(`[portal-matrix] ${line}\n`));
@@ -2050,6 +2099,8 @@ function matrixInput(resolved, options) {
   }
   matrix.durationMs = elapsed(started);
   matrix.problems = matrixProblems(matrix);
+  const withoutPages = stagesWithoutPages(matrix);
+  if (withoutPages.length) matrix.stagesWithoutPages = withoutPages;
   if (out) {
     await fs.mkdir(out, { recursive: true });
     await fs.writeFile(path.join(out, 'matrix.json'), JSON.stringify(matrix, null, 2));
@@ -2098,6 +2149,12 @@ function addRunProblems(portal, stage, runs, problems) {
         stage,
         problem: `${run.persona}: local runtime injected into non-document ${injected.url}`,
       });
+    for (const invalid of run.invalidJsonResponses ?? [])
+      problems.push({
+        portal: portal.id,
+        stage,
+        problem: `${run.persona}: ${invalid.url} sends JSON that does not parse: ${invalid.error}`,
+      });
   }
 }
 
@@ -2111,6 +2168,18 @@ function addPortalProblems(portal, problems) {
       stage: 'scaffold',
       problem: `runtime on scaffolded state: ${portal.scaffold.runtimeError}`,
     });
+}
+
+/**
+ * The page sweeps that selected no page in any portal, so they checked nothing. A sweep that failed in a portal is a
+ * problem of its own and is not judged here.
+ */
+function stagesWithoutPages(matrix) {
+  return ['sweep', 'scaffold'].filter((stage) => {
+    if (!matrix.stages.includes(stage) || matrix.portals.some((portal) => portal[stage]?.error)) return false;
+    const runs = matrix.portals.flatMap((portal) => portal[stage]?.runs ?? []);
+    return runs.length > 0 && runs.every((run) => !run.pages);
+  });
 }
 
 /** Problems that fail --strict. */
@@ -2220,6 +2289,8 @@ function appendRunFindings(portal, run, findings) {
 
 function appendMatrixFindings(matrix, portals, lines) {
   const findings = [];
+  for (const stage of matrix.stagesWithoutPages ?? [])
+    findings.push(`- **every portal** ${stage}: no page was selected, so no page was checked`);
   for (const portal of portals) appendPortalFindings(portal, findings);
   for (const item of matrix.serve?.checks ?? [])
     if (!item.passed) {
@@ -2718,12 +2789,12 @@ async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
   // Input files are checked after the option conflicts parseArgs reports (parseArgs stays a pure option parser).
   if (!options.help) assertToolPaths('portal-matrix', options);
-  const usage = `Usage: paqvilo mirage portal-matrix ${toolOptionsHelp('portal-matrix')}`;
   if (options.help) {
-    console.log(usage);
+    console.log(mirageToolHelp('portal-matrix').trimEnd());
     return 0;
   }
-  if (!options.project && !options.sites && !options.samples && !options.config) throw new Error(usage);
+  if (!options.project && !options.sites && !options.samples && !options.config)
+    throw new Error(mirageToolUsage('portal-matrix'));
   options.out ??= path.join(
     options.config || options.project ? path.dirname(path.resolve(options.config ?? options.project)) : process.cwd(),
     '.paqvilo',
@@ -2732,21 +2803,35 @@ async function main(argv = process.argv.slice(2)) {
   );
   assertProjectOutput(options.out);
   const matrix = await portalMatrix(options);
+  const withoutPages = matrix.stagesWithoutPages ?? [];
+  const exitCode = matrixExitCode(matrix, options);
   console.log(
     options.json
-      ? JSON.stringify(matrix, null, 2)
-      : `${formatMatrix(matrix)}\nWritten: ${path.join(path.resolve(options.out), 'matrix.md')}`,
+      ? JSON.stringify(reportResult(matrix, exitCode === 0), null, 2)
+      : printableText(`${formatMatrix(matrix)}\nWritten: ${path.join(path.resolve(options.out), 'matrix.md')}`),
   );
   if (matrix.problems.length)
     console.error(
       `[portal-matrix] ${matrix.problems.length} problem(s), listed under Findings and in problems` +
         `${options.strict ? '' : ' (--strict exits 1 on them)'}:\n` +
-        matrix.problems.map((item) => `  ${item.portal} ${item.stage}: ${item.problem}`).join('\n'),
+        matrix.problems.map((item) => printable(`  ${item.portal} ${item.stage}: ${item.problem}`)).join('\n'),
     );
-  return options.strict && matrix.problems.length ? 1 : 0;
+  if (withoutPages.length)
+    console.error(
+      `portal-matrix${options.strict ? ' --strict' : ''} selected no page in ${withoutPages.join(' and ')}: ` +
+        'check --path, --limit and the site or source.',
+    );
+  return exitCode;
 }
 
-if (isEntryPoint(import.meta.url))
+/** With --strict 2 when a page sweep selected no page and 1 on problems, as render-sweep does; else 0. */
+function matrixExitCode(matrix, options) {
+  if (!options.strict) return 0;
+  if (matrix.stagesWithoutPages?.length) return 2;
+  return matrix.problems.length ? 1 : 0;
+}
+
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().then(
     (code) => {
       process.exitCode = code;

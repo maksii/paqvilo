@@ -5,6 +5,70 @@ order: compatibility modules for form and grid controls, Bootstrap plugins, date
 objects and service endpoints. They derive from reusable platform contracts; third-party packages and fonts keep their
 upstream licenses. Capturing a signed-in reference's assets is a separate, explicit operation.
 
+With `confinePortalPages: true`, Mirage maps script and stylesheet references under
+`https://content.powerapps.com/resource/powerappsportal/dist/` to the same loopback paths when the platform manifest
+recognizes the bundle. This preserves query strings and uses the existing local or captured provider. Other origins,
+unknown bundles and URLs inside authored script text stay unchanged and remain subject to the page's content security
+policy. Disable confinement to inspect the original tags under the site's own policy.
+
+## Replace external resources
+
+`confinePortalPages` blocks every external script, style sheet and frame. `localResources` (`mirage` settings of a
+catalogue site, or a Mirage project) loads local files in their place. It works with and without confinement and never
+relaxes the policy.
+
+Without `localResources`, confinement answers the known services with `standIn: telemetry` and `standIn: report-embed`
+by itself, because a page can wait for a blocked script. One `LOCAL_RESOURCE_STAND_IN` finding names those services: the
+page shows a stand-in, not the service. State `localResources` to choose yourself, or `localResources: []` to block them.
+Nothing is answered while `externalAssets: true` admits external content, and Power BI frames are not when
+`externalFrameOrigins` lists `https://app.powerbi.com`.
+
+```yaml
+mirage:
+  confinePortalPages: true
+  localResources:
+    - url: https://cdn.example.test/library.js
+      file: ./local/library.js
+    - url: https://reports.example.test/embed
+      file: ./local/report.html
+      contentType: text/html
+    - standIn: telemetry
+    - standIn: report-embed
+```
+
+- `url` is an absolute external URL. Without a query it matches any query, and `http`, `https` and `//` references are
+  treated alike, with or without the default port. `file` is relative to the configuration file and stays inside its folder; use an absolute path for a
+  file elsewhere. `contentType` is derived from the file extension when absent.
+- Mirage rewrites `<script src>`, `<link href>` and `<iframe src>` in the page to `/_sim-local/resources/…`, keeps the
+  query, and removes `integrity`, because the local file has other bytes. Elements that a page script creates and gives
+  a `src` or `href` are mapped too, and so is markup that a script inserts: `innerHTML`, `outerHTML`,
+  `insertAdjacentHTML`, `setHTMLUnsafe`, `createContextualFragment`, `document.write`, and nodes from `DOMParser` or a
+  template when they enter the page. All other markup stays as the script wrote it.
+- Not mapped, so confinement blocks them: a tag that is split over several `document.write` calls, the `srcdoc` of a
+  frame, and markup that a script writes into the document of a frame.
+- A framed HTML file gets the page's confinement policy, and its own external references are mapped the same way. Files
+  that it references relatively are not served: map them or put them in the file.
+- `standIn: telemetry` answers the script URLs of the services below with a script that sends nothing and gives the
+  page what it expects after the load. `standIn: report-embed` answers Power BI embed URLs with a short placeholder
+  page; a page only frames them.
+- Files are read on each request, so an edit shows after a page refresh.
+
+`GET /_sim/api/status` lists the map in `localResources`. Diagnostics report each replacement once
+(`LOCAL_RESOURCE_REPLACED`, `LOCAL_RESOURCE_STAND_IN`). A missing file is a `LOCAL_RESOURCE_MISSING` warning at startup
+and answers 404; Mirage never falls back to the external URL.
+
+The telemetry stand-in:
+
+| Service                                                                        | What the page gets                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Application Insights JavaScript SDK (`js.monitor.azure.com` and its other CDN) | The instance of the published loader (`window.appInsights`, or its `name`) counts as loaded: queued calls and `onInit` run, `config` and `core` are set, and later calls do nothing. `Microsoft.ApplicationInsights` has the SDK and its plug-ins as no-ops. |
+| Google tag and Tag Manager (`www.googletagmanager.com`)                        | `event_callback`, `eventCallback`, `gtag('get', …)` and functions in the data layer are called; no tag of a container runs.                                                                                                                                  |
+| Google Analytics (`www.google-analytics.com`)                                  | `ga.loaded` is true; ready functions and `hitCallback` are called.                                                                                                                                                                                           |
+| Microsoft Clarity (`www.clarity.ms`)                                           | `clarity()` does nothing.                                                                                                                                                                                                                                    |
+
+`fetch` and `XMLHttpRequest` calls to these addresses get an empty JSON object, so the integrity check of the Application
+Insights loader works. `navigator.sendBeacon` returns true for them and sends nothing. To test telemetry itself, map the SDK with `url` and `file` instead.
+
 ## Fallback styles
 
 Until you capture a site's shell, toolkit-authored structural rules stand in for platform styles. The icon symbols and
@@ -25,17 +89,27 @@ styles still control the authored layout. None of this establishes visual parity
 - **Label markup.** Mirage keeps sanitized presentation markup in authored field, section and subgrid labels (scripts,
   event handlers and inline styles removed; record values stay encoded), a local model of how Power Pages renders them.
   A site observed to encode subgrid labels sets
-  `mirage.observed: { subgridLabelMarkup: encoded, evidence: "<where you observed it>" }`.
+  `mirage.observed: { subgridLabelMarkup: encoded }`.
 - **Bootstrap stylesheet.** A `Head/Bootstrap` content snippet wins. Otherwise the layout links the site's
-  `bootstrap.min.css` web file when the home page has one, else the platform's `/css/bootstrap.min.css`. A site
-  observed to differ sets `observed.bootstrapStylesheet: platform | web-file` with evidence.
+  `bootstrap.min.css` web file when the home page has one, else the platform's own: `/css/BootstrapV5/bootstrap.min.css` on a
+  Bootstrap 5 site (`Site/BootstrapV5Enabled` is `true`), `/css/bootstrap.min.css` on a Bootstrap 3 site. A site
+  observed to differ sets `observed.bootstrapStylesheet: platform | web-file`.
+  - Mirage includes Bootstrap 5.2.2 and serves it at the Bootstrap 5 address without a capture. The Bootstrap 3 address
+    needs a capture; without one it answers an empty file and the finding `PLATFORM_BUNDLE_PLACEHOLDER`.
+  - An active `bootstrap.min.css` without content on a Bootstrap 5 site is linked all the same. Its address answers 404
+    and the page loads no Bootstrap. The finding `BOOTSTRAP_WEB_FILE_EMPTY` says so: upload the content, or deactivate the
+    web file to use the platform's stylesheet.
+  - Recorded on a Bootstrap 5 site, two runs: the web file with content, without content and made inactive. One run: the
+    snippet replaces the link in each of these states. Not recorded: a Bootstrap 3 site, a deleted web file (treated as an
+    inactive one) and the documents of modal forms and quick views.
 - **Hosting-platform paths.** The host answers some paths before the site, as hosted sites did. An observed setting
-  (with evidence from the site being modelled) selects the other answer:
+  selects the other answer:
   - `/scripts`, `/css`, `/content`, `/xrm-adx`, `/js` and `/areas` (any case) answer before any portal page: 301 to the
     folder with `/` without it; with it, the sign-in redirect for an anonymous visitor and 403 for a signed-in one.
     `/bin/` answers an empty 404. With `observed.hostDirectories: portal` the site answers these paths as any other.
   - `/_services/about` answers the platform's fixed status page. With `observed.servicesAbout: not-served` the site
-    answers it as any other path.
+    answers it as any other path. A private site answers it without admission to a few visitors
+    ([private site](sim-administration.md)).
   - `/xrm-adx/js/jquery-ui[-<version>][.min].js` answers 200 with an empty body and no content type, and a document
     without the platform bundles gets the dialog adapter instead. A name the platform serves as a file is left out:
     `jquery-ui-1.13.2.min.js` is answered as with `dialog-adapter`, and a captured platform file of such a name that
@@ -75,7 +149,11 @@ credentials, path or query`), external paths and caution environments are refuse
   waiting (`0` disables it) but does not guarantee server cancellation.
 - **Rich text.** Rich-text schema discovery is cycle-safe and bounded to 20,000 objects or 100,000 properties;
   `RICHTEXT_SCHEMA_TRUNCATED` leaves the remaining fields unverified without blocking. `--no-rich-text` skips rich-text
-  capture.
+  capture. When a settled native editor is already open, capture checks its toolbar and reads static resource timings
+  from its same-origin frames. A font family that the initialized editor did not request is optional for readiness. If
+  the native editor renders with a missing CRM icon font, an observed HTTP 404 is preserved in the local native profile.
+  An enabled qualified profile loads its verified PCF framework in order, and the editor loads its own assets inside
+  its frame. Native telemetry stays local.
 - **Safety.** No credentials, inline page data or bearer tokens are saved. Excluded resources show only their host and
   reason (credentials, unsupported scheme, disallowed origin). Never commit cached live bundles, cookies or capture data
   to the toolkit.
@@ -117,20 +195,23 @@ accepts one to 32 --stylesheet paths.` before the runtime starts) records the na
 - `mirage capture-snippet-composition --path <page> --parent-snippet <name> --child-snippet <name>` records how the
   native page composes two exported content snippets. Both snippets must be static (no Liquid); the parent has one
   root element, and the child is one `<button>` with an `id` that the native page renders as the last element of that
-  root. A missing or Liquid snippet fails with `SNIPPET_COMPOSITION_INVALID` before the page is read. The page must
+  root. A missing or Liquid snippet fails with `SnippetCompositionInvalid` before the page is read. The page must
   answer HTTP 200 HTML (at most 5 MB) and contain exactly one matching composition; a sign-in redirect stops with
-  `LIVE_BRIDGE` (`The connected browser must complete portal sign-in.`), a served sign-in page with
+  `LiveBridge` (`The connected browser must complete portal sign-in.`), a served sign-in page with
   `Composition observation reached the portal sign-in page; choose the page that shows both snippets.`, any other
   status with `Composition observation requires an HTTP 200 HTML page.` On success the report's `profile` names both
   snippets, their source hashes, the origin and the page, `observation.provider` is `native-page-html` (or
   `native-browser-dom` when the composition appeared only in the connected browser, see below) and
-  `applied: true` means the profile was saved to the site's state; page HTML is not stored. A pair whose child is not such a button fails with
-  `SNIPPET_COMPOSITION_INVALID`, for example `Observed action must be an existing exported button.` When the served HTML
+  `applied: true` means the profile was saved to the site's state. Page HTML is not stored.
+  The report and saved profile include the page path. Keep secrets and personal data out of its query string.
+  The CLI counts one snippet pair per request. In the capture response, `counts.captured` is 1 for a saved
+  profile and `counts.failures` is 1 for a rejected pair. A pair whose child is not such a button fails with
+  `SnippetCompositionInvalid`, for example `Observed action must be an existing exported button.` When the served HTML
   holds no match, capture opens the page in the connected browser (GET and HEAD only) and waits up to 10 seconds for
-  the child under the parent root; without it, the capture fails with `SNIPPET_COMPOSITION_INVALID`
+  the child under the parent root; without it, the capture fails with `SnippetCompositionInvalid`
   (`The page did not render the parent snippet with the exported action within 10 seconds; …`), followed by the
   reasons the served HTML did not match.
 
 A source web file can differ from a managed or deployed platform resource: choose the behaviour through exported
-settings or a per-site observation with evidence, and use version and source fingerprints to tell implementation
+settings or a per-site observation, and use version and source fingerprints to tell implementation
 changes from cached state.

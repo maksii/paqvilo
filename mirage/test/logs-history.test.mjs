@@ -47,7 +47,7 @@ test('mirage.logs: retain defaults to 2000, accepts 0..50000 and refuses anythin
   for (const value of [{ retain: -1 }, { retain: 50001 }, { retain: 1.5 }, { retain: '10' }, { keep: 1 }, 'all'])
     assert.throws(() => logSettings(value), /logs/, JSON.stringify(value));
   // An unknown member uses the settings contracts' one unknown-key wording.
-  assert.throws(() => logSettings({ keep: 1 }), /^Error: Unknown logs key 'keep'$/);
+  assert.throws(() => logSettings({ keep: 1 }), /^Error: Unknown logs key 'keep'; expected retain$/);
 });
 
 test('the history holds the startup lines, recorded before anyone subscribed', async () => {

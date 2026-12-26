@@ -62,8 +62,17 @@ test('Windows compiles with the .NET Framework 4 compiler and runs the host exec
   assert.equal(toolchain.compiler, path.join('D:\\Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'));
   assert.equal(toolchain.launcher, null);
   assert.deepEqual(clrHostCommand(null, 'host.exe', ['--parent', '7']), ['host.exe', ['--parent', '7']]);
-  const env = { PATH: '/bin', TZ: 'Europe/Kyiv' };
-  assert.equal(clrHostEnvironment(null, env), env, 'the .NET Framework host pins UTC itself');
+  const env = { PATH: '/bin', TZ: 'Europe/Kyiv', NO_PROXY: 'localhost' };
+  const shell = {
+    HTTP_PROXY: 'http://127.0.0.1:8',
+    https_proxy: 'http://127.0.0.1:8',
+    All_Proxy: 'http://127.0.0.1:8',
+  };
+  assert.deepEqual(
+    clrHostEnvironment(null, { ...env, ...shell }),
+    env,
+    'the .NET Framework host pins UTC itself and gets no proxy',
+  );
 });
 
 /** A dotnet root with an executable dotnet and SDK folders holding the C# compiler, as the installers lay it out. */

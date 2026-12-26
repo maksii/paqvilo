@@ -57,7 +57,8 @@ the code; _assumed_ means not qualified.
   and purged after about 24 hours
   ([tracing](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/logging-tracing)). Hence the durable
   collector design.
-- _Documented._ `RetrieveEnvironmentVariableSecretValue` runs only from flows; secure step configuration is not
+- _Observed._ `RetrieveEnvironmentVariableSecretValue` answers a plug-in with `Access Denied.`; only flows can call it.
+- _Documented._ Secure step configuration is not
   exported; filtering attributes mean "sent", not "changed"; plug-ins cannot call private Custom API messages, and a
   Custom API plug-in gets no step configuration
   ([registration](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-plug-in), [Custom
@@ -65,9 +66,11 @@ the code; _assumed_ means not qualified.
 - _Observed._ Nested operations can run in internal ObjectModel contexts that drop the caller's `UserId` and
   SharedVariables, so ChainB seals its step ID into the server-owned `pqvd_configstatus` for `ChainNodeGuard`.
 - _Observed._ A different `tag` on a descendant request fails with a duplicate-key fault; only the root sets it.
-- _Assumed._ Power Pages forwards no `tag` from browser headers; root correlation uses markers or probe fields.
-- _Assumed._ System Currency may lack the pipeline a custom table gets, so R21 is observed on `pqvd_currencyreference`;
-  zero Currency events beside a working positive control stays unqualified.
+- _Observed._ Power Pages forwards no `tag` from browser headers, and `?tag=` on a portal write is refused with 400
+  `9004010B` (2026-12-24, two runs); root correlation uses markers or probe fields.
+- _Observed._ Create, Update and Delete of system Currency run steps in stages 10, 20 and 40 and asynchronous ones at
+  Depth 1, also for an update with the same rate (2026-12-23, two runs). R21 stays on `pqvd_currencyreference`, which the
+  demo owns.
 
 ## Operation identity and correlation
 
@@ -280,8 +283,8 @@ write is never caught and continued.
 
 ## Images, Custom API and snapshots
 
-- Images list exact columns, never all attributes; Upsert is not assumed to provide Update images, and asynchronous
-  steps register their own.
+- Images list exact columns, never all attributes; an Upsert of a standard table provides the images of the Create or Update
+  it runs, and asynchronous steps register their own.
 - `pqvd_EchoLabContext` is public because plug-ins cannot call private messages. Its execute privilege is the installed
   ChainNode Read privilege, it returns IDs and a typed echo, never secrets, and it is not a portal endpoint.
 - Every event is a schema-versioned DTO, never reflection over SDK objects. Context interfaces report availability

@@ -1,11 +1,11 @@
 import { decodeClrMessage, hostExitFailure, hostStartFailure, hostStderr } from './plugin-clr-protocol.mjs';
 import { SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
+import { reportHostProcessExit, reportWorkerFailure, send } from './plugin-clr-worker-monitor.mjs';
 import { workerData } from 'node:worker_threads';
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { clrHostCommand, clrHostEnvironment, clrToolchain, removeClrHostLeftovers } from './clr-toolchain.mjs';
-const { port, signal, executable, launcher, input, timeout, parentProcessId, label } = workerData,
-  flags = new Int32Array(signal);
+const { port, executable, launcher, input, timeout, parentProcessId, label } = workerData;
 let complete = false,
   ready = false,
   timer,
@@ -26,30 +26,21 @@ try {
   });
 } catch (error) {
   // A start the system refuses outright throws here: no process exists, and the main thread learns it at once.
-  send({ kind: 'failure', code: 'LocalPluginHostUnavailable', message: error.message });
+  reportWorkerFailure(error);
   reportHostProcessExit(null);
   throw error;
 }
 child.on('spawn', () => send({ kind: 'owned-child', pid: child.pid }));
-function send(message) {
-  port.postMessage(message);
-  Atomics.store(flags, 0, 1);
-  Atomics.notify(flags, 0);
-}
 function finish(message) {
   if (complete) return;
   complete = true;
   clearTimeout(timer);
   child.kill();
-  send(message);
-}
-// The child's own exit is the host's real exit: the port closes only after it is reported, and then the worker ends.
-function reportHostProcessExit(code) {
-  send({ kind: 'host-process-exited', hostExitCode: code });
-  port.close();
+  if (message) send(message);
 }
 child.on('error', (cause) => {
-  finish({ kind: 'failure', code: 'LocalPluginHostUnavailable', message: cause.message });
+  reportWorkerFailure(cause);
+  finish();
   // A child that never started emits no exit event.
   if (child.pid === undefined) reportHostProcessExit(null);
 });
